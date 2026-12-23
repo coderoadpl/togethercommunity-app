@@ -447,7 +447,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                   {canCheckKsef && invoiceSettings.data?.settings.invoicingProvider === 'ksef' ? (
                     <OrderKsefInvoicePreview orderId={order.id} />
                   ) : null}
-                  {invoiceSettings.data?.settings.crossBorderVat?.enabled === true ? <LazySection><OrderVatDecisionSummary orderId={order.id} /></LazySection> : null}
+                  <LazySection><OrderVatDecisionSummary orderId={order.id} /></LazySection>
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
                       onClick={() => setInvoiceConfirmation('send')}>

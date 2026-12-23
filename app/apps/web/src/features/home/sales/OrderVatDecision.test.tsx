@@ -1,11 +1,17 @@
 import { screen, waitFor } from '@testing-library/react';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { OrderListItem } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { crossBorderEn } from '../../../i18n/cross-border.en.js';
 import { renderWithProviders } from '../../../test/render.js';
+import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { server } from '../../../test/server.js';
+import { PanelContextProvider } from '../panel-context.js';
+import { OrderDetailPage } from './OrderDetailPage.js';
 import { OrderVatDecisionSummary } from './OrderVatDecision.js';
 
 const copy = crossBorderEn;
@@ -67,5 +73,31 @@ describe('order VAT decision summary', () => {
     const { queryClient } = renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
     await waitFor(() => expect(queryClient.getQueryState(actions.orderVatDecision('order-1').queryKey)?.status).toBe('success'));
     expect(screen.queryByTestId('order-vat-decision')).not.toBeInTheDocument();
+  });
+});
+
+describe('order VAT decision in order detail', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('shows a stored decision while cross-border handling is switched off', async () => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    const order: OrderListItem = { ...sampleBundleOrder, id: 'order-1', status: 'paid' };
+    server.use(
+      http.get('/api/download-copies', () => HttpResponse.json({ ok: true, data: { copies: [] } })),
+      http.get('/api/orders/order-1', () => HttpResponse.json({ ok: true, data: { order, invoice: null } })),
+      http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings: {
+        name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: 'ksef', crossBorderVat: { ...manual.settings, enabled: false },
+      } } })),
+      http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: manual })),
+    );
+    const rootRoute = createRootRoute();
+    const route = createRoute({ getParentRoute: () => rootRoute, path: '/panel/sales/$orderId', component: () => <OrderDetailPage orderId="order-1" /> });
+    const router = createRouter({ routeTree: rootRoute.addChildren([route]), history: createMemoryHistory({ initialEntries: ['/panel/sales/order-1'] }) });
+    await router.load();
+    renderWithProviders(<PanelContextProvider value={{ tenant: { id: 'workspace', slug: 'workspace', name: 'Workspace', staffRole: 'owner', memberId: 'member' }, email: 'person@example.test', emailVerified: true }}>
+      <RouterProvider router={router} />
+    </PanelContextProvider>);
+
+    expect(await screen.findByTestId('vat-decision-status')).toHaveTextContent(copy.statuses.manual);
   });
 });

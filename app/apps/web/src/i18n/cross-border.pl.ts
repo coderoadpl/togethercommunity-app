@@ -55,6 +55,7 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
     product_vat_rate_missing: 'Nie można ustalić stawki VAT produktu ani z produktu, ani z ustawień fakturowania przestrzeni.',
     vies_request_date_mismatch: 'VIES potwierdził numer VAT z datą inną niż dzień sprawdzenia.',
     later_sale_decided_first: 'Późniejsza sprzedaż liczona do progu OSS została rozstrzygnięta wcześniej; ujęcie tej sprzedaży w jej dacie zmieniłoby tamto rozstrzygnięcie.',
+    currency_unsupported: 'Faktury nie są wystawiane w walucie zamówienia (obsługiwane: PLN, EUR, USD, GBP).',
   },
   manualLine: (line: number) => `pozycja ${String(line)}`,
   buyerCountry: 'Kraj kupującego',

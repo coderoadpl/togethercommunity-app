@@ -12,11 +12,11 @@ import {
   notFound,
   ok,
   resolveInvoiceVat,
-  validation,
   warsawCalendarDate,
   type AppError,
   type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
+  type InvoiceCurrency,
   type InvoiceVatTreatment,
   type OrderLine,
   type OrderListItem,
@@ -113,15 +113,11 @@ const taxPointClear = (order: Pick<CrossBorderOrder, 'paidAt' | 'shipment'>): bo
 };
 
 const invoiceRateAt = async (
-  currency: string,
+  currency: InvoiceCurrency,
   taxPointDate: string,
   rates: InvoiceExchangeRatePort,
-): Promise<Result<ExchangeRateSnapshot | null, AppError>> => {
-  if (currency === 'PLN') return ok(null);
-  const parsed = invoiceCurrencySchema.exclude(['PLN']).safeParse(currency);
-  if (!parsed.success) return err(validation(`Invoices in ${currency} are not supported`));
-  return rates.midRateBefore(parsed.data, taxPointDate);
-};
+): Promise<Result<ExchangeRateSnapshot | null, AppError>> =>
+  currency === 'PLN' ? ok(null) : rates.midRateBefore(currency, taxPointDate);
 
 const NOT_GIVEN: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null };
 
@@ -210,6 +206,7 @@ const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string
   product_vat_rate_missing: 'the product VAT rate cannot be resolved from the product or the workspace settings',
   vies_request_date_mismatch: 'the EU VAT number confirmation is not dated on the day it was requested',
   later_sale_decided_first: 'a later sale counting toward the OSS threshold was decided first, and counting this sale at its date would change that decision',
+  currency_unsupported: 'invoices are not issued in the order currency',
 };
 
 export const manualHandlingMessage = (decision: Pick<OrderVatDecision, 'manualReasons'>, order: Pick<CrossBorderOrder, 'lines'>): string => {
@@ -245,6 +242,7 @@ interface DecisionFacts {
   taxYear: number;
   mode: 'live' | 'test';
   lines: OrderDecisionLineInput[];
+  currencySupported: boolean;
   rate: Result<ExchangeRateSnapshot | null, AppError>;
   vies: ViesConsultation;
   card: string | null;
@@ -257,7 +255,8 @@ const gatherDecisionFacts = async (
   const { tenantId, order, settings } = input;
   const buyerCountry = orderBuyerCountry(order);
   const taxPointDate = orderTaxPointDate(order);
-  const rate = await invoiceRateAt(order.currency, taxPointDate, deps.exchangeRates);
+  const currency = invoiceCurrencySchema.safeParse(order.currency);
+  const rate = currency.success ? await invoiceRateAt(currency.data, taxPointDate, deps.exchangeRates) : ok(null);
   if (!rate.ok && rate.error.code !== 'exchange_rate_unavailable') return rate;
   return ok({
     buyerCountry,
@@ -266,8 +265,9 @@ const gatherDecisionFacts = async (
     taxYear: Number(taxPointDate.slice(0, 4)),
     mode: order.mode ?? 'live',
     lines: decisionLines(order, settings, input.workspaceVat),
+    currencySupported: currency.success,
     rate,
-    vies: rate.ok ? await consultVies(order, input.requesterNip, deps) : viesWithoutRegistry(order, deps),
+    vies: rate.ok && currency.success ? await consultVies(order, input.requesterNip, deps) : viesWithoutRegistry(order, deps),
     card: await cardCountry(order, tenantId, deps.paymentCountry),
   });
 };
@@ -285,26 +285,30 @@ const baseDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: str
   sellerVatExempt: input.sellerVatExempt,
 });
 
-const pendingDecision = (
-  input: DecideOrderVatInput,
-  facts: DecisionFacts,
-  now: string,
-  pendingReason: PendingDecisionReason,
-): OrderVatDecision => ({
+type UndecidedOutcome =
+  | { status: 'pending'; pendingReason: PendingDecisionReason; vies: ViesConsultation }
+  | { status: 'manual'; manualReasons: ManualHandlingReason[]; vies: ViesConsultation };
+
+const undecided = (input: DecideOrderVatInput, facts: DecisionFacts, now: string, outcome: UndecidedOutcome): OrderVatDecision => ({
   ...baseDecision(input, facts, now),
-  status: 'pending',
-  pendingReason,
+  pendingReason: null,
   exchangeRate: null,
   lines: [],
   thresholdNetPlnCents: null,
   thresholdExceeded: false,
   destinationTaxation: false,
-  vies: NOT_GIVEN,
   evidence: [],
   flags: [],
   manualReasons: [],
   legalBasis: [],
+  ...outcome,
 });
+
+const pendingDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string, pendingReason: PendingDecisionReason): OrderVatDecision =>
+  undecided(input, facts, now, { status: 'pending', pendingReason, vies: NOT_GIVEN });
+
+const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision =>
+  undecided(input, facts, now, { status: 'manual', manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }], vies: facts.vies });
 
 const computeDecision = (
   input: DecideOrderVatInput,
@@ -313,6 +317,7 @@ const computeDecision = (
   now: string,
 ): Result<OrderVatDecision, AppError> => {
   const { order, settings } = input;
+  if (!facts.currencySupported) return ok(unsupportedCurrencyDecision(input, facts, now));
   const rateMissing = !facts.rate.ok;
   if (rateMissing && orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false })) {
     return ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable'));

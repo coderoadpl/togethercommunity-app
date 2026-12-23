@@ -1811,6 +1811,19 @@ describe('cross-border KSeF invoices', () => {
     });
   });
 
+  it('stores a manual decision for an order in a currency invoices are not issued in', async () => {
+    const h = crossBorderHarness({ order: euroOrder({ currency: 'CHF' }) });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+    expect(h.fake.stored.get('order-1')).toMatchObject({
+      status: 'manual',
+      currency: 'CHF',
+      exchangeRate: null,
+      thresholdNetPlnCents: null,
+      manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }],
+    });
+  });
+
   it('issues a euro invoice with the NBP rate and stores the decision in the frozen event', async () => {
     const h = crossBorderHarness();
 
@@ -1839,6 +1852,16 @@ describe('cross-border KSeF invoices', () => {
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
     expect(h.frozenXml()).toContain('<KodUE>DE</KodUE><NrVatUE>123456789</NrVatUE>');
     expect(h.frozenXml()).toContain('<P_18>1</P_18>');
+  });
+
+  it('writes the Greek VAT prefix EL with the address country GR for a Greek business', async () => {
+    const greekBilling = { ...foreignBilling, companyName: 'Example AE', address: 'Odos 1', postalCode: '10552', city: 'Athens', country: 'GR', euVatId: 'EL123456789' };
+    const h = crossBorderHarness({ order: euroOrder({ billing: greekBilling }), viesName: 'Example AE', cardCountry: 'GR' });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    expect(h.fake.stored.get('order-1')).toMatchObject({ status: 'decided', buyerCountry: 'GR', lines: [{ row: 'B1' }] });
+    expect(h.frozenXml()).toContain('<KodUE>EL</KodUE><NrVatUE>123456789</NrVatUE>');
+    expect(h.frozenXml()).toContain('<Adres><KodKraju>GR</KodKraju>');
   });
 
   it('sends a valid VAT number registered to another name to manual handling instead of reverse charge', async () => {

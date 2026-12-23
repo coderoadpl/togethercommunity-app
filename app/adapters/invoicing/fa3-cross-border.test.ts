@@ -53,6 +53,8 @@ const eu = { currency: 'EUR', exchangeRate: eurRate } as const;
 const vatId = { country: 'DE', nip: null, vatId: { prefix: 'DE', number: '123456789' }, name: 'Example GmbH', addressLine: 'Beispielstrasse 1, 10115 Berlin' };
 
 const ossInvoice = invoice([position('Course', 12_345, { kind: 'oss', country: 'DE', basisPoints: 1900 })], eu);
+const distanceSale = (percent: 8 | 5): LineVatTreatment => ({ kind: 'domestic', vat: { kind: 'rate', percent }, procedure: 'WSTO_EE' });
+const greekBusiness = { country: 'GR', nip: null, vatId: { prefix: 'EL', number: '123456789' }, name: 'Example AE', addressLine: 'Odos 1, 10552 Athens' };
 
 const SHAPES: ReadonlyArray<readonly [string, Fa3InvoiceInput, readonly string[]]> = [
   ['foreign currency domestic sale', invoice([position('Course', 4900, { kind: 'domestic', vat: { kind: 'rate', percent: 23 }, procedure: null })], { ...eu, buyer: null }), [
@@ -63,6 +65,11 @@ const SHAPES: ReadonlyArray<readonly [string, Fa3InvoiceInput, readonly string[]
   ]],
   ['distance sale below the threshold', invoice([position('Course', 4900, { kind: 'domestic', vat: { kind: 'rate', percent: 23 }, procedure: 'WSTO_EE' })], eu), [
     '<P_12>23</P_12><Procedura>WSTO_EE</Procedura><KursWaluty>4.2512</KursWaluty>',
+  ]],
+  ['foreign currency sale at the 8% and 5% rates', invoice([position('Printed book', 1080, distanceSale(8)), position('Ebook', 1050, distanceSale(5))], eu), [
+    '<P_13_2>10.00</P_13_2><P_14_2>0.80</P_14_2><P_14_2W>3.40</P_14_2W><P_13_3>10.00</P_13_3><P_14_3>0.50</P_14_3><P_14_3W>2.13</P_14_3W>',
+    '<P_12>8</P_12><Procedura>WSTO_EE</Procedura><KursWaluty>4.2512</KursWaluty>',
+    '<P_12>5</P_12><Procedura>WSTO_EE</Procedura><KursWaluty>4.2512</KursWaluty>',
   ]],
   ['OSS destination sale', ossInvoice, [
     '<P_13_5>103.74</P_13_5><P_14_5>19.71</P_14_5><P_15>123.45</P_15>',
@@ -79,6 +86,9 @@ const SHAPES: ReadonlyArray<readonly [string, Fa3InvoiceInput, readonly string[]
     '<P_18>1</P_18>',
     '<P_12>np II</P_12>',
   ]],
+  ['reverse charge service to a Greek business', invoice([position('Course', 4900, { kind: 'reverse_charge' })], { ...eu, buyer: greekBusiness }), [
+    '<DaneIdentyfikacyjne><KodUE>EL</KodUE><NrVatUE>123456789</NrVatUE><Nazwa>Example AE</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>GR</KodKraju>',
+  ]],
   ['intra-Community supply of goods', invoice([position('Printed book', 2100, { kind: 'wdt' })], { ...eu, buyer: vatId }), [
     '<PrefiksPodatnika>PL</PrefiksPodatnika>',
     '<P_13_6_2>21.00</P_13_6_2>',
@@ -86,12 +96,14 @@ const SHAPES: ReadonlyArray<readonly [string, Fa3InvoiceInput, readonly string[]
     '<P_12>0 WDT</P_12>',
   ]],
   ['service outside the EU', invoice([position('Course', 4900, { kind: 'outside_scope' })], { currency: 'USD', exchangeRate: { ...eurRate, currency: 'USD', rate: '3.6001', rateScaled: 36_001 }, buyer: { country: 'US', nip: null, name: 'John Smith', addressLine: '1 Main St, Springfield' } }), [
+    '<DaneIdentyfikacyjne><BrakID>1</BrakID><Nazwa>John Smith</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>US</KodKraju>',
     '<KodWaluty>USD</KodWaluty>',
     '<P_13_8>49.00</P_13_8>',
     '<P_12>np I</P_12><KursWaluty>3.6001</KursWaluty>',
     '1 USD = 3.6001 PLN',
   ]],
   ['export of goods', invoice([position('Printed book', 2100, { kind: 'export' })], { currency: 'GBP', exchangeRate: { ...eurRate, currency: 'GBP', rate: '4.9876', rateScaled: 49_876 }, buyer: { country: 'GB', nip: null, name: 'John Smith', addressLine: '1 High St, London' } }), [
+    '<DaneIdentyfikacyjne><BrakID>1</BrakID><Nazwa>John Smith</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>GB</KodKraju>',
     '<P_13_6_3>21.00</P_13_6_3>',
     '<P_12>0 EX</P_12>',
   ]],

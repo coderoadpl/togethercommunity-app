@@ -7,6 +7,7 @@ const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], n
 
 export const server = setupServer(
   http.get('*/api/orders/:orderId/timeline', emptyTimeline),
+  http.get('*/api/orders/:orderId/vat-decision', () => HttpResponse.json({ ok: true, data: null })),
   http.get('*/api/tenant/settings', () => HttpResponse.json({ ok: true, data: {
     settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: null },
   } })),

@@ -55,6 +55,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
 | `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
 | `later_sale_decided_first` | a sale positioned later in the same year already has a final decision, and counting this sale at its position would change that decision ([OSS threshold](#oss-threshold)) |
+| `currency_unsupported` | the order currency is not one invoices are issued in (PLN, EUR, USD, GBP); no PLN amount is stored, so the sale adds nothing to the threshold counter |
 
 ## Sources
 
@@ -106,10 +107,11 @@ request identifier, request date and the consultation time.
 **Buyer country.** `PL`, an EU member state (`EU`), or any other country
 (`non-EU`). Services use the billing country; goods and their shipping use the
 shipping country of the order. An order without a billing country follows
-[Unknown billing country](#unknown-billing-country). Greece is `GR` in addresses (FA(3) `KodKraju`) and `EL` in VAT ids
-(FA(3) `KodUE`). Territories outside the EU VAT area (Canary Islands, Aland,
-Mount Athos, French overseas departments and others) are not modelled; staff
-must handle them outside the automatic path.
+[Unknown billing country](#unknown-billing-country). Greece is `GR` in
+addresses (FA(3) `KodKraju`) and `EL` in VAT ids (FA(3) `KodUE`). Territories
+outside the EU VAT area (Canary Islands, Aland, Mount Athos, French overseas
+departments and others) are not modelled; staff must handle them outside the
+automatic path.
 
 **Product kind.** The codebase has `course`, `digital_download`, `membership`,
 `physical` and the `shipping` order line.
@@ -149,8 +151,8 @@ Domestic issuing without a decision is unchanged.
 | B3 | business with VIES-valid EU VAT id | EU | goods | Domestic Polish VAT when the workspace is **not** registered for VAT-UE (the 0% condition of art. 42 ust. 1 pkt 3 is not met). **Needs accountant confirmation** | Product rate | as D1 | Poland | VAT Act art. 42 ust. 1 pkt 3, art. 97 ust. 1 |
 | B4 | business without a valid EU VAT id (VIES says invalid) | EU | any | Treated as a consumer: rows E1–E5. **Needs accountant confirmation** | as E1–E5 | as E1–E5 | as E1–E5 | Regulation art. 18(2); VAT Act art. 13 ust. 2 (WDT requires the buyer's VAT identification) |
 | B5 | business whose VIES check could not complete or could not be tied to the buyer | EU | any | Manual handling (`vies_unavailable`, `vies_requester_error`, `vat_number_country_mismatch`, `vat_number_not_tied_to_buyer`, `vies_request_date_mismatch`); no automatic treatment | none | none | not decided | Regulation art. 18(1)(a) (status not confirmed) |
-| N1 | any | non-EU | electronic service or virtual education | Not taxed in Poland | none | row `P_12` = `np I`; `P_13_8`; buyer `KodKraju` + `NrID` or `BrakID` | Buyer's country | VAT Act art. 28k ust. 1 (consumer), art. 28g ust. 3 (consumer, virtual education), art. 28b ust. 1 (business); Directive art. 44, art. 54(1), art. 58 |
-| N2 | any | non-EU | goods | 0% export when the workspace (or its carrier) ships the goods out of the EU; the order is flagged `export_evidence_required` | 0% | row `P_12` = `0 EX`; `P_13_6_3`; buyer `KodKraju` + `NrID` or `BrakID` | Poland (exempt with credit) | VAT Act art. 2 pkt 8 lit. a, art. 41 ust. 4, 6 and 6a; Directive art. 146(1)(a) |
+| N1 | any | non-EU | electronic service or virtual education | Not taxed in Poland | none | row `P_12` = `np I`; `P_13_8`; buyer `BrakID` with `Adres/KodKraju` | Buyer's country | VAT Act art. 28k ust. 1 (consumer), art. 28g ust. 3 (consumer, virtual education), art. 28b ust. 1 (business); Directive art. 44, art. 54(1), art. 58 |
+| N2 | any | non-EU | goods | 0% export when the workspace (or its carrier) ships the goods out of the EU; the order is flagged `export_evidence_required` | 0% | row `P_12` = `0 EX`; `P_13_6_3`; buyer `BrakID` with `Adres/KodKraju` | Poland (exempt with credit) | VAT Act art. 2 pkt 8 lit. a, art. 41 ust. 4, 6 and 6a; Directive art. 146(1)(a) |
 
 Further rules that every row shares:
 
@@ -293,6 +295,8 @@ not in the table because sales to Polish buyers are domestic.
   the VIES answer (with the requester NIP of the current KSeF configuration),
   the card country, the workspace default VAT rate, and the order itself, which
   must not have changed between the read and the stored decision.
+  A pending row stores no exchange rate, VIES answer, location evidence, flags
+  or legal basis; all of them are collected again when it resolves.
 - **Crossing.** The crossing is stored on the sale that crosses it, and every
   later decision of that year and the next treats the threshold as exceeded,
   even when later totals are lower.
@@ -350,8 +354,13 @@ An order that must go to manual handling is stored as `manual` also while the
 exchange rate is unavailable, unless it counts toward the threshold: its PLN
 amount enters the threshold ledger, so it is stored as `pending`
 (`exchange_rate_unavailable`) and decided when the rate is published. Every
-other order whose rate is unavailable is stored as `pending` too, so with the
-switch on no decision attempt ends without a stored row.
+other order whose rate is unavailable is stored as `pending` too, and an order
+in a currency invoices are not issued in is stored as `manual`
+(`currency_unsupported`). With the switch on, every decision attempt that
+reaches the decision therefore ends with a stored row. No row is written when
+the attempt stops before it: the order is not paid, the order or the stored
+decision changed during the attempt (retried), or iFirma refuses a cross-border
+order (see [How Together applies the rules](#how-together-applies-the-rules)).
 
 The sale counts toward the threshold under the counting rule in
 [OSS threshold](#oss-threshold), so an order with an unknown billing country
@@ -408,12 +417,14 @@ billing details of an order with a stored decision is refused.
 | OSS (E2, E4, E5) | any | `P_13_5`, `P_14_5` (no PLN variant in the schema) | `P_12_XII` = destination rate | unchanged | `BrakID`; `Adres/KodKraju` | `KursWaluty` when not PLN |
 | Reverse charge, EU business (B1) | any | `P_13_9` | `P_12` = `np II` | `P_18` = 1 | `KodUE` + `NrVatUE` | `Podmiot1/PrefiksPodatnika` = `PL` |
 | WDT (B2) | any | `P_13_6_2` | `P_12` = `0 WDT` | unchanged | `KodUE` + `NrVatUE` | `Podmiot1/PrefiksPodatnika` = `PL` |
-| Outside Poland, non-EU (N1) | any | `P_13_8` | `P_12` = `np I` | unchanged | `KodKraju` + `NrID` or `BrakID` | |
-| Export (N2) | any | `P_13_6_3` | `P_12` = `0 EX` | unchanged | `KodKraju` + `NrID` or `BrakID` | |
+| Outside Poland, non-EU (N1) | any | `P_13_8` | `P_12` = `np I` | unchanged | `BrakID`; `Adres/KodKraju` = buyer country | Together records no non-EU tax id, so `NrID` is never written |
+| Export (N2) | any | `P_13_6_3` | `P_12` = `0 EX` | unchanged | `BrakID`; `Adres/KodKraju` = buyer country | Together records no non-EU tax id, so `NrID` is never written |
 | Correction (KOR), builder only | as original | negative differences of the original buckets | negative rows with the original rate codes | as original | as original | `RodzajFaktury` = `KOR`, `PrzyczynaKorekty`, `TypKorekty` = 2, `DaneFaKorygowanej`, original `KursWaluty` |
 
 Each shape has a fixture validated by the packaged FA(3) validator in
-`adapters/invoicing/fa3-cross-border.test.ts`.
+`adapters/invoicing/fa3-cross-border.test.ts`, including PLN VAT for 8% and 5%
+foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
+`Adres/KodKraju` = `GR`) and a non-EU buyer without a tax id (`BrakID`).
 
 ## How Together applies the rules
 
@@ -437,9 +448,12 @@ Each shape has a fixture validated by the packaged FA(3) validator in
   - Requesting, sending or re-issuing an invoice by hand takes the decision
     first when no final one is stored, and every one of these routes uses the
     stored decision and refuses a `manual` or `pending` one with a `failed`
-    invoice event. iFirma refuses a cross-border order outright; an order
-    without a billing country, or with a VAT number of another country, is
-    issued through iFirma only after a domestic (D1) decision.
+    invoice event. With iFirma, a manual request for a cross-border order is
+    refused before any decision is taken, so it stores nothing and is no way
+    to retry a decision; such an order is issued only through Direct KSeF. The
+    automatic invoice job still stores its decision. An order without a billing
+    country, or with a VAT number of another country, is issued through iFirma
+    only after a domestic (D1) decision.
   - An order that reaches the paid state without that webhook (imported or
     backfilled orders) gets a decision only when staff request its invoice,
     and until then it is neither decided nor in the threshold counter.
@@ -449,7 +463,8 @@ Each shape has a fixture validated by the packaged FA(3) validator in
     refuses a `manual` or `pending` result with the error issuing would return,
     before it checks the invoice settings, credentials or existing invoices,
     in the same order as issuing.
-  - Staff see the decision status, reasons and pending cause on the order page.
+  - Staff see the decision status, reasons and pending cause on the order page,
+    also after the switch is turned off.
     Under the business-only automatic scope, a reverse-charge order whose VAT
     number VIES tied to the buyer is issued although it has no Polish NIP.
 - **Consumer sales summary.** The monthly summary of uninvoiced consumer sales
@@ -511,12 +526,17 @@ Check each point with the accountant before turning the switch on:
     consumer sales summary.
 11. Sales are ordered for the threshold by tax point date, then order id. A
     sale first decided after a later-positioned sale goes to manual handling
-    when counting it would change that later decision. A previous-year sale that gets its row only after current-year
-    sales were decided adds to the previous-year total but does not reopen
-    those decisions.
+    when counting it would change that later decision. A previous-year sale
+    that gets its row only after current-year sales were decided adds to the
+    previous-year total but does not reopen those decisions.
 12. Orders that reach the paid state without a Stripe webhook (imports,
     backfills) are neither decided nor counted until staff request their
     invoice.
+13. Orders are invoiced only in PLN, EUR, USD and GBP; a sale in any other
+    currency goes to manual handling and must be added to the threshold total
+    by hand.
+14. A workspace that invoices through iFirma issues no cross-border invoice;
+    such orders are issued through Direct KSeF.
 
 ## Needs accountant confirmation
 
@@ -576,7 +596,7 @@ Check each point with the accountant before turning the switch on:
     cross-border supplies of such services stay below EUR 100 000 a year) may be
     applied. Together does not apply it: a consumer service needs two items, and
     an order without a billing country with a consumer service line goes to
-    manual handling while destination taxation is in force. Applying it needs
+    manual handling at every threshold state. Applying it needs
     the turnover condition tracked and this confirmation.
 25. A sale first decided after a later-positioned sale of the same year and
     mode already has a final decision goes to manual handling
@@ -590,3 +610,10 @@ Check each point with the accountant before turning the switch on:
 27. An order that must go to manual handling is stored as `manual` while the
     exchange rate is unavailable, unless it counts toward the threshold, in
     which case it waits as `pending` until the rate is published.
+28. An order in a currency invoices are not issued in (other than PLN, EUR, USD
+    and GBP) goes to manual handling (`currency_unsupported`) with no PLN
+    amount, so it adds nothing to the threshold counter; staff must add such a
+    sale to the threshold total outside Together.
+29. A non-EU buyer (rows N1 and N2) is identified on the invoice by `BrakID` and
+    the address country only; Together records no non-EU tax identification
+    number, also for a business buyer.

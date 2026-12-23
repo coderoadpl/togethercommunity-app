@@ -98,8 +98,8 @@
           "analyticsMetaCapiTestEventCode": null,
           "analyticsMetaPixelId": null,
           "analyticsTagId": null,
-          "autoIssueInvoices": false,
           "autoIssueInvoiceScope": "b2b_only",
+          "autoIssueInvoices": false,
           "billingPortalUrl": "https://billing.stripe.com/p/login/test_example",
           "bunnyStreamCdnHostname": null,
           "bunnyStreamLibraryId": null,
@@ -229,6 +229,10 @@
         "twoFactorEnabled": false,
         "userId": "fixture-user-f9e5468247b51d08"
       }
+    },
+    "orderVatDecision:[\"order-studio-active-js\"]": {
+      "ok": true,
+      "value": null
     },
     "publicOffer:[]": {
       "ok": true,

@@ -75,6 +75,7 @@ const MANUAL_HANDLING_REASONS = [
   'product_vat_rate_missing',
   'vies_request_date_mismatch',
   'later_sale_decided_first',
+  'currency_unsupported',
 ] as const;
 const manualHandlingReasonSchema = z.object({
   reason: z.enum(MANUAL_HANDLING_REASONS),

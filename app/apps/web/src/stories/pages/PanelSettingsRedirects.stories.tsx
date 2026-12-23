@@ -3,7 +3,34 @@ import { userEvent, within } from 'storybook/test';
 import fixture from '../fixtures/panel-settings-redirects.json';
 import { withPage } from '../page-decorators.js';
 
-const meta = { title: 'Pages/PanelSettingsRedirects', id: 'panel-settings-redirects', render: () => <></>, decorators: [withPage], parameters: { fixture, locale: 'en', layout: 'fullscreen' } } satisfies Meta;
+const redirectPageKey = 'getTenantRedirects:[{"limit":50,"offset":0}]';
+const recordedPage = fixture.calls[redirectPageKey];
+const template = recordedPage.value.redirects[0];
+if (template === undefined) throw new Error('Redirect story needs a recorded row');
+const conflicts = ['/shop', '/p/previous-product', '/cart'].map((fromPath, index) => ({
+  ...template,
+  id: `redirect-storefront-conflict-${String(index)}`,
+  fromPath,
+  targetKind: 'path',
+  targetId: null,
+  targetPath: '/my',
+}));
+const conflictFixture = {
+  ...fixture,
+  calls: {
+    ...fixture.calls,
+    [redirectPageKey]: {
+      ...recordedPage,
+      value: {
+        ...recordedPage.value,
+        redirects: [...recordedPage.value.redirects, ...conflicts],
+        total: recordedPage.value.total + conflicts.length,
+      },
+    },
+  },
+};
+
+const meta = { title: 'Pages/PanelSettingsRedirects', id: 'panel-settings-redirects', render: () => <></>, decorators: [withPage], parameters: { fixture: conflictFixture, locale: 'en', layout: 'fullscreen' } } satisfies Meta;
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const ShadcnDesktop: Story = { parameters: { __id: 'panel-settings-redirects--shadcn--desktop', viewport: { defaultViewport: 'desktop' } }, globals: { viewport: { value: 'desktop' } } };

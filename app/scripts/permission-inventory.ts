@@ -178,6 +178,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/public/offer' || path === '/offer/:slug') return 'offer:read';
   if (path === '/api/public/orders/qr/:token') return 'offer:read';
   if (path === '/api/public/navigation') return 'offer:read';
+  if (path === '/api/public/surfaces') return 'offer:read';
   if (path === '/api/public/courses/:courseId/structure') return 'offer:read';
   if (path === '/api/public/spaces/:spaceId/feed') return 'offer:read';
   if (path === '/api/public/spaces/:spaceId/posts/:postId') return 'offer:read';

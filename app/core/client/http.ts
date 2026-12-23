@@ -319,6 +319,7 @@ import {
   productsAccessIssuesOutputSchema,
   progressOutputSchema,
   publicNavigationOutputSchema,
+  publicSurfacesOutputSchema,
   publicOfferOutputSchema,
   publicPaymentConfigOutputSchema,
   publicParcelLockerOutputSchema,
@@ -1506,6 +1507,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.publicNavigation.method,
       API_ROUTES.publicNavigation.path,
       publicNavigationOutputSchema,
+      undefined,
+      signal,
+    ),
+  publicSurfaces: (signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.publicSurfaces.method,
+      API_ROUTES.publicSurfaces.path,
+      publicSurfacesOutputSchema,
       undefined,
       signal,
     ),

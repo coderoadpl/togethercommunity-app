@@ -1,4 +1,5 @@
 import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
+import { publicSurfaceMapSchema } from '#core/domain/surface-domain.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
@@ -503,6 +504,8 @@ export type PublicOfferOutput = z.infer<typeof publicOfferOutputSchema>;
 export const publicNavigationOutputSchema = z.object({
   navigation: publicNavigationSchema,
 });
+
+export const publicSurfacesOutputSchema = publicSurfaceMapSchema;
 
 export const stripeTestRemoveOutputSchema = z.object({ removed: z.literal(true) });
 
@@ -2157,6 +2160,7 @@ export const API_ROUTES = {
   publicOrderQr: { method: 'GET', path: '/api/public/orders/qr/:token' },
   publicOffer: { method: 'GET', path: '/api/public/offer' },
   publicNavigation: { method: 'GET', path: '/api/public/navigation' },
+  publicSurfaces: { method: 'GET', path: '/api/public/surfaces' },
   publicCourseStructure: { method: 'GET', path: '/api/public/courses/:courseId/structure' },
   publicSpaceFeed: { method: 'GET', path: '/api/public/spaces/:spaceId/feed' },
   publicSpaceThread: { method: 'GET', path: '/api/public/spaces/:spaceId/posts/:postId' },
@@ -2623,6 +2627,7 @@ export const API_PATHS = {
   publicOrderQr: API_ROUTES.publicOrderQr.path,
   publicOffer: API_ROUTES.publicOffer.path,
   publicNavigation: API_ROUTES.publicNavigation.path,
+  publicSurfaces: API_ROUTES.publicSurfaces.path,
   publicCourseStructure: API_ROUTES.publicCourseStructure.path,
   publicSpaceFeed: API_ROUTES.publicSpaceFeed.path,
   publicSpaceThread: API_ROUTES.publicSpaceThread.path,

@@ -6,7 +6,7 @@ review of the pull request that promotes this record to `main` approves it; the
 review date is the decision date. Passing checks, an AI PASS or a merge into an
 integration branch are not approval.**
 
-This record collects decisions D1–D11 of the
+This record collects decisions D1–D11 and the proposed D12 of the
 [PRD: Built-in storefront and per-surface domains](../../tasks/prd-builtin-storefront-and-surface-domains.md)
 (section 15) and the owner decisions of 2026-12-22 about retiring separately deployed
 storefronts. It is task T-01 of
@@ -311,6 +311,36 @@ next to the PRD, and its tasks are not opened as GitHub issues.
 
 Revert: "revert D11 → issues".
 
+## D12. `platform` routes answer on every host of the workspace
+
+**Status.** Proposed by the pull request of backlog task T-10 (API host-class
+enforcement, PRD section 7.2) and awaiting the owner's dated approval at the
+promotion to `main`. It replaces the rule of PRD section 7.2 that `platform`
+routes answer only on the platform host and the platform subdomain.
+
+**Context.** Provider webhooks, operator routes and scheduler routes answer
+today on every host that reaches the server. ShipX and Furgonetka webhook
+addresses are issued on the workspace's canonical origin, which can be a custom
+domain, and scheduler calls use the deployment or cluster host.
+
+**Decision.** The `platform` class covers provider webhooks, `/api/internal/*`
+operator and scheduler routes and local development routes, and these routes
+answer on every host of the workspace, public hosts included.
+
+**Consequences.**
+
+- Webhook and scheduler addresses that were already issued keep working.
+- These routes authenticate with a signature, a path token or a secret, never
+  with a session. On a public host they run without cookies and keep the
+  `Authorization` header that carries an operator or scheduler secret.
+
+**Alternatives rejected.** Platform routes only on the platform host and the
+platform subdomain. It breaks webhook addresses issued on a custom domain until
+they are reissued.
+
+Revert: "revert D12 → platform routes only on platform addresses", after
+reissuing those webhook addresses on the platform subdomain.
+
 ## Implementation decision of 2026-12-22: temporary canonical-domain bridge
 
 **Context.** Section 4.2 of the PRD and the main-domain definition above specify
@@ -404,7 +434,7 @@ Revert: "revert the T-15 main-domain policy → clear main on removal without a 
 ## Owner decisions of 2026-12-22: separately deployed storefronts
 
 These decisions add to the PRD's migration plan (PRD section 9.2) and do not
-change D1–D11. They apply to every installation that serves a workspace's shop
+change D1–D12. They apply to every installation that serves a workspace's shop
 address through a storefront deployed separately from Together.
 
 **Separately deployed storefronts are retired, not relocated.** A storefront

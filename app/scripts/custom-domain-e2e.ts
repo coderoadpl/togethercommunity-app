@@ -139,22 +139,42 @@ const dropDatabase = async (adminUrl: string): Promise<void> => {
   }
 };
 
+const approveManualDomain = async (client: pg.Client, domain: string): Promise<void> => {
+  await client.query(
+    `WITH approved AS (
+       UPDATE tenant_domains SET verified = true, verified_at = date_trunc('milliseconds', now())
+       WHERE domain = $1 AND kind = 'custom' AND provider = 'manual' AND verified = false
+       RETURNING id, tenant_id, verified_at
+     ), assigned AS (
+       INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
+       SELECT tenant_id, 'main', id, verified_at FROM approved
+       WHERE NOT EXISTS (
+         SELECT 1 FROM tenant_domains other
+         WHERE other.tenant_id = approved.tenant_id AND other.kind = 'custom' AND other.verified AND other.id <> approved.id
+       )
+       ON CONFLICT (tenant_id, role) DO NOTHING
+       RETURNING tenant_id, domain_id, updated_at
+     )
+     INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+     SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, domain_id, NULL, updated_at FROM assigned`,
+    [domain],
+  );
+};
+
 const attachCustomDomain = async (databaseUrl: string): Promise<void> => {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    await client.query(
-      `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified)
-       VALUES ($1, $2, $3, 'custom', true)
-       ON CONFLICT (domain) DO UPDATE SET verified = true`,
+    for (const [id, tenantId, domain] of [
       ['domain-acme-custom', 'tenant-acme', CUSTOM_HOST],
-    );
-    await client.query(
-      `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified)
-       VALUES ($1, $2, $3, 'custom', true)
-       ON CONFLICT (domain) DO UPDATE SET verified = true`,
       ['domain-studio-custom', 'tenant-studio', STUDIO_CUSTOM_HOST],
-    );
+    ] as const) {
+      await client.query(
+        `INSERT INTO tenant_domains (id, tenant_id, domain, kind) VALUES ($1, $2, $3, 'custom') ON CONFLICT (domain) DO NOTHING`,
+        [id, tenantId, domain],
+      );
+      await approveManualDomain(client, domain);
+    }
   } finally {
     await client.end();
   }
@@ -815,10 +835,7 @@ const verifyDomainRow = async (databaseUrl: string, domain: string): Promise<voi
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    await client.query(
-      'UPDATE tenant_domains SET verified = true, verified_at = now() WHERE domain = $1',
-      [domain],
-    );
+    await approveManualDomain(client, domain);
   } finally {
     await client.end();
   }

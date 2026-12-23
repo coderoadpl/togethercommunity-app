@@ -26,9 +26,10 @@ import {
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import type { Clock, EmailOutboxRepository, IdGenerator, ProductRepository, TenantAccessReader, TenantDomainRepository, TenantRepository } from '../ports.js';
+import type { Clock, EmailOutboxRepository, IdGenerator, ProductRepository, TenantAccessReader, TenantRepository } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
-import { resolveTenantOrigin, type TenantUrlDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
 
 export interface ProductStockDeps {
@@ -199,8 +200,8 @@ export const withCheckoutStockHold = async <T>(
   return result;
 };
 
-export interface CommitCheckoutStockDeps extends TenantUrlDeps {
-  tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+export interface CommitCheckoutStockDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   stock?: StockRepository | undefined;
   tenantAccess?: Pick<TenantAccessReader, 'listStaffForTenant'> | undefined;
   tenants: Pick<TenantRepository, 'findSettings'>;
@@ -228,7 +229,7 @@ export const commitCheckoutStock = async (
     if (alert === null) continue;
     const recipients = deps.tenantAccess === undefined ? [] : await tenantStaffRecipients(tenant.id, { tenants: deps.tenants, tenantAccess: deps.tenantAccess });
     const product = await deps.products.findById(tenant.id, effect.productId);
-    const studioUrl = `${await resolveTenantOrigin(tenant, deps)}/panel/products/${encodeURIComponent(effect.productId)}`;
+    const studioUrl = await surfaceUrl(tenant, 'studio', `/panel/products/${encodeURIComponent(effect.productId)}`, deps.surfaceOrigins);
     let queuedAny = false;
     for (const recipient of recipients) {
       const queued = await deps.emailOutbox.enqueue({

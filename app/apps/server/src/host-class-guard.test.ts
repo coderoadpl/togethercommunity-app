@@ -109,15 +109,28 @@ describe('host audience', () => {
   });
 });
 
+const betterAuthPath = (rest: string) => BETTER_AUTH_API_PATH_PATTERN.replaceAll('*', rest);
+
 describe('host class guard', () => {
   it('answers account routes and auth routes on a public host with the unknown-route answer', async () => {
     const { send, seen } = harness(fixture().deps);
-    for (const path of ['/api/me', BETTER_AUTH_SESSION_PATH, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_API_PATH_PATTERN.replace('*', 'anything-new'), API_ROUTES.authConfig.path]) {
+    for (const path of ['/api/me', BETTER_AUTH_SESSION_PATH, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, betterAuthPath('anything-new'), API_ROUTES.authConfig.path]) {
       const response = await send('shop.example.net', path, { headers: browserCredentials });
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: 'unknown' } });
     }
     expect(seen).not.toHaveBeenCalled();
+  });
+
+  it('answers a request without a declared host class as an account route on a public host', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const path = API_ROUTES.getPublicSalesLink.path.replace(':slug', '');
+    expect(routeHostClass('GET', path)).toBeUndefined();
+    const response = await send('shop.example.net', path, { headers: browserCredentials });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: 'unknown' } });
+    expect(seen).not.toHaveBeenCalled();
+    expect((await send('studio.example.net', path)).status).toBe(200);
   });
 
   it('lets account routes through on account hosts with every credential intact', async () => {
@@ -246,13 +259,28 @@ describe('host class guard', () => {
 
 describe('route host class coverage', () => {
   it('stops start-up when an API route has no host class', () => {
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health])).not.toThrow();
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, { method: 'GET', path: '/api/public/new-read' }]))
+    const declared = [API_ROUTES.me, API_ROUTES.health];
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared)).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health, { method: 'GET', path: '/api/public/new-read' }], declared))
       .toThrow('API routes missing host class: GET /api/public/new-read');
   });
 
+  it('stops start-up when a host class is declared for a route that is not registered', () => {
+    const declared = [API_ROUTES.me, API_ROUTES.health, API_ROUTES.authConfig, { method: 'GET', path: '/api/public/removed-read' }];
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared))
+      .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.authConfig.method} ${API_ROUTES.authConfig.path}, GET /api/public/removed-read`);
+  });
+
+  it('accepts a declared route that the composition registers only when it is enabled', () => {
+    const declared = [API_ROUTES.me, API_ROUTES.devGrant];
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, [API_ROUTES.devGrant])).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, []))
+      .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.devGrant.method} ${API_ROUTES.devGrant.path}`);
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health])).toThrow('Host classes declared for unregistered API routes: ');
+  });
+
   it('classifies an unregistered auth path as an account route', () => {
-    expect(routeHostClass('POST', BETTER_AUTH_API_PATH_PATTERN.replace('*', 'sign-in/passkey'))).toBe('account');
+    expect(routeHostClass('POST', betterAuthPath('sign-in/passkey'))).toBe('account');
     expect(routeHostClass('GET', '/api/public/new-read')).toBeUndefined();
   });
 });

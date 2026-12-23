@@ -620,11 +620,34 @@ export const routeHostClass = (method: string, path: string): RouteHostClass | u
 export const routeHostClassEntry = (route: Route): RouteHostClass | undefined =>
   ROUTE_HOST_CLASSES.find((entry) => entry.method === route.method && entry.path === route.path)?.hostClass;
 
-export const assertRouteHostClassCoverage = (routes: readonly Route[]): void => {
+const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
+  API_ROUTES.platformDataReset,
+  API_ROUTES.devSimulatePurchase,
+  API_ROUTES.devMagicLink,
+  API_ROUTES.devEmail,
+  API_ROUTES.devGrant,
+  API_ROUTES.devSubscriptionSimulateCycle,
+  API_ROUTES.devSubscriptionSimulateFailure,
+];
+
+const routeKey = (route: Route): string => `${route.method} ${route.path}`;
+
+export const assertRouteHostClassCoverage = (
+  routes: readonly Route[],
+  declared: readonly Route[] = ROUTE_HOST_CLASSES,
+  optional: readonly Route[] = ROUTES_REGISTERED_ONLY_WHEN_ENABLED,
+): void => {
+  const declaredKeys = new Set(declared.map(routeKey));
   const missing = routes
     .filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/'))
-    .filter((route) => routeHostClassEntry(route) === undefined);
+    .filter((route) => !declaredKeys.has(routeKey(route)));
   if (missing.length > 0) {
-    throw new Error(`API routes missing host class: ${missing.map((route) => `${route.method} ${route.path}`).join(', ')}`);
+    throw new Error(`API routes missing host class: ${missing.map(routeKey).join(', ')}`);
+  }
+  const registeredKeys = new Set(routes.map(routeKey));
+  const optionalKeys = new Set(optional.map(routeKey));
+  const unregistered = declared.filter((entry) => !registeredKeys.has(routeKey(entry)) && !optionalKeys.has(routeKey(entry)));
+  if (unregistered.length > 0) {
+    throw new Error(`Host classes declared for unregistered API routes: ${unregistered.map(routeKey).join(', ')}`);
   }
 };

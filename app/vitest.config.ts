@@ -72,7 +72,11 @@ export default defineConfig({
           hookTimeout: 60000,
           testTimeout: 15000,
           include: ['apps/web/src/**/*.test.ts', 'apps/web/src/**/*.test.tsx'],
-          setupFiles: ['apps/web/src/test/setup.ts', 'apps/web/src/components/ui/markdown-editor-test-setup.ts'],
+          setupFiles: [
+            'apps/web/src/test/setup.ts',
+            'apps/web/src/components/ui/markdown-editor-test-setup.ts',
+            'apps/web/src/i18n/dictionaries-test-setup.ts',
+          ],
         },
       },
     ],

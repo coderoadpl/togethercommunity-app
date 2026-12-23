@@ -1,4 +1,11 @@
-export { LanguageProvider, languageOptions, useLanguage, useTranslations } from './language.js';
+export {
+  isDictionaryReady,
+  LanguageProvider,
+  languageOptions,
+  preloadDictionaries,
+  useLanguage,
+  useTranslations,
+} from './language.js';
 export {
   adoptionRefusalOf,
   errorCodeOf,

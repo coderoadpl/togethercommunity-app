@@ -8,7 +8,7 @@ import { actions } from '../../api.js';
 import { BootErrorCard } from '../../components/layout/BootErrorCard.js';
 import { BrandLoader } from '../../components/layout/BrandLoader.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
-import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { isDictionaryReady, localizeError, preloadDictionaries, useLanguage, useTranslations } from '../../i18n/index.js';
 import { isTenantHost, tenantUrl } from '../../lib/tenant.js';
 import { CardTitle } from '../../theme.js';
 
@@ -60,7 +60,7 @@ export const TenantGate = ({
   pathname?: string;
 }) => {
   const t = useTranslations();
-  const { setTenantDefaultLanguage } = useLanguage();
+  const { explicitLanguage, setTenantDefaultLanguage } = useLanguage();
   const queryClient = useQueryClient();
   const onTenantHost = isTenantHost(hostname);
   const onHomePath = pathname === '/';
@@ -72,6 +72,12 @@ export const TenantGate = ({
   const session = useQuery({ ...actions.me, enabled: onTenantHost });
   const sessionSettled = useSettledOnce(session.isPending);
   const defaultLanguage = offer.data?.tenant.defaultLanguage;
+  const tenantLanguagePending =
+    defaultLanguage !== undefined && explicitLanguage === undefined && !isDictionaryReady(defaultLanguage);
+
+  useEffect(() => {
+    if (onTenantHost) void preloadDictionaries();
+  }, [onTenantHost]);
 
   useEffect(() => {
     if (defaultLanguage !== undefined) setTenantDefaultLanguage(defaultLanguage);
@@ -82,7 +88,7 @@ export const TenantGate = ({
   }, [onTenantHost, onHomePath, queryClient]);
 
   if (!onTenantHost) return <>{children}</>;
-  if (offer.isPending || (offer.isSuccess && !sessionSettled)) {
+  if (offer.isPending || tenantLanguagePending || (offer.isSuccess && !sessionSettled)) {
     return (
       <BrandLoader
         caption={t.common.loading}

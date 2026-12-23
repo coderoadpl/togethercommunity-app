@@ -239,6 +239,53 @@ describe('TenantGate', () => {
     expect(await screen.findByText('APP')).toBeInTheDocument();
   });
 
+  it('keeps the splash until the workspace language dictionary arrives', async () => {
+    const dictionaryHeld = deferred();
+    let offerAnswered = false;
+    vi.resetModules();
+    vi.doMock('../../i18n/pl.js', async () => {
+      await dictionaryHeld.gate;
+      return { pl };
+    });
+    const [{ TenantGate: FreshGate }, { LanguageProvider, useTranslations }] = await Promise.all([
+      import('./TenantNotFoundPage.js'),
+      import('../../i18n/index.js'),
+    ]);
+    const TranslatedApp = () => <p data-testid="translated-app">{useTranslations().common.retry}</p>;
+    server.use(
+      http.get('/api/public/offer', () => {
+        offerAnswered = true;
+        return HttpResponse.json({
+          ok: true,
+          data: { tenant: { slug: 'acme', name: 'Acme', defaultLanguage: 'pl' }, contentVersion: 1, products: [] },
+        });
+      }),
+      anonymousMe(),
+      emptyNavigation(),
+    );
+
+    try {
+      renderWithProviders(
+        <LanguageProvider>
+          <FreshGate hostname="acme.localhost" pathname="/">
+            <TranslatedApp />
+          </FreshGate>
+        </LanguageProvider>,
+      );
+
+      await waitFor(() => expect(offerAnswered).toBe(true));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getByTestId('tenant-gate-pending')).toBeInTheDocument();
+      expect(screen.queryByTestId('translated-app')).not.toBeInTheDocument();
+
+      dictionaryHeld.release();
+      expect(await screen.findByTestId('translated-app')).toHaveTextContent(pl.common.retry);
+    } finally {
+      vi.doUnmock('../../i18n/pl.js');
+      vi.resetModules();
+    }
+  });
+
   it('lets session observers on other routes reuse the anonymous answer without a second request', async () => {
     const me = vi.fn(() =>
       HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));

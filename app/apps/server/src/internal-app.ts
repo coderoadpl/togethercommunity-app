@@ -178,6 +178,7 @@ import {
   stripeConfigureInputSchema,
   stripeProbePermissionsInputSchema,
   stripeTestSessionInputSchema,
+  checkoutTestTokenMintInputSchema,
   subscriptionSimulateInputSchema,
   supportMessageInputSchema,
   studentLessonPlaybackOutputSchema,
@@ -449,6 +450,8 @@ import {
   provisionSesInfrastructure,
   publishProduct,
   publishTenantDocument,
+  mintCheckoutTestToken,
+  purgeExpiredCheckoutTestTokens,
   purgeExpiredEmailChangeRequests,
   purgeExpiredRateLimitWindows,
   reactToPost,
@@ -539,6 +542,7 @@ import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { readJson } from './read-json.js';
 import { impersonationDeps } from './impersonation-guard.js';
 import { checkoutConsentEvidence } from './auth-network.js';
+import { clearCheckoutTestMarker, isRequestHostOrigin, requestHost } from './checkout-test-purchase-routes.js';
 import { dispatchKsefInBackground } from './ksef-dispatch.js';
 import { registerAuthenticatedMarketingRoutes } from './marketing-routes.js';
 import { registerReportRoutes } from './report-routes.js';
@@ -1077,6 +1081,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     });
     if (!purgedEmailChanges.ok) {
       deps.logger.error(`[email-change-purge] ${purgedEmailChanges.error.code}:${purgedEmailChanges.error.message}`);
+    }
+    const purgedTestTokens = await purgeExpiredCheckoutTestTokens(deps);
+    if (!purgedTestTokens.ok) {
+      deps.logger.error(`[checkout-test-token-purge] ${purgedTestTokens.error.code}`);
     }
   };
 
@@ -3014,8 +3022,17 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       });
     } else {
       deleteCookie(c, 'together_stripe_test', { path: '/' });
+      clearCheckoutTestMarker(c, deps);
     }
     return c.res;
+  });
+
+  app.post(API_PATHS.checkoutTestTokenMint, async (c) => {
+    const origin = c.req.header('origin');
+    if (origin !== undefined && !isRequestHostOrigin(c, origin)) return respond(err(forbidden('Request origin is not allowed')));
+    const parsed = checkoutTestTokenMintInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid test purchase payload')));
+    return respond(await mintCheckoutTestToken(ctxOf(c), { ...parsed.data, studioHost: requestHost(c) }, deps));
   });
 
   app.post(API_PATHS.stripeTestRemove, async (c) => respond(await removeStripeTestMode(ctxOf(c), deps)));

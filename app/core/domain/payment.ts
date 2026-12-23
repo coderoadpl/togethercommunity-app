@@ -18,6 +18,8 @@ export const checkoutSessionStatusInputSchema = z.object({
   locale: languageSchema.optional(),
 });
 
+export const CHECKOUT_MODE_CHANGED_MESSAGE = 'Checkout mode changed';
+
 export const checkoutSessionInputSchema = z.object({
   attribution: attributionSchema,
   inline: z.boolean().optional(),

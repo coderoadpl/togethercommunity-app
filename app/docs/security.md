@@ -406,7 +406,7 @@ The [route table](route-table.md) lists the class of each route.
 | Class | Answers on | Routes |
 | --- | --- | --- |
 | `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
-| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision, the [test purchase link](#test-purchases-on-a-separate-checkout-host) exchange |
 | `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
 | `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
 
@@ -459,21 +459,28 @@ On a public host:
   except the issuer host, because that check runs before the guard, and the
   six sign-in client routes answer the same way while the provider is off;
 - the request reaches every other route without its `Cookie` header, so the
-  session cookie, the impersonation cookie and the checkout test-mode cookie
-  are not seen, and every route that is not `platform` also loses its
+  session cookie, the impersonation cookie and the staff checkout test-mode
+  cookie are not seen, and every route that is not `platform` also loses its
   `Authorization` header, a `checkout` route answered on a public host
   included, so a bearer session is not seen; optional-session routes run as
-  anonymous;
+  anonymous; on a host whose surface set contains Checkout, the
+  [test-purchase marker](#test-purchases-on-a-separate-checkout-host) is the
+  one cookie that stays;
 - a `platform` route keeps `Authorization` for operator and scheduler secrets,
   and every route keeps `x-api-key`, so tenant API keys, shop management keys,
   application keys and the purchase smoke key work as on other hosts; because
   the browser credentials are already removed, their refusal of a request that
   also carries a cookie or `Authorization` does not apply there;
 - the response, an error answer included, leaves without `Set-Cookie` and
-  `set-auth-token`.
+  `set-auth-token`, except the test-purchase marker's own `Set-Cookie` on a
+  host whose surface set contains Checkout.
 
 A `checkout` route answers the same `404` on a verified custom domain whose
-surface set does not contain Checkout.
+surface set does not contain Checkout. On a verified custom domain whose surface
+set contains Studio or the member area but not Checkout, only the test-purchase
+marker is removed, from the request's `Cookie` header and, as its own
+`Set-Cookie`, from the response, and every other credential is kept in both
+directions.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
 and never reaches its handler. An `any` or `platform` route that needs the
@@ -486,6 +493,75 @@ assignment change, a verification or a removal, the process that commits it
 sees the new host classes at once; other processes see them within 60 seconds.
 In another process, a domain verified after that process filled its cache
 entry is a public host until the entry expires.
+
+### Test purchases on a separate Checkout host
+
+When Studio and Checkout are on different hosts, the staff test-mode cookie,
+which belongs only to the host where it was set, never reaches the Checkout
+host. The staff session reaches it only where it is valid there: a session
+signed in on a platform host of a multi-tenant installation is scoped to the
+platform's base domain and also
+reaches a Checkout host that is the workspace's platform subdomain, a session
+signed in on a verified custom domain is host-only, and a custom domain that
+serves Checkout without Studio or the member area receives no cookie but the
+test-purchase marker. Where the staff session reaches the Checkout host, a
+staff test-mode cookie set on that host decides the mode before the marker. A staff member starts a
+test purchase from the product editor instead. The `account` route
+`POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
+with `product:write`, refuses impersonation and every key, and mints a random
+256-bit token only where the Checkout host the workspace resolves differs from
+the Studio host the request arrived on; on a shared host, and for a request
+whose `Host` is missing or unreadable, it refuses with a `validation` error,
+and on a shared host the product editor offers no **Test purchase** button.
+The token is bound to the workspace, to the name of the Checkout host the
+workspace resolves at that moment and to the minting account. Like any
+same-origin session write, the request must come from the Studio page's own
+origin: a request whose `Origin` is not the host it arrived on is refused with
+the origin guard's `403`, whatever its credential. A verified bearer session
+without an `Origin` still mints. The token is valid for 10
+minutes and can be redeemed once. The database stores only its SHA-256 digest;
+the plain value appears in no log line, telemetry attribute or error text.
+
+The token travels in the URL fragment of the Checkout link
+(`#test_purchase_token=…`). Browsers never send a fragment to a server, so the
+token does not reach access logs, the edge, the `Referer` header or analytics.
+The web app removes the token from the address bar and history when it starts,
+before error telemetry and the router read the address, and the checkout page
+then sends it once, in the JSON body of a same-origin
+`POST /api/public/checkout/test-purchase`. A request body is acceptable for the
+same reason as a password form: it is encrypted in transit and request bodies
+are not logged.
+
+The exchange route is a `checkout` route, rate-limited like the other public
+writes, and requires an `Origin` equal to the request host. It marks the row
+redeemed in one conditional database update, so of two concurrent exchanges
+exactly one succeeds. An expired, used, unknown, malformed, other-workspace or
+other-host token and a cross-origin request all get the same `404` answer.
+
+A successful exchange sets the test-purchase marker: an encrypted, host-only
+cookie (`__Host-together_checkout_test` over HTTPS) that is `HttpOnly`,
+`SameSite=Strict` and `Path=/`, has no `Domain` and lasts one hour. It names the
+workspace, the host and the minting account and grants payment test mode for
+that workspace's checkout on that host and nothing else: it is not a session
+and signs nobody in. Every use checks again that the minting account still holds
+a staff grant. The marker and the staff test-mode cookie are both cleared when a redirect
+test checkout session is created; for an inline payment form it stays until the test payment is
+confirmed as paid, and otherwise it lapses after its hour. Without a valid marker a public host always
+runs live mode; a live purchase neither needs nor accepts the token, and a
+token cannot turn a live checkout into a test one by itself. Where Studio and
+Checkout share a host, the staff switch works as before and needs no token.
+A marker can still sit on such a host, for example one set before the
+workspace moved Checkout onto the Studio host; turning the switch off clears
+the marker too, so selecting live runs live. Every hosted single-product and
+sales-link checkout request names the mode the page displays
+(`expectedMode`); a server that resolves another mode refuses it with
+`Checkout mode changed` and creates no session, and the page reads the mode
+again. A cart request names the mode only when it is inline or names an
+inline attempt, a hosted retry after the inline form failed to start included,
+so a cart page that never went inline sends a hosted request that a server
+running the release before this one, whose cart request schema refuses unknown
+fields, still accepts; the server still accepts a request that names none.
+Stored tokens are removed by the scheduled purge one day after they expire.
 
 ## Account and delivery boundaries
 

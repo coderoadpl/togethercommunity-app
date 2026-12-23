@@ -88,8 +88,8 @@ const lockerLookups = {
   [lockerLookupCall('OUTAGE01')]: { ok: true, value: { status: 'unavailable' } },
   [lockerLookupCall('PENDING1')]: { ok: true, value: { status: 'unavailable' } },
 };
-const mapRefusalCall = 'createCheckoutSession:[{"language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"address":"Example Street 5, 00-001 Warsaw","code":"WAW01M","name":"Next to the pharmacy entrance","provider":"inpost"},"rateId":"locker"}}]';
-const typedRefusalCall = 'createCheckoutSession:[{"language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"code":"WAW02M","provider":"inpost"},"rateId":"locker"}}]';
+const mapRefusalCall = 'createCheckoutSession:[{"expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"address":"Example Street 5, 00-001 Warsaw","code":"WAW01M","name":"Next to the pharmacy entrance","provider":"inpost"},"rateId":"locker"}}]';
+const typedRefusalCall = 'createCheckoutSession:[{"expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"code":"WAW02M","provider":"inpost"},"rateId":"locker"}}]';
 const notOperatingRefusal = { ok: false, error: { code: 'validation', message: PICKUP_POINT_REJECTION_MESSAGES.not_operating, details: { pickupPointReason: 'not_operating' } } };
 const lockerCheckFixture = (pending: boolean) => {
   const fixture = fixtureFor('together-checkout-locker-check', stand, lockerMapPayment, { calls: {
@@ -126,13 +126,13 @@ const safetyOutsideEuFixture = safetyFixture('together-checkout-safety-outside-e
 const cartSafetyOutsideEuFixture = cartFixtureFor('together-cart-checkout-safety-outside-eu', { ...stand, coverUrl: standCover, compliance: outsideEuCompliance }, { shippingRates });
 const personalisationFixture = (scenario: string, condition: string | null) => fixtureFor(scenario, { ...stand, personalization: { ...engraving, condition } }, { shippingRates });
 
-const termsRefusalCall = 'createCheckoutSession:[{"language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]';
+const termsRefusalCall = 'createCheckoutSession:[{"expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]';
 const termsFallbackFixture = {
   ...fixtureFor('together-checkout-terms-fallback', stand, { shippingRates }, { calls: { [termsRefusalCall]: { ok: false, error: stripeTermsUrlMissing() } } }),
   expectedErrors: { [termsRefusalCall]: 'integration_not_configured' },
 };
 const signedInEmail = account.calls['me:[]'].value.email;
-const signedInTermsRefusalCall = `createCheckoutSession:[{"email":"${signedInEmail}","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]`;
+const signedInTermsRefusalCall = `createCheckoutSession:[{"email":"${signedInEmail}","expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]`;
 const signedInTermsFallbackFixture = {
   ...fixtureFor('together-checkout-terms-fallback-signed-in', stand, { shippingRates }, { calls: { 'me:[]': account.calls['me:[]'], [signedInTermsRefusalCall]: { ok: false, error: stripeTermsUrlMissing() } } }),
   expectedErrors: { [signedInTermsRefusalCall]: 'integration_not_configured' },

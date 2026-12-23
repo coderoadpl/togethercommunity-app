@@ -8,6 +8,7 @@ import {
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
 import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 export type RouteHostClass = 'any' | 'checkout' | 'account' | 'platform';
 type Route = Pick<RouterRoute, 'method' | 'path'>;
@@ -112,6 +113,20 @@ const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.signInClientCreate,
     API_ROUTES.signInClientRotateSecret,
     API_ROUTES.signInClientDisable,
+    API_ROUTES.signInClientActivationRequest,
+    API_ROUTES.signInClientActivationCheck,
+    API_ROUTES.platformSignInClientsPending,
+    API_ROUTES.platformSignInClientAttestHost,
+    API_ROUTES.platformSignInClientApprove,
+    API_ROUTES.platformSignInClientReject,
+    OAUTH2_ROUTES.discovery,
+    OAUTH2_ROUTES.jwks,
+    OAUTH2_ROUTES.authorize,
+    OAUTH2_ROUTES.consentRequest,
+    OAUTH2_ROUTES.consentDecision,
+    OAUTH2_ROUTES.token,
+    OAUTH2_ROUTES.userinfo,
+    OAUTH2_ROUTES.userinfoPost,
     API_ROUTES.orderChanges,
     API_ROUTES.accountEmailChangeRequest,
     API_ROUTES.orderTimeline,

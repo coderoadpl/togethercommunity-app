@@ -8628,6 +8628,25 @@ describe('API host classes across the hosts of a workspace', () => {
       else expect(cookies).toContain(sessionCookie);
     },
   );
+
+  it('answers the sign-in client activation and approval routes on account hosts only', async () => {
+    const app = buildApp(deps({ domains: hostDomains, surfaceAssignments: overrides, authenticated: true, oidcProvider: 'enabled' }));
+    expect(activationRoutes).toHaveLength(6);
+    for (const route of activationRoutes) {
+      const path = route.path.replace(':id', 'client-1');
+      const body = route.method === 'POST' ? {} : undefined;
+      const unknownAnswer = await (await send(app, hosts.storefront, route.method, '/api/zz-unregistered', body)).text();
+      for (const hostKey of ['studio', 'member', 'platformHost'] as const) {
+        const response = await send(app, hosts[hostKey], route.method, path, body);
+        expect({ route: route.path, hostKey, answer: await response.text() }).not.toEqual({ route: route.path, hostKey, answer: unknownAnswer });
+      }
+      for (const hostKey of ['main', 'storefront', 'checkout'] as const) {
+        const response = await send(app, hosts[hostKey], route.method, path, body);
+        expect({ route: route.path, hostKey, status: response.status, answer: await response.text() })
+          .toEqual({ route: route.path, hostKey, status: 404, answer: unknownAnswer });
+      }
+    }
+  });
 });
 
 describe('single-tenant mode', () => {

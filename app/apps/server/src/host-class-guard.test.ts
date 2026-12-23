@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { BETTER_AUTH_API_PATH_PATTERN, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SESSION_PATH } from '#adapters/auth/create-auth.js';
 import { API_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import type { Tenant, TenantDomain } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import { invalidateSurfaceOrigins } from '#core/server/index.js';
@@ -131,6 +132,24 @@ describe('host class guard', () => {
     expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: 'unknown' } });
     expect(seen).not.toHaveBeenCalled();
     expect((await send('studio.example.net', path)).status).toBe(200);
+  });
+
+  it('answers the sign-in provider routes on account hosts and the unknown-route answer on public hosts', async () => {
+    const { send, seen } = harness(fixture().deps);
+    for (const route of Object.values(OAUTH2_ROUTES)) {
+      seen.mockClear();
+      const path = route.path.replace(':id', 'request-1');
+      expect(routeHostClass(route.method, path)).toBe('account');
+      for (const host of ['shop.example.net', 'pay.example.net']) {
+        const response = await send(host, path, { method: route.method, headers: browserCredentials });
+        expect({ path, host, status: response.status, body: await response.json() })
+          .toEqual({ path, host, status: 404, body: { ok: false, error: { code: 'not_found', message: 'unknown' } } });
+      }
+      expect(seen).not.toHaveBeenCalled();
+      for (const host of ['start.together.test', 'studio.example.net']) {
+        expect({ path, host, status: (await send(host, path, { method: route.method })).status }).toEqual({ path, host, status: 200 });
+      }
+    }
   });
 
   it('lets account routes through on account hosts with every credential intact', async () => {

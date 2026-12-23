@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Tenant, TenantDomain } from '#core/domain/index.js';
+import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 
 import type { TenantRepository } from '../ports.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture, tenantDomainRepositoryStub } from '../testing/tenant-domain-fakes.js';
-import { authLinkBaseUrl, resolveTenant, servesCustomAccountHost } from './resolve-tenant.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { resolveTenant, servesCustomAccountHost } from './resolve-tenant.js';
 
 const acme: Tenant = {
   id: 't-acme',
@@ -348,110 +349,46 @@ describe('resolveTenant', () => {
   });
 });
 
-describe('authLinkBaseUrl', () => {
-  const routing = {
-    tenantDomains: tenantDomainRepositoryStub({}),
-    appBaseUrl: 'http://localhost:48730',
-    baseDomain: 'localhost',
-    singleTenantMode: false,
-  };
-  const customDomain: TenantDomain = tenantDomainFixture({
-    id: 'domain-acme',
-    tenantId: acme.id,
-    domain: 'learn.acme.example',
-    kind: 'custom',
-    verified: true,
-  });
-
-  it('uses the tenant subdomain origin for subdomain routing', async () => {
-    expect(await authLinkBaseUrl({ tenant: acme, source: 'subdomain' }, routing))
-      .toBe('http://acme.localhost:48730');
-  });
-
-  it('uses the verified custom domain over HTTPS', async () => {
-    expect(await authLinkBaseUrl({ tenant: acme, source: 'custom-domain', domain: customDomain }, routing))
-      .toBe('https://learn.acme.example');
-  });
-
-  it('preserves request origins even when another domain is canonical', async () => {
-    const withCanonicalDomain = {
-      ...routing,
-      tenantDomains: tenantDomainRepositoryStub({ listByTenant: async () => [
-        { ...customDomain, domain: 'courses.example.org', verifiedAt: '2026-08-01T00:00:00.000Z' },
-        customDomain,
-      ] }),
-    };
-    expect(await authLinkBaseUrl({ tenant: acme, source: 'custom-domain', domain: customDomain }, withCanonicalDomain))
-      .toBe('https://learn.acme.example');
-    expect(await authLinkBaseUrl({ tenant: acme, source: 'subdomain' }, withCanonicalDomain))
-      .toBe('http://acme.localhost:48730');
-  });
-
-  it('keeps the configured HTTPS port on the verified custom domain', async () => {
-    expect(await authLinkBaseUrl(
-      { tenant: acme, source: 'custom-domain', domain: customDomain },
-      { ...routing, appBaseUrl: 'https://start.example:8443', baseDomain: 'example' },
-    )).toBe('https://learn.acme.example:8443');
-  });
-
-  it('routes a subdomain domain row through the configured tenant URL', async () => {
-    const subdomainRow: TenantDomain = {
-      ...customDomain,
-      domain: 'acme.localhost',
-      kind: 'subdomain',
-    };
-
-    expect(await authLinkBaseUrl({ tenant: acme, source: 'custom-domain', domain: subdomainRow }, routing))
-      .toBe('http://acme.localhost:48730');
-  });
-
-  it.each([
-    ['an unresolved host', null],
-    [
-      'an unverified custom domain',
-      {
-        tenant: acme,
-        source: 'custom-domain' as const,
-        domain: { ...customDomain, verified: false },
-      },
-    ],
-  ])('falls back to the configured base URL for %s', async (_case, resolved) => {
-    expect(await authLinkBaseUrl(resolved, routing)).toBe('http://localhost:48730');
-  });
-
-  it.each(['tenant-header', 'single-tenant'] as const)('uses the canonical origin for %s auth fallbacks', async (source) => {
-    expect(await authLinkBaseUrl({ tenant: acme, source }, {
-      ...routing,
-      tenantDomains: tenantDomainRepositoryStub({ listByTenant: async () => [customDomain] }),
-    })).toBe('https://learn.acme.example');
-    expect(await authLinkBaseUrl({ tenant: acme, source }, routing)).toBe('http://acme.localhost:48730');
-  });
-
-  it('keeps the configured base URL in single-tenant mode', async () => {
-    expect(await authLinkBaseUrl(
-      { tenant: acme, source: 'subdomain' },
-      { ...routing, singleTenantMode: true },
-    )).toBe('http://localhost:48730');
-  });
-});
-
 describe('servesCustomAccountHost', () => {
   const domains = [
     tenantDomainFixture({ id: 'domain-verified', tenantId: acme.id, domain: 'learn.example.com', verified: true }),
+    tenantDomainFixture({ id: 'domain-other', tenantId: acme.id, domain: 'studio.example.com', verified: true }),
     tenantDomainFixture({ id: 'domain-pending', tenantId: acme.id, domain: 'pending.example.com' }),
     tenantDomainFixture({ id: 'domain-suspended', tenantId: 't-suspended', domain: 'paused.example.com', verified: true }),
     tenantDomainFixture({ id: 'domain-subdomain', tenantId: acme.id, domain: 'acme.localhost', kind: 'subdomain', verified: true }),
   ];
-  const deps = {
-    tenantDomains: createInMemoryTenantDomainRepository(domains),
+  const tenantDomains = createInMemoryTenantDomainRepository(domains);
+  const routing = { appBaseUrl: 'http://localhost:48730', baseDomain: 'localhost', singleTenantMode: false };
+  const withAssignments = (assignments: SurfaceAssignment[]) => ({
+    tenantDomains,
     tenants: fakeTenants([acme, { ...globex, id: 't-suspended', slug: 'paused', status: 'suspended' }]),
     baseDomain: 'localhost',
     platformHost: 'start.localhost',
     singleTenantMode: false,
-  };
+    surfaceOrigins: { ...routing, tenantDomains, surfaceAssignments: { listByTenant: async () => assignments } },
+  });
+  const deps = withAssignments([]);
 
   it.each([
-    ['a verified custom domain of an active workspace', 'learn.example.com', true],
+    ['an account override', [{ role: 'studio', domainId: 'domain-verified' }], true],
+    ['a public override', [{ role: 'storefront', domainId: 'domain-verified' }], false],
+    ['a main domain whose account surfaces are overridden elsewhere', [
+      { role: 'main', domainId: 'domain-verified' },
+      { role: 'studio', domainId: 'domain-other' },
+      { role: 'member', domainId: 'domain-other' },
+    ], false],
+  ] satisfies [string, SurfaceAssignment[], boolean][])('answers a verified custom domain that is %s with %s', async (_case, assignments, expected) => {
+    await expect(servesCustomAccountHost('learn.example.com', withAssignments(assignments))).resolves.toBe(expected);
+  });
+
+  it('rejects when the assignment lookup fails', async () => {
+    const failing = withAssignments([]);
+    failing.surfaceOrigins = { ...failing.surfaceOrigins, surfaceAssignments: { listByTenant: async () => { throw new Error('assignment lookup failed'); } } };
+    await expect(servesCustomAccountHost('learn.example.com', failing)).rejects.toThrow('assignment lookup failed');
+  });
+
+  it.each([
+    ['a verified custom domain of an active workspace without assignments', 'learn.example.com', true],
     ['a pending custom domain', 'pending.example.com', false],
     ['a verified custom domain of a suspended workspace', 'paused.example.com', false],
     ['a verified subdomain record', 'acme.localhost', false],

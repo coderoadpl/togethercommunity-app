@@ -1,7 +1,7 @@
 # Custom domains
 
 A workspace is always reachable at `<slug>.<APP_BASE_DOMAIN>`. A creator can
-additionally connect up to three of their own domains from
+additionally connect up to six of their own domains from
 **Panel → Settings → Addresses**. Only the workspace owner sees the controls;
 administrators can read the section but cannot change it.
 
@@ -49,6 +49,11 @@ surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
 | `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
 | `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
 
+The CLI calls these routes with the signed-in session of the selected
+workspace: `tenant surfaces show`, `tenant surfaces set <role> <domain>` and
+`tenant surfaces clear <role>`; see [Surface assignments](cli.md#surface-assignments)
+in the CLI guide.
+
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
 validation error.
@@ -79,7 +84,8 @@ WHERE a.tenant_id = 'tenant-acme'
   AND (d.id IS NULL OR d.tenant_id <> a.tenant_id OR d.kind <> 'custom' OR NOT d.verified);
 ```
 
-When only one role is stale, clearing that role through the route repairs it.
+When only one role is stale, clearing that role through the route repairs it:
+`pnpm --silent run cli --tenant <slug> tenant surfaces clear <role>`.
 Otherwise this statement removes the stale rows of that workspace under the
 workspace lock and appends one event per removed role:
 
@@ -100,8 +106,9 @@ FROM stale;
 COMMIT;
 ```
 
-If the removed row was `main`, assign `main` again through the route. Running
-servers see the repair within 60 seconds.
+If the removed row was `main`, assign `main` again through the route with
+`tenant surfaces set main <domain>`, and check the result with
+`tenant surfaces show`. Running servers see the repair within 60 seconds.
 
 Enrollment, subscription, support, erasure, notification and marketing emails,
 including campaign unsubscribe and double opt-in fallbacks, use this origin.
@@ -147,6 +154,56 @@ The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
 built on the same resolver, whose in-process cache keeps a workspace's
 assignments for up to 60 seconds. Read it from the command line with
 `pnpm --silent run cli public surfaces` (`--json` prints the envelope).
+
+## API on a public host
+
+A verified custom domain whose surface set contains neither Studio nor the
+Member area is a public host. The platform subdomain and every host that is not
+a verified custom domain answer every API route whatever the surface map lists
+for them. On a public host the API has no sign-in and no session:
+
+- every path under `/api/auth/` and every account route answer `404` with the
+  same body as a path that matches no route;
+- every other route runs without the request's cookies, and every route other
+  than provider webhooks and operator, scheduler and development routes also
+  without its `Authorization` header, so a signed-in browser is anonymous there;
+- no response sets a cookie or a `set-auth-token` header.
+
+The public checkout routes, public reads, machine-key routes, provider webhooks
+and scheduler routes answer on every host. On a verified custom domain, direct
+sales-link checkout and the analytics consent decision answer only when its
+surface set contains Checkout. A
+workspace without surface assignments has no public host. Host classes follow
+the 60-second surface cache above. [API host classes](security.md#api-host-classes)
+describes the classes, the credentials and the failure behaviour.
+
+## Origins on account hosts
+
+An account host is a verified custom domain that serves Studio or the Member
+area. A signed-in request is accepted only from the platform origins, the
+workspace's platform subdomain and the workspace's account hosts. The origin of
+a public host of the same workspace, such as the Storefront or Checkout
+address, is refused, also when the two are sibling subdomains of one domain
+that the browser treats as the same site. Sign-in and passkeys on a custom
+domain follow the same rule: only an account host trusts its own origin and
+gets its own passkey relying party. Session cookies stay host-only on every
+verified custom domain. Right after a verification, the server process that
+recorded it offers passkeys and sign-in on the domain at once when the domain is
+an account host, and answers `404` for every sign-in path on it otherwise.
+Another server process whose cached surfaces for the workspace predate the
+verification answers `404` for every sign-in path on the domain, and sets no
+session cookie there, for as long as that cache entry lives, up to 60 seconds; a
+server process without a cache entry for the workspace behaves like the one that
+recorded the verification. A workspace without surface assignments treats every verified
+domain as an account host. A signed-in request reads whether a domain is
+verified on each request, so the origin of a removed domain is refused at once.
+Which verified domain is an account host follows the 60-second surface cache:
+after an assignment change, another server process can keep the previous
+answer for up to 60 seconds. Sign-in also takes the verified domains from that
+cache, so another process can keep trusting a removed domain's origin for sign-in
+for up to 60 seconds.
+[Account host origins](security.md#account-host-origins) gives the exact rule
+and its limits.
 
 ## DNS mode on a self-hosted edge
 
@@ -255,8 +312,8 @@ A custom domain is a separate credential world:
   other address the browser finds no passkey and the sign-in page says that a
   passkey added on a workspace's own domain works only there. Passkeys added before
   this rule recorded their relying party stay usable and are bound at their
-  next sign-in. A domain that is pending, failing or belongs to an inactive
-  workspace offers no passkey ceremony at all;
+  next sign-in. A domain that is pending, failing, a public host or belongs
+  to an inactive workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.
@@ -381,7 +438,7 @@ writes it again.
 
 ## Limits
 
-- three custom domains per workspace;
+- six custom domains per workspace;
 - ten add attempts and sixty checks per workspace per hour;
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;
@@ -462,7 +519,9 @@ SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, doma
 ```
 
 The statement applies the first-verification policy above. Running servers see
-the approval within 60 seconds.
+the approval within 60 seconds. Change any other assignment afterwards with
+`tenant surfaces set <role> <domain>` or `tenant surfaces clear <role>`, not in
+SQL, so the role checks, the events and the cache clearing apply.
 
 Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
 in manual mode. For unrelated custom hostnames, the bundled Caddy configuration

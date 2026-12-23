@@ -1375,7 +1375,7 @@ const importTenant = async (
       for (const update of grantUpdates) {
         await tx
           .update(productGrants)
-          .set(update.patch)
+          .set({ ...update.patch, transferredFromMemberId: null })
           .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, update.id)));
       }
     });

@@ -1,10 +1,12 @@
 import {
   appError,
+  canCompleteSignInClientDnsActivation,
   createSignInClientInputSchema,
   err,
   listSignInClientsInputSchema,
   ok,
   rotateSignInClientSecretInputSchema,
+  SIGN_IN_CLIENT_DNS_ACTIVATION_HOST_MAX_LENGTH,
   signInClientCredentialSchema,
   signInClientIdSchema,
   validation,
@@ -21,6 +23,8 @@ import {
 
 import { authorizeTenant, requireDirectGrant } from '../authorize.js';
 import type { Ctx } from '../context.js';
+import { activationRefusal, checkHostChallenge, hostChallengeName, type SignInClientActivationDeps } from '../sign-in-client-activation.js';
+import { hostChallengeExpiresAt } from '../sign-in-client-activation-ports.js';
 import { ownerSessionTenant } from '../owner-session.js';
 import type { Clock, IdGenerator, SignInClientCrypto, SignInClientRepository, SignInClientWriteRefusal } from '../ports.js';
 
@@ -78,6 +82,12 @@ export const createSignInClient = async (
   if (!parsed.success) return invalidInput();
   const redirectHost = URL.parse(parsed.data.redirectUris[0] ?? '')?.hostname;
   if (redirectHost === undefined) return invalidInput();
+  if (!canCompleteSignInClientDnsActivation(redirectHost)) {
+    return err(validation(
+      `The return host is too long to publish its activation record; use at most ${String(SIGN_IN_CLIENT_DNS_ACTIVATION_HOST_MAX_LENGTH)} characters`,
+      { reason: 'host_too_long_for_dns_activation' },
+    ));
+  }
   const denied = permittedHost(deps.signInClientHosts, tenant.value, redirectHost);
   if (denied !== null) return err(denied);
 
@@ -134,4 +144,38 @@ export const disableSignInClient = async (
   if (!parsed.success) return invalidInput();
   const disabled = await deps.signInClients.disable(tenant.value, parsed.data, mutation(deps));
   return disabled.ok ? disabled : err(refusal(disabled.error));
+};
+
+export const requestSignInClientActivation = async (
+  ctx: Ctx, input: { id: string }, deps: SignInClientActivationDeps,
+): Promise<Result<{ txtName: string; txtValue: string; expiresAt: string }, AppError>> => {
+  if (!deps.providerEnabled) return err(activationRefusal('provider_disabled'));
+  const tenant = ownerTenant(ctx, authorizeTenant(ctx, 'sign-in-client:write'));
+  if (!tenant.ok) return tenant;
+  const id = signInClientIdSchema.safeParse(input.id);
+  if (!id.success) return invalidInput();
+  const txtValue = deps.hostChallengeCrypto.generateHostChallenge();
+  const requested = await deps.signInClientActivation.requestActivation(tenant.value, id.data, {
+    ...mutation(deps), actorUserId: ctx.identity.userId, allowedHosts: deps.signInClientHosts,
+    challengeHash: deps.hostChallengeCrypto.hashHostChallenge(txtValue),
+  });
+  if (!requested.ok) return err(activationRefusal(requested.error));
+  return ok({
+    txtName: hostChallengeName(requested.value.redirectHost), txtValue,
+    expiresAt: hostChallengeExpiresAt(requested.value.updatedAt),
+  });
+};
+
+export const checkSignInClientActivation = async (
+  ctx: Ctx, input: { id: string }, deps: SignInClientActivationDeps,
+): Promise<Result<SignInClientPublic, AppError>> => {
+  if (!deps.providerEnabled) return err(activationRefusal('provider_disabled'));
+  const tenant = ownerTenant(ctx, authorizeTenant(ctx, 'sign-in-client:write'));
+  if (!tenant.ok) return tenant;
+  const id = signInClientIdSchema.safeParse(input.id);
+  if (!id.success) return invalidInput();
+  const checked = await deps.signInClientActivation.checkActivation(tenant.value, id.data, {
+    clock: deps.clock, eventId: deps.ids.nextId(), actorUserId: ctx.identity.userId,
+  }, checkHostChallenge(deps));
+  return checked.ok ? checked : err(activationRefusal(checked.error));
 };

@@ -34,7 +34,7 @@ import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
 import type { SecretCrypto, ShipxConfigSnapshot, StoredShipxSecret } from '../ports.js';
 import type { ShipxShipmentRecord } from '../shipx-ports.js';
 import { createTenantSecretRepositoryFake } from '../testing/tenant-secret-fake.js';
-import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 import {
   createScriptedShipxClient,
   createShipxSettingsRepositoryFake,
@@ -189,10 +189,7 @@ const harness = (options: {
     clock,
     wait,
     ship: {
-      tenantDomains: createInMemoryTenantDomainRepository(),
-      appBaseUrl: 'https://app.together.test',
-      baseDomain: 'together.test',
-      singleTenantMode: false,
+      surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
       orderDetails: { findById },
       fulfilment: { ship },
       members: {

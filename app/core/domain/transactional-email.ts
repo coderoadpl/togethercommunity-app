@@ -6,6 +6,7 @@ import { deriveLightAccent } from './color.js';
 import type { TransactionalEmailTransport } from './email-send.js';
 import type { EmailIntegrationTransport } from './integration.js';
 import { languageOrDefault, languageSchema, type Language } from './language.js';
+import type { MemberEmailReassignmentMode } from './member-email-reassignment.js';
 import type { OrderRefundAlert } from './order-refund-job.js';
 import { currencyFractionDigits, type StaffRefundReason } from './order-staff-refund.js';
 import { currencySchema, productTypeSchema } from './product.js';
@@ -428,6 +429,26 @@ export const emailChangedNotice = (
   tenantNameHtml: escapeHtml(input.tenantName),
   maskedEmail: input.maskedEmail,
   maskedEmailHtml: escapeHtml(input.maskedEmail),
+}));
+
+export const memberMovedNotice = (
+  language: string,
+  input: { mode: MemberEmailReassignmentMode; tenantName: string; maskedEmail: string },
+): EmailMessage => emailMessageSchema.parse(messagesFor(language).memberMovedNotice.render({
+  mode: input.mode,
+  tenantName: input.tenantName,
+  tenantNameHtml: escapeHtml(input.tenantName),
+  maskedEmail: input.maskedEmail,
+  maskedEmailHtml: escapeHtml(input.maskedEmail),
+}));
+
+export const memberReceivedNotice = (
+  language: string,
+  input: { mode: MemberEmailReassignmentMode; tenantName: string },
+): EmailMessage => emailMessageSchema.parse(messagesFor(language).memberReceivedNotice.render({
+  mode: input.mode,
+  tenantName: input.tenantName,
+  tenantNameHtml: escapeHtml(input.tenantName),
 }));
 
 export const threadReply = (

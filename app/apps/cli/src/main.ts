@@ -99,6 +99,7 @@ import { invoicingSourceChangeText, withInvoicingSourceReason, workspaceInvoicin
 import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
 import { storageSourceChangeText, withStorageSourceReason, workspaceStorageSourceText } from './storage-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
+import { registerSurfaceCommands } from './surface-commands.js';
 import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
@@ -785,6 +786,11 @@ const memberBanOptionsSchema = z.object({
 const memberUnbanOptionsSchema = z.object({
   member: z.string().min(1),
 });
+const memberEmailReassignmentOptionsSchema = z.object({
+  member: z.string().min(1),
+  email: z.string().min(1),
+  reason: z.string().max(500).optional(),
+});
 
 const hmacSha256 = async (secret: string, value: string): Promise<string> => {
   const encoder = new TextEncoder();
@@ -1211,6 +1217,7 @@ const shippingSelection = (
 };
 
 const tenant = program.command('tenant').description('Tenant staff access');
+registerSurfaceCommands(tenant, cliCtx);
 
 tenant.command('list').description('Tenants you administer').action(
   withCtx(async (ctx) => {
@@ -4258,6 +4265,46 @@ member
         await ctx.api.setMemberBanned({ memberId: options.member, banned: false }),
         ctx.json,
         (data) => `unbanned member ${data.member.id}`,
+      );
+    }),
+  );
+
+member
+  .command('change-email')
+  .description('Point a member of this workspace to another email address')
+  .requiredOption('--member <id>')
+  .requiredOption('--email <email>')
+  .option('--reason <text>')
+  .action(
+    withInput(z.tuple([memberEmailReassignmentOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.changeMemberEmail({
+          memberId: options.member,
+          email: options.email,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        }),
+        ctx.json,
+        (data) => `changed the email of member ${data.memberId}`,
+      );
+    }),
+  );
+
+member
+  .command('transfer-access')
+  .description('Move every current access of a member to another email address')
+  .requiredOption('--member <id>')
+  .requiredOption('--email <email>')
+  .option('--reason <text>')
+  .action(
+    withInput(z.tuple([memberEmailReassignmentOptionsSchema]), async (ctx, [options]) => {
+      emit(
+        await ctx.api.transferMemberAccess({
+          memberId: options.member,
+          email: options.email,
+          ...(options.reason === undefined ? {} : { reason: options.reason }),
+        }),
+        ctx.json,
+        (data) => `moved ${data.movedGrants} access grant(s) from member ${data.fromMemberId} to member ${data.toMemberId}`,
       );
     }),
   );

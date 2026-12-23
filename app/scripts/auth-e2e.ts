@@ -2,10 +2,11 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { en } from '../apps/web/src/i18n/en.js';
+import { oauthEn } from '../apps/web/src/i18n/oauth.en.js';
 
 import { generate } from 'otplib';
 import pg from 'pg';
-import { chromium, type Browser, type BrowserContext, type Page, type Response, type Route } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Page, type Request, type Response, type Route } from 'playwright-core';
 import { z } from 'zod';
 
 import { AUTH_POLICY, BETTER_AUTH_SIGN_OUT_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
@@ -24,7 +25,12 @@ import {
   type AuthE2eTransport,
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
-import { API_KEY_HEADER, API_PATHS, apiKeysApplicationCreateOutputSchema, entitlementContracts } from '#core/contract/index.js';
+import { generateOidcSigningKey } from '#adapters/auth/oauth2-signing.js';
+import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { closeDb, createDb } from '#adapters/db/client.js';
+import { activateOAuthFixtureClient } from '#adapters/db/oidc-activation-test-fixtures.js';
+import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
+import { API_KEY_HEADER, API_PATHS, TENANT_HEADER, apiKeysApplicationCreateOutputSchema, entitlementContracts } from '#core/contract/index.js';
 import { DEMO_SEED_PASSWORD, SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL, SMOKE_TENANT_SLUG } from '#core/domain/index.js';
 
 import {
@@ -488,7 +494,253 @@ const installVirtualAuthenticator = async (page: Page): Promise<void> => {
   });
 };
 
-const runPasskeyPath = async (webBaseUrl: string): Promise<void> => {
+const oidcCallback = 'https://client.example/callback';
+const prepareOidcClient = async (databaseUrl: string): Promise<string> => {
+  const db = createDb('node-postgres', databaseUrl);
+  try {
+    const crypto = createSignInClientCrypto();
+    const id = crypto.generateId();
+    const at = new Date().toISOString();
+    const created = await createSignInClientRepository(db, 'localhost').create(SMOKE_TENANT_ID, {
+      id, name: 'Example client', redirectHost: 'client.example', redirectUris: [oidcCallback],
+      secretHash: crypto.hash(crypto.generateSecret()), secretExpiresAt: new Date(Date.now() + 3600000).toISOString(),
+      at, eventId: globalThis.crypto.randomUUID(),
+    });
+    assert(created.ok, 'Could not register the example OIDC client');
+    await activateOAuthFixtureClient(db, SMOKE_TENANT_ID, id, at);
+    return id;
+  } finally { await closeDb(db); }
+};
+const oidcAuthorizationUrl = async (baseUrl: string, clientId: string): Promise<string> => {
+  const verifier = crypto.randomUUID() + crypto.randomUUID();
+  const challenge = Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))).toString('base64url');
+  return `${baseUrl}/api/oauth2/authorize?${new URLSearchParams({
+    client_id: clientId, redirect_uri: oidcCallback, response_type: 'code', scope: 'openid profile email',
+    state: crypto.randomUUID(), nonce: crypto.randomUUID(), code_challenge_method: 'S256', code_challenge: challenge, prompt: 'consent',
+  })}`;
+};
+const expectRecentAuthentication = async (context: BrowserContext, origin: string): Promise<void> => {
+  const cookie = (await context.cookies(origin)).find((entry) => entry.name.endsWith('.recent_authentication'));
+  assert(cookie !== undefined, 'Recent authentication cookie was not issued');
+  assert(cookie.httpOnly && cookie.sameSite === 'Lax' && cookie.path === '/' && !cookie.secure,
+    'Recent authentication cookie attributes did not match the local HTTP policy');
+  assert(cookie.expires > Date.now() / 1000 && cookie.expires <= Date.now() / 1000 + 901,
+    'Recent authentication cookie lifetime exceeded 15 minutes');
+};
+const NO_AUTOMATIC_DECISION_WINDOW_MS = 1500;
+const isConsentDecision = (request: Request, decisionPath: string): boolean =>
+  new URL(request.url()).pathname === decisionPath && request.method() === 'POST';
+const completePasswordStepUp = async (page: Page, decision: Promise<Response>, decisionPath: string, password: string): Promise<void> => {
+  const refused = await decision;
+  assert(refused.status() === 409 && z.object({ error: z.literal('reauthentication_required') }).safeParse(await refused.json()).success,
+    'Consent without recent authentication was not refused with reauthentication_required');
+  const dialog = page.getByRole('dialog', { name: oauthEn.reauthTitle });
+  await dialog.waitFor({ state: 'visible', timeout: 15000 });
+  await dialog.getByLabel(oauthEn.password).fill(password);
+  const decisionsAfterProof: Request[] = [];
+  const recordDecision = (request: Request): void => {
+    if (isConsentDecision(request, decisionPath)) decisionsAfterProof.push(request);
+  };
+  page.on('request', recordDecision);
+  try {
+    const verified = authResponse(page, '/verify-password');
+    await dialog.getByRole('button', { name: oauthEn.verify, exact: true }).click();
+    assert((await verified).status() === 200, 'Password step-up was not accepted');
+    await expectRecentAuthentication(page.context(), new URL(page.url()).origin);
+    await page.waitForTimeout(NO_AUTOMATIC_DECISION_WINDOW_MS);
+  } finally {
+    page.off('request', recordDecision);
+  }
+  assert(new URL(page.url()).pathname === '/oauth/consent' && decisionsAfterProof.length === 0,
+    'Consent was sent after password proof without a new click');
+  await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
+};
+const completeOidcConsent = async (page: Page, authorizationUrl: string, stepUpPassword?: string): Promise<void> => {
+  await page.context().route('https://client.example/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Example client</title>' }));
+  await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+  const returnTarget = new URL(page.url());
+  assert(returnTarget.pathname === '/oauth/consent' && returnTarget.searchParams.has('request'), 'Sign-in lost the consent return target');
+  const stateResponse = await page.context().request.get(`${returnTarget.origin}/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}`);
+  assert(stateResponse.ok(), 'Browser consent request was not readable');
+  const decisionPath = `/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}/decision`;
+  const decision = page.waitForResponse((response) => isConsentDecision(response.request(), decisionPath), { timeout: 15000 });
+  await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
+  if (stepUpPassword !== undefined) await completePasswordStepUp(page, decision, decisionPath, stepUpPassword);
+  await page.waitForURL((url) => url.origin === 'https://client.example', { timeout: 15000 });
+  const callback = new URL(page.url());
+  assert(callback.pathname === '/callback' && /^tc_ac_[A-Za-z0-9_-]{43}$/u.test(callback.searchParams.get('code') ?? '')
+    && callback.searchParams.get('state') === new URL(authorizationUrl).searchParams.get('state')
+    && callback.searchParams.get('iss') === `${returnTarget.origin}/api/oauth2` && !callback.searchParams.has('error'),
+  'Consent did not redirect to the registered callback with an authorization code');
+};
+const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: string, clientId: string): Promise<void> => {
+  const browser = await launchBrowser();
+  const fixture = new pg.Client({ connectionString: databaseUrl });
+  try {
+    await fixture.connect();
+    for (const [label, verified] of [['unverified', false], ['tenantless', true]] as const) {
+      const id = crypto.randomUUID();
+      await fixture.query('INSERT INTO "user" (id, name, email, email_verified) VALUES ($1, $2, $3, $4)',
+        [id, 'Example account', `${label}@example.test`, verified]);
+      await fixture.query(`INSERT INTO account (id, account_id, provider_id, user_id, password, updated_at)
+        SELECT $1, $2, 'credential', $2, account.password, now() FROM account JOIN "user" ON "user".id = account.user_id
+        WHERE "user".email = $3 AND account.provider_id = 'credential'`, [crypto.randomUUID(), id, SMOKE_TENANT_CREATOR_EMAIL]);
+      if (!verified) await fixture.query(`INSERT INTO tenant_admins (tenant_id, id, user_id, role) VALUES ($1, $2, $3, 'admin')`, [SMOKE_TENANT_ID, crypto.randomUUID(), id]);
+    }
+    for (const mode of ['password', 'unverified', 'tenantless', 'impersonated'] as const) {
+      const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
+      await restrictBrowserToLocalRequests(context);
+      await context.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
+      try {
+        const page = await context.newPage();
+        const authorizationUrl = await oidcAuthorizationUrl(webBaseUrl, clientId);
+        await page.goto(authorizationUrl, { waitUntil: 'networkidle' });
+        await page.waitForURL((url) => url.pathname === '/login' && (url.searchParams.get('returnTo') ?? '').startsWith('/oauth/consent?'));
+        const returnTo = new URL(page.url()).searchParams.get('returnTo');
+        assert(returnTo !== null, 'Authorization did not preserve the consent return target');
+        await signInWithPassword(page, mode === 'unverified' || mode === 'tenantless' ? `${mode}@example.test` : SMOKE_TENANT_CREATOR_EMAIL, DEMO_SEED_PASSWORD);
+        if (mode === 'password') {
+          await completeOidcConsent(page, authorizationUrl);
+        } else if (mode === 'impersonated') {
+          await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+          const member = await fixture.query('SELECT id FROM members WHERE tenant_id = $1 AND email = $2', [SMOKE_TENANT_ID, SMOKE_TENANT_MEMBER_EMAIL]);
+          const memberId = z.object({ id: z.string() }).parse(member.rows[0]).id;
+          const impersonation = await context.request.post(`${webBaseUrl}${API_PATHS.impersonationStart}`, {
+            headers: { origin: webBaseUrl, [TENANT_HEADER]: SMOKE_TENANT_SLUG }, data: { memberId, reason: 'Example consent denial test' },
+          });
+          assert(impersonation.ok(), 'Could not start the example impersonated session');
+          const consentUrl = new URL(page.url());
+          const consentPath = `/api/oauth2/consent-requests/${consentUrl.searchParams.get('request')}`;
+          const response = await context.request.post(`${webBaseUrl}${consentPath}/decision`, {
+            headers: { origin: webBaseUrl }, data: { decision: 'allow' },
+          });
+          assert(response.status() === 401, 'Impersonated session was accepted for consent');
+          // The tenantless workspace-offer boot request clears the tenant-scoped impersonation cookie on this host; hold it until the consent read has been answered.
+          let releaseOffer = (): void => undefined;
+          const consentAnswered = new Promise<void>((resolve) => { releaseOffer = resolve; });
+          await page.route((url) => url.pathname === API_PATHS.publicOffer, async (route) => {
+            await consentAnswered;
+            await route.fallback();
+          });
+          const consentRead = page.waitForResponse(
+            (candidate) => new URL(candidate.url()).pathname === consentPath && candidate.request().method() === 'GET',
+            { timeout: 15000 },
+          );
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          const consentStatus = (await consentRead).status();
+          releaseOffer();
+          assert(consentStatus === 401, 'Impersonated session could read consent');
+          const signInAgain = page.getByRole('link', { name: oauthEn.signInAgain, exact: true });
+          await signInAgain.waitFor({ state: 'visible', timeout: 15000 });
+          const href = await signInAgain.getAttribute('href');
+          assert(href !== null, 'Impersonated consent denial did not offer sign-in');
+          const signInTarget = new URL(href, page.url());
+          assert(signInTarget.origin === webBaseUrl && signInTarget.pathname === '/login'
+            && signInTarget.searchParams.get('returnTo') === returnTo, 'Impersonated consent denial lost the original return target');
+          assert(await page.getByTestId('oauth-consent').count() === 0, 'Impersonated session still displayed consent');
+        } else {
+          await page.getByTestId('oauth-error').waitFor({ state: 'visible', timeout: 15000 });
+          assert(await page.getByTestId('oauth-consent').count() === 0, `${mode} account reached consent`);
+          assert((await page.getByRole('alert').textContent()) === 'access_denied', `${mode} account was not denied`);
+          if (mode === 'tenantless') {
+            assert(new URL(page.url()).pathname === '/oauth/consent', 'Tenantless sign-in did not follow its explicit return target');
+            const signedOut = await context.request.post(`${webBaseUrl}${BETTER_AUTH_SIGN_OUT_PATH}`, { headers: { origin: webBaseUrl }, data: {} });
+            assert(signedOut.ok(), 'Could not sign out the tenantless password session');
+            const beforeMagicLink = await context.request.get(`${webBaseUrl}${API_PATHS.me}`);
+            assert(beforeMagicLink.status() === 401, 'Tenantless password session remained authenticated before the magic link');
+            await page.goto(`${webBaseUrl}/login?${new URLSearchParams({ returnTo: '/platform/sign-in-clients' })}`, { waitUntil: 'networkidle' });
+            await requestMagicLink(page, 'tenantless@example.test');
+            const link = page.getByTestId('open-magic-link');
+            await link.waitFor({ state: 'visible', timeout: 15000 });
+            const href = await link.getAttribute('href');
+            assert(href !== null, 'Tenantless magic link did not reach the dev email sink');
+            await page.goto(href, { waitUntil: 'networkidle' });
+            await page.waitForURL((url) => url.pathname === '/platform/sign-in-clients', { timeout: 15000 });
+            const afterMagicLink = await context.request.get(`${webBaseUrl}${API_PATHS.me}`);
+            assert(afterMagicLink.status() === 200, 'Tenantless magic link did not create an authenticated session');
+            const me = z.object({ ok: z.literal(true), data: z.object({ email: z.string() }) }).parse(await afterMagicLink.json());
+            assert(me.data.email === 'tenantless@example.test', 'Tenantless magic link signed in the wrong account');
+            assert(await page.getByTestId('oauth-consent').count() === 0, 'Tenantless verification displayed consent');
+            console.log('auth-e2e: tenantless verified magic link follows platform sign-in-clients return target OK');
+          }
+        }
+        console.log(`auth-e2e: OIDC ${mode} consent path OK`);
+      } finally { await context.close(); }
+    }
+  } finally {
+    try { await fixture.end(); }
+    finally { await browser.close(); }
+  }
+};
+
+const prepareOidcRecentAuthenticationAccount = async (databaseUrl: string): Promise<void> => {
+  const fixture = new pg.Client({ connectionString: databaseUrl });
+  await fixture.connect();
+  try {
+    const id = crypto.randomUUID();
+    await fixture.query('INSERT INTO "user" (id, name, email, email_verified) VALUES ($1, $2, $3, true)',
+      [id, oidcRecentAuthenticationIdentity.name, oidcRecentAuthenticationIdentity.email]);
+    await fixture.query(`INSERT INTO account (id, account_id, provider_id, user_id, password, updated_at)
+      SELECT $1, $2, 'credential', $2, account.password, now() FROM account JOIN "user" ON "user".id = account.user_id
+      WHERE "user".email = $3 AND account.provider_id = 'credential'`, [crypto.randomUUID(), id, SMOKE_TENANT_CREATOR_EMAIL]);
+    await fixture.query(`INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at)
+      VALUES ($1, $2, 'google', $3, now(), now())`, [crypto.randomUUID(), oidcRecentAuthenticationIdentity.subject, id]);
+    await fixture.query(`INSERT INTO tenant_admins (tenant_id, id, user_id, role) VALUES ($1, $2, $3, 'admin')`, [SMOKE_TENANT_ID, crypto.randomUUID(), id]);
+  } finally { await fixture.end(); }
+};
+const runOidcRecentAuthenticationPaths = async (baseUrl: string, clientId: string, oneTapCredential: string): Promise<void> => {
+  const browser = await launchBrowser();
+  try {
+    for (const mode of ['magic link', 'Google OAuth', 'One Tap', 'password step-up'] as const) {
+      const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
+      await restrictBrowserToLocalRequests(context);
+      await context.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
+      try {
+        const fake = await installGoogleBrowserFake(context, {
+          clientId: googleClientId, redirectUri: `${baseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`, authorizationCode: oidcRecentAuthenticationGoogleCode,
+        });
+        const page = await context.newPage();
+        const authorizationUrl = await oidcAuthorizationUrl(baseUrl, clientId);
+        await page.goto(authorizationUrl, { waitUntil: 'networkidle' });
+        await page.waitForURL((url) => url.pathname === '/login' && (url.searchParams.get('returnTo') ?? '').startsWith('/oauth/consent?'));
+        const returnTo = new URL(page.url()).searchParams.get('returnTo');
+        assert(returnTo !== null, `${mode}: authorization did not preserve the consent return target`);
+        if (mode === 'magic link') {
+          await requestMagicLink(page, oidcRecentAuthenticationIdentity.email);
+          const link = page.getByTestId('open-magic-link');
+          await link.waitFor({ state: 'visible', timeout: 15000 });
+          const href = await link.getAttribute('href');
+          assert(href !== null, 'OIDC magic link did not reach the dev email sink');
+          await page.goto(href, { waitUntil: 'networkidle' });
+        } else if (mode === 'Google OAuth') {
+          const callback = page.waitForResponse((response) => new URL(response.url()).pathname === AUTH_GOOGLE_CALLBACK_PATH);
+          await page.getByTestId('continue-google').click();
+          assert((await callback).status() === 302, 'OIDC Google OAuth callback did not redirect');
+          assert(fake.served().authorizations === 1 && fake.failures().length === 0, 'OIDC Google OAuth did not complete through the local fake');
+        } else if (mode === 'One Tap') {
+          const oneTap = await context.request.post(`${baseUrl}${AUTH_ONE_TAP_CALLBACK_PATH}`, {
+            headers: { origin: baseUrl }, data: { idToken: oneTapCredential, callbackURL: `${baseUrl}${returnTo}` },
+          });
+          assert(oneTap.ok(), `OIDC One Tap returned HTTP ${String(oneTap.status())}`);
+          assert(!z.object({ twoFactorRedirect: z.literal(true) }).safeParse(await oneTap.json()).success, 'One Tap without two-factor authentication asked for a second factor');
+          await page.goto(`${baseUrl}${returnTo}`, { waitUntil: 'networkidle' });
+        } else {
+          await signInWithPassword(page, oidcRecentAuthenticationIdentity.email, DEMO_SEED_PASSWORD);
+          await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+          await context.clearCookies({ name: /\.recent_authentication$/u });
+        }
+        if (mode !== 'password step-up') {
+          await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+          await expectRecentAuthentication(context, baseUrl);
+        }
+        await completeOidcConsent(page, authorizationUrl, mode === 'password step-up' ? DEMO_SEED_PASSWORD : undefined);
+        console.log(`auth-e2e: OIDC ${mode} recent authentication and consent completion OK`);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+};
+
+const runPasskeyPath = async (webBaseUrl: string, oidcBaseUrl: string, oidcClientId: string): Promise<void> => {
   let browser: Browser | null = null;
   try {
     browser = await launchBrowser();
@@ -545,6 +797,29 @@ const runPasskeyPath = async (webBaseUrl: string): Promise<void> => {
     await assertNoBrowserSessionToken(await discoverablePasskeyResponse, 'browser discoverable passkey sign-in');
     await page.waitForURL('**/start', { timeout: 15000 });
     console.log('auth-e2e: identifier and discoverable passkey paths OK');
+    const signedOut = await context.request.post(`${webBaseUrl}${BETTER_AUTH_SIGN_OUT_PATH}`, { headers: { origin: webBaseUrl }, data: {} });
+    assert(signedOut.ok(), 'Could not sign out before OIDC passkey authentication');
+    await page.goto(`${oidcBaseUrl}/login?${new URLSearchParams({ returnTo: '/account' })}`, { waitUntil: 'networkidle' });
+    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, DEMO_SEED_PASSWORD);
+    await page.waitForURL((url) => url.pathname === '/account', { timeout: 15000 });
+    await page.getByRole('tab', { name: en.account.tabs.security }).click();
+    await page.getByTestId('add-passkey-open').click();
+    await page.getByTestId('passkey-name').fill('OIDC example passkey');
+    await page.getByTestId('passkey-proof-password').fill(DEMO_SEED_PASSWORD);
+    await page.getByTestId('add-passkey').click();
+    await page.getByText('OIDC example passkey', { exact: true }).waitFor({ state: 'visible', timeout: 15000 });
+    const oidcSignedOut = await context.request.post(`${oidcBaseUrl}${BETTER_AUTH_SIGN_OUT_PATH}`, { headers: { origin: oidcBaseUrl }, data: {} });
+    assert(oidcSignedOut.ok(), 'Could not sign out the OIDC passkey enrollment session');
+    await context.clearCookies({ name: /\.recent_authentication$/u });
+    const authorizationUrl = await oidcAuthorizationUrl(oidcBaseUrl, oidcClientId);
+    await page.goto(authorizationUrl, { waitUntil: 'networkidle' });
+    const oidcPasskey = authResponse(page, AUTH_PASSKEY_AUTHENTICATION_PATH);
+    await page.getByTestId('signin-passkey').click();
+    await assertNoBrowserSessionToken(await oidcPasskey, 'OIDC passkey sign-in');
+    await page.getByTestId('oauth-consent').waitFor({ state: 'visible', timeout: 15000 });
+    await expectRecentAuthentication(context, oidcBaseUrl);
+    await completeOidcConsent(page, authorizationUrl);
+    console.log('auth-e2e: OIDC passkey sign-in cookie and consent completion OK');
   } finally {
     if (browser) await browser.close();
   }
@@ -625,6 +900,8 @@ const googleClientSecret = passwordFixture('google-client');
 const googleAuthorizationCode = 'auth-e2e-authorization';
 const oauthIdentity = { subject: 'entitlement-oauth', email: 'entitlement-oauth@together.dev', name: 'OAuth Test Member' };
 const oneTapIdentity = { subject: 'entitlement-one-tap', email: 'entitlement-one-tap@together.dev', name: 'One Tap Test Member' };
+const oidcRecentAuthenticationGoogleCode = 'auth-e2e-oidc-authorization';
+const oidcRecentAuthenticationIdentity = { subject: 'oidc-recent-authentication', email: 'oidc-recent@example.test', name: 'Example account' };
 
 const magicLinkWorkspace = 'entitlement-buyer';
 const magicLinkOwnerEmail = 'entitlement-buyer-owner@together.dev';
@@ -949,6 +1226,7 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
 
 const startedAt = Date.now();
 let server: ChildProcess | null = null;
+let oidcServer: ChildProcess | null = null;
 let databaseCreated = false;
 let webDirCreated = false;
 try {
@@ -957,6 +1235,7 @@ try {
   databaseCreated = true;
   await migrateAndSeed(e2eDatabaseUrl);
   await removeRedundantSeededSubdomain(e2eDatabaseUrl);
+  const oidcClientId = await prepareOidcClient(e2eDatabaseUrl);
   if (!entitlementProofOnly) {
     await prepareWelcomePurchases(e2eDatabaseUrl);
     await prepareAttributionPurchase(e2eDatabaseUrl);
@@ -1015,7 +1294,27 @@ try {
     await runSignedOutDownloadReturn(studioBaseUrl, launchBrowser);
     await runCheckoutAnalyticsNavigation(studioBaseUrl, launchBrowser);
     await runFurgonetkaCheckoutNavigation(webBaseUrl, launchBrowser);
-    await runPasskeyPath(webBaseUrl);
+    const oidcPort = await ephemeralPort();
+    const oidcBaseUrl = `http://localhost:${oidcPort}`;
+    await prepareOidcRecentAuthenticationAccount(e2eDatabaseUrl);
+    oidcServer = await bootServer({
+      port: oidcPort, healthUrl: `${oidcBaseUrl}/api/health`, entry: GOOGLE_FAKE_SERVER_ENTRY,
+      env: {
+        DATABASE_URL: e2eDatabaseUrl, APP_BASE_URL: oidcBaseUrl, APP_BASE_DOMAIN: undefined,
+        WEB_DIST_DIR: webDistPath, AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true', EMAIL_PROVIDER: 'dev', SIMULATED_PAYMENTS: 'true',
+        AUTH_TRUSTED_PROXY_HEADER: E2E_CLIENT_ADDRESS_HEADER, OIDC_PROVIDER: 'enabled',
+        OIDC_SIGNING_KEYS: JSON.stringify([await generateOidcSigningKey()]), SIGN_IN_CLIENT_HOSTS: `${SMOKE_TENANT_ID}=client.example`,
+        GOOGLE_CLIENT_ID: googleClientId, GOOGLE_CLIENT_SECRET: googleClientSecret,
+        ...googleFakeEnv({
+          clientId: googleClientId, clientSecret: googleClientSecret, redirectUri: `${oidcBaseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`,
+          jwk: signer.jwk, idTokensByCode: { [oidcRecentAuthenticationGoogleCode]: signer.idToken(oidcRecentAuthenticationIdentity) },
+        }),
+      },
+    });
+    await runOidcPasswordAndDeniedPaths(oidcBaseUrl, e2eDatabaseUrl, oidcClientId);
+    await runOidcRecentAuthenticationPaths(oidcBaseUrl, oidcClientId, signer.idToken(oidcRecentAuthenticationIdentity));
+    assert(!readServerOutput(oidcServer).includes(GOOGLE_FAKE_FAILURE_MARKER), 'The local Google adapter rejected an unexpected OIDC server request');
+    await runPasskeyPath(webBaseUrl, oidcBaseUrl, oidcClientId);
     await runPasswordChangeSessionsPath(webBaseUrl);
     await runEmailChangePath({
       webBaseUrl, foreignBaseUrl: studioBaseUrl, databaseUrl: e2eDatabaseUrl, launchBrowser, clientHeaders: nextClientHeaders,
@@ -1029,6 +1328,7 @@ try {
   console.error(`\nauth-e2e: FAIL\n${message}`);
   process.exitCode = 1;
 } finally {
+  if (oidcServer) await killServer(oidcServer);
   if (server) await killServer(server);
   if (webDirCreated) rmSync(webDistDir, { recursive: true, force: true });
   if (databaseCreated) await dropDatabase(baseDatabaseUrl);

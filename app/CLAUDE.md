@@ -24,7 +24,7 @@ Before proposing or adding a shop or e-commerce feature, read
 
 Before building per-surface domains, host isolation or the built-in storefront,
 read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
-decisions D1–D11 of the
+decisions D1–D11 and the proposed D12 of the
 [PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
 separately deployed storefronts with the Phase 6 closure criterion, and the
 questions still open. The owner approves it on the pull request that promotes
@@ -317,6 +317,19 @@ session operations, as described in [Sign-in clients](docs/sign-in-clients.md).
 This scope decision is not approval of any commit, merge, or deployment. It does
 not authorize live credential issuance, host-control claims, activation, or use
 of the client credential for authentication.
+
+OIDC provider ([owner decision of 2026-12-17 for PR #633](https://github.com/coderoadpl/togethercommunity-app/pull/633#issuecomment-7812455628)):
+the approved scope is the dormant provider, client activation with host-control
+domain proof, the platform approval queue and client-secret authentication at
+the token endpoint, as described in [OIDC provider](docs/oidc-provider.md). Everything is behind
+`OIDC_PROVIDER=disabled`, the default, which answers 404 on every OAuth route.
+Risk accepted by the owner: the release carries a new identity-provider
+credential surface (authorization, token and userinfo routes that sign ID
+tokens for Together accounts) and the `platform:sign-in-client:activate`
+capability, both unreachable while the provider stays disabled. This scope
+decision is not approval of any deployment. It does not authorize enabling the
+provider in any deployment, issuing live client credentials or activating a
+client; each needs the owner's separate dated decision recorded here.
 
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.

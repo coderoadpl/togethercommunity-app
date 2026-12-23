@@ -98,6 +98,9 @@ interface Hoisted {
   deleteProductDraft: ReturnType<typeof vi.fn>;
   listProducts: ReturnType<typeof vi.fn>;
   getProductStock: ReturnType<typeof vi.fn>;
+  getSurfaceAssignments: ReturnType<typeof vi.fn>;
+  setSurfaceAssignment: ReturnType<typeof vi.fn>;
+  clearSurfaceAssignment: ReturnType<typeof vi.fn>;
   publicOffer: ReturnType<typeof vi.fn>;
   publicSurfaces: ReturnType<typeof vi.fn>;
   enableProductStock: ReturnType<typeof vi.fn>;
@@ -113,6 +116,8 @@ interface Hoisted {
   updateCourse: ReturnType<typeof vi.fn>;
   configureStorage: ReturnType<typeof vi.fn>;
   requestAccountEmailChange: ReturnType<typeof vi.fn>;
+  changeMemberEmail: ReturnType<typeof vi.fn>;
+  transferMemberAccess: ReturnType<typeof vi.fn>;
   confirmAccountEmailChange: ReturnType<typeof vi.fn>;
   changePassword: ReturnType<typeof vi.fn>;
   requestPasswordReset: ReturnType<typeof vi.fn>;
@@ -239,6 +244,9 @@ const h = vi.hoisted(
     deleteProductDraft: vi.fn(),
     listProducts: vi.fn(),
     getProductStock: vi.fn(),
+    getSurfaceAssignments: vi.fn(),
+    setSurfaceAssignment: vi.fn(),
+    clearSurfaceAssignment: vi.fn(),
     publicOffer: vi.fn(),
     publicSurfaces: vi.fn(),
     enableProductStock: vi.fn(),
@@ -254,6 +262,8 @@ const h = vi.hoisted(
     updateCourse: vi.fn(),
     configureStorage: vi.fn(),
     requestAccountEmailChange: vi.fn(),
+    changeMemberEmail: vi.fn(),
+    transferMemberAccess: vi.fn(),
     confirmAccountEmailChange: vi.fn(),
     changePassword: vi.fn(),
     requestPasswordReset: vi.fn(),
@@ -415,6 +425,9 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     deleteProductDraft: h.deleteProductDraft,
     listProducts: h.listProducts,
     getProductStock: h.getProductStock,
+    getSurfaceAssignments: h.getSurfaceAssignments,
+    setSurfaceAssignment: h.setSurfaceAssignment,
+    clearSurfaceAssignment: h.clearSurfaceAssignment,
     publicOffer: h.publicOffer,
     publicSurfaces: h.publicSurfaces,
     enableProductStock: h.enableProductStock,
@@ -446,6 +459,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
     requestAccountEmailChange: h.requestAccountEmailChange,
+    changeMemberEmail: h.changeMemberEmail,
+    transferMemberAccess: h.transferMemberAccess,
     confirmAccountEmailChange: h.confirmAccountEmailChange,
     configureStripe: h.configureStripe,
     getWorkspacePaymentSources: h.getWorkspacePaymentSources,
@@ -603,6 +618,10 @@ beforeEach(() => {
   }));
   h.requestAccountEmailChange.mockReset();
   h.requestAccountEmailChange.mockResolvedValue(ok({ requested: true }));
+  h.changeMemberEmail.mockReset();
+  h.changeMemberEmail.mockResolvedValue(ok({ memberId: 'member-a' }));
+  h.transferMemberAccess.mockReset();
+  h.transferMemberAccess.mockResolvedValue(ok({ fromMemberId: 'member-a', toMemberId: 'member-b', createdMember: false, movedGrants: 2 }));
   h.confirmAccountEmailChange.mockReset();
   h.confirmAccountEmailChange.mockResolvedValue(ok({ changed: true, signInRequired: true }));
   h.signOut.mockReset();
@@ -1126,6 +1145,41 @@ describe('change-email', () => {
 
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'invalid_credentials' } });
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.invalid_credentials);
+  });
+});
+
+describe('member change-email and transfer-access', () => {
+  it('changes the member address with the reason and prints the member id', async () => {
+    await run('member', 'change-email', '--member', 'member-a', '--email', 'next@example.test', '--reason', 'Typo in the address');
+
+    expect(h.changeMemberEmail).toHaveBeenCalledExactlyOnceWith({ memberId: 'member-a', email: 'next@example.test', reason: 'Typo in the address' });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('changed the email of member member-a');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('transfers access without a reason and reports the moved grants', async () => {
+    await run('--json', 'member', 'transfer-access', '--member', 'member-a', '--email', 'next@example.test');
+
+    expect(h.transferMemberAccess).toHaveBeenCalledExactlyOnceWith({ memberId: 'member-a', email: 'next@example.test' });
+    expect(soleJson()).toEqual({ ok: true, data: { fromMemberId: 'member-a', toMemberId: 'member-b', createdMember: false, movedGrants: 2 } });
+  });
+
+  it('keeps the refusal reason of a taken address in the envelope', async () => {
+    h.changeMemberEmail.mockResolvedValue(err(appError('member_email_exists', 'A member with this email already exists in this tenant')));
+
+    await run('--json', 'member', 'change-email', '--member', 'member-a', '--email', 'taken@example.test');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'member_email_exists' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.member_email_exists);
+  });
+
+  it('keeps the refusal reason of a receiving member that already holds the access', async () => {
+    h.transferMemberAccess.mockResolvedValue(err(appError('conflict', 'The receiving member already holds access to a moved product', { reason: 'recipient_access' })));
+
+    await run('--json', 'member', 'transfer-access', '--member', 'member-a', '--email', 'holder@example.test');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'recipient_access' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
   });
 });
 
@@ -2609,6 +2663,122 @@ describe('product stock CLI', () => {
     const output = String(logSpy.mock.calls[0]?.[0]);
     expect(output).toContain('- Poster  4900 PLN  [published]  {2 available · 3 on hand · 1 reserved · low}  (poster)');
     expect(output).toContain('- Course  9900 PLN  [published]  (course)');
+  });
+});
+
+describe('tenant surfaces CLI', () => {
+  const platform = 'https://acme.example.org';
+  const view = (assigned: Partial<Record<'main' | 'studio' | 'member' | 'storefront' | 'checkout', string>>) => ({
+    surfaces: {
+      assignments: (['main', 'studio', 'member', 'storefront', 'checkout'] as const).map((role) => ({ role, domain: assigned[role] ?? null })),
+      origins: (['studio', 'member', 'storefront', 'checkout'] as const).map((surface) => {
+        const host = assigned[surface] ?? assigned.main;
+        return { surface, origin: host === undefined ? platform : `https://${host}` };
+      }),
+    },
+  });
+  const unavailableDomain = appError('validation', 'Surface assignments require a verified custom domain of this workspace');
+  const missingCapability = appError('forbidden', 'Missing capability');
+
+  beforeEach(() => {
+    h.getSurfaceAssignments.mockReset().mockResolvedValue(ok(view({})));
+    h.setSurfaceAssignment.mockReset().mockResolvedValue(ok(view({})));
+    h.clearSurfaceAssignment.mockReset().mockResolvedValue(ok(view({})));
+  });
+
+  it('shows every role and every resolved origin in one envelope', async () => {
+    h.getSurfaceAssignments.mockResolvedValueOnce(ok(view({ main: 'example.net', checkout: 'shop.example.net' })));
+    await run('--json', 'tenant', 'surfaces', 'show');
+    expect(h.getSurfaceAssignments).toHaveBeenCalledTimes(1);
+    expect(soleJson()).toEqual({ ok: true, data: view({ main: 'example.net', checkout: 'shop.example.net' }) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('prints one line per role and per surface without --json', async () => {
+    h.getSurfaceAssignments.mockResolvedValueOnce(ok(view({ main: 'example.net', checkout: 'shop.example.net' })));
+    await run('tenant', 'surfaces', 'show');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith([
+      'main\texample.net', 'studio\t-', 'member\t-', 'storefront\t-', 'checkout\tshop.example.net',
+      'studio\thttps://example.net', 'member\thttps://example.net', 'storefront\thttps://example.net', 'checkout\thttps://shop.example.net',
+    ].join('\n'));
+  });
+
+  it.each([
+    ['a caller outside the workspace', appError('forbidden', 'Missing capability'), 'forbidden'],
+    ['a caller without a session', appError('unauthorized', 'Authentication required'), 'unauthorized'],
+  ] as const)('show returns the taxonomy exit code for %s', async (_case, error, code) => {
+    h.getSurfaceAssignments.mockResolvedValueOnce(err(error));
+    await run('--json', 'tenant', 'surfaces', 'show');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE[code]);
+  });
+
+  it('show refuses extra arguments before calling the server', async () => {
+    await run('--json', 'tenant', 'surfaces', 'show', 'main');
+    expect(h.getSurfaceAssignments).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
+  it('set sends the role and the domain and prints the new map', async () => {
+    h.setSurfaceAssignment.mockResolvedValueOnce(ok(view({ checkout: 'shop.example.net' })));
+    await run('--json', 'tenant', 'surfaces', 'set', 'checkout', 'shop.example.net');
+    expect(h.setSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'checkout', domain: 'shop.example.net' });
+    expect(soleJson()).toEqual({ ok: true, data: view({ checkout: 'shop.example.net' }) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    ['set', ['set', 'everything', 'shop.example.net']],
+    ['clear', ['clear', 'panel']],
+  ] as const)('%s returns exit 2 for an unknown role without calling the server', async (_command, args) => {
+    await run('--json', 'tenant', 'surfaces', ...args);
+    expect(h.setSurfaceAssignment).not.toHaveBeenCalled();
+    expect(h.clearSurfaceAssignment).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('main, studio, member, storefront, checkout') } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
+  it.each([
+    ['a domain that is not a verified custom domain of the workspace', 'pending.example.net', unavailableDomain],
+    ['a domain of another workspace', 'other.example.org', unavailableDomain],
+    ['a caller without the capability', 'shop.example.net', missingCapability],
+  ] as const)('set returns the taxonomy exit code for %s', async (_case, domain, error) => {
+    h.setSurfaceAssignment.mockResolvedValueOnce(err(error));
+    await run('--json', 'tenant', 'surfaces', 'set', 'storefront', domain);
+    expect(h.setSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'storefront', domain });
+    expect(soleJson()).toEqual({ ok: false, error: { code: error.code, message: error.message } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE[error.code]);
+  });
+
+  it('set writes the refusal to stderr without --json', async () => {
+    h.setSurfaceAssignment.mockResolvedValueOnce(err(unavailableDomain));
+    await run('tenant', 'surfaces', 'set', 'storefront', 'pending.example.net');
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
+  it('clear sends the role and prints the map after the fallback', async () => {
+    h.clearSurfaceAssignment.mockResolvedValueOnce(ok(view({ main: 'example.net' })));
+    await run('--json', 'tenant', 'surfaces', 'clear', 'checkout');
+    expect(h.clearSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'checkout' });
+    expect(soleJson()).toEqual({ ok: true, data: view({ main: 'example.net' }) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('clear returns exit 0 and the unchanged map for a role that has no assignment', async () => {
+    await run('--json', 'tenant', 'surfaces', 'clear', 'studio');
+    expect(h.clearSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'studio' });
+    expect(soleJson()).toEqual({ ok: true, data: view({}) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('clear returns exit 4 for a caller without the capability', async () => {
+    h.clearSurfaceAssignment.mockResolvedValueOnce(err(missingCapability));
+    await run('--json', 'tenant', 'surfaces', 'clear', 'main');
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'forbidden', message: 'Missing capability' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.forbidden);
   });
 });
 

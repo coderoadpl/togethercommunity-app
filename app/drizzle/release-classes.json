@@ -1,4 +1,7 @@
 {
+  "0211_tenant_audit_related_member.sql": {
+    "class": "additive-safe"
+  },
   "0208_passkey_rp_id.sql": {
     "class": "additive-safe"
   },
@@ -742,6 +745,9 @@
     "class": "unknown-needs-review"
   },
   "0209_surface_main_first_verified.sql": {
+    "class": "unknown-needs-review"
+  },
+  "0210_oidc_provider.sql": {
     "class": "unknown-needs-review"
   }
 }

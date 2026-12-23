@@ -3,6 +3,8 @@ import type { MarketingOutboxPayload } from '#core/domain/marketing-outbox.js';
 import { sql } from 'drizzle-orm';
 import { bigint, bigserial, boolean, check, doublePrecision, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 
+import { PLATFORM_AUDIT_ACTIONS } from '#core/domain/platform-data-reset.js';
+
 import { DEFAULT_LANGUAGE, DEFAULT_SHIPX_COURIER_SENDING_METHOD, DEFAULT_SHIPX_LOCKER_SENDING_METHOD, SHIPX_COURIER_SENDING_METHODS, SHIPX_LOCKER_SENDING_METHODS } from '#core/domain/index.js';
 
 import { user } from './auth-schema.js';
@@ -1116,6 +1118,7 @@ export const productGrants = pgTable(
     expiresAt: text('expires_at'),
     legacyId: text('legacy_id'),
     eventRevision: integer('event_revision').notNull().default(0),
+    transferredFromMemberId: text('transferred_from_member_id'),
     createdAt: text('created_at').notNull(),
   },
   (table) => [
@@ -2688,11 +2691,14 @@ export const tenantAuditEvents = pgTable(
         'organization.linked',
         'organization.unlinked',
         'config_source.changed',
+        'member.email_changed',
+        'member.access_transferred',
       ],
     }).notNull(),
     actorUserId: text('actor_user_id').notNull(),
     actorEmail: text('actor_email').notNull(),
     subjectMemberId: text('subject_member_id'),
+    relatedMemberId: text('related_member_id'),
     reason: text('reason'),
     at: text('at').notNull(),
   },
@@ -2703,9 +2709,7 @@ export const platformAuditEvents = pgTable(
   'platform_audit_events',
   {
     id: text('id').primaryKey(),
-    action: text('action', {
-      enum: ['platform:data-reset', 'reseed-acme', 'sanitize-staging-secrets', 'erasure-backfill'],
-    }).notNull(),
+    action: text('action', { enum: PLATFORM_AUDIT_ACTIONS }).notNull(),
     actorUserId: text('actor_user_id').notNull(),
     actorEmail: text('actor_email').notNull(),
     environment: text('environment').notNull(),

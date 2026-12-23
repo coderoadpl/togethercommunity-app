@@ -62,7 +62,8 @@ import { readCheckoutInvoiceRequest } from '../checkout-consent-capture.js';
 import { serializeErrorChain, webhookLogIdentifier } from '../log-safety.js';
 import type { AdmittedStripeWebhookSource } from './stripe-webhook-source.js';
 import { recordFulfilledCheckoutConsents, type FulfilledCheckoutConsentDeps } from './fulfilled-checkout-consents.js';
-import { resolveTenantOrigin } from '../tenant-url.js';
+import { surfaceOriginsReadingFrom, surfaceUrl } from '../surface-links.js';
+import { resolveSurfaceOrigin } from '../surface-origin.js';
 import { ensureMember } from './ensure-member.js';
 import { fulfillEnrollment, queueCheckoutConfirmation, type FulfillEnrollmentDeps } from './fulfill-enrollment.js';
 import { tenantStaffRecipients } from './tenant-staff-recipients.js';
@@ -206,7 +207,7 @@ const enqueueSubscriptionNotice = async (
     deps.tenants.findSettings(tenant.id),
   ]);
   if (member === null || member.deletedAt !== null || product === null) return ok(false);
-  const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
+  const tenantBaseUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   const branding = settings === null ? undefined : emailBrandingFrom(settings, tenantBaseUrl);
   const language = resolveEmailLanguage(member.language, settings?.defaultLanguage);
   const payload =
@@ -228,7 +229,7 @@ const enqueueSubscriptionNotice = async (
           tenantName: tenant.name,
           productTitle: product.title,
           accessEndsAt,
-          offerUrl: tenantBaseUrl,
+          offerUrl: await surfaceUrl(tenant, 'storefront', '/', deps.surfaceOrigins),
           ...(branding === undefined ? {} : { branding }),
         };
   const queued = await deps.emailOutbox.enqueue({
@@ -494,14 +495,15 @@ const outOfStockProductIds = async (
 const enqueueSoldOutRefundEmail = async (
   tenant: Tenant,
   order: Order,
-  input: { buyerEmail: string; buyerLanguage: string | null; productTitles: string[]; tenantOrigin: string; now: string },
+  input: { buyerEmail: string; buyerLanguage: string | null; productTitles: string[]; now: string },
   deps: CheckoutCompletionDeps,
 ): Promise<Result<unknown, AppError>> => {
   const [member, settings] = await Promise.all([
     deps.members.findById(tenant.id, order.memberId),
     deps.tenants.findSettings(tenant.id),
   ]);
-  const shopUrl = `${input.tenantOrigin}/`;
+  const shopUrl = await surfaceUrl(tenant, 'storefront', '/', deps.surfaceOrigins);
+  const memberUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   return deps.emailOutbox.enqueue({
     id: `order-sold-out-refund:${tenant.id}:${order.id}`,
     tenantId: tenant.id,
@@ -516,7 +518,7 @@ const enqueueSoldOutRefundEmail = async (
       currency: order.currency,
       productTitles: input.productTitles,
       shopUrl,
-      ...(settings === null ? {} : { branding: emailBrandingFrom(settings, shopUrl) }),
+      ...(settings === null ? {} : { branding: emailBrandingFrom(settings, memberUrl) }),
     },
     now: input.now,
     onConflict: 'keep-existing',
@@ -535,9 +537,8 @@ const recordOutOfStockCancellation = async (
   deps.logger.warn(`[stock] out of stock tenant=${tenant.id} order=${order.id} products=${input.shortProductIds.join(',')} refund=${job === null ? 'none' : job.idempotencyKey}`);
   const recipients = deps.tenantAccess === undefined ? [] : await tenantStaffRecipients(tenant.id, { tenants: deps.tenants, tenantAccess: deps.tenantAccess });
   const productTitles = await Promise.all(input.shortProductIds.map(async (productId) => (await deps.products.findById(tenant.id, productId))?.title ?? productId));
-  const tenantOrigin = await resolveTenantOrigin(tenant, deps);
-  const orderUrl = `${tenantOrigin}/panel/sales/${encodeURIComponent(order.id)}`;
-  const buyerQueued = await enqueueSoldOutRefundEmail(tenant, order, { ...input, productTitles, tenantOrigin, now }, deps);
+  const orderUrl = await surfaceUrl(tenant, 'studio', `/panel/sales/${encodeURIComponent(order.id)}`, deps.surfaceOrigins);
+  const buyerQueued = await enqueueSoldOutRefundEmail(tenant, order, { ...input, productTitles, now }, deps);
   if (!buyerQueued.ok) return buyerQueued;
   for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({
@@ -918,6 +919,34 @@ const applyInvoiceEvent = async (
   return ok({ processed: true });
 };
 
+const subscriptionRetainsAccess = async (
+  tenant: Tenant,
+  order: Order,
+  productId: string,
+  remainingOrders: readonly Order[],
+  deps: StripeWebhookDeps,
+): Promise<boolean> => {
+  const providerSubscriptionIds = new Set(
+    remainingOrders
+      .filter((candidate) => candidate.mode === order.mode)
+      .map((candidate) => candidate.providerObjectIds['subscription'])
+      .filter((id): id is string => id !== undefined),
+  );
+  for (const providerSubscriptionId of providerSubscriptionIds) {
+    const [latest, subscription] = await Promise.all([
+      deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
+      deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
+    ]);
+    if (
+      latest !== null && latest.mode === order.mode && subscription?.mode === order.mode &&
+      ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
+      subscription?.productId === productId &&
+      subscription.currentPeriodEnd >= deps.clock.nowIso()
+    ) return true;
+  }
+  return false;
+};
+
 const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWebhookDeps): Promise<void> => {
   const refundedProductIds = order.lines === undefined ? [order.productId] : productLines(order.lines).filter((line) => line.productType !== 'physical').map((line) => line.productId);
   for (const productId of refundedProductIds) {
@@ -926,34 +955,19 @@ const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWe
       order.memberId,
       productId,
     );
-    let remainingAccess = remainingOrders.some((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time');
-    if (!remainingAccess) {
-      const providerSubscriptionIds = new Set(
-        remainingOrders
-          .filter((candidate) => candidate.mode === order.mode)
-          .map((candidate) => candidate.providerObjectIds['subscription'])
-          .filter((id): id is string => id !== undefined),
-      );
-      for (const providerSubscriptionId of providerSubscriptionIds) {
-        const [latest, subscription] = await Promise.all([
-          deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
-          deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
-        ]);
-        if (
-          latest !== null && latest.mode === order.mode && subscription?.mode === order.mode &&
-          ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
-          subscription?.productId === productId &&
-          subscription.currentPeriodEnd >= deps.clock.nowIso()
-        ) {
-          remainingAccess = true;
-          break;
-        }
-      }
-    }
-    if (!remainingAccess) {
-      const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
-      if (grant) await deps.grants.revokeGrant(tenant.id, grant.id, deps.clock.nowIso());
-    }
+    const paidOnce = remainingOrders.filter((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time').length;
+    const funded = paidOnce + (await subscriptionRetainsAccess(tenant, order, productId, remainingOrders, deps) ? 1 : 0);
+    const at = deps.clock.nowIso();
+    const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
+    const ownAccess = grant !== null && (grant.expiresAt === null || grant.expiresAt > at) ? 1 : 0;
+    if (funded === 0 && grant !== null) await deps.grants.revokeGrant(tenant.id, grant.id, at);
+    await deps.paymentRefunds.revokeTransferredAccess(tenant.id, {
+      originMemberId: order.memberId,
+      productId,
+      mode: order.mode,
+      at,
+      keep: Math.max(0, funded - ownAccess),
+    });
   }
 };
 
@@ -982,8 +996,8 @@ const queueExternalRefundStockReview = async (
     deps.logger.warn(`[order-refund] external refund review has no recipient tenant=${tenant.id} order=${order.id} event=${webhookLogIdentifier(eventId)}`);
     return ok(false);
   }
-  const origin = await resolveTenantOrigin(tenant, { ...deps, tenantDomains: readers.tenantDomains });
-  const orderUrl = `${origin}/panel/sales/${encodeURIComponent(order.id)}`;
+  const origins = surfaceOriginsReadingFrom(deps.surfaceOrigins, deps.externalRefundReviewReaders);
+  const orderUrl = await surfaceUrl(tenant, 'studio', `/panel/sales/${encodeURIComponent(order.id)}`, origins);
   const now = deps.clock.nowIso();
   for (const recipient of recipients) {
     const queued = await deps.emailOutbox.enqueue({
@@ -1253,7 +1267,7 @@ const processCheckoutConsent = async (
         capture: {
           termsAccepted: true, termsUrl: direct.metadata.termsUrl, privacyUrl: direct.metadata.privacyUrl,
           selectedDefinitionIds: [], attachedDefinitionIds: [], collectedAt: deps.clock.nowIso(),
-          confirmationBaseUrl: await resolveTenantOrigin(tenant, deps),
+          confirmationBaseUrl: await resolveSurfaceOrigin(tenant, 'member', deps.surfaceOrigins),
           ...(direct.billing == null ? {} : { billing: direct.billing }),
         },
       });
@@ -1481,7 +1495,9 @@ export const fulfillStripeWebhook = async (
             memberEmail: job.email, language: null, checkoutConsentCaptureId: job.captureId,
           },
         },
-      }, { id: job.orderId, productId: job.productId }, { ...deps, ...transaction.webhookReads }, transaction);
+      }, { id: job.orderId, productId: job.productId }, {
+        ...deps, ...transaction.webhookReads, surfaceOrigins: surfaceOriginsReadingFrom(deps.surfaceOrigins, transaction.webhookReads),
+      }, transaction);
       if (!consent.ok) return consent;
       if (consent.value.pendingConsent === null) {
         await transaction.checkoutConsentJobs.complete(tenant.id, job.checkoutSessionId, deps.clock.nowIso());
@@ -1503,7 +1519,10 @@ export const fulfillStripeWebhook = async (
 
   const applyEvent = (settledCancellation?: PaymentAdjustmentCancellation) =>
     async (transactionDeps: PaymentTransactionDeps) => {
-      const branchDeps = { ...deps, ...transactionDeps.webhookReads, ...transactionDeps };
+      const branchDeps = {
+        ...deps, ...transactionDeps.webhookReads, ...transactionDeps,
+        surfaceOrigins: surfaceOriginsReadingFrom(deps.surfaceOrigins, transactionDeps.webhookReads),
+      };
       if (event.mode === 'test' && event.checkoutSession !== null && event.objectId !== null
         && await transactionDeps.purchaseSmoke?.hasCheckout(tenant.id, event.objectId)
         && (event.checkoutSession.email ?? event.checkoutSession.metadata.memberEmail) !== SMOKE_TENANT_MEMBER_EMAIL) {

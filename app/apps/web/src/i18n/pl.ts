@@ -2942,7 +2942,7 @@ export const pl: Messages = {
     unnamedPasskey: 'Klucz dostępu bez nazwy',
     passkeyAddedAt: ({ date }) => format('Dodano {date}', { date }),
     passkeyUnusable: 'Już nie działa',
-    passkeyUnusableHint: 'Został dodany pod adresem, który nie służy już do logowania, więc nie zaloguje Cię ponownie. Możesz go tylko usunąć.',
+    passkeyUnusableHint: 'Ten klucz dostępu już nie działa i nie zaloguje Cię. Możesz go tylko usunąć.',
     addingPasskey: 'Dodawanie klucza…',
     addPasskey: 'Dodaj klucz dostępu',
     passkeyAdded: 'Klucz dostępu został dodany.',

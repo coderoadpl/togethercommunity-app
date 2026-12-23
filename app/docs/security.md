@@ -366,8 +366,9 @@ cookie (`__Host-together_checkout_test` over HTTPS) that is `HttpOnly`,
 workspace, the host and the minting account and grants payment test mode for
 that workspace's checkout on that host and nothing else: it is not a session
 and signs nobody in. Every use checks again that the minting account still holds
-a staff grant, and the marker is cleared once a test checkout session is
-created or the test order is paid. Without a valid marker a public host always
+a staff grant. The marker is cleared when a redirect test checkout session is
+created; for an inline payment form it stays until the test payment is
+confirmed as paid, and otherwise it lapses after its hour. Without a valid marker a public host always
 runs live mode; a live purchase neither needs nor accepts the token, and a
 token cannot turn a live checkout into a test one by itself. Where Studio and
 Checkout share a host, the staff switch works as before and needs no token.

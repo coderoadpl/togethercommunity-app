@@ -340,6 +340,7 @@ it('documents the single-use test purchase token for a separate Checkout host', 
   expect(security).toContain('The token travels in the URL fragment of the Checkout link');
   expect(security).toContain('A request body is acceptable for the same reason as a password form');
   expect(security).toContain('so of two concurrent exchanges exactly one succeeds');
+  expect(security).toContain('The marker is cleared when a redirect test checkout session is created; for an inline payment form it stays until the test payment is confirmed as paid, and otherwise it lapses after its hour.');
   expect(security).toContain('Without a valid marker a public host always runs live mode');
   expect(security).toContain('Where Studio and Checkout share a host, the staff switch works as before and needs no token.');
   const payments = doc('payments.md');

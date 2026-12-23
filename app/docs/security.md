@@ -707,7 +707,7 @@ member; both stay in the entry after that person's data is erased (see
 address through the transactional outbox: the old address sees the new one
 only masked, the new address sees no old one, and neither notice carries a
 link. Unlike the self-service flow, the notices are not part of the commit:
-queueing or delivery of either notice can fail, and a refused notice neither
+queueing or delivery of either notice can fail, and a failed notice neither
 undoes the change nor stops the other notice, so the old address may not be
 told. The activity entry still records the actor, the time, the action and the
 member ids.

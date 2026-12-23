@@ -1,13 +1,16 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { emailChangedNotice, maskEmailAddress, ok, orderSchema, prerenderedTransactionalPayload } from '#core/domain/index.js';
+import {
+  emailChangedNotice, maskEmailAddress, ok, orderSchema, prerenderedTransactionalPayload, type StripeSubscriptionSnapshot,
+} from '#core/domain/index.js';
 
 import {
   changeMemberEmail,
   createOrRenewGrant,
   fulfillStripeWebhook,
   grantProductToMember,
+  m2mAdoptStripeSubscription,
   transferMemberAccess,
   type Ctx,
   type EmailChangeNotice,
@@ -15,6 +18,7 @@ import {
   type MemberEmailReassignmentDeps,
 } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
+import { workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 
 import { createAccountEmailChangeRepository } from './account-email-change.js';
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
@@ -31,6 +35,8 @@ import {
   createTenantRepository,
 } from './repositories.js';
 import * as dbSchema from './schema.js';
+import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
+import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import { createTestDatabase } from './test-database-name.js';
 import { createImportUsersRepository } from './users-import.js';
 
@@ -612,6 +618,97 @@ describe('own acquisition after a transfer', () => {
     expect(await refund('order-wyn-second')).toEqual(ok({ processed: true }));
     expect(await grantsOf(wyn.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON }]);
     expect(await grantsOf(xan.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: NOW }]);
+  });
+
+  describe('a reconciled subscription of the receiving member', () => {
+    const ADOPTED = '2026-01-15T00:00:00.000Z';
+    const ELAPSED = '2026-02-01T00:00:00.000Z';
+
+    const adoptSeries = (memberId: string, remote: StripeSubscriptionSnapshot, at: string) => m2mAdoptStripeSubscription(
+      TENANT,
+      { subscriptionId: remote.id, memberId, productId: 'series' },
+      {
+        subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(database.db),
+        paymentSource: workspaceOnlyPaymentSource,
+        stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
+        payment: { retrieveStripeSubscription: async () => ok(remote) },
+        clock: { nowIso: () => at },
+        ids: { nextId: () => `id-${++sequence}` },
+      },
+    );
+
+    const seriesOf = async (memberId: string) => database.db
+      .select({ expiresAt: dbSchema.productGrants.expiresAt, origin: dbSchema.productGrants.transferredFromMemberId })
+      .from(dbSchema.productGrants)
+      .where(and(eq(dbSchema.productGrants.tenantId, TENANT), eq(dbSchema.productGrants.memberId, memberId), eq(dbSchema.productGrants.productId, 'series')));
+
+    const refundSeries = (orderId: string) => {
+      const { webhookDeps, setNow } = createLegacyCheckoutHarness();
+      setNow(SOON);
+      return fulfillStripeWebhook({ ...legacyTenant, id: TENANT, slug: TENANT }, {
+        id: `evt_refund_${orderId}`, type: 'charge.refunded', objectId: `ch_${orderId}`, mode: 'live', livemode: true, checkoutSession: null,
+        adjustment: { invoiceId: null, chargeId: `ch_${orderId}`, paymentIntentId: `pi_${orderId}`, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+      }, {
+        ...webhookDeps,
+        grants: createProductGrantRepository(database.db),
+        paymentRefunds: createPaymentRefundRepository(database.db),
+        paymentTransaction: createPaymentTransactionPort(database.db),
+        processedPaymentEvents: createProcessedPaymentEventRepository(database.db),
+      });
+    };
+
+    const movedOntoElapsedSubscription = async (key: string) => {
+      await database.db.insert(dbSchema.products).values({
+        id: 'series', tenantId: TENANT, slug: 'series', title: 'series', description: '', priceCents: 1000, currency: 'EUR', published: true, createdAt: NOW,
+      }).onConflictDoNothing();
+      const giver = await seedMember(`giver-${key}`);
+      const holder = await seedMember(`holder-${key}`);
+      const remote: StripeSubscriptionSnapshot = {
+        id: `sub_${key}`, status: 'active', currentPeriodEnd: ELAPSED, cancelAtPeriodEnd: false,
+        customerId: `cus_${key}`, customerEmail: holder.email, metadataTenantId: null,
+        price: { id: `price_${key}`, amountCents: 900, currency: 'EUR', interval: 'month', intervalCount: 1 },
+      };
+      expect(await adoptSeries(holder.memberId, remote, ADOPTED)).toMatchObject({ ok: true, value: { subscriptionCreated: true, grantCreated: true } });
+      await database.db.update(dbSchema.memberSubscriptions).set({ status: 'canceled' })
+        .where(and(eq(dbSchema.memberSubscriptions.tenantId, TENANT), eq(dbSchema.memberSubscriptions.providerSubscriptionId, remote.id)));
+      const orderId = `order-${key}`;
+      await createOrderRepository(database.db).create(TENANT, orderSchema.parse({
+        id: orderId, tenantId: TENANT, memberId: giver.memberId, productId: 'series', priceId: null, kind: 'one_time', status: 'paid',
+        mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: `pi_${orderId}` },
+        couponId: null, discountCents: 0, createdAt: PAST, paidAt: PAST,
+      }));
+      await grant(giver.memberId, 'series', { expiresAt: LATER });
+      await transferred(giver.memberId, holder.email);
+      expect(await seriesOf(holder.memberId)).toEqual([{ expiresAt: LATER, origin: giver.memberId }]);
+      return { giver, holder, remote, orderId };
+    };
+
+    it('keeps the transfer origin when the subscription has ended, so a refund of the origin order still revokes the moved grant', async () => {
+      const { giver, holder, remote, orderId } = await movedOntoElapsedSubscription('elapsed');
+
+      expect(await adoptSeries(holder.memberId, { ...remote, status: 'canceled' }, NOW))
+        .toMatchObject({ ok: true, value: { subscriptionCreated: false, grantCreated: false, grantExtended: false } });
+
+      expect(await seriesOf(holder.memberId)).toEqual([{ expiresAt: LATER, origin: giver.memberId }]);
+      expect(await refundSeries(orderId)).toEqual(ok({ processed: true }));
+      expect(await seriesOf(holder.memberId)).toEqual([{ expiresAt: SOON, origin: giver.memberId }]);
+    });
+
+    it.each([
+      ['an active subscription', 'active', false],
+      ['a cancelled subscription inside its paid period', 'canceled', true],
+    ] as const)('clears the transfer origin when reconciling %s', async (_case, status, insidePaidPeriod) => {
+      const { holder, remote } = await movedOntoElapsedSubscription(status);
+      if (insidePaidPeriod) {
+        await database.db.update(dbSchema.memberSubscriptions).set({ currentPeriodEnd: SOON })
+          .where(and(eq(dbSchema.memberSubscriptions.tenantId, TENANT), eq(dbSchema.memberSubscriptions.providerSubscriptionId, remote.id)));
+      }
+
+      expect(await adoptSeries(holder.memberId, { ...remote, status, currentPeriodEnd: SOON }, NOW))
+        .toMatchObject({ ok: true, value: { subscriptionCreated: false, grantCreated: false } });
+
+      expect(await seriesOf(holder.memberId)).toEqual([{ expiresAt: LATER, origin: null }]);
+    });
   });
 
   it('follows a chain from the last own acquisition', async () => {

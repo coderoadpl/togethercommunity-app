@@ -645,11 +645,14 @@ fails the payment transaction instead of retrying.
 
 Access a member obtains on their own is never revoked by a refund of another
 member's order. Only the transfer records the member a grant was first moved
-away from; every other write of a grant window clears it in the grant
-repository and the two importers: a purchase, a subscription start or renewal, the adoption of an
-existing subscription (also when the grant already covers its period), a
-manual grant, a users import that changes the grant, and a legacy import that
-adopts the row. A grant
+away from. These writes of the grant's window clear it: a purchase or simulated
+purchase, a manual grant, a subscription start or renewal, a provider update of
+a subscription applied to the grant, the adoption or reconciliation of a
+subscription that is active, past due or cancelled with its paid period still
+running (also when the grant already covers that period), a users import that
+changes the grant, and a legacy import that adopts the row. A revocation, a
+member erasure, the reconciliation of a subscription that backs no access any
+more, and a users import that repeats an unchanged grant keep it. A grant
 moved on after such an acquisition records the member who acquired it. Accepted
 limits, all because a member holds one grant row per product and mode: once B
 acquires the product on their own, a refund of A's order no longer removes the

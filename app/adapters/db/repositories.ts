@@ -13,6 +13,7 @@ import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
+import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -179,6 +180,7 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
+  PublicRateLimitReader,
   PublicRateLimitRepository,
 } from '#core/server/index.js';
 
@@ -3224,6 +3226,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           .where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, event.id)));
       }
 
+      await eraseWorkspaceOAuth2(tx, tenantId, member.userId);
       const memberLinks = await tx
         .select({ value: sql<number>`count(*)::int` })
         .from(members)
@@ -3387,11 +3390,21 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .for('update');
     if (current === undefined) return null;
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
+      if (current.transferredFromMemberId !== null) {
+        await tx.update(productGrants)
+          .set({ transferredFromMemberId: null })
+          .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)));
+      }
       return parseGrant(current);
     }
     const rows = await tx
       .update(productGrants)
-      .set({ startsAt: window.startsAt, expiresAt: window.expiresAt, eventRevision: current.eventRevision + 1 })
+      .set({
+        startsAt: window.startsAt,
+        expiresAt: window.expiresAt,
+        transferredFromMemberId: null,
+        eventRevision: current.eventRevision + 1,
+      })
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .returning();
     const row = rows[0];
@@ -4026,6 +4039,33 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
+  revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at, keep }) => {
+    const grants = createProductGrantRepository(db);
+    const attempted = new Set<string>();
+    let revoked = 0;
+    for (;;) {
+      const rows = await db
+        .select({ id: productGrants.id })
+        .from(productGrants)
+        .where(and(
+          eq(productGrants.tenantId, tenantId),
+          eq(productGrants.transferredFromMemberId, originMemberId),
+          ne(productGrants.memberId, originMemberId),
+          eq(productGrants.productId, productId),
+          eq(productGrants.mode, mode),
+          or(isNull(productGrants.expiresAt), gt(productGrants.expiresAt, at)),
+        ))
+        .orderBy(productGrants.id)
+        .for('update');
+      const excess = rows.slice(keep);
+      if (excess.length === 0) return revoked;
+      for (const { id } of excess) {
+        if (attempted.has(id)) throw new Error(`Transferred grant ${id} is still unexpired after its revocation`);
+        attempted.add(id);
+        if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
+      }
+    }
+  },
 });
 
 export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRepository => {
@@ -4277,7 +4317,14 @@ export const createCertificateAdmissionDirectory = (db: Db): CertificateAdmissio
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
+  hasCapacity: async (input) => {
+    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      gte(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
+    return (row?.count ?? 0) < input.limit;
+  },
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
@@ -4814,6 +4861,8 @@ const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   shippingRates: changes.shippingRates,
   inpostGeowidgetToken: changes.inpostGeowidgetToken,
   checkoutReturnOrigins: changes.checkoutReturnOrigins,
+  storefrontMode: changes.storefront?.mode,
+  storefrontExternalOrigin: changes.storefront?.externalOrigin,
   accentColor: changes.accentColor,
   accentLight: changes.accentLight,
   faviconUrl: changes.faviconUrl,
@@ -4884,6 +4933,8 @@ export const createTenantRepository = (
         shippingRates: tenants.shippingRates,
         inpostGeowidgetToken: tenants.inpostGeowidgetToken,
         checkoutReturnOrigins: tenants.checkoutReturnOrigins,
+        storefrontMode: tenants.storefrontMode,
+        storefrontExternalOrigin: tenants.storefrontExternalOrigin,
         accentColor: tenants.accentColor,
         accentLight: tenants.accentLight,
         faviconUrl: tenants.faviconUrl,
@@ -4939,6 +4990,7 @@ export const createTenantRepository = (
           shippingRates: storedShippingRatesSchema.parse(row.shippingRates),
           inpostGeowidgetToken: row.inpostGeowidgetToken,
           checkoutReturnOrigins: row.checkoutReturnOrigins,
+          storefront: { mode: row.storefrontMode, externalOrigin: row.storefrontMode === 'external' ? row.storefrontExternalOrigin : null },
           accentColor: row.accentColor,
           accentLight: row.accentLight,
           faviconUrl: row.faviconUrl,

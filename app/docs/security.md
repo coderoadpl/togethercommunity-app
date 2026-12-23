@@ -279,6 +279,104 @@ listed in [Session tokens and browsers](#session-tokens-and-browsers) it cannot
 read the session token from auth responses or take a stored Google ID token to
 mint a new session.
 
+## API host classes
+
+Every `/api/*` registration with a concrete method has a declared host class
+in `apps/server/src/route-host-class.ts`. All-method registrations under
+`/api/` are limited to the mounts named there (`ALL_METHOD_API_MOUNTS`): the
+middleware mounts and the terminal fallback that serves the sign-in paths and
+the unknown-route answer. The fallback's sign-in paths, every path under
+`/api/auth/`, are classified by that prefix as `account`. Building the
+application throws, in the same way as for an unsafe route without an origin
+policy, when a registration with a concrete method has no class, when a class
+is declared for a route that is not registered, when an all-method registration
+under `/api/` is not a named mount and when a named mount is not registered.
+The [route table](route-table.md) lists the class of each route.
+
+| Class | Answers on | Routes |
+| --- | --- | --- |
+| `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
+| `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
+| `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
+
+Provider webhooks and scheduler calls keep the addresses they were issued with:
+Stripe and SES addresses on the platform host or platform subdomain, ShipX and
+Furgonetka addresses on the canonical origin, which can be a custom domain, and
+scheduler calls on the deployment or cluster host. They authenticate with a
+signature, a path token or a secret, never with a session.
+
+The host class guard (`apps/server/src/host-class-guard.ts`) decides every
+`/api/*` request that reaches it, before the origin guard, impersonation,
+identity resolution and every handler. Five checks are registered before it
+and run in this order: the sign-in provider boundary (`/api/oauth2/*` and the
+sign-in client routes), the shop management keys switch, the body-size limit,
+the public rate limiter and the unknown-route check. Their answers, for example
+the rate limiter's `429` or the body-size refusal, come first on every host, so
+the `404` of this section is the answer to a request those checks admit. When
+it resolves the host, it uses the `Host` header and the `x-tenant` header with
+the same function as every route (`resolveTenant`); the next paragraph says
+when it resolves the host. A verified custom domain resolves from `Host`
+alone, so `x-tenant` cannot change its class. The guard never reads
+`X-Forwarded-Host` or `Forwarded`.
+
+The guard resolves the host for every `account` and `checkout` route (a route
+without a declared class counts as `account`). For an `any` or `platform` route
+it resolves the host only when the request carries a header it would remove on
+a public host (`Cookie`, and for an `any` route also `Authorization`), or, after
+the handler, when the response sets `Set-Cookie` or `set-auth-token`. For every
+other request the guard makes no lookup. A liveness request of
+`GET /api/health/live` that carries `Cookie` or `Authorization` is resolved
+like any other; the [liveness probe](kubernetes.md#probes) sends neither.
+
+A **public host** is a verified custom domain whose surface set (see
+[Surface assignments](custom-domains.md#surface-assignments)) contains neither
+Studio nor the Member area. The surface set decides the API class only on a
+verified custom domain. The platform host, a platform subdomain, a host
+resolved through `x-tenant` or in single-tenant mode, and a host that resolves
+to no workspace (an unknown host, a pending domain, an inactive workspace)
+answer every API class whatever the surface map lists for them, also when every
+surface has its own domain: the surface map's list for the platform subdomain
+describes documents, not API routes. A host that resolves to no workspace is
+then handled by the route as before. A workspace without surface assignments
+has no public host, so its routes answer as before on every host.
+
+On a public host:
+
+- an `account` route and every path under `/api/auth/` answer `404` with the
+  same body as a path that matches no route; the eight `/api/oauth2/*` routes
+  instead answer their own `404` with `OAuth endpoint not found` on every host
+  except the issuer host, because that check runs before the guard, and the
+  six sign-in client routes answer the same way while the provider is off;
+- the request reaches every other route without its `Cookie` header, so the
+  session cookie, the impersonation cookie and the checkout test-mode cookie
+  are not seen, and every route that is not `platform` also loses its
+  `Authorization` header, a `checkout` route answered on a public host
+  included, so a bearer session is not seen; optional-session routes run as
+  anonymous;
+- a `platform` route keeps `Authorization` for operator and scheduler secrets,
+  and every route keeps `x-api-key`, so tenant API keys, shop management keys,
+  application keys and the purchase smoke key work as on other hosts; because
+  the browser credentials are already removed, their refusal of a request that
+  also carries a cookie or `Authorization` does not apply there;
+- the response, an error answer included, leaves without `Set-Cookie` and
+  `set-auth-token`.
+
+A `checkout` route answers the same `404` on a verified custom domain whose
+surface set does not contain Checkout.
+
+When the surface lookup fails, an `account` or `checkout` route answers `500`
+and never reaches its handler. An `any` or `platform` route that needs the
+lookup is then handled as on a public host, so health checks and webhooks keep
+answering.
+
+The guard reads the same per-process surface cache as the surface map
+([Surface assignments](custom-domains.md#surface-assignments)). After an
+assignment change, a verification or a removal, the process that commits it
+sees the new host classes at once; other processes see them within 60 seconds.
+In another process, a domain verified after that process filled its cache
+entry is a public host until the entry expires.
+
 ## Account and delivery boundaries
 
 A signed-in account visiting another platform tenant without a staff grant or
@@ -636,6 +734,157 @@ link changes nothing, that a confirmed change signs every session out and
 notifies the old address with the new one masked, that the used link is
 refused, that the old address no longer reaches the account by password or
 magic link, and that the new address does.
+
+## Staff e-mail change and access transfer
+
+Workspace staff can point a member at another address from the member card or
+the CLI (`member change-email`, `member transfer-access`). Both routes
+(`POST /api/members/email-change`, `POST /api/members/access-transfer`) need
+the `member:email:reassign` capability, held by the workspace `owner` and
+`admin` only, with a verified e-mail address, in the same tier as banning and
+removing members. They take session credentials only and answer `404
+not_found` for a member of another workspace. Staff never change the global
+account address (`user.email`): an account can belong to several workspaces,
+and only its holder changes it, through the self-service flow above.
+
+Changing the e-mail re-points the membership. In one transaction, under the
+workspace's member lock, it locks the member row, finds or creates the account
+of the new address and moves the member's `user_id` and address to it. Data
+keyed by the member moves with it to the account of the new address: orders,
+invoices and billing snapshots, grants, member subscriptions, coupon
+redemptions, member events, download copies, course progress and the member
+profile. Data keyed by the account stays with the old account: posts, direct
+messages, notifications, blocks and reports, and consents. Marketing consents
+are read by e-mail address and stay with the old address. Re-pointing
+`user_id` fires the membership trigger, which deletes the member's sign-in
+proofs and rotates the membership's sign-in incarnation. The old account's
+sessions, passkeys and second factor are unchanged, and it keeps its other
+workspaces but has no membership here any more, so it loses member access to
+this workspace, and an application-key entitlement check of the old address
+finds no member. The new account signs in with its own credentials, and
+entitlement checks report it as signed in only after that sign-in. The change
+is refused when the new address already belongs to a member of this workspace
+(the dialog offers a transfer instead), when either account holds a staff
+seat here or is the acting staff member, and for an erased member.
+
+Accepted property: the holder of the new address is not asked to confirm.
+Staff assert that the address belongs to the same person. When an account
+with that address already exists and belongs to someone else, that person
+sees the member's orders and invoices in this workspace. Only accounts with a
+staff seat in this workspace and the acting person are refused; the account
+of a platform owner is not.
+
+A ban refuses neither action. It is stored on the member row and keeps its
+effect there: a banned member whose address changes stays banned under the
+new account, a banned receiver stays banned with the moved access, and access
+moved away from a banned member reaches the receiver without the ban.
+
+Transferring access moves every current grant of member A to member B,
+adding B as a member when nobody here uses the address. It never merges
+access: the whole transfer is refused, with nothing moved and no activity
+entry, when B holds an unexpired grant of any source in either mode for a
+product being moved, or has a subscription for one that is active, past due
+or cancelled with the paid period still running. When B has only an expired
+or revoked grant row for the product in the same mode, that row is reused
+with the moved window; a test grant is not moved onto an expired live row
+of B. Each moved grant is revoked on A as of now, keeps its window on B, gets
+the `manual` source, and records the member it was first transferred away
+from; a grant moved on again keeps that first member. Each moved grant
+appends a revoke event for A, at the next event revision of A's row, and one
+grant event for B whose payload matches the stored row: a fresh row of B
+starts at revision zero, and a reused row of B takes its window, the `manual`
+source and the origin in one write at its next revision. A stays a member. Access paid by a subscription of A that is active, past
+due or cancelled with the paid period still running is refused, because the
+subscription stays bound to A and would renew or revoke the wrong member.
+Orders stay with A, and a refund or chargeback of A's order follows the
+moved access. For each product and mode the refund covers, A's remaining
+payments are counted: every other paid or partially refunded one-time order
+of A counts once, and a subscription of A counts once while its latest order
+keeps access and its paid period is still running. The access those payments
+fund is A's own unexpired grant plus every unexpired grant of that product
+and mode that was transferred away from A, at whichever member holds it now.
+In the same payment transaction the refund revokes as many of them as exceed
+the remaining payments: moved grants before A's own grant, keeping the moved
+grants that come first in grant id order, and A's own grant only when no
+payment remains. So A keeps the access a remaining
+order pays for, and when A holds no grant of their own, a moved grant covered
+by a remaining order stays where it is. Grants of other products and grants
+that were never transferred away from A are not counted or touched.
+A transfer never records its receiver as the origin: a grant that returns
+to the member it was first moved away from holds no origin again, and the
+refund never counts a grant held by A as moved away from A. Refunds and
+transfers in a workspace take the same per-workspace transaction lock, so they
+are fully serialized: each one sees every grant the other committed. A refund
+locks the moved rows it counts and re-reads them until no more than the
+funded number remains; a re-read that still finds a grant it already revoked
+fails the payment transaction instead of retrying.
+
+Access a member obtains on their own is never revoked by a refund of another
+member's order. Only the transfer records the member a grant was first moved
+away from. These writes of the grant's window clear it: a purchase or simulated
+purchase, a manual grant, a subscription start or renewal, a provider update of
+a subscription applied to the grant, the adoption or reconciliation of a
+subscription that is active, past due or cancelled with its paid period still
+running (also when the grant already covers that period), a users import that
+changes the grant, and a legacy import that adopts the row. A revocation, a
+member erasure, the reconciliation of a subscription that backs no access any
+more, and a users import that repeats an unchanged grant keep it. A grant
+moved on after such an acquisition records the member who acquired it. Accepted
+limits, all because a member holds one grant row per product and mode: once B
+acquires the product on their own, a refund of A's order no longer removes the
+rest of the access moved from A; a users import that repeats an unchanged grant
+writes nothing and keeps the provenance; a refund of B's own order for the
+product, or the end of B's subscription for it, also ends the access moved to
+B, as it would end B's own. A transfer gives every moved grant the `manual`
+source and records only the member it was first moved away from, not how that
+member got it, so a refund counts a moved grant as access A's payments fund even when it was
+a manual grant or an import of A before the transfer: when A later buys the
+product and that order is refunded with no other payment left, the moved
+grant is revoked as well. The other way round, a grant B received from A
+counts as B's own access in the refund rule for B's orders, because B holds
+it in their one row: when B moved access paid by their own orders on to C
+before receiving A's grant, a refund of one of B's orders leaves the remaining
+payment funding the grant B holds and ends C's access. The grant B received
+from A and moved on to C keeps A as its origin, so a refund of B's own order
+does not end C's access, while a refund of A's order still does when A's
+remaining payments no longer fund it.
+
+Both actions share the lock order of the self-service address change: the
+workspace lock, then member rows, then an account row, and neither locks a
+member row after an account row. A change of address locks the member, then
+share-locks the account it found or created for the new address. A transfer
+locks the source member, then the receiving member (the member listed under
+the address, or else the member of the account that holds the address, created
+when that account has none here), and only after that share-locks the account
+when it found it by the address. An account looked up by address must still
+hold that address under the share lock, so a holder who moved it away
+meanwhile gets the request refused as a conflict instead of a member row
+with a stale address. A confirmation of the member's own address change in
+the same workspace waits for the workspace lock. One from another workspace
+locks every member row of its account before the account row, so either it
+waits on a member row the staff action holds or the staff action waits on
+one it holds; neither side holds the account while it waits for a member row.
+Whichever commits first wins: after a staff change
+the confirmation changes the account's address everywhere but no longer
+touches the re-pointed membership; after a confirmation the staff action
+sees the new address. A transfer leaves the source account in place, so a
+confirmation that waited for it still updates the source member.
+
+Both actions take an optional staff reason of at most 500 characters, which
+may not contain an address. Each writes one team activity entry
+(`member.email_changed` or `member.access_transferred`) that references the
+affected members by member id, never by address; the labels shown in the log
+are read from the members at display time. Like every other team activity
+entry, it also records the account id and e-mail address of the acting staff
+member; both stay in the entry after that person's data is erased (see
+[Member erasure](member-erasure.md)). After the commit a notice is queued for the old and for the new
+address through the transactional outbox: the old address sees the new one
+only masked, the new address sees no old one, and neither notice carries a
+link. Unlike the self-service flow, the notices are not part of the commit:
+queueing or delivery of either notice can fail, and a failed notice neither
+undoes the change nor stops the other notice, so the old address may not be
+told. The activity entry still records the actor, the time, the action and the
+member ids.
 
 ## Staff refunds
 
@@ -2022,26 +2271,93 @@ checkout, access to payment or order records, or deployment.
 ## Sign-in client secrets
 
 A sign-in client secret (`tc_sc_…`) belongs to one external application and
-one workspace. This registry does not accept it as a credential. A future
-issuer would use it to authenticate the registered application only; it would
-not grant a user session, workspace management, platform or operator access,
-or any shop, billing, or entitlement permission. The registry does not add
-a scope to any existing key or grant.
+one workspace. The registry does not accept it as a credential. The enabled
+OIDC token endpoint uses it only to authenticate an active confidential client.
+It grants no user session, workspace management, platform or operator access,
+or any shop, billing, or entitlement permission.
 
-Creation, listing, rotation, and terminal disable require a verified owner
-in their own session with a direct workspace grant. The exact deployment
-allow-list `SIGN_IN_CLIENT_HOSTS` governs creation and rotation only; it does
-not prove host control or activate a client. A return host stays reserved
-for the life of the deployment, including after disable and workspace deletion.
+Creation, listing, rotation, retirement and workspace activation steps require
+a verified owner in their own session with a direct workspace grant. The exact
+deployment allowlist `SIGN_IN_CLIENT_HOSTS` is required for creation, rotation,
+activation request and approval and for ongoing OIDC use. It does not prove
+host control or grant approval. A return host stays reserved for the life of
+the deployment, including after retirement and workspace deletion.
 
 The server generates 32 random bytes for each secret and stores only a
 versioned, domain-separated SHA-256 digest. Only the successful create and
 rotate responses contain the fresh value, with `Cache-Control: no-store`.
-A lost value is replaced by rotating, not recovered. The record stores a
-90-day expiry; rotation replaces the previous digest without overlap. Events
-hold no secret, digest, name, return address, or person identifier.
+A lost value is replaced by rotating, not recovered. The issuer enforces the
+90-day expiry and rotation replaces the previous digest without overlap.
+Activation events identify the acting user, but events do not store secrets
+or their digests.
 
-See [sign-in clients](sign-in-clients.md) for the lifecycle and limits.
+See [sign-in clients](sign-in-clients.md) for host verification, operator
+approval and terminal retirement.
+
+## Recent authentication
+
+Consent and the platform sign-in client operations accept only positive
+evidence that the current session's account authenticated recently: a signed
+`recent_authentication` cookie naming the session, the factor and the time.
+The time of session creation never counts. The cookie is written by a
+successful password, magic-link or social sign-in that creates the session, and
+by a step-up with the account password, a passkey or a TOTP code. The web
+client's password check refuses a redirected response, and registering or
+removing a passkey reuses that check for its password step, so it refuses a
+redirect too. A sign-up, an email verification or a session refresh writes
+none. For an account with 2FA, only a passkey or TOTP counts. The factor list is
+`SESSION_AUTHENTICATION_FACTORS` in `core/server/session-authentication.ts`; the
+sign-in paths that write it are `primarySignInFactor` in
+`adapters/auth/create-auth.ts`. Evidence for another session, from before the
+session was created, older than 15 minutes, or with a bad signature is
+ignored. The proof is read from the request's cookies and must name the
+session that authenticated the request. On a state-changing request that a
+verified bearer token authenticates, the origin guard removes the cookies
+first, so such a request cannot prove recent authentication; a read such as
+the pending list keeps the cookies it was sent.
+
+## OIDC provider tokens and signing keys
+
+The provider is disabled by default and serves only the canonical platform
+host when enabled. Authorization uses the browser's Together cookie session,
+requires PKCE `S256`, state and nonce, and trusts only a byte-exact registered
+redirect URI. No authorization error is sent to an unvalidated URI. The
+consent POST requires the issuer browser origin and the bound browser session.
+A request started while signed in is bound to that session and account when it
+is created; one started signed out is bound at the first consent read after
+sign-in. For an account without a verified email or active workspace access,
+reading consent returns `access_denied` without finalizing the request, and the
+POST finalizes a denial and returns the client callback with `access_denied`
+without step-up, whichever decision was submitted. An eligible account needs
+authentication within 15 minutes (or the tighter `max_age`), proven as
+described in [recent authentication](#recent-authentication). The consent SPA document has `frame-ancestors 'none'` and
+a `same-origin` referrer policy: it sends no referrer to other origins while
+preserving the issuer origin for same-origin step-up requests. The authorize
+redirect and consent API responses keep `Referrer-Policy: no-referrer`.
+The token endpoint allows 5 failed client authentications per
+`client_id` and trusted source IP per minute. It checks the failure count
+before verification and counts failures after verification. Concurrent
+requests can exceed the failure limit, but the limit of 30 requests per
+`client_id` and source IP per minute bounds that overshoot.
+
+Codes expire after 60 seconds and are single-use; replay revokes access tokens
+issued from that code. Opaque access tokens expire after 10 minutes and are
+accepted only as header bearers at `/api/oauth2/userinfo`. They confer no
+Together session, API-key, platform, operator, workspace, shop, billing or
+entitlement authority. UserInfo rechecks the client and the user's eligibility.
+Codes and access tokens are stored as separate domain-separated digests, not
+as plaintext. Keep authorization queries, callback queries and token bodies
+out of logs. Subjects are stable within one workspace and are not internal
+user IDs. Only the agreed `openid`, `profile` and `email` claims are exposed;
+no workspace roles or entitlements are exposed.
+
+`OIDC_SIGNING_KEYS` is a fingerprinted runtime secret, independent of
+`BETTER_AUTH_SECRET` and `SECRETS_MASTER_KEY`. The first RSA key signs ID tokens
+with `RS256`; JWKS publishes public fields only, including overlap keys during
+rotation. Invalid key configuration fails startup when the provider is enabled
+without including private material in the error. See the
+[operator runbook](oidc-provider.md#generate-and-rotate-signing-keys) for
+private generation, planned overlap and compromise response.
 
 ## Public newsletter signup
 
@@ -2149,7 +2465,7 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`GOOGLE_CLIENT_SECRET`, `OIDC_SIGNING_KEYS`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
 `SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a

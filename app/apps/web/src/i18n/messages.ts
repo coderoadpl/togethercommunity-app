@@ -31,6 +31,7 @@ import type {
   StaffRefundReason,
   StripeAdoptionRefusal,
   TenantAuditEventKind,
+  MemberEmailReassignmentRefusal,
   VersionPreviewFieldName,
 } from '#core/domain/index.js';
 
@@ -63,6 +64,72 @@ export const format = (template: string, params: MessageParams): string =>
   template.replace(/\{(\w+)\}/g, (_match, key: string) =>
     Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : `{${key}}`,
   );
+
+export interface OAuthMessages {
+  requestTitle: (params: { name: string }) => string;
+  eyebrow: string;
+  redirectHost: string;
+  workspace: string;
+  disclosureTitle: string;
+  disclosureId: string;
+  disclosureProfile: string;
+  disclosureEmail: string;
+  signedInAs: string;
+  switchAccount: string;
+  allow: string;
+  deny: string;
+  errorTitle: string;
+  consentDeniedDescription: string;
+  continueToClient: string;
+  actionFailed: string;
+  restartTitle: string;
+  restartDescription: string;
+  restart: string;
+  reauthTitle: string;
+  reauthDescription: string;
+  identityConfirmed: string;
+  verify: string;
+  password: string;
+  totp: string;
+  signInAgain: string;
+  workspaceClients: string;
+  manageClients: string;
+  requestActivation: string;
+  replaceChallenge: string;
+  checkDns: string;
+  txtInstruction: string;
+  txtName: string;
+  txtValue: string;
+  txtExpiry: string;
+  clientId: string;
+  noClients: string;
+  previous: string;
+  next: string;
+  providerDisabled: string;
+  dnsNotFound: string;
+  challengeExpired: string;
+  operatorEyebrow: string;
+  emptyPending: string;
+  dnsProof: string;
+  operatorProof: string;
+  approve: string;
+  reject: string;
+  attest: string;
+  attestReason: string;
+  attestDescription: string;
+  approveDescription: string;
+  rejectDescription: string;
+  selfApprovalForbidden: string;
+  attestationDisabled: string;
+  attestationSessionReused: string;
+  backToWorkspaces: string;
+  activationStatus: {
+    pending_activation: string;
+    awaitingApproval: string;
+    active: string;
+    retired: string;
+  };
+}
 
 export interface Messages {
   metaCapi: {
@@ -713,6 +780,7 @@ export interface Messages {
   };
   tenant: {
     visitorNotice: (params: { email: string }) => string;
+    signInClientApprovals: string;
     visitorOwnCommunity: string;
     choose: string;
     eachOwnDomain: string;
@@ -1499,6 +1567,7 @@ export interface Messages {
     memberBeingPrepared: string;
   };
   furgonetka: typeof furgonetkaEn;
+  oauth: OAuthMessages;
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
@@ -3193,6 +3262,7 @@ export interface Messages {
     auditLogEmpty: string;
     auditLogKind: Record<TenantAuditEventKind, string>;
     auditLogEntry: (params: { actor: string; subject: string }) => string;
+    auditLogTransferEntry: (params: { actor: string; subject: string; related: string }) => string;
     erasureRequestsEmpty: string;
     erasureRequestStatus: Record<'open' | 'cancelled' | 'rejected' | 'completed', string>;
     erasureRejectNote: string;
@@ -3288,6 +3358,29 @@ export interface Messages {
     unbanConfirm: (params: { email: string }) => string;
     bannedSince: (params: { date: string }) => string;
     banVsRemoval: string;
+    reassignAction: string;
+    reassignModeLabel: string;
+    reassignModeChange: string;
+    reassignModeTransfer: string;
+    reassignEmailLabel: string;
+    reassignReasonLabel: string;
+    reassignReasonAddress: string;
+    reassignConsequencesHeading: string;
+    reassignChangeMoves: (params: { from: string; to: string }) => string;
+    reassignChangeLocksOut: string;
+    reassignChangeKeepsAccount: string;
+    reassignTransferMoves: (params: { from: string; to: string }) => string;
+    reassignTransferKeepsMember: string;
+    reassignTransferSubscriptions: string;
+    reassignNotices: string;
+    reassignAuditNote: string;
+    reassignConfirmChange: string;
+    reassignConfirmTransfer: string;
+    reassignEmailTaken: string;
+    reassignOfferTransfer: string;
+    reassignRefusal: Record<MemberEmailReassignmentRefusal, string>;
+    reassignChanged: (params: { email: string }) => string;
+    reassignTransferred: (params: { email: string }) => string;
   };
   shell: {
     navigationAria: string;
@@ -4037,6 +4130,16 @@ export interface Messages {
     active: string;
     actions: string;
     rowActions: (input: { email: string }) => string;
+  };
+  storefrontSetting: {
+    heading: string;
+    intro: string;
+    builtin: string;
+    external: string;
+    addressLabel: string;
+    addressHint: string;
+    invalid: string;
+    save: string;
   };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;

@@ -184,7 +184,7 @@ describe('provider addresses and owner checks of the composed server', () => {
     const url = await webhookUrl(await browserCall(hosts.studio, SHIPX_ROUTES.shipxWebhookRotate.path, { environment: 'sandbox' }));
     expect(url.startsWith(`${canonical}${SHIPX_WEBHOOK_PREFIX}`)).toBe(true);
     for (const host of [hosts.main, hosts.checkout]) {
-      expect((await browserCall(host, SHIPX_ROUTES.shipxWebhookRotate.path, { environment: 'sandbox' })).status).toBe(403);
+      expect((await browserCall(host, SHIPX_ROUTES.shipxWebhookRotate.path, { environment: 'sandbox' })).status).toBe(404);
     }
   });
 
@@ -201,7 +201,7 @@ describe('provider addresses and owner checks of the composed server', () => {
     const url = await webhookUrl(await browserCall(hosts.studio, FURGONETKA_PATHS.webhook, { slot: 'production' }));
     expect(url.startsWith(`${canonical}${FURGONETKA_WEBHOOK_PREFIX}`)).toBe(true);
     for (const host of [hosts.main, hosts.checkout]) {
-      expect((await browserCall(host, FURGONETKA_PATHS.webhook, { slot: 'production' })).status).toBe(403);
+      expect((await browserCall(host, FURGONETKA_PATHS.webhook, { slot: 'production' })).status).toBe(404);
     }
   });
 
@@ -211,6 +211,6 @@ describe('provider addresses and owner checks of the composed server', () => {
     await surfaces(await call(API_PATHS.surfaceAssignmentSet, owner.token, `https://${hosts.studio}`, { role: 'studio', domain: hosts.spare }));
 
     expect((await startFurgonetkaOAuth(hosts.spare)).redirectUri).toBe(`https://${hosts.spare}${FURGONETKA_PATHS.callback}`);
-    expect((await browserCall(hosts.studio, FURGONETKA_PATHS.start, { slot: 'production' })).status).toBe(403);
+    expect((await browserCall(hosts.studio, FURGONETKA_PATHS.start, { slot: 'production' })).status).toBe(404);
   });
 });

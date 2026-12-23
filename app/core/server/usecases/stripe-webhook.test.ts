@@ -227,6 +227,7 @@ const harness = (
   let sequence = 0;
   let clockNow = now;
   let refundTransitions = 0;
+  const transferredRevocations: (Parameters<StripeWebhookDeps['paymentRefunds']['revokeTransferredAccess']>[1] & { tenantId: string })[] = [];
   const providerCancellations: Parameters<PaymentProvider['cancelSubscription']>[0][] = [];
 
   const deps: StripeWebhookDeps = {
@@ -365,6 +366,10 @@ const harness = (
         orders[index] = partiallyRefunded;
         return partiallyRefunded;
       },
+      revokeTransferredAccess: async (tenantId, input) => {
+        transferredRevocations.push({ tenantId, ...input });
+        return 0;
+      },
     },
     payment: {
       cancelSubscription: async (input) => {
@@ -485,6 +490,7 @@ const harness = (
         const autoInvoiceJobsSnapshot = [...autoInvoiceJobs];
         const refundJobsSnapshot = structuredClone(refundJobs.jobs);
         const refundSnapshot = refundTransitions;
+        const transferredRevocationSnapshot = [...transferredRevocations];
         const consentSnapshot = [...consents];
         const marketingSnapshot = marketingConsents.snapshot();
         const confirmationSnapshot = structuredClone(confirmations.rows);
@@ -577,6 +583,7 @@ const harness = (
         autoInvoiceJobs.splice(0, autoInvoiceJobs.length, ...autoInvoiceJobsSnapshot);
         refundJobs.jobs.splice(0, refundJobs.jobs.length, ...refundJobsSnapshot);
         refundTransitions = refundSnapshot;
+        transferredRevocations.splice(0, transferredRevocations.length, ...transferredRevocationSnapshot);
         consents.splice(0, consents.length, ...consentSnapshot);
         marketingConsents.restore(marketingSnapshot);
         confirmations.rows.splice(0, confirmations.rows.length, ...confirmationSnapshot);
@@ -646,6 +653,7 @@ const harness = (
     providerCancellations,
     warnings,
     refundTransitions: () => refundTransitions,
+    transferredRevocations,
     staffRefundNotes,
     waitingStaffRefunds,
     carrierRefundOutcomes,
@@ -2673,6 +2681,14 @@ describe('fulfillStripeWebhook', () => {
     expect(h.orders[0]?.status).toBe('refunded');
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBe(now);
     expect(h.refundTransitions()).toBe(1);
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('cancels Stripe before locally canceling a refunded recurring subscription', async () => {
@@ -2981,6 +2997,14 @@ describe('fulfillStripeWebhook', () => {
     expect(result).toEqual({ ok: true, value: { processed: true } });
     expect(h.orders.map((order) => order.status)).toEqual(['refunded', 'paid']);
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBeNull();
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('keeps the grant and the subscription when only part of the charge is refunded', async () => {

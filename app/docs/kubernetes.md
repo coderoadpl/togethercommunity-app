@@ -354,7 +354,7 @@ The admission listener starts only when `INTERNAL_PORT` is set.
 
 | Probe | Endpoint | Meaning |
 |---|---|---|
-| Liveness | `GET /api/health/live` | The process answers. It never touches the database, so a database outage does not restart pods. |
+| Liveness | `GET /api/health/live` | The process answers. It never touches the database: it is an `any` route and the probe sends no credentials, so the host class guard resolves no host for it (see [API host classes](security.md#api-host-classes)), and a database outage does not restart pods. |
 | Readiness | `GET /api/health/ready` | 200 only when the database answers, holds at least as many applied migrations as this release ships, and its newest applied migration is not older than this release's last one (the check `/api/health` reports as `schemaCurrent`), so a duplicated journal row cannot stand in for a pending migration. A pod that starts before the migration Job finishes stays unready with `503` and a message naming both counts. A database ahead of the release stays ready, so old pods keep serving while a newer release migrates. |
 | Startup | `GET /api/health/live` | Boot reads the environment and builds the dependency graph before listening. |
 
@@ -441,6 +441,7 @@ Required by the chosen configuration:
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - Paid-order push notifications: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (optional `APNS_BUNDLE_ID`; see [shop](shop.md#paid-order-push-notifications))
+- Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [notes below](#oidc-signing-keys))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
 The packaged production overlay wires the SES settings. Supply the SMTP
@@ -460,6 +461,24 @@ variable, `TOGETHER_VISUAL_CLOCK`, `SNS_TEST_CERT_PEM_BASE64`, and the
 which would hand custom-domain provisioning back to the previous hosting
 provider. By default, the DNS selector is also unset and custom domains use
 [manual activation](custom-domains.md#manual-mode).
+
+### OIDC signing keys
+
+The manifests in this repository do not wire `OIDC_SIGNING_KEYS`. Delivering
+the signing key to the app container only requires a separate dated change in
+the delivery configuration when the owner decides to enable the provider.
+Until then, the provider stays disabled and the app starts without the key.
+An enabled app refuses to start without valid keys.
+Do not put key material in a ConfigMap, a committed Secret manifest, the image, or the migration and cron workloads.
+
+Set `OIDC_PROVIDER` and the non-secret `OIDC_HOST_ATTESTATION` and
+`OIDC_SELF_APPROVAL_CLIENT_IDS` settings in app runtime configuration, not as
+build arguments. They default to disabled, disabled and empty respectively.
+Environment variables in existing pods do not update when a Secret or
+ConfigMap changes. Use the supported app rollout after reconciling changes,
+check rollout completion before starting a rotation wait, and verify only the
+public JWKS and secret fingerprint, not the Secret contents. Follow the
+[OIDC runbook](oidc-provider.md) for enabling, rotation and suspension.
 
 ### Database TLS
 

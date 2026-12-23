@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, salesLinkContracts, TENANT_HEADER } from '#core/contract/index.js';
 import { attributionFields, attributionFromSearchParams, attributionToSearchParams, CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, COUPON_CODE_MAX_LENGTH, err, forbidden, internal, isStripeTermsUrlMissing, normalizeCouponCode, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, currencyParameterSchema, tenantNotFound, validation, type Attribution } from '#core/domain/index.js';
-import { createDirectSalesLinkCheckout, getPublicSalesLink, resolveDirectSalesLinkCoupon, resolveSurfaceOrigin, resolveTenant } from '#core/server/index.js';
+import { createDirectSalesLinkCheckout, getPublicSalesLink, resolveDirectSalesLinkCoupon, resolveSurfaceOrigin, resolveTenant, workspaceReturnOrigins } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
@@ -51,7 +51,8 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
     const baseUrl = await resolveSurfaceOrigin(resolved.value.tenant, 'checkout', deps.surfaceOrigins);
     const requestedReturnUrl = c.req.query('return');
     const link = requestedReturnUrl === undefined ? null : await deps.salesLinkManagement.salesLinks.findBySlug(tenant.id, slug);
-    const returnUrl = requestedReturnUrl !== undefined && resolveCancelReturnUrl(link?.cancelReturnUrl, requestedReturnUrl) === requestedReturnUrl
+    const workspaceOrigins = requestedReturnUrl === undefined ? [] : await workspaceReturnOrigins(tenant.id, settings, deps);
+    const returnUrl = requestedReturnUrl !== undefined && resolveCancelReturnUrl(link?.cancelReturnUrl, requestedReturnUrl, workspaceOrigins) === requestedReturnUrl
       ? requestedReturnUrl : undefined;
     const page = {
       attribution: attributionFromSearchParams(new URLSearchParams(new URL(c.req.url).search)),

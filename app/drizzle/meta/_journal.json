@@ -1478,6 +1478,13 @@
       "when": 1797937610450,
       "tag": "0210_oidc_provider",
       "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1797937610451,
+      "tag": "0211_tenant_audit_related_member",
+      "breakpoints": true
     }
   ]
 }

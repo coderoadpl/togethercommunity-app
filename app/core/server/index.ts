@@ -9,6 +9,7 @@ export { routeWorkspaceStripeWebhook } from './usecases/stripe-webhook-delivery.
 export * from './currency-rate-port.js';
 export * from './meta-capi-ports.js';
 export type { MemberCreationTransaction } from './member-creation-ports.js';
+export type { MemberEmailReassignmentStore, MemberEmailReassignmentTransaction } from './member-email-reassignment-ports.js';
 export * from './usecases/meta-capi.js';
 export * from './marketing-retention.js';
 export * from './post-content.js';
@@ -48,6 +49,7 @@ export * from './usecases/fulfill-enrollment.js';
 export * from './usecases/my-products.js';
 export * from './usecases/create-member.js';
 export * from './usecases/members.js';
+export * from './usecases/member-email-reassignment.js';
 export * from './usecases/member-learning.js';
 export * from './usecases/member-navigation.js';
 export * from './usecases/member-home-feed.js';

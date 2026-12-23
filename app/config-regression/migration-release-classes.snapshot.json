@@ -209,5 +209,6 @@
   "0207_checkout_inline_attempts.sql": "unknown-needs-review",
   "0208_passkey_rp_id.sql": "additive-safe",
   "0209_surface_main_first_verified.sql": "unknown-needs-review",
-  "0210_oidc_provider.sql": "unknown-needs-review"
+  "0210_oidc_provider.sql": "unknown-needs-review",
+  "0211_tenant_audit_related_member.sql": "additive-safe"
 }

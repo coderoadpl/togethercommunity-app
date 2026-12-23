@@ -162,6 +162,7 @@ import { notifyStaffOfPaidOrder, type PushDeviceRepository, type PushSenderPort 
 import { createRefundJobQueue } from '#adapters/db/refund-job-queue.js';
 import { createOrderStaffRefundRepository } from '#adapters/db/order-staff-refunds.js';
 import { createMemberCreationTransaction } from '#adapters/db/member-creation.js';
+import { createMemberEmailReassignmentTransaction } from '#adapters/db/member-email-reassignment.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from '#adapters/db/email-outbox.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.js';
@@ -383,6 +384,7 @@ import type {
   ConsentDefinitionRepository,
   EnrollmentTransactionPort,
   MemberCreationTransaction,
+  MemberEmailReassignmentTransaction,
   PaymentTransactionPort,
   StripeWebhookSourcePort,
   DevMagicLinkReader,
@@ -795,6 +797,7 @@ export interface AppDeps extends SignInClientDeps {
   emailOutbox: EmailOutboxRepository;
   enrollmentTransaction: EnrollmentTransactionPort;
   memberCreation: MemberCreationTransaction;
+  memberEmailReassignment: MemberEmailReassignmentTransaction;
   subscriptionAdoptionTransaction: SubscriptionAdoptionTransaction;
   paymentTransaction: PaymentTransactionPort;
   dispatchEmails(trigger: 'cron' | 'dev' | 'manual'): Promise<Result<DispatchEmailBatchResult, AppError>>;
@@ -2158,6 +2161,9 @@ export const createDeps = (
     emailOutbox,
     enrollmentTransaction: createEnrollmentTransactionPort(db),
     memberCreation: createMemberCreationTransaction(db, (tx) => ({
+      ensureUser: (email) => createAuthPort(createAuth(tx, authSettings), (create) => tx.transaction(() => create())).ensureUser(email),
+    })),
+    memberEmailReassignment: createMemberEmailReassignmentTransaction(db, (tx) => ({
       ensureUser: (email) => createAuthPort(createAuth(tx, authSettings), (create) => tx.transaction(() => create())).ensureUser(email),
     })),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),

@@ -825,6 +825,157 @@ notifies the old address with the new one masked, that the used link is
 refused, that the old address no longer reaches the account by password or
 magic link, and that the new address does.
 
+## Staff e-mail change and access transfer
+
+Workspace staff can point a member at another address from the member card or
+the CLI (`member change-email`, `member transfer-access`). Both routes
+(`POST /api/members/email-change`, `POST /api/members/access-transfer`) need
+the `member:email:reassign` capability, held by the workspace `owner` and
+`admin` only, with a verified e-mail address, in the same tier as banning and
+removing members. They take session credentials only and answer `404
+not_found` for a member of another workspace. Staff never change the global
+account address (`user.email`): an account can belong to several workspaces,
+and only its holder changes it, through the self-service flow above.
+
+Changing the e-mail re-points the membership. In one transaction, under the
+workspace's member lock, it locks the member row, finds or creates the account
+of the new address and moves the member's `user_id` and address to it. Data
+keyed by the member moves with it to the account of the new address: orders,
+invoices and billing snapshots, grants, member subscriptions, coupon
+redemptions, member events, download copies, course progress and the member
+profile. Data keyed by the account stays with the old account: posts, direct
+messages, notifications, blocks and reports, and consents. Marketing consents
+are read by e-mail address and stay with the old address. Re-pointing
+`user_id` fires the membership trigger, which deletes the member's sign-in
+proofs and rotates the membership's sign-in incarnation. The old account's
+sessions, passkeys and second factor are unchanged, and it keeps its other
+workspaces but has no membership here any more, so it loses member access to
+this workspace, and an application-key entitlement check of the old address
+finds no member. The new account signs in with its own credentials, and
+entitlement checks report it as signed in only after that sign-in. The change
+is refused when the new address already belongs to a member of this workspace
+(the dialog offers a transfer instead), when either account holds a staff
+seat here or is the acting staff member, and for an erased member.
+
+Accepted property: the holder of the new address is not asked to confirm.
+Staff assert that the address belongs to the same person. When an account
+with that address already exists and belongs to someone else, that person
+sees the member's orders and invoices in this workspace. Only accounts with a
+staff seat in this workspace and the acting person are refused; the account
+of a platform owner is not.
+
+A ban refuses neither action. It is stored on the member row and keeps its
+effect there: a banned member whose address changes stays banned under the
+new account, a banned receiver stays banned with the moved access, and access
+moved away from a banned member reaches the receiver without the ban.
+
+Transferring access moves every current grant of member A to member B,
+adding B as a member when nobody here uses the address. It never merges
+access: the whole transfer is refused, with nothing moved and no activity
+entry, when B holds an unexpired grant of any source in either mode for a
+product being moved, or has a subscription for one that is active, past due
+or cancelled with the paid period still running. When B has only an expired
+or revoked grant row for the product in the same mode, that row is reused
+with the moved window; a test grant is not moved onto an expired live row
+of B. Each moved grant is revoked on A as of now, keeps its window on B, gets
+the `manual` source, and records the member it was first transferred away
+from; a grant moved on again keeps that first member. Each moved grant
+appends a revoke event for A, at the next event revision of A's row, and one
+grant event for B whose payload matches the stored row: a fresh row of B
+starts at revision zero, and a reused row of B takes its window, the `manual`
+source and the origin in one write at its next revision. A stays a member. Access paid by a subscription of A that is active, past
+due or cancelled with the paid period still running is refused, because the
+subscription stays bound to A and would renew or revoke the wrong member.
+Orders stay with A, and a refund or chargeback of A's order follows the
+moved access. For each product and mode the refund covers, A's remaining
+payments are counted: every other paid or partially refunded one-time order
+of A counts once, and a subscription of A counts once while its latest order
+keeps access and its paid period is still running. The access those payments
+fund is A's own unexpired grant plus every unexpired grant of that product
+and mode that was transferred away from A, at whichever member holds it now.
+In the same payment transaction the refund revokes as many of them as exceed
+the remaining payments: moved grants before A's own grant, keeping the moved
+grants that come first in grant id order, and A's own grant only when no
+payment remains. So A keeps the access a remaining
+order pays for, and when A holds no grant of their own, a moved grant covered
+by a remaining order stays where it is. Grants of other products and grants
+that were never transferred away from A are not counted or touched.
+A transfer never records its receiver as the origin: a grant that returns
+to the member it was first moved away from holds no origin again, and the
+refund never counts a grant held by A as moved away from A. Refunds and
+transfers in a workspace take the same per-workspace transaction lock, so they
+are fully serialized: each one sees every grant the other committed. A refund
+locks the moved rows it counts and re-reads them until no more than the
+funded number remains; a re-read that still finds a grant it already revoked
+fails the payment transaction instead of retrying.
+
+Access a member obtains on their own is never revoked by a refund of another
+member's order. Only the transfer records the member a grant was first moved
+away from. These writes of the grant's window clear it: a purchase or simulated
+purchase, a manual grant, a subscription start or renewal, a provider update of
+a subscription applied to the grant, the adoption or reconciliation of a
+subscription that is active, past due or cancelled with its paid period still
+running (also when the grant already covers that period), a users import that
+changes the grant, and a legacy import that adopts the row. A revocation, a
+member erasure, the reconciliation of a subscription that backs no access any
+more, and a users import that repeats an unchanged grant keep it. A grant
+moved on after such an acquisition records the member who acquired it. Accepted
+limits, all because a member holds one grant row per product and mode: once B
+acquires the product on their own, a refund of A's order no longer removes the
+rest of the access moved from A; a users import that repeats an unchanged grant
+writes nothing and keeps the provenance; a refund of B's own order for the
+product, or the end of B's subscription for it, also ends the access moved to
+B, as it would end B's own. A transfer gives every moved grant the `manual`
+source and records only the member it was first moved away from, not how that
+member got it, so a refund counts a moved grant as access A's payments fund even when it was
+a manual grant or an import of A before the transfer: when A later buys the
+product and that order is refunded with no other payment left, the moved
+grant is revoked as well. The other way round, a grant B received from A
+counts as B's own access in the refund rule for B's orders, because B holds
+it in their one row: when B moved access paid by their own orders on to C
+before receiving A's grant, a refund of one of B's orders leaves the remaining
+payment funding the grant B holds and ends C's access. The grant B received
+from A and moved on to C keeps A as its origin, so a refund of B's own order
+does not end C's access, while a refund of A's order still does when A's
+remaining payments no longer fund it.
+
+Both actions share the lock order of the self-service address change: the
+workspace lock, then member rows, then an account row, and neither locks a
+member row after an account row. A change of address locks the member, then
+share-locks the account it found or created for the new address. A transfer
+locks the source member, then the receiving member (the member listed under
+the address, or else the member of the account that holds the address, created
+when that account has none here), and only after that share-locks the account
+when it found it by the address. An account looked up by address must still
+hold that address under the share lock, so a holder who moved it away
+meanwhile gets the request refused as a conflict instead of a member row
+with a stale address. A confirmation of the member's own address change in
+the same workspace waits for the workspace lock. One from another workspace
+locks every member row of its account before the account row, so either it
+waits on a member row the staff action holds or the staff action waits on
+one it holds; neither side holds the account while it waits for a member row.
+Whichever commits first wins: after a staff change
+the confirmation changes the account's address everywhere but no longer
+touches the re-pointed membership; after a confirmation the staff action
+sees the new address. A transfer leaves the source account in place, so a
+confirmation that waited for it still updates the source member.
+
+Both actions take an optional staff reason of at most 500 characters, which
+may not contain an address. Each writes one team activity entry
+(`member.email_changed` or `member.access_transferred`) that references the
+affected members by member id, never by address; the labels shown in the log
+are read from the members at display time. Like every other team activity
+entry, it also records the account id and e-mail address of the acting staff
+member; both stay in the entry after that person's data is erased (see
+[Member erasure](member-erasure.md)). After the commit a notice is queued for the old and for the new
+address through the transactional outbox: the old address sees the new one
+only masked, the new address sees no old one, and neither notice carries a
+link. Unlike the self-service flow, the notices are not part of the commit:
+queueing or delivery of either notice can fail, and a failed notice neither
+undoes the change nor stops the other notice, so the old address may not be
+told. The activity entry still records the actor, the time, the action and the
+member ids.
+
 ## Staff refunds
 
 Refunding money is the `order:refund` capability, held by the workspace

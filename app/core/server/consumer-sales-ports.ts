@@ -1,10 +1,14 @@
 import type { ConsumerSalesQuery, Order } from '#core/domain/index.js';
 
-export interface UninvoicedConsumerSales {
-  orders: Order[];
-  crossBorderOrderIds: string[];
-}
+export type ConsumerSalesRefund = {
+  id: string;
+  amountCents: number;
+  currency: string;
+  recordedAt: string;
+};
+
+export type ConsumerSalesOrder = Order & { refunds?: ConsumerSalesRefund[]; crossBorderVatDecision?: boolean };
 
 export interface ConsumerSalesRepository {
-  listUninvoicedConsumerSales(tenantId: string, query: ConsumerSalesQuery): Promise<UninvoicedConsumerSales>;
+  listUninvoicedConsumers(tenantId: string, query: ConsumerSalesQuery): Promise<ConsumerSalesOrder[]>;
 }

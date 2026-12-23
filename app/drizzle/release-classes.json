@@ -734,5 +734,8 @@
   },
   "0206_cross_border_vat.sql": {
     "class": "alone"
+  },
+  "0206_surface_assignments.sql": {
+    "class": "unknown-needs-review"
   }
 }

@@ -1,0 +1,120 @@
+import {
+  surfaceKeySchema,
+  type SurfaceKey,
+  type SurfaceRole,
+} from '#core/domain/surface-domain.js';
+
+import type { Clock, TenantDomainRepository } from './ports.js';
+import type { SurfaceAssignmentRepository } from './surface-assignment-ports.js';
+import { canonicalTenantDomain, customDomainOrigin, tenantUrl, type TenantUrlDeps } from './tenant-url.js';
+
+export interface SurfaceOriginDeps extends TenantUrlDeps {
+  tenantDomains: Pick<TenantDomainRepository, 'listByTenant'>;
+  surfaceAssignments: Pick<SurfaceAssignmentRepository, 'listByTenant'>;
+  clock?: Clock;
+}
+
+type SurfaceTenant = { id: string; slug: string | null };
+type SurfaceState = {
+  domains: Set<string>;
+  roles: Map<SurfaceRole, string>;
+  legacyDomain: string | null;
+};
+type CachedSurfaceState = { expiresAt: number; state: Promise<SurfaceState> };
+
+const CACHE_TTL_MS = 60_000;
+const MAX_CACHED_WORKSPACES = 1_000;
+const caches = new WeakMap<SurfaceOriginDeps, Map<string, CachedSurfaceState>>();
+
+const readSurfaceState = async (tenantId: string, deps: SurfaceOriginDeps): Promise<SurfaceState> => {
+  const [domains, assignments] = await Promise.all([
+    deps.tenantDomains.listByTenant(tenantId),
+    deps.surfaceAssignments.listByTenant(tenantId),
+  ]);
+  const verified = domains.filter((domain) => domain.tenantId === tenantId && domain.kind === 'custom' && domain.verified);
+  const roles = new Map<SurfaceRole, string>();
+  for (const assignment of assignments) {
+    const domain = verified.find((candidate) => candidate.id === assignment.domainId);
+    if (domain !== undefined) roles.set(assignment.role, domain.domain);
+  }
+  return {
+    domains: new Set(verified.map((domain) => domain.domain)),
+    roles,
+    legacyDomain: assignments.length === 0 ? canonicalTenantDomain(verified)?.domain ?? null : null,
+  };
+};
+
+const cachedSurfaceState = (tenantId: string, deps: SurfaceOriginDeps): Promise<SurfaceState> => {
+  let cache = caches.get(deps);
+  if (cache === undefined) {
+    cache = new Map();
+    caches.set(deps, cache);
+  }
+  const now = deps.clock === undefined ? Date.now() : Date.parse(deps.clock.nowIso());
+  const existing = cache.get(tenantId);
+  if (existing !== undefined && existing.expiresAt > now) return existing.state;
+  cache.delete(tenantId);
+  for (const [id, entry] of cache) if (entry.expiresAt <= now) cache.delete(id);
+  if (cache.size >= MAX_CACHED_WORKSPACES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  const state = readSurfaceState(tenantId, deps);
+  const entry = { expiresAt: now + CACHE_TTL_MS, state };
+  cache.set(tenantId, entry);
+  const workspaceCache = cache;
+  void state.catch(() => {
+    if (workspaceCache.get(tenantId) === entry) workspaceCache.delete(tenantId);
+  });
+  return state;
+};
+
+export const invalidateSurfaceOrigins = (tenantId: string, deps: SurfaceOriginDeps): void => {
+  caches.get(deps)?.delete(tenantId);
+};
+
+const platformOrigin = (tenant: SurfaceTenant, deps: TenantUrlDeps): string =>
+  new URL(tenantUrl(tenant.slug, '/', deps)).origin;
+
+export const resolveSurfaceOrigin = async (
+  tenant: SurfaceTenant,
+  surface: SurfaceKey,
+  deps: SurfaceOriginDeps,
+): Promise<string> => {
+  const state = await cachedSurfaceState(tenant.id, deps);
+  const domain = state.roles.get(surface) ?? state.roles.get('main') ?? state.legacyDomain;
+  return domain === null || domain === undefined ? platformOrigin(tenant, deps) : customDomainOrigin(domain, deps);
+};
+
+const hostname = (host: string): string | null => {
+  try {
+    const url = new URL(`http://${host}`);
+    if (url.username !== '' || url.password !== '' || url.pathname !== '/' || url.search !== '' || url.hash !== '') return null;
+    return url.hostname.toLowerCase().replace(/\.$/u, '');
+  } catch {
+    return null;
+  }
+};
+
+export const surfacesServedBy = async (
+  tenant: SurfaceTenant,
+  host: string,
+  deps: SurfaceOriginDeps,
+): Promise<SurfaceKey[]> => {
+  const hostName = hostname(host);
+  if (hostName === null) return [];
+  const state = await cachedSurfaceState(tenant.id, deps);
+  const platformHost = new URL(platformOrigin(tenant, deps)).hostname;
+  if (hostName !== platformHost && !state.domains.has(hostName)) return [];
+  const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
+  const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
+  return inherits
+    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
+    : overrides;
+};
+
+export const createSurfaceOriginResolver = (deps: SurfaceOriginDeps) => ({
+  resolveSurfaceOrigin: (tenant: SurfaceTenant, surface: SurfaceKey) => resolveSurfaceOrigin(tenant, surface, deps),
+  surfacesServedBy: (tenant: SurfaceTenant, host: string) => surfacesServedBy(tenant, host, deps),
+  invalidate: (tenantId: string) => invalidateSurfaceOrigins(tenantId, deps),
+});

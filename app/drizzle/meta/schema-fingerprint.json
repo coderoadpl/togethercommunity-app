@@ -1,6 +1,6 @@
 {
-  "hash": "659f7c3061b6f4fe14e2e5281487255446455af90b8ef381c5add74d6b1e0946",
-  "shortId": "659f7c3061b6",
+  "hash": "1d0b08a376b4e385d573ccf36127702626cbec5b9cb22a14716c87e761cf023d",
+  "shortId": "1d0b08a376b4",
   "schema": {
     "constraints": [
       {
@@ -304,11 +304,6 @@
         "table": "change_proposals"
       },
       {
-        "definition": "CHECK (((status = 'pending'::text) = (threshold_net_pln_cents IS NULL)))",
-        "name": "order_vat_decisions_pending_check",
-        "table": "order_vat_decisions"
-      },
-      {
         "definition": "CHECK (((subfolder IS NULL) OR ((config_group = 'storage'::text) AND (length(subfolder) <= 128) AND (subfolder ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'::text) AND (POSITION(('..'::text) IN (subfolder)) = 0) AND (subfolder !~* '(^|/)workspaces(/|$)'::text))))",
         "name": "tenant_config_sources_subfolder_check",
         "table": "tenant_config_sources"
@@ -327,11 +322,6 @@
         "definition": "CHECK (((sweep_attempted_at IS NULL) OR (sweep_attempted_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text)))",
         "name": "change_proposal_download_uploads_sweep_attempted_at_check",
         "table": "change_proposal_download_uploads"
-      },
-      {
-        "definition": "CHECK (((threshold_net_pln_cents IS NULL) OR (threshold_net_pln_cents >= 0)))",
-        "name": "order_vat_decisions_threshold_check",
-        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK (((valid_from IS NULL) OR (valid_to IS NULL) OR (valid_from < valid_to)))",
@@ -589,11 +579,6 @@
         "table": "organizations"
       },
       {
-        "definition": "CHECK ((jsonb_typeof(decision) = 'object'::text))",
-        "name": "order_vat_decisions_decision_object_check",
-        "table": "order_vat_decisions"
-      },
-      {
         "definition": "CHECK ((jsonb_typeof(effect) = 'object'::text))",
         "name": "change_proposals_effect_check",
         "table": "change_proposals"
@@ -700,11 +685,6 @@
       },
       {
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
-        "name": "order_vat_decisions_mode_check",
-        "table": "order_vat_decisions"
-      },
-      {
-        "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
         "name": "orders_mode_check",
         "table": "orders"
       },
@@ -762,6 +742,11 @@
         "definition": "CHECK ((plan = ANY (ARRAY['self_hosted'::text, 'hosted'::text, 'hosted_pro'::text])))",
         "name": "tenants_plan_check",
         "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((previous_domain_id IS DISTINCT FROM new_domain_id))",
+        "name": "surface_assignment_events_change_check",
+        "table": "surface_assignment_events"
       },
       {
         "definition": "CHECK ((provider = 'stripe'::text))",
@@ -822,6 +807,16 @@
         "definition": "CHECK ((revision > 0))",
         "name": "surveys_revision_check",
         "table": "surveys"
+      },
+      {
+        "definition": "CHECK ((role = ANY (ARRAY['main'::text, 'studio'::text, 'member'::text, 'storefront'::text, 'checkout'::text])))",
+        "name": "surface_assignment_events_role_check",
+        "table": "surface_assignment_events"
+      },
+      {
+        "definition": "CHECK ((role = ANY (ARRAY['main'::text, 'studio'::text, 'member'::text, 'storefront'::text, 'checkout'::text])))",
+        "name": "surface_assignments_role_check",
+        "table": "surface_assignments"
       },
       {
         "definition": "CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text])))",
@@ -922,11 +917,6 @@
         "definition": "CHECK ((status = ANY (ARRAY['active'::text, 'suspended'::text])))",
         "name": "tenants_status_check",
         "table": "tenants"
-      },
-      {
-        "definition": "CHECK ((status = ANY (ARRAY['decided'::text, 'manual'::text, 'pending'::text])))",
-        "name": "order_vat_decisions_status_check",
-        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'applied'::text, 'rejected'::text, 'stale'::text, 'withdrawn'::text, 'failed'::text])))",
@@ -1127,6 +1117,11 @@
         "definition": "FOREIGN KEY (document_id) REFERENCES tenant_documents(id) ON DELETE CASCADE",
         "name": "tenant_document_versions_document_id_tenant_documents_id_fk",
         "table": "tenant_document_versions"
+      },
+      {
+        "definition": "FOREIGN KEY (domain_id) REFERENCES tenant_domains(id) ON DELETE CASCADE",
+        "name": "surface_assignments_domain_id_fkey",
+        "table": "surface_assignments"
       },
       {
         "definition": "FOREIGN KEY (event_id) REFERENCES space_events(id) ON DELETE CASCADE",
@@ -1760,11 +1755,6 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
-        "name": "order_vat_decisions_tenant_id_fkey",
-        "table": "order_vat_decisions"
-      },
-      {
-        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "orders_tenant_id_tenants_id_fk",
         "table": "orders"
       },
@@ -1937,6 +1927,16 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "suppressions_tenant_id_tenants_id_fk",
         "table": "suppressions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "surface_assignment_events_tenant_id_fkey",
+        "table": "surface_assignment_events"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "surface_assignments_tenant_id_fkey",
+        "table": "surface_assignments"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2237,11 +2237,6 @@
         "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
         "name": "order_refund_jobs_tenant_order_fk",
         "table": "order_refund_jobs"
-      },
-      {
-        "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
-        "name": "order_vat_decisions_tenant_order_fk",
-        "table": "order_vat_decisions"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id) ON DELETE CASCADE",
@@ -2875,6 +2870,11 @@
       },
       {
         "definition": "PRIMARY KEY (id)",
+        "name": "surface_assignment_events_pkey",
+        "table": "surface_assignment_events"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
         "name": "survey_responses_pkey",
         "table": "survey_responses"
       },
@@ -2967,11 +2967,6 @@
         "definition": "PRIMARY KEY (order_id)",
         "name": "meta_capi_outbox_pkey",
         "table": "meta_capi_outbox"
-      },
-      {
-        "definition": "PRIMARY KEY (order_id)",
-        "name": "order_vat_decisions_pkey",
-        "table": "order_vat_decisions"
       },
       {
         "definition": "PRIMARY KEY (organization_id, mode)",
@@ -3192,6 +3187,11 @@
         "definition": "PRIMARY KEY (tenant_id, reference, event_id)",
         "name": "purchase_smoke_receipts_pkey",
         "table": "purchase_smoke_receipts"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, role)",
+        "name": "surface_assignments_tenant_id_role_pk",
+        "table": "surface_assignments"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, sales_link_id, revision)",
@@ -4063,11 +4063,6 @@
         "table": "order_staff_refunds"
       },
       {
-        "definition": "CREATE INDEX order_vat_decisions_tenant_mode_year_idx ON order_vat_decisions USING btree (tenant_id, mode, tax_year, sequence)",
-        "name": "order_vat_decisions_tenant_mode_year_idx",
-        "table": "order_vat_decisions"
-      },
-      {
         "definition": "CREATE INDEX orders_tenant_coupon_created_idx ON orders USING btree (tenant_id, coupon_id, created_at DESC NULLS LAST)",
         "name": "orders_tenant_coupon_created_idx",
         "table": "orders"
@@ -4291,6 +4286,16 @@
         "definition": "CREATE INDEX stock_reservations_tenant_status_expires_idx ON stock_reservations USING btree (tenant_id, status, expires_at)",
         "name": "stock_reservations_tenant_status_expires_idx",
         "table": "stock_reservations"
+      },
+      {
+        "definition": "CREATE INDEX surface_assignment_events_tenant_sequence_idx ON surface_assignment_events USING btree (tenant_id, sequence)",
+        "name": "surface_assignment_events_tenant_sequence_idx",
+        "table": "surface_assignment_events"
+      },
+      {
+        "definition": "CREATE INDEX surface_assignments_domain_idx ON surface_assignments USING btree (tenant_id, domain_id)",
+        "name": "surface_assignments_domain_idx",
+        "table": "surface_assignments"
       },
       {
         "definition": "CREATE INDEX survey_responses_page_idx ON survey_responses USING btree (tenant_id, survey_id, updated_at, id)",
@@ -5026,6 +5031,15 @@
         "maximum": "9223372036854775807",
         "minimum": "1",
         "name": "product_price_history_id_seq",
+        "start": "1"
+      },
+      {
+        "cycle": false,
+        "dataType": "bigint",
+        "increment": "1",
+        "maximum": "9223372036854775807",
+        "minimum": "1",
+        "name": "surface_assignment_events_sequence_seq",
         "start": "1"
       },
       {
@@ -5847,14 +5861,6 @@
             "name": "created_at",
             "notNull": true,
             "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "cross_border_vat",
-            "notNull": false,
-            "type": "jsonb"
           },
           {
             "default": null,
@@ -11382,107 +11388,6 @@
       {
         "columns": [
           {
-            "default": "false",
-            "generated": "",
-            "identity": "",
-            "name": "threshold_exceeded",
-            "notNull": true,
-            "type": "boolean"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "business_buyer",
-            "notNull": true,
-            "type": "boolean"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "decided_at",
-            "notNull": true,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "decision",
-            "notNull": true,
-            "type": "jsonb"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "domestic",
-            "notNull": true,
-            "type": "boolean"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "mode",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "order_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "status",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "tax_year",
-            "notNull": true,
-            "type": "integer"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "tenant_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "threshold_net_pln_cents",
-            "notNull": false,
-            "type": "bigint"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "a",
-            "name": "sequence",
-            "notNull": true,
-            "type": "bigint"
-          }
-        ],
-        "name": "order_vat_decisions"
-      },
-      {
-        "columns": [
-          {
             "default": "nextval('change_proposal_download_upload_events_sequence_seq'::regclass)",
             "generated": "",
             "identity": "",
@@ -11967,6 +11872,75 @@
           }
         ],
         "name": "product_price_history"
+      },
+      {
+        "columns": [
+          {
+            "default": "nextval('surface_assignment_events_sequence_seq'::regclass)",
+            "generated": "",
+            "identity": "",
+            "name": "sequence",
+            "notNull": true,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "actor_user_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "new_domain_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "previous_domain_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "role",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "surface_assignment_events"
       },
       {
         "columns": [
@@ -19977,6 +19951,43 @@
           }
         ],
         "name": "marketing_consents"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "domain_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "role",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "surface_assignments"
       },
       {
         "columns": [

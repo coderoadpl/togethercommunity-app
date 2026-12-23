@@ -194,10 +194,9 @@ products with purchase consent checkboxes: it keeps the Together page at
 `?checkout=together`, and `POST /api/public/sales-links/<slug>/checkout` refuses
 the link.
 
-The checkout page renders a **Delivery** section with the active options and
-their prices directly under the order summary, the variant chips and the price
-choice, before the personalisation, the invoice and discount code rows and the
-pay button. When the checkout offers exactly one delivery option, that option
+The buyer column shows **Delivery** with the active options and their prices
+before personalisation and payment. The order summary shows the delivery charge
+once the selection is ready. When the checkout offers exactly one delivery option, that option
 is selected when the section renders; with two or more options none is selected
 until the buyer chooses one. If a valid code adds another option, the previously
 effective public option remains selected while it is still offered. When the
@@ -335,36 +334,50 @@ link checkout and the hosted cart page through `DeliveryStep`:
 
 ### Layout of the Together checkout page
 
-`/checkout/<productRef>` and `/offer/<slug>?checkout=together` show one short
-step before Stripe with what Together needs before payment:
+`/checkout/<productRef>`, `/offer/<slug>?checkout=together` and
+`/checkout/cart/pay` share `CheckoutLayout`. On desktop the buyer form sits
+on the left and a sticky, independently scrollable order summary on the right.
+On narrow screens the total and a disclosure come before Contact. The full
+summary starts collapsed unless the order needs attention, such as a sold-out
+line or an unavailable currency. The bag button opens and focuses the summary.
+Expanding the summary or resizing the page keeps the same form and cart.
+There is no step indicator. The pay button stays in the flow of the form,
+not pinned to the viewport.
 
-1. A step indicator, `1 Delivery · 2 Details and payment`, or `1 Your order`
-   when nothing is shipped. It is shown only when the order continues to
-   Stripe.
-2. The offer title and one summary row, `N items · total`, with the total after
-   the discount code and the delivery fee. **Details and VAT** opens the
-   description and any [product photos](#product-photos). For a sales link it
-   also shows the per-line net amount, VAT rate, VAT amount and gross amount.
-3. The variant chips, the price choice when a product has several prices, the
-   delivery options with the parcel locker picker under the locker option, the
-   Polish mobile number for every InPost option (Stripe still asks for a phone
-   during the rollback window), and the personalisation rows.
-4. Two collapsed rows: **I need an invoice** (Together collects the invoice data
-   on this page, not in Stripe) and **I have a discount code** (the coupon rules
-   and the lowest price in the last 30 days are shown before payment). The lookup
-   associates history with its price row and compares the selected currency;
-   unlinked legacy history is considered only for the base currency. Historical
-   rows do not snapshot currency changes or a deleted price's currency. Hosted
-   product, sales-link (including bundle) and cart pages show the line when the
-   server preview's currency matches the displayed currency, including non-base
-   currencies. A preview with a different currency or original amount is dropped
-   until the code is validated again.
-5. The workspace purchase consents, the staff test-mode switch for staff, and
-   the compact [product safety line](#product-safety-information-gpsr).
-6. The pay button with the total, `Go to payment · PLN 159.00`, sticky at the
-   bottom of the screen, a line that names what Stripe asks for next (email,
-   delivery address and phone for a shipped order, terms) and, when the button is disabled, the reason under
-   it.
+The summary groups the items, available variant and price choices, discount
+code and totals. **Details and VAT** opens product information and photos
+when available, including per-line amounts for a sales link. The delivery row
+says **Not chosen yet** when no rate is selected and **Details needed** when
+pickup details are missing or rejected. It shows the fee only once ready.
+**VAT included in products** excludes delivery. A standalone product uses
+the discounted gross amount. Sales links and carts omit the aggregate VAT
+when a coupon applies or a rate is missing; the cart also requires all lines
+to be ready. Exempt products contribute zero VAT.
+
+The code panel shows the discount and, when available, the lowest price in the
+last 30 days. History follows the price row and currency; unlinked legacy rows
+count only for the base currency. History does not snapshot currency changes
+or a deleted price's currency. A preview must match the displayed currency and
+original amount, including for non-base currencies.
+
+The buyer form groups contact and applicable marketing choices, delivery,
+personalisation where offered, and payment. Together collects invoice details
+in the payment section, not in Stripe. The delivery cards include the locker
+picker and the Polish mobile number for InPost. Stripe still asks for a phone
+during the rollback window. The invoice option precedes any on-page terms
+checkbox. Paid hosted checkouts show **Go to payment** with the amount and
+explain what Stripe asks for next. The cart collects email and any required
+consent on this page. The product and sales-link forms show product safety
+information and explain why payment is blocked. Staff test controls appear
+only when available.
+
+A ready, single-currency cart can suggest up to two other catalogue products.
+Each must be in stock, have a known VAT rate and an unambiguous positive
+one-time price in the cart currency, and fit the cart limits. Memberships,
+personalised products, products with multiple variants and items already in the
+cart are excluded. Adding an item keeps the buyer fields and updates the lines
+sent to checkout. The server builds the cancellation URL from those submitted
+lines, so **Retry** includes additions and edited quantities.
 
 For fixed one-time prices, the page reads the active prices exposed by the
 public offer. It replaces the normal price list with a **Choose currency**
@@ -381,38 +394,30 @@ codes remain readable. Invoices currently support PLN order amounts only, and
 delivery fees are one shared configuration charged in the selected checkout
 currency.
 
-The email and the terms acceptance move to Stripe when the workspace has both a
-terms URL and a privacy URL (see
-[Payments](payments.md#terms-acceptance-on-the-together-checkout-page)). The page
-asks for the email only for a discount code with a per-person limit (the field
-appears inside the code row after the server asks for it, with a line saying that
-without it the buyer pays the full price), and for the email and the terms for
-an order with nothing to pay, which never reaches Stripe. A discount that was
-validated together with an email belongs to that address: as soon as the address
-in the code row differs from it, the discount and any delivery option the code
-unlocked are dropped, the pay button shows the full amount and sends no code,
-and a code from the checkout link is validated again by itself once the address
-is complete. A
-signed-in buyer is never asked for the email: the account email is sent with the
-request. A workspace without both legal URLs, and the development simulated
-payment, keep the email field and, when a URL is set, the terms checkbox on the
-page. When the workspace's Stripe account has no terms URL in its Dashboard public
-details, Stripe refuses to collect the terms; the page then shows the email field
-and the terms checkbox itself, keeps everything the buyer chose and asks once to
-accept the terms there (see
-[Payments](payments.md#stripe-accounts-without-a-dashboard-terms-url)). Expandable parts are buttons with `aria-expanded` and `aria-controls`;
-their panels open below the button, so nothing above them moves.
+A normal variant chip click or currency switch updates the URL in place.
+For products and sales links this keeps email and invoice details but resets
+the selected price, page terms and marketing choices. Switching standalone
+products drops a manually entered code. A code carried in the link, or a
+remembered code after a sales-link variant, price or currency change, needs a
+fresh matching validation before it can discount the order or unlock delivery.
+The cart keeps its lines, email, invoice, page terms and still applicable
+marketing choices on currency changes. It clears the old coupon result and
+checks a remembered code again with a complete email and a ready cart.
 
-The shared parts (`CheckoutSteps`, `CheckoutSummaryRow`, `CheckoutDisclosureRow`
-and `CheckoutPayBar` in `apps/web/src/components/ui/CheckoutStepParts.tsx`, and
-`ProductSafetySummary` in `apps/web/src/features/checkout/`) take plain props so
-the cart checkout can adopt them; the cart page uses `CheckoutPriceBreakdown`
-for its summary above the pay button, so its coupon panel (`breakdown="discount"`
-on `CouponField`) shows only the discount and the lowest price of the last 30
-days from the currency-matched preview described above, and otherwise keeps its own layout, a
-plain list of delivery options with the parcel locker block (**Choose a parcel
-locker** or the chosen locker, and **I know the code**) directly under the
-locker option, before the next option.
+For a paid hosted product or sales link with both legal URLs, an anonymous
+buyer can optionally enter an email to prefill Stripe. This does not move
+terms acceptance onto the page. A per-person coupon can require the email in
+the code panel. An email-bound discount and its delivery unlock disappear if
+the address changes; the remembered code can be checked again for a complete
+address. Signed-in buyers use their account email on these forms. Free orders,
+simulation, missing legal URLs and the Stripe terms fallback follow the
+[page collection rules](payments.md#terms-acceptance-on-the-together-checkout-page).
+Cart checkout collects email and applicable terms on the page.
+
+For the local coupon, delivery and cart browser checks, set
+`PLAYWRIGHT_BUNDLED_CHROMIUM=true` with `pnpm run e2e:coupon` to launch
+Playwright's bundled headless Chromium instead of installed Chrome.
+
 The locker stored on the order carries the carrier's canonical code, name and
 address whenever the carrier answered, see
 [Parcel locker lookup at the carrier](#parcel-locker-lookup-at-the-carrier). When the buyer reaches
@@ -849,6 +854,43 @@ link once shipped, with the date in Europe/Warsaw. When the buyer ordered the
 same product more than once, the purchase date, the status and the destination
 all come from the newest order. A line of that order above one unit is named
 "<units> × <title>"; one unit keeps the plain title.
+
+### Paid-order push notifications
+
+An iOS staff app can opt in to a push notification for every new paid order.
+The device registers on the workspace host with `POST /api/push/devices`
+(`token`, `platform: "ios"`, `environment: "sandbox"` or `"production"`,
+`bundleId` and an optional `tenantId` that must equal the resolved workspace).
+Only an owner or admin of that workspace, in their own session or with a bearer
+session token, can register; machine keys and impersonation are refused. The
+token is the key: when the same person registers it in another workspace,
+the device moves there, and when the token belongs to another person the
+registration answers `conflict` and changes nothing until that person removes
+it. Each person keeps at most 20 devices per workspace, and
+registering another one drops the least recently seen. `POST
+/api/push/devices/remove` with `{ token }` removes the device only when it
+belongs to the signed-in person, and answers the same when nothing matched.
+
+When a checkout order is paid, the server sends the notification to every
+registered device of a person who is still an owner or admin of the workspace,
+after the payment is recorded. Delivery never delays or rolls back the order:
+a timeout or an Apple error is logged and dropped, with no retry. Apple's
+answer that a token is no longer valid (410, or 400 `BadDeviceToken`) deletes
+that device. The title follows the staff member's language and the body is
+the buyer name (or e-mail) and the order total; the `together` object carries
+`kind: "order_paid"`, `tenantId` and `orderId`. A checkout paid in test mode
+notifies like a live one. Only the event that records the order notifies, so a
+later event about the same checkout sends nothing again. Subscription renewals
+and orders cancelled for lack of stock send nothing. Why a token never moves
+between people and what reaches Apple is in
+[Staff push devices](security.md#staff-push-devices).
+
+The sender uses Apple's token authentication and is off until
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_KEY_P8` (the `.p8` key as PEM or
+base64-encoded PEM) are all set; setting only some of them, or a key that is
+not a P-256 key, stops the server from starting. `APNS_BUNDLE_ID` is optional:
+when set, registration accepts only that bundle and every notification uses
+it as the topic. Erasing a member deletes their devices in that workspace.
 
 ## InPost ShipX
 
@@ -1836,10 +1878,12 @@ itself; otherwise the list is empty. Positioned variants come first in ascending
 creation order, with unset positions last. Sold-out variants keep their configured
 place. This affects only each product's `variants` array, never the top-level
 public-offer product order; when no positions are set, the response is unchanged.
-A variant without a label uses its title. The checkout page renders the variants as chips under the
-order summary row: the current product is selected, the others link to their own checkout
-page (campaign parameters are kept), and a sold-out variant is disabled with
-"Sold out". The sold-out flag and the `available` count are the public stock
+A variant without a label uses its title. The checkout page renders the variants as
+chips under the order summary row: the current product is selected, and the others
+link to the sibling checkout while keeping attribution, requested currency, an
+allowed return URL and a link code. A normal click switches in place as described
+in [Checkout layout](#layout-of-the-together-checkout-page). A sold-out variant is
+disabled with "Sold out". The sold-out flag and the `available` count are the public stock
 of the sibling: a tracked variant without an available piece is sold out, an
 untracked one never is and has `available: null`. The offer reads the stock of the offered products and of every published
 sibling in their groups in one query.
@@ -1849,10 +1893,11 @@ never offered as a variant of a standalone product; inside a sales link it is an
 eligible variant like any other. See
 [Products sold only through sales links](sales-links.md#products-sold-only-through-sales-links).
 
-Sales-link offers, including one-line offers, show chips below each eligible
-line name. Each line's variants use the same `variantPosition` ordering rules,
-including stable ties, unset positions last and sold-out placement; the saved
-sales-link line order stays unchanged. A chip stays on `/offer/<slug>` and carries repeatable
+Sales-link offers, including one-line offers, group chips by eligible line in
+the summary and show them below each eligible line name. Each line's variants
+use the same `variantPosition` ordering rules, including stable ties, unset
+positions last and sold-out placement; the saved sales-link line order stays
+unchanged. A chip stays on `/offer/<slug>` and carries repeatable
 `variant=<baseProductId>.<chosenProductId>` query parameters. Eligible siblings
 are published products of the same workspace and variant group, with the same
 type and delivery method, exactly one active non-imported one-time price in the
@@ -1864,8 +1909,7 @@ when the final products are distinct. Sold-out siblings are disabled, but a
 sold-out current variant does not prevent switching to an available sibling.
 Any link with a line offering two or more eligible variants uses the Together
 checkout, even when its saved base product is sold out. Choices survive Stripe
-cancellation and Retry. Chip navigation reloads the form; typed details and
-consent ticks are not preserved. See [Sales links](sales-links.md) for request
+cancellation and Retry. See [Sales links](sales-links.md) for request
 validation and checkout behaviour.
 
 ## Product photos

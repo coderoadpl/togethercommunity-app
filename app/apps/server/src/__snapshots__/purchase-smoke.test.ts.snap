@@ -602,6 +602,8 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "OPTIONS | /api/public/surveys/:slug/submit |  | session |  |  | deny",
   "POST | /api/public/surveys/:slug/submit |  | optional-session |  |  | deny",
   "POST | /api/public/terms-consent | Authenticated user session before tenant grant | session |  |  | deny",
+  "POST | /api/push/devices |  | session |  |  | deny",
+  "POST | /api/push/devices/remove |  | session |  |  | deny",
   "GET | /api/reports |  | session |  |  | deny",
   "GET | /api/reports/activity-summary | Tenant API key | session |  |  | deny",
   "GET | /api/reports/member-activity | Tenant API key | session |  |  | deny",

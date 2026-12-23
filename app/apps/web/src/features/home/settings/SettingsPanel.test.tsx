@@ -28,7 +28,7 @@ import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { FONT_MONO } from '../../../theme.js';
 import { en } from '../../../i18n/en.js';
-import { LanguageProvider, type Language } from '../../../i18n/index.js';
+import { LanguageProvider, type Language, type Messages } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { BUILD_VERSION } from '../../../lib/build-info.js';
 import { navigateFresh } from '../../../lib/navigation.js';
@@ -332,6 +332,11 @@ const renderPanel = (
 
 const openSettingsSection = async (label: string) => {
   await userEvent.click(await screen.findByRole('tab', { name: label }));
+};
+
+const openAccountSecurity = async () => {
+  await openSettingsSection(en.settingsNavigation.security);
+  await openSettingsSection(en.settingsNavigation.teamAccount);
 };
 
 const findToast = async (kind: 'success' | 'error') =>
@@ -742,6 +747,7 @@ describe('SettingsPanel information architecture', () => {
 
     await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
     expect(await screen.findByText(en.tenantDomains.removeConfirmTitle)).toBeInTheDocument();
+    expect(screen.queryByTestId('tenant-domain-remove-current-address')).not.toBeInTheDocument();
     await userEvent.click(screen.getByTestId('confirm-dialog-cancel'));
     expect(domainCalls).toEqual([]);
 
@@ -772,6 +778,8 @@ describe('SettingsPanel information architecture', () => {
 
     const remove = await screen.findByTestId('tenant-domain-remove-courses.acme.example');
     await userEvent.click(remove);
+    expect(await screen.findByTestId('tenant-domain-remove-current-address'))
+      .toHaveTextContent(en.tenantDomains.removeConfirmCurrentAddress);
     await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
     expect(domainCalls).toEqual([]);
     expect(navigateFresh).not.toHaveBeenCalled();
@@ -908,19 +916,44 @@ describe('SettingsPanel security', () => {
     server.use(http.get('/api/tenant/audit-events', readAudit));
     renderPanel(EMPTY_SETTINGS, true, [], [], null, { staffRole });
     await openSettingsSection(en.settingsNavigation.security);
-    await screen.findByTestId('security-settings');
+    const tabs = await screen.findByRole('tablist', { name: en.settingsNavigation.teamTabsAria });
     if (staffRole === null) {
+      expect(within(tabs).queryByRole('tab', { name: en.settingsNavigation.teamActivity })).not.toBeInTheDocument();
+      expect(await screen.findByTestId('security-settings')).toBeInTheDocument();
       expect(screen.queryByText(en.members.auditLogHeading)).not.toBeInTheDocument();
       expect(readAudit).not.toHaveBeenCalled();
     } else {
+      await userEvent.click(within(tabs).getByRole('tab', { name: en.settingsNavigation.teamActivity }));
       expect(await screen.findByText(en.members.auditLogEmpty)).toBeInTheDocument();
       expect(readAudit).toHaveBeenCalledOnce();
     }
   });
 
-  it('mounts passkey and two-factor management on the creator surface', async () => {
+  it('splits the owner security section into people, account and activity tabs', async () => {
     renderPanel();
     await openSettingsSection(en.settingsNavigation.security);
+    const tabs = await screen.findByRole('tablist', { name: en.settingsNavigation.teamTabsAria });
+    expect(within(tabs).getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      en.settingsNavigation.teamPeople,
+      en.settingsNavigation.teamAccount,
+      en.settingsNavigation.teamActivity,
+    ]);
+    expect(within(tabs).getByRole('tab', { name: en.settingsNavigation.teamPeople })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByTestId('team-settings')).toBeInTheDocument();
+    expect(screen.queryByTestId('security-settings')).not.toBeInTheDocument();
+  });
+
+  it('opens the team activity tab from its deep link', async () => {
+    server.use(http.get('/api/tenant/audit-events', () => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } })));
+    window.history.replaceState(null, '', '/panel/settings#team-activity');
+    renderPanel();
+    expect(await screen.findByRole('tab', { name: en.settingsNavigation.teamActivity })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText(en.members.auditLogEmpty)).toBeInTheDocument();
+  });
+
+  it('mounts passkey and two-factor management on the creator surface', async () => {
+    renderPanel();
+    await openAccountSecurity();
 
     expect(await screen.findByTestId('passkeys-empty')).toHaveTextContent(en.security.noPasskeys);
     expect(screen.getByLabelText(en.security.passkeyPasswordLabel)).toBeInTheDocument();
@@ -935,7 +968,7 @@ describe('SettingsPanel security', () => {
       return HttpResponse.json({ status: true });
     }));
     renderPanel(EMPTY_SETTINGS, false);
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     expect(await screen.findByText(en.emailVerification.pending({ email: 'creator3@together.dev' })))
       .toBeInTheDocument();
@@ -956,7 +989,7 @@ describe('SettingsPanel security', () => {
       }),
     );
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('change-current-password'), 'current-password');
     await userEvent.type(screen.getByTestId('change-new-password'), VALID_PASSWORD);
@@ -979,7 +1012,7 @@ describe('SettingsPanel security', () => {
   it('confirms regenerated backup codes on the creator surface', async () => {
     server.use(http.post('*', () => HttpResponse.json({ backupCodes: ['fresh-code'] })));
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('enable-2fa-password'), 'account-password');
     await userEvent.click(screen.getByTestId('regenerate-backup-codes'));
@@ -990,7 +1023,7 @@ describe('SettingsPanel security', () => {
   it('confirms a two-factor disable on the creator surface', async () => {
     server.use(http.post('*', () => HttpResponse.json({ status: true })));
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('enable-2fa-password'), 'account-password');
     await userEvent.click(screen.getByTestId('disable-2fa'));
@@ -1002,7 +1035,7 @@ describe('SettingsPanel security', () => {
     server.use(http.post('*', () =>
       HttpResponse.json({ message: 'Invalid password' }, { status: 401 })));
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.type(await screen.findByTestId('enable-2fa-password'), 'wrong-password');
     await userEvent.click(screen.getByTestId('disable-2fa'));
@@ -1019,7 +1052,7 @@ describe('SettingsPanel security', () => {
       }),
     );
     renderPanel();
-    await openSettingsSection(en.settingsNavigation.security);
+    await openAccountSecurity();
 
     await userEvent.click(await screen.findByTestId('passkey-set-password'));
 
@@ -1607,6 +1640,18 @@ describe('SettingsPanel team', () => {
   const admin = { userId: 'admin-user', email: 'admin@example.test', name: null, role: 'admin', status: 'active' };
   const invited = { userId: 'invited-user', email: 'invited@example.test', name: null, role: 'admin', status: 'invited' };
 
+  const openInviteDialog = async (t: Messages) => {
+    await openSettingsSection(t.settingsNavigation.security);
+    await userEvent.click(within(await screen.findByTestId('team-settings')).getByRole('button', { name: t.tenantTeam.invite }));
+    return screen.findByRole('dialog', { name: t.tenantTeam.addAdministrator });
+  };
+
+  const openRowAction = async (email: string, action: string) => {
+    const table = await screen.findByRole('table', { name: en.tenantTeam.heading });
+    await userEvent.click(await within(table).findByRole('button', { name: en.tenantTeam.rowActions({ email }) }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: action }));
+  };
+
   it('shows the team to the owner and identifies their row without a remove action', async () => {
     renderPanel();
     server.use(http.get('/api/tenant/team', () => HttpResponse.json({ ok: true, data: { members: [owner, admin] } })));
@@ -1615,8 +1660,10 @@ describe('SettingsPanel team', () => {
     const ownerRow = within(table).getByRole('row', { name: /creator3@together.dev/ });
     expect(ownerRow).toHaveTextContent(en.tenantTeam.owner);
     expect(ownerRow).toHaveTextContent(en.tenantTeam.you);
-    expect(within(ownerRow).queryByRole('button', { name: en.common.remove })).not.toBeInTheDocument();
+    expect(ownerRow).toHaveTextContent(en.tenantTeam.active);
+    expect(within(ownerRow).queryByRole('button', { name: en.tenantTeam.rowActions({ email: owner.email }) })).not.toBeInTheDocument();
     expect(within(table).getByRole('row', { name: /admin@example.test/ })).toHaveTextContent(en.tenantTeam.administrator);
+    expect(screen.getByText(en.tenantTeam.count({ count: 2 }))).toBeInTheDocument();
   });
 
   it.each(['admin', null] as const)('hides the team and never fetches it for role %s', async (staffRole) => {
@@ -1639,13 +1686,12 @@ describe('SettingsPanel team', () => {
       added.push(await request.json());
       return HttpResponse.json({ ok: true, data: { status: 'invitation_sent' } });
     }));
-    await openSettingsSection(t.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.type(within(section).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
-    await userEvent.click(within(section).getByRole('button', { name: t.common.add }));
+    const dialog = await openInviteDialog(t);
+    await userEvent.type(within(dialog).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
+    await userEvent.click(within(dialog).getByRole('button', { name: t.common.add }));
     await waitFor(() => expect(added).toEqual([{ email: admin.email }]));
     expect(await findToast('success')).toHaveTextContent(t.tenantTeam.invitationSuccess);
-    expect(within(section).getByRole('textbox', { name: t.auth.emailLabel })).toHaveValue('');
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: t.tenantTeam.addAdministrator })).not.toBeInTheDocument());
   });
 
   it('keeps the entered email and shows an error when adding fails', async () => {
@@ -1653,12 +1699,11 @@ describe('SettingsPanel team', () => {
     server.use(http.post('/api/tenant/team', () => HttpResponse.json({
       ok: false, error: { code: 'forbidden', message: 'Owner role required' },
     }, { status: 403 })));
-    await openSettingsSection(en.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.type(within(section).getByRole('textbox', { name: en.auth.emailLabel }), admin.email);
-    await userEvent.click(within(section).getByRole('button', { name: en.common.add }));
+    const dialog = await openInviteDialog(en);
+    await userEvent.type(within(dialog).getByRole('textbox', { name: en.auth.emailLabel }), admin.email);
+    await userEvent.click(within(dialog).getByRole('button', { name: en.common.add }));
     expect(await findToast('error')).toBeInTheDocument();
-    expect(within(section).getByRole('textbox', { name: en.auth.emailLabel })).toHaveValue(admin.email);
+    expect(within(dialog).getByRole('textbox', { name: en.auth.emailLabel })).toHaveValue(admin.email);
   });
 
   it.each([
@@ -1670,14 +1715,13 @@ describe('SettingsPanel team', () => {
     server.use(http.post('/api/tenant/team', () => HttpResponse.json({
       ok: false, error: { code: 'validation', message },
     }, { status: 400 })));
-    await openSettingsSection(t.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.type(within(section).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
-    await userEvent.click(within(section).getByRole('button', { name: t.common.add }));
+    const dialog = await openInviteDialog(t);
+    await userEvent.type(within(dialog).getByRole('textbox', { name: t.auth.emailLabel }), admin.email);
+    await userEvent.click(within(dialog).getByRole('button', { name: t.common.add }));
     const toast = await findToast('error');
     expect(toast).toHaveTextContent(t.errors.messageValidation);
     expect(toast).not.toHaveTextContent(message);
-    expect(within(section).getByRole('textbox', { name: t.auth.emailLabel })).toHaveValue(admin.email);
+    expect(within(dialog).getByRole('textbox', { name: t.auth.emailLabel })).toHaveValue(admin.email);
     expect(queryToast('success')).not.toBeInTheDocument();
   });
 
@@ -1695,8 +1739,7 @@ describe('SettingsPanel team', () => {
     const table = await screen.findByRole('table', { name: en.tenantTeam.heading });
     const row = within(table).getByRole('row', { name: /invited@example.test/ });
     expect(row).toHaveTextContent(en.tenantTeam.invitationSent);
-    expect(within(row).queryByRole('button', { name: en.common.remove })).not.toBeInTheDocument();
-    await userEvent.click(within(row).getByRole('button', { name: en.tenantTeam.revokeInvitation }));
+    await openRowAction(invited.email, en.tenantTeam.revokeInvitation);
     const dialog = await screen.findByRole('dialog', { name: en.tenantTeam.revokeInvitation });
     expect(dialog).toHaveTextContent(invited.email);
     expect(removed).toEqual([]);
@@ -1716,14 +1759,13 @@ describe('SettingsPanel team', () => {
       }),
     );
     await openSettingsSection(en.settingsNavigation.security);
-    const section = await screen.findByTestId('team-settings');
-    await userEvent.click(await within(section).findByRole('button', { name: en.common.remove }));
+    await openRowAction(admin.email, en.common.remove);
     const dialog = await screen.findByRole('dialog', { name: en.tenantTeam.removeConfirm });
     expect(dialog).toHaveTextContent(admin.email);
     expect(removed).toEqual([]);
     await userEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }));
     expect(removed).toEqual([]);
-    await userEvent.click(within(section).getByRole('button', { name: en.common.remove }));
+    await openRowAction(admin.email, en.common.remove);
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: en.common.remove }));
     await waitFor(() => expect(removed).toEqual([{ userId: admin.userId }]));
     expect(await findToast('success')).toHaveTextContent(en.common.saved);

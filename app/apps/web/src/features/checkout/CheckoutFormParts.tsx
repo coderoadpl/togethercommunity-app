@@ -14,7 +14,6 @@ import {
   OutlinedInput,
   Paper,
   Stack,
-  SvgIcon,
   Switch,
   Typography,
 } from '@mui/material';
@@ -28,18 +27,20 @@ import { actions } from '../../api.js';
 import { BillingLookupButton } from '../../components/ui/BillingLookupButton.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { formatPrice } from '../../lib/format.js';
+import { CheckoutDisclosureRow } from '../../components/ui/CheckoutStepParts.js';
+import { CheckoutConsentLabel, FinePrint } from '../../theme.js';
+import type { DeliverySelection } from './index.web.js';
 import { clearLookupFill, mergeBillingLookup, type BillingLookupField } from '../../lib/merge-billing-lookup.js';
-import { CheckoutDisclosureButton, FinePrint } from '../../theme.js';
 import { rowAction } from './checkout-keys.js';
 
 type Translations = ReturnType<typeof useTranslations>;
 type InvoiceField = { id: string; label: string; value: string; setValue: (value: string) => void; autoComplete?: string };
 
-const DisclosureIcon = ({ expanded }: { expanded: boolean }) => (
-  <SvgIcon fontSize="small" aria-hidden>
-    <path d={expanded ? 'M5 11h14v2H5z' : 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z'} />
-  </SvgIcon>
-);
+export const deliverySummary = (delivery: DeliverySelection, amount: string, t: Translations): string => {
+  if (delivery.status === 'ready') return amount;
+  if (delivery.status !== 'incomplete' || delivery.missing === 'rate') return t.checkout.cartDeliveryNotChosen;
+  return t.checkout.deliveryDetailsPending;
+};
 
 export const completeEmail = (email: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -134,21 +135,15 @@ export const useInvoiceFields = () => {
 export const InvoiceFields = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
   const t = useTranslations();
   return (
-    <>
-      <CheckoutDisclosureButton
-        type="button"
-        variant="text"
-        size="small"
-        color="primary"
-        startIcon={<DisclosureIcon expanded={invoice.visible} />}
-        onClick={invoice.toggle}
-        aria-expanded={invoice.visible}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t.checkout.invoiceReveal}
-      </CheckoutDisclosureButton>
-      {invoice.visible ? <InvoiceInputs invoice={invoice} /> : null}
-    </>
+    <CheckoutDisclosureRow
+      label={t.checkout.invoiceReveal}
+      open={invoice.visible}
+      onToggle={invoice.toggle}
+      collapseOnEscape={false}
+      testId="checkout-invoice-reveal"
+    >
+      <InvoiceInputs invoice={invoice} />
+    </CheckoutDisclosureRow>
   );
 };
 
@@ -170,7 +165,7 @@ const InvoiceInput = ({ field, required = true, inputProps }: {
   </FormControl>
 );
 
-export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
+const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoiceFields> }) => {
   const { fields, lookupNip } = invoice;
   const { mutateAsync } = useMutation(actions.lookupCheckoutBilling);
   return (
@@ -183,7 +178,7 @@ export const InvoiceInputs = ({ invoice }: { invoice: ReturnType<typeof useInvoi
         }} onFound={invoice.fillBilling} />
       <InvoiceInput field={fields.company} />
       <InvoiceInput field={fields.address} />
-      <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 2fr)' } }}>
+      <Box data-testid="checkout-invoice-locality" sx={{ display: 'grid', gap: '0.75rem', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)' }}>
         <InvoiceInput field={fields.postalCode} />
         <InvoiceInput field={fields.city} />
       </Box>
@@ -240,27 +235,17 @@ export const CouponField = ({ visible, testEnabled, code, onVisibilityChange, on
 }) => {
   const t = useTranslations();
   return (
-    <>
-      <CheckoutDisclosureButton
-        type="button"
-        variant="text"
-        size="small"
-        color="primary"
-        disabled={testEnabled}
-        startIcon={<DisclosureIcon expanded={visible} />}
-        data-testid="checkout-coupon-reveal"
-        onClick={() => onVisibilityChange(!visible)}
-        aria-expanded={visible}
-        sx={{ alignSelf: 'flex-start' }}
-      >
-        {t.checkout.couponReveal}
-      </CheckoutDisclosureButton>
-      {testEnabled ? <CouponTestModeNote /> : null}
-      {visible && !testEnabled ? (
-        <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
-          showLowestPrice={showLowestPrice} breakdown={breakdown} />
-      ) : null}
-    </>
+    <CheckoutDisclosureRow
+      label={t.checkout.couponReveal}
+      open={visible && !testEnabled}
+      disabled={testEnabled}
+      onToggle={() => onVisibilityChange(!visible)}
+      testId="checkout-coupon-reveal"
+      after={testEnabled ? <CouponTestModeNote /> : null}
+    >
+      <CouponInputs code={code} onCodeChange={onCodeChange} onApply={onApply} validation={validation} currency={currency} language={language} recurring={recurring}
+        showLowestPrice={showLowestPrice} breakdown={breakdown} />
+    </CheckoutDisclosureRow>
   );
 };
 
@@ -321,20 +306,6 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
         if (canApply && !isApplied) apply();
       }}
     >
-      {applied === undefined ? (
-        <FormControl fullWidth>
-          <FormLabel htmlFor="checkout-coupon">{t.checkout.couponLabel}</FormLabel>
-          <OutlinedInput
-            id="checkout-coupon"
-            inputRef={inputRef}
-            inputProps={{ 'data-testid': 'checkout-coupon-input' }}
-            value={code}
-            onChange={(event) => onCodeChange(event.target.value)}
-          />
-        </FormControl>
-      ) : null}
-      {children}
-      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {row !== null && applied !== undefined ? (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', columnGap: '0.75rem' }}>
           <Typography role="status" data-testid="checkout-coupon-applied" sx={{ overflowWrap: 'anywhere' }}>
@@ -356,8 +327,22 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
             {t.checkout.couponRemove}
           </Button>
         </Box>
-      ) : (
-        <>
+      ) : null}
+      <Box sx={{ display: isApplied && children == null ? 'none' : 'grid', gridTemplateColumns: children == null ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)', alignItems: 'end', gap: '0.625rem' }}>
+        {!isApplied ? (
+          <FormControl fullWidth>
+            <FormLabel htmlFor="checkout-coupon">{t.checkout.couponLabel}</FormLabel>
+            <OutlinedInput
+              id="checkout-coupon"
+              inputRef={inputRef}
+              inputProps={{ 'data-testid': 'checkout-coupon-input' }}
+              value={code}
+              onChange={(event) => onCodeChange(event.target.value)}
+            />
+          </FormControl>
+        ) : null}
+        {children}
+        {!isApplied ? (
           <Button
             type="button"
             variant="outlined"
@@ -365,13 +350,15 @@ export const CouponInputs = ({ code, onCodeChange, onApply, validation, currency
             data-testid="checkout-coupon-apply"
             disabled={!canApply}
             aria-describedby={emptyReason ? emptyReasonId : undefined}
+            sx={{ minHeight: '3rem' }}
             onClick={apply}
           >
             {validation.isPending ? t.checkout.couponApplying : t.checkout.couponApply}
           </Button>
-          {emptyReason ? <FormHelperText id={emptyReasonId} sx={{ mx: 0, mt: 0 }}>{t.checkout.couponEmpty}</FormHelperText> : null}
-        </>
-      )}
+        ) : null}
+      </Box>
+      {emptyReason ? <FormHelperText id={emptyReasonId} sx={{ mx: 0, mt: 0 }}>{t.checkout.couponEmpty}</FormHelperText> : null}
+      {(validation.data?.unlockedShippingRates?.length ?? 0) > 0 ? <Typography variant="body2" role="status">{t.shipping.couponDeliveryUnlocked}</Typography> : null}
       {validation.data === undefined ? null : (
         <Paper variant="outlined" sx={{ p: '0.75rem' }} data-testid="checkout-coupon-breakdown">
           <Stack useFlexGap spacing="0.25rem">
@@ -427,6 +414,8 @@ export const MarketingConsentFields = ({ consents, selected, onChange }: {
         {consents.map((definition) => (
           <FormControlLabel
             key={definition.definitionId}
+            disableTypography
+            sx={{ alignItems: 'flex-start' }}
             control={(
               <Checkbox
                 checked={selected.includes(definition.definitionId)}
@@ -434,17 +423,17 @@ export const MarketingConsentFields = ({ consents, selected, onChange }: {
               />
             )}
             label={(
-              <Stack useFlexGap spacing="0.2rem">
-                <Typography>{definition.label}</Typography>
+              <CheckoutConsentLabel>
+                <span>{definition.label}</span>
                 {definition.documentUrl === null ? null : (
-                  <MuiLink href={definition.documentUrl} target="_blank" rel="noreferrer">
+                  <MuiLink href={definition.documentUrl} target="_blank" rel="noreferrer" underline="always">
                     {t.checkout.marketingConsentDocument}
                   </MuiLink>
                 )}
                 {definition.doubleOptIn ? (
                   <FinePrint component="span" variant="caption">{t.checkout.marketingConsentDoiHint}</FinePrint>
                 ) : null}
-              </Stack>
+              </CheckoutConsentLabel>
             )}
           />
         ))}

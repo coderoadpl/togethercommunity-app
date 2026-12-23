@@ -11,6 +11,9 @@ Recurring repository reviews are defined in the [audit roster](docs/audits/READM
 
 For a production Docker install, use the one-page [self-host guide](docs/self-host.md);
 for a Kubernetes deployment, follow the [Kubernetes contract](docs/kubernetes.md).
+The backup image's exact locks, offline binary-metadata proof, source checks,
+and owner-approved source-mirror publication procedure are documented in
+[Backup image sources](docs/backup-image-sources.md).
 Payment setup and existing Stripe subscription adoption are covered in the
 [payments guide](docs/payments.md).
 
@@ -219,8 +222,11 @@ matrix suites are `auth`, `team-admins`, `poc`, `subs`, `marketing`, `coupon`,
 `image-assets`, `custom-domain`, and `meta-capi`. The `auth` job also runs
 `fixtures:check` and `visual:app`.
 `e2e:storage`, `e2e:ksef`, and coverage scripts exist but are not run by this
-workflow. These gates run for pushes and pull requests targeting `main` and
-`staging`.
+workflow. These gates run for pull requests targeting `main`, `staging`, and
+`staging-next`, and for pushes to `main` and `staging`. Pull requests into
+`staging-next` use the same dispatcher policy and job matrix as `staging`;
+this does not enable pushes, deployments, image publishing, or live-host smoke
+checks for `staging-next`.
 
 `pnpm run e2e:previous-release` checks whether an older server can read a
 shipped parcel-locker order, the staff refund notice, product safety data, and a
@@ -241,7 +247,7 @@ network failures.
 constraints for every SQL migration. The existing migration lint validates them;
 they do not change the runner or authorize execution.
 
-The Vitest projects discover <!--count:test-files-->1086<!--/count-->
+The Vitest projects discover <!--count:test-files-->1090<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,

@@ -148,6 +148,97 @@ export const repaintLocator = (page: Page, locator: Locator): Promise<void> => r
 const repaintNotificationBellAndBadge = (page: Page): Promise<void> =>
   repaintLocator(page, page.getByTestId('notification-badge'));
 
+const courseTreeScroller = (page: Page): Locator => ((page.viewportSize()?.width ?? 0) < 900
+  ? page.getByTestId('course-program-sheet')
+  : page.locator('aside')).getByTestId('course-tree-scroll');
+
+const pinnedHeaderProblems = (scroller: HTMLElement): string[] => {
+  const box = scroller.getBoundingClientRect();
+  const x = box.left + box.width / 2;
+  const header = [...scroller.querySelectorAll('[data-course-tree-module-header]')].find((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.top <= box.top + 1 && rect.bottom > box.top + 1;
+  });
+  if (header === undefined) return [`no module header is pinned at scrollTop ${String(scroller.scrollTop)}`];
+  const rect = header.getBoundingClientRect();
+  const problems: string[] = [];
+  if (Math.abs(rect.top - box.top) >= 1) problems.push(`the pinned header starts ${String(rect.top - box.top)}px below the scroller top`);
+  const background = getComputedStyle(header).backgroundColor;
+  if (!background.startsWith('rgb(')) problems.push(`the pinned header background ${background} is not opaque`);
+  for (const y of [box.top + 0.5, rect.bottom - 0.5]) {
+    if (document.elementFromPoint(x, y)?.closest('[data-course-tree-module-header]') !== header) {
+      problems.push(`the pinned header does not cover the point ${String(y - box.top)}px below the scroller top`);
+    }
+  }
+  for (const row of scroller.querySelectorAll('[data-course-tree-row]:not([data-course-tree-module-header])')) {
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.top < rect.bottom - 1 && rowRect.bottom > rect.bottom + 1) problems.push(`"${row.textContent ?? ''}" is cut by the pinned header`);
+  }
+  const selected = scroller.querySelector('[data-course-tree-row][data-selected]')?.getBoundingClientRect();
+  if (selected === undefined || selected.top < rect.bottom - 1 || selected.bottom > box.bottom + 1) {
+    problems.push(`the active lesson row ${JSON.stringify(selected)} is not fully visible below the pinned header ending at ${String(rect.bottom)}`);
+  }
+  return problems;
+};
+
+const scrollPositionsWithUncoveredTopBand = (scroller: HTMLElement): number[] => {
+  const box = scroller.getBoundingClientRect();
+  const x = box.left + box.width / 2;
+  const headerHeight = scroller.querySelector('[data-course-tree-module-header]')?.getBoundingClientRect().height ?? 0;
+  const treePadding = Number.parseFloat(getComputedStyle(scroller.querySelector('[data-testid="course-tree"]') ?? scroller).paddingTop);
+  const start = scroller.scrollTop;
+  const uncovered: number[] = [];
+  for (let top = Math.ceil(treePadding) + 1; top <= scroller.scrollHeight - scroller.clientHeight; top += 3) {
+    scroller.scrollTop = top;
+    const covered = [box.top + 0.5, box.top + headerHeight - 0.5]
+      .every((y) => document.elementFromPoint(x, y)?.closest('[data-course-tree-module-header]') instanceof Element);
+    if (!covered) uncovered.push(top);
+  }
+  scroller.scrollTop = start;
+  return uncovered;
+};
+
+const focusedRowProblem = (scroller: HTMLElement): string | null => {
+  const row = document.activeElement?.closest('[role="treeitem"]')?.querySelector(':scope > [data-course-tree-row]');
+  if (row === null || row === undefined) return 'no tree row has keyboard focus';
+  if (row.hasAttribute('data-course-tree-module-header')) return null;
+  const box = scroller.getBoundingClientRect();
+  const headerBottom = Math.max(box.top, ...[...scroller.querySelectorAll('[data-course-tree-module-header]')]
+    .map((node) => node.getBoundingClientRect())
+    .filter((rect) => rect.top <= box.top + 1 && rect.bottom > box.top + 1)
+    .map((rect) => rect.bottom));
+  const rect = row.getBoundingClientRect();
+  return rect.top < headerBottom - 1 || rect.bottom > box.bottom + 1
+    ? `the focused row "${row.textContent ?? ''}" at ${String(rect.top)}..${String(rect.bottom)} is hidden by the pinned header ending at ${String(headerBottom)} or the scroller bottom at ${String(box.bottom)}`
+    : null;
+};
+
+const assertPinnedModuleHeaderGeometry = async (page: Page): Promise<void> => {
+  const scroller = courseTreeScroller(page);
+  const initial = await scroller.evaluate((element) => element.scrollTop);
+  assert(initial > 0, 'The active lesson in a long module must scroll the course tree so the module header pins');
+  assert(await page.evaluate(() => window.scrollY) === 0, 'Scrolling the active lesson into the course tree must not scroll the document');
+  const problems = await scroller.evaluate(pinnedHeaderProblems);
+  assert(problems.length === 0, `The pinned module header must sit flush and opaque with no row above or under it: ${problems.join('; ')}`);
+  const uncovered = await scroller.evaluate(scrollPositionsWithUncoveredTopBand);
+  assert(uncovered.length === 0, `A module header must cover the top of the course tree at every scroll position; uncovered at scrollTop ${uncovered.join(', ')}`);
+  const initialFocus = await page.evaluateHandle(() => document.activeElement);
+  await scroller.locator('[role="treeitem"][aria-selected="true"]').focus();
+  for (let press = 0; press < 10; press += 1) {
+    await page.keyboard.press('ArrowUp');
+    const problem = await scroller.evaluate(focusedRowProblem);
+    assert(problem === null, `Keyboard focus must reveal the row below the pinned module header: ${problem ?? ''}`);
+  }
+  await initialFocus.evaluate((element) => {
+    if (element instanceof HTMLElement && element !== document.body) element.focus();
+    else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await scroller.evaluate((element, top) => { element.scrollTop = top; }, initial);
+  await waitForPaint(page);
+  const restored = await scroller.evaluate(pinnedHeaderProblems);
+  assert(restored.length === 0, `The course tree must return to its auto-scrolled state before capture: ${restored.join('; ')}`);
+};
+
 export const domainChecklistRouting = (active: boolean): TenantRouting => {
   const domain = 'courses.example.org';
   return {
@@ -224,7 +315,18 @@ export const SCREENS: readonly ScreenSpec[] = [
     name: 'checkout',
     auth: 'public',
     path: '/checkout/product-studio-course-101',
-    ready: (page) => page.getByText('Together 101 Course').first().waitFor(visible),
+    ready: async (page) => {
+      await page.getByTestId('checkout-pay-cta').waitFor(visible);
+      if ((page.viewportSize()?.width ?? 0) < 896) {
+        const toggle = page.getByTestId('checkout-summary-toggle');
+        await toggle.waitFor(visible);
+        await page.getByTestId('checkout-mobile-summary-total').waitFor(visible);
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      }
+      const summary = page.getByTestId('checkout-summary');
+      await summary.getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor(visible);
+      await summary.getByTestId('checkout-summary-total').waitFor(visible);
+    },
   },
   {
     name: 'marketing-preferences',
@@ -542,6 +644,22 @@ export const SCREENS: readonly ScreenSpec[] = [
     },
   })),
   {
+    name: 'lesson-long-module',
+    fixtureName: 'lesson',
+    auth: 'member',
+    path: '/my/courses/course-js/lessons/lesson-js-variables-1',
+    viewports: ['desktop', 'mobile'],
+    isolateCapture: true,
+    ready: async (page) => {
+      if ((page.viewportSize()?.width ?? 0) < 900) {
+        await page.getByTestId('program-button').click();
+        await page.getByTestId('course-program-sheet').waitFor(visible);
+      }
+      await courseTreeScroller(page).locator('[data-course-tree-row][data-selected]').waitFor(visible);
+    },
+    settled: assertPinnedModuleHeaderGeometry,
+  },
+  {
     name: 'community',
     auth: 'member',
     path: '/community',
@@ -593,12 +711,12 @@ export const SCREENS: readonly ScreenSpec[] = [
     path: '/panel',
     ready: async (page) => {
       const desktop = (page.viewportSize()?.width ?? 0) >= DASHBOARD_ASIDE_MIN_WIDTH;
-      await page.getByTestId('studio-checklist-panel').waitFor(visible);
+      await page.getByTestId('tenant-setup-checklist').waitFor(visible);
       await page.getByTestId('onboarding-checklist').waitFor(visible);
       await page.getByTestId('dashboard-tile-revenue').waitFor(visible);
       await page.getByTestId('dashboard-member-row').first().waitFor(visible);
       if (!desktop) return;
-      await page.getByTestId('dashboard-aside').waitFor(visible);
+      await page.getByTestId('dashboard-getting-started').waitFor(visible);
       if (page.viewportSize()?.width === 1440) {
         const tiles = page.getByTestId('dashboard-tiles');
         const firstRowCount = await tiles.evaluate((grid) => {
@@ -653,7 +771,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     fixtureName: 'panel-settings-security',
     ready: async (page) => {
       await waitForFixtureCall(page, 'listTenantTeam:[]');
-      await page.getByRole('button', { name: en.common.add, exact: true }).waitFor(visible);
+      await page.getByRole('button', { name: en.tenantTeam.invite, exact: true }).waitFor(visible);
       await scrollSettingsSectionIntoView(page, 'team-settings');
     },
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),

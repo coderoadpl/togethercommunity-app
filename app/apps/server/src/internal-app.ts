@@ -21,6 +21,7 @@ import { registerShipxWebhookSettings } from './shipx-webhook-routes.js';
 import { registerSalesLinkRoutes } from './sales-link-routes.js';
 import { registerSurveyRoutes } from './survey-routes.js';
 import { registerListLayoutRoutes } from './list-layout-routes.js';
+import { registerPushDeviceRoutes } from './push-device-routes.js';
 import { telemetryStoreInputSchema } from '#core/contract/index.js';
 import { campaignWithoutStatistics, sendWithoutEngagement } from '#core/domain/telemetry-report.js';
 import { telemetryDeliveryEngagementHidden, telemetryReportsHidden, getTelemetryStore, connectTelemetryStore, probeTelemetryStore, disconnectTelemetryStore } from '#core/server/usecases/telemetry-store.js';
@@ -1557,6 +1558,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerSessionMarketingSignupRoutes(app, deps);
   registerSurveyRoutes(app, deps);
   registerListLayoutRoutes(app, deps);
+  registerPushDeviceRoutes(app, deps);
   registerSalesLinkRoutes(app, deps);
   registerOrderVerificationRoutes(app, deps);
   registerMetaCapiRoutes(app, deps);

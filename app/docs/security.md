@@ -486,9 +486,11 @@ token is not sent to the server on the page load, is not written to access
 logs and does not leak through the `Referer` header. Only its SHA-256 digest is
 stored, in `account_email_change_requests`, together with the account, the
 workspace the request came from, the normalized new address and an expiry 30
-minutes after the request. An expired request is kept for one more day, so its link
-still reads as expired rather than unknown, and is then deleted by the run that
-purges expired rate-limit windows. The lookup is an equality match on the digest
+minutes after the request. An expired request that nobody used is kept for one
+more day, so the first use of its link in that day reads as expired rather than
+invalid. That first use deletes the request, so any later use reads as invalid.
+The run that purges expired rate-limit windows deletes the unused ones after
+that day. The lookup is an equality match on the digest
 through a unique index, never a comparison of the token itself. The link origin
 is computed from the workspace's canonical origin like the other
 authentication links (see [Account and delivery boundaries](#account-and-delivery-boundaries));
@@ -499,25 +501,41 @@ removes it from the address bar and history; the change happens when the page
 sends `POST /api/public/account/email-change/confirm`. That route needs no
 session, because the link may be opened in another browser, and is bound
 instead to the workspace resolved from the request host: a token issued in one
-workspace is refused on another. It is classified `auth:use`, uses the
+workspace is refused on another, before anything is consumed, and still works
+on its own workspace. It is classified `auth:use`, uses the
 `optional-session` origin policy and the public write limits per client
 address and per workspace. `confirm-email-change` is a reserved redirect root, so a
 workspace redirect row cannot shadow the page.
 
-The confirmation deletes the request row first, so a token works at most once,
-and refuses an expired one. In one transaction it then locks the account row,
-checks again that no other account holds the new address (the unique index on
-the address is the final guard), writes the new address marked as verified,
+The confirmation runs in one transaction. It first takes the tenant erasure
+lock of the confirming workspace, which member removal in that workspace also
+takes first, so the two run one after the other there. It then deletes the
+request row, so a token works at most once, and refuses an expired one. The
+delete matches the token digest and the confirming workspace together, so a
+request of another workspace is not matched and stays pending. It then
+locks every member row of the account in all workspaces, in `tenant_id, id`
+order, and only then the account row. Member removal in another workspace holds
+that workspace's erasure lock, not this one, and locks its member row before
+the account row. The matching member-then-account order means the two can wait
+on a row lock but never in opposite orders, so they cannot deadlock. Member
+rows of other workspaces are therefore written under their row locks, not under
+those workspaces' erasure locks. With the rows locked, the confirmation checks
+again that no other account holds the new address (the unique index on the
+address is the final guard), writes the new address marked as verified,
 rotates the account's sign-in incarnation, copies the address into the
 account's live memberships, deletes its member sign-in proofs, its pending
 password-reset, verification and magic-link tokens for the old and the new
 address and its other pending change requests, and deletes every session of
 the account, including the one that confirmed. The confirming browser
 therefore has to sign in again with the new address; keeping one session
-alive would leave a session that was created on the old credential. After the
-commit the old address receives a notice in the request's language that shows
-the new address only masked (the first character of the local part and of the
-domain name, and the top-level domain), through the transactional outbox.
+alive would leave a session that was created on the old credential. The same
+transaction queues a notice to the old address in the transactional outbox,
+in the request's language, showing the new address only masked (the first
+character of the local part and of the domain name, and the top-level domain).
+Delivery starts only after the commit. If the notice cannot be queued, the
+whole transaction rolls back: the address, sessions, tokens and memberships
+stay as they were, the request row is kept, and the same link can be used again
+until it expires. An address never changes without its notice queued.
 
 Rate limits: requests are limited to five per account and three per new
 address an hour; confirmations to ten per account and ten per new address an
@@ -529,8 +547,19 @@ two-factor settings stay attached to the account id and are not changed. A pendi
 invitation addressed to the old address can no longer be accepted, because
 acceptance matches the signed-in address. A Google sign-in with the old
 address that is not linked to the account does not reach it any more and is
-treated like any other unknown Google account. Marketing contacts and
-suppressions keyed by the old address are not rewritten.
+treated like any other unknown Google account. A magic link requested for the
+old address is handled like one for any unknown address and never signs in to
+the changed account. Marketing contacts and suppressions keyed by the old
+address are not rewritten.
+
+The auth end-to-end run (`scripts/auth-e2e.ts`, through
+`scripts/email-change-e2e.ts`) drives the flow in a browser. It requests the
+change from the account page, opens the captured links and asserts that a link
+opened on another workspace changes nothing and stays pending, that an expired
+link changes nothing, that a confirmed change signs every session out and
+notifies the old address with the new one masked, that the used link is
+refused, that the old address no longer reaches the account by password or
+magic link, and that the new address does.
 
 ## Staff e-mail change and access transfer
 
@@ -2104,8 +2133,8 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
-`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a
 new variable fails it until someone decides; a second list pins the
@@ -2273,6 +2302,29 @@ or signed redirect. Personalised files are private, `no-store` responses.
 Member erasure removes registry rows; see [copy identifiers](storage.md#copy-identifiers).
 A shop management key never reaches this path, which needs a member, and no
 shop route answers a signed link or the content of a product file.
+
+## Staff push devices
+
+Only an owner or admin of the resolved workspace registers a device, in their
+own session or with a bearer session token; machine keys and impersonation are
+refused, and a `tenantId` in the body must equal the resolved workspace. The
+device token is the primary key. A registration moves a token only between
+workspaces of the same person: it first deletes that person's own row for the
+token in other workspaces, and its upsert updates an existing row only when
+the row belongs to the same person and workspace. When the token belongs to
+another person, in any workspace, the registration answers `conflict` and
+leaves that row unchanged, so one workspace can neither cut off another
+workspace's alerts nor point another person's device at itself; the previous
+person must remove the device first with `POST /api/push/devices/remove`.
+No route returns stored tokens and logs show at most the first eight
+characters. Removal deletes only the caller's own row, and Apple's
+invalid-token answer deletes the row only in the workspace that sent to it.
+
+A notification carries the buyer name, or the buyer e-mail when there is no
+name, and the order total to Apple's push service and the registered device,
+together with the workspace and order ids. Nothing is sent until the operator
+sets the `APNS_*` credentials, and erasing a member deletes their devices in
+that workspace.
 
 ## Parcel locker lookup
 

@@ -6,7 +6,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -262,6 +262,8 @@ const deps = (input: {
   dispatchEmails?: AppDeps['dispatchEmails'];
   dispatchAutoInvoices?: AppDeps['dispatchAutoInvoices'];
   dispatchOrderRefundJobs?: AppDeps['dispatchOrderRefundJobs'];
+  pushDevices?: AppDeps['pushDevices'];
+  pushSender?: AppDeps['pushSender'];
   checkTenantDomains?: AppDeps['checkTenantDomains'];
   sanitizeStagingSecrets?: AppDeps['sanitizeStagingSecrets'];
   autoInvoiceJobs?: Parameters<Parameters<AppDeps['paymentTransaction']['run']>[0]>[0]['autoInvoiceJobs'];
@@ -675,6 +677,17 @@ const deps = (input: {
       put: async () => undefined,
       delete: async () => undefined,
     },
+    pushDevices: input.pushDevices ?? {
+      register: async () => 'registered' as const,
+      removeForUser: async () => undefined,
+      listForTenant: async () => [],
+      deleteStale: async () => undefined,
+    },
+    pushSender: input.pushSender ?? {
+      configured: false,
+      acceptsBundleId: () => true,
+      send: async () => 'failed',
+    },
     purchases: {
       createMemberGrant: async (purchase) => ({
         member: {
@@ -816,6 +829,7 @@ const deps = (input: {
     })),
     dispatchOrderRefundJobs: input.dispatchOrderRefundJobs ?? (async () => ok({ processedCount: 0, outcomes: {} })),
     dispatchOrderRefunds: () => undefined,
+    notifyOrderPaid: () => undefined,
     dispatchEmail: () => undefined,
     emailDispatchSecret: 'test-email-dispatch-secret',
     emailDispatchCronSecret: 'test-email-dispatch-cron-secret',
@@ -6582,12 +6596,43 @@ describe('public tenant image asset route', () => {
         },
       },
     });
-    const response = await app.request(path, { headers: { host: 'acme.localhost:48730' } });
+    const response = await app.request(path, {
+      headers: { host: 'acme.localhost:48730', origin: 'https://store.example.test' },
+    });
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('https://storage.example.test/signed-private-image');
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(response.headers.get('access-control-allow-credentials')).toBeNull();
     expect(response.headers.get('cache-control')).toBe('public, max-age=300');
     expect(response.headers.get('vary')).toBe(`Host, ${TENANT_HEADER}`);
+  });
+
+  it.each([API_PATHS.health, API_PATHS.publicOffer])('keeps the default resource policy on %s', async (otherPath) => {
+    const response = await scopedApp('none').request(otherPath, {
+      headers: { host: 'acme.localhost:48730', origin: 'https://store.example.test' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+  });
+
+  it.each([
+    ['POST', path],
+    ['OPTIONS', path],
+    ['GET', `${path}/extra`],
+    ['GET', '/api/public/assets'],
+    ['GET', '/api/public/assets/logo/'],
+    ['GET', '/api/public/assets//file.png'],
+  ])('keeps the default resource policy on unmatched %s %s', async (method, otherPath) => {
+    const response = await scopedApp('none').request(otherPath, {
+      method,
+      headers: { host: 'acme.localhost:48730' },
+    });
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('same-origin');
   });
 
   it('returns only a not-found envelope when storage is unconfigured', async () => {
@@ -6601,6 +6646,7 @@ describe('public tenant image asset route', () => {
 
     expect(response.status).toBe(404);
     expect(JSON.parse(body)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(response.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
     expect(body).not.toContain('bucket');
     expect(body).not.toContain('configuration');
   });
@@ -6992,10 +7038,15 @@ describe('new route authorization', () => {
   });
 
   it('confirms an address change only for the workspace that issued it and never redirects', async () => {
-    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async () => ({
-      status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
-    }));
-    const enqueue = vi.fn<AppDeps['emailOutbox']['enqueue']>(async (message) => ok({ id: message.id }));
+    const notices: EmailOutboxEnqueueInput[] = [];
+    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async ({ notice }) => {
+      const changed = {
+        status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
+      } as const;
+      notices.push(notice(changed));
+      return changed;
+    });
+    const dispatchEmail = vi.fn<AppDeps['dispatchEmail']>();
     const base = deps();
     const overrides: Partial<AppDeps> = {
       accountEmailChange: {
@@ -7006,7 +7057,7 @@ describe('new route authorization', () => {
           apply,
         },
       },
-      emailOutbox: { ...base.emailOutbox, enqueue },
+      dispatchEmail,
     };
     const token = 'A'.repeat(43);
     const confirm = (host: string, extra: Record<string, string> = {}) => buildApp({ ...base, ...overrides }).request(API_PATHS.accountEmailChangeConfirm, {
@@ -7022,9 +7073,10 @@ describe('new route authorization', () => {
     expect(response.headers.get('location')).toBeNull();
     expect(await response.json()).toEqual({ ok: true, data: { changed: true, signInRequired: true } });
     expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tokenHash: `digest:${token}`, tenantId: acme.id }));
-    const notice = enqueue.mock.calls[0]?.[0];
-    expect(notice?.to).toBe('user@acme.test');
-    expect(JSON.stringify(notice?.payload)).not.toContain('next@example.test');
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.to).toBe('user@acme.test');
+    expect(JSON.stringify(notices[0]?.payload)).not.toContain('next@example.test');
+    expect(dispatchEmail).toHaveBeenCalledOnce();
   });
 
   it('allows members and staff to export their own data', async () => {

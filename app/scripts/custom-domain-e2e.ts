@@ -401,6 +401,7 @@ const runCustomHostPasskey = async (customBaseUrl: string): Promise<void> => {
 
     await page.getByTestId('section-settings').click();
     await page.getByRole('tab', { name: en.settingsNavigation.security }).click();
+    await page.getByRole('tab', { name: en.settingsNavigation.teamAccount }).click();
     await page.waitForURL(/#security$/);
     await page.getByTestId('passkey-name').fill('Custom Domain Passkey');
     await page.getByTestId('passkey-proof-password').fill(CREATOR_PASSWORD);

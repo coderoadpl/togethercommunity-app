@@ -73,6 +73,7 @@ const commonHandlers = () => {
     http.get('/api/modules', () => HttpResponse.json({ ok: true, data: { modules: [] } })),
     http.get('/api/lessons', () => HttpResponse.json({ ok: true, data: { lessons: [] } })),
     http.get('/api/members', () => HttpResponse.json({ ok: true, data: { members: [] } })),
+    http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [] } })),
     http.get('/api/reports', () =>
       HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 3 } })),
     http.get('/api/dm-reports', () =>
@@ -219,7 +220,7 @@ describe('Creator panel routing', () => {
     const { router } = await renderPanelAt('/panel');
     await waitFor(() => expect(document.title).toBe(`${en.dashboard.heading} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/products' }));
-    await waitFor(() => expect(document.title).toBe(`${en.products.heading} · Studio · Acme`));
+    await waitFor(() => expect(document.title).toBe(`${en.navigationGroups.offer} · Studio · Acme`));
     await act(() => router.navigate({ to: '/panel/marketing/campaigns' }));
     await waitFor(() => expect(document.title).toBe('Acme'));
   });

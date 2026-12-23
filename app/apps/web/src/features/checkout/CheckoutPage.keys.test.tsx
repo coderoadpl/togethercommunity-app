@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider, useParams } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -39,6 +39,10 @@ const product = {
     instructionsUrl: 'https://acme.test/manual.pdf',
   },
 };
+const walnut = {
+  ...product, id: 'stand-walnut', slug: 'stand-walnut', title: 'Walnut stand',
+  prices: product.prices.map((price) => ({ ...price, id: `walnut-${price.id}` })),
+};
 const longWarning = `Keep away from open flame. ${'Do not leave the stand in direct sunlight for long periods. '.repeat(6)}Recycle the packaging.`;
 const longWarningProduct = { ...product, compliance: { ...product.compliance, safetyWarnings: longWarning, safetyWarningsHtml: `<p>${longWarning}</p>` } };
 const shippingRates = [
@@ -59,10 +63,10 @@ const serve = (input: { pageTerms?: boolean; map?: boolean; longWarning?: boolea
   const calls: Calls = { sessions: [], coupons: [] };
   server.use(
     anonymousMe(),
-    http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+    http.get('/api/public/offer', ({ request }) => HttpResponse.json({ ok: true, data: {
       tenant: { slug: 'acme', name: 'Acme School', legal: { termsUrl: 'https://acme.test/terms', privacyUrl: input.pageTerms === true ? null : 'https://acme.test/privacy' } },
       contentVersion: 1,
-      products: [input.longWarning === true ? longWarningProduct : product],
+      products: [new URL(request.url).searchParams.get('productRef') === walnut.slug ? walnut : input.longWarning === true ? longWarningProduct : product],
     } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
       stripeConfigured: true, simulatedPaymentsEnabled: false, shippingRates,
@@ -574,7 +578,7 @@ describe('checkout state kept across neighbouring edits', () => {
     const everythingKept = async () => {
       await waitFor(() => expect(pay()).toBeEnabled());
       expect(pay()).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920 + 1499) })));
-      expect(screen.getByTestId('checkout-coupon-reveal')).toHaveTextContent(en.checkout.couponAppliedRow({ code: 'SAVE' }));
+      expect(screen.getByTestId('checkout-coupon-applied')).toHaveTextContent(en.checkout.couponAppliedLine({ code: 'SAVE' }));
       expect(screen.getByRole('radio', { name: rateName('Parcel locker', 1499) })).toBeChecked();
       expect(screen.getByTestId('checkout-pickup-point-selected')).toHaveTextContent('KRA010 · Next to the shop');
       expect(screen.getByTestId('checkout-pickup-point-selected')).toHaveTextContent('Main Street 1, 30-001 Cracow');
@@ -610,6 +614,67 @@ describe('checkout state kept across neighbouring edits', () => {
     });
   });
 
+  it('keeps buyer details but resets price, coupon and consents when switching standalone variants', async () => {
+    const calls = serve({ pageTerms: true });
+    window.history.replaceState(null, '', '/checkout/stand');
+    const history = createBrowserHistory();
+    const root = createRootRoute();
+    const ProductRoute = () => <CheckoutPage productRef={useParams({ strict: false }).productRef ?? ''} />;
+    const checkout = createRoute({ getParentRoute: () => root, path: '/checkout/$productRef', component: ProductRoute });
+    const router = createRouter({ routeTree: root.addChildren([checkout]), history });
+    try {
+      renderWithProviders(<RouterProvider router={router} />);
+      await chooseCourier();
+      await userEvent.click(within(screen.getByTestId('checkout-price-price-b')).getByRole('radio'));
+      await userEvent.type(screen.getByLabelText(en.checkout.emailLabel), 'buyer@example.org');
+      await fillInvoice();
+      await openRow(en.checkout.couponReveal);
+      await userEvent.type(screen.getByLabelText(en.checkout.couponLabel), 'SAVE');
+      await userEvent.click(screen.getByTestId('checkout-coupon-apply'));
+      expect(await screen.findByTestId('checkout-coupon-remove')).toBeVisible();
+      expect(calls.coupons[0]).toMatchObject({ productId: 'stand', priceId: 'price-b', couponCode: 'SAVE' });
+      const terms = () => within(screen.getByTestId('terms-consent')).getByRole('checkbox');
+      const news = () => screen.getByRole('checkbox', { name: /Send me news/u });
+      await userEvent.click(terms());
+      await userEvent.click(news());
+      expect(terms()).toBeChecked();
+      expect(news()).toBeChecked();
+
+      await userEvent.click(screen.getByTestId('product-variant-stand-walnut'));
+      expect(await screen.findByRole('heading', { name: walnut.title })).toBeVisible();
+      expect(window.location.pathname).toBe('/checkout/stand-walnut');
+      await waitFor(() => expect(router.state.location.pathname).toBe('/checkout/stand-walnut'));
+      expect(screen.getByLabelText(en.checkout.emailLabel)).toHaveValue('buyer@example.org');
+      expect(screen.getByLabelText(en.checkout.companyNameLabel)).toHaveValue('Buyer Ltd');
+      expect(screen.getByLabelText(en.checkout.nipLabel)).toHaveValue('1234567890');
+      expect(screen.getByLabelText(en.checkout.addressLabel)).toHaveValue('Main Street 2');
+      expect(screen.getByLabelText(en.checkout.postalCodeLabel)).toHaveValue('00-001');
+      expect(screen.getByLabelText(en.checkout.cityLabel)).toHaveValue('Warsaw');
+      expect(within(screen.getByTestId('checkout-price-walnut-price-a')).getByRole('radio')).toBeChecked();
+      expect(screen.queryByTestId('checkout-price-price-b')).not.toBeInTheDocument();
+      expect(terms()).not.toBeChecked();
+      expect(news()).not.toBeChecked();
+      await userEvent.click(terms());
+      await waitFor(() => expect(pay()).toBeEnabled());
+      expect(screen.queryByTestId('checkout-coupon-remove')).not.toBeInTheDocument();
+      await userEvent.click(pay());
+      await submitted(calls);
+      expect(calls.sessions[0]).toMatchObject({
+        productId: walnut.id, priceId: 'walnut-price-a', email: 'buyer@example.org', termsAccepted: true,
+        billing: { companyName: 'Buyer Ltd', nip: '1234567890' }, shipping: { rateId: 'courier' },
+      });
+      expect(calls.sessions[0]).not.toHaveProperty('marketingConsentDefinitionIds');
+      expect(calls.sessions[0]).not.toHaveProperty('couponCode');
+      expect(calls.coupons).toHaveLength(1);
+
+      await act(async () => { history.push('/checkout/stand'); });
+      expect(await screen.findByRole('heading', { name: product.title })).toBeVisible();
+      expect(window.location.pathname).toBe('/checkout/stand');
+    } finally {
+      history.destroy();
+    }
+  });
+
   it('validates a code applied by hand again for the new price instead of dropping it', async () => {
     window.history.replaceState(null, '', '/checkout/stand');
     const calls = serve();
@@ -624,7 +689,7 @@ describe('checkout state kept across neighbouring edits', () => {
     await waitFor(() => expect(calls.coupons.at(-1)).toMatchObject({ couponCode: 'SAVE', priceId: 'price-b' }));
     await waitFor(() => expect(pay()).toBeEnabled());
     expect(pay()).toHaveTextContent(exact(en.checkout.goToPayment({ price: pln(3920 + 1999) })));
-    expect(screen.getByTestId('checkout-coupon-reveal')).toHaveTextContent(en.checkout.couponAppliedRow({ code: 'SAVE' }));
+    expect(screen.getByTestId('checkout-coupon-applied')).toHaveTextContent(en.checkout.couponAppliedLine({ code: 'SAVE' }));
     await userEvent.click(pay());
     await submitted(calls);
     expect(calls.sessions[0]).toMatchObject({ couponCode: 'SAVE', priceId: 'price-b' });

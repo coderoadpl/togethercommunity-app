@@ -42,6 +42,9 @@ const staffSpace = (over: Partial<StaffSpace> & { id: string }): StaffSpace => (
 const noProducts = () =>
   http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } }));
 
+const noReports = () =>
+  http.get('/api/reports', () => HttpResponse.json({ ok: true, data: { items: [], nextCursor: null, openCount: 0 } }));
+
 const tenantSettings = (defaultHomeSpaceId: string | null = null) =>
   http.get('/api/tenant/settings', () =>
     HttpResponse.json({
@@ -89,6 +92,7 @@ describe('spaces panel', () => {
     const created: unknown[] = [];
     server.use(
       noProducts(),
+      noReports(),
       http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces } })),
       http.post('/api/spaces', async ({ request }) => {
         const body = createSpaceInputSchema.parse(await request.json());
@@ -106,7 +110,7 @@ describe('spaces panel', () => {
     expect(row).toHaveTextContent(en.spacesPanel.postsNoun({ count: 4 }));
     expect(row).toHaveTextContent(en.spacesPanel.followersNoun({ count: 7 }));
 
-    await userEvent.click(screen.getByRole('link', { name: `+ ${en.common.add}` }));
+    await userEvent.click(screen.getByRole('link', { name: en.spacesPanel.newSpace }));
     await userEvent.type(await screen.findByLabelText(en.spacesPanel.nameLabel), 'Club');
     await userEvent.click(screen.getByTestId('space-form-submit'));
 
@@ -121,6 +125,7 @@ describe('spaces panel', () => {
   it('badges publicly readable spaces so the public layer is visible at a glance', async () => {
     server.use(
       noProducts(),
+      noReports(),
       http.get('/api/spaces/staff', () =>
         HttpResponse.json({
           ok: true,
@@ -140,11 +145,92 @@ describe('spaces panel', () => {
     expect(screen.queryByTestId('space-public-s2')).not.toBeInTheDocument();
   });
 
+  it('shows who can read each space and the open reports waiting for moderation', async () => {
+    server.use(
+      http.get('/api/products', () =>
+        HttpResponse.json({
+          ok: true,
+          data: {
+            products: [{
+              id: 'p1', tenantId: 't1', type: 'digital_download', title: 'Pottery basics', slug: 'pottery-basics',
+              description: '', coverUrl: null, priceCents: 0, currency: 'PLN', visibility: 'listed', salesChannel: 'any',
+              deliveryMethod: 'pickup', published: true, accessItems: [], legacyId: null, createdAt: '2026-07-12T10:00:00.000Z',
+            }],
+          },
+        }),
+      ),
+      http.get('/api/reports', () =>
+        HttpResponse.json({
+          ok: true,
+          data: {
+            items: [
+              {
+                report: {
+                  id: 'r1',
+                  tenantId: 't1',
+                  postId: 'post-1',
+                  reporterUserId: 'member-user',
+                  reporterDisplay: 'Member One',
+                  source: 'member',
+                  reason: 'spam',
+                  note: null,
+                  signals: null,
+                  status: 'open',
+                  createdAt: '2026-07-20T08:00:00.000Z',
+                  resolvedAt: null,
+                  resolvedByUserId: null,
+                },
+                post: {
+                  id: 'post-1',
+                  tenantId: 't1',
+                  contextKind: 'space',
+                  contextId: 's1',
+                  parentPostId: null,
+                  rootPostId: 'post-1',
+                  authorDisplay: 'Author',
+                  authorIsStaff: false,
+                  authorAvatarUrl: null,
+                  body: 'Buy now',
+                  bodyFormat: 'markdown',
+                  bodyHtml: '<p>Buy now</p>',
+                  bodyPlainText: 'Buy now',
+                  createdAt: '2026-07-20T08:00:00.000Z',
+                  editedAt: null,
+                  deletedAt: null,
+                  pinnedAt: null,
+                  isOwn: false,
+                },
+                spaceName: 'Buyers lounge',
+                openReportsForPost: 3,
+              },
+            ],
+            nextCursor: null,
+            openCount: 1,
+          },
+        }),
+      ),
+      http.get('/api/spaces/staff', () =>
+        HttpResponse.json({
+          ok: true,
+          data: { spaces: [staffSpace({ id: 's1', name: 'Buyers lounge', visibility: 'product', productIds: ['p1'] })] },
+        }),
+      ),
+    );
+
+    await renderPanel();
+
+    expect(await screen.findByTestId('space-row')).toHaveTextContent(en.spacesPanel.accessBuyers({ products: 'Pottery basics' }));
+    const moderation = await screen.findByTestId('spaces-moderation');
+    expect(moderation).toHaveTextContent(en.community.reportReasonSpam);
+    expect(moderation).toHaveTextContent(`Buyers lounge · ${en.spacesPanel.reportsOnPost({ count: 3 })}`);
+  });
+
   it('archives a space through the confirm dialog', async () => {
     let spaces = [staffSpace({ id: 's1', name: 'General' })];
     const archived: unknown[] = [];
     server.use(
       noProducts(),
+      noReports(),
       http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces } })),
       http.post('/api/spaces/archive', async ({ request }) => {
         const body = setSpaceArchivedInputSchema.parse(await request.json());
@@ -172,6 +258,7 @@ describe('spaces panel', () => {
     const updates: unknown[] = [];
     server.use(
       noProducts(),
+      noReports(),
       tenantSettings(),
       http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [original] } })),
       http.post('/api/spaces/update', async ({ request }) => {
@@ -209,6 +296,7 @@ describe('spaces panel', () => {
     const updates: unknown[] = [];
     server.use(
       noProducts(),
+      noReports(),
       tenantSettings(),
       http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [original] } })),
       http.post('/api/spaces/update', async ({ request }) => {
@@ -232,6 +320,7 @@ describe('spaces panel', () => {
     const original = staffSpace({ id: 's1', publicReadOnly: true });
     server.use(
       noProducts(),
+      noReports(),
       tenantSettings('s1'),
       http.get('/api/spaces/staff', () => HttpResponse.json({ ok: true, data: { spaces: [original] } })),
     );

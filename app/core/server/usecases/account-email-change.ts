@@ -24,12 +24,12 @@ import {
 import type {
   AccountEmailChangeAuthPort,
   AccountEmailChangeRepository,
-  EmailChangeApplyOutcome,
+  EmailChangeNotice,
   EmailChangeTokenCodec,
 } from '../account-email-change-ports.js';
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
-import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, TenantRepository } from '../ports.js';
+import type { AuthPort, Clock, IdGenerator, TenantRepository } from '../ports.js';
 import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
 import { claimRateLimitWindow, type PublicRateLimitDeps, type RateLimitWindow } from './public-rate-limit.js';
 
@@ -59,7 +59,6 @@ export interface ConfirmEmailChangeDeps {
   tokens: EmailChangeTokenCodec;
   limiter: PublicRateLimitDeps;
   tenants: Pick<TenantRepository, 'findById'>;
-  emailOutbox: Pick<EmailOutboxRepository, 'enqueue'>;
   dispatchEmail: () => void;
   ids: IdGenerator;
   clock: Clock;
@@ -135,26 +134,18 @@ export const requestMyEmailChange = async (
   return ok({ requested: true });
 };
 
-const sendChangedNotice = async (
-  changed: Extract<EmailChangeApplyOutcome, { status: 'changed' }>,
-  deps: ConfirmEmailChangeDeps,
-): Promise<void> => {
-  const tenant = await deps.tenants.findById(changed.tenantId);
-  const message = emailChangedNotice(changed.language, {
-    tenantName: tenant?.name ?? '',
+const changedNoticeFor = (tenantName: string, deps: ConfirmEmailChangeDeps): EmailChangeNotice => (changed) => ({
+  id: deps.ids.nextId(),
+  tenantId: changed.tenantId,
+  owner: { memberId: changed.memberId, contactId: null },
+  to: changed.previousEmail,
+  payload: prerenderedTransactionalPayload(emailChangedNotice(changed.language, {
+    tenantName,
     maskedEmail: maskEmailAddress(changed.newEmail),
-  });
-  const queued = await deps.emailOutbox.enqueue({
-    id: deps.ids.nextId(),
-    tenantId: changed.tenantId,
-    owner: { memberId: changed.memberId, contactId: null },
-    to: changed.previousEmail,
-    payload: prerenderedTransactionalPayload(message),
-    tenantTransportRequired: false,
-    now: deps.clock.nowIso(),
-  });
-  if (queued.ok) deps.dispatchEmail();
-};
+  })),
+  tenantTransportRequired: false,
+  now: deps.clock.nowIso(),
+});
 
 export const confirmAccountEmailChange = async (
   rawInput: unknown,
@@ -176,7 +167,13 @@ export const confirmAccountEmailChange = async (
     deps.limiter,
   );
   if (!perAddress.ok) return perAddress;
-  const outcome = await deps.requests.apply({ tokenHash, tenantId: scope.tenantId, now: deps.clock.nowIso() });
+  const tenant = await deps.tenants.findById(scope.tenantId);
+  const outcome = await deps.requests.apply({
+    tokenHash,
+    tenantId: scope.tenantId,
+    now: deps.clock.nowIso(),
+    notice: changedNoticeFor(tenant?.name ?? '', deps),
+  });
   switch (outcome.status) {
     case 'invalid':
     case 'expired':
@@ -184,7 +181,7 @@ export const confirmAccountEmailChange = async (
     case 'taken':
       return err(appError('conflict', 'This address now belongs to another account', { reason: 'address_taken' }));
     case 'changed':
-      await sendChangedNotice(outcome, deps);
+      deps.dispatchEmail();
       return ok({ changed: true, signInRequired: true });
   }
 };

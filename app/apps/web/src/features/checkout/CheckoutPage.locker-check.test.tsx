@@ -159,6 +159,7 @@ describe('typed parcel locker code check', () => {
     await waitFor(() => expect(screen.getByTestId('checkout-pickup-point-check')).toHaveTextContent(message));
     expect(field).toHaveAttribute('aria-invalid', 'true');
     expect(field).toHaveAccessibleDescription(message);
+    expect(screen.getByTestId('checkout-breakdown-delivery')).toHaveTextContent(en.checkout.deliveryDetailsPending);
     expect(screen.getByTestId('checkout-pickup-point-check').querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.queryByText(en.shipping.lockerCodeHint)).not.toBeInTheDocument();
     expect(screen.getByText(en.shipping.lockerCodeLabel)).toHaveClass('Mui-error');

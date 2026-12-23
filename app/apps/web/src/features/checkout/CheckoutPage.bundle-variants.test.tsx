@@ -49,6 +49,8 @@ it('renders named navigation between the title and prices with current and disab
     expect(switcher.getByRole('button', { name: language })).toHaveFocus();
   }
   await userEvent.tab();
+  expect(screen.getByRole('button', { name: en.checkout.cartTitle })).toHaveFocus();
+  await userEvent.tab();
   expect(screen.getByRole('button', { name: en.checkout.summaryDetails })).toHaveFocus();
   await userEvent.tab();
   expect(white).toHaveFocus();
@@ -65,6 +67,20 @@ it('preserves the requested currency when navigating to a sibling', async () => 
   renderOffer();
   const nav = await screen.findByRole('navigation', { name: 'Variant: Printed stand' });
   expect(within(nav).getByRole('link', { name: 'White · PLA' })).toHaveAttribute('href', '/offer/stand-offer?checkout=together&currency=EUR&variant=black.white');
+});
+
+it('changes the selected bundle variant in place and preserves the buyer and attribution', async () => {
+  server.use(http.get('/api/public/sales-links/:slug', ({ request }) => {
+    const selected = new URL(request.url).searchParams.get('variant') === 'black.white';
+    return HttpResponse.json({ ok: true, data: selected ? { ...offer, lines: [{ ...line, productId: 'white' }, offer.lines[1]] } : offer });
+  }));
+  renderOffer();
+  const contact = await screen.findByLabelText(en.checkout.emailLabel);
+  await userEvent.type(contact, 'buyer@example.org');
+  await userEvent.click(screen.getByRole('link', { name: 'White · PLA' }));
+  await waitFor(() => expect(screen.getByTestId('product-variant-white')).toHaveAttribute('aria-current', 'true'));
+  expect(screen.getByLabelText(en.checkout.emailLabel)).toHaveValue('buyer@example.org');
+  expect(window.location.search).toBe('?utm_source=newsletter&checkout=together&variant=black.white');
 });
 
 it('shows the common fixed currencies and sends EUR through a sales-link checkout', async () => {
@@ -247,8 +263,8 @@ it('carries only the effective variant pairs when the currency is switched', asy
     renderOffer();
     const currencies = await screen.findByRole('radiogroup', { name: en.checkout.currencyChoiceLabel });
     await userEvent.click(within(currencies).getByRole('radio', { name: /EUR/u }));
-    expect(assign).toHaveBeenCalledOnce();
-    const url = new URL(String(assign.mock.calls[0]?.[0]), 'http://localhost');
+    expect(assign).not.toHaveBeenCalled();
+    const url = new URL(window.location.href);
     expect(url.searchParams.getAll('variant')).toEqual(['black.white']);
     expect(url.searchParams.get('currency')).toBe('EUR');
   } finally {

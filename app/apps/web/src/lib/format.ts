@@ -68,6 +68,9 @@ export const formatMonth = (value: string, language: string, timeZone?: string):
 export const formatDate = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'medium', timeZone }).format(new Date(value));
 
+export const formatLongDate = (value: string, language: string, timeZone?: string): string =>
+  new Intl.DateTimeFormat(localeFor(language), { dateStyle: 'full', timeZone }).format(new Date(value));
+
 export const formatTime = (value: string, language: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(localeFor(language), { timeStyle: 'short', timeZone }).format(new Date(value));
 
@@ -127,3 +130,6 @@ export const formatRelativeTime = (value: string, language: string, nowMs = Date
     step.unit,
   );
 };
+
+export const formatElapsedTime = (value: string, language: string, nowMs = Date.now()): string =>
+  formatRelativeTime(value, language, Math.max(nowMs, new Date(value).getTime()));

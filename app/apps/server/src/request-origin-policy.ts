@@ -60,6 +60,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.deleteSurvey,
     API_ROUTES.saveListLayout,
     API_ROUTES.resetListLayout,
+    API_ROUTES.registerPushDevice,
+    API_ROUTES.removePushDevice,
     API_ROUTES.createSalesLink,
     API_ROUTES.updateSalesLink,
     API_ROUTES.deleteSalesLink,

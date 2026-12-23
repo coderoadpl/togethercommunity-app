@@ -1,9 +1,11 @@
 import { and, eq, inArray, isNull, like, lte, ne, or, sql } from 'drizzle-orm';
 
 import { languageSchema, normalizeEmail } from '#core/domain/index.js';
-import type { AccountEmailChangeRepository, EmailChangeApplyOutcome } from '#core/server/index.js';
+import type { AccountEmailChangeRepository, EmailChangeApplyOutcome, EmailChangeNotice } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { uniqueViolation } from './pg-errors.js';
 import { accountEmailChangeRequests, devMagicLinks, members, memberSignInProofs, session, user, verification } from './schema.js';
 
@@ -31,14 +33,20 @@ const deleteSignInTokens = async (tx: Tx, userId: string, addresses: readonly st
 
 const applyInTransaction = async (
   tx: Tx,
-  input: { tokenHash: string; tenantId: string; now: string },
+  input: { tokenHash: string; tenantId: string; now: string; notice: EmailChangeNotice },
 ): Promise<EmailChangeApplyOutcome> => {
+  // Member erasure in this workspace takes this lock before its member and account rows, so the two run one after the other.
+  await lockEmailEventErasure(tx, input.tenantId);
   const [request] = await tx.delete(accountEmailChangeRequests)
-    .where(eq(accountEmailChangeRequests.tokenHash, input.tokenHash))
+    .where(and(eq(accountEmailChangeRequests.tokenHash, input.tokenHash), eq(accountEmailChangeRequests.tenantId, input.tenantId)))
     .returning();
-  if (request === undefined || request.tenantId !== input.tenantId) return { status: 'invalid' };
+  if (request === undefined) return { status: 'invalid' };
   if (request.expiresAt.getTime() <= Date.parse(input.now)) return { status: 'expired' };
 
+  // Erasure in another workspace holds a different lock, so only locking the member rows before the account row, as erasure does, keeps the two from deadlocking.
+  await tx.select({ id: members.id }).from(members)
+    .where(eq(members.userId, request.userId))
+    .orderBy(members.tenantId, members.id).for('update');
   const [account] = await tx.select({ email: user.email }).from(user)
     .where(eq(user.id, request.userId)).for('update');
   if (account === undefined) return { status: 'invalid' };
@@ -78,7 +86,7 @@ const applyInTransaction = async (
     eq(members.userId, request.userId),
     isNull(members.deletedAt),
   )).limit(1);
-  return {
+  const changed = {
     status: 'changed',
     userId: request.userId,
     tenantId: request.tenantId,
@@ -86,7 +94,11 @@ const applyInTransaction = async (
     previousEmail,
     newEmail,
     language: languageSchema.parse(request.language),
-  };
+  } as const;
+  const notice = input.notice(changed);
+  const queued = await createEmailOutboxRepository(tx).enqueue(notice);
+  if (!queued.ok) throw new Error(`Email change notice ${notice.id} not queued: ${queued.error.message}`);
+  return changed;
 };
 
 export const createAccountEmailChangeRepository = (db: Db): AccountEmailChangeRepository => ({

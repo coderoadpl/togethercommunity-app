@@ -447,6 +447,7 @@ describe('CheckoutPage', () => {
     renderCheckout('course-1');
 
     await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@together.dev');
+    expect(screen.getByText(textPattern(en.checkout.subscribeMonthlyPrice({ price: pln(4900) })))).toBeVisible();
     expect(await screen.findByText(en.checkout.couponForever)).toBeInTheDocument();
   });
 

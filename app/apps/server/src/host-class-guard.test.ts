@@ -259,9 +259,24 @@ describe('host class guard', () => {
 
 describe('route host class coverage', () => {
   it('stops start-up when an API route has no host class', () => {
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health])).not.toThrow();
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, { method: 'GET', path: '/api/public/new-read' }]))
+    const declared = [API_ROUTES.me, API_ROUTES.health];
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared)).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health, { method: 'GET', path: '/api/public/new-read' }], declared))
       .toThrow('API routes missing host class: GET /api/public/new-read');
+  });
+
+  it('stops start-up when a host class is declared for a route that is not registered', () => {
+    const declared = [API_ROUTES.me, API_ROUTES.health, API_ROUTES.authConfig, { method: 'GET', path: '/api/public/removed-read' }];
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared))
+      .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.authConfig.method} ${API_ROUTES.authConfig.path}, GET /api/public/removed-read`);
+  });
+
+  it('accepts a declared route that the composition registers only when it is enabled', () => {
+    const declared = [API_ROUTES.me, API_ROUTES.devGrant];
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, [API_ROUTES.devGrant])).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, []))
+      .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.devGrant.method} ${API_ROUTES.devGrant.path}`);
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health])).toThrow('Host classes declared for unregistered API routes: ');
   });
 
   it('classifies an unregistered auth path as an account route', () => {

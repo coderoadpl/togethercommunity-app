@@ -2,6 +2,8 @@ import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurren
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
+import { acceptedCheckoutReturnOrigins } from '../checkout-return-origins.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { shippingRateAvailable, shippingRateTermsFrom, shippingRateTermsMatch, type ShippingRateTerms } from '#core/domain/shipping.js';
 import { evaluateCouponForCheckout } from './coupon-checkout.js';
 import { verifyCheckoutPickupPoint, verifyFurgonetkaPickupPoint } from './pickup-points.js';
@@ -28,16 +30,16 @@ export type CheckoutReturnAddresses = Pick<CheckoutSelection, 'returnUrl' | 'can
 export const resolveCheckoutReturnAddresses = async (
   tenantId: string,
   input: { returnUrl?: string | undefined; cancelUrl?: string | undefined },
-  deps: { tenants?: Pick<TenantRepository, 'findSettings'> | undefined },
+  deps: { tenants?: (Pick<TenantRepository, 'findSettings'> & Partial<Pick<TenantRepository, 'findById'>>) | undefined; surfaceOrigins?: SurfaceOriginDeps | undefined },
 ): Promise<Result<CheckoutReturnAddresses, AppError>> => {
   if (input.returnUrl === undefined && input.cancelUrl === undefined) return ok({});
-  const origins = (await deps.tenants?.findSettings(tenantId))?.checkoutReturnOrigins ?? [];
+  const origins = await acceptedCheckoutReturnOrigins(tenantId, await deps.tenants?.findSettings(tenantId) ?? null, deps);
   const resolved: CheckoutReturnAddresses = {};
   for (const field of ['returnUrl', 'cancelUrl'] as const) {
     const requested = input[field];
     if (requested === undefined) continue;
     const allowed = resolveCheckoutReturnUrl(requested, origins);
-    if (allowed === null) return err(validation(`${field} must be an https address on an origin allowed in the workspace checkout return origins`));
+    if (allowed === null) return err(validation(`${field} must be an https address on an origin this workspace accepts as a checkout return origin`));
     resolved[field] = allowed;
   }
   return ok(resolved);

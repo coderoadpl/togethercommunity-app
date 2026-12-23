@@ -11,14 +11,22 @@ const httpsUrlSchema = z.string().url().regex(/^https:\/\//iu).max(2000);
 const cancelReturnUrlSchema = z.string().trim().pipe(httpsUrlSchema.or(z.literal(''))).nullable()
   .transform((value) => value === '' ? null : value).optional();
 
+const credentialFreeReturnOrigin = (requested: string): string | null => {
+  const url = new URL(requested);
+  return url.username === '' && url.password === '' ? url.origin : null;
+};
+
 export const resolveCancelReturnUrl = (
   configured: string | null | undefined,
   requested?: string,
+  workspaceOrigins: readonly string[] = [],
 ): string | undefined => {
-  if (configured == null) return undefined;
+  const fallback = configured ?? undefined;
   const parsed = httpsUrlSchema.safeParse(requested);
-  return parsed.success && new URL(parsed.data).origin === new URL(configured).origin
-    ? parsed.data : configured;
+  if (!parsed.success) return fallback;
+  const accepted = configured == null ? workspaceOrigins : [...workspaceOrigins, new URL(configured).origin];
+  const origin = credentialFreeReturnOrigin(parsed.data);
+  return origin !== null && accepted.includes(origin) ? parsed.data : fallback;
 };
 
 export const salesLinkPresentationFieldsSchema = z.object({

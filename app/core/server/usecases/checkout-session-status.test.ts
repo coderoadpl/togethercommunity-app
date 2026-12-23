@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { err, notFound, ok, metaCapiCopy, salesLinkSchema, tenantSettingsSchema, type CheckoutSnapshot, type Order, type Product, type TenantSettings } from '#core/domain/index.js';
+import { err, notFound, ok, metaCapiCopy, salesLinkSchema, tenantSettingsSchema, type CheckoutSnapshot, type Order, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
 import { type PaymentRefundRepository } from '../ports.js';
 import type { MetaCapiDeps } from './meta-capi.js';
 import { getCheckoutSessionStatus } from './checkout-session-status.js';
@@ -376,6 +376,32 @@ describe('checkout session shop return address', () => {
     const deps = withSnapshots(null);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     expect(deps.checkoutSnapshots.findByProviderSession).not.toHaveBeenCalled();
+  });
+
+  it('returns an address on the external storefront without listing its origin', async () => {
+    const external = tenantSettingsSchema.parse({ ...shopSettings, checkoutReturnOrigins: [], storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSnapshots(external))).toEqual({
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', returnUrl: 'https://shop.example.test/thanks?lang=pl', checkoutRef: 'checkout-1' },
+    });
+    const builtin = tenantSettingsSchema.parse({ ...external, storefront: { mode: 'builtin', externalOrigin: null } });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSnapshots(builtin))).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
+  });
+
+  it('returns an address on the Storefront origin of its own workspace only', async () => {
+    const surfaceOrigins = {
+      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      tenantDomains: { listByTenant: async () => [] }, surfaceAssignments: { listByTenant: async () => [] },
+    };
+    const onPlatform = { ...snapshot, returnUrl: 'https://acme.togethercommunity.app/shop' };
+    const unlisted = tenantSettingsSchema.parse({ ...shopSettings, checkoutReturnOrigins: [] });
+    const withSlug = (slug: string) => ({
+      ...withSnapshots(unlisted, [onPlatform]),
+      surfaceOrigins,
+      tenants: { findSettings: async () => unlisted, findById: async (id: string): Promise<Tenant> => ({ id, slug, name: slug, status: 'active', plan: 'hosted', contentVersion: 1 }) },
+    });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSlug('acme'))).toMatchObject({ ok: true, value: { returnUrl: 'https://acme.togethercommunity.app/shop' } });
+    const other = withSlug('studio');
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', other)).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
   });
 
   it('does not return the address before the session is paid', async () => {

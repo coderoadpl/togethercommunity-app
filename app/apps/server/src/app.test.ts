@@ -7,7 +7,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurfaceAssignmentRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -300,6 +300,17 @@ const deps = (input: {
   const checkoutConsentCaptures = new Map<string, Parameters<AppDeps['checkoutConsentCaptures']['create']>[1]>();
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
+  const tenantDomains = tenantDomainRepositoryStub({
+    findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
+    findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
+    listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
+    listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
+  });
+  const surfaceAssignments: SurfaceAssignmentRepository = {
+    listByTenant: async () => [],
+    replace: async () => ok(undefined),
+    listEvents: async () => [],
+  };
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
@@ -1123,12 +1134,9 @@ const deps = (input: {
       spaceUrl: async ({ spaceId, rootPostId }) =>
         `http://localhost/community/${spaceId}${rootPostId === undefined ? '' : `/posts/${rootPostId}`}`,
     },
-    tenantDomains: tenantDomainRepositoryStub({
-      findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
-      findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
-      listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
-      listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
-    }),
+    tenantDomains,
+    surfaceAssignments,
+    surfaceOrigins: { appBaseUrl: 'http://localhost:48730', baseDomain: 'localhost', singleTenantMode: false, tenantDomains, surfaceAssignments },
     tenants: {
       findById: async (tenantId) => tenants.find((tenant) => tenant.id === tenantId) ?? null,
       findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null,
@@ -8563,6 +8571,19 @@ describe('public payment-config route', () => {
     expect(await response.json()).toMatchObject({ ok: true, data: { checkoutReturnOrigins } });
   });
 
+  it('adds the external storefront address to the accepted return origins without listing it', async () => {
+    const base = deps();
+    const app = buildApp({ ...base, tenants: { ...base.tenants, findSettings: async (tenantId) => {
+      const settings = await base.tenants.findSettings(tenantId);
+      return settings === null ? null : {
+        ...settings, checkoutReturnOrigins: ['https://shop.example.test'], storefront: { mode: 'external', externalOrigin: 'https://site.example.test' },
+      };
+    } } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { checkoutReturnOrigins: ['https://shop.example.test', 'https://site.example.test'] } });
+  });
+
   it.each([
     ['GA4', 'G-ABC123', null],
     ['Meta', null, '12345678'],
@@ -14378,6 +14399,52 @@ describe('direct public sales-link checkout', () => {
     const returnUrl = 'https://sales.example/offer#buy';
     const page = await h.app.request(`/offer/bundle?return=${encodeURIComponent(returnUrl)}`, { headers: { host: 'acme.localhost' } });
     expect(await page.text()).not.toContain(returnUrl);
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ returnUrl }),
+    });
+    expect(response.status).toBe(200);
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      cancelUrl: 'http://acme.localhost:48730/offer/bundle?status=cancelled&salesLinkId=bundle-link',
+    }));
+  });
+
+  const withExternalStorefront = (h: Awaited<ReturnType<typeof directSalesLinkApp>>, externalOrigin: string) => {
+    const current = h.base.tenants.findSettings;
+    h.base.tenants.findSettings = async (tenantId) => {
+      const stored = await current(tenantId);
+      return stored === null ? null : { ...stored, storefront: { mode: 'external', externalOrigin } };
+    };
+  };
+
+  it.each([undefined, 'https://sales.example/offer'])('honours a return query on the external storefront address with link return address %s', async (cancelReturnUrl) => {
+    const h = await directSalesLinkApp(cancelReturnUrl);
+    withExternalStorefront(h, 'https://shop.acme.example');
+    const returnUrl = 'https://shop.acme.example/courses/bundle#buy';
+    const page = await h.app.request(`/offer/bundle?return=${encodeURIComponent(returnUrl)}`, { headers: { host: 'acme.localhost' } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain(`data-return-url="${returnUrl}"`);
+    const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ returnUrl }),
+    });
+    expect(response.status).toBe(200);
+    expect(h.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cancelUrl: returnUrl }));
+  });
+
+  it.each([
+    'https://shop.studio.example/courses/bundle',
+    'https://shop.acme.example.studio.example/courses/bundle',
+    'https://evil-shop.acme.example/courses/bundle',
+    'https://shop.acme.example@studio.example/courses/bundle',
+    'https://user@shop.acme.example/courses/bundle',
+    'https://shop.acme.example:8443/courses/bundle',
+    'http://shop.acme.example/courses/bundle',
+    'https://shop.acme.example./courses/bundle',
+  ])('rejects a return query off the external storefront address on /offer: %s', async (returnUrl) => {
+    const h = await directSalesLinkApp();
+    withExternalStorefront(h, 'https://shop.acme.example');
+    const page = await h.app.request(`/offer/bundle?return=${encodeURIComponent(returnUrl)}`, { headers: { host: 'acme.localhost' } });
+    expect(page.status).toBe(200);
+    expect(await page.text()).not.toContain('data-return-url="https://');
     const response = await h.app.request('/api/public/sales-links/bundle/checkout', {
       method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ returnUrl }),
     });

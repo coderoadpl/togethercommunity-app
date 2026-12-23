@@ -1,7 +1,7 @@
 import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
-import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, acceptedCheckoutReturnOriginsSchema } from '#core/domain/index.js';
 import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
@@ -534,7 +534,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   stripeConfigured: z.boolean(),
   stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
-  checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
+  checkoutReturnOrigins: acceptedCheckoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
   inpostGeowidgetToken: z.string().nullable().default(null),
   inpostGeowidgetWithheld: z.boolean().default(false),

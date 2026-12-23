@@ -1457,6 +1457,13 @@
       "when": 1797937610447,
       "tag": "0207_checkout_inline_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "7",
+      "when": 1797994722544,
+      "tag": "0208_tenant_storefront_mode",
+      "breakpoints": true
     }
   ]
 }

@@ -72,6 +72,7 @@ import {
   type InlineCredentialLookup,
   type InlineSessionCredential,
 } from './checkout-inline-attempt.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, prepareCouponCheckoutCapture, validateSelectionCoupon, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { checkCheckoutHandoff, checkSelectedShippingCoupon, validatedShippingCouponId, resolveCheckoutReturnAddresses, resolveSalesLinkPrices, salesLinkVariantEligible, selectSalesLinkVariants, withCheckoutPersonalizations, withCheckoutShipping, type CheckoutSelection } from './checkout-selection.js';
 import { buildCheckoutLines, captureCheckoutSelection, paymentLines } from './checkout-lines.js';
@@ -101,6 +102,7 @@ export interface CheckoutDeps {
   logger?: CheckoutStockDeps['logger'];
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
+  surfaceOrigins?: SurfaceOriginDeps;
 }
 
 export type { CheckoutSelection } from './checkout-selection.js';

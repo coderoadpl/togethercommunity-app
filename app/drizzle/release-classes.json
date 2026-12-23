@@ -737,5 +737,8 @@
   },
   "0207_checkout_inline_attempts.sql": {
     "class": "unknown-needs-review"
+  },
+  "0208_tenant_storefront_mode.sql": {
+    "class": "unknown-needs-review"
   }
 }

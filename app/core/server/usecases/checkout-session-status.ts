@@ -2,6 +2,8 @@ import { checkoutSessionStatusInputSchema, err, ok, resolveCheckoutReturnUrl, or
 
 import type { PaymentRefundRepository, TenantRepository, ProductRepository, SalesLinkRepository } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
+import { acceptedCheckoutReturnOrigins, type WorkspaceReturnOriginDeps } from '../checkout-return-origins.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import type { MetaCapiConfig } from '#core/domain/meta-capi.js';
 import { getMetaCapiConfig, type MetaCapiDeps } from './meta-capi.js';
 
@@ -19,13 +21,14 @@ const shopReturn = async (
   tenantId: string,
   sessionId: string,
   settings: TenantSettings | null,
-  checkoutSnapshots: Pick<CheckoutSnapshotRepository, 'findByProviderSession'> | undefined,
+  deps: WorkspaceReturnOriginDeps & { checkoutSnapshots?: Pick<CheckoutSnapshotRepository, 'findByProviderSession'> | undefined },
 ): Promise<ShopReturn | Record<string, never>> => {
-  const origins = settings?.checkoutReturnOrigins ?? [];
-  if (origins.length === 0 || checkoutSnapshots === undefined) return {};
-  const snapshot = await checkoutSnapshots.findByProviderSession(tenantId, sessionId);
+  if (deps.checkoutSnapshots === undefined) return {};
+  const accepted = await acceptedCheckoutReturnOrigins(tenantId, settings, deps);
+  if (accepted.length === 0) return {};
+  const snapshot = await deps.checkoutSnapshots.findByProviderSession(tenantId, sessionId);
   if (snapshot?.tenantId !== tenantId || snapshot.providerSessionId !== sessionId || snapshot.returnUrl == null) return {};
-  const returnUrl = resolveCheckoutReturnUrl(snapshot.returnUrl, origins);
+  const returnUrl = resolveCheckoutReturnUrl(snapshot.returnUrl, accepted);
   return returnUrl === null ? {} : { returnUrl, checkoutRef: snapshot.id };
 };
 
@@ -34,11 +37,12 @@ export const getCheckoutSessionStatus = async (
   sessionId: string,
   deps: {
     paymentRefunds: Pick<PaymentRefundRepository, 'findOrderByProviderObjectIds'>;
-    tenants: Pick<TenantRepository, 'findSettings'>;
+    tenants: Pick<TenantRepository, 'findSettings'> & Partial<Pick<TenantRepository, 'findById'>>;
     products: Pick<ProductRepository, 'findById'>;
     salesLinks?: Pick<SalesLinkRepository, 'findById'>;
     checkoutSnapshots?: Pick<CheckoutSnapshotRepository, 'findByProviderSession'>;
     metaCapi?: MetaCapiDeps;
+    surfaceOrigins?: SurfaceOriginDeps;
   },
   locale?: Language,
 ): Promise<Result<{
@@ -71,7 +75,7 @@ export const getCheckoutSessionStatus = async (
   const capi = metaCapi === undefined ? {} : { metaCapi };
   const reference = {
     ...(order.clientReference == null ? {} : { clientReference: order.clientReference }),
-    ...await shopReturn(tenantId, parsed.data.session_id, settings, deps.checkoutSnapshots),
+    ...await shopReturn(tenantId, parsed.data.session_id, settings, deps),
   };
   if (!settings?.analyticsTagId && !settings?.analyticsMetaPixelId) return ok({ status: 'paid', ...confirmed, ...reference, ...capi });
   const lines = productLines(order.lines ?? []);

@@ -85,6 +85,7 @@ import {
 import { registerReportCommands } from './report-commands.js';
 import { formatApplicationKeys, registerEntitlementCommands } from './entitlement-commands.js';
 import { registerShopKeyCommands } from './shop-key-commands.js';
+import { hasStorefrontOptions, storefrontOptionsSchema, storefrontSettingInput, storefrontSettingLine } from './storefront-setting.js';
 import { furgonetkaBuyOptions, furgonetkaLabelLine, furgonetkaQuoteFlags, furgonetkaQuoteLine, furgonetkaQuoteOptions, furgonetkaRefreshFlags, furgonetkaRefreshOptions, furgonetkaShipFlag, furgonetkaShipmentLine, writeFurgonetkaLabel } from './furgonetka-orders.js';
 import { shipmentTrackingHistoryLines, shipxCreateLine } from './shipx-output.js';
 import { shipxSendingMethodOptions, shipxSendingMethodsPatch, shipxSettingsLines, shipxSlotPatch } from './shipx-settings.js';
@@ -244,7 +245,7 @@ const tenantSettingsOptionsSchema = z.object({
   shippingRates: z.string().optional(),
   inpostGeowidgetToken: z.string().optional(),
   checkoutReturnOrigins: z.string().optional(),
-});
+}).merge(storefrontOptionsSchema);
 const storageConfigurationOptionsSchema = z.object({
   provider: storageProviderKindSchema,
   endpoint: z.string().url(),
@@ -1354,6 +1355,7 @@ const shippingSettingsLines = (settings: TenantSettings): string[] => [
     .map((rate) => `${rate.id} ${rate.label} ${rate.amountCents} (${rate.active ? 'active' : 'inactive'})`).join('; ')}`,
   `InPost parcel locker map token: ${settings.inpostGeowidgetToken == null ? '(not set)' : '(set)'}`,
   `checkout return origins: ${(settings.checkoutReturnOrigins ?? []).length === 0 ? '(none)' : (settings.checkoutReturnOrigins ?? []).join(', ')}`,
+  storefrontSettingLine(settings.storefront),
 ];
 
 const splitCheckoutReturnOrigins = (value: string): string[] =>
@@ -1468,6 +1470,8 @@ tenant
   .option('--shipping-rates <json>', 'inline JSON array of up to five shipping rates, e.g. [{"id":"locker","label":"Parcel locker","amountCents":1499,"carrier":"inpost","pickupPoint":"inpost_locker","active":true}]')
   .option('--inpost-geowidget-token <token>', 'public InPost parcel locker map token; empty string clears')
   .option('--checkout-return-origins <origins>', 'comma-separated https origins (at most five) an external shop may send buyers back to; empty string clears')
+  .option('--storefront-mode <mode>', "'builtin' or 'external' — whether the workspace's storefront is the built-in one or a separate site")
+  .option('--storefront-external-origin <origin>', 'https origin of the external storefront, accepted as a checkout return origin; empty string clears')
   .action(
     withInput(z.tuple([tenantSettingsOptionsSchema]), async (ctx, [options]) => {
       let shippingRates: ShippingRate[] | undefined;
@@ -1509,13 +1513,19 @@ tenant
         options.analyticsLoadWithoutConsent === undefined &&
         shippingRates === undefined &&
         options.inpostGeowidgetToken === undefined &&
-        options.checkoutReturnOrigins === undefined
+        options.checkoutReturnOrigins === undefined &&
+        !hasStorefrontOptions(options)
       ) {
         emit(
           err(validation('Pass at least one tenant setting option')),
           ctx.json,
           () => '',
         );
+        return;
+      }
+      const storefront = await storefrontSettingInput(options, () => ctx.api.getTenantSettings());
+      if (!storefront.ok) {
+        emit(storefront, ctx.json, () => '');
         return;
       }
       emit(await ctx.api.updateTenantSettings({
@@ -1538,6 +1548,7 @@ tenant
         ...(shippingRates === undefined ? {} : { shippingRates }),
         ...(options.inpostGeowidgetToken === undefined ? {} : { inpostGeowidgetToken: options.inpostGeowidgetToken }),
         ...(options.checkoutReturnOrigins === undefined ? {} : { checkoutReturnOrigins: splitCheckoutReturnOrigins(options.checkoutReturnOrigins) }),
+        ...(storefront.value === undefined ? {} : { storefront: storefront.value }),
       }), ctx.json, (data) =>
         [
           `dark accent: ${data.settings.accentColor ?? '(not set)'}`,

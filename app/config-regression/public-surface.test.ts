@@ -24,6 +24,7 @@ const publicServerImports = publicApp
   .sort();
 
 const APPROVED_PUBLIC_SERVER_IMPORTS = [
+  'acceptedCheckoutReturnOrigins',
   'authLinkBaseUrl',
   'buildCheckoutConsentCapture',
   'checkoutPaymentSource',

@@ -119,6 +119,7 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "POST | /api/integrations/telemetry/disconnect |  | session |  |  | deny",
   "POST | /api/integrations/telemetry/probe |  | session |  |  | deny",
   "POST | /api/integrations/test |  | session |  |  | deny",
+  "ALL | /api/internal/* | middleware:unproxied-internal-routes | session |  |  | deny",
   "GET | /api/internal/auth-send-log/latest | Scheduler operator secret | session |  |  | deny",
   "GET | /api/internal/dispatch-auto-invoices | Scheduler operator secret | session |  |  | deny",
   "POST | /api/internal/dispatch-auto-invoices | Scheduler operator secret | secret |  |  | deny",

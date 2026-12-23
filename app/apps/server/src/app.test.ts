@@ -16577,7 +16577,10 @@ describe('surface document guard', () => {
     const declarations = [...source.matchAll(
       /const (\w+) = createRoute\(\{\s*getParentRoute: \(\) => (\w+),\s*(?:id: '[^']*',\s*)?(?:path: ('[^']*'|[\w.]+),)?/gu,
     )];
-    expect(declarations).toHaveLength(source.split('createRoute(').length - 1);
+    const calls = source.split('createRoute(').slice(1).map((call) => call.slice(0, call.indexOf('});')));
+    expect(declarations).toHaveLength(calls.length);
+    expect(declarations.map(([, , , path]) => path !== undefined))
+      .toEqual(calls.map((call) => /(?<![\w$.])path\s*:/u.test(call)));
     for (const [, name = '', parent = '', path] of declarations) {
       const literal = path === undefined ? '' : path.startsWith("'") ? path.slice(1, -1) : constants.get(path);
       if (literal === undefined) throw new Error(`Unknown path constant ${path ?? ''}`);

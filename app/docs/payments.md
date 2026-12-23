@@ -812,16 +812,20 @@ replaced claim, and an overtaken request that creates its session after the
 newer claim's listing, or minutes after a retire or free-order close, and cannot
 expire it, followed by a later request or retire.
 
-A request naming an attempt first passes the checks of every checkout,
-payment readiness included: without a restricted key and webhook signing secret
-for the mode that the server can read, it is refused with "Stripe is not
-configured for this tenant" and nothing is claimed. With a coupon code that
-check is skipped and the coupon's provider step answers first. A request that
-passes these checks and whose attempt still cannot be bound is refused before
-anything is claimed: with a request to reload the page when the workspace uses
-an organization payment account or the server cannot use the workspace key for
-an attempt, and as a validation error saying that the inline checkout is not
-configured when the server has no attempt storage.
+A request naming an attempt passes the checks of every checkout in this order.
+A paid order without a coupon code runs the payment readiness check: without a
+restricted key and webhook signing secret for the mode that the server can
+read, it is refused with "Stripe is not configured for this tenant" and nothing
+is claimed. A paid order with a coupon code first validates the coupon, then
+runs the same readiness check, and reaches the coupon's provider step only after
+it. A free order, with a zero total or a coupon that makes it free, runs no
+readiness check: it closes the attempt and completes without a provider
+session. A paid request that passes these checks and whose attempt still cannot
+be bound is refused before anything is claimed: with a request to reload the
+page when the workspace uses an organization payment account or the server
+cannot use the workspace key for an attempt, and as a validation error saying
+that the inline checkout is not configured when the server has no attempt
+storage.
 
 The release uses only a credential for the stored mode whose key version
 matches the stored one. When that key was removed, cannot be decrypted or was
@@ -841,14 +845,14 @@ exists, a failure (a response without the session's URL or client secret, or a
 failed record, snapshot link or coupon link) releases the reservation only after
 the provider confirmed that the session is closed, where an already expired
 session counts as closed; otherwise the reservation stays until its own expiry,
-five minutes after the session's. The provider adapter returns every session the
-provider created, with or without its URL or client secret, so this check runs
-in the checkout itself, and a direct sales link checkout follows the same rule.
-Not covered: a creation request that fails or times out without a known outcome
-counts as creating nothing and releases the reservation. A session the provider
-created anyway reaches no caller, so it cannot be paid; it stays open until its
-own expiry, or for a session bound to an attempt until the next claim or retire
-lists it.
+at least five minutes after the session's. The provider adapter returns every
+session the provider created, with or without its URL or client secret, so this
+check runs in the checkout itself, and a direct sales link checkout follows the
+same rule. Not covered: a creation request that fails or times out without a
+known outcome leaves the server without a session ID, so it releases the
+reservation. A session the provider created anyway reaches no caller, so it
+cannot be paid; it stays open until its own expiry, or for a session bound to an
+attempt until the next claim or retire lists it.
 
 Each response with an inline session carries its generation. When the buyer
 changes the order, the page asks `POST /api/public/checkout/inline-retire` to
@@ -901,7 +905,8 @@ An installation that never enables the flag sees these changes:
   counts an already expired session as expired;
 - after a checkout step fails once the provider created a session, the stock
   reservation is released only when the provider confirmed that session closed;
-  otherwise it stays until its own expiry, five minutes after the session's;
+  otherwise it stays until its own expiry, at least five minutes after the
+  session's;
 - saving or removing a restricted key also removes the stored publishable key
   of that slot, and a publishable key is never written on its own;
 - a direct sales link checkout whose provider returns no hosted URL is refused,

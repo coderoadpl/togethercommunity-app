@@ -1546,9 +1546,9 @@ const invalidHostedResponses = [
   ['with a client secret', { sessionId: 'bundle-session', url: 'https://checkout.stripe.test/bundle', clientSecret: 'bundle-secret' }],
 ] as const;
 
-it.each(invalidHostedResponses.flatMap(([shape, response]) => expiryOutcomes.map(([expiry, outcome, status]) => [shape, response, expiry, outcome, status] as const)))(
+it.each(invalidHostedResponses.flatMap(([shape, response]) => expiryOutcomes.map(([expiry, outcome, status]) => [shape, expiry, response, outcome, status] as const)))(
   'refuses a hosted session response %s and keeps the stock hold unless its expiry %s',
-  async (_shape, response, _expiry, outcome, status) => {
+  async (_shape, _expiry, response, outcome, status) => {
     const h = bundleCheckout();
     const held = trackPrintedItem(h.deps);
     h.deps.logger = { error: vi.fn() };
@@ -2020,11 +2020,20 @@ it('refuses an attempt it cannot bind to the workspace payment account', async (
   expect(create).not.toHaveBeenCalled();
 });
 
+const paidCoupon: Coupon = { ...freeCoupon, id: 'coupon-paid', code: 'SAVE', value: 10 };
+
 it.each([
-  ...(['inline', 'hosted'] as const).flatMap((kind) => (['restricted key', 'webhook secret', 'readable key'] as const).map((missing) => [kind, missing] as const)),
+  ...(['inline', 'hosted', 'coupon-discounted inline'] as const).flatMap((kind) => (['restricted key', 'webhook secret', 'readable key'] as const).map((missing) => [kind, missing] as const)),
 ])('refuses a %s request naming an attempt as unconfigured, before claiming it, when the workspace has no %s', async (kind, missing) => {
   const { createCheckoutSession } = await import('./checkout.js');
   const deps = withElements(checkoutDeps());
+  const ensurePromotion = vi.fn(async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-save' }));
+  deps.payment.ensureCouponPromotion = ensurePromotion;
+  deps.coupons = { findByCode: async () => paidCoupon, findById: async () => paidCoupon, cacheStripeIds: async () => paidCoupon };
+  deps.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => true };
+  deps.couponCheckoutSessions = { create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null };
+  deps.priceHistory = { lowestSince: async (_, history) => history.currentAmountCents };
+  deps.ids = { nextId: () => 'coupon-session-1' };
   const attempts = createCheckoutInlineAttemptFake();
   deps.checkoutInlineAttempts = attempts.repository;
   const read = deps.tenantSecrets.findByKey;
@@ -2036,8 +2045,10 @@ it.each([
   if (missing === 'readable key') deps.secretCrypto = { encrypt: (ciphertext) => ({ ciphertext, iv: 'iv', authTag: 'tag' }), decrypt: () => err(validation('Unreadable secret')) };
   const claim = vi.spyOn(attempts.repository, 'claim');
   const create = vi.spyOn(deps.payment, 'createCheckoutSession');
-  expect(await createCheckoutSession(tenant, 'https://shop.example.test', kind === 'inline' ? inlineInput : { ...inlineInput, inline: undefined }, deps))
+  const input = kind === 'hosted' ? { ...inlineInput, inline: undefined } : kind === 'inline' ? inlineInput : { ...inlineInput, couponCode: 'SAVE' };
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', input, deps))
     .toEqual(err(validation('Stripe is not configured for this tenant')));
+  expect(ensurePromotion).not.toHaveBeenCalled();
   expect(claim).not.toHaveBeenCalled();
   expect(attempts.rowOf(tenant.id, attemptId)).toBeUndefined();
   expect(create).not.toHaveBeenCalled();
@@ -2297,7 +2308,7 @@ describe('inline checkout attempts', () => {
     expect(h.payable()).toEqual(['cs_live_1']);
   });
 
-  it.each([inlineInput, hostedInput])('caps every session bound to the attempt at one hour from its claim', async (input) => {
+  it.each([['inline', inlineInput], ['hosted', hostedInput]] as const)('caps every %s session bound to the attempt at one hour from its claim', async (_kind, input) => {
     const h = attemptHarness();
     await h.start(input);
     expect(h.create.mock.calls[0]?.[0].expiresAt).toBe('2026-12-22T11:00:00.000Z');

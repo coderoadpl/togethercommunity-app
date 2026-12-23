@@ -1,4 +1,5 @@
 import { createCheckoutInlineAttemptFake } from '#core/server/testing/checkout-inline-attempt-fake.js';
+import { createCheckoutTestTokenFake } from '#core/server/testing/checkout-test-token-fake.js';
 import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { context, trace } from '@opentelemetry/api';
@@ -100,6 +101,7 @@ import { ALL_METHOD_API_MOUNTS, ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './ro
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
+  CHECKOUT_MODE_CHANGED_MESSAGE,
   INVOICE_BILLING_DETAILS_INCOMPLETE,
   appError,
   err,
@@ -156,6 +158,8 @@ import {
 } from '#core/domain/index.js';
 import {
   authorize,
+  CHECKOUT_TEST_TOKEN_REFUSAL,
+  CHECKOUT_TEST_TOKEN_SHARED_HOST,
   dispatchAutoInvoiceJobs,
   type AutoInvoiceJob,
   type CheckoutConsentJob,
@@ -311,6 +315,7 @@ const deps = (input: {
   members?: Member[];
   surfaces?: SurfaceScenario;
   surfaceAssignments?: Array<SurfaceAssignment & { tenantId: string }>;
+  checkoutTestTokens?: ReturnType<typeof createCheckoutTestTokenFake>;
   singleTenantMode?: boolean;
 } = {}): AppDeps => {
   const tenants = input.tenants ?? [acme, globex];
@@ -337,6 +342,7 @@ const deps = (input: {
   const checkoutConsentCaptures = new Map<string, Parameters<AppDeps['checkoutConsentCaptures']['create']>[1]>();
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
+  const checkoutTestTokens = input.checkoutTestTokens ?? createCheckoutTestTokenFake();
   const surfaceRouting = { ...LOCAL_SURFACE_ROUTING, singleTenantMode: input.singleTenantMode ?? false };
   const scenarioOrigins = input.surfaces?.origins(acme.id, surfaceRouting);
   const allDomains = async () => [...domains, ...await scenarioOrigins?.tenantDomains.listByTenant(acme.id) ?? []];
@@ -1250,6 +1256,8 @@ const deps = (input: {
       requests: { replacePending: async () => undefined, discardPending: async () => undefined, findPending: async () => null, apply: async () => ({ status: 'invalid' }), purgeExpiredBefore: async () => 0 },
       tokens: { issue: () => ({ token: 'token', tokenHash: 'hash' }), digest: (value) => `digest:${value}` },
     },
+    checkoutTestTokens: checkoutTestTokens.repository,
+    checkoutTestTokenCodec: checkoutTestTokens.codec,
     ksefValidatorHealth: async () => 'ok',
     health: {
       pingDatabase: async () => input.databaseUp ?? true,
@@ -7589,6 +7597,7 @@ describe('public route manifest', () => {
       'Rate-limited survey responses with form token and honeypot checks',
       'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; social previews remain read-only',
       'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
+      'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal',
     ]));
   });
 });
@@ -8991,7 +9000,7 @@ describe('public payment-config route', () => {
     const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });
     expect(await response.json()).toEqual({ ok: true, data: {
       stripeConfigured: false, simulatedPaymentsEnabled: false,
-      canTest: false, testConfigured: false, testEnabled: false,
+      canTest: false, testBuyerEmail: null, testConfigured: false, testEnabled: false,
       analytics: { cookieScope: 'host', tagId, metaPixelId, consentCookieName: 'consent', consentCookieValue: 'analytics:true', loadWithoutConsent: false },
       checkoutReturnOrigins: [], shippingRates: [], inpostGeowidgetToken: null, inpostGeowidgetWithheld: false,
     } });
@@ -16222,6 +16231,265 @@ it.each([API_PATHS.orderNoteAdd.replace(':orderId', 'order-1'), API_PATHS.contac
   expect(addNote).not.toHaveBeenCalled();
   expect((await post(origin)).status).toBe(404);
   expect(addNote).toHaveBeenCalledTimes(1);
+});
+
+describe('test purchase started in Studio on a separate Checkout host', () => {
+  const studioHeaders = { host: 'acme.localhost:48730', origin: 'http://acme.localhost:48730', 'content-type': 'application/json', cookie: 'session=staff' };
+  const payHeaders = { host: 'pay.example.net', origin: 'https://pay.example.net', 'content-type': 'application/json' };
+  const surface = {
+    domains: [
+      tenantDomainFixture({ id: 'd-main', tenantId: acme.id, domain: 'example.net', verified: true }),
+      tenantDomainFixture({ id: 'd-pay', tenantId: acme.id, domain: 'pay.example.net', verified: true }),
+    ],
+    surfaceAssignments: [
+      { tenantId: acme.id, role: 'main' as const, domainId: 'd-main' },
+      { tenantId: acme.id, role: 'checkout' as const, domainId: 'd-pay' },
+    ],
+  };
+  const crypto: AppDeps['secretCrypto'] = {
+    encrypt: (plaintext) => ({ ciphertext: plaintext, iv: 'iv', authTag: 'tag' }),
+    decrypt: (value) => ok(value.ciphertext),
+  };
+  const staffGrant: Membership = { tenant: acme, staffRole: 'admin', source: 'direct' };
+
+  const setup = (input: { staffGrant?: boolean } = {}) => {
+    const tokens = createCheckoutTestTokenFake();
+    const base = deps({ ...surface, checkoutTestTokens: tokens });
+    const createSession = vi.fn(base.payment.createCheckoutSession);
+    const captureConsent = vi.fn(base.checkoutConsentCaptures.create);
+    const createMember = vi.fn(base.members.create);
+    const reserveStock = vi.fn(base.stock.reserve);
+    const shared: Partial<AppDeps> = {
+      secretCrypto: crypto,
+      checkoutConsentCaptures: { ...base.checkoutConsentCaptures, create: captureConsent },
+      members: { ...base.members, create: createMember },
+      stock: { ...base.stock, reserve: reserveStock },
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
+        id: key, tenantId: acme.id, key, ciphertext: key.startsWith('stripe.test') ? 'rk_test_slot' : 'rk_live_slot', iv: 'iv', authTag: 'tag',
+        maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
+      }) },
+      payment: { ...base.payment, createCheckoutSession: createSession },
+    };
+    const studio = scopedApp('staff', { overrides: { ...shared, tenantDomains: base.tenantDomains, surfaceAssignments: base.surfaceAssignments, surfaceOrigins: base.surfaceOrigins, checkoutTestTokens: base.checkoutTestTokens, checkoutTestTokenCodec: base.checkoutTestTokenCodec } });
+    const checkout = buildApp({
+      ...base,
+      ...shared,
+      authPort: { ...base.authPort, getAuthenticatedUser: async () => null },
+      tenantAccess: { ...base.tenantAccess, findStaffGrant: async (userId, scope) =>
+        input.staffGrant !== false && userId === 'user-1' && 'tenantId' in scope && scope.tenantId === acme.id ? staffGrant : null },
+    });
+    const mint = async () => {
+      const response = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
+      const body: unknown = await response.json();
+      const parsed = z.object({ data: z.object({ url: z.string(), expiresAt: z.string() }) }).parse(body);
+      return { response, ...parsed.data, token: new URLSearchParams(new URL(parsed.data.url).hash.slice(1)).get('test_purchase_token') ?? '' };
+    };
+    const redeem = (token: unknown, headers: Record<string, string> = payHeaders) =>
+      checkout.request(API_PATHS.checkoutTestTokenRedeem, { method: 'POST', headers, body: JSON.stringify({ token }) });
+    const markerOf = (response: Response) => response.headers.getSetCookie().find((cookie) => cookie.startsWith('together_checkout_test='))?.split(';')[0];
+    return { studio, checkout, tokens, createSession, captureConsent, createMember, reserveStock, mint, redeem, markerOf };
+  };
+
+  it('mints only on an account host and sends the Checkout host a token in the URL fragment', async () => {
+    const { studio, mint, tokens } = setup();
+    const minted = await mint();
+    expect(minted.response.status).toBe(200);
+    expect(minted.response.headers.get('cache-control')).toBe('no-store');
+    expect(new URL(minted.url).origin).toBe('https://pay.example.net');
+    expect(new URL(minted.url).search).toBe('');
+    expect(tokens.rows()).toEqual([expect.objectContaining({ checkoutHost: 'pay.example.net', userId: 'user-1', email: 'user@acme.test' })]);
+    const onPay = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...studioHeaders, host: 'pay.example.net', origin: 'https://pay.example.net' }, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(onPay.status).toBe(404);
+    const crossOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...studioHeaders, origin: 'https://another.example.test' }, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(crossOrigin.status).toBe(403);
+  });
+
+  it('refuses a mint whose Origin is a sibling subdomain of another workspace', async () => {
+    const { studio, tokens } = setup();
+    const response = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...studioHeaders, origin: 'http://globex.localhost:48730' }, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(response.status).toBe(403);
+    expect(tokens.rows()).toEqual([]);
+  });
+
+  it('refuses a mint whose Origin is another verified domain of the same workspace with the guard refusal and stores no token', async () => {
+    const { studio, tokens, mint } = setup();
+    const mintFrom = (origin: string) => studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...studioHeaders, origin }, body: JSON.stringify({ productId: 'acme-published' }) });
+    const guardRefusal = await mintFrom('http://globex.localhost:48730');
+    const answers = [guardRefusal, await mintFrom('https://example.net'), await mintFrom('https://pay.example.net')];
+    const bodies = await Promise.all(answers.map(async (response) => ({ status: response.status, body: await response.text() })));
+    expect(bodies[0]?.status).toBe(403);
+    expect(new Set(bodies.map((entry) => JSON.stringify(entry))).size).toBe(1);
+    expect(tokens.rows()).toEqual([]);
+    expect((await mint()).response.status).toBe(200);
+    expect(tokens.rows()).toHaveLength(1);
+  });
+
+  it('mints for a verified bearer session without a cookie or Origin and refuses it with a foreign Origin', async () => {
+    const { studio, tokens } = setup();
+    const bearerHeaders = { host: studioHeaders.host, 'content-type': 'application/json', authorization: 'Bearer cli-session' };
+    const withoutOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: bearerHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
+    const foreignOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...bearerHeaders, origin: 'https://another.example.test' }, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect([withoutOrigin.status, foreignOrigin.status]).toEqual([200, 403]);
+    expect(await foreignOrigin.json()).toEqual({ ok: false, error: { code: 'forbidden', message: 'Request origin is not allowed' } });
+    expect(tokens.rows()).toEqual([expect.objectContaining({ userId: 'user-1' })]);
+  });
+
+  it('refuses minting to a member without a staff role', async () => {
+    const response = await scopedApp('member').request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(response.status).toBe(403);
+  });
+
+  it('exchanges the token once for a host-only marker that runs that workspace checkout in test mode for the minter', async () => {
+    const { checkout, mint, redeem, markerOf, createSession } = setup();
+    const { token } = await mint();
+    const live = await checkout.request(API_PATHS.publicPaymentConfig, { headers: payHeaders });
+    expect(await live.json()).toMatchObject({ data: { canTest: false, testEnabled: false, testBuyerEmail: null } });
+
+    const redeemed = await redeem(token);
+    expect(redeemed.status).toBe(200);
+    expect(await redeemed.json()).toEqual({ ok: true, data: { enabled: true, expiresAt: expect.any(String) } });
+    const setCookie = redeemed.headers.getSetCookie();
+    expect(setCookie).toHaveLength(1);
+    expect(setCookie[0]).toMatch(/HttpOnly/u);
+    expect(setCookie[0]).toMatch(/SameSite=Strict/u);
+    expect(setCookie[0]).toMatch(/Path=\//u);
+    expect(setCookie[0]).not.toMatch(/Domain=/iu);
+    expect(setCookie[0]).not.toContain(token);
+    const marker = markerOf(redeemed);
+    if (marker === undefined) throw new Error('Missing test-mode marker');
+
+    const config = await checkout.request(API_PATHS.publicPaymentConfig, { headers: { ...payHeaders, cookie: marker } });
+    expect(await config.json()).toMatchObject({ data: { canTest: false, testEnabled: true, testConfigured: true, testBuyerEmail: 'user@acme.test' } });
+    const session = await checkout.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...payHeaders, cookie: marker },
+      body: JSON.stringify({ productId: 'acme-published', email: 'someone@example.test', termsAccepted: true, expectedMode: 'test' }) });
+    expect(session.status).toBe(200);
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test', customerEmail: 'user@acme.test' }));
+    expect(session.headers.getSetCookie()).toEqual([expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]);
+
+    const again = await redeem(token);
+    expect(again.status).toBe(404);
+    expect(again.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('answers an expired, used, unknown, other-workspace or cross-origin token with one indistinguishable refusal', async () => {
+    const { mint, redeem, checkout } = setup();
+    const used = (await mint()).token;
+    await redeem(used);
+    const fresh = (await mint()).token;
+    const answers = [
+      await redeem(used),
+      await redeem(`ctt_${'z'.repeat(43)}`),
+      await redeem('not-a-token'),
+      await redeem(fresh, { ...payHeaders, host: 'globex.localhost:48730', origin: 'http://globex.localhost:48730' }),
+      await redeem(fresh, { ...payHeaders, origin: 'https://another.example.test' }),
+      await redeem(fresh, { host: payHeaders.host, 'content-type': 'application/json' }),
+    ];
+    const bodies = await Promise.all(answers.map(async (response) => ({ status: response.status, body: await response.text(), cookie: response.headers.get('set-cookie') })));
+    expect(new Set(bodies.map((entry) => JSON.stringify(entry)))).toEqual(new Set([JSON.stringify({ status: 404, body: JSON.stringify({ ok: false, error: { code: 'not_found', message: CHECKOUT_TEST_TOKEN_REFUSAL } }), cookie: null })]));
+    expect((await redeem(fresh)).status).toBe(200);
+    expect((await checkout.request(API_PATHS.checkoutTestTokenRedeem, { method: 'POST', headers: payHeaders, body: '{"token":"x","mode":"test"}' })).status).toBe(404);
+  });
+
+  it('keeps a live purchase live whatever token the checkout body carries', async () => {
+    const { checkout, mint, createSession } = setup();
+    const { token } = await mint();
+    const response = await checkout.request(API_PATHS.checkoutSession, { method: 'POST', headers: payHeaders,
+      body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', termsAccepted: true, token, testPurchaseToken: token }) });
+    expect(response.status).toBe(200);
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live', customerEmail: 'buyer@example.test' }));
+    expect((await checkout.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...payHeaders, cookie: `together_checkout_test=${token}` },
+      body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', termsAccepted: true, expectedMode: 'test' }) })).status).toBe(400);
+  });
+
+  it('runs the payment configuration live on a custom domain that serves Studio but not Checkout, whatever marker it carries', async () => {
+    const { checkout } = setup();
+    const markerFor = (host: string) => `together_checkout_test=${encodeURIComponent(JSON.stringify(crypto.encrypt(JSON.stringify({
+      purpose: 'checkout-test-marker', tenantId: acme.id, host, userId: 'user-1', email: 'user@acme.test', expiresAt: Date.parse('2999-01-01T00:00:00.000Z'),
+    }))))}`;
+    const configOn = async (host: string) => (await checkout.request(API_PATHS.publicPaymentConfig, { headers: { host, cookie: markerFor(host) } })).json();
+    expect(await configOn('pay.example.net')).toMatchObject({ data: { testEnabled: true, testBuyerEmail: 'user@acme.test' } });
+    expect(await configOn('example.net')).toMatchObject({ data: { testEnabled: false, testBuyerEmail: null } });
+  });
+
+  it.each([
+    ['test', 'live', false],
+    ['live', 'test', true],
+  ] as const)('writes nothing when the page shows %s mode and the server resolves %s mode', async (expectedMode, _resolved, marked) => {
+    const h = setup();
+    const marker = marked ? h.markerOf(await h.redeem((await h.mint()).token)) : undefined;
+    const calledBefore = h.createMember.mock.calls.length;
+    const response = await h.checkout.request(API_PATHS.checkoutSession, { method: 'POST',
+      headers: marker === undefined ? payHeaders : { ...payHeaders, cookie: marker },
+      body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', termsAccepted: true, expectedMode }) });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE } });
+    expect(h.captureConsent).not.toHaveBeenCalled();
+    expect(h.createMember).toHaveBeenCalledTimes(calledBefore);
+    expect(h.reserveStock).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('drops test mode once the minter loses the staff role', async () => {
+    const minter = setup();
+    const { token } = await minter.mint();
+    const marker = minter.markerOf(await minter.redeem(token));
+    if (marker === undefined) throw new Error('Missing test-mode marker');
+    const demoted = setup({ staffGrant: false });
+    const config = await demoted.checkout.request(API_PATHS.publicPaymentConfig, { headers: { ...payHeaders, cookie: marker } });
+    expect(await config.json()).toMatchObject({ data: { testEnabled: false, testBuyerEmail: null } });
+  });
+
+  it('keeps the same-host staff switch working without a token', async () => {
+    const app = scopedApp('staff', { overrides: { secretCrypto: crypto } });
+    const enabled = await app.request(API_PATHS.stripeTestSession, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ enabled: true }) });
+    const cookie = enabled.headers.get('set-cookie')?.split(';')[0];
+    if (cookie === undefined) throw new Error('Missing test session cookie');
+    const config = await app.request(API_PATHS.publicPaymentConfig, { headers: { ...studioHeaders, cookie } });
+    expect(await config.json()).toMatchObject({ data: { canTest: true, testEnabled: true, testBuyerEmail: null } });
+  });
+
+  it('refuses to mint where the Checkout host is the Studio host and stores no token', async () => {
+    const tokens = createCheckoutTestTokenFake();
+    const app = scopedApp('staff', { overrides: { checkoutTestTokens: tokens.repository, checkoutTestTokenCodec: tokens.codec } });
+    const response = await app.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: CHECKOUT_TEST_TOKEN_SHARED_HOST } });
+    expect(tokens.rows()).toEqual([]);
+  });
+
+  const sharedHostStates = async (studio: ReturnType<typeof setup>['studio']) => {
+    const enabled = await studio.request(API_PATHS.stripeTestSession, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ enabled: true }) });
+    const staffCookie = enabled.headers.get('set-cookie')?.split(';')[0];
+    if (staffCookie === undefined) throw new Error('Missing test session cookie');
+    const encrypted = crypto.encrypt(JSON.stringify({
+      purpose: 'checkout-test-marker', tenantId: acme.id, host: 'acme.localhost', userId: 'user-1', email: 'user@acme.test', expiresAt: Date.parse('2100-01-01T00:00:00.000Z'),
+    }));
+    const marker = `together_checkout_test=${encodeURIComponent(JSON.stringify(encrypted))}`;
+    const configWith = async (cookie: string) =>
+      z.object({ data: z.object({ testEnabled: z.boolean() }) }).parse(await (await studio.request(API_PATHS.publicPaymentConfig, { headers: { ...studioHeaders, cookie } })).json()).data.testEnabled;
+    return { staffCookie, marker, configWith };
+  };
+
+  it('clears a marker on the same host when the staff switch selects live', async () => {
+    const { studio } = setup();
+    const { staffCookie, marker, configWith } = await sharedHostStates(studio);
+    expect([await configWith(`${staffCookie}; ${marker}`), await configWith(marker)]).toEqual([true, true]);
+    const disabled = await studio.request(API_PATHS.stripeTestSession, { method: 'POST', headers: { ...studioHeaders, cookie: `session=staff; ${staffCookie}; ${marker}` }, body: JSON.stringify({ enabled: false }) });
+    expect(disabled.status).toBe(200);
+    const cleared = disabled.headers.getSetCookie();
+    expect(cleared).toEqual(expect.arrayContaining([expect.stringMatching(/^together_stripe_test=; .*Max-Age=0/u), expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]));
+    expect(await configWith('session=staff')).toBe(false);
+  });
+
+  it('clears both test states on the same host after a redirect test checkout session', async () => {
+    const { studio, createSession } = setup();
+    const { staffCookie, marker } = await sharedHostStates(studio);
+    const session = await studio.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...studioHeaders, cookie: `session=staff; ${staffCookie}; ${marker}` },
+      body: JSON.stringify({ productId: 'acme-published', email: 'someone@example.test', termsAccepted: true, expectedMode: 'test' }) });
+    expect(session.status).toBe(200);
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test' }));
+    expect(session.headers.getSetCookie()).toEqual(expect.arrayContaining([expect.stringMatching(/^together_stripe_test=; .*Max-Age=0/u), expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]));
+  });
 });
 
 describe('surface document guard', () => {

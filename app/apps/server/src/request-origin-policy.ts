@@ -88,6 +88,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.furgonetkaConsent,
     API_ROUTES.stripeTestRemove,
     API_ROUTES.stripeTestSession,
+    API_ROUTES.checkoutTestTokenMint,
     API_ROUTES.termsConsent,
     API_ROUTES.meProfile,
     API_ROUTES.avatarUpload,
@@ -352,6 +353,7 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.checkoutInlineRetire,
     API_ROUTES.checkoutBillingLookup,
     API_ROUTES.publicMetaCapiConsent,
+    API_ROUTES.checkoutTestTokenRedeem,
     API_ROUTES.authResolve,
   ]),
   ...classify('optional-session', [

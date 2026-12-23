@@ -515,6 +515,10 @@ export const stripeTestRemoveOutputSchema = z.object({ removed: z.literal(true) 
 
 export const stripeTestSessionInputSchema = z.object({ enabled: z.boolean() });
 export const stripeTestSessionOutputSchema = z.object({ enabled: z.boolean() });
+export const checkoutTestTokenMintInputSchema = z.object({ productId: z.string().min(1) }).strict();
+export const checkoutTestTokenMintOutputSchema = z.object({ url: z.string().url(), expiresAt: z.string() });
+export const checkoutTestTokenRedeemInputSchema = z.object({ token: z.string().max(256) }).strict();
+export const checkoutTestTokenRedeemOutputSchema = z.object({ enabled: z.literal(true), expiresAt: z.string() });
 
 export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInputSchema;
 
@@ -537,6 +541,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   canTest: z.boolean().default(false),
   testConfigured: z.boolean().default(false),
   testEnabled: z.boolean().default(false),
+  testBuyerEmail: z.string().email().nullable().default(null),
   stripeConfigured: z.boolean(),
   stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
@@ -2201,6 +2206,8 @@ export const API_ROUTES = {
   publicParcelLocker: { method: 'GET', path: '/api/public/parcel-lockers/:code' },
   stripeTestRemove: { method: 'POST', path: '/api/integrations/stripe/test-mode/remove' },
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
+  checkoutTestTokenMint: { method: 'POST', path: '/api/checkout/test-purchase-token' },
+  checkoutTestTokenRedeem: { method: 'POST', path: '/api/public/checkout/test-purchase' },
   checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
   checkoutInlineRetire: { method: 'POST', path: '/api/public/checkout/inline-retire' },
@@ -2674,6 +2681,8 @@ export const API_PATHS = {
   publicParcelLocker: API_ROUTES.publicParcelLocker.path,
   stripeTestRemove: API_ROUTES.stripeTestRemove.path,
   stripeTestSession: API_ROUTES.stripeTestSession.path,
+  checkoutTestTokenMint: API_ROUTES.checkoutTestTokenMint.path,
+  checkoutTestTokenRedeem: API_ROUTES.checkoutTestTokenRedeem.path,
   checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
   checkoutInlineRetire: API_ROUTES.checkoutInlineRetire.path,

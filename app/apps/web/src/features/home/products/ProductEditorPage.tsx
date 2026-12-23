@@ -67,6 +67,7 @@ import { PanelBackLink, PanelTextLink } from '../PanelBackLink.js';
 import { ImageAssetField } from '../ImageAssetField.js';
 import { ProductAccessEditor } from './ProductAccessEditor.js';
 import { ProductStockSection } from './ProductStockSection.js';
+import { TestPurchaseButton } from './TestPurchaseButton.js';
 
 type GalleryIssue = { path: readonly PropertyKey[]; code: string };
 
@@ -401,6 +402,7 @@ const ProductDetailsSection = ({ product, productsDataUpdatedAt, children }: Pro
         {dirty ? <Typography>{t.studioEditor.saveFirst}</Typography> : null}
         {product.published ? <Button color="warning" disabled={dirty || unpublish.isPending} onClick={() => setUnpublishConfirm(true)}>{t.products.unpublish}</Button> : <Button variant="contained" disabled={dirty || blockers.length > 0 || publish.isPending} onClick={() => setPublishConfirm(true)}>{t.products.publish}</Button>}
         {product.published ? product.salesChannel === 'sales_links_only' ? <PanelTextLink to="/panel/products/sales-links" search={{ new: 1, product: product.id }}>{t.studioEditor.createSalesLink}</PanelTextLink> : <CopyField label={t.studioEditor.share} value={`${routing.data?.routing.canonicalOrigin ?? window.location.origin}/checkout/${encodeURIComponent(product.id)}`} /> : null}
+        {product.published && product.salesChannel !== 'sales_links_only' ? <TestPurchaseButton productId={product.id} disabled={dirty} /> : null}
         {publish.isError || unpublish.isError ? <Alert severity="error">{localizePanelError(publish.error ?? unpublish.error, t)}</Alert> : null}
       </SectionCard>
     </Stack>

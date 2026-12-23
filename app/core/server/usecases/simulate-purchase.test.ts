@@ -14,6 +14,7 @@ import type {
 import type { AuthPort, ProductRepository, PurchaseRepository, TenantRepository } from '../ports.js';
 import { createPickupPointDirectoryFake } from '../testing/pickup-point-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
+import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 import { validateCheckoutSelection } from './checkout.js';
 import { simulatePurchase, simulateValidatedPurchase, type SimulatePurchaseDeps } from './simulate-purchase.js';
 
@@ -218,11 +219,8 @@ const harness = (input: { products: Product[]; prices?: ProductPrice[] }) => {
     ids: { nextId: () => `id-${++sequence}` },
     clock: { nowIso: () => '1998-07-12T00:00:00.000Z' },
     tenants: fakeTenants(),
-    tenantDomains: { listByTenant: async () => [] },
     logger: { warn: () => undefined },
-    appBaseUrl: 'https://together.example.com',
-    baseDomain: 'together.example.com',
-    singleTenantMode: false,
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://together.example.com', baseDomain: 'together.example.com', singleTenantMode: false }),
   };
 
   return { deps, purchases, orders, subscriptions, grants, members };

@@ -30,7 +30,7 @@ import type {
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { AuthPort, Clock, IdGenerator, TenantRepository } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { resolveSurfaceOrigin, type SurfaceOriginDeps } from '../surface-origin.js';
 import { claimRateLimitWindow, type PublicRateLimitDeps, type RateLimitWindow } from './public-rate-limit.js';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -44,7 +44,8 @@ export const EMAIL_CHANGE_RATE_LIMITS = {
   confirmPerAddress: { limit: 10, windowMs: HOUR_MS },
 } as const satisfies Record<string, RateLimitWindow>;
 
-export interface RequestEmailChangeDeps extends TenantOriginDeps {
+export interface RequestEmailChangeDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   auth: AccountEmailChangeAuthPort;
   accounts: Pick<AuthPort, 'findUserByEmail'>;
   requests: AccountEmailChangeRepository;
@@ -121,7 +122,7 @@ export const requestMyEmailChange = async (
     createdAt: now,
     expiresAt: new Date(Date.parse(now) + EMAIL_CHANGE_TOKEN_TTL_MS).toISOString(),
   });
-  const origin = await resolveTenantOrigin({ id: tenantId.value, slug: ctx.identity.tenantSlug }, deps);
+  const origin = await resolveSurfaceOrigin({ id: tenantId.value, slug: ctx.identity.tenantSlug }, 'member', deps.surfaceOrigins);
   await deps.auth.sendEmailChangeLink({
     tenantId: tenantId.value,
     userId,

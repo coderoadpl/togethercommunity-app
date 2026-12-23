@@ -14,7 +14,7 @@ const setup = (code: string) => {
   const client = new pg.Client();
   const query = vi.spyOn(client, 'query').mockRejectedValue(Object.assign(new Error(identifiers.join(' ')), { code }));
   const repository = createMetaCapiRepository(drizzle(client, { schema }), () => ({ tenants: { findSettings: async () => null },
-    secrets: { resolve: async () => err(notFound()) }, resolveOrigin: async () => 'https://example.org' }));
+    secrets: { resolve: async () => err(notFound()) } }), async () => 'https://example.org');
   return { repository, query };
 };
 

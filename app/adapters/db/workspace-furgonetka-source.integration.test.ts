@@ -69,6 +69,7 @@ import {
   createTenantRepository,
   createTenantSecretRepository,
 } from './repositories.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   furgonetkaSlots,
   members,
@@ -240,7 +241,9 @@ const buildHarness = () => {
     ids,
     secretCrypto,
     provider,
-    origin,
+    studioOrigin: origin,
+    checkoutOrigin: origin,
+    mainOrigin: origin,
     randomState,
     hashState,
     wait,
@@ -261,10 +264,10 @@ const buildHarness = () => {
     tracking: createShipmentTrackingRepository(db),
     ids,
     ship: {
-      appBaseUrl,
-      baseDomain: 'example.test',
-      singleTenantMode: false,
-      tenantDomains: createTenantDomainRepository(db),
+      surfaceOrigins: {
+        appBaseUrl, baseDomain: 'example.test', singleTenantMode: false,
+        tenantDomains: createTenantDomainRepository(db), surfaceAssignments: createSurfaceAssignmentRepository(db),
+      },
       tenants: createTenantRepository(db),
       members: createMemberRepository(db),
       ids,
@@ -278,6 +281,7 @@ const buildHarness = () => {
     repository: trackingRepo,
     purchase: purchaseDeps,
     limiter: { clock, buckets: { claim: async () => true, purgeExpired: async () => 0 } },
+    webhookOrigin: origin,
   };
   const sourceRepo = createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock);
   const secretRepo = createOrganizationSecretRepository(db);

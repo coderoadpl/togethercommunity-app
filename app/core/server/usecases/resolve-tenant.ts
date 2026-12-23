@@ -10,7 +10,6 @@ import {
 } from '#core/domain/index.js';
 
 import type { TenantDomainRepository, TenantRepository } from '../ports.js';
-import { customDomainOrigin, resolveTenantOrigin, tenantUrl, type TenantOriginDeps } from '../tenant-url.js';
 
 export interface ResolveTenantDeps {
   tenantDomains: TenantDomainRepository;
@@ -27,21 +26,6 @@ export interface ResolvedTenant {
   source: TenantSource;
   domain?: TenantDomain;
 }
-
-export const authLinkBaseUrl = async (
-  resolved: ResolvedTenant | null,
-  routing: TenantOriginDeps,
-): Promise<string> => {
-  if (resolved === null) return routing.appBaseUrl;
-  const { domain } = resolved;
-  if (domain?.kind === 'custom') {
-    return domain.verified ? customDomainOrigin(domain.domain, routing) : routing.appBaseUrl;
-  }
-  if (resolved.source === 'subdomain' || domain?.kind === 'subdomain') {
-    return new URL(tenantUrl(resolved.tenant.slug, '/', routing)).origin;
-  }
-  return resolveTenantOrigin(resolved.tenant, routing);
-};
 
 /** Matches `normalizeCustomDomain`, so a fully qualified `Host` still finds its row. */
 const hostOf = (hostHeader: string): string =>

@@ -8,7 +8,6 @@ describe('storefront setting input', () => {
     ['https://shop.example.com', 'https://shop.example.com'],
     ['  https://Shop.Example.com/  ', 'https://shop.example.com'],
     ['https://xn--sklep-6ya.example.com', 'https://xn--sklep-6ya.example.com'],
-    ['https://shop.example.com:443', 'https://shop.example.com'],
   ])('accepts the external address %s as %s', (externalOrigin, expected) => {
     expect(storefrontSettingInputSchema.parse({ mode: 'external', externalOrigin })).toEqual({ mode: 'external', externalOrigin: expected });
   });
@@ -22,6 +21,11 @@ describe('storefront setting input', () => {
     ['a password', 'https://owner:secret@shop.example.com'],
     ['a wildcard', 'https://*.example.com'],
     ['an explicit port', 'https://shop.example.com:8443'],
+    ['the default port written out', 'https://shop.example.com:443'],
+    ['the default port written out with a slash', 'https://shop.example.com:443/'],
+    ['the default port written out with an upper-case scheme', 'HTTPS://shop.example.com:443'],
+    ['an empty port', 'https://shop.example.com:'],
+    ['the default port after user info', 'https://owner@shop.example.com:443'],
     ['a trailing dot', 'https://shop.example.com.'],
     ['an IPv4 address', 'https://203.0.113.10'],
     ['an IPv6 address', 'https://[2001:db8::1]'],

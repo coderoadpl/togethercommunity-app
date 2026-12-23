@@ -106,9 +106,10 @@ it leaves the stored value.
 
 The external address is an exact `https://host` origin. The request is a
 `validation` error (400) and nothing is written when the address has a path,
-query, fragment, user name, password, wildcard or a port other than `443`, when
-its host is an IP literal, a single label or a local name (`localhost`,
-`.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`), when it is the
+query, fragment, user name, password, wildcard or any written port, `:443`
+included, when its host is an IP literal, a single label or a local name
+(`localhost`, `.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`),
+when it is the
 platform's base domain, one of its subdomains or the application host, or when
 the host is a custom domain of another workspace, verified or not. A trailing
 `/` is removed and the host is stored in lower case.

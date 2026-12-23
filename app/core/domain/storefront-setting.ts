@@ -22,7 +22,17 @@ const isLocalHostname = (hostname: string): boolean =>
 const isIpLiteral = (hostname: string): boolean =>
   hostname.startsWith('[') || /^\d+$/u.test(hostname.slice(hostname.lastIndexOf('.') + 1));
 
+const writtenAuthorityOf = (value: string): string =>
+  /^[a-z][a-z\d+.-]*:[/\\]{2}([^/\\?#]*)/iu.exec(value.trim())?.[1] ?? '';
+
+const writesPort = (value: string): boolean => {
+  const authority = writtenAuthorityOf(value);
+  const host = authority.slice(authority.lastIndexOf('@') + 1);
+  return host.slice(host.lastIndexOf(']') + 1).includes(':');
+};
+
 export const normalizeStorefrontExternalOrigin = (value: string): string | null => {
+  if (writesPort(value)) return null;
   const origin = normalizeCheckoutReturnOrigin(value);
   if (origin === null) return null;
   const url = new URL(origin);

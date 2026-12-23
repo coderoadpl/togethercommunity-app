@@ -496,6 +496,9 @@ describe('storefront setting', () => {
     ['a path', 'https://site.alpha.example.org/shop'],
     ['credentials', 'https://owner@site.alpha.example.org'],
     ['a private address', 'https://192.168.1.10'],
+    ['the default port written out', 'https://site.alpha.example.org:443'],
+    ['the default port written out with a slash', 'https://site.alpha.example.org:443/'],
+    ['the default port written out with an upper-case scheme', 'HTTPS://site.alpha.example.org:443'],
   ])('refuses %s before anything is written', async (_name, origin) => {
     const changeSettings = vi.fn(inMemoryChangeSettings(() => settings));
     const result = await updateTenantSettings(admin, external(origin), { ...deps, ...platform, tenants: { ...deps.tenants, changeSettings } });

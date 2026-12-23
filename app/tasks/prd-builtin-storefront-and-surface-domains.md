@@ -241,7 +241,9 @@ notifications to open the page on the address where it lives.
       pickup-point map is registered for and offered on is the Checkout origin (FR-9).
 - [ ] The Stripe success and cancel addresses use the Checkout origin, whatever host the
       checkout request arrived on.
-- [ ] Provider webhook addresses keep using the platform subdomain.
+- [ ] Stripe and e-mail provider webhook addresses keep using the platform subdomain; the ShipX
+      and Furgonetka tracking webhook addresses keep the canonical workspace origin as before,
+      which no assignment moves (FR-9).
 - [ ] A test per call-site group asserts the origin with a workspace that has four
       different surface hosts.
 - [ ] The project's own checks pass.

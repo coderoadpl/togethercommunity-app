@@ -189,9 +189,12 @@ domain follow the same rule: only an account host trusts its own origin and
 gets its own passkey relying party. Session cookies stay host-only on every
 verified custom domain. Right after a verification, the server process that
 recorded it offers passkeys and sign-in on the domain at once when the domain is
-an account host, and answers `404` for every sign-in path on it otherwise; another server
-process answers `404` for every sign-in path on the domain, and sets no session
-cookie there, for up to 60 seconds. A workspace without surface assignments treats every verified
+an account host, and answers `404` for every sign-in path on it otherwise.
+Another server process whose cached surfaces for the workspace predate the
+verification answers `404` for every sign-in path on the domain, and sets no
+session cookie there, for as long as that cache entry lives, up to 60 seconds; a
+server process without a cache entry for the workspace behaves like the one that
+recorded the verification. A workspace without surface assignments treats every verified
 domain as an account host. A signed-in request reads whether a domain is
 verified on each request, so the origin of a removed domain is refused at once.
 Which verified domain is an account host follows the 60-second surface cache:

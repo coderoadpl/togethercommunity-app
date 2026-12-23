@@ -311,6 +311,20 @@ describe('host class guard', () => {
     invalidateSurfaceOrigins(acme.id, deps.surfaceOrigins);
     expect((await send('new.example.net', BETTER_AUTH_PASSWORD_SIGN_IN_PATH, { method: 'POST' })).status).toBe(status);
   });
+
+  it('serves a freshly verified domain at once in a process without a cache entry, and not in one whose entry predates the verification', async () => {
+    const rows = [...domains];
+    const warm = harness(fixture({ rows }).deps);
+    expect((await warm.send('example.net', '/api/me')).status).toBe(200);
+
+    rows.push(verified('d-new', 'new.example.net'));
+    const cold = harness(fixture({ rows }).deps);
+    const signIn = (server: ReturnType<typeof harness>) =>
+      server.send('new.example.net', BETTER_AUTH_PASSWORD_SIGN_IN_PATH, { method: 'POST' });
+
+    expect((await signIn(cold)).status).toBe(200);
+    expect((await signIn(warm)).status).toBe(404);
+  });
 });
 
 describe('route host class coverage', () => {

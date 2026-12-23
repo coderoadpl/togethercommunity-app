@@ -342,9 +342,12 @@ library's trusted origins also take the verified domains from the cache, so
 another process keeps trusting the origin of a removed domain on the
 workspace's other hosts for up to 60 seconds. The passkey host check refuses a
 removed domain at once. A request to a domain verified in another process does
-not reach it: that process's surface cache has no row for the domain, so the
-host class guard answers `404` for every `/api/auth/*` path there for up to 60
-seconds. A host that has just become public stays an account host for the host
+not reach it when this process's surface cache entry for the workspace was
+filled before the verification: that entry has no row for the domain, so the
+host class guard answers `404` for every `/api/auth/*` path there for as long as
+the entry lives, up to 60 seconds. A process that holds no entry for the
+workspace reads the domains and assignments on that request and treats the
+domain like the committing process. A host that has just become public stays an account host for the host
 class guard and the passkey host check for up to 60 seconds. A direct database change outside the
 application has the same windows in every process.
 
@@ -354,11 +357,14 @@ its surface set contains Studio or the Member area: sign-in and passkeys work
 there, its origin is trusted for sign-in and every session cookie it sets there
 is host-only. When the surface set contains neither, the domain is a public host
 and that process answers `404` at the application boundary for every
-`/api/auth/*` path on it, as on every public host. Another
-process answers `404` at the application boundary for every `/api/auth/*` path
-on the domain, passkey ceremonies and sign-in included, until its surface cache
-entry for the workspace expires, up to 60 seconds later, and issues no session
-cookie there in that time; after that it behaves like the committing process.
+`/api/auth/*` path on it, as on every public host. Another process whose
+surface cache entry for the workspace was filled before the verification
+answers `404` at the application boundary for every `/api/auth/*` path on the
+domain, passkey ceremonies and sign-in included, for as long as that entry
+lives, up to 60 seconds, and issues no session cookie there in that time; after
+that it behaves like the committing process. A process that holds no entry for
+the workspace reads the domains and assignments on the first request and
+behaves like the committing process at once.
 In every process, the request origin check accepts the domain's origin on a
 request to another account host of the workspace as soon as the assignments in
 the process's surface cache make the domain an account host.

@@ -301,6 +301,33 @@ describe('host class guard', () => {
     }
   });
 
+  it.each([
+    { cookie: 'together_checkout_test=X\u00a0' },
+    { cookie: 'session=S; together_checkout_test=X\u00a0' },
+    { cookie: 'together_checkout_test=X\u00a0; together_checkout_test=Y' },
+  ])('passes the marker through from the cookie header $cookie so the cookie reader returns what it returns from the original header on a public host that serves Checkout', async ({ cookie }) => {
+    const readMarker = (app: Hono<AppVars>, read: (marker: string | undefined) => void) =>
+      app.all('/api/*', (c) => {
+        read(getCookie(c, 'together_checkout_test'));
+        return c.json({ ok: true });
+      });
+    const original = vi.fn<(marker: string | undefined) => void>();
+    const guarded = vi.fn<(marker: string | undefined) => void>();
+    const reference = readMarker(new Hono<AppVars>(), original);
+    const app = new Hono<AppVars>();
+    app.use('/api/*', hostClassGuard(fixture().deps, (c) => c.json({ ok: false }, 404)));
+    readMarker(app, guarded);
+    for (const route of [{ path: API_ROUTES.health.path, method: 'GET' }, { path: API_ROUTES.checkoutTestTokenRedeem.path, method: 'POST' }]) {
+      original.mockClear();
+      guarded.mockClear();
+      const init = { method: route.method, headers: { host: 'pay.example.net', cookie } };
+      await reference.request(`https://pay.example.net${route.path}`, init);
+      expect((await app.request(`https://pay.example.net${route.path}`, init)).status).toBe(200);
+      expect(original).toHaveBeenCalledOnce();
+      expect(guarded).toHaveBeenCalledWith(original.mock.calls[0]?.[0]);
+    }
+  });
+
   it('leaves a request cookie header and a response without a marker untouched on an account host that does not serve Checkout', async () => {
     const app = new Hono<AppVars>();
     const seen = vi.fn<(cookie: string | null) => void>();

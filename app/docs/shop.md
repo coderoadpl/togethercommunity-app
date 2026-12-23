@@ -37,6 +37,11 @@ deployment sets `BUILTIN_STOREFRONT=enabled` and the workspace's [storefront
 setting](settings.md#storefront) is `builtin`. The deployment setting defaults
 to `disabled`, so a release does not make storefront pages public for any
 workspace; the custom-domain end-to-end run and the server tests turn it on.
+Server environment validation refuses `enabled` on the static edge (when
+`VERCEL_URL` is set): there `/` is answered by the static web-app document, so
+a dedicated Storefront host could not reach its catalogue until its [root
+mechanism](kubernetes.md) is settled. Behind Caddy every path, `/` included,
+reaches the server.
 
 Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and

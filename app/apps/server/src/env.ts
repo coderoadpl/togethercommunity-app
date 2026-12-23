@@ -334,6 +334,13 @@ export const envSchema = z
         });
       }
     }
+    if (env.BUILTIN_STOREFRONT === 'enabled' && env.VERCEL_URL !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BUILTIN_STOREFRONT'],
+        message: 'BUILTIN_STOREFRONT cannot be enabled on the static edge until it routes / to the server',
+      });
+    }
     if (!isProductionEnvironment(env)) return;
     if (env.OIDC_HOST_ATTESTATION === 'enabled') {
       ctx.addIssue({ code: 'custom', path: ['OIDC_HOST_ATTESTATION'], message: 'OIDC host attestation cannot be enabled in production' });

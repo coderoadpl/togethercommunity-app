@@ -11,7 +11,8 @@ import { envSchema } from '../apps/server/src/env.js';
 import type { Tenant } from '../core/domain/index.js';
 import type { TenantRepository } from '../core/server/ports.js';
 import { tenantDomainRepositoryStub } from '../core/server/testing/tenant-domain-fakes.js';
-import { authLinkBaseUrl, resolveTenant } from '../core/server/usecases/resolve-tenant.js';
+import { signInLinkOrigin } from '../core/server/surface-links.js';
+import { resolveTenant } from '../core/server/usecases/resolve-tenant.js';
 
 const repo = join(import.meta.dirname, '../..');
 const testRoot = mkdtempSync(join(tmpdir(), 'together-staging-'));
@@ -216,7 +217,9 @@ describe('offline staging-1 preparation', () => {
     const result = await resolveTenant(`acme.${baseDomain}`, null, deps);
     expect(result).toMatchObject({ ok: true, value: { tenant: acme, source: 'subdomain' } });
     if (!result.ok) throw new Error('The seeded tenant must resolve on its own subdomain');
-    expect(await authLinkBaseUrl(result.value, { ...routing, appBaseUrl: `https://${baseDomain}`, tenantDomains: deps.tenantDomains }))
+    expect(await signInLinkOrigin(result.value, {
+      ...routing, appBaseUrl: `https://${baseDomain}`, tenantDomains: deps.tenantDomains, surfaceAssignments: { listByTenant: async () => [] },
+    }))
       .toBe(`https://acme.${baseDomain}`);
   });
 });

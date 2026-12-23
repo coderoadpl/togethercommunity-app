@@ -28,12 +28,14 @@ import type {
   TenantRepository,
   EmailOutboxRepository,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { ensureMember, type EnsureMemberDeps } from './ensure-member.js';
 import { orderVerificationUrl } from '../order-verification-url.js';
 import { createOrRenewGrant } from './grant-window.js';
 
-export interface FulfillEnrollmentDeps extends EnsureMemberDeps, TenantOriginDeps {
+export interface FulfillEnrollmentDeps extends EnsureMemberDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   products: ProductRepository;
   grants: ProductGrantRepository;
   tenants: TenantRepository;
@@ -116,7 +118,8 @@ const queueEnrollmentMessage = async (
   order?: Order,
   outboxId?: string,
 ) => {
-  const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
+  const tenantBaseUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
+  const studioBaseUrl = await surfaceUrl(tenant, 'studio', '/', deps.surfaceOrigins);
   const settings = await deps.tenants.findSettings(tenant.id);
   const fallbackVat = order === undefined ? null : resolveOrderVat(order, settings);
   const fallbackRate = fallbackVat?.ok
@@ -152,7 +155,7 @@ const queueEnrollmentMessage = async (
       productType: product.type,
       ...(order?.verificationToken === undefined ? {} : { purchase: {
         orderNumber: order.id,
-        verificationUrl: orderVerificationUrl(tenantBaseUrl, order.verificationToken),
+        verificationUrl: orderVerificationUrl(studioBaseUrl, order.verificationToken),
         qrImageUrl: new URL(`/api/public/orders/qr/${order.verificationToken}`, tenantBaseUrl).toString(),
         lines: order.lines !== undefined && order.lines.length > 0
           ? order.lines.map(({ name, quantity, vatRate }, index) => ({ name, ...(quantity === undefined || quantity === 1 ? {} : { quantity }), grossCents: amounts[index] ?? 0, vatRate: vatRate ?? fallbackRate }))

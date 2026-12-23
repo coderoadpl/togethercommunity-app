@@ -175,6 +175,36 @@ pnpm --silent run cli --tenant acme public surfaces
 pnpm --silent run cli --json --tenant acme public surfaces
 ```
 
+## Surface assignments
+
+`tenant surfaces show`, `tenant surfaces set <role> <domain>` and
+`tenant surfaces clear <role>` read and change the
+[surface assignments](custom-domains.md#surface-assignments) of the selected
+workspace through the `/api/tenant/surfaces` routes. They send the profile's
+bearer session and the selected tenant, so the server applies the same
+capability checks, domain rules, events and cache clearing as every other
+caller. A role is one of `main`, `studio`, `member`, `storefront` and
+`checkout`.
+
+| Command | Capability |
+| --- | --- |
+| `tenant surfaces show` | `tenant:domain:read`: the owner and administrators |
+| `tenant surfaces set <role> <domain>` | `tenant:settings:write`: the owner |
+| `tenant surfaces clear <role>` | `tenant:settings:write`: the owner |
+
+```bash
+pnpm --silent run cli --tenant acme tenant surfaces show
+pnpm --silent run cli --tenant acme --json tenant surfaces set checkout shop.example.net
+pnpm --silent run cli --tenant acme --json tenant surfaces clear checkout
+```
+
+Each command prints the whole map: every role with its domain or `null`, and
+every surface with its resolved origin. Text output prints one tab-separated
+line per role (`-` without a domain), then one per surface. An unknown role,
+and a domain that is not a verified custom domain of the workspace, exit 2.
+A caller without the capability exits 4 and a missing session exits 3.
+Clearing a role without an assignment exits 0 and prints the unchanged map.
+
 ## Checkout and simulated purchases
 
 `checkout session` starts the same anonymous checkout as the storefront and

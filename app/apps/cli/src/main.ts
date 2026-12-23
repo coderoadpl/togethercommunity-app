@@ -99,6 +99,7 @@ import { invoicingSourceChangeText, withInvoicingSourceReason, workspaceInvoicin
 import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
 import { storageSourceChangeText, withStorageSourceReason, workspaceStorageSourceText } from './storage-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
+import { registerSurfaceCommands } from './surface-commands.js';
 import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
@@ -1211,6 +1212,7 @@ const shippingSelection = (
 };
 
 const tenant = program.command('tenant').description('Tenant staff access');
+registerSurfaceCommands(tenant, cliCtx);
 
 tenant.command('list').description('Tenants you administer').action(
   withCtx(async (ctx) => {

@@ -3946,6 +3946,7 @@ export const en: Messages = {
     salesCta: 'See the offer',
     contactCreator: 'Contact the creator',
     previewChip: 'Preview',
+    previewLessonsOf: ({ preview, total }) => format('{preview} of {total} free', { preview, total }),
     monthlyPrice: (params: { price: string }) => `${params.price} / month`,
     yearlyPrice: (params: { price: string }) => `${params.price} / year`,
     eyebrow: 'Visitor preview',

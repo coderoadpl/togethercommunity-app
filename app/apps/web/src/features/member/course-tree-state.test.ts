@@ -23,12 +23,16 @@ const structure: CourseStructureWithAccess = {
       name: 'Module one',
       accessStatus: 'fully-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 3,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c1',
           name: 'Chapter one',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [lesson('l1'), lesson('l2')],
         },
         {
@@ -36,6 +40,8 @@ const structure: CourseStructureWithAccess = {
           name: 'Chapter two',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [lesson('l3')],
         },
       ],
@@ -45,12 +51,16 @@ const structure: CourseStructureWithAccess = {
       name: 'Module two',
       accessStatus: 'fully-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 1,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c3',
           name: 'Chapter three',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [lesson('l4')],
         },
       ],

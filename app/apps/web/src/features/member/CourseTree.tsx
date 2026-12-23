@@ -167,6 +167,24 @@ const ProgressMark = ({ lessons, guest }: { lessons: CourseStructureLesson[]; gu
   );
 };
 
+const PreviewLessonsMark = ({ preview, total, testId }: { preview: number; total: number; testId: string }) => {
+  const t = useTranslations();
+  if (preview === 0) return null;
+  return (
+    <>
+      <Chip
+        size="small"
+        label={t.anon.previewLessonsOf({ preview, total })}
+        color="primary"
+        variant="outlined"
+        data-testid={testId}
+        sx={{ flexShrink: 0 }}
+      />
+      {' '}
+    </>
+  );
+};
+
 const matchesName = (name: string, needle: string) =>
   needle === '' || name.toLowerCase().includes(needle);
 
@@ -403,6 +421,9 @@ const ChapterNode = ({ chapter, ...props }: BranchProps & { chapter: VisibleChap
               <Highlighted text={chapter.name} query={props.search} />
             </CourseTreeChapterTitle>
             {' '}
+            {props.guest ? (
+              <PreviewLessonsMark preview={chapter.previewLessonCount} total={chapter.lessonCount} testId={`chapter-preview-${chapter.id}`} />
+            ) : null}
             <ProgressMark lessons={chapter.allLessons} guest={props.guest} />
             {' '}
             <AccessMark status={chapter.accessStatus} />
@@ -441,6 +462,9 @@ const ModuleNode = ({ module, ...props }: BranchProps & { module: VisibleModule 
               <Highlighted text={module.name} query={props.search} />
             </CourseTreeModuleTitle>
             {' '}
+            {props.guest ? (
+              <PreviewLessonsMark preview={module.previewLessonCount} total={module.lessonCount} testId={`module-preview-${module.id}`} />
+            ) : null}
             <ProgressMark lessons={module.allLessons} guest={props.guest} />
             {' '}
             <AccessMark status={module.accessStatus} />

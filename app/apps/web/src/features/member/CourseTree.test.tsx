@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { CourseStructureWithAccess } from '#core/domain/index.js';
 
+import { previewLessonCounts } from '#core/domain/index.js';
+
 import { en } from '../../i18n/en.js';
 import { stylesAt } from '../../lib/stylesheet.js';
 import { mockCourseTreeLayout } from '../../test/course-tree-layout.js';
@@ -32,12 +34,16 @@ const structure: CourseStructureWithAccess = {
       name: '01 - Fundamentals',
       accessStatus: 'fully-accessible',
       completionStatus: 'partially-completed',
+      lessonCount: 3,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c1',
           name: 'Getting started',
           accessStatus: 'fully-accessible',
           completionStatus: 'partially-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct1',
@@ -62,6 +68,8 @@ const structure: CourseStructureWithAccess = {
           name: 'Preview chapter',
           accessStatus: 'partially-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct3',
@@ -79,12 +87,16 @@ const structure: CourseStructureWithAccess = {
       name: '02 - Advanced',
       accessStatus: 'not-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 2,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c3',
           name: 'Locked chapter',
           accessStatus: 'not-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct4',
@@ -131,6 +143,20 @@ const renderFocusedTree = async (focusLessonId: string | null) =>
       scrollFocusIntoView
     />,
   );
+
+const withPreviews = (...lessonIds: string[]): CourseStructureWithAccess => ({
+  ...structure,
+  modules: structure.modules.map((module) => {
+    const chapters = module.chapters.map((chapter) => {
+      const lessons = chapter.lessons.map((lesson) => ({ ...lesson, isPreview: lessonIds.includes(lesson.lessonId) }));
+      return { ...chapter, ...previewLessonCounts(lessons), lessons };
+    });
+    return { ...module, ...previewLessonCounts(chapters.flatMap((chapter) => chapter.lessons)), chapters };
+  }),
+});
+
+const renderGuestTree = async (body: CourseStructureWithAccess) =>
+  renderNode(<CourseTree courseId="course-1" structure={body} expandAll guest />);
 
 const renderCollapsedTree = async () =>
   renderNode(<CourseTree courseId="course-1" structure={structure} focusLessonId="l1" />);
@@ -257,6 +283,46 @@ describe('CourseTree', () => {
     );
   });
 
+  it('counts the free lessons of a guest module and chapter beside the row title', async () => {
+    await renderGuestTree(withPreviews('l3'));
+
+    const free = en.anon.previewLessonsOf({ preview: 1, total: 3 });
+    expect(await screen.findByTestId('module-preview-m1')).toHaveTextContent(free);
+    expect(screen.getByTestId('chapter-preview-c2')).toHaveTextContent(en.anon.previewLessonsOf({ preview: 1, total: 1 }));
+    expect(treeItem('module-toggle-m1')).toHaveAccessibleName(expect.stringContaining(free));
+    expect(within(screen.getByTestId('module-toggle-m1')).getByTestId('module-preview-m1')).toBeInTheDocument();
+  });
+
+  it('counts every chapter of a guest module and stays off rows without a preview', async () => {
+    await renderGuestTree(withPreviews('l1', 'l2', 'l3'));
+
+    expect(await screen.findByTestId('module-preview-m1')).toHaveTextContent(en.anon.previewLessonsOf({ preview: 3, total: 3 }));
+    expect(screen.getByTestId('chapter-preview-c1')).toHaveTextContent(en.anon.previewLessonsOf({ preview: 2, total: 2 }));
+    expect(screen.queryByTestId('module-preview-m2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chapter-preview-c3')).not.toBeInTheDocument();
+  });
+
+  it('shows no free-lesson count outside the guest tree, like the lesson preview chip', async () => {
+    await renderTree(withPreviews('l1', 'l3'));
+
+    expect(await screen.findByText('01 - Fundamentals')).toBeInTheDocument();
+    expect(screen.queryByTestId('module-preview-m1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chapter-preview-c1')).not.toBeInTheDocument();
+    expect(screen.queryByText(en.anon.previewChip)).not.toBeInTheDocument();
+  });
+
+  it('keeps the free-lesson count out of the focus order and the arrow-key path', async () => {
+    const user = userEvent.setup();
+    await renderGuestTree(withPreviews('l1'));
+
+    const mark = await screen.findByTestId('module-preview-m1');
+    expect(mark).not.toHaveAttribute('tabindex');
+    expect(mark).not.toHaveAttribute('role', 'button');
+    treeItem('module-toggle-m1').focus();
+    await user.keyboard('{ArrowDown}');
+    expect(treeItem('chapter-toggle-c1')).toHaveFocus();
+  });
+
   it('keeps the chapter level when a filter leaves one of several chapters visible', async () => {
     const user = userEvent.setup();
     await renderTree();
@@ -288,6 +354,8 @@ describe('CourseTree', () => {
           name: 'Empty module',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 0,
+          previewLessonCount: 0,
           chapters: [],
         },
         {
@@ -295,12 +363,16 @@ describe('CourseTree', () => {
           name: 'Module with empty chapter',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 0,
+          previewLessonCount: 0,
           chapters: [
             {
               id: 'c-empty',
               name: 'Empty chapter',
               accessStatus: 'fully-accessible',
               completionStatus: 'not-completed',
+              lessonCount: 0,
+              previewLessonCount: 0,
               lessons: [],
             },
           ],

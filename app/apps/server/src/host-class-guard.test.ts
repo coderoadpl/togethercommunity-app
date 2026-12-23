@@ -122,6 +122,17 @@ describe('host class guard', () => {
     expect(seen).not.toHaveBeenCalled();
   });
 
+  it('answers a request without a declared host class as an account route on a public host', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const path = API_ROUTES.getPublicSalesLink.path.replace(':slug', '');
+    expect(routeHostClass('GET', path)).toBeUndefined();
+    const response = await send('shop.example.net', path, { headers: browserCredentials });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: 'unknown' } });
+    expect(seen).not.toHaveBeenCalled();
+    expect((await send('studio.example.net', path)).status).toBe(200);
+  });
+
   it('lets account routes through on account hosts with every credential intact', async () => {
     const { send, seen } = harness(fixture().deps);
     for (const host of ['studio.example.net', 'example.net', 'acme.together.test', 'start.together.test']) {

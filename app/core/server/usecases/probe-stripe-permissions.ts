@@ -13,9 +13,10 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { Clock, PaymentProvider, TenantRepository } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { resolveSurfaceOrigin, type SurfaceOriginDeps } from '../surface-origin.js';
 
-export interface ProbeStripePermissionsDeps extends TenantOriginDeps {
+export interface ProbeStripePermissionsDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   payment: PaymentProvider;
   clock: Clock;
   tenants: Pick<TenantRepository, 'findSettings'>;
@@ -33,7 +34,7 @@ export const probeStripePermissions = async (
   if (deps.payment.probeStripePermissions === undefined) {
     return err(integrationUnavailable('Stripe permission probing is unavailable'));
   }
-  const origin = await resolveTenantOrigin({ id: tenant.value, slug: ctx.identity.tenantSlug }, deps);
+  const origin = await resolveSurfaceOrigin({ id: tenant.value, slug: ctx.identity.tenantSlug }, 'checkout', deps.surfaceOrigins);
   const settings = await deps.tenants.findSettings(tenant.value);
   const checkoutBranding = settings === null ? undefined : resolveCheckoutBranding(settings, origin);
   const checkedAt = deps.clock.nowIso();

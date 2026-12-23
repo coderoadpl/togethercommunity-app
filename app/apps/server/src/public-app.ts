@@ -76,7 +76,6 @@ import {
   getPublicSurvey,
   submitSurvey,
   listLessonEditions,
-  authLinkBaseUrl,
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
@@ -100,6 +99,9 @@ import {
   describeInstance,
   resolveIdentity,
   resolveSignInMethods,
+  marketingConfirmationBaseUrl,
+  resolveSurfaceOrigin,
+  signInLinkOrigin,
   resolveTenant,
   lookupCheckoutBilling,
   startCheckoutSession,
@@ -265,7 +267,7 @@ const withAuthDeliveryContext = async (
       resolved,
       ...(resolved !== null && member !== null ? { tenantId: resolved.tenant.id } : {}),
       baseUrl: platformAuthBaseUrl(c.req.header('host') ?? '', deps)
-        ?? await authLinkBaseUrl(resolved, deps),
+        ?? await signInLinkOrigin(resolved, deps.surfaceOrigins),
       language: await authEmailLanguage(
         member,
         resolved,
@@ -748,7 +750,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const mapDirectory = deps.furgonetkaCheckout?.map;
     const mapEligible = mapDirectory !== undefined && slot === 'production' && config.ok && config.value.stripeConfigured && !canTest
       && c.get('impersonation') === undefined && rates.some((rate) => rate.pickupPoint === 'furgonetka_point');
-    const origin = mapEligible ? new URL(await authLinkBaseUrl(tenant.value, deps)) : null;
+    const origin = mapEligible ? new URL(await resolveSurfaceOrigin(tenant.value.tenant, 'checkout', deps.surfaceOrigins)) : null;
     const map = origin !== null && origin.protocol === 'https:' && origin.host.toLowerCase() === c.req.header('host')?.toLowerCase()
       ? await mapDirectory?.(tenant.value.tenant.id, origin.origin) : null;
     const geowidgetToken = settings?.inpostGeowidgetToken ?? null;
@@ -935,7 +937,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testEmail = testBuyerEmail ?? input.email;
     const testMember = testBuyerEmail !== null ? await ensureMember(tenant.value.tenant.id, testBuyerEmail, deps) : null;
     if (testMember !== null && !testMember.ok) return respondPublic(testMember);
-    const baseUrl = await authLinkBaseUrl(tenant.value, deps);
+    const baseUrl = await resolveSurfaceOrigin(tenant.value.tenant, 'checkout', deps.surfaceOrigins);
     const checkoutConsentCaptureId = deps.ids.nextId();
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
     if (captureConsent) {
@@ -945,7 +947,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         ...(legal?.privacyUrl == null ? {} : { privacyUrl: legal.privacyUrl }),
         attachedDefinitionIds: [...new Set((selection.products ?? [selection.product]).flatMap((product) => product.checkoutConsentDefinitionIds ?? []))],
         collectedAt: deps.clock.nowIso(),
-        confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
+        confirmationBaseUrl: await marketingConfirmationBaseUrl(tenant.value.tenant, deps.surfaceOrigins),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
       });
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {

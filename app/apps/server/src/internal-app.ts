@@ -245,8 +245,9 @@ import {
   beginProductImageUpload,
   beginProductDownloadUpload,
   authenticateApiKey,
-  authLinkBaseUrl,
-  createTenantOriginResolver,
+  createSurfaceLinkResolver,
+  marketingConfirmationBaseUrl,
+  resolveSurfaceOrigin,
   autoIssueOnPayment,
   authorize,
   authorizeRequiredTenant,
@@ -1249,7 +1250,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
               capture: buildCheckoutConsentCapture(parsed.data, {
                 attachedDefinitionIds,
                 collectedAt: deps.clock.nowIso(),
-                confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
+                confirmationBaseUrl: await marketingConfirmationBaseUrl(tenant.value.tenant, deps.surfaceOrigins),
                 ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
               }),
               createdAt: deps.clock.nowIso(),
@@ -1358,7 +1359,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
             productId: selection.value.product.id,
             orderId: result.value.orderId,
             collectedAt: deps.clock.nowIso(),
-            confirmationBaseUrl: `${await authLinkBaseUrl(tenant.value, deps)}/marketing/confirm`,
+            confirmationBaseUrl: await marketingConfirmationBaseUrl(tenant.value.tenant, deps.surfaceOrigins),
             ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
           });
         }
@@ -1384,7 +1385,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         }
       }
 
-      const baseUrl = await authLinkBaseUrl(tenant.value, deps);
+      const baseUrl = await resolveSurfaceOrigin(tenant.value.tenant, 'member', deps.surfaceOrigins);
       const issuedMagicLink = await issueMagicLink(deps, {
         email: parsed.data.email,
         tenantId: tenant.value.tenant.id,
@@ -1719,7 +1720,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const body: unknown = await readJson(c.req.raw);
     const parsed = marketingCampaignActionInputSchema.pick({ campaignId: true }).safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid campaign test payload', parsed.error.flatten())));
-    const resolveOrigin = createTenantOriginResolver(deps);
+    const surfaceLink = createSurfaceLinkResolver(deps.tenants, deps.surfaceOrigins);
     const result = await testSendCampaignToSelf(ctxOf(c), parsed.data, {
       htmlToText: deps.marketing.htmlToText, delivery: deps.marketing.delivery, marketingOutbox: deps.marketing.marketingOutbox, snsInbox: deps.marketing.snsInbox, waiter: deps.marketing.waiter,
       definitions: deps.marketing.definitions, consents: deps.marketing.marketingConsents,
@@ -1730,7 +1731,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       ses: deps.marketing.marketingSes, credentials: deps.marketing.marketingCredentials, emailTransport: deps.emailTransport,
       quotaReader: deps.marketing.quotaReader, throttle: deps.marketing.throttle,
       hmac: deps.marketing.hmac, tenants: deps.tenants, ids: deps.ids, tokens: { nextToken: () => crypto.randomUUID().replaceAll('-', '') },
-      clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await resolveOrigin(tenantId)}/u`,
+      clock: deps.clock, unsubscribeBaseUrl: async (tenantId: string) => `${await surfaceLink(tenantId, 'member')}/u`,
       scheduler: deps.marketing.scheduler,
       runs: deps.marketing.runs,
       outbox: { enqueue: async () => ok({ id: '' }), claimBatch: async () => ok([]), markSent: async () => ok(undefined), markFailed: async () => ok({ redacted: false }) },
@@ -2256,13 +2257,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         ids: deps.ids,
         clock: deps.clock,
         notifications: {
+          surfaceOrigins: deps.surfaceOrigins,
           tenants: deps.tenants,
-          tenantDomains: deps.tenantDomains,
           tenantAccess: deps.tenantAccess,
           emailOutbox: deps.emailOutbox,
-          appBaseUrl: deps.appBaseUrl,
-          baseDomain: deps.baseDomain,
-          singleTenantMode: deps.singleTenantMode,
           dispatchEmail: deps.dispatchEmail,
         },
       },
@@ -2760,15 +2758,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   };
 
   const tenantTeamDeps = {
+    surfaceOrigins: deps.surfaceOrigins,
     team: deps.team,
     authPort: deps.authPort,
     tenants: deps.tenants,
-    tenantDomains: deps.tenantDomains,
     ids: deps.ids,
     clock: deps.clock,
-    appBaseUrl: deps.appBaseUrl,
-    baseDomain: deps.baseDomain,
-    singleTenantMode: deps.singleTenantMode,
   };
 
   app.get(API_PATHS.tenantTeam, async (c) =>
@@ -2948,7 +2943,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         corsOrigins: await probeCorsOrigins(c.req, deps),
         baseDomain: deps.baseDomain,
         singleTenantMode: deps.singleTenantMode,
-        tenantDomains: deps.tenantDomains,
+        surfaceOrigins: deps.surfaceOrigins,
         email: deps.email,
         emailSender: deps.emailSender,
         emailTransports: deps.emailTransports,

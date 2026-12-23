@@ -68,7 +68,7 @@ The phase-ordered task list is in
 | --- | --- | --- |
 | Tenant resolution | `core/server/usecases/resolve-tenant.ts` | Host → workspace: verified `tenant_domains` row, `<slug>.<base domain>`, `x-tenant` header, single-tenant mode. An unverified custom domain resolves nothing. |
 | Custom domains | `core/domain/custom-domain.ts`, `core/server/usecases/tenant-domains.ts`, table `tenant_domains` and append-only `tenant_domain_events` | At most 3 custom domains per workspace (`MAX_CUSTOM_DOMAINS_PER_TENANT`); modes `manual`, `vercel`, `dns`; `TXT` at `_together.<domain>` proves ownership; in `dns` mode a signed HTTP challenge sent to the address the name resolves to proves routing, and the `CNAME` (or apex `A`) record is the setup instruction. A scheduled job checks pending domains only; a verified domain is never checked again and stays verified until it is removed. A domain row carries no role. See [Custom domains](../docs/custom-domains.md). |
-| Canonical origin | `core/server/tenant-url.ts`, `core/server/usecases/resolve-tenant.ts` | `canonicalTenantDomain` = earliest verified custom domain; `resolveTenantOrigin` returns it or the platform subdomain. `authLinkBaseUrl` returns the host the request arrived on (a verified custom domain or the platform subdomain), the application base URL when no workspace resolved or the custom domain is unverified, and the canonical origin otherwise. Neither knows a purpose. `tenantUrl` returns the platform subdomain, or the configured application origin in single-tenant mode, where a verified custom domain still wins in `resolveTenantOrigin`. `tenantUrl` is used for provider webhook addresses, for the workspace's own origin in the request origin check and in the storage and probe CORS lists, and in the custom-domain use case. |
+| Canonical origin | `core/server/tenant-url.ts`, `core/server/usecases/resolve-tenant.ts` | `canonicalTenantDomain` = earliest verified custom domain; `resolveTenantOrigin` returns it or the platform subdomain. `authLinkBaseUrl` returns the host the request arrived on (a verified custom domain or the platform subdomain), the application base URL when no workspace resolved or the custom domain is unverified, and the canonical origin otherwise. Neither knows a purpose. `tenantUrl` returns the platform subdomain, or the configured application origin in single-tenant mode, where a verified custom domain still wins in `resolveTenantOrigin`. `tenantUrl` is used for the Stripe and e-mail provider webhook addresses, for the workspace's own origin in the request origin check and in the storage and probe CORS lists, and in the custom-domain use case. The ShipX and Furgonetka tracking webhook addresses use the canonical origin: the earliest verified custom domain, otherwise the platform subdomain. |
 | Link call sites | `resolveTenantOrigin`, directly or through `createTenantOriginResolver` in `apps/server/src/composition.ts`: order fulfilment, enrolment and access e-mails (`fulfill-enrollment.ts`), refunds, stock alerts, team invites, erasure requests, support, Stripe webhook confirmation links, payment-event rejection alerts (`/panel/sales`), subscription payment-failed and access-ending e-mails (`stripe-webhook.ts`: `workspaceUrl`, `contactUrl`, `offerUrl`), the base address of the logo in branded e-mails (`emailBrandingFrom`), the order verification QR address (`public-order-qr.ts`, a `/panel/orders/verify/…` page for staff), provider diagnostics and the Stripe permissions probe, the Furgonetka OAuth redirect address and the origin its pickup-point map must be registered for (`furgonetka-settings.ts`), the Meta Conversions API event source address (`adapters/db/meta-capi.ts`), lesson, community, conversation and event notification links, the campaign unsubscribe base (`/u`) and campaign send links, the `/panel/marketing` staff link, crawler files and part of the marketing confirmation links. `authLinkBaseUrl`: the checkout session route (`checkoutPath` and the payment success and cancel addresses in `core/server/usecases/checkout.ts`), the sales-link pages, the pickup-point map offer in the public payment config (`public-app.ts`), magic links and the other marketing confirmation links | The first group uses the canonical origin, the second the request host. The list is the result of a search at the time of writing; US-003 repeats the search before moving anything. |
 | Certificate admission | `Caddyfile`, `apps/server/src/caddy-domain-check.ts` | Caddy issues certificates on demand and asks `/internal/domain-check`; the answer is yes for a configured host, an existing workspace subdomain, or a verified `tenant_domains` row. Each replica refreshes a name-only admissibility snapshot independently of the shared unknown-name allowance, with absolute expiry and bounded point-lookup caches ([known limits](../docs/kubernetes.md#known-limits)). |
 | Sessions | `adapters/auth/create-auth.ts` | The session cookie is set for the base domain and shared by the platform host and every workspace subdomain. A verified custom domain is a separate credential world: host-only cookie and its own passkey relying party (`hostScopedCredentials`). |
@@ -241,7 +241,9 @@ notifications to open the page on the address where it lives.
       pickup-point map is registered for and offered on is the Checkout origin (FR-9).
 - [ ] The Stripe success and cancel addresses use the Checkout origin, whatever host the
       checkout request arrived on.
-- [ ] Provider webhook addresses keep using the platform subdomain.
+- [ ] Stripe and e-mail provider webhook addresses keep using the platform subdomain; the ShipX
+      and Furgonetka tracking webhook addresses keep the canonical workspace origin as before,
+      which no assignment moves (FR-9).
 - [ ] A test per call-site group asserts the origin with a workspace that has four
       different surface hosts.
 - [ ] The project's own checks pass.
@@ -588,8 +590,10 @@ without a moment when it does not answer.
   | "Go to your course", access granted, enrolment, sign-in links inside e-mails the server sends on its own (after a purchase or an enrolment), lesson, community, conversation and event notification links, digest links, marketing confirmation links, campaign links and the unsubscribe base (`/u`), support replies to a member, the workspace and contact links of subscription e-mails (`workspaceUrl`, `contactUrl`), the base address of the logo in branded e-mails, the `Sitemap:` line of the robots file and the home, course and community entries of the sitemap | Member area |
   | Team invitations, staff notifications (`/panel/sales/…`, `/panel/products/…`, `/panel/members`, `/panel/marketing`, `/panel/settings…`), payment-event rejection alerts, the order verification QR address (`/panel/orders/verify/…`, a page for staff), the Furgonetka OAuth redirect address (its callback needs the staff session and returns to `/panel/integrations`) | Studio |
   | "Back to shop", the shop link in buyer e-mails, the offer link of the access-ending subscription e-mail (`offerUrl`), storefront entries in the sitemap | Storefront (the external address when the mode is `external` and one is set; the Member area origin when it is not) |
+  | The account e-mail change confirmation link, the order QR image and the sign-in and contact links of purchase e-mails, the sign-in link sent after a purchase, the confirmation link of a marketing consent given at checkout or through the API | Member area |
+  | The origin the owner's browser must send to change ShipX and Furgonetka settings and to show or rotate their tracking webhook addresses | Studio |
   | Sign-in and password reset links requested on an account host (a public host serves no sign-in, FR-17) | The requesting host |
-  | Stripe and e-mail provider webhook addresses | Platform subdomain (unchanged) |
+  | Stripe and e-mail provider webhook addresses, the ShipX and Furgonetka tracking webhook addresses shown in Studio | Unchanged: the platform subdomain for Stripe and e-mail providers; for ShipX and Furgonetka the canonical origin as before, which no assignment moves |
 
   Two rows name an address that is also registered with a provider. When an assignment
   changes the Studio origin, Studio must show the new Furgonetka OAuth redirect address
@@ -748,7 +752,13 @@ Every API route declares where it answers:
 | `any` | Every host of the workspace | Public reads (offer, navigation, payment config, sales links, image assets, surfaces), the public checkout routes (`/api/public/checkout/coupon`, `/session`, `/session-status`), health |
 | `checkout` | Hosts that serve Checkout | Direct sales-link checkout, test-mode token exchange (US-006), analytics consent |
 | `account` | Account hosts | Sign-in, every `session` and `auth` route |
-| `platform` | Every host (D12) | Provider webhooks, operator and scheduler routes |
+| `platform` | Every host (D12, proposed) | Provider webhooks, operator and scheduler routes |
+
+The `platform` row is D12, proposed by the pull request of backlog task T-10 and
+awaiting the owner's dated approval at the promotion to `main`. It replaces the rule
+that `platform` routes answer only on the platform host and the platform subdomain.
+Revert: "revert D12 → platform routes only on platform addresses", after reissuing
+provider webhook addresses on the platform subdomain.
 
 The public checkout routes stay in `any` because an external storefront calls them on
 the workspace address it already uses. Every address in their answers is built for the
@@ -988,8 +998,10 @@ and completion checks is in
 - D11. The backlog is a file next to this PRD, and tasks are not opened as GitHub issues
   (alternative: one issue per task). Why: feature plans in this repository live in
   `tasks/`; issues are used for defects and CI. Revert: "revert D11 → issues".
-- D12. `platform` routes answer on every host of the workspace, as today (alternative:
-  only the platform host and the platform subdomain). Why: ShipX and Furgonetka webhook
+- D12 (proposed by the pull request of backlog task T-10, awaiting the owner's dated
+  approval at the promotion to `main`; it replaces the rule that `platform` routes answer
+  only on the platform host and the platform subdomain). `platform` routes answer on
+  every host of the workspace, as today. Why: ShipX and Furgonetka webhook
   addresses are issued on the canonical origin, which can be a custom domain, and
   scheduler calls use the deployment or cluster host; these routes authenticate with a
   signature, a path token or a secret, never a session, and on a public host they run

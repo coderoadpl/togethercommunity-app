@@ -32,9 +32,11 @@ A ceremony on a custom domain also needs that domain's own origin in the
 trusted-origin list, which reads the same cache. Any
 other host — a pending or failing domain, a public host, a domain of an
 inactive workspace, a deeper subdomain or an unrelated host — gets no relying
-party: the passkey
-registration and sign-in ceremonies and the passkey list answer `403` with
-`PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
+party: in the sign-in adapter the passkey registration and sign-in ceremonies
+and the passkey list answer `403` with `PASSKEY_UNAVAILABLE_ON_HOST`. On a
+public host a request never gets that far: at the application boundary every
+`/api/auth/*` path is an account route, which answers `404` there before the
+adapter runs (see [API host classes](#api-host-classes)). Renaming and deleting a passkey are not scoped to
 a relying party; they act on one of the signed-in member's own passkeys by its
 ID on any host.
 

@@ -771,6 +771,10 @@ export const SCREENS: readonly ScreenSpec[] = [
       await page.evaluate(() => window.scrollTo(0, 0));
       await waitForPaint(page);
       await scrollSettingsSectionIntoView(page, 'storefront-settings');
+      if ((page.viewportSize()?.width ?? 0) >= 900) {
+        // The sticky sidebar kept a raster from before the scroll, leaving its labels in one of several states.
+        await repaintLocator(page, page.locator('aside').filter({ has: page.getByTestId('navigation-scroll') }));
+      }
     },
   },
   {

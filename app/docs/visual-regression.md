@@ -157,7 +157,10 @@ that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
 below 900 px. The telemetry overview story repaints its whole container for the
 same reason, because repeated runs left its alert icons and rounded card corners
-in one of two antialias states. Each repaint
+in one of two antialias states. The desktop storefront settings capture
+repaints the sticky panel sidebar after its final scroll: the sidebar kept a
+raster from before the scroll, so its menu labels landed in one of several
+states for the same geometry. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and

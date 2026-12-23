@@ -490,6 +490,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     [API_PATHS.publicOffer, 'middleware:public-cors'],
     [API_PATHS.getPublicSalesLink, 'middleware:public-cors'],
     [API_PATHS.publicNavigation, 'middleware:public-cors'],
+    [API_PATHS.publicSurfaces, 'middleware:public-cors'],
     [API_PATHS.publicCourseStructure, 'middleware:public-cors'],
     [API_PATHS.publicSpaceFeed, 'middleware:public-cors'],
     [API_PATHS.publicSpaceThread, 'middleware:public-cors'],

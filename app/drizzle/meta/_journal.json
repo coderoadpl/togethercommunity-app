@@ -1450,6 +1450,27 @@
       "when": 1797937610446,
       "tag": "0206_surface_assignments",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1797937610447,
+      "tag": "0207_checkout_inline_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 208,
+      "version": "7",
+      "when": 1797937610448,
+      "tag": "0208_passkey_rp_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "7",
+      "when": 1797937610449,
+      "tag": "0209_surface_main_first_verified",
+      "breakpoints": true
     }
   ]
 }

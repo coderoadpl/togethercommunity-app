@@ -65,23 +65,34 @@ without relying on the Pro column-reordering and multi-filter APIs.
 
 ## Web bundle
 
-The web entry module holds the router, the theme, both dictionaries and the
-typed client. Route components load through TanStack Router's
+The web entry module holds the router, the theme, the English dictionary and
+the typed client. Route components load through TanStack Router's
 `lazyRouteComponent` from one facade module per area under
 `apps/web/src/routes/`; search validators stay in the entry so a route can
 validate its URL before its chunk arrives. Links preload their chunk on intent.
 The rich text editor and the QR code encoder load on first use.
 
+The Polish dictionary loads on demand as the named lazy chunk `pl`, with its
+own budget. With a stored Polish preference the app renders nothing until
+the dictionary arrives. On a workspace
+host both dictionaries are requested at once, and the workspace gate keeps its
+loading screen until the workspace's default language has loaded. If the chunk
+cannot load, the app shows English, and the language switcher and the document
+language say English too.
+
 After a deployment a browser tab can still hold the previous entry and ask for
 chunk files that no longer exist. `apps/web/src/lib/stale-chunk-reload.ts`
 reloads the document once per missing chunk in that case; a second failure for
-the same chunk reaches the route error view instead of reloading again.
+the same chunk reaches the route error view instead of reloading again. The
+Polish dictionary goes through the same reload once, and a second failure
+falls back to English.
 
 `pnpm run build:web` fails when the build exceeds the budget in
 `apps/web/build/web-bundle-budget.ts`: a gzip limit for the initial JavaScript,
 a limit per named lazy chunk and a default for every other lazy chunk. It also
 fails when a module of the `home`, `checkout`, `member` or `auth` features, the
-editor, the QR code encoder, the tree view or the data grid reaches the initial
-chunks; the three search and filter validators listed in
-`apps/web/build/bundle-budget.ts` are the only exceptions. Raise a limit in the
+editor, the QR code encoder, the tree view, the data grid or the Polish
+dictionary (`apps/web/src/i18n/pl.ts`) reaches the initial chunks; the three
+search and filter validators listed in `apps/web/build/bundle-budget.ts` are
+the only exceptions. Raise a limit in the
 same change that needs it and state the measured size in the pull request.

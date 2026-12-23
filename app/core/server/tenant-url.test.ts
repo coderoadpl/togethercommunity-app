@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { normalizeCustomDomain, normalizeDnsCustomDomain } from '#core/domain/custom-domain.js';
+import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
 
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from './testing/tenant-domain-fakes.js';
-import { canonicalTenantDomain, resolveTenantOrigin } from './tenant-url.js';
+import { resolveTenantOrigin } from './tenant-url.js';
 
 const tenant = { id: 'tenant-1', slug: 'acme' };
 const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };

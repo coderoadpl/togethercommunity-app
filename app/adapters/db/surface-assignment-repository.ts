@@ -1,7 +1,7 @@
 import { and, asc, eq } from 'drizzle-orm';
 
-import { notFound, validation } from '#core/domain/errors.js';
-import { err, ok } from '#core/domain/result.js';
+import { notFound, validation, type AppError } from '#core/domain/errors.js';
+import { err, ok, type Result } from '#core/domain/result.js';
 import {
   surfaceAssignmentEventSchema,
   surfaceAssignmentSchema,
@@ -47,28 +47,43 @@ const writeAssignments = async (
   }
 };
 
-export const clearDomainSurfaceAssignments = async (
+type TenantDomainRow = typeof tenantDomains.$inferSelect;
+
+export const reconcileSurfaceAssignments = async (
   db: Db,
   tenantId: string,
-  domainId: string,
+  plan: (current: readonly SurfaceAssignment[], domains: readonly TenantDomainRow[]) => SurfaceAssignment[],
   change: SurfaceAssignmentChange,
 ): Promise<void> => {
   const previous = await readAssignments(db, tenantId);
-  await writeAssignments(db, tenantId, previous, previous.filter((entry) => entry.domainId !== domainId), change);
+  const domains = await db.select().from(tenantDomains).where(eq(tenantDomains.tenantId, tenantId));
+  await writeAssignments(db, tenantId, previous, plan(previous, domains), change);
 };
+
+const replaceLocked = async (
+  db: Db,
+  tenantId: string,
+  plan: (current: readonly SurfaceAssignment[]) => readonly SurfaceAssignment[],
+  change: SurfaceAssignmentChange,
+): Promise<Result<void, AppError>> => db.transaction(async (tx) => {
+  if (!await lockSurfaceWorkspace(tx, tenantId)) return err(notFound('Workspace not found'));
+  const current = await readAssignments(tx, tenantId);
+  const parsed = surfaceAssignmentSchema.array().safeParse(plan(current));
+  if (!parsed.success) return err(validation('Invalid surface assignments'));
+  const domains = await tx.select().from(tenantDomains).where(eq(tenantDomains.tenantId, tenantId));
+  const validated = validateSurfaceAssignments(tenantId, parsed.data, domains);
+  if (!validated.ok) return validated;
+  await writeAssignments(tx, tenantId, current, parsed.data, change);
+  return ok(undefined);
+});
 
 export const createSurfaceAssignmentRepository = (db: Db): SurfaceAssignmentRepository => ({
   listByTenant: (tenantId) => readAssignments(db, tenantId),
-  replace: async (tenantId, assignments, change) => db.transaction(async (tx) => {
-    if (!await lockSurfaceWorkspace(tx, tenantId)) return err(notFound('Workspace not found'));
-    const parsed = surfaceAssignmentSchema.array().safeParse(assignments);
-    if (!parsed.success) return err(validation('Invalid surface assignments'));
-    const domains = await tx.select().from(tenantDomains).where(eq(tenantDomains.tenantId, tenantId));
-    const validated = validateSurfaceAssignments(tenantId, parsed.data, domains);
-    if (!validated.ok) return validated;
-    await writeAssignments(tx, tenantId, await readAssignments(tx, tenantId), parsed.data, change);
-    return ok(undefined);
-  }),
+  replace: (tenantId, assignments, change) => replaceLocked(db, tenantId, () => assignments, change),
+  assign: (tenantId, role, domainId, change) => replaceLocked(db, tenantId, (current) => [
+    ...current.filter((entry) => entry.role !== role),
+    ...(domainId === null ? [] : [{ role, domainId }]),
+  ], change),
   listEvents: async (tenantId) => (await db.select().from(surfaceAssignmentEvents)
     .where(eq(surfaceAssignmentEvents.tenantId, tenantId)).orderBy(asc(surfaceAssignmentEvents.sequence)))
     .map((row) => surfaceAssignmentEventSchema.parse({ ...row, at: new Date(row.at).toISOString() })),

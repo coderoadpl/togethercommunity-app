@@ -1098,6 +1098,15 @@ publicCommand.command('payment-config').description('Show public payment configu
   }),
 );
 
+publicCommand.command('surfaces').description('Show the surfaces this host serves and the origin of each surface').action(
+  withCtx(async (ctx) => {
+    emit(await ctx.api.publicSurfaces(), ctx.json, (data) => [
+      `surfaces: ${data.surfaces.length === 0 ? 'none' : data.surfaces.join(', ')}`,
+      ...Object.entries(data.origins).map(([surface, origin]) => `- ${surface}  ${origin}`),
+    ].join('\n'));
+  }),
+);
+
 const checkout = program.command('checkout').description('Public checkout');
 
 checkout.command('session-status').description('Show checkout payment confirmation')
@@ -1125,6 +1134,12 @@ checkout
   .option('--accept-condition', 'accept the personalisation conditions on behalf of the buyer')
   .action(
     withInput(z.tuple([checkoutSessionOptionsSchema]), async (ctx, [options]) => {
+      const emitHosted = (session: Result<{ url?: string | undefined }, AppError>) => {
+        if (!session.ok) return emit(session, ctx.json, () => '');
+        const { url } = session.value;
+        if (url === undefined) return emit(err(internal()), ctx.json, () => '');
+        return emit(session, ctx.json, () => url);
+      };
       const shipping = shippingSelection(options);
       if (!shipping.ok) {
         emit(shipping, ctx.json, () => '');
@@ -1152,7 +1167,7 @@ checkout
         } else if (!lines.success) {
           emit(err(validation('Invalid cart', lines.error.flatten())), ctx.json, () => '');
         } else {
-          emit(await ctx.api.createCartCheckoutSession({ lines: lines.data, ...common }), ctx.json, (data) => data.url);
+          emitHosted(await ctx.api.createCartCheckoutSession({ lines: lines.data, ...common }));
         }
         return;
       }
@@ -1160,15 +1175,13 @@ checkout
         emit(err(validation('Pass --product <id> or at least one --line <productId:quantity>')), ctx.json, () => '');
         return;
       }
-      emit(
+      emitHosted(
         await ctx.api.createCheckoutSession({
           productId: options.product,
           ...(options.salesLink === undefined ? {} : { salesLinkId: options.salesLink }),
           ...common,
           ...personalizations.value,
         }),
-        ctx.json,
-        (data) => data.url,
       );
     }),
   );

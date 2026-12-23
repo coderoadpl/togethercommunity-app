@@ -883,6 +883,24 @@ export default tseslint.config(
     },
   },
   {
+    files: ['adapters/auth/create-auth.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['adapter-auth'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/email/**/*.test.{ts,tsx}'],
     rules: {
       'boundaries/external': [
@@ -1167,6 +1185,24 @@ export default tseslint.config(
         ...QUERY_HOOK_BANS,
         NEW_QUERY_CLIENT_BAN,
         QUERY_KEY_BAN,
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/features/checkout/InlineStripePayment.tsx'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['web-features'],
+              allow: ['@mui/material', '@stripe/react-stripe-js', '@stripe/stripe-js', 'react'],
+            },
+          ],
+        },
       ],
     },
   },

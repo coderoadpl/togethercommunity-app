@@ -117,6 +117,12 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   it runs. The table holds the single-use test-purchase tokens described in
   [Test purchases on a separate Checkout host](security.md#test-purchases-on-a-separate-checkout-host).
   Retention: the scheduled purge deletes each row one day after it expires.
+- `0215_free_checkout_fulfilments.sql` is declared `alone`, the detected
+  minimum: it creates the new `free_checkout_fulfilments` table with indexes on
+  that table only and touches no existing table, so the previous release keeps
+  working while it runs. The table holds the durable zero-value checkout
+  fulfilment intents described in
+  [Terms acceptance on the Together checkout page](payments.md#terms-acceptance-on-the-together-checkout-page).
 
 ## Older-release rollback for fixed product prices
 

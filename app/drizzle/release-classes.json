@@ -1,5 +1,5 @@
 {
-  "0210_free_checkout_fulfilments.sql": {
+  "0215_free_checkout_fulfilments.sql": {
     "class": "alone"
   },
   "0211_tenant_audit_related_member.sql": {

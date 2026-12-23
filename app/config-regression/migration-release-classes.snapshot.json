@@ -213,5 +213,5 @@
   "0211_tenant_audit_related_member.sql": "additive-safe",
   "0212_tenant_storefront_mode.sql": "window",
   "0213_checkout_test_tokens.sql": "alone",
-  "0210_free_checkout_fulfilments.sql": "alone"
+  "0215_free_checkout_fulfilments.sql": "alone"
 }

@@ -320,8 +320,8 @@ request reads again. How the refusal reaches the client differs by path:
 
 Session cookies stay host-only on every verified custom domain (no `Domain`
 attribute). That decision reads only whether the host is a verified custom
-domain and does not depend on surface assignments. Hosts on the base domain
-never reach this lookup. Any other host that is not a verified custom domain is
+domain and does not depend on surface assignments. The base domain and its
+workspace subdomains never reach this lookup. Any other host that is not a verified custom domain is
 looked up again on every request, because a negative answer is never kept, so a
 domain gets host-only cookies from the first request after its verification in
 every process. A positive answer is kept per process for up to five seconds:

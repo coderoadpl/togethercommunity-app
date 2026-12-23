@@ -1082,18 +1082,22 @@ const assertAnonymousOnPublicHost = async (
   assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
 };
 
-const signedInPage = async (browser: Browser, baseUrl: string): Promise<{ context: BrowserContext; page: Page }> => {
+const signedInPage = async (
+  browser: Browser,
+  baseUrl: string,
+  landing: '**/start' | '**/panel',
+): Promise<{ context: BrowserContext; page: Page }> => {
   const context = await browser.newContext();
   await restrictBrowserToLocalRequests(context);
   const page = await context.newPage();
   await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
   await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
-  await page.waitForURL('**/start', { timeout: 20000 });
+  await page.waitForURL(landing, { timeout: 20000 });
   return { context, page };
 };
 
 const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Promise<void> => {
-  const { context, page } = await signedInPage(browser, tenantBaseUrl);
+  const { context, page } = await signedInPage(browser, tenantBaseUrl, '**/start');
   for (const [role, domain] of Object.entries(SURFACE_HOSTS)) {
     const assigned = await fetchInPage(page, API_PATHS.surfaceAssignmentSet, { role, domain });
     assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
@@ -1107,7 +1111,7 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
   const browser = await launchBrowser();
   try {
     await assignSurfaceHosts(browser, input.tenantBaseUrl);
-    const { context, page } = await signedInPage(browser, studioBaseUrl);
+    const { context, page } = await signedInPage(browser, studioBaseUrl, '**/panel');
 
     const me = await fetchInPage(page, API_PATHS.me);
     assert(me.status === 200, `the Studio host refused an account request (HTTP ${me.status}): ${me.body}`);

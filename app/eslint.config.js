@@ -514,7 +514,7 @@ export default tseslint.config(
             },
             {
               from: ['web-main-test'],
-              allow: ['web-main', 'web-host-surfaces', 'web-i18n', 'web-test', 'core-domain'],
+              allow: ['web-main', 'web-host-surfaces', 'web-i18n', 'web-theme', 'web-test', 'core-domain'],
             },
             {
               from: ['web-host-surfaces'],

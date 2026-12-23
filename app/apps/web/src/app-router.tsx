@@ -197,6 +197,7 @@ export const createAppRouter = (surfaces: HostSurfaces, options: { history?: Rou
     getParentRoute: () => rootRoute,
     path: '/panel',
     component: lazyRouteComponent(panel, 'PanelLayout'),
+    notFoundComponent: RouteNotFound,
   });
   const panelIndexRoute = createRoute({
     getParentRoute: () => panelLayoutRoute,

@@ -1,5 +1,5 @@
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
-import { act, screen } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from '#core/domain/surface-domain.js';
@@ -9,6 +9,8 @@ import { createAppRouter } from './app-router.js';
 import { EVERY_SURFACE, HostSurfacesContext, type HostSurfaces } from './host-surfaces.js';
 import { en } from './i18n/en.js';
 import { renderWithProviders } from './test/render.js';
+import { server, tenantlessMe } from './test/server.js';
+import { ThemeModeProvider } from './theme-mode.js';
 
 const SURFACE_SETS: SurfaceKey[][] = surfaceKeySchema.options.reduce<SurfaceKey[][]>(
   (sets, surface) => [...sets, ...sets.map((set) => [...set, surface])],
@@ -30,12 +32,27 @@ const tableKeepsOnHost = (surfaces: readonly SurfaceKey[], path: string, storefr
 
 const renderAt = (surfaces: HostSurfaces, path: string) => {
   const router = createAppRouter(surfaces, { history: createMemoryHistory({ initialEntries: [path] }) });
+  const navigations: string[] = [];
+  router.history.subscribe(({ location }) => navigations.push(location.pathname));
   renderWithProviders(
-    <HostSurfacesContext value={surfaces}>
-      <RouterProvider router={router} />
-    </HostSurfacesContext>,
+    <ThemeModeProvider>
+      <HostSurfacesContext value={surfaces}>
+        <RouterProvider router={router} />
+      </HostSurfacesContext>
+    </ThemeModeProvider>,
   );
-  return router;
+  return Object.assign(router, { navigations });
+};
+
+const settledNavigations = async (navigations: readonly string[]): Promise<readonly string[]> => {
+  let seen = -1;
+  await waitFor(() => {
+    const count = navigations.length;
+    const settled = count === seen;
+    seen = count;
+    expect(settled).toBe(true);
+  }, { interval: 150, timeout: 3000 });
+  return navigations;
 };
 
 describe('createAppRouter', () => {
@@ -99,5 +116,26 @@ describe('createAppRouter', () => {
     renderAt(['member'], '/panel');
 
     expect(await screen.findByRole('link', { name: en.errors.backToStart })).toHaveAttribute('href', '/');
+  });
+
+  it.each<[string, SurfaceKey[]]>([['studio', ['studio']], ['studio+checkout', ['studio', 'checkout']]])(
+    'ends an account without a role in the workspace on the not-found screen of a %s host',
+    async (_label, surfaces) => {
+      server.use(tenantlessMe());
+      const router = renderAt(surfaces, '/panel');
+
+      expect(await screen.findByTestId('route-not-found')).toBeInTheDocument();
+      expect((await settledNavigations(router.navigations)).length).toBeLessThanOrEqual(3);
+      expect(screen.getByTestId('route-not-found')).toBeInTheDocument();
+    },
+  );
+
+  it('sends an account without a role in the workspace from the panel to the start of a host that serves the member area', async () => {
+    server.use(tenantlessMe());
+    const router = renderAt(['studio', 'member'], '/panel');
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    expect(await settledNavigations(router.navigations)).toEqual(['/']);
+    expect(screen.queryByTestId('route-not-found')).not.toBeInTheDocument();
   });
 });

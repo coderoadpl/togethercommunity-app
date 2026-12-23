@@ -6,10 +6,6 @@ import pkg from '../../../../package.json' with { type: 'json' };
 const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], nextCursor: null, ownerRevision: 'a'.repeat(64) } });
 
 export const server = setupServer(
-  http.get('*/api/public/surfaces', () => HttpResponse.json({ ok: true, data: {
-    surfaces: ['studio', 'member', 'storefront', 'checkout'],
-    origins: { studio: 'https://acme.example.com', member: 'https://acme.example.com', storefront: 'https://acme.example.com', checkout: 'https://acme.example.com' },
-  } })),
   http.get('*/api/orders/:orderId/timeline', emptyTimeline),
   http.get('*/api/tenant/settings', () => HttpResponse.json({ ok: true, data: {
     settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: null },

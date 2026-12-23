@@ -14,7 +14,7 @@ import {
   appError, err, forbidden, internal, notFound, ok, unauthorized, type AppError, type Result,
 } from '#core/domain/index.js';
 
-import { request, type ApiClientOptions, type UnenvelopedJson } from './http.js';
+import { request, type ApiClientOptions, type ReadResult, type UnenvelopedJson, type WriteResult } from './http.js';
 
 const withId = (path: string, id: string) => path.replace(':id', encodeURIComponent(id));
 
@@ -52,37 +52,37 @@ const consentCall = <S extends z.ZodTypeAny>(outputSchema: S): { headers: Record
 });
 
 export const createSignInClientApi = (options: ApiClientOptions) => ({
-  getOAuth2ConsentRequest: (id: string, signal?: AbortSignal) => {
+  getOAuth2ConsentRequest: (id: string, signal?: AbortSignal): Promise<ReadResult<z.output<typeof oauth2ConsentRequestOutputSchema>>> => {
     const route = OAUTH2_ROUTES.consentRequest;
     return request(options, route.method, withId(route.path, id), oauth2ConsentRequestOutputSchema, undefined, signal,
       consentCall(oauth2ConsentRequestOutputSchema));
   },
-  decideOAuth2Consent: ({ id, decision }: { id: string; decision: OAuth2ConsentDecision }) => {
+  decideOAuth2Consent: ({ id, decision }: { id: string; decision: OAuth2ConsentDecision }): Promise<WriteResult<z.output<typeof oauth2ConsentDecisionOutputSchema>>> => {
     const route = OAUTH2_ROUTES.consentDecision;
     return request(options, route.method, withId(route.path, id), oauth2ConsentDecisionOutputSchema, { decision }, undefined,
       consentCall(oauth2ConsentDecisionOutputSchema));
   },
-  requestSignInClientActivation: (id: string) => {
+  requestSignInClientActivation: (id: string): Promise<WriteResult<z.output<typeof signInClientActivationRequestOutputSchema>>> => {
     const route = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationRequest;
     return request(options, route.method, withId(route.path, id), signInClientActivationRequestOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
-  checkSignInClientActivation: (id: string) => {
+  checkSignInClientActivation: (id: string): Promise<WriteResult<z.output<typeof signInClientActivationCheckOutputSchema>>> => {
     const route = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationCheck;
     return request(options, route.method, withId(route.path, id), signInClientActivationCheckOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
-  listPendingPlatformSignInClients: (signal?: AbortSignal) => {
+  listPendingPlatformSignInClients: (signal?: AbortSignal): Promise<ReadResult<z.output<typeof platformSignInClientsPendingOutputSchema>>> => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientsPending;
     return request(options, route.method, route.path, platformSignInClientsPendingOutputSchema, undefined, signal);
   },
-  approvePlatformSignInClient: (id: string) => {
+  approvePlatformSignInClient: (id: string): Promise<WriteResult<z.output<typeof platformSignInClientApproveOutputSchema>>> => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientApprove;
     return request(options, route.method, withId(route.path, id), platformSignInClientApproveOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
-  rejectPlatformSignInClient: (id: string) => {
+  rejectPlatformSignInClient: (id: string): Promise<WriteResult<z.output<typeof platformSignInClientRejectOutputSchema>>> => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientReject;
     return request(options, route.method, withId(route.path, id), platformSignInClientRejectOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
-  attestPlatformSignInClientHost: ({ id, reason }: { id: string; reason: string }) => {
+  attestPlatformSignInClientHost: ({ id, reason }: { id: string; reason: string }): Promise<WriteResult<z.output<typeof platformSignInClientAttestHostOutputSchema>>> => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientAttestHost;
     return request(options, route.method, withId(route.path, id), platformSignInClientAttestHostOutputSchema, { reason }, undefined, REFUSE_REDIRECT);
   },

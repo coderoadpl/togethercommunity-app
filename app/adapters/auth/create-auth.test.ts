@@ -2088,6 +2088,14 @@ describe('host-scoped credentials', () => {
         await expectOk(await authenticatePasskey(auth, customHost, customHost, credential));
       });
 
+      it('signs in with a passkey registered at the creation time of the domain record', async () => {
+        const { auth, accountDomains } = buildDomainAuth();
+        const { credential } = await registerPasskey(auth, customHost, customHost);
+        accountDomains.set(customHost, new Date(await registeredAt(credential.id)).toISOString());
+
+        await expectOk(await authenticatePasskey(auth, customHost, customHost, credential));
+      });
+
       it.each(['another workspace', 'the same workspace'])('keeps an earlier passkey unusable after %s adds and verifies the domain again', async () => {
         const built = buildDomainAuth();
         const { auth, accountDomains } = built;

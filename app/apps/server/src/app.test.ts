@@ -13171,6 +13171,9 @@ describe('operator provisioning public-surface regression', () => {
       headers: { ...asTheEdgeForwardsAClientThatSentNoHeader, [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
     })).toHaveProperty('status', 404);
     expect(await app.request(API_PATHS.secretFingerprints)).toHaveProperty('status', 401);
+    expect(await app.request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
+    })).toHaveProperty('status', 200);
   });
 
   it('answers a wrong read secret on the fingerprint route exactly like a wrong secret on the other operator routes', async () => {

@@ -14758,6 +14758,40 @@ describe('direct public sales-link checkout', () => {
     }));
   });
 
+  it('stops accepting the external storefront address while another workspace has its host as a domain and accepts it again once that row is gone', async () => {
+    const h = await directSalesLinkApp();
+    withExternalStorefront(h, 'https://shop.acme.example');
+    const lookup = h.base.tenantDomains.findAnyByDomain;
+    let foreignRow = false;
+    h.base.tenantDomains.findAnyByDomain = async (domain) => foreignRow && domain === 'shop.acme.example'
+      ? tenantDomainFixture({ id: 'globex-shop', tenantId: globex.id, domain })
+      : lookup(domain);
+    const returnUrl = 'https://shop.acme.example/courses/bundle';
+    const offer = async () => (await h.app.request(`/offer/bundle?return=${encodeURIComponent(returnUrl)}`, { headers: { host: 'acme.localhost' } })).text();
+    const salesLinkCheckout = () => h.app.request('/api/public/sales-links/bundle/checkout', {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' }, body: JSON.stringify({ returnUrl }),
+    });
+    const hostedCheckout = async () => (await h.app.request(API_PATHS.checkoutSession, {
+      method: 'POST', headers: { host: 'acme.localhost', 'content-type': 'application/json' },
+      body: JSON.stringify({ productId: 'print', email: 'buyer@example.test', termsAccepted: true, cancelUrl: returnUrl }),
+    })).json();
+    const publishedOrigins = async () => (await h.app.request(API_PATHS.publicPaymentConfig, { headers: { host: 'acme.localhost' } })).json();
+
+    foreignRow = true;
+    expect(await offer()).not.toContain('data-return-url="https://');
+    expect((await salesLinkCheckout()).status).toBe(200);
+    expect(h.create).toHaveBeenLastCalledWith(expect.objectContaining({ cancelUrl: 'http://acme.localhost:48730/offer/bundle?status=cancelled&salesLinkId=bundle-link' }));
+    expect(await hostedCheckout()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('cancelUrl') } });
+    expect(await publishedOrigins()).toMatchObject({ ok: true, data: { checkoutReturnOrigins: [] } });
+
+    foreignRow = false;
+    expect(await offer()).toContain(`data-return-url="${returnUrl}"`);
+    expect((await salesLinkCheckout()).status).toBe(200);
+    expect(h.create).toHaveBeenLastCalledWith(expect.objectContaining({ cancelUrl: returnUrl }));
+    expect(await hostedCheckout()).toMatchObject({ ok: true });
+    expect(await publishedOrigins()).toMatchObject({ ok: true, data: { checkoutReturnOrigins: ['https://shop.acme.example'] } });
+  });
+
   it.each(['application/json', 'application/x-www-form-urlencoded'])('rejects an oversized return address from %s before creating a session', async (contentType) => {
     const h = await directSalesLinkApp('https://sales.example/offer');
     const prefix = 'https://sales.example/';

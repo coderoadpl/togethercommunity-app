@@ -121,7 +121,11 @@ Implicit return origins: besides the listed `checkoutReturnOrigins`, a checkout
 `/offer/<slug>?return=` are accepted on the workspace's own Storefront and
 Checkout addresses (as resolved from its address assignments, `https` only)
 and on its stored external address, without listing them. Origins of another
-workspace are never accepted. The list in the public payment configuration is
+workspace are never accepted. The external address is compared with the
+domains of other workspaces both when it is saved and each time these return
+origins are computed: while another workspace has registered its host since,
+the stored address is ignored, and it is accepted again once that registration
+is gone. The list in the public payment configuration is
 therefore the union and can hold more than five origins. Surface addresses are
 cached for up to 60 seconds after an assignment changes.
 

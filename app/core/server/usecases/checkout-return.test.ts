@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { checkoutCartInputSchema, checkoutSessionInputSchema, type CheckoutCartInput, type CheckoutSessionInput, type Product, type ProductPrice, type TenantSettings } from '#core/domain/index.js';
 
+import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyProducts, legacyTenant } from '../testing/legacy-checkout-harness.js';
 import { validateCartSelection } from './checkout-cart.js';
 import { startCheckoutSession, validateCheckoutSelection } from './checkout.js';
@@ -41,6 +42,13 @@ const harness = (origins?: string[], storefront?: TenantSettings['storefront']) 
 };
 
 type Harness = ReturnType<typeof harness>;
+
+const withDomainOwner = (h: Harness, ownerTenantId: string): Harness => {
+  h.checkoutDeps.tenantDomains = {
+    findAnyByDomain: async (host) => host === 'site.example.test' ? tenantDomainFixture({ id: 'domain-site', tenantId: ownerTenantId, domain: host }) : null,
+  };
+  return h;
+};
 
 const legacyCheckout = async (h: Harness, input: CheckoutSessionInput) => {
   const parsed = checkoutSessionInputSchema.parse(input);
@@ -175,7 +183,7 @@ describe('checkout return and cancel addresses', () => {
 
   it('accepts both addresses on the external storefront without listing its origin', async () => {
     const addresses = { returnUrl: 'https://site.example.test/thanks', cancelUrl: 'https://site.example.test/basket' };
-    const external = () => harness([], { mode: 'external', externalOrigin: 'https://site.example.test' });
+    const external = () => withDomainOwner(harness([], { mode: 'external', externalOrigin: 'https://site.example.test' }), legacyTenant.id);
     const single = external();
     const cart = external();
     expect((await legacyCheckout(single, { ...posterRequest, ...addresses })).ok).toBe(true);
@@ -184,6 +192,13 @@ describe('checkout return and cancel addresses', () => {
       expect(h.paymentInputs[0]?.cancelUrl).toBe('https://site.example.test/basket');
       expect(h.snapshotRows[0]?.returnUrl).toBe('https://site.example.test/thanks');
     }
+  });
+
+  it('refuses the external address while another workspace has registered its host', async () => {
+    const h = withDomainOwner(harness([], { mode: 'external', externalOrigin: 'https://site.example.test' }), 'tenant-other');
+    expect(await legacyCheckout(h, { ...posterRequest, returnUrl: 'https://site.example.test/thanks' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await cartCheckout(h, { ...posterCart, cancelUrl: 'https://site.example.test/basket' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.paymentInputs).toStrictEqual([]);
   });
 
   it('refuses the external address once the workspace returns to the built-in storefront', async () => {

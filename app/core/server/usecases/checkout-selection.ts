@@ -2,7 +2,7 @@ import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurren
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
-import { acceptedCheckoutReturnOrigins } from '../checkout-return-origins.js';
+import { acceptedCheckoutReturnOrigins, type WorkspaceReturnOriginDeps } from '../checkout-return-origins.js';
 import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { shippingRateAvailable, shippingRateTermsFrom, shippingRateTermsMatch, type ShippingRateTerms } from '#core/domain/shipping.js';
 import { evaluateCouponForCheckout } from './coupon-checkout.js';
@@ -30,7 +30,7 @@ export type CheckoutReturnAddresses = Pick<CheckoutSelection, 'returnUrl' | 'can
 export const resolveCheckoutReturnAddresses = async (
   tenantId: string,
   input: { returnUrl?: string | undefined; cancelUrl?: string | undefined },
-  deps: { tenants?: (Pick<TenantRepository, 'findSettings'> & Partial<Pick<TenantRepository, 'findById'>>) | undefined; surfaceOrigins?: SurfaceOriginDeps | undefined },
+  deps: { tenants?: (Pick<TenantRepository, 'findSettings'> & Partial<Pick<TenantRepository, 'findById'>>) | undefined; surfaceOrigins?: SurfaceOriginDeps | undefined; tenantDomains?: WorkspaceReturnOriginDeps['tenantDomains'] },
 ): Promise<Result<CheckoutReturnAddresses, AppError>> => {
   if (input.returnUrl === undefined && input.cancelUrl === undefined) return ok({});
   const origins = await acceptedCheckoutReturnOrigins(tenantId, await deps.tenants?.findSettings(tenantId) ?? null, deps);

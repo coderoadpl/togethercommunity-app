@@ -1,6 +1,6 @@
 import { checkoutSessionStatusInputSchema, err, ok, resolveCheckoutReturnUrl, orderLineQuantity, productLines, validation, type AppError, type Result, type CheckoutPurchaseAnalytics, type StripeMode, type Language, type OrderLine, type TenantSettings } from '#core/domain/index.js';
 
-import type { PaymentRefundRepository, TenantRepository, ProductRepository, SalesLinkRepository } from '../ports.js';
+import type { PaymentRefundRepository, TenantDomainRepository, TenantRepository, ProductRepository, SalesLinkRepository } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
 import { acceptedCheckoutReturnOrigins, type WorkspaceReturnOriginDeps } from '../checkout-return-origins.js';
 import type { SurfaceOriginDeps } from '../surface-origin.js';
@@ -43,6 +43,7 @@ export const getCheckoutSessionStatus = async (
     checkoutSnapshots?: Pick<CheckoutSnapshotRepository, 'findByProviderSession'>;
     metaCapi?: MetaCapiDeps;
     surfaceOrigins?: SurfaceOriginDeps;
+    tenantDomains?: Pick<TenantDomainRepository, 'findAnyByDomain'>;
   },
   locale?: Language,
 ): Promise<Result<{

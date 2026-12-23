@@ -52,6 +52,7 @@ import type {
   SalesLinkRepository,
   SecretCrypto,
   StripeTermsCollection,
+  TenantDomainRepository,
   TenantSecretRepository,
   TenantRepository,
 } from '../ports.js';
@@ -103,6 +104,7 @@ export interface CheckoutDeps {
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory;
   surfaceOrigins?: SurfaceOriginDeps;
+  tenantDomains?: Pick<TenantDomainRepository, 'findAnyByDomain'>;
 }
 
 export type { CheckoutSelection } from './checkout-selection.js';

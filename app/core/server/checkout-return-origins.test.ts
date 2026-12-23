@@ -35,7 +35,8 @@ const surfaceOrigins = (): SurfaceOriginDeps => ({
   tenantDomains: { listByTenant: async (tenantId) => domains.filter((entry) => entry.tenantId === tenantId) },
   surfaceAssignments: { listByTenant: async (tenantId) => assignments[tenantId] ?? [] },
 });
-const deps = () => ({ tenants: { findById: async (id: string) => tenant(id) }, surfaceOrigins: surfaceOrigins() });
+const findAnyByDomain = async (host: string): Promise<TenantDomain | null> => domains.find((entry) => entry.domain === host) ?? null;
+const deps = () => ({ tenants: { findById: async (id: string) => tenant(id) }, surfaceOrigins: surfaceOrigins(), tenantDomains: { findAnyByDomain } });
 
 const ownOrigins: Record<string, string[]> = {
   acme: ['https://listed.acme.example.com', 'https://shop.acme.example.com', 'https://pay.acme.example.com', 'https://site.acme.example.com'],
@@ -111,6 +112,43 @@ describe('accepted checkout return origins', () => {
       .toBe('https://acme.togethercommunity.app/offer/cancelled');
   });
 
+  it('drops the external address once another workspace registers its host and accepts it again when that row is gone', async () => {
+    expect((await checkStorefrontExternalOrigin('acme', 'https://site.acme.example.com', { appBaseUrl: 'https://app.example.net', baseDomain: 'togethercommunity.app', tenantDomains: { findAnyByDomain } })).ok).toBe(true);
+    domains.push(domain('studio', 'site.acme.example.com', false));
+    try {
+      const accepted = await acceptedCheckoutReturnOrigins('acme', settings.acme ?? null, deps());
+      expect(accepted).toEqual(['https://listed.acme.example.com', 'https://shop.acme.example.com', 'https://pay.acme.example.com']);
+      expect(resolveCheckoutReturnUrl('https://site.acme.example.com/thanks', accepted)).toBeNull();
+      expect(resolveCancelReturnUrl('https://acme.togethercommunity.app/offer/cancelled', 'https://site.acme.example.com/basket', await workspaceReturnOrigins('acme', settings.acme ?? null, deps())))
+        .toBe('https://acme.togethercommunity.app/offer/cancelled');
+    } finally {
+      domains.pop();
+    }
+    expect(await acceptedCheckoutReturnOrigins('acme', settings.acme ?? null, deps())).toEqual(ownOrigins.acme);
+  });
+
+  it('keeps an external address on a custom domain of the same workspace', async () => {
+    const own: ReturnSettings = { storefront: { mode: 'external', externalOrigin: 'https://shop.acme.example.com' }, checkoutReturnOrigins: [] };
+    const custom: ReturnSettings = { storefront: { mode: 'external', externalOrigin: 'https://pending.acme.example.com' }, checkoutReturnOrigins: [] };
+    domains.push(domain('acme', 'pending.acme.example.com', false));
+    try {
+      expect(await workspaceReturnOrigins('acme', own, deps())).toEqual(['https://shop.acme.example.com', 'https://pay.acme.example.com']);
+      expect(await workspaceReturnOrigins('acme', custom, deps())).toContain('https://pending.acme.example.com');
+    } finally {
+      domains.pop();
+    }
+  });
+
+  it('leaves the external address out when no domain repository is wired', async () => {
+    const withoutDomains = { tenants: { findById: async (id: string) => tenant(id) }, surfaceOrigins: surfaceOrigins() };
+    expect(await workspaceReturnOrigins('acme', settings.acme ?? null, withoutDomains)).toEqual(['https://shop.acme.example.com', 'https://pay.acme.example.com']);
+  });
+
+  it('propagates a failed domain lookup', async () => {
+    const failing = { ...deps(), tenantDomains: { findAnyByDomain: async () => Promise.reject(new Error('lookup failed')) } };
+    await expect(acceptedCheckoutReturnOrigins('acme', settings.acme ?? null, failing)).rejects.toThrow('lookup failed');
+  });
+
   it('resolves no surface origin when the tenant lookup returns another workspace', async () => {
     const mismatched = { tenants: { findById: async () => tenant('studio') }, surfaceOrigins: surfaceOrigins() };
     expect(await workspaceReturnOrigins('acme', null, mismatched)).toEqual([]);
@@ -126,7 +164,7 @@ describe('external storefront address check', () => {
   const check = (origin: string | null, tenantId = 'acme') => checkStorefrontExternalOrigin(tenantId, origin, {
     appBaseUrl: 'https://app.example.net',
     baseDomain: 'togethercommunity.app',
-    tenantDomains: { findAnyByDomain: async (host) => domains.find((entry) => entry.domain === host) ?? null },
+    tenantDomains: { findAnyByDomain },
   });
 
   it.each([

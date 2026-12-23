@@ -7,6 +7,7 @@ import { resolveSurfaceOrigin, type SurfaceOriginDeps } from './surface-origin.j
 export interface WorkspaceReturnOriginDeps {
   tenants?: Partial<Pick<TenantRepository, 'findById'>> | undefined;
   surfaceOrigins?: SurfaceOriginDeps | undefined;
+  tenantDomains?: Pick<TenantDomainRepository, 'findAnyByDomain'> | undefined;
 }
 
 const RETURN_SURFACES: readonly SurfaceKey[] = ['storefront', 'checkout'];
@@ -29,12 +30,32 @@ const surfaceReturnOrigins = async (tenantId: string, deps: WorkspaceReturnOrigi
   return Promise.all(RETURN_SURFACES.map((surface) => resolveSurfaceOrigin({ id: tenant.id, slug: tenant.slug }, surface, surfaceOrigins)));
 };
 
+const isRegisteredToAnotherWorkspace = async (
+  tenantId: string,
+  hostname: string,
+  tenantDomains: Pick<TenantDomainRepository, 'findAnyByDomain'>,
+): Promise<boolean> => {
+  const registered = await tenantDomains.findAnyByDomain(hostname);
+  return registered !== null && registered.tenantId !== tenantId;
+};
+
+const unclaimedExternalOrigin = async (
+  tenantId: string,
+  settings: Pick<TenantSettings, 'storefront'> | null,
+  tenantDomains: WorkspaceReturnOriginDeps['tenantDomains'],
+): Promise<string | null> => {
+  const stored = storefrontExternalOrigin(settings?.storefront);
+  const origin = stored === null ? null : httpsOrigin(stored);
+  if (origin === null || tenantDomains === undefined) return null;
+  return await isRegisteredToAnotherWorkspace(tenantId, new URL(origin).hostname, tenantDomains) ? null : origin;
+};
+
 export const workspaceReturnOrigins = async (
   tenantId: string,
   settings: Pick<TenantSettings, 'storefront'> | null,
   deps: WorkspaceReturnOriginDeps,
 ): Promise<string[]> => {
-  const candidates = [...await surfaceReturnOrigins(tenantId, deps), storefrontExternalOrigin(settings?.storefront)];
+  const candidates = [...await surfaceReturnOrigins(tenantId, deps), await unclaimedExternalOrigin(tenantId, settings, deps.tenantDomains)];
   return [...new Set(candidates.flatMap((candidate) => {
     const origin = candidate === null ? null : httpsOrigin(candidate);
     return origin === null ? [] : [origin];
@@ -75,6 +96,5 @@ export const checkStorefrontExternalOrigin = async (
   }
   const hostname = new URL(origin).hostname;
   if (isPlatformHost(hostname, baseDomain, appBaseUrl)) return err(validation(PLATFORM_HOST_MESSAGE));
-  const registered = await tenantDomains.findAnyByDomain(hostname);
-  return registered !== null && registered.tenantId !== tenantId ? err(validation(FOREIGN_DOMAIN_MESSAGE)) : ok(undefined);
+  return await isRegisteredToAnotherWorkspace(tenantId, hostname, tenantDomains) ? err(validation(FOREIGN_DOMAIN_MESSAGE)) : ok(undefined);
 };

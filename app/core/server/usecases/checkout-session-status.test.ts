@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { err, notFound, ok, metaCapiCopy, salesLinkSchema, tenantSettingsSchema, type CheckoutSnapshot, type Order, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
 import { type PaymentRefundRepository } from '../ports.js';
+import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import type { MetaCapiDeps } from './meta-capi.js';
 import { getCheckoutSessionStatus } from './checkout-session-status.js';
 
@@ -348,6 +349,11 @@ describe('checkout session shop return address', () => {
     return { ...harness(orders, settings), checkoutSnapshots: { findByProviderSession } };
   };
 
+  const withDomainOwner = <T extends object>(deps: T, ownerTenantId: string) => ({
+    ...deps,
+    tenantDomains: { findAnyByDomain: async (host: string) => tenantDomainFixture({ id: 'domain-shop', tenantId: ownerTenantId, domain: host }) },
+  });
+
   it('returns the stored return address and checkout reference of its own paid session', async () => {
     const deps = withSnapshots(shopSettings);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({
@@ -380,9 +386,11 @@ describe('checkout session shop return address', () => {
 
   it('returns an address on the external storefront without listing its origin', async () => {
     const external = tenantSettingsSchema.parse({ ...shopSettings, checkoutReturnOrigins: [], storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
-    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSnapshots(external))).toEqual({
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withDomainOwner(withSnapshots(external), 'tenant-1'))).toEqual({
       ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', returnUrl: 'https://shop.example.test/thanks?lang=pl', checkoutRef: 'checkout-1' },
     });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withDomainOwner(withSnapshots(external), 'tenant-2')))
+      .toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     const builtin = tenantSettingsSchema.parse({ ...external, storefront: { mode: 'builtin', externalOrigin: null } });
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSnapshots(builtin))).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
   });

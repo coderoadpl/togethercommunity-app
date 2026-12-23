@@ -10,7 +10,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const paidAt = '2026-12-21T10:00:00.000Z';
 const workspaces = ['forward', 'backward'] as const;
-const orderedWorkspaces = ['dated-position', 'dated-reverse', 'tied-position', 'tied-reverse', 'mixed-position', 'mixed-shuffled', 'tied-mixed-position', 'tied-mixed-shuffled', 'pending-later'] as const;
+const orderedWorkspaces = ['dated-position', 'dated-reverse', 'dated-stored-out-of-time', 'tied-position', 'tied-reverse', 'mixed-position', 'mixed-shuffled', 'tied-mixed-position', 'tied-mixed-shuffled', 'pending-later'] as const;
 const allWorkspaces = [...workspaces, ...orderedWorkspaces];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -134,6 +134,16 @@ describe('OSS threshold ledger through the decision code and the local database'
       { status: 'decided', thresholdNetPlnCents: 3_252_032, thresholdExceeded: true, rows: ['E2'], manualReasons: [] },
     ]);
     expect(await ledger().deps.decisions.thresholdTotals(reverseTenant, 'live', 2026, null)).toMatchObject({ currentYearNetPlnCents: 9_764_226, currentYearExceeded: true, manualOrders: 1 });
+  });
+
+  it('computes the later-sale check in time order when the stored rows were written out of time order', async () => {
+    const decided = await decideInOrder('dated-stored-out-of-time', salesFor('dated-stored-out-of-time'), [0, 3, 1, 2]);
+    expect(decided).toMatchObject([
+      { status: 'decided', thresholdExceeded: false, rows: ['E1'], manualReasons: [] },
+      { status: 'manual', thresholdExceeded: true, manualReasons: ['later_sale_decided_first'] },
+      { status: 'decided', thresholdNetPlnCents: 8_130, thresholdExceeded: true, rows: ['E2'], manualReasons: [] },
+      { status: 'decided', thresholdExceeded: true, rows: ['E2'], manualReasons: [] },
+    ]);
   });
 
   it.each([

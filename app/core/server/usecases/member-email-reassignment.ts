@@ -5,6 +5,7 @@ import {
   memberEmailReassignmentInputSchema,
   memberMovedNotice,
   memberReceivedNotice,
+  normalizeEmail,
   ok,
   prerenderedTransactionalPayload,
   resolveEmailLanguage,
@@ -26,7 +27,7 @@ import type {
   MemberEmailReassignmentTransaction,
   TransferableGrant,
 } from '../member-email-reassignment-ports.js';
-import type { Clock, EmailOutboxRepository, IdGenerator, ProductGrantRepository, TenantRepository } from '../ports.js';
+import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, ProductGrantRepository, TenantRepository } from '../ports.js';
 import { ensureMember } from './ensure-member.js';
 import { requireLiveMember } from './member-status.js';
 
@@ -60,6 +61,18 @@ const refuseProtectedAccount = async (
   if (userId === ctx.identity.userId) return refuse('self', 'Staff cannot move their own membership');
   if (await store.isStaff(tenantId, userId)) return refuse('staff', 'Staff accounts change their address themselves');
   return null;
+};
+
+const ensureAccountOf = async (
+  email: string,
+  { authPort, store }: { authPort: Pick<AuthPort, 'ensureUser'>; store: MemberEmailReassignmentStore },
+): Promise<Result<string, AppError>> => {
+  const { userId } = await authPort.ensureUser(email);
+  const address = await store.lockAccountEmail(userId);
+  if (address === null || normalizeEmail(address) !== email) {
+    return err(appError('conflict', 'The receiving account changed its address during the request'));
+  }
+  return ok(userId);
 };
 
 const lockLiveMember = async (
@@ -142,12 +155,13 @@ export const changeMemberEmail = async (
     if (currentHolder !== null) return currentHolder;
     if (await members.findByEmail(tenantId, email)) return memberEmailTaken();
 
-    const account = await authPort.ensureUser(email);
-    const newHolder = await refuseProtectedAccount(tenantId, account.userId, ctx, store);
+    const account = await ensureAccountOf(email, { authPort, store });
+    if (!account.ok) return account;
+    const newHolder = await refuseProtectedAccount(tenantId, account.value, ctx, store);
     if (newHolder !== null) return newHolder;
-    if (await store.findMemberByUserId(tenantId, account.userId)) return memberEmailTaken();
+    if (await store.findMemberByUserId(tenantId, account.value)) return memberEmailTaken();
 
-    const repointed = await store.repointMember(tenantId, memberId, { userId: account.userId, email });
+    const repointed = await store.repointMember(tenantId, memberId, { userId: account.value, email });
     if (repointed === null) return memberEmailTaken();
 
     await auditEvents.record(tenantId, {
@@ -263,7 +277,9 @@ export const transferMemberAccess = async (
     if (moving.length === 0) return refuse('nothing_to_transfer', 'The member has no current access to move');
 
     const listed = await members.findByEmail(tenantId, email);
-    const targetUserId = listed === null ? (await authPort.ensureUser(email)).userId : listed.userId;
+    const targetAccount = listed === null ? await ensureAccountOf(email, { authPort, store }) : ok(listed.userId);
+    if (!targetAccount.ok) return targetAccount;
+    const targetUserId = targetAccount.value;
     const targetHolder = await refuseProtectedAccount(tenantId, targetUserId, ctx, store);
     if (targetHolder !== null) return targetHolder;
     const existingTarget = listed ?? await store.findMemberByUserId(tenantId, targetUserId);

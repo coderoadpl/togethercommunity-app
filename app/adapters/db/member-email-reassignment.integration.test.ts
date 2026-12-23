@@ -1,5 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { emailChangedNotice, maskEmailAddress, prerenderedTransactionalPayload } from '#core/domain/index.js';
 
 import {
   changeMemberEmail,
@@ -7,10 +9,12 @@ import {
   grantProductToMember,
   transferMemberAccess,
   type Ctx,
+  type EmailChangeNotice,
   type ImportUsersMutation,
   type MemberEmailReassignmentDeps,
 } from '#core/server/index.js';
 
+import { createAccountEmailChangeRepository } from './account-email-change.js';
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
@@ -48,10 +52,11 @@ const ctxFor = (tenantId: string): Ctx => ({
   capabilities: ['member:email:reassign'],
 });
 
-const depsOf = (): MemberEmailReassignmentDeps => ({
+const depsOf = (afterAccountLookup: () => Promise<void> = async () => undefined): MemberEmailReassignmentDeps => ({
   memberEmailReassignment: createMemberEmailReassignmentTransaction(database.db, (tx) => ({
     ensureUser: async (email) => {
       const [existing] = await tx.select({ id: dbSchema.user.id }).from(dbSchema.user).where(eq(dbSchema.user.email, email));
+      await afterAccountLookup();
       if (existing !== undefined) return { userId: existing.id, created: false };
       const userId = `user-created-${++sequence}`;
       await tx.insert(dbSchema.user).values({ id: userId, name: '', email, emailVerified: false });
@@ -525,5 +530,140 @@ describe('own acquisition after a transfer', () => {
     expect(await grantsOf(noa.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
     expect(await refundOf(mia.memberId)).toBe(1);
     expect(await grantsOf(noa.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON }]);
+  });
+});
+
+describe('staff reassignment next to a self-service address change', () => {
+  const latch = () => {
+    let resolve: () => void = () => { throw new Error('Latch not initialized'); };
+    const promise = new Promise<void>((notify) => { resolve = notify; });
+    return { resolve, promise };
+  };
+
+  const pausedAtAccountLookup = () => {
+    const entered = latch();
+    const release = latch();
+    return {
+      entered: entered.promise,
+      release: release.resolve,
+      hook: async () => {
+        entered.resolve();
+        await release.promise;
+      },
+    };
+  };
+
+  const lockWaits = async (kind: 'advisory' | 'row') => {
+    const result: unknown = await database.db.execute(kind === 'advisory'
+      ? sql`select count(*)::int as waiting from pg_locks l join pg_stat_activity a on a.pid = l.pid
+          where a.datname = current_database() and l.locktype = 'advisory' and l.granted = false`
+      : sql`select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock' and wait_event in ('transactionid', 'tuple')`);
+    if (typeof result !== 'object' || result === null || !('rows' in result) || !Array.isArray(result.rows)) throw new Error('Missing lock state');
+    const [row]: unknown[] = result.rows;
+    if (typeof row !== 'object' || row === null || !('waiting' in row) || typeof row.waiting !== 'number') throw new Error('Missing lock state');
+    return row.waiting;
+  };
+
+  const notice: EmailChangeNotice = (changed) => ({
+    id: `notice-${++sequence}`,
+    tenantId: changed.tenantId,
+    owner: { memberId: changed.memberId, contactId: null },
+    to: changed.previousEmail,
+    payload: prerenderedTransactionalPayload(emailChangedNotice(changed.language, { tenantName: 'Workspace', maskedEmail: maskEmailAddress(changed.newEmail) })),
+    tenantTransportRequired: false,
+    now: NOW,
+  });
+
+  const selfServiceChange = async (userId: string, tenantId: string, newEmail: string) => {
+    const repository = createAccountEmailChangeRepository(database.db);
+    const tokenHash = (++sequence).toString(16).padStart(64, 'a');
+    await repository.replacePending({
+      id: `request-${userId}`, userId, tenantId, newEmail, language: 'en', tokenHash, createdAt: NOW, expiresAt: LATER,
+    });
+    return () => repository.apply({ tokenHash, tenantId, now: NOW, notice });
+  };
+
+  const settledValues = async <A, B>(first: Promise<A>, second: Promise<B>) => {
+    const [a, b] = await Promise.allSettled([first, second]);
+    if (a.status === 'rejected') throw a.reason;
+    if (b.status === 'rejected') throw b.reason;
+    return [a.value, b.value] as const;
+  };
+
+  it('lets a confirmation from another workspace wait for a staff change and then skip the moved membership', async () => {
+    const abby = await seedMember('abby');
+    await database.db.insert(dbSchema.members).values({ id: 'member-abby-n', tenantId: NEIGHBOUR, userId: abby.userId, email: abby.email, createdAt: NOW });
+    const confirm = await selfServiceChange(abby.userId, NEIGHBOUR, 'abby.new@example.test');
+    const paused = pausedAtAccountLookup();
+
+    const staff = changeMemberEmail(ctxFor(TENANT), { memberId: abby.memberId, email: 'abby.desk@example.test' }, depsOf(paused.hook));
+    await paused.entered;
+    const selfService = confirm();
+    await vi.waitFor(async () => expect(await lockWaits('row')).toBe(1));
+    paused.release();
+    const [staffResult, selfServiceResult] = await settledValues(staff, selfService);
+
+    expect(staffResult).toEqual({ ok: true, value: { memberId: abby.memberId } });
+    expect(selfServiceResult).toMatchObject({ status: 'changed', memberId: 'member-abby-n', newEmail: 'abby.new@example.test' });
+    expect(await memberRow(abby.memberId)).toMatchObject({ email: 'abby.desk@example.test' });
+    expect(await memberRow(abby.memberId).then((row) => row?.userId)).not.toBe(abby.userId);
+    expect(await memberRow('member-abby-n', NEIGHBOUR)).toMatchObject({ userId: abby.userId, email: 'abby.new@example.test' });
+    expect(await accountEmail(abby.userId)).toBe('abby.new@example.test');
+  });
+
+  it('serializes a confirmation from the same workspace behind a staff change', async () => {
+    const bert = await seedMember('bert');
+    const confirm = await selfServiceChange(bert.userId, TENANT, 'bert.new@example.test');
+    const paused = pausedAtAccountLookup();
+
+    const staff = changeMemberEmail(ctxFor(TENANT), { memberId: bert.memberId, email: 'bert.desk@example.test' }, depsOf(paused.hook));
+    await paused.entered;
+    const selfService = confirm();
+    await vi.waitFor(async () => expect(await lockWaits('advisory')).toBe(1));
+    paused.release();
+    const [staffResult, selfServiceResult] = await settledValues(staff, selfService);
+
+    expect(staffResult).toMatchObject({ ok: true });
+    expect(selfServiceResult).toMatchObject({ status: 'changed', memberId: null, newEmail: 'bert.new@example.test' });
+    expect(await memberRow(bert.memberId)).toMatchObject({ email: 'bert.desk@example.test' });
+    expect(await accountEmail(bert.userId)).toBe('bert.new@example.test');
+  });
+
+  it('lets the source member confirm a new address after a staff transfer moved their access', async () => {
+    const cleo = await seedMember('cleo');
+    await database.db.insert(dbSchema.members).values({ id: 'member-cleo-n', tenantId: NEIGHBOUR, userId: cleo.userId, email: cleo.email, createdAt: NOW });
+    await grant(cleo.memberId, 'course', {});
+    const confirm = await selfServiceChange(cleo.userId, NEIGHBOUR, 'cleo.new@example.test');
+    const paused = pausedAtAccountLookup();
+
+    const staff = transferMemberAccess(ctxFor(TENANT), { memberId: cleo.memberId, email: 'cleo.partner@example.test' }, depsOf(paused.hook));
+    await paused.entered;
+    const selfService = confirm();
+    await vi.waitFor(async () => expect(await lockWaits('row')).toBe(1));
+    paused.release();
+    const [staffResult, selfServiceResult] = await settledValues(staff, selfService);
+
+    if (!staffResult.ok) throw new Error(staffResult.error.message);
+    expect(selfServiceResult).toMatchObject({ status: 'changed', memberId: 'member-cleo-n' });
+    expect(await memberRow(cleo.memberId)).toEqual(expect.objectContaining({ userId: cleo.userId, email: 'cleo.new@example.test' }));
+    expect((await grantsOf(cleo.memberId)).map(({ expiresAt }) => expiresAt)).toEqual([NOW]);
+    expect(await grantsOf(staffResult.value.toMemberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
+  it('refuses a staff change onto an account whose holder moved it to another address meanwhile', async () => {
+    const dana = await seedMember('dana');
+    const ezra = await seedMember('ezra', { tenantId: NEIGHBOUR });
+    const confirm = await selfServiceChange(ezra.userId, NEIGHBOUR, 'ezra.new@example.test');
+    const paused = pausedAtAccountLookup();
+
+    const staff = changeMemberEmail(ctxFor(TENANT), { memberId: dana.memberId, email: ezra.email }, depsOf(paused.hook));
+    await paused.entered;
+    expect(await confirm()).toMatchObject({ status: 'changed' });
+    paused.release();
+
+    expect(await staff).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await memberRow(dana.memberId)).toMatchObject({ userId: dana.userId, email: dana.email });
+    expect(await accountEmail(ezra.userId)).toBe('ezra.new@example.test');
   });
 });

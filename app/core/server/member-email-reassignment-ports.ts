@@ -8,6 +8,7 @@ export interface MemberEmailReassignmentStore {
   lockMember(tenantId: string, memberId: string): Promise<Member | null>;
   findMemberByUserId(tenantId: string, userId: string): Promise<Member | null>;
   isStaff(tenantId: string, userId: string): Promise<boolean>;
+  lockAccountEmail(userId: string): Promise<string | null>;
   repointMember(tenantId: string, memberId: string, account: { userId: string; email: string }): Promise<Member | null>;
   hasOpenSubscription(tenantId: string, memberId: string, now: string, productIds?: readonly string[]): Promise<boolean>;
   listUnexpiredGrants(tenantId: string, memberId: string, now: string): Promise<TransferableGrant[]>;

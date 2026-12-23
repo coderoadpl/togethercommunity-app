@@ -627,6 +627,19 @@ writes nothing and keeps the provenance; a refund of B's own order for the
 product, or the end of B's subscription for it, also ends the access moved to
 B, as it would end B's own.
 
+Both actions share the lock order of the self-service address change: the
+workspace lock, then member rows, then an account row. They lock the member
+rows they change; an account they look up by address is read under a share
+lock and must still hold that address, so a holder who moved it away
+meanwhile gets the request refused as a conflict instead of a member row
+with a stale address. A confirmation of the member's own address change in
+the same workspace waits for the workspace lock; one from another workspace
+waits on the member row. Whichever commits first wins: after a staff change
+the confirmation changes the account's address everywhere but no longer
+touches the re-pointed membership; after a confirmation the staff action
+sees the new address. A transfer leaves the source account in place, so a
+confirmation that waited for it still updates the source member.
+
 Both actions take an optional staff reason of at most 500 characters, which
 may not contain an address. Each writes one team activity entry
 (`member.email_changed` or `member.access_transferred`) that references member

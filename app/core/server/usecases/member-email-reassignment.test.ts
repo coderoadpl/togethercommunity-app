@@ -38,8 +38,14 @@ const movingGrant: TransferableGrant = { ...sourceGrant, transferredFromMemberId
 
 const repositoriesFor = (overrides: { store?: Partial<Repositories['store']> } = {}) => {
   const writes: string[] = [];
+  let ensuredEmail: string | null = null;
   const repositories: Repositories = {
-    authPort: { ensureUser: async () => ({ userId: 'user-b', created: false }) },
+    authPort: {
+      ensureUser: async (email) => {
+        ensuredEmail = email;
+        return { userId: 'user-b', created: false };
+      },
+    },
     members: {
       findById: async () => member,
       findByEmail: async () => null,
@@ -75,6 +81,7 @@ const repositoriesFor = (overrides: { store?: Partial<Repositories['store']> } =
       lockMember: async () => member,
       findMemberByUserId: async () => null,
       isStaff: async () => false,
+      lockAccountEmail: async () => ensuredEmail,
       repointMember: async () => ({ ...member, userId: 'user-b', email: 'second.person@example.test' }),
       hasOpenSubscription: async () => false,
       listUnexpiredGrants: async () => [],
@@ -199,6 +206,30 @@ describe('member email reassignment notices', () => {
   });
 });
 
+describe('member email reassignment onto an account that changes its address', () => {
+  it.each([
+    ['change', changeMemberEmail],
+    ['transfer', transferMemberAccess],
+  ] as const)('refuses the %s when the account no longer holds the address once locked', async (_mode, action) => {
+    const { deps, script, enqueued } = fixture();
+    const repointed: string[] = [];
+    const { repositories, writes } = transferScenario({
+      findMemberByUserId: async () => null,
+      lockAccountEmail: async () => 'moved.on@example.test',
+      repointMember: async (_tenantId, memberId) => {
+        repointed.push(memberId);
+        return null;
+      },
+    });
+    script.repositories = repositories;
+
+    const result = await action(ctxWith(['member:email:reassign']), { memberId: member.id, email: receiver.email }, deps);
+
+    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect([...repointed, ...writes, ...enqueued.map(({ to }) => to)]).toEqual([]);
+  });
+});
+
 describe('member access transfer onto a receiving member', () => {
   const transfer = (repositories: Repositories) => {
     const { deps, script } = fixture();
@@ -248,8 +279,8 @@ describe('member access transfer onto a receiving member', () => {
 
     expect(result).toMatchObject({ ok: true, value: { movedGrants: 1 } });
     expect(writes).toEqual([
-      'origin:grant-b:member-a',
       'window:grant-b:2026-01-01T00:00:00.000Z',
+      'origin:grant-b:member-a',
       'revoke:grant-a',
       'audit:member.access_transferred',
     ]);

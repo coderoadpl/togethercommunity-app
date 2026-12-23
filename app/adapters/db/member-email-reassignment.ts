@@ -12,7 +12,7 @@ import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createTenantAuditEventRepository } from './impersonation.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
-import { memberSubscriptions, members, productGrants } from './schema.js';
+import { memberSubscriptions, members, productGrants, user } from './schema.js';
 
 type TransactionDb = Parameters<Parameters<Db['transaction']>[0]>[0];
 
@@ -41,6 +41,10 @@ const createMemberEmailReassignmentStore = (tx: Db): MemberEmailReassignmentStor
     },
     isStaff: async (tenantId, userId) =>
       (await createChangeProposalPeopleReader(tx).read(tenantId, [userId])).length > 0,
+    lockAccountEmail: async (userId) => {
+      const [row] = await tx.select({ email: user.email }).from(user).where(eq(user.id, userId)).for('share');
+      return row?.email ?? null;
+    },
     repointMember: async (tenantId, memberId, account) => {
       try {
         const rows = await tx.transaction(async (savepoint) => savepoint

@@ -275,7 +275,7 @@ The [route table](route-table.md) lists the class of each route.
 
 | Class | Answers on | Routes |
 | --- | --- | --- |
-| `any` | Every host | Public reads, the public checkout routes, survey submission, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
+| `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
 | `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
 | `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
 | `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
@@ -293,10 +293,10 @@ and run in this order: the sign-in provider boundary (`/api/oauth2/*` and the
 sign-in client routes), the shop management keys switch, the body-size limit,
 the public rate limiter and the unknown-route check. Their answers, for example
 the rate limiter's `429` or the body-size refusal, come first on every host, so
-the `404` of this section is the answer to a request those checks admit. It
-resolves the workspace
-from the `Host` header and the `x-tenant` header with the same function as
-every route (`resolveTenant`). A verified custom domain resolves from `Host`
+the `404` of this section is the answer to a request those checks admit. When
+it resolves the host, it uses the `Host` header and the `x-tenant` header with
+the same function as every route (`resolveTenant`); the next paragraph says
+when it resolves the host. A verified custom domain resolves from `Host`
 alone, so `x-tenant` cannot change its class. The guard never reads
 `X-Forwarded-Host` or `Forwarded`.
 
@@ -304,9 +304,10 @@ The guard resolves the host for every `account` and `checkout` route (a route
 without a declared class counts as `account`). For an `any` or `platform` route
 it resolves the host only when the request carries a header it would remove on
 a public host (`Cookie`, and for an `any` route also `Authorization`), or, after
-the handler, when the response sets `Set-Cookie` or `set-auth-token`. Every
-other request, such as a liveness probe of `GET /api/health/live`, passes the
-guard without a lookup and never waits on the database.
+the handler, when the response sets `Set-Cookie` or `set-auth-token`. For every
+other request the guard makes no lookup. A liveness request of
+`GET /api/health/live` that carries `Cookie` or `Authorization` is resolved
+like any other; the [liveness probe](kubernetes.md#probes) sends neither.
 
 A **public host** is a verified custom domain whose surface set (see
 [Surface assignments](custom-domains.md#surface-assignments)) contains neither
@@ -329,8 +330,10 @@ On a public host:
   six sign-in client routes answer the same way while the provider is off;
 - the request reaches every other route without its `Cookie` header, so the
   session cookie, the impersonation cookie and the checkout test-mode cookie
-  are not seen, and an `any` route also loses its `Authorization` header, so a
-  bearer session is not seen; optional-session routes run as anonymous;
+  are not seen, and every route that is not `platform` also loses its
+  `Authorization` header, a `checkout` route answered on a public host
+  included, so a bearer session is not seen; optional-session routes run as
+  anonymous;
 - a `platform` route keeps `Authorization` for operator and scheduler secrets,
   and every route keeps `x-api-key`, so tenant API keys, shop management keys,
   application keys and the purchase smoke key work as on other hosts; because

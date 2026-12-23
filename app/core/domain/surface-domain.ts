@@ -12,6 +12,20 @@ export type SurfaceKey = z.infer<typeof surfaceKeySchema>;
 export type SurfaceRole = z.infer<typeof surfaceRoleSchema>;
 export type SurfaceHostClass = z.infer<typeof surfaceHostClassSchema>;
 
+const surfaceOriginSchema = z.string().url();
+
+export const publicSurfaceMapSchema = z.object({
+  surfaces: z.array(surfaceKeySchema),
+  origins: z.object({
+    studio: surfaceOriginSchema.optional(),
+    member: surfaceOriginSchema,
+    storefront: surfaceOriginSchema,
+    checkout: surfaceOriginSchema,
+  }).strict(),
+}).strict();
+
+export type PublicSurfaceMap = z.infer<typeof publicSurfaceMapSchema>;
+
 export const surfaceAssignmentSchema = z.object({
   role: surfaceRoleSchema,
   domainId: z.string().min(1),

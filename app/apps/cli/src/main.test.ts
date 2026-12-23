@@ -99,6 +99,7 @@ interface Hoisted {
   listProducts: ReturnType<typeof vi.fn>;
   getProductStock: ReturnType<typeof vi.fn>;
   publicOffer: ReturnType<typeof vi.fn>;
+  publicSurfaces: ReturnType<typeof vi.fn>;
   enableProductStock: ReturnType<typeof vi.fn>;
   adjustProductStock: ReturnType<typeof vi.fn>;
   setProductStockThreshold: ReturnType<typeof vi.fn>;
@@ -239,6 +240,7 @@ const h = vi.hoisted(
     listProducts: vi.fn(),
     getProductStock: vi.fn(),
     publicOffer: vi.fn(),
+    publicSurfaces: vi.fn(),
     enableProductStock: vi.fn(),
     adjustProductStock: vi.fn(),
     setProductStockThreshold: vi.fn(),
@@ -414,6 +416,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     listProducts: h.listProducts,
     getProductStock: h.getProductStock,
     publicOffer: h.publicOffer,
+    publicSurfaces: h.publicSurfaces,
     enableProductStock: h.enableProductStock,
     adjustProductStock: h.adjustProductStock,
     setProductStockThreshold: h.setProductStockThreshold,
@@ -2638,6 +2641,38 @@ describe('public offer CLI', () => {
   it('passes the counts through the JSON envelope unchanged', async () => {
     await run('--json', 'public', 'offer');
     expect(soleJson()).toEqual({ ok: true, data: offer });
+  });
+});
+
+describe('public surfaces CLI', () => {
+  const map = {
+    surfaces: ['storefront', 'checkout'],
+    origins: { member: 'https://example.net', storefront: 'https://shop.example.net', checkout: 'https://shop.example.net' },
+  };
+
+  beforeEach(() => {
+    h.publicSurfaces.mockReset().mockResolvedValue(ok(map));
+  });
+
+  it('prints the surfaces of the host and the origin of each surface', async () => {
+    await run('public', 'surfaces');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')).toEqual([
+      'surfaces: storefront, checkout',
+      '- member  https://example.net',
+      '- storefront  https://shop.example.net',
+      '- checkout  https://shop.example.net',
+    ]);
+  });
+
+  it('says none for a host that serves no surface', async () => {
+    h.publicSurfaces.mockResolvedValue(ok({ ...map, surfaces: [] }));
+    await run('public', 'surfaces');
+    expect(String(logSpy.mock.calls[0]?.[0]).split('\n')[0]).toBe('surfaces: none');
+  });
+
+  it('passes the map through the JSON envelope unchanged', async () => {
+    await run('--json', 'public', 'surfaces');
+    expect(soleJson()).toEqual({ ok: true, data: map });
   });
 });
 

@@ -393,6 +393,9 @@ export interface Messages {
     next: string;
     share: string;
     createSalesLink: string;
+    testPurchase: string;
+    testPurchaseHint: string;
+    testPurchaseBlocked: string;
     vatMissing: string;
     noDelivery: string;
     deliveryUnknown: string;
@@ -4255,6 +4258,9 @@ export interface Messages {
   };
   checkout: {
     stripeTestMode: string;
+    testPurchaseLinkActive: string;
+    modeChanged: string;
+    testPurchaseLinkRefused: string;
     testPurchase: string;
     testPurchaseBody: string;
     testModeHint: string;

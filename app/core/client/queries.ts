@@ -720,11 +720,15 @@ export const publicCheckoutSessionStatusQuery = (api: ApiClient, sessionId: stri
     call: ({ signal }) => api.publicCheckoutSessionStatus(sessionId, signal, locale),
   });
 
+const PAYMENT_CONFIG_KEY = ['payment-config'] as const;
+
 export const publicPaymentConfigQuery = (api: ApiClient) =>
   defineQuery({
-    queryKey: ['payment-config'] as const,
+    queryKey: PAYMENT_CONFIG_KEY,
     call: ({ signal }) => api.publicPaymentConfig(signal),
   });
+
+export const publicPaymentConfigInvalidates = () => ({ queryKey: PAYMENT_CONFIG_KEY });
 
 export const publicParcelLockerQuery = (api: ApiClient, code: string) =>
   defineQuery({
@@ -742,6 +746,18 @@ export const stripeTestSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['stripe-test-session'] as const,
     call: (input: { enabled: boolean }) => api.setStripeTestSession(input),
+  });
+
+export const checkoutTestTokenMintMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-mint'] as const,
+    call: (input: { productId: string }) => api.mintCheckoutTestToken(input),
+  });
+
+export const checkoutTestTokenRedeemMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-redeem'] as const,
+    call: (input: { token: string }) => api.redeemCheckoutTestToken(input),
   });
 
 export const createCheckoutSessionMutation = (api: ApiClient) =>

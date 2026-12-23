@@ -57,7 +57,7 @@ import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutLineTitle, CheckoutThu
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { CheckoutPage } from './CheckoutPage.js';
-import { checkoutRefusal, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutModeChanged, checkoutRefusal, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponField, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { DeliveryStep } from './DeliveryStep.js';
 import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
@@ -344,6 +344,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     },
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
+      if (checkoutModeChanged(error)) void paymentConfig.refetch();
       if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
       if (error.appError.code === 'sold_out') {
         for (const { offer } of offers) void offer.refetch();

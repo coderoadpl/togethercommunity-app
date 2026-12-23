@@ -34,6 +34,7 @@ import { createRoot } from 'react-dom/client';
 import { CssBaseline } from '@mui/material';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
+import { CHECKOUT_TEST_TOKEN_FRAGMENT } from '#core/domain/index.js';
 
 import { createAppRouter } from './app-router.js';
 import { TenantBrandingBoundary } from './branding.js';
@@ -42,6 +43,7 @@ import { ErrorBoundary } from './components/ui/ErrorBoundary.js';
 import { NativeValidationMessages } from './components/ui/NativeValidationMessages.js';
 import { ToastProvider } from './components/ui/Toast.js';
 import { LanguageProvider } from './i18n/index.js';
+import { captureCheckoutTestToken } from './lib/checkout-test-token-capture.js';
 import { installStaleChunkReload } from './lib/stale-chunk-reload.js';
 import { NotificationsTransportProvider } from './notifications-transport.js';
 import { useHostSurfaces } from './host-surfaces.js';
@@ -51,6 +53,8 @@ import { RefreshSnackbar } from './RefreshSnackbar.js';
 import { renderRootErrorFallback } from './RootErrorFallback.js';
 import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
 import { sessionFlag, ThemeModeProvider } from './theme-mode.js';
+
+captureCheckoutTestToken(window, CHECKOUT_TEST_TOKEN_FRAGMENT);
 
 /** Dev-only, lazy so the devtools chunk never reaches the production bundle. */
 const ReactQueryDevtools = lazy(() =>

@@ -25,8 +25,8 @@ import {
   AUTH_PASSKEY_REGISTRATION_PATH,
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
-import { API_PATHS } from '#core/contract/index.js';
-import { SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
+import { SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
 
 import {
   bootServer,
@@ -40,6 +40,7 @@ import {
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { GOOGLE_FAKE_SERVER_ENTRY, createGoogleSigner, googleFakeEnv } from './google-fake.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
+import { webhookSignatureHeader } from './purchase-e2e-provider.js';
 import { prepareWelcomePurchases, restrictBrowserToLocalRequests, runWelcomePurchases } from './purchase-welcome-e2e.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
@@ -1082,6 +1083,113 @@ const assertAnonymousOnPublicHost = async (
   assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
 };
 
+const TEST_PURCHASE_WEBHOOK_SECRET = 'whsec_custom_domain_e2e_test_purchase';
+const CHECKOUT_TEST_MARKER = 'together_checkout_test';
+const testPurchaseMintSchema = z.object({ ok: z.literal(true), data: z.object({ url: z.string().url(), expiresAt: z.string() }) });
+const paymentConfigSchema = z.object({ ok: z.literal(true), data: z.object({ testEnabled: z.boolean(), testBuyerEmail: z.string().nullable() }) });
+const testOrdersSchema = z.object({ ok: z.literal(true), data: z.object({ orders: z.array(z.object({ mode: z.string(), status: z.string(), memberEmail: z.string(), providerObjectIds: z.record(z.string()) })) }) });
+const webhookResultSchema = z.object({ ok: z.literal(true), data: z.object({ processed: z.boolean() }) });
+
+const markerCookies = async (context: BrowserContext, baseUrl: string) =>
+  (await context.cookies(baseUrl)).filter((cookie) => cookie.name === CHECKOUT_TEST_MARKER);
+
+const deliverTestCheckoutCompleted = async (connectUrl: string, sessionId: string): Promise<void> => {
+  const payload = JSON.stringify({
+    id: `evt_${sessionId}`,
+    livemode: false,
+    type: 'checkout.session.completed',
+    data: { object: {
+      id: sessionId, payment_intent: `pi_${sessionId}`, payment_status: 'paid', amount_total: 9900,
+      customer_email: SMOKE_TENANT_CREATOR_EMAIL, currency: 'pln',
+      metadata: { tenantId: 'tenant-acme', productId: SMOKE_TENANT_COURSE_PRODUCT_ID, priceId: `price-${SMOKE_TENANT_COURSE_PRODUCT_ID}`, language: 'en' },
+    } },
+  });
+  const path = API_PATHS.stripeWebhook.replace(':tenantId', 'tenant-acme');
+  const response = await requestWithHost(connectUrl, `${path}?mode=test`, TENANT_HOST, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'stripe-signature': webhookSignatureHeader(payload, TEST_PURCHASE_WEBHOOK_SECRET, Math.floor(Date.now() / 1000)) },
+    body: payload,
+  });
+  assert(response.status === 200, `the sandbox webhook answered HTTP ${response.status}: ${response.body}`);
+  assert(webhookResultSchema.parse(parseJson(response.body)).data.processed, `the sandbox webhook did not fulfil the test purchase: ${response.body}`);
+};
+
+const runSeparateHostTestPurchase = async (input: { context: BrowserContext; page: Page; connectUrl: string; port: number }): Promise<void> => {
+  const { context, page, connectUrl, port } = input;
+  const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${port}`;
+  const checkoutBaseUrl = `http://${SURFACE_HOSTS.checkout}:${port}`;
+  const storefrontBaseUrl = `http://${SURFACE_HOSTS.storefront}:${port}`;
+  for (const [key, value] of [['stripe.testRestrictedKey', 'rk_test_custom_domain_e2e'], ['stripe.testWebhookSecret', TEST_PURCHASE_WEBHOOK_SECRET]] as const) {
+    const saved = await fetchInPage(page, API_ROUTES.tenantSecretSet.path, { key, value });
+    assert(saved.status === 200, `saving ${key} failed (HTTP ${saved.status}): ${saved.body}`);
+  }
+  // Studio mints an https link on the default port; this server listens over http on its own port, and the redirect keeps the fragment.
+  await context.route(`https://${SURFACE_HOSTS.checkout}/**`, async (route) => {
+    const target = new URL(route.request().url());
+    await route.fulfill({ status: 302, headers: { location: `${checkoutBaseUrl}${target.pathname}${target.search}` } });
+  });
+
+  await page.goto(`${studioBaseUrl}/panel/products/${SMOKE_TENANT_COURSE_PRODUCT_ID}`, { waitUntil: 'networkidle' });
+  const mintedInStudio = page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.checkoutTestTokenMint);
+  const [tab] = await Promise.all([context.waitForEvent('page'), page.getByTestId('studio-test-purchase').click()]);
+  const studioMint = await mintedInStudio;
+  assert(studioMint.status() === 200, `Studio could not mint a test purchase link (HTTP ${studioMint.status()}): ${await studioMint.text()}`);
+  const exchanged = tab.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.checkoutTestTokenRedeem);
+  await tab.waitForURL(`${checkoutBaseUrl}/checkout/**`, { timeout: 20000 });
+  const exchange = await exchanged;
+  assert(exchange.status() === 200, `the Checkout host refused the Studio test purchase link (HTTP ${exchange.status()})`);
+  await tab.getByTestId('checkout-test-purchase-link').waitFor({ state: 'visible', timeout: 20000 });
+  assert(!tab.url().includes('test_purchase_token'), 'the test purchase token stayed in the Checkout address');
+  const [marker, ...extraMarkers] = await markerCookies(context, checkoutBaseUrl);
+  assert(
+    marker !== undefined && extraMarkers.length === 0 && marker.domain === SURFACE_HOSTS.checkout && marker.httpOnly && marker.sameSite === 'Strict' && marker.path === '/',
+    `the test-mode marker was not a host-only, HttpOnly, SameSite=Strict cookie: ${JSON.stringify(marker)}`,
+  );
+  assert((await markerCookies(context, storefrontBaseUrl)).length === 0, 'the test-mode marker reached the Storefront host');
+  await tab.getByText(SMOKE_TENANT_CREATOR_EMAIL).first().waitFor({ state: 'visible', timeout: 10000 });
+  console.log('custom-domain-e2e: a Studio test purchase link becomes a host-only test-mode marker on the Checkout host OK');
+
+  const terms = tab.getByTestId('terms-consent');
+  if (await terms.count() > 0) await terms.click();
+  const hostedCheckout = tab.waitForRequest((request) => request.url().startsWith('https://fake.checkout.local/'));
+  await tab.getByTestId('checkout-pay-cta').click();
+  const sessionId = new URL((await hostedCheckout).url()).pathname.slice(1);
+  assert(sessionId.startsWith('cs_fake_'), `the test purchase did not open the fake provider: ${sessionId}`);
+  assert((await markerCookies(context, checkoutBaseUrl)).length === 0, 'the test-mode marker outlived the test checkout session');
+  await deliverTestCheckoutCompleted(connectUrl, sessionId);
+  const orders = await fetchInPage(page, `${API_PATHS.orders}?mode=test&productId=${encodeURIComponent(SMOKE_TENANT_COURSE_PRODUCT_ID)}`);
+  assert(orders.status === 200, `the Studio sales ledger failed (HTTP ${orders.status}): ${orders.body}`);
+  const order = testOrdersSchema.parse(parseJson(orders.body)).data.orders.find((candidate) => Object.values(candidate.providerObjectIds).includes(sessionId));
+  assert(order?.mode === 'test' && order.status === 'paid' && order.memberEmail === SMOKE_TENANT_CREATOR_EMAIL, `the Studio test purchase was not recorded as a paid test order: ${JSON.stringify(order)}`);
+  console.log('custom-domain-e2e: the test purchase started in Studio completes in test mode on the Checkout host OK');
+
+  const minted = await fetchInPage(page, API_PATHS.checkoutTestTokenMint, { productId: SMOKE_TENANT_COURSE_PRODUCT_ID });
+  assert(minted.status === 200, `minting a second test purchase link failed (HTTP ${minted.status}): ${minted.body}`);
+  const link = new URL(testPurchaseMintSchema.parse(parseJson(minted.body)).data.url);
+  assert(link.origin === `https://${SURFACE_HOSTS.checkout}` && link.search === '', `the test purchase link did not target the Checkout origin: ${link.origin}${link.search}`);
+  const token = new URLSearchParams(link.hash.slice(1)).get('test_purchase_token') ?? '';
+  const redeem = (host: string, origin: string) => requestWithHost(connectUrl, API_PATHS.checkoutTestTokenRedeem, host, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ token }),
+  });
+  const onStorefront = await redeem(`${SURFACE_HOSTS.storefront}:${port}`, storefrontBaseUrl);
+  const first = await redeem(`${SURFACE_HOSTS.checkout}:${port}`, checkoutBaseUrl);
+  const second = await redeem(`${SURFACE_HOSTS.checkout}:${port}`, checkoutBaseUrl);
+  const unknown = await requestWithHost(connectUrl, API_PATHS.checkoutTestTokenRedeem, `${SURFACE_HOSTS.checkout}:${port}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: checkoutBaseUrl }, body: JSON.stringify({ token: `ctt_${'A'.repeat(43)}` }),
+  });
+  assert(onStorefront.status === 404, `the Storefront host accepted a test purchase link (HTTP ${onStorefront.status})`);
+  assert(first.status === 200 && setCookieValues(first.headers).some((cookie) => cookie.startsWith(`${CHECKOUT_TEST_MARKER}=`)), `the Checkout host refused a fresh link (HTTP ${first.status}): ${first.body}`);
+  assert(second.status === 404 && second.body === unknown.body, `a second redemption was not refused like an unknown link (HTTP ${second.status}): ${second.body}`);
+  assert(!first.body.includes(token) && !second.body.includes(token), 'a redemption answer echoed the token');
+  console.log('custom-domain-e2e: a test purchase link is redeemed once, only on the Checkout host OK');
+
+  const live = await requestWithHost(connectUrl, API_PATHS.publicPaymentConfig, `${SURFACE_HOSTS.checkout}:${port}`);
+  const liveConfig = paymentConfigSchema.parse(parseJson(live.body)).data;
+  assert(!liveConfig.testEnabled && liveConfig.testBuyerEmail === null, `the Checkout host ran test mode without a marker: ${live.body}`);
+  console.log('custom-domain-e2e: the Checkout host runs live mode without a marker OK');
+  await tab.close();
+};
+
 const signedInPage = async (
   browser: Browser,
   baseUrl: string,
@@ -1137,6 +1245,8 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
       await assertAnonymousOnPublicHost(input.connectUrl, `${host}:${input.port}`, cookiePair);
     }
     console.log('custom-domain-e2e: a Studio session is anonymous and account routes answer 404 on the Storefront and Checkout hosts OK');
+
+    await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
 
     for (const role of Object.keys(SURFACE_HOSTS)) {
       const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });

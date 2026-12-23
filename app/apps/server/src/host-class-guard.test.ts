@@ -109,10 +109,12 @@ describe('host audience', () => {
   });
 });
 
+const betterAuthPath = (rest: string) => BETTER_AUTH_API_PATH_PATTERN.replaceAll('*', rest);
+
 describe('host class guard', () => {
   it('answers account routes and auth routes on a public host with the unknown-route answer', async () => {
     const { send, seen } = harness(fixture().deps);
-    for (const path of ['/api/me', BETTER_AUTH_SESSION_PATH, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_API_PATH_PATTERN.replace('*', 'anything-new'), API_ROUTES.authConfig.path]) {
+    for (const path of ['/api/me', BETTER_AUTH_SESSION_PATH, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, betterAuthPath('anything-new'), API_ROUTES.authConfig.path]) {
       const response = await send('shop.example.net', path, { headers: browserCredentials });
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: 'unknown' } });
@@ -252,7 +254,7 @@ describe('route host class coverage', () => {
   });
 
   it('classifies an unregistered auth path as an account route', () => {
-    expect(routeHostClass('POST', BETTER_AUTH_API_PATH_PATTERN.replace('*', 'sign-in/passkey'))).toBe('account');
+    expect(routeHostClass('POST', betterAuthPath('sign-in/passkey'))).toBe('account');
     expect(routeHostClass('GET', '/api/public/new-read')).toBeUndefined();
   });
 });

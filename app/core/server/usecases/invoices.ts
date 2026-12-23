@@ -860,6 +860,13 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
       ? validation('Test orders cannot be invoiced')
       : integrationNotConfigured('Choose Direct KSeF before previewing invoices'));
   }
+  const decisionContext = await vatDecisionContext(tenantId, order, deps.crossBorder);
+  const decision = decisionContext === null
+    ? ok(null)
+    : await previewOrderVat(crossBorderDecisionInput(tenantId, order, decisionContext, deps, effective), { ...decisionContext.deps, clock: deps.clock });
+  if (!decision.ok) return decision;
+  const gated = decision.value === null ? ok(null) : storedDecisionGate(decision.value, order);
+  if (!gated.ok) return gated;
   if (deps.ksef === undefined || deps.invoices.listInvoiceRecordsByOrder === undefined) return err(ksefPreviewUnavailable());
   const records = await deps.invoices.listInvoiceRecordsByOrder(tenantId, orderId);
   if (records.length > 1 || !invoiceAllowsKsefPreview(records[0])) {
@@ -867,19 +874,12 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
   }
   const billing = effectiveInvoiceBilling(order);
   const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
-  const decisionContext = await vatDecisionContext(tenantId, order, deps.crossBorder);
   const crossBorderDocument = decisionContext !== null && isCrossBorderOrder(order);
   const checked = checkKsefInvoice(order, billing, { settings, credentials }, crossBorderDocument);
   if (!checked.ok) return err(checked.error);
   const issueInstant = deps.clock.nowIso();
   const issueDate = warsawCalendarDate(issueInstant);
   const { seller, vat } = checked.value;
-  const decision = decisionContext === null
-    ? ok(null)
-    : await previewOrderVat(crossBorderDecisionInput(tenantId, order, decisionContext, deps, effective), { ...decisionContext.deps, clock: deps.clock });
-  if (!decision.ok) return decision;
-  const gated = decision.value === null ? ok(null) : storedDecisionGate(decision.value, order);
-  if (!gated.ok) return gated;
   const crossBorder = gated.value === null || !crossBorderDocument ? ok(null) : crossBorderInvoice(order, billing, gated.value, vat);
   if (!crossBorder.ok) return crossBorder;
   const placeholder = `PREVIEW/${issueDate.slice(0, 4)}/000000`;

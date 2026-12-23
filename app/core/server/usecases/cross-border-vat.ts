@@ -350,6 +350,11 @@ const computeDecision = (
   });
 };
 
+const refusingPending = (decided: Result<OrderVatDecision, AppError>, facts: DecisionFacts): Result<OrderVatDecision, AppError> => {
+  if (!decided.ok || decided.value.status !== 'pending') return decided;
+  return !facts.rate.ok ? facts.rate : err(pendingDecisionError(decided.value));
+};
+
 const notPaid = () => appError('conflict', 'A VAT decision is taken only for a paid order');
 
 const withRecordedElection = (input: DecideOrderVatInput, stored: OrderVatDecision | null): DecideOrderVatInput =>
@@ -384,8 +389,7 @@ export const decideStoredOrderVat = async (
     const computed = computeDecision(recorded, facts.value, locked.totals, deps.clock.nowIso());
     return unchangedPending(locked.stored, computed) ? ok(locked.stored) : computed;
   });
-  if (!decided.ok || decided.value.status !== 'pending') return decided;
-  return !facts.value.rate.ok ? facts.value.rate : err(pendingDecisionError(decided.value));
+  return refusingPending(decided, facts.value);
 };
 
 export const previewOrderVat = async (
@@ -399,9 +403,8 @@ export const previewOrderVat = async (
   const recorded = withRecordedElection(input, stored);
   const facts = await gatherDecisionFacts(recorded, deps);
   if (!facts.ok) return facts;
-  if (!facts.value.rate.ok) return facts.value.rate;
   const totals = await deps.decisions.thresholdTotals(tenantId, facts.value.mode, facts.value.taxYear, { orderId: order.id, taxPointDate: facts.value.taxPointDate });
-  return computeDecision(recorded, facts.value, totals, deps.clock.nowIso());
+  return refusingPending(computeDecision(recorded, facts.value, totals, deps.clock.nowIso()), facts.value);
 };
 
 export const getOssThresholdCounter = async (

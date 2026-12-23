@@ -446,7 +446,9 @@ Each shape has a fixture validated by the packaged FA(3) validator in
   - The KSeF preview computes a decision in memory and stores nothing. It does
     so for every order that issuing takes a decision for, a domestic PLN order
     without a billing country or with a contradicting VAT number included, and
-    refuses a `manual` or `pending` result with the error issuing would return.
+    refuses a `manual` or `pending` result with the error issuing would return,
+    before it checks the invoice settings, credentials or existing invoices,
+    in the same order as issuing.
   - Staff see the decision status, reasons and pending cause on the order page.
     Under the business-only automatic scope, a reverse-charge order whose VAT
     number VIES tied to the buyer is issued although it has no Polish NIP.

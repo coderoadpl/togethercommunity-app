@@ -2004,6 +2004,24 @@ describe('cross-border KSeF invoices', () => {
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject(expected);
   });
 
+  it.each([
+    ['manual', { order: euroOrder({ currency: 'PLN', billing: null }), cardCountry: 'PL' }, 'cross_border_manual_handling'],
+    ['pending', { rate: 'down' }, 'exchange_rate_unavailable'],
+  ] as const)('answers the preview of a %s order with the refusal issuing gives, before the seller check', async (_state, options, code) => {
+    const h = crossBorderHarness(options);
+    const findSettings = h.deps.tenants.findSettings;
+    h.deps.tenants.findSettings = async (tenantId) => {
+      const settings = await findSettings(tenantId);
+      return settings === null ? null : { ...settings, invoiceSellerName: null };
+    };
+
+    const preview = await previewKsefInvoice(ctx, 'order-1', { ...h.deps, invoices: { listInvoiceRecordsByOrder: async () => [] } });
+    const issued = await requestInvoice(ctx, 'order-1', h.deps);
+
+    expect(issued).toMatchObject({ ok: false, error: { code } });
+    expect(preview).toEqual(issued);
+  });
+
   it('refuses a billing correction once the VAT decision for the order was taken', async () => {
     const h = crossBorderHarness({ order: euroOrder({ billing }) });
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder({ billing }), h.deps)).toEqual({ status: 'done' });

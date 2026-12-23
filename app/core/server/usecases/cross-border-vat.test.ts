@@ -73,7 +73,7 @@ const harness = (options: {
   vies?: ViesPort;
   cardCountry?: string | null;
   lockedOrder?: CrossBorderOrder;
-  fallbackVat?: InvoiceVatTreatment | null;
+  workspaceVat?: InvoiceVatTreatment | null;
 } = {}) => {
   const rateLookups: string[] = [];
   const viesCalls: (string | null)[] = [];
@@ -119,7 +119,7 @@ const harness = (options: {
     clock: { nowIso: () => '2026-12-21T10:01:00.000Z' },
   };
   const input = (target: CrossBorderOrder, settings: CrossBorderVatSettings, sellerVatExempt: boolean) =>
-    ({ tenantId: 'tenant-1', order: target, settings, fallbackVat: options.fallbackVat === undefined ? standardVat : options.fallbackVat, sellerVatExempt, requesterNip: '5555555555' });
+    ({ tenantId: 'tenant-1', order: target, settings, workspaceVat: options.workspaceVat === undefined ? standardVat : options.workspaceVat, sellerVatExempt, requesterNip: '5555555555' });
   const run = (target: CrossBorderOrder = order(), settings: CrossBorderVatSettings = enabled, sellerVatExempt = false) => {
     current = target;
     known.set(target.id, target);
@@ -322,13 +322,40 @@ describe('decideStoredOrderVat', () => {
   });
 
   it('stores a sale whose product VAT rate cannot be resolved as a manual decision that still counts', async () => {
-    const h = harness({ fallbackVat: null });
+    const h = harness({ workspaceVat: null });
 
     expect(await h.run(order({ lines: [line('course', 10_000, null)] }))).toMatchObject({
       ok: true, value: { status: 'manual', manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 0 }], thresholdNetPlnCents: 40_000 },
     });
     expect(h.fake.writes).toHaveLength(1);
     expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2026, null)).toMatchObject({ currentYearNetPlnCents: 40_000, manualOrders: 1 });
+  });
+
+  it('resolves each line of a mixed order on its own: an explicit product rate stays, an inherited line takes the workspace rate', async () => {
+    const h = harness({ workspaceVat: standardVat });
+    const mixed = order({ currency: 'PLN', amountCents: 23_100, lines: [line('physical', 10_800, 8), line('physical', 12_300, null)], shipping: shippingTo('PL') });
+
+    expect(await h.run(mixed, enabled)).toMatchObject({
+      ok: true,
+      value: {
+        status: 'decided',
+        lines: [
+          { index: 0, row: 'D1', treatment: { kind: 'domestic', vat: { percent: 8 } } },
+          { index: 1, row: 'D1', treatment: { kind: 'domestic', vat: { percent: 23 } } },
+        ],
+      },
+    });
+  });
+
+  it('stores a mixed order whose inherited line has no workspace rate as manual and counts that line gross', async () => {
+    const h = harness({ workspaceVat: null });
+    const mixed = order({ amountCents: 23_100, lines: [line('course', 10_800, 8), line('course', 12_300, null)] });
+
+    expect(await h.run(mixed)).toMatchObject({
+      ok: true,
+      value: { status: 'manual', lines: [], manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 1 }], thresholdNetPlnCents: 40_000 + 49_200 },
+    });
+    expect(h.fake.writes).toHaveLength(1);
   });
 
   it.each([

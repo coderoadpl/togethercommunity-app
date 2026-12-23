@@ -130,7 +130,11 @@ art. 54(1)). The workspace chooses one classification for all its courses.
 ## Decision table
 
 Seller: Polish VAT payer. "Product rate" means the existing per-product Polish
-rate (5%, 8%, 23% or exempt) from `core/domain/product-vat.ts`.
+rate (5%, 8%, 23% or exempt) from `core/domain/product-vat.ts`, resolved for
+each line on its own: a line with its own rate or exemption uses it, a line
+that inherits the rate uses the workspace invoice VAT setting, and a line that
+resolves to neither goes to manual handling (`product_vat_rate_missing`).
+Domestic issuing without a decision is unchanged.
 
 | Row | Buyer kind | Buyer country | Product kind | VAT treatment | Rate source | FA(3) fields and annotations | Place of supply | Legal basis |
 |---|---|---|---|---|---|---|---|---|
@@ -493,8 +497,10 @@ Check each point with the accountant before turning the switch on:
 8. An EU VAT number whose prefix names a country other than the billing
    country, Poland and non-EU countries included, sends the order to manual
    handling.
-9. A line without a resolvable Polish VAT rate sends the order to manual
-   handling, and the sale counts toward the threshold at its gross amount.
+9. Each line takes its own product rate; a line that inherits the rate takes
+   the workspace invoice VAT setting, never another line's rate. A line
+   without either sends the order to manual handling, and the sale counts
+   toward the threshold at that line's gross amount.
 10. Goods to a business confirmed in VIES and taxed in Poland (row B3) are
     invoiced to that business and listed among the orders excluded from the
     consumer sales summary.
@@ -575,3 +581,6 @@ Check each point with the accountant before turning the switch on:
     that later decision (the threshold state before or after it, or which sale
     crosses the threshold). Its amount still counts for every later-positioned
     sale decided afterwards, and the earlier final decision stays as stored.
+26. Each line of a decided order resolves its Polish rate on its own: its own
+    product rate or exemption, else the workspace invoice VAT setting, else
+    manual handling with that line counted gross toward the threshold.

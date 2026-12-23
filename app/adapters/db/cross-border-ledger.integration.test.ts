@@ -59,7 +59,7 @@ const ledger = () => {
     paymentCountry: { cardCountry: async () => 'DE' },
     clock: { nowIso: () => paidAt },
   };
-  const run = (tenantId: string, order: Order) => decideStoredOrderVat({ tenantId, order, settings, fallbackVat: { kind: 'rate', percent: 23 }, sellerVatExempt: false, requesterNip: null }, deps);
+  const run = (tenantId: string, order: Order) => decideStoredOrderVat({ tenantId, order, settings, workspaceVat: { kind: 'rate', percent: 23 }, sellerVatExempt: false, requesterNip: null }, deps);
   return { deps, run, restoreRate: () => { rateUp = true; } };
 };
 

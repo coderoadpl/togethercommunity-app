@@ -11,7 +11,7 @@ import {
   invoiceCurrencySchema,
   notFound,
   ok,
-  orderLineVatTreatment,
+  resolveInvoiceVat,
   validation,
   warsawCalendarDate,
   type AppError,
@@ -140,22 +140,24 @@ const consultVies = async (
   return deps.vies.checkVatNumber({ prefix, number, requesterNip });
 };
 
-const lineProductVat = (line: Pick<OrderLine, 'vatRate' | 'vatExemptionBasisKind' | 'vatExemptionBasis'>, fallbackVat: InvoiceVatTreatment | null): InvoiceVatTreatment | null => {
-  if (fallbackVat !== null) return orderLineVatTreatment(line, fallbackVat);
-  return typeof line.vatRate === 'number' ? { kind: 'rate', percent: line.vatRate } : null;
+const lineProductVat = (line: Pick<OrderLine, 'vatRate' | 'vatExemptionBasisKind' | 'vatExemptionBasis'>, workspaceVat: InvoiceVatTreatment | null): InvoiceVatTreatment | null => {
+  if (typeof line.vatRate === 'number') return { kind: 'rate', percent: line.vatRate };
+  if (line.vatRate === null) return workspaceVat;
+  const exemption = resolveInvoiceVat({ invoiceVatMode: 'exempt', invoiceExemptionBasisKind: line.vatExemptionBasisKind ?? null, invoiceExemptionBasis: line.vatExemptionBasis });
+  return exemption.ok ? exemption.treatment : null;
 };
 
 const decisionLines = (
   order: CrossBorderOrder,
   settings: CrossBorderVatSettings,
-  fallbackVat: InvoiceVatTreatment | null,
+  workspaceVat: InvoiceVatTreatment | null,
 ): OrderDecisionLineInput[] => {
   const lines = order.lines ?? [];
-  if (lines.length === 0) return [{ supplyKind: 'electronic_service', productVat: fallbackVat, grossCents: order.amountCents }];
+  if (lines.length === 0) return [{ supplyKind: 'electronic_service', productVat: workspaceVat, grossCents: order.amountCents }];
   const amounts = allocatePaidOrderLineGross(lines, order.amountCents);
   return lines.map((line, index) => ({
     supplyKind: supplyKindOf(line.productType, settings.courseSupplyClassification),
-    productVat: lineProductVat(line, fallbackVat),
+    productVat: lineProductVat(line, workspaceVat),
     grossCents: amounts[index] ?? 0,
   }));
 };
@@ -179,7 +181,7 @@ export interface DecideOrderVatInput {
   tenantId: string;
   order: CrossBorderOrder;
   settings: CrossBorderVatSettings;
-  fallbackVat: InvoiceVatTreatment | null;
+  workspaceVat: InvoiceVatTreatment | null;
   sellerVatExempt: boolean;
   requesterNip: string | null;
 }
@@ -258,7 +260,7 @@ const gatherDecisionFacts = async (
     taxPointDate,
     taxYear: Number(taxPointDate.slice(0, 4)),
     mode: order.mode ?? 'live',
-    lines: decisionLines(order, settings, input.fallbackVat),
+    lines: decisionLines(order, settings, input.workspaceVat),
     rate,
     vies: rate.ok ? await consultVies(order, input.requesterNip, deps) : NOT_GIVEN,
     card: await cardCountry(order, tenantId, deps.paymentCountry),

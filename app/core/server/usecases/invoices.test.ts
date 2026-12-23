@@ -1778,6 +1778,39 @@ describe('cross-border KSeF invoices', () => {
     }
   });
 
+  describe('a mixed order with an explicit and an inherited product rate', () => {
+    const mixedOrder = () => euroOrder({
+      amountCents: 22_350,
+      lines: [{ ...courseLine, grossCents: 10_800, vatRate: 8 }, { ...courseLine, productId: 'p2', grossCents: 11_550, vatRate: null }],
+    });
+
+    it('takes the workspace rate for the inherited line and keeps the explicit rate', async () => {
+      const h = crossBorderHarness({ order: mixedOrder() });
+
+      expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+      expect(h.fake.stored.get('order-1')).toMatchObject({
+        status: 'decided',
+        lines: [{ row: 'E1', treatment: { vat: { percent: 8 } } }, { row: 'E1', treatment: { vat: { percent: 23 } } }],
+      });
+    });
+
+    it('stores a manual decision counted gross when the workspace has no rate for the inherited line', async () => {
+      const h = crossBorderHarness({ order: mixedOrder() });
+      const withRate = h.deps.tenants.findSettings;
+      h.deps.tenants.findSettings = async (tenantId) => {
+        const settings = await withRate(tenantId);
+        return settings === null ? null : { ...settings, invoiceVatRatePercent: null };
+      };
+
+      expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+      expect(h.fake.stored.get('order-1')).toMatchObject({
+        status: 'manual',
+        manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 1 }],
+        thresholdNetPlnCents: Math.round(10_000 * 4.2512) + Math.round(11_550 * 4.2512),
+      });
+    });
+  });
+
   it('issues a euro invoice with the NBP rate and stores the decision in the frozen event', async () => {
     const h = crossBorderHarness();
 

@@ -19,6 +19,7 @@ import {
   orderBillingDataSchema,
   orderLineQuantity,
   renderFa3Invoice,
+  resolveInvoiceVat,
   resolveOrderVat,
   summarizeFa3Invoice,
   validateFa3Structure,
@@ -652,13 +653,13 @@ const crossBorderDecisionInput = (
   deps: Pick<InvoiceDeps, 'secretCrypto'>,
   effective: EffectiveInvoicing,
 ) => {
-  const vat = resolveOrderVat(order, effective.settings);
+  const workspaceVat = effective.settings === null ? null : resolveInvoiceVat(effective.settings);
   const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
   return {
     tenantId,
     order,
     settings: context.settings,
-    fallbackVat: vat.ok ? vat.treatment : null,
+    workspaceVat: workspaceVat?.ok === true ? workspaceVat.treatment : null,
     sellerVatExempt: effective.settings?.invoiceVatMode === 'exempt',
     requesterNip: credentials.ok ? credentials.value.contextNip : null,
   };

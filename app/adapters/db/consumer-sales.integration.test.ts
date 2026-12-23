@@ -206,7 +206,7 @@ describe('consumer sales selection with decisions made by the decision code', ()
     });
     await database.db.insert(orders).values(euBusiness);
     const decided = await decideStoredOrderVat({
-      tenantId: 'workspace', order: euBusiness, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, fallbackVat: { kind: 'rate', percent: 5 }, sellerVatExempt: false, requesterNip: '5555555555',
+      tenantId: 'workspace', order: euBusiness, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, workspaceVat: { kind: 'rate', percent: 5 }, sellerVatExempt: false, requesterNip: '5555555555',
     }, {
       decisions: createOrderVatDecisionRepository(database.db),
       exchangeRates: { midRateBefore: async () => { throw new Error('No exchange rate expected'); } },

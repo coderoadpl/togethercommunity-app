@@ -205,5 +205,5 @@
   "0203_product_variant_position.sql": "unknown-needs-review",
   "0204_push_devices.sql": "alone",
   "0205_account_email_change_requests.sql": "alone",
-  "0205_tenant_audit_related_member.sql": "additive-safe"
+  "0206_tenant_audit_related_member.sql": "additive-safe"
 }

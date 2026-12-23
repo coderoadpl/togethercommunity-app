@@ -1,5 +1,5 @@
 {
-  "0205_tenant_audit_related_member.sql": {
+  "0206_tenant_audit_related_member.sql": {
     "class": "additive-safe"
   },
   "0205_account_email_change_requests.sql": {

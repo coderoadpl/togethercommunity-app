@@ -803,6 +803,8 @@ Storefront documents — the shop pages, the storefront not-found page and
 storefront](shop.md#built-in-storefront) is on — replace the whole policy
 instead of extending it:
 `default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
+The `/offer/<slug>` redirect (302) to the Checkout origin that a Storefront host
+without Checkout answers with carries the same policy.
 No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
 workspace's Checkout origin as a form target. The pages carry no script, no

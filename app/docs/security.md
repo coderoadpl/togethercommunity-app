@@ -297,12 +297,15 @@ guard without a lookup and never waits on the database.
 
 A **public host** is a verified custom domain whose surface set (see
 [Surface assignments](custom-domains.md#surface-assignments)) contains neither
-Studio nor the Member area. Every other host serves every API class: the
-platform host, a platform subdomain, a host resolved through `x-tenant` or in
-single-tenant mode, and a host that resolves to no workspace (an unknown host,
-a pending domain, an inactive workspace), which the route then handles as
-before. A workspace without surface assignments has no public
-host, so its routes answer as before on every host.
+Studio nor the Member area. The surface set decides the API class only on a
+verified custom domain. The platform host, a platform subdomain, a host
+resolved through `x-tenant` or in single-tenant mode, and a host that resolves
+to no workspace (an unknown host, a pending domain, an inactive workspace)
+answer every API class whatever the surface map lists for them, also when every
+surface has its own domain: the surface map's list for the platform subdomain
+describes documents, not API routes. A host that resolves to no workspace is
+then handled by the route as before. A workspace without surface assignments
+has no public host, so its routes answer as before on every host.
 
 On a public host:
 
@@ -323,8 +326,8 @@ On a public host:
 - the response, an error answer included, leaves without `Set-Cookie` and
   `set-auth-token`.
 
-A `checkout` route answers the same `404` on a host whose surface set does not
-contain Checkout.
+A `checkout` route answers the same `404` on a verified custom domain whose
+surface set does not contain Checkout.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
 and never reaches its handler. An `any` or `platform` route that needs the

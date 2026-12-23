@@ -43,6 +43,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'getPublicSpaceEvents',
   'getPublicSpaceFeed',
   'getPublicSpaceThread',
+  'getPublicSurfaceMap',
   'getPublicSurvey',
   'hasStripeTestSession',
   'listLessonEditions',

@@ -1,14 +1,29 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { changeMemberEmail, transferMemberAccess, type Ctx, type MemberEmailReassignmentDeps } from '#core/server/index.js';
+import {
+  changeMemberEmail,
+  createOrRenewGrant,
+  grantProductToMember,
+  transferMemberAccess,
+  type Ctx,
+  type ImportUsersMutation,
+  type MemberEmailReassignmentDeps,
+} from '#core/server/index.js';
 
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
-import { createPaymentRefundRepository, createTenantRepository } from './repositories.js';
+import {
+  createMemberRepository,
+  createPaymentRefundRepository,
+  createProductGrantRepository,
+  createProductRepository,
+  createTenantRepository,
+} from './repositories.js';
 import * as dbSchema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
+import { createImportUsersRepository } from './users-import.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const NOW = '2026-12-20T12:00:00.000Z';
@@ -395,5 +410,120 @@ describe('refund follow-through for transferred access', () => {
     expect(await grantsOf(wes.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
     expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'test', at: SOON })).toBe(0);
     expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON })).toBe(0);
+  });
+});
+
+describe('own acquisition after a transfer', () => {
+  const refundOf = (originMemberId: string) => createPaymentRefundRepository(database.db)
+    .revokeTransferredAccess(TENANT, { originMemberId, productId: 'course', mode: 'live', at: SOON });
+
+  const buy = (memberId: string, expiresAt: string | null) => createOrRenewGrant(
+    TENANT,
+    { memberId, productId: 'course', expiresAt, source: 'stripe' },
+    { grants: createProductGrantRepository(database.db), ids: { nextId: () => `id-${++sequence}` }, clock: { nowIso: () => NOW } },
+  );
+
+  const transferred = async (fromMemberId: string, email: string) =>
+    expect(await transferMemberAccess(ctxFor(TENANT), { memberId: fromMemberId, email }, depsOf())).toMatchObject({ ok: true });
+
+  it('keeps access the receiver bought for the same window after a refund of the origin order', async () => {
+    const abe = await seedMember('abe');
+    const bo = await seedMember('bo');
+    await grant(abe.memberId, 'course', {});
+    await transferred(abe.memberId, bo.email);
+
+    await buy(bo.memberId, null);
+
+    expect(await originsOf(bo.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: null }]);
+    expect(await refundOf(abe.memberId)).toBe(0);
+    expect(await grantsOf(bo.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
+  it('keeps access the receiver bought for a new window after a refund of the origin order', async () => {
+    const cal = await seedMember('cal');
+    const dot = await seedMember('dot');
+    await grant(cal.memberId, 'course', { expiresAt: SOON });
+    await transferred(cal.memberId, dot.email);
+
+    await buy(dot.memberId, LATER);
+
+    expect(await refundOf(cal.memberId)).toBe(0);
+    expect(await grantsOf(dot.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
+  });
+
+  it('keeps access staff granted to the receiver after a refund of the origin order', async () => {
+    const eli = await seedMember('eli');
+    const flo = await seedMember('flo');
+    await grant(eli.memberId, 'course', { expiresAt: SOON });
+    await transferred(eli.memberId, flo.email);
+    const ctx: Ctx = { ...ctxFor(TENANT), capabilities: ['member:grant:write'] };
+
+    const granted = await grantProductToMember(ctx, { memberId: flo.memberId, productId: 'course', expiresAt: LATER }, {
+      members: createMemberRepository(database.db),
+      products: createProductRepository(database.db),
+      grants: createProductGrantRepository(database.db),
+      ids: { nextId: () => `id-${++sequence}` },
+      clock: { nowIso: () => NOW },
+    });
+
+    expect(granted).toMatchObject({ ok: true, value: { renewed: true } });
+    expect(await refundOf(eli.memberId)).toBe(0);
+    expect(await grantsOf(flo.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
+  });
+
+  it('keeps access an import gave the receiver after a refund of the origin order', async () => {
+    const gus = await seedMember('gus');
+    const hap = await seedMember('hap');
+    await database.db.insert(dbSchema.tenantApiKeys).values({
+      id: 'import-key-reassign', tenantId: TENANT, name: 'Import', keyHash: 'reassign-import-key-hash', scopes: ['import:users'], createdAt: NOW,
+    });
+    const imports = createImportUsersRepository(database.db);
+    const imported = (action: 'created' | 'updated', expiresAt: string): Extract<ImportUsersMutation, { kind: 'grant' }> => ({
+      kind: 'grant',
+      action,
+      resource: {
+        mode: 'live', id: 'grant-hap-imported', tenantId: TENANT, memberId: hap.memberId, productId: 'course',
+        source: 'import', startsAt: PAST, expiresAt, legacyId: null, createdAt: PAST,
+      },
+      event: {
+        id: `audit-hap-${action}`, tenantId: TENANT, apiKeyId: 'import-key-reassign', kind: 'grant', importKey: 'grant-hap',
+        resourceId: 'grant-hap-imported', action, payloadHash: (action === 'created' ? 'a' : 'b').repeat(64), at: NOW,
+      },
+    });
+    expect(await imports.commit(TENANT, imported('created', '2026-06-01T00:00:00.000Z'))).toBe('saved');
+    await grant(gus.memberId, 'course', { expiresAt: SOON });
+    await transferred(gus.memberId, hap.email);
+    expect(await originsOf(hap.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: gus.memberId }]);
+
+    expect(await imports.commit(TENANT, imported('updated', LATER))).toBe('saved');
+
+    expect(await refundOf(gus.memberId)).toBe(0);
+    expect(await grantsOf(hap.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
+  });
+
+  it('still revokes transferred access the receiver never acquired again', async () => {
+    const iri = await seedMember('iri');
+    const kai = await seedMember('kai');
+    await grant(iri.memberId, 'course', {});
+    await transferred(iri.memberId, kai.email);
+
+    expect(await refundOf(iri.memberId)).toBe(1);
+    expect(await grantsOf(kai.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON }]);
+  });
+
+  it('follows a chain from the last own acquisition', async () => {
+    const lea = await seedMember('lea');
+    const mia = await seedMember('mia');
+    const noa = await seedMember('noa');
+    await grant(lea.memberId, 'course', { expiresAt: SOON });
+    await transferred(lea.memberId, mia.email);
+    await buy(mia.memberId, LATER);
+    await transferred(mia.memberId, noa.email);
+
+    expect(await originsOf(noa.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: mia.memberId }]);
+    expect(await refundOf(lea.memberId)).toBe(0);
+    expect(await grantsOf(noa.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: LATER }]);
+    expect(await refundOf(mia.memberId)).toBe(1);
+    expect(await grantsOf(noa.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON }]);
   });
 });

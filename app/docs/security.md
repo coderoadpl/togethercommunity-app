@@ -614,6 +614,19 @@ and a refund that runs after a transfer finds the moved row by its
 provenance, re-reading until no unexpired transferred row remains, so neither
 order leaves access at both members or at a member whose order was refunded.
 
+Access a member obtains on their own is never revoked by a refund of another
+member's order. Only the transfer records the member a grant came from; every
+other write of a grant window clears it in the grant repository and the two
+importers: a purchase, a subscription start or renewal, a manual grant, a users
+import that changes the grant, and a legacy import that adopts the row. A grant
+moved on after such an acquisition records the member who acquired it. Accepted
+limits, all because a member holds one grant row per product and mode: once B
+acquires the product on their own, a refund of A's order no longer removes the
+rest of the access moved from A; a users import that repeats an unchanged grant
+writes nothing and keeps the provenance; a refund of B's own order for the
+product, or the end of B's subscription for it, also ends the access moved to
+B, as it would end B's own.
+
 Both actions take an optional staff reason of at most 500 characters, which
 may not contain an address. Each writes one team activity entry
 (`member.email_changed` or `member.access_transferred`) that references member

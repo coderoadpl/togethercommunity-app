@@ -3383,11 +3383,21 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .for('update');
     if (current === undefined) return null;
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
+      if (current.transferredFromMemberId !== null) {
+        await tx.update(productGrants)
+          .set({ transferredFromMemberId: null })
+          .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)));
+      }
       return parseGrant(current);
     }
     const rows = await tx
       .update(productGrants)
-      .set({ startsAt: window.startsAt, expiresAt: window.expiresAt, eventRevision: current.eventRevision + 1 })
+      .set({
+        startsAt: window.startsAt,
+        expiresAt: window.expiresAt,
+        transferredFromMemberId: null,
+        eventRevision: current.eventRevision + 1,
+      })
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .returning();
     const row = rows[0];

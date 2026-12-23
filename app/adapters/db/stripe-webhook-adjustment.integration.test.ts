@@ -7,7 +7,13 @@ import { fulfillStripeWebhook, type PaymentProvider, type PaymentWebhookEvent } 
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
 import { createPaymentTransactionPort } from './payment-transaction.js';
-import { createMemberSubscriptionRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
+import {
+  createMemberSubscriptionRepository,
+  createOrderRepository,
+  createPaymentRefundRepository,
+  createProcessedPaymentEventRepository,
+  createProductGrantRepository,
+} from './repositories.js';
 import { members, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -188,4 +194,35 @@ it('revokes access moved away from the refunded buyer and nothing the buyer neve
     { id: 'grant-receiver-course', expiresAt: legacyNow },
     { id: 'grant-receiver-guide', expiresAt: null },
   ]);
+});
+
+it('ends access moved to a member when that member is refunded for the same product', async () => {
+  const { db } = database;
+  await db.insert(user).values({ id: 'second-holder', email: 'second-holder@example.test', name: 'Second holder' });
+  await db.insert(members).values({ id: 'second-holder', tenantId, userId: 'second-holder', email: 'second-holder@example.test', createdAt: legacyNow });
+  await db.insert(productGrants).values({
+    id: 'grant-second-holder-course', tenantId, mode: 'live', memberId: 'second-holder', productId: 'course', source: 'manual',
+    startsAt: legacyNow, expiresAt: null, transferredFromMemberId: 'buyer', createdAt: legacyNow,
+  });
+  await createOrderRepository(db).create(tenantId, orderSchema.parse({
+    id: 'order-second-holder', tenantId, memberId: 'second-holder', productId: 'course', priceId: null, kind: 'one_time', status: 'paid',
+    mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: 'pi_second_holder' },
+    couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
+  }));
+  const { webhookDeps } = createLegacyCheckoutHarness();
+
+  const result = await fulfillStripeWebhook(legacyTenant, {
+    id: 'evt_refund_second_holder', type: 'charge.refunded', objectId: 'ch_second_holder', mode: 'live', livemode: true, checkoutSession: null,
+    adjustment: { invoiceId: null, chargeId: 'ch_second_holder', paymentIntentId: 'pi_second_holder', refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+  }, {
+    ...webhookDeps,
+    grants: createProductGrantRepository(db),
+    paymentRefunds: createPaymentRefundRepository(db),
+    paymentTransaction: createPaymentTransactionPort(db),
+    processedPaymentEvents: createProcessedPaymentEventRepository(db),
+  });
+
+  expect(result).toEqual(ok({ processed: true }));
+  expect(await db.select({ expiresAt: productGrants.expiresAt }).from(productGrants)
+    .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, 'grant-second-holder-course')))).toEqual([{ expiresAt: legacyNow }]);
 });

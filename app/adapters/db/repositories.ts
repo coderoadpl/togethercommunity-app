@@ -13,6 +13,7 @@ import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
+import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -179,6 +180,7 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
+  PublicRateLimitReader,
   PublicRateLimitRepository,
 } from '#core/server/index.js';
 
@@ -3224,6 +3226,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           .where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, event.id)));
       }
 
+      await eraseWorkspaceOAuth2(tx, tenantId, member.userId);
       const memberLinks = await tx
         .select({ value: sql<number>`count(*)::int` })
         .from(members)
@@ -4314,7 +4317,14 @@ export const createCertificateAdmissionDirectory = (db: Db): CertificateAdmissio
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
+  hasCapacity: async (input) => {
+    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      gte(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
+    return (row?.count ?? 0) < input.limit;
+  },
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,

@@ -37,6 +37,9 @@ repository locations where the layered graph is not enforced, and the exceptions
 are bounded to story files and Storybook configuration. Fixture helpers remain
 subject to the normal rules, with explicit edges for page composition and the
 fixture client construction site.
+`apps/web/src/stories/fixture-client.ts` is the only file besides
+`apps/web/src/api.ts` allowed to construct API clients; it is a story fixture
+and never ships in the application bundle.
 
 ## Dependency freeze
 

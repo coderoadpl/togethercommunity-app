@@ -28,9 +28,9 @@ const makeOrder = async (id: string, tenantId = 'workspace', memberId = 'buyer',
     amountCents: 9900, currency: 'PLN', provider: 'stripe', providerObjectIds: { checkoutSession: `cs_live_${id}` }, paidAt: now, createdAt: now });
   return { sessionId: `cs_live_${id}` };
 };
-const readersAt = (origin: string) => (connection: Db) => ({ tenants: createTenantRepository(connection),
-  secrets: { resolve: async () => ok('test-token') }, resolveOrigin: async () => origin });
-const repository = () => createMetaCapiRepository(database.db, readersAt('https://workspace.example.org'));
+const readers = (connection: Db) => ({ tenants: createTenantRepository(connection), secrets: { resolve: async () => ok('test-token') } });
+const originOf = (origin: string) => async () => origin;
+const repository = () => createMetaCapiRepository(database.db, readers, originOf('https://workspace.example.org'));
 const sent = (id: string): MetaCapiJobOutcome => ({ event: { tenantId: 'workspace', transactionId: id, orderId: id, consentAt: now,
   eventTime: now, sentAt: now, recordedAt: now, status: 'sent', fbtraceId: 'trace', error: null, fieldsSent: ['user_data.em'] } });
 
@@ -202,7 +202,7 @@ describe('Meta privacy and failure isolation', () => {
   });
   it('backs off a poisoned first row, sends the next job and tenant, and terminates after four attempts', async () => {
     const warn = vi.fn();
-    const repo = createMetaCapiRepository(database.db, readersAt('https://example.org'), { warn });
+    const repo = createMetaCapiRepository(database.db, readers, originOf('https://example.org'), { warn });
     for (const id of ['poison', 'following']) {
       const access = await makeOrder(id);
       await repo.decide('workspace', access, async () => ok({ decision: 'granted', capture }));
@@ -332,7 +332,7 @@ it('looks up a return-page session through the checkout-session index', async ()
   const queries: { query: string; params: unknown[] }[] = [];
   try {
     const logged = drizzle(pool, { schema, logger: { logQuery: (query, params) => { queries.push({ query, params }); } } });
-    expect((await createMetaCapiRepository(logged, readersAt('https://workspace.example.org')).findOrder('workspace', access))?.order.id).toBe('indexed');
+    expect((await createMetaCapiRepository(logged, readers, originOf('https://workspace.example.org')).findOrder('workspace', access))?.order.id).toBe('indexed');
     const lookup = queries.find(({ query }) => query.includes('checkoutSession'));
     if (lookup === undefined) throw new Error('Missing checkout-session lookup');
     const client = await pool.connect();

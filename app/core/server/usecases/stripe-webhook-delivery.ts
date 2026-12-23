@@ -1,6 +1,7 @@
 import { appError, err, internal, notFound, ok, stripeSourceRefusalReason, type AppError, type Result, type StripeMode, type Tenant } from '#core/domain/index.js';
 
 import { safeLogMessage, webhookLogIdentifier } from '../log-safety.js';
+import { surfaceOriginsReadingFrom } from '../surface-links.js';
 import type { PaymentProvider, PaymentWebhookEvent, TenantSecretResolver } from '../ports.js';
 import { recordStripeWebhookOutcome, type PaymentEventRejectionDeps } from './payment-event-rejections.js';
 import { fulfillStripeWebhook, HANDLED_EVENT_TYPES, validateStoredStripeWebhookTenant, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
@@ -93,7 +94,9 @@ export const applyStripeWebhookDelivery = async (
   const recordOutcome = async (outcome: Result<{ processed: boolean }, AppError>): Promise<void> => {
     try {
       await recordStripeWebhookOutcome(tenant, event, outcome.ok ? ok({ ...outcome.value, consumed }) : outcome, deps, async (operation) => {
-        const recorded = await deliveryGuard.runAdmitted(tenant.id, (tx) => operation({ ...deps, ...tx, ...tx.tenantReaders }));
+        const recorded = await deliveryGuard.runAdmitted(tenant.id, (tx) => operation({
+          ...deps, ...tx, ...tx.tenantReaders, surfaceOrigins: surfaceOriginsReadingFrom(deps.surfaceOrigins, tx.tenantReaders),
+        }));
         if (!recorded.admitted) sourceDetached = true;
         return recorded.admitted ? recorded.value : undefined;
       });

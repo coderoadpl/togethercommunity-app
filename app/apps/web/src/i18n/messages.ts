@@ -65,6 +65,72 @@ export const format = (template: string, params: MessageParams): string =>
     Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : `{${key}}`,
   );
 
+export interface OAuthMessages {
+  requestTitle: (params: { name: string }) => string;
+  eyebrow: string;
+  redirectHost: string;
+  workspace: string;
+  disclosureTitle: string;
+  disclosureId: string;
+  disclosureProfile: string;
+  disclosureEmail: string;
+  signedInAs: string;
+  switchAccount: string;
+  allow: string;
+  deny: string;
+  errorTitle: string;
+  consentDeniedDescription: string;
+  continueToClient: string;
+  actionFailed: string;
+  restartTitle: string;
+  restartDescription: string;
+  restart: string;
+  reauthTitle: string;
+  reauthDescription: string;
+  identityConfirmed: string;
+  verify: string;
+  password: string;
+  totp: string;
+  signInAgain: string;
+  workspaceClients: string;
+  manageClients: string;
+  requestActivation: string;
+  replaceChallenge: string;
+  checkDns: string;
+  txtInstruction: string;
+  txtName: string;
+  txtValue: string;
+  txtExpiry: string;
+  clientId: string;
+  noClients: string;
+  previous: string;
+  next: string;
+  providerDisabled: string;
+  dnsNotFound: string;
+  challengeExpired: string;
+  operatorEyebrow: string;
+  emptyPending: string;
+  dnsProof: string;
+  operatorProof: string;
+  approve: string;
+  reject: string;
+  attest: string;
+  attestReason: string;
+  attestDescription: string;
+  approveDescription: string;
+  rejectDescription: string;
+  selfApprovalForbidden: string;
+  attestationDisabled: string;
+  attestationSessionReused: string;
+  backToWorkspaces: string;
+  activationStatus: {
+    pending_activation: string;
+    awaitingApproval: string;
+    active: string;
+    retired: string;
+  };
+}
+
 export interface Messages {
   metaCapi: {
     privacyPolicy: string;
@@ -714,6 +780,7 @@ export interface Messages {
   };
   tenant: {
     visitorNotice: (params: { email: string }) => string;
+    signInClientApprovals: string;
     visitorOwnCommunity: string;
     choose: string;
     eachOwnDomain: string;
@@ -1500,6 +1567,7 @@ export interface Messages {
     memberBeingPrepared: string;
   };
   furgonetka: typeof furgonetkaEn;
+  oauth: OAuthMessages;
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'

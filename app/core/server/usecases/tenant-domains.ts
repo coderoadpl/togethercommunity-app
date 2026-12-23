@@ -21,6 +21,7 @@ import {
   type Result,
   type TenantDomain,
   type TenantDomainEventKind,
+  type TenantDomainProvider,
   type TenantRouting,
 } from '#core/domain/index.js';
 
@@ -74,7 +75,11 @@ export interface TenantDomainDeps extends TenantRoutingDeps {
 const HOUR_MS = 60 * 60 * 1000;
 /** One message for every rejected attach: a specific one would report what other workspaces hold. */
 const DOMAIN_UNAVAILABLE = 'This domain cannot be connected';
+const DOMAIN_BUSY = 'This domain is being changed right now. Try again in a moment.';
 const MISCONFIGURED_ALERT_AFTER_MS = 24 * HOUR_MS;
+const HOST_LOCK_WAIT_MS = 5_000;
+/** The worker keeps the row and retries on a later tick, so it never waits out a user's add. */
+const SWEEP_HOST_LOCK_WAIT_MS = 1_000;
 const TENANT_DOMAIN_CHECK_BATCH = 25;
 /**
  * A refresh spends up to five provider calls, so only one deadline for the whole
@@ -297,22 +302,74 @@ const claimHourlyBudget = async (
   });
 };
 
+const attachesAtProvider = (row: Pick<TenantDomain, 'provider'>, deps: TenantDomainDeps): boolean =>
+  row.provider !== 'dns' && deps.provisioner.provider !== 'dns';
+
 /**
  * The host is attached at the provider before any row references it, so a failing
- * insert would leave it attached forever — only an existing row is ever detached.
- * A `null` insert is not such a case: another workspace won the uniqueness race and
- * its row now references the same attachment.
+ * insert would leave it attached forever. The caller holds the host lock, so no other
+ * row can have attached the same host meanwhile and the detach is safe.
  */
 const insertOrDetach = async (
+  domains: TenantDomainRepository,
   deps: TenantDomainDeps,
   row: TenantDomain,
 ): Promise<TenantDomain | null> => {
   try {
-    return await deps.tenantDomains.insert(row.tenantId, row);
+    return await domains.insert(row.tenantId, row);
   } catch (cause) {
     if (row.provider !== 'dns') await deps.provisioner.remove(row.domain);
     throw cause;
   }
+};
+
+const claimDomain = async (
+  domains: TenantDomainRepository,
+  deps: TenantDomainDeps,
+  tenantId: string,
+  domain: string,
+): Promise<Result<TenantDomain, AppError>> => {
+  const dns = deps.provisioner.provider === 'dns';
+  const holder = await domains.findAnyByDomain(domain);
+  const expiredHolder = holder?.kind === 'custom' && pendingDomainExpired(holder, deps.clock.nowIso());
+  if (holder !== null && !expiredHolder) {
+    return err(appError('conflict', DOMAIN_UNAVAILABLE));
+  }
+  const added = await deps.provisioner.add(domain, {
+    signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+  });
+  if (!added.ok) return added;
+  if (dns && added.value.ownershipToken === undefined) {
+    return err(appError('internal', 'The domain ownership record could not be created'));
+  }
+  const now = deps.clock.nowIso();
+  // A provider reports `verified` as soon as the platform account owns the name, which
+  // says nothing about where its DNS points. Only a check that also sees `misconfigured`
+  // false may flip a row, because a verified row is a trusted auth origin.
+  const inserted = await insertOrDetach(domains, deps, {
+    id: deps.ids.nextId(),
+    tenantId,
+    domain,
+    kind: 'custom',
+    verified: false,
+    provider: deps.provisioner.provider,
+    providerVerified: !dns && added.value.verified,
+    verification: added.value.verification,
+    records: dns ? added.value.records : mergeDomainRecords(customDomainRecords({
+      domain,
+      target: deps.customDomainTarget,
+      apexARecord: deps.customDomainApexARecord,
+      verification: added.value.verification,
+    }), added.value.records),
+    ownershipToken: dns ? added.value.ownershipToken ?? null : null,
+    ownershipVerifiedAt: null,
+    routingVerifiedAt: null,
+    createdAt: now,
+    verifiedAt: null,
+    lastCheckedAt: null,
+    lastError: null,
+  });
+  return inserted === null ? err(appError('conflict', DOMAIN_UNAVAILABLE)) : ok(inserted);
 };
 
 export const addTenantDomain = async (
@@ -350,48 +407,12 @@ export const addTenantDomain = async (
   if (!budget) {
     return err(rateLimited('Too many domains added in the last hour. Try again later.'));
   }
-  const holder = await deps.tenantDomains.findAnyByDomain(domain);
-  const expiredHolder = holder?.kind === 'custom' && pendingDomainExpired(holder, deps.clock.nowIso());
-  if (holder !== null && !expiredHolder) {
-    return err(appError('conflict', DOMAIN_UNAVAILABLE));
-  }
-  const added = await deps.provisioner.add(domain, {
-    signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
-  });
-  if (!added.ok) return added;
-  if (dns && added.value.ownershipToken === undefined) {
-    return err(appError('internal', 'The domain ownership record could not be created'));
-  }
-  const now = deps.clock.nowIso();
-  // A provider reports `verified` as soon as the platform account owns the name, which
-  // says nothing about where its DNS points. Only a check that also sees `misconfigured`
-  // false may flip a row, because a verified row is a trusted auth origin.
-  const inserted = await insertOrDetach(deps, {
-    id: deps.ids.nextId(),
-    tenantId: tenant.value,
-    domain,
-    kind: 'custom',
-    verified: false,
-    provider: deps.provisioner.provider,
-    providerVerified: !dns && added.value.verified,
-    verification: added.value.verification,
-    records: dns ? added.value.records : mergeDomainRecords(customDomainRecords({
-      domain,
-      target: deps.customDomainTarget,
-      apexARecord: deps.customDomainApexARecord,
-      verification: added.value.verification,
-    }), added.value.records),
-    ownershipToken: dns ? added.value.ownershipToken ?? null : null,
-    ownershipVerifiedAt: null,
-    routingVerifiedAt: null,
-    createdAt: now,
-    verifiedAt: null,
-    lastCheckedAt: null,
-    lastError: null,
-  });
-  if (inserted === null) {
-    return err(appError('conflict', DOMAIN_UNAVAILABLE));
-  }
+  const claimed = await deps.tenantDomains.withHostLock(
+    domain, HOST_LOCK_WAIT_MS, (domains) => claimDomain(domains, deps, tenant.value, domain),
+  );
+  // A held host answers like a taken one, so the wait reveals nothing about other workspaces.
+  if (claimed === null) return err(appError('conflict', DOMAIN_UNAVAILABLE));
+  if (!claimed.value.ok) return claimed.value;
   await appendEvent(deps, {
     tenantId: tenant.value,
     domain,
@@ -602,6 +623,22 @@ export const checkTenantDomainStorageCors = async (
   return ok(await readRouting(tenant.value, ctx.identity.tenantSlug, deps));
 };
 
+const DOMAIN_NOT_CONNECTED = 'This domain is not connected to your workspace';
+
+/** `false` when the row went away, or another workspace took the name over, before the lock. */
+const detachAndRemove = async (
+  domains: TenantDomainRepository,
+  deps: TenantDomainDeps,
+  row: TenantDomain,
+): Promise<Result<boolean, AppError>> => {
+  if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return ok(false);
+  if (attachesAtProvider(row, deps)) {
+    const removed = await deps.provisioner.remove(row.domain);
+    if (!removed.ok) return removed;
+  }
+  return ok(await domains.remove(row.tenantId, row.id));
+};
+
 export interface TenantDomainRemoval {
   routing: TenantRouting;
   /** Set when the request itself arrived on the domain that just disappeared. */
@@ -616,12 +653,13 @@ export const removeTenantDomain = async (
   const tenant = authorizeTenant(ctx, 'tenant:settings:write');
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
-  if (row === null) return err(notFound('This domain is not connected to your workspace'));
-  if (row.provider !== 'dns' && deps.provisioner.provider !== 'dns') {
-    const removed = await deps.provisioner.remove(row.domain);
-    if (!removed.ok) return removed;
-  }
-  await deps.tenantDomains.remove(tenant.value, row.id);
+  if (row === null) return err(notFound(DOMAIN_NOT_CONNECTED));
+  const removal = await deps.tenantDomains.withHostLock(
+    row.domain, HOST_LOCK_WAIT_MS, (domains) => detachAndRemove(domains, deps, row),
+  );
+  if (removal === null) return err(appError('conflict', DOMAIN_BUSY));
+  if (!removal.value.ok) return removal.value;
+  if (!removal.value.value) return err(notFound(DOMAIN_NOT_CONNECTED));
   await appendEvent(deps, {
     tenantId: tenant.value,
     domain: row.domain,
@@ -670,14 +708,46 @@ export interface TenantDomainCheckResult {
   alerted: number;
 }
 
-// A new claim may attach the same host between the expiry and this check; it then
-// owns the attachment, so the host is left in place.
-const detachExpiredDomain = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
-  if (row.provider === 'dns' || deps.provisioner.provider === 'dns') return;
-  if (await deps.tenantDomains.findAnyByDomain(row.domain) !== null) return;
-  const removed = await deps.provisioner.remove(row.domain);
-  if (!removed.ok) {
-    deps.logger?.warn(`[tenant-domain] expired domain detach failed domain=${row.domain} error=${removed.error.message}`);
+interface ExpiryPass {
+  cutoff: string;
+  now: string;
+  startedAt: number;
+}
+
+/**
+ * The row is deleted only after its host is detached, so a failed detach stays on record
+ * and is retried by a later tick. A row another workspace took over meanwhile is gone,
+ * and its host now belongs to the new row.
+ */
+const detachExpiredDomain = async (
+  domains: TenantDomainRepository,
+  deps: TenantDomainDeps,
+  row: TenantDomain,
+  pass: ExpiryPass,
+): Promise<void> => {
+  if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return;
+  const removed = await deps.provisioner.remove(row.domain, {
+    signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+  });
+  if (removed.ok) {
+    await domains.expire(row.tenantId, row.id, pass.cutoff, pass.now);
+    return;
+  }
+  await domains.patch(row.tenantId, row.id, { lastCheckedAt: pass.now });
+  deps.logger?.warn(`[tenant-domain] expired domain detach failed domain=${row.domain} error=${removed.error.message}`);
+};
+
+const expirePendingDomains = async (deps: TenantDomainDeps, pass: ExpiryPass): Promise<void> => {
+  const detached: TenantDomainProvider[] = deps.provisioner.provider === 'dns' ? [] : ['manual', 'vercel'];
+  await deps.tenantDomains.expirePending(
+    pass.cutoff, pass.now, TENANT_DOMAIN_CHECK_BATCH, detached.length === 0 ? undefined : ['dns'],
+  );
+  if (detached.length === 0) return;
+  for (const row of await deps.tenantDomains.listExpiredPending(pass.cutoff, TENANT_DOMAIN_CHECK_BATCH, detached)) {
+    if (Date.parse(deps.clock.nowIso()) - pass.startedAt + TENANT_DOMAIN_REFRESH_BUDGET_MS > TENANT_DOMAIN_CHECK_TIME_BUDGET_MS) return;
+    await deps.tenantDomains.withHostLock(
+      row.domain, SWEEP_HOST_LOCK_WAIT_MS, (domains) => detachExpiredDomain(domains, deps, row, pass),
+    );
   }
 };
 
@@ -687,15 +757,14 @@ export const runTenantDomainChecks = async (
   const result: TenantDomainCheckResult = { checked: 0, verified: 0, failed: 0, alerted: 0 };
   const now = deps.clock.nowIso();
   const expiryCutoff = new Date(Date.parse(now) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString();
-  const expired = await deps.tenantDomains.expirePending(expiryCutoff, now, TENANT_DOMAIN_CHECK_BATCH);
-  for (const row of expired) await detachExpiredDomain(row, deps);
+  const startedAt = Date.parse(now);
+  await expirePendingDomains(deps, { cutoff: expiryCutoff, now, startedAt });
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);
   const pending = await deps.tenantDomains.listOldestPendingPerTenant(
     TENANT_DOMAIN_CHECK_BATCH, expiryCutoff, deps.provisioner.provider === 'dns' ? ['dns'] : ['manual', 'vercel'],
   );
-  const startedAt = Date.parse(deps.clock.nowIso());
   for (const row of pending) {
     // A row only starts when its own refresh deadline still fits the tick, and a row that
     // deadline did cut short is left for the next tick rather than counted as a provider

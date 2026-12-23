@@ -2658,7 +2658,26 @@ export interface TenantDomainRepository {
     expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
   remove(tenantId: string, id: string): Promise<boolean>;
-  expirePending(createdBefore: string, at: string, limit: number): Promise<TenantDomain[]>;
+  /**
+   * Serializes every caller that attaches or detaches one host at the provider, so a
+   * detach can never land after another workspace attached the same name. `work` gets a
+   * repository whose writes commit when it returns; `null` when the host stayed held.
+   */
+  withHostLock<T>(
+    domain: string,
+    waitMs: number,
+    work: (domains: TenantDomainRepository) => Promise<T>,
+  ): Promise<{ value: T } | null>;
+  expirePending(
+    createdBefore: string,
+    at: string,
+    limit: number,
+    providers?: TenantDomainProvider[],
+  ): Promise<TenantDomain[]>;
+  /** Least recently attempted first, so a host whose detach keeps failing cannot starve the rest. */
+  listExpiredPending(createdBefore: string, limit: number, providers: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  /** Deletes the row with its `domain_expired` event, or returns `false` when it is no longer an expired claim. */
+  expire(tenantId: string, id: string, createdBefore: string, at: string): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
   listOldestPendingPerTenant(
     limit: number,

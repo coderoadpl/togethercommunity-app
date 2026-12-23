@@ -34,6 +34,7 @@ import type {
   Space,
   SpaceEvent,
   TenantApiKey,
+  TenantDomain,
   TenantSecret,
 } from '#core/domain/index.js';
 
@@ -151,6 +152,12 @@ const FUTURE = '1998-12-01T00:00:00.000Z';
 
 const ACME = 'tenant-acme';
 const GLOBEX = 'tenant-globex';
+
+const deferredSignal = () => {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve };
+};
 
 let db: Db;
 let closeTestDatabase: () => Promise<void>;
@@ -1732,6 +1739,72 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       .toEqual([fresh.id]);
     expect(await repo.expirePending(cutoff, '1980-02-02T00:00:00.000Z', 25)).toMatchObject([{ id: 'crowd-expired-25' }]);
     await repo.remove(ACME, fresh.id);
+  });
+
+  it('lets one caller at a time work on a host across connections, without holding other hosts', async () => {
+    const repo = createTenantDomainRepository(db);
+    const domain = 'host-lock.example.net';
+    const entered = deferredSignal();
+    const release = deferredSignal();
+    const first = repo.withHostLock(domain, 1000, async (domains) => {
+      await domains.insert(ACME, tenantDomainFixture({ id: 'host-lock-first', tenantId: ACME, domain }));
+      entered.resolve();
+      await release.promise;
+      return 'first';
+    });
+    await entered.promise;
+    expect(await repo.withHostLock(domain, 50, async () => 'held')).toBeNull();
+    expect(await repo.withHostLock('other-host-lock.example.net', 50, async () => 'free')).toEqual({ value: 'free' });
+    const second = repo.withHostLock(domain, 5000, async (domains) => domains.findAnyByDomain(domain));
+    release.resolve();
+    expect(await first).toEqual({ value: 'first' });
+    expect(await second).toEqual({ value: expect.objectContaining({ id: 'host-lock-first', tenantId: ACME }) });
+    await repo.remove(ACME, 'host-lock-first');
+  });
+
+  it('rolls back the writes made under a host lock when the work throws', async () => {
+    const repo = createTenantDomainRepository(db);
+    const domain = 'host-lock-rollback.example.net';
+    await expect(repo.withHostLock(domain, 1000, async (domains) => {
+      await domains.insert(ACME, tenantDomainFixture({ id: 'host-lock-rollback', tenantId: ACME, domain }));
+      throw new Error('provider failed');
+    })).rejects.toThrow('provider failed');
+    expect(await repo.findAnyByDomain(domain)).toBeNull();
+  });
+
+  it('lists expired claims of the given providers least recently attempted first and expires each one once', async () => {
+    const repo = createTenantDomainRepository(db);
+    const createdAt = '1970-02-01T00:00:00.000Z';
+    const cutoff = '1970-03-01T00:00:00.000Z';
+    const at = '1970-03-08T00:00:00.000Z';
+    const rows = [
+      tenantDomainFixture({ id: 'retry-tried', tenantId: ACME, domain: 'retry-tried.example.net', provider: 'vercel', createdAt, lastCheckedAt: '1970-03-05T00:00:00.000Z' }),
+      tenantDomainFixture({ id: 'retry-untried', tenantId: GLOBEX, domain: 'retry-untried.example.net', provider: 'vercel', createdAt }),
+      tenantDomainFixture({ id: 'retry-dns', tenantId: ACME, domain: 'retry-dns.example.net', provider: 'dns', ownershipToken: 'retry-proof', createdAt }),
+      tenantDomainFixture({ id: 'retry-verified', tenantId: ACME, domain: 'retry-verified.example.net', createdAt, verified: true, providerVerified: true, verifiedAt: createdAt }),
+      tenantDomainFixture({ id: 'retry-fresh', tenantId: ACME, domain: 'retry-fresh.example.net', provider: 'vercel', createdAt: '1970-03-02T00:00:00.000Z' }),
+    ];
+    for (const row of rows) await repo.insert(row.tenantId, row);
+    const ids = new Set(rows.map((row) => row.id));
+    const mine = (found: TenantDomain[]) => found.filter((row) => ids.has(row.id)).map((row) => row.id);
+
+    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel']))).toEqual(['retry-untried', 'retry-tried']);
+    expect(mine(await repo.expirePending(cutoff, at, 50, ['dns']))).toEqual(['retry-dns']);
+    expect(await repo.expire(ACME, 'retry-untried', cutoff, at)).toBe(false);
+    expect(await repo.expire(GLOBEX, 'retry-untried', cutoff, at)).toBe(true);
+    expect(await repo.expire(GLOBEX, 'retry-untried', cutoff, at)).toBe(false);
+    expect(await repo.expire(ACME, 'retry-verified', cutoff, at)).toBe(false);
+    expect(await repo.expire(ACME, 'retry-fresh', cutoff, at)).toBe(false);
+
+    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel']))).toEqual(['retry-tried']);
+    expect(await db.select().from(tenantDomainEvents).where(inArray(tenantDomainEvents.domain, rows.map((row) => row.domain))))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'domain_expired', tenantId: GLOBEX, domain: 'retry-untried.example.net' }),
+        expect.objectContaining({ kind: 'domain_expired', tenantId: ACME, domain: 'retry-dns.example.net' }),
+      ]));
+    expect(await db.select().from(tenantDomainEvents).where(inArray(tenantDomainEvents.domain, rows.map((row) => row.domain))))
+      .toHaveLength(2);
+    for (const row of rows) await repo.remove(row.tenantId, row.id);
   });
 
   it('inserts, patches, removes and leases custom domains one per tenant', async () => {

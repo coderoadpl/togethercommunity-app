@@ -1,12 +1,9 @@
 import {
   CROSS_BORDER_VAT_DISABLED,
-  OSS_THRESHOLD_PLN_CENTS,
   allocatePaidOrderLineGross,
   appError,
-  countryForVatPrefix,
   crossBorderManualHandling,
   crossBorderVatSettingsSchema,
-  decideOrderVat,
   destinationChoiceBindingEnds,
   effectiveInvoiceBilling,
   err,
@@ -15,26 +12,31 @@ import {
   notFound,
   ok,
   orderLineVatTreatment,
-  orderCountsTowardThreshold,
-  ossThresholdExceeded,
-  supplyKindOf,
   validation,
   warsawCalendarDate,
   type AppError,
   type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
   type InvoiceVatTreatment,
-  type ManualHandlingReason,
-  type OrderDecisionLineInput,
   type OrderLine,
   type OrderListItem,
+  type Result,
+  type TenantSettings,
+} from '#core/domain/index.js';
+import {
+  OSS_THRESHOLD_PLN_CENTS,
+  countryForVatPrefix,
+  decideOrderVat,
+  orderCountsTowardThreshold,
+  ossThresholdExceeded,
+  supplyKindOf,
+  type ManualHandlingReason,
+  type OrderDecisionLineInput,
   type OrderVatDecision,
   type OssThresholdCounter,
   type PendingDecisionReason,
-  type Result,
-  type TenantSettings,
   type ViesConsultation,
-} from '#core/domain/index.js';
+} from '#core/domain/cross-border-vat.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';

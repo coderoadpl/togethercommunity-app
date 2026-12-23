@@ -3,14 +3,16 @@ import { describe, expect, it } from 'vitest';
 import {
   correctionOf,
   renderFa3Invoice,
-  splitGrossByTreatment,
   summarizeFa3Invoice,
   validateFa3Structure,
   type ExchangeRateSnapshot,
   type Fa3InvoiceInput,
   type InvoicePosition,
-  type LineVatTreatment,
 } from '#core/domain/index.js';
+import {
+  splitGrossByTreatment,
+  type LineVatTreatment,
+} from '#core/domain/cross-border-vat.js';
 
 import { createFa3XsdValidator } from './fa3-validator.js';
 

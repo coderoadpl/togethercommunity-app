@@ -13,7 +13,7 @@ import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
 import { BUYER_TIMELINE_ROUTES } from './buyer-timeline.js';
 import { ORDER_CHANGE_ROUTES } from './order-changes.js';
-import { CROSS_BORDER_VAT_ROUTES } from './cross-border-vat.js';
+import { CROSS_BORDER_VAT_ROUTES } from './cross-border-vat-routes.js';
 import { FURGONETKA_ROUTES } from './furgonetka.js';
 
 import { SHIPX_ROUTES } from './shipx.js';

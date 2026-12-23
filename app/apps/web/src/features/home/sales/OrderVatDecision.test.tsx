@@ -3,12 +3,12 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { actions } from '../../../api.js';
-import { en } from '../../../i18n/en.js';
+import { crossBorderEn } from '../../../i18n/cross-border.en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { OrderVatDecisionSummary } from './OrderVatDecision.js';
 
-const copy = en.crossBorder;
+const copy = crossBorderEn;
 const decided = {
   orderId: 'order-1', mode: 'live', status: 'decided', decidedAt: '2027-03-01T10:00:00.000Z', taxYear: 2027, taxPointDate: '2027-03-01',
   buyerCountry: 'DE', deliveryCountry: 'CH', currency: 'EUR', exchangeRate: null,

@@ -5,12 +5,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { CROSS_BORDER_VAT_DISABLED } from '#core/domain/index.js';
 
+import { crossBorderEn } from '../../../i18n/cross-border.en.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { CrossBorderVatSettingsSection } from './CrossBorderVatSettings.js';
 
-const copy = en.crossBorder;
+const copy = crossBorderEn;
 const counter = {
   enabled: true, destinationTaxationChosen: false, ossRegistered: false, taxYear: 2027, currentYearNetPlnCents: 4_200_100,
   previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true, pendingOrders: 2, manualOrders: 3,

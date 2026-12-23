@@ -9,8 +9,8 @@ import {
   type ExchangeRateSnapshot,
   type InvoiceVatTreatment,
   type OrderLine,
-  type ViesConsultation,
 } from '#core/domain/index.js';
+import type { ViesConsultation } from '#core/domain/cross-border-vat.js';
 
 import type { InvoiceExchangeRatePort, OssThresholdTotals, ViesPort } from '../cross-border-ports.js';
 import { EMPTY_THRESHOLD_TOTALS, createOrderVatDecisionsFake } from '../testing/order-vat-decisions-fake.js';

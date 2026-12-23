@@ -2,8 +2,9 @@ import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
-import { crossBorderVatContracts } from '#core/contract/index.js';
-import { orderVatDecisionSchema, type Identity, type OrderVatDecision } from '#core/domain/index.js';
+import { crossBorderVatContracts } from '#core/contract/cross-border-vat.js';
+import { type Identity } from '#core/domain/index.js';
+import { orderVatDecisionSchema, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 import type { InvoiceCrossBorderDeps } from '#core/server/index.js';
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 

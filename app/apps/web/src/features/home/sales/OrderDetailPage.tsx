@@ -2,7 +2,7 @@ import { OfferLines } from '../../../components/ui/OfferLines.js';
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
 import { Alert, AlertTitle, Box, Button, Chip, Link, Stack, Typography, useMediaQuery, useTheme } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   INVOICE_BILLING_DETAILS_INCOMPLETE,
   SALES_LINK_TIME_ZONE,
@@ -40,7 +40,6 @@ import { OrderRefundJob, RefundStatusChip } from './OrderRefundJob.js';
 import { OrderCancelledChip } from './OrderCancelledChip.js';
 import { OrderBillingCorrection } from './OrderBillingCorrection.js';
 import { OrderKsefInvoicePreview } from './OrderKsefInvoicePreview.js';
-import { OrderVatDecisionSummary } from './OrderVatDecision.js';
 import { OrderDeliveryCorrection } from './OrderDeliveryCorrection.js';
 import { OrderFurgonetka } from './OrderFurgonetka.js';
 import { saveShipmentLabel } from './shipment-label-download.js';
@@ -50,6 +49,8 @@ import { OrderPersonalization } from './OrderPersonalization.js';
 import { OffPackingListNote, OrderPaymentCard, OrderStaffRefundHistory, type RefundActionState } from './OrderStaffRefunds.js';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { StaffRefundDialog, newRefundRequestKey } from './StaffRefundDialog.js';
+
+const OrderVatDecisionSummary = lazy(() => import('./OrderVatDecision.js').then((module) => ({ default: module.OrderVatDecisionSummary })));
 
 const OrderSurface = ({ title, inspector, children, action, backTo, state }: { title: string; inspector: boolean; children?: ReactNode; action?: ReactNode; backTo?: ReactNode; state?: Parameters<typeof PanelPage>[0]['state'] }) => {
   if (!inspector) return <PanelPage title={title} width="detail" action={action} backTo={backTo} {...(state === undefined ? {} : { state })}>{children}</PanelPage>;
@@ -445,7 +446,7 @@ export const OrderDetailPage = ({ orderId, inspector = false, onQueueActionCompl
                   {canCheckKsef && invoiceSettings.data?.settings.invoicingProvider === 'ksef' ? (
                     <OrderKsefInvoicePreview orderId={order.id} />
                   ) : null}
-                  {invoiceSettings.data?.settings.crossBorderVat?.enabled === true ? <OrderVatDecisionSummary orderId={order.id} /> : null}
+                  {invoiceSettings.data?.settings.crossBorderVat?.enabled === true ? <Suspense fallback={null}><OrderVatDecisionSummary orderId={order.id} /></Suspense> : null}
                   {canWriteInvoice && !billingIncomplete && detail.data.invoice?.ksef?.state === 'held' ? (
                     <Button variant="contained" disabled={sendInvoice.isPending}
                       onClick={() => setInvoiceConfirmation('send')}>

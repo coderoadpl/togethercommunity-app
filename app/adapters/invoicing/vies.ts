@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import type { ViesConsultation } from '#core/domain/index.js';
+import type { ViesConsultation } from '#core/domain/cross-border-vat.js';
 import type { ViesPort } from '#core/server/index.js';
 
 const VIES_URL = 'https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number';

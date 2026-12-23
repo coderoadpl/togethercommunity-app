@@ -29,7 +29,6 @@ import {
   type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
   type InvoiceCurrency,
-  type OrderVatDecision,
   type BillingData,
   type Fa3InvoiceInput,
   type Invoice,
@@ -41,8 +40,11 @@ import {
   type OrderListItem,
   type InvoicingSource,
   type Result,
-  viesBuyerVatId,
 } from '#core/domain/index.js';
+import {
+  type OrderVatDecision,
+  viesBuyerVatId,
+} from '#core/domain/cross-border-vat.js';
 
 import type { Ctx } from '../context.js';
 import {

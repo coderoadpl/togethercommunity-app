@@ -1,17 +1,18 @@
 import { Alert, Checkbox, FormControl, FormControlLabel, FormLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { CROSS_BORDER_VAT_DISABLED, type CrossBorderVatSettings, type OssThresholdCounter } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, type CrossBorderVatSettings } from '#core/domain/index.js';
+import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
 
 import { actions } from '../../../api.js';
+import { useCrossBorderCopy } from '../../../i18n/cross-border.js';
 import { localizeError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
 
 const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
 
 const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
-  const t = useTranslations();
-  const copy = t.crossBorder;
+  const copy = useCrossBorderCopy();
   const { language } = useLanguage();
   const pln = (cents: number) => formatPrice(cents, 'PLN', language);
   return (
@@ -30,7 +31,7 @@ const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
 
 export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: boolean; stored: CrossBorderVatSettings | null | undefined }) => {
   const t = useTranslations();
-  const copy = t.crossBorder;
+  const copy = useCrossBorderCopy();
   const queryClient = useQueryClient();
   const current = stored ?? CROSS_BORDER_VAT_DISABLED;
   const counter = useQuery({ ...actions.ossThresholdCounter, enabled: current.enabled });

@@ -4,11 +4,13 @@ import {
   billingDataSchema,
   orderBillingDataSchema,
   orderShippingSchema,
+} from '#core/domain/index.js';
+import {
   orderVatDecisionIsDomestic,
   orderVatDecisionSchema,
   viesBuyerVatId,
   type OrderVatDecision,
-} from '#core/domain/index.js';
+} from '#core/domain/cross-border-vat.js';
 import type { OrderVatDecisionRepository, OssThresholdTotals } from '#core/server/index.js';
 
 import type { Db } from './client.js';

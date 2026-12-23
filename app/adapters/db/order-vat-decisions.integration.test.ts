@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { CROSS_BORDER_VAT_DISABLED, OSS_THRESHOLD_PLN_CENTS, ok, orderSchema, type OrderVatDecision } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, ok, orderSchema } from '#core/domain/index.js';
+import { OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 import type { OssThresholdTotals } from '#core/server/index.js';
 
 import { createOrderVatDecisionRepository } from './order-vat-decisions.js';

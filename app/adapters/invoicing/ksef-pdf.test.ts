@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
-import { renderFa3Invoice, splitGrossByTreatment, type Invoice, type InvoicePosition, type KsefInvoiceData, type LineVatTreatment } from '#core/domain/index.js';
+import { renderFa3Invoice, type Invoice, type InvoicePosition, type KsefInvoiceData } from '#core/domain/index.js';
+import { splitGrossByTreatment, type LineVatTreatment } from '#core/domain/cross-border-vat.js';
 
 import { createKsefInvoicePdf, helveticaWidths, ksefVerificationUrl, wrapText } from './ksef-pdf.js';
 

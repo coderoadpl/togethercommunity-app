@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import {
   Box,
   Button,
@@ -22,7 +22,8 @@ import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
-import { CrossBorderVatSettingsSection } from './CrossBorderVatSettings.js';
+
+const CrossBorderVatSettingsSection = lazy(() => import('./CrossBorderVatSettings.js').then((module) => ({ default: module.CrossBorderVatSettingsSection })));
 
 const isExemptionBasisKind = (value: unknown): value is ExemptionBasisKind =>
   value === 'art_113_1' ||
@@ -264,7 +265,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         />
       </FormControl>
       {provider === 'ksef' ? <KsefCredentialsPointer /> : null}
-      {provider === 'ksef' && settings.data !== undefined ? <CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} /> : null}
+      {provider === 'ksef' && settings.data !== undefined ? <Suspense fallback={null}><CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} /></Suspense> : null}
     </SectionCard>
   );
 };

@@ -2,7 +2,8 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { CROSS_BORDER_VAT_DISABLED, ksefInvoiceDataSchema, ok, orderLineSchema, orderSchema, orderVatDecisionSchema, type Identity } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, ksefInvoiceDataSchema, ok, orderLineSchema, orderSchema, type Identity } from '#core/domain/index.js';
+import { orderVatDecisionSchema } from '#core/domain/cross-border-vat.js';
 import { decideStoredOrderVat, summarizeUninvoicedConsumerSales } from '#core/server/index.js';
 
 import { createConsumerSalesRepository } from './consumer-sales.js';

@@ -1,4 +1,5 @@
-import type { OrderListItem, OrderVatDecision } from '#core/domain/index.js';
+import type { OrderListItem } from '#core/domain/index.js';
+import type { OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
 import type { DecisionLockedOrder, OrderVatDecisionRepository, OssThresholdTotals } from '../cross-border-ports.js';
 

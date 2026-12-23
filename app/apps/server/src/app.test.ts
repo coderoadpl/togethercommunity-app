@@ -140,8 +140,10 @@ import {
   type TenantSesSettings,
   type TermsConsent,
   type TenantApiKeyScope,
-  orderVatDecisionSchema,
 } from '#core/domain/index.js';
+import {
+  orderVatDecisionSchema,
+} from '#core/domain/cross-border-vat.js';
 import {
   authorize,
   dispatchAutoInvoiceJobs,

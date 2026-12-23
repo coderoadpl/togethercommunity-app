@@ -1013,7 +1013,9 @@ creation fails; the sender has to be corrected for label creation to succeed
 Each connected environment can have a rotated capability URL for
 `POST /api/webhooks/shipx/:capability`. The URL is bearer-like and must be kept
 private. `GET` and `POST /api/integrations/shipx/webhook` expose or rotate it
-only to a verified owner browser on the canonical workspace origin. Official
+only to a verified owner browser on the workspace's Studio origin. The URL
+itself stays on the canonical workspace origin, whatever the surface
+assignments are, so a registered address keeps working. Official
 InPost ShipX notifications use the documented nested payload and capability
 authentication. Leave the signing secret unset for direct, unsigned ShipX
 notifications. The URL verification GET does not test POST signatures.
@@ -1620,9 +1622,10 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
 
 1. After connecting the account, setting parcel defaults and adding delivery
    rates, open **Studio → Integrations → Carriers → Furgonetka → Tracking
-   notifications** on the verified workspace address. Select the matching
+   notifications** on the workspace's Studio address. Select the matching
    slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
-   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
+   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`
+   on the canonical workspace origin, which surface assignments do not move.
    Treat it as a secret. Do not put it in tickets, chats, or screenshots.
 2. In the matching Furgonetka account, open **Settings → Notifications**.
    Under **Webhook**, paste the URL, select **JSON**, choose the status groups

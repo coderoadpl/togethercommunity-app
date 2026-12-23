@@ -74,3 +74,15 @@ export const SURFACE_SCENARIOS: readonly SurfaceScenario[] = [
   { name: 'one verified domain', origins: (tenantId, routing) => mainDomainSurfaceOrigins(tenantId, ONE_VERIFIED_DOMAIN, routing), host: () => ONE_VERIFIED_DOMAIN },
   { name: 'four surface domains', origins: (tenantId, routing) => fourSurfaceOrigins(tenantId, routing), host: (surface) => FOUR_SURFACE_HOSTS[surface] },
 ];
+
+export const PROVIDER_WEBHOOK_SCENARIOS: readonly SurfaceScenario[] = [
+  ...SURFACE_SCENARIOS,
+  {
+    name: 'four surface domains and a main domain that is not the canonical one',
+    origins: (tenantId, routing) => fourSurfaceOrigins(tenantId, routing, 'www.example.net'),
+    host: (surface) => FOUR_SURFACE_HOSTS[surface],
+  },
+];
+
+export const withoutAssignments = (origins: SurfaceOriginDeps): SurfaceOriginDeps =>
+  surfaceOriginsFixture(origins, origins.tenantDomains);

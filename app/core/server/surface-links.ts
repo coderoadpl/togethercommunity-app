@@ -1,9 +1,9 @@
 import type { TenantDomain } from '#core/domain/index.js';
-import type { SurfaceKey } from '#core/domain/surface-domain.js';
+import { canonicalTenantDomain, type SurfaceKey } from '#core/domain/surface-domain.js';
 
 import type { TenantRepository } from './ports.js';
 import { resolveSurfaceOrigin, surfaceOriginsOf, surfacesServedBy, type SurfaceOriginDeps } from './surface-origin.js';
-import { customDomainOrigin, tenantUrl, type TenantUrlDeps } from './tenant-url.js';
+import { customDomainOrigin, tenantOriginUrl, tenantUrl, type TenantUrlDeps } from './tenant-url.js';
 
 type SurfaceTenant = { id: string; slug: string | null };
 
@@ -45,6 +45,14 @@ export const createSurfaceLinkResolver = (
   const found = await tenants.findById(tenantId);
   const tenant = { id: tenantId, slug: found?.slug ?? null };
   return surface === 'main' ? mainSurfaceOrigin(tenant, surfaceOrigins) : resolveSurfaceOrigin(tenant, surface, surfaceOrigins);
+};
+
+export const createProviderWebhookOriginResolver = (
+  tenants: Pick<TenantRepository, 'findById'>,
+  deps: TenantUrlDeps & Pick<SurfaceOriginDeps, 'tenantDomains'>,
+): ((tenantId: string) => Promise<string>) => async (tenantId) => {
+  const [found, domains] = await Promise.all([tenants.findById(tenantId), deps.tenantDomains.listByTenant(tenantId)]);
+  return tenantOriginUrl({ slug: found?.slug ?? null, customDomain: canonicalTenantDomain(domains)?.domain ?? null }, deps);
 };
 
 export type ServerSurfaceLinks = {

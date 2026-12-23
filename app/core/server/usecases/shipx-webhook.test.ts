@@ -7,9 +7,9 @@ import {
 } from '#core/domain/index.js';
 import type { ShipxConfigSnapshot, StoredShipxSecret } from '../ports.js';
 import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
-import { createSurfaceLinkResolver } from '../surface-links.js';
+import { createProviderWebhookOriginResolver, createSurfaceLinkResolver } from '../surface-links.js';
 import { createScriptedShipxClient, createShipxShipmentRepositoryFake } from '../testing/shipx-fakes.js';
-import { SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
+import { FOUR_SURFACE_HOSTS, PROVIDER_WEBHOOK_SCENARIOS, withoutAssignments } from '../testing/surface-origin-fakes.js';
 import { receiveShipxWebhook, rotateShipxWebhook, type ShipxWebhookDeps } from './shipx.js';
 
 const capability = 'a'.repeat(64);
@@ -79,6 +79,7 @@ const harness = (overrides: Partial<ShipxWebhookDeps> = {}) => {
     tracking,
     limiter: { buckets: { claim: vi.fn(async () => true), purgeExpired: vi.fn(async () => 0) }, clock: { nowIso: () => now } },
     studioOrigin: vi.fn(async () => 'https://workspace.example.org'),
+    webhookOrigin: vi.fn(async () => 'https://workspace.example.org'),
     verifySignature,
     signer: { fingerprint: (value: string) => value },
     hashCapability: (value: string) => `hash:${value}`,
@@ -165,16 +166,22 @@ describe('ShipX webhook address', () => {
   const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
   const tenants = { findById: async (id: string) => ({ id, slug: 'acme', name: 'Acme', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }) };
 
-  it.each(SURFACE_SCENARIOS)('is shown on the Studio origin only with $name', async (scenario) => {
-    const link = createSurfaceLinkResolver(tenants, scenario.origins('workspace', routing));
-    const h = harness({ studioOrigin: (tenantId) => link(tenantId, 'studio') });
+  it.each(PROVIDER_WEBHOOK_SCENARIOS)('is changed from the Studio origin only and keeps the unassigned address with $name', async (scenario) => {
+    const origins = scenario.origins('workspace', routing);
+    const link = createSurfaceLinkResolver(tenants, origins);
+    const assigned = harness({ studioOrigin: (tenantId) => link(tenantId, 'studio'), webhookOrigin: createProviderWebhookOriginResolver(tenants, origins) });
+    const unassigned = harness({ studioOrigin: (tenantId) => link(tenantId, 'studio'), webhookOrigin: createProviderWebhookOriginResolver(tenants, withoutAssignments(origins)) });
     const browserOn = (surface: 'studio' | 'checkout') => {
       const host = scenario.host(surface, 'acme.example.org');
       return { host, origin: `https://${host}`, sessionId: 'session-one' };
     };
     const studio = browserOn('studio');
-    expect(await rotateShipxWebhook({ identity: owner }, studio, 'production', h.deps)).toEqual({ ok: true, value: { url: `${studio.origin}/api/webhooks/shipx/${JSON.stringify(['shipx-tracking-webhook-v1', 'workspace', 'production', organizationId, 'nonce'])}` } });
+    const rotated = await rotateShipxWebhook({ identity: owner }, studio, 'production', assigned.deps);
+    expect(rotated).toEqual(await rotateShipxWebhook({ identity: owner }, studio, 'production', unassigned.deps));
+    if (!rotated.ok || rotated.value.url === null) throw new Error('Expected a ShipX webhook address');
+    expect(rotated.value.url).toMatch(/\/api\/webhooks\/shipx\//);
+    expect(new URL(rotated.value.url).host).not.toBe(FOUR_SURFACE_HOSTS.studio);
     const checkout = browserOn('checkout');
-    if (checkout.host !== studio.host) expect((await rotateShipxWebhook({ identity: owner }, checkout, 'production', h.deps)).ok).toBe(false);
+    if (checkout.host !== studio.host) expect((await rotateShipxWebhook({ identity: owner }, checkout, 'production', assigned.deps)).ok).toBe(false);
   });
 });

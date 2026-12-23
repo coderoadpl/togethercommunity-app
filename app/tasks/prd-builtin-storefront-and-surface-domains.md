@@ -589,9 +589,9 @@ without a moment when it does not answer.
   | Team invitations, staff notifications (`/panel/sales/…`, `/panel/products/…`, `/panel/members`, `/panel/marketing`, `/panel/settings…`), payment-event rejection alerts, the order verification QR address (`/panel/orders/verify/…`, a page for staff), the Furgonetka OAuth redirect address (its callback needs the staff session and returns to `/panel/integrations`) | Studio |
   | "Back to shop", the shop link in buyer e-mails, the offer link of the access-ending subscription e-mail (`offerUrl`), storefront entries in the sitemap | Storefront (the external address when the mode is `external` and one is set; the Member area origin when it is not) |
   | The account e-mail change confirmation link, the order QR image and the sign-in and contact links of purchase e-mails, the sign-in link sent after a purchase, the confirmation link of a marketing consent given at checkout or through the API | Member area |
-  | The ShipX tracking webhook address shown in Studio, the origin the owner's browser must send to change ShipX and Furgonetka settings | Studio |
+  | The origin the owner's browser must send to change ShipX and Furgonetka settings and to show or rotate their tracking webhook addresses | Studio |
   | Sign-in and password reset links requested on an account host (a public host serves no sign-in, FR-17) | The requesting host |
-  | Stripe and e-mail provider webhook addresses | Platform subdomain (unchanged) |
+  | Stripe and e-mail provider webhook addresses, the ShipX and Furgonetka tracking webhook addresses shown in Studio | Unchanged: the platform subdomain for Stripe and e-mail providers; for ShipX and Furgonetka the canonical origin as before, which no assignment moves |
 
   Two rows name an address that is also registered with a provider. When an assignment
   changes the Studio origin, Studio must show the new Furgonetka OAuth redirect address

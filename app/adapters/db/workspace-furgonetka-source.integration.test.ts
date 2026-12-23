@@ -281,6 +281,7 @@ const buildHarness = () => {
     repository: trackingRepo,
     purchase: purchaseDeps,
     limiter: { clock, buckets: { claim: async () => true, purgeExpired: async () => 0 } },
+    webhookOrigin: origin,
   };
   const sourceRepo = createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock);
   const secretRepo = createOrganizationSecretRepository(db);

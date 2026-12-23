@@ -6,8 +6,8 @@ import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, f
 
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
-import { createSurfaceLinkResolver } from '../surface-links.js';
-import { SURFACE_SCENARIOS, surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
+import { createProviderWebhookOriginResolver, createSurfaceLinkResolver } from '../surface-links.js';
+import { FOUR_SURFACE_HOSTS, PROVIDER_WEBHOOK_SCENARIOS, SURFACE_SCENARIOS, surfaceOriginsFixture, withoutAssignments } from '../testing/surface-origin-fakes.js';
 import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, getFurgonetkaSendingCode, getFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
 import { dispatchFurgonetkaTracking, readFurgonetkaWebhook, receiveFurgonetkaWebhook, rotateFurgonetkaWebhook } from './furgonetka-webhook.js';
@@ -522,7 +522,7 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   };
   const allowed = vi.fn(async () => true);
   const deps = { purchase: { ...h.purchase, settings: { ...h.purchase.settings, randomState: h.deps.settings.randomState } }, repository,
-    limiter: { clock: h.purchase.clock, buckets: { claim: allowed, purgeExpired: async () => 0 } } };
+    limiter: { clock: h.purchase.clock, buckets: { claim: allowed, purgeExpired: async () => 0 } }, webhookOrigin: async () => browser.origin };
   const prefix = '/api/webhooks/furgonetka/';
   const getToken = (url: string | null) => url?.split('/').at(-1) ?? '';
   expect(value(await readFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps))).toEqual({ url: null });
@@ -551,6 +551,37 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))
     .toMatchObject({ ok: false, error: { code: 'rate_limited' } });
   expect(body).not.toHaveBeenCalled();
+});
+
+it.each(PROVIDER_WEBHOOK_SCENARIOS)('keeps the unassigned tracking webhook address with $name', async (scenario) => {
+  const h = await setupPurchase();
+  const connected = await h.purchase.settings.store.read('tenant-one', sandbox);
+  if (connected === null) throw new Error('Expected Furgonetka connection');
+  const binding = { slot: sandbox, companyId: 42, generation: connected.connection.generation };
+  const repository: FurgonetkaTrackingRepository = {
+    readWebhook: async () => ({ ...binding, nonce: null, hash: null }),
+    rotateWebhook: async () => 'rotated' as const,
+    findWebhook: async () => null,
+    enqueue: async () => undefined,
+    listDue: async () => [],
+    settle: async () => undefined,
+  };
+  const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+  const tenants = { findById: async (id: string) => ({ id, slug: 'tenant-one', name: 'Tenant', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }) };
+  const origins = scenario.origins('tenant-one', routing);
+  const link = createSurfaceLinkResolver(tenants, origins);
+  const host = scenario.host('studio', 'tenant-one.example.org');
+  const studio = { host, origin: `https://${host}`, sessionId: browser.sessionId };
+  const rotate = async (webhookOrigin: (tenantId: string) => Promise<string>) => value(await rotateFurgonetkaWebhook(ctx, studio, sandbox, '/api/webhooks/furgonetka/', {
+    purchase: { ...h.purchase, settings: { ...h.purchase.settings, studioOrigin: (tenantId) => link(tenantId, 'studio'), randomState: () => 'nonce-one' } },
+    repository,
+    limiter: { clock: h.purchase.clock, buckets: { claim: async () => true, purgeExpired: async () => 0 } },
+    webhookOrigin,
+  }));
+  const assigned = await rotate(createProviderWebhookOriginResolver(tenants, origins));
+  expect(assigned).toEqual(await rotate(createProviderWebhookOriginResolver(tenants, withoutAssignments(origins))));
+  expect(assigned.url).toMatch(/\/api\/webhooks\/furgonetka\/[a-f0-9]{64}$/);
+  expect(new URL(assigned.url ?? '').host).not.toBe(FOUR_SURFACE_HOSTS.studio);
 });
 
 it.each(['queued', 'ordered', 'cancelled', null] as const)('reconciles an existing draft in state %s without submitting a charge', async (state) => {

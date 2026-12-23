@@ -100,7 +100,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   const webhook = {
     shipx: { real: real.client, fake: fake.client }, shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings),
     shipxShipments: shipments.repository, secretCrypto, tracking, dispatchCarrier, clock,
-    orderDetails: { findById: async () => stored }, studioOrigin: async () => 'https://workspace.example.org',
+    orderDetails: { findById: async () => stored }, studioOrigin: async () => 'https://workspace.example.org', webhookOrigin: async () => 'https://workspace.example.org',
     signer: { fingerprint: () => 'a'.repeat(64) }, hashCapability: () => 'hash', randomState: () => 'nonce',
     limiter: { clock, buckets: { claim: vi.fn(async () => true), purgeExpired: async () => 0 } }, verifySignature: () => false,
   };

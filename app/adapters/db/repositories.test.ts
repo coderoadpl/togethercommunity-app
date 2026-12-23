@@ -1807,6 +1807,21 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     for (const row of rows) await repo.remove(row.tenantId, row.id);
   });
 
+  it('leaves an old unverified subdomain row of the same name in place when another workspace adds it', async () => {
+    const repo = createTenantDomainRepository(db);
+    const domain = 'subdomain-holder.example.net';
+    const subdomain = tenantDomainFixture({ id: 'subdomain-holder', tenantId: ACME, domain, kind: 'subdomain', createdAt: '2026-08-01T00:00:00.000Z' });
+    expect(await repo.insert(ACME, subdomain)).toMatchObject({ id: subdomain.id, kind: 'subdomain', verified: false });
+    const claimant = tenantDomainFixture({
+      id: 'subdomain-claimant', tenantId: GLOBEX, domain, provider: 'dns', ownershipToken: 'claimant-token',
+      createdAt: '2026-08-09T00:00:00.000Z',
+    });
+    expect(await repo.insert(GLOBEX, claimant)).toBeNull();
+    expect(await repo.findAnyByDomain(domain)).toMatchObject({ id: subdomain.id, tenantId: ACME, kind: 'subdomain' });
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, domain))).toEqual([]);
+    await repo.remove(ACME, subdomain.id);
+  });
+
   it('inserts, patches, removes and leases custom domains one per tenant', async () => {
     const repo = createTenantDomainRepository(db);
     const events = createTenantDomainEventRepository(db);

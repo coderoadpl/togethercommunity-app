@@ -604,6 +604,10 @@ Check each point with the accountant before turning the switch on:
     that later decision (the threshold state before or after it, or which sale
     crosses the threshold). Its amount still counts for every later-positioned
     sale decided afterwards, and the earlier final decision stays as stored.
+    The check compares only with final decisions of the same workspace and
+    mode whose tax point date (the Warsaw calendar date of payment, or of the
+    order when no payment time is stored) falls in the same calendar year as
+    this sale, so a later-positioned sale of the next year is never looked at.
 26. Each line of a decided order resolves its Polish rate on its own: its own
     product rate or exemption, else the workspace invoice VAT setting, else
     manual handling with that line counted gross toward the threshold.

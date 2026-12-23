@@ -18,7 +18,13 @@ export const normalizeDatabaseConnectionString = (connectionString: string): str
 export const createDb = (
   driver: DbDriver,
   connectionString: string,
-  options?: { connectionTimeoutMillis?: number; idleTimeoutMillis?: number; max?: number },
+  options?: {
+    connectionTimeoutMillis?: number;
+    idleTimeoutMillis?: number;
+    max?: number;
+    statement_timeout?: number;
+    query_timeout?: number;
+  },
 ): Db => {
   const normalizedConnectionString = normalizeDatabaseConnectionString(connectionString);
   switch (driver) {

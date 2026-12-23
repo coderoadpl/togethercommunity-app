@@ -8,6 +8,11 @@ export const MAX_CUSTOM_DOMAINS_PER_TENANT = 3;
 export const CUSTOM_DOMAIN_ADDS_PER_HOUR = 10;
 export const CUSTOM_DOMAIN_CHECKS_PER_HOUR = 60;
 
+export const certificateAdmissionNameSchema = z.object({
+  kind: z.enum(['workspace', 'domain']),
+  name: z.string(),
+});
+
 export const dnsRecordSchema = z.object({
   type: z.enum(['CNAME', 'TXT', 'A']),
   name: z.string().min(1),

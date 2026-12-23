@@ -28,3 +28,15 @@ export const signInClientListQuerySchema = listSignInClientsInputSchema.extend({
 export const signInClientDisableBodySchema = z.object({}).strict();
 
 export const signInClientDisableOutputSchema = z.object({ client: signInClientPublicSchema }).strict();
+
+export const SIGN_IN_CLIENT_ACTIVATION_ROUTES = {
+  signInClientActivationRequest: { method: 'POST', path: '/api/sign-in-clients/:id/activation-request' },
+  signInClientActivationCheck: { method: 'POST', path: '/api/sign-in-clients/:id/activation-check' },
+} as const;
+
+export const PLATFORM_SIGN_IN_CLIENT_ROUTES = {
+  platformSignInClientsPending: { method: 'GET', path: '/api/platform/sign-in-clients/pending' },
+  platformSignInClientAttestHost: { method: 'POST', path: '/api/platform/sign-in-clients/:id/attest-host' },
+  platformSignInClientApprove: { method: 'POST', path: '/api/platform/sign-in-clients/:id/approve' },
+  platformSignInClientReject: { method: 'POST', path: '/api/platform/sign-in-clients/:id/reject' },
+} as const;

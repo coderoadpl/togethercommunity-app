@@ -96,9 +96,21 @@ const HTTP_IMPORT_BANS = ['axios', 'ky', 'got'].map((name) => ({ name, message: 
 const CLIENT_CONSTRUCTION_BANS = [
   {
     name: '#core/client/index.js',
-    importNames: ['createApiClient'],
+    importNames: ['createApiClient', 'request'],
     message:
-      'createApiClient is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/http.js',
+    importNames: ['createApiClient', 'request'],
+    message:
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/sign-in-clients.js',
+    importNames: ['createSignInClientApi'],
+    message:
+      'createSignInClientApi is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
   },
   {
     name: '#adapters/auth/client-adapter.js',
@@ -143,6 +155,7 @@ const ISLAND_CORE_PORTABILITY_PATTERN = {
   message:
     'Island cores are portable and DOM-free: inject web dependencies outside core instead of using parent-relative imports.',
 };
+const AUTH_ADAPTER_EXTERNALS = ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'jose', 'node:crypto', 'pg', 'zod'];
 
 /**
  * Layer boundaries (PRD §3.2). `boundaries/element-types` denies everything by
@@ -599,7 +612,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'zod'],
+              allow: AUTH_ADAPTER_EXTERNALS,
             },
             {
               from: ['adapter-crypto'],
@@ -865,7 +878,33 @@ export default tseslint.config(
     },
   },
   {
+    files: ['adapters/auth/host-control-dns.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-auth'], allow: [...AUTH_ADAPTER_EXTERNALS, 'node:dns'] }],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/auth/**/*.test.{ts,tsx}'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-auth'], allow: [...AUTH_ADAPTER_EXTERNALS, 'vitest'] }],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/create-auth.ts'],
     rules: {
       'boundaries/external': [
         'error',
@@ -875,7 +914,7 @@ export default tseslint.config(
           rules: [
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'vitest', 'zod'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
             },
           ],
         },
@@ -924,6 +963,32 @@ export default tseslint.config(
             { from: ['adapter-notifications'], allow: ['vitest'] },
             { from: ['adapter-qr'], allow: ['qrcode', 'vitest'] },
           ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/notifications/apns.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-notifications'], allow: ['node:crypto', 'node:http2'] }],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/notifications/apns.test.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-notifications'], allow: ['node:crypto', 'node:http2', 'vitest'] }],
         },
       ],
     },
@@ -1141,6 +1206,24 @@ export default tseslint.config(
         ...QUERY_HOOK_BANS,
         NEW_QUERY_CLIENT_BAN,
         QUERY_KEY_BAN,
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/features/checkout/InlineStripePayment.tsx'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['web-features'],
+              allow: ['@mui/material', '@stripe/react-stripe-js', '@stripe/stripe-js', 'react'],
+            },
+          ],
+        },
       ],
     },
   },

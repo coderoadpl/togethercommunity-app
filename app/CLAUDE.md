@@ -24,7 +24,7 @@ Before proposing or adding a shop or e-commerce feature, read
 
 Before building per-surface domains, host isolation or the built-in storefront,
 read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
-decisions D1–D11 of the
+decisions D1–D11 and the proposed D12 of the
 [PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
 separately deployed storefronts with the Phase 6 closure criterion, and the
 questions still open. The owner approves it on the pull request that promotes
@@ -159,6 +159,55 @@ site can answer. The platform owns the prefixes, never the keys: keys stay
 workspace data and `link` is not a reserved redirect root. Adding a forwarded
 prefix needs a dated owner decision here.
 
+### Storefront forwarded paths (2026-12-22, proposed for owner approval at promotion)
+
+Under the owner's implementation instruction of 2026-12-22, T-20 proceeds on
+an integration branch with `/shop`, `/p` and `/cart` (each exact path and its
+subtree), and the exact file `/brand.css`, forwarded to the server. The roots
+`shop`, `p` and `cart` are reserved against new manual and imported redirects.
+Existing rows keep answering until removed; Studio marks them as reserved-path
+conflicts and still permits retargeting and deletion under the existing lock rules.
+An unlocked imported row may be repeated or retargeted with the same import
+identity and normalized source, but never recreated or moved to a reserved source.
+
+On the static edge, `/` still serves the static web-app document: the filesystem
+has precedence over rewrites. A root rewrite alone cannot route a dedicated
+Storefront host to the server. T-22 must settle that host's root mechanism before
+implementing the catalogue at `/` (D5 and FR-25), without a `/` to `/shop` redirect
+that would loop with `/shop` to `/`. No root-routing mechanism is added in T-20.
+Caddy already proxies every path, including `/`, to Node; its rules are
+regenerated from `vercel.json`.
+
+This proposal also covers FR-11, implemented by T-19 in
+`core/server/checkout-return-origins.ts`: the accepted checkout return origins
+are the listed `checkoutReturnOrigins` plus the workspace's own Storefront and
+Checkout origins (as `resolveSurfaceOrigin` resolves them) and, only while the
+storefront setting is `external`, its saved external address. Only `https`
+origins are kept. The external address is saved only by the workspace owner
+(`tenant:settings:write` is owner-only, and the shop-management-key settings patch
+does not include `storefront`); on save it must be an `https` origin without a
+port, IP address or local host name, and is refused when it is on the platform
+domain or registered to another workspace, verified or not. On read it is
+dropped once another workspace registers its host. `/offer/<slug>` honours
+`return` on these workspace origins and on its own cancel return address's
+origin, not on the listed origins. Risk proposed for acceptance: the additional
+forwarded browser paths execute server code; old redirect rows retain ownership
+until removed; and every workspace now publishes (in the public payment
+configuration) and accepts its own Storefront and Checkout origins, and in
+`external` mode its saved external address, as checkout return origins without a
+separate opt-in, outside the five-entry limit of the listed origins.
+
+Approval requires the repository owner's personal approving review on the later
+promotion pull request to `main`. Integration merge, AI review and passing checks
+are not owner approval. Until that review, this decision remains proposed.
+Revert: remove the T-20 forwarding and new reservations together,
+regenerate Caddy, and restore the preceding Studio presentation; do not delete
+stored redirects. Reverting FR-11 separately means making
+`workspaceReturnOrigins` return no origins, so checkout and the public payment
+configuration fall back to the listed origins and `/offer/<slug>` again honours
+`return` only on its own cancel return address's origin; the stored storefront
+setting stays.
+
 Checkout analytics (owner decision 2026-10-14, approved and implemented): a
 workspace owner may
 configure a Google Analytics 4 measurement id, a Meta Pixel id and a
@@ -224,6 +273,30 @@ keep only the current workspace's staff and test-mode purchases away from the
 script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
+
+Inline Stripe payment form (owner decision 2026-12-22): this amends the
+statements above about foreign code on checkout form documents. The owner
+authorised one more security remediation round covering all outstanding review
+findings of the inline Stripe checkout, and extending the content security
+policy by the minimum required Stripe origins, only on checkout form documents,
+with full-document navigation on exit. The checkout form documents (the same
+three kinds as in the parcel-locker amendment) may additionally allow
+`https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
+`https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`; no
+other directive and no other document changes, and the server middleware, the
+static hosting headers and the generated edge routes list them for those
+documents only, with regression tests asserting that other documents do not.
+Load conditions: the inline form is off unless the deployment sets
+`STRIPE_ELEMENTS_ENABLED=true`, which server environment validation refuses in
+production, and the workspace has saved a verified publishable key; hosted
+Stripe Checkout stays the default and the fallback. Exit rule: once Stripe.js
+has been requested, leaving the document uses a full document navigation (no
+in-app router transition). This decision does not authorise a merge to `main`,
+a production deployment or live payments. Residual risk for the owner's review
+before any production enablement: Stripe.js runs on buyer checkout documents
+under the same base-domain session cookie exposure as the parcel-locker map
+above.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See
@@ -293,6 +366,19 @@ session operations, as described in [Sign-in clients](docs/sign-in-clients.md).
 This scope decision is not approval of any commit, merge, or deployment. It does
 not authorize live credential issuance, host-control claims, activation, or use
 of the client credential for authentication.
+
+OIDC provider ([owner decision of 2026-12-17 for PR #633](https://github.com/coderoadpl/togethercommunity-app/pull/633#issuecomment-7812455628)):
+the approved scope is the dormant provider, client activation with host-control
+domain proof, the platform approval queue and client-secret authentication at
+the token endpoint, as described in [OIDC provider](docs/oidc-provider.md). Everything is behind
+`OIDC_PROVIDER=disabled`, the default, which answers 404 on every OAuth route.
+Risk accepted by the owner: the release carries a new identity-provider
+credential surface (authorization, token and userinfo routes that sign ID
+tokens for Together accounts) and the `platform:sign-in-client:activate`
+capability, both unreachable while the provider stays disabled. This scope
+decision is not approval of any deployment. It does not authorize enabling the
+provider in any deployment, issuing live client credentials or activating a
+client; each needs the owner's separate dated decision recorded here.
 
 Staging purchase run (proposed): only the repository owner's personal approving
 review on PR #548 for the exact proposed head commit can approve this decision.

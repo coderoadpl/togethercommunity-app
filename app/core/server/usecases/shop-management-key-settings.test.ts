@@ -165,6 +165,20 @@ describe('shop management key settings allow-list', () => {
     expect(h.writes).toEqual([]);
   });
 
+  it('refuses a key ctx the storefront setting even with the settings write scope', async () => {
+    expect(Object.keys(SHOP_MANAGEMENT_KEY_SETTINGS_FIELDS)).not.toContain('storefront');
+    expect(shopManagementKeyMayWriteSetting('storefront')).toBe(false);
+    const h = harness();
+    const storefront = { mode: 'external' as const, externalOrigin: 'https://shop.example.test' };
+    expect(await updateTenantSettings(keyCtx, { storefront }, h.deps, {
+      shopManagementKeyGrant: { operation: 'shop-settings:update', fields: ['storefront'] },
+    })).toMatchObject(forbidden);
+    expect(await updateTenantSettings(keyCtx, { name: 'Renamed', storefront }, h.deps, {
+      shopManagementKeyGrant: { operation: 'shop-settings:update', fields: ['name'] },
+    })).toMatchObject(forbidden);
+    expect(h.writes).toEqual([]);
+  });
+
   it('refuses a key ctx the checkout return origins even with the settings write scope', async () => {
     expect(Object.keys(SHOP_MANAGEMENT_KEY_SETTINGS_FIELDS)).not.toContain('checkoutReturnOrigins');
     expect(shopManagementKeyMayWriteSetting('checkoutReturnOrigins')).toBe(false);

@@ -24,8 +24,8 @@ import {
   type TenantSesSettings,
 } from '#core/domain/index.js';
 
-import { createTenantOriginResolver, resolveTenantOrigin } from '../tenant-url.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { createSurfaceLinkResolver, surfaceUrl } from '../surface-links.js';
+import { SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
 import {
   FakeEmailHmac,
   FakeSesMarketingSender,
@@ -148,6 +148,8 @@ const campaign = (overrides: Partial<Campaign> = {}): Campaign => ({
   lockedUntil: null, lockedBy: null, errorCount: 0, pausedReason: null, audienceNameSnapshot: 'All',
   consentLabelSnapshot: version.label, startedAt: NOW, finishedAt: null, createdAt: NOW, ...overrides,
 });
+
+const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
 
 const memberLanguages = new Map<string, Language>();
 
@@ -2055,18 +2057,13 @@ describe('marketing e-mail use-case integration', () => {
     });
   });
 
-  it.each(['campaign', 'batch', 'self-test'] as const)('resolves the unsubscribe origin once for the sending tenant (%s)', async (kind) => {
+  it.each((['campaign', 'batch', 'self-test'] as const).flatMap((kind) => SURFACE_SCENARIOS.map((scenario) => ({ kind, scenario }))))(
+    'resolves the member unsubscribe origin once for the sending tenant ($kind, $scenario.name)', async ({ kind, scenario }) => {
     const emails = ['one@example.test', 'two@example.test'];
     const deps = await setup(emails);
-    const tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'courses.example.org', verified: true }),
-      tenantDomainFixture({ id: 'domain-2', tenantId: 'tenant-2', domain: 'other.example.org', verified: true }),
-    ]);
-    const origin = createTenantOriginResolver({
-      tenants: deps.tenants, tenantDomains,
-      appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false,
-    });
-    const unsubscribeBaseUrl = vi.fn(async (tenantId: string) => `${await origin(tenantId)}/u`);
+    const acme = { id: 'tenant-1', slug: 'acme', name: 'Acme', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 };
+    const link = createSurfaceLinkResolver({ findById: async () => acme }, scenario.origins('tenant-1', routing));
+    const unsubscribeBaseUrl = vi.fn(async (tenantId: string) => `${await link(tenantId, 'member')}/u`);
     deps.unsubscribeBaseUrl = unsubscribeBaseUrl;
     const result = kind === 'self-test'
       ? await testSendCampaignToSelf(ctx, { campaignId: 'campaign-1' }, withWorkspaceEmailTransport(deps))
@@ -2080,28 +2077,24 @@ describe('marketing e-mail use-case integration', () => {
     expect(result.ok).toBe(true);
     expect(unsubscribeBaseUrl).toHaveBeenCalledExactlyOnceWith('tenant-1');
     expect(deps.ses.sent).toHaveLength(kind === 'self-test' ? 1 : 2);
+    const unsubscribe = `https://${scenario.host('member', 'acme.example.org')}/u/`;
     for (const sent of deps.ses.sent) {
-      expect(sent.headers['List-Unsubscribe']).toContain('https://courses.example.org/u/');
-      expect(sent.html).toContain('https://courses.example.org/u/');
+      expect(sent.headers['List-Unsubscribe']).toContain(unsubscribe);
+      expect(sent.html).toContain(unsubscribe);
     }
   });
 
-  it('builds double opt-in confirmation links from a canonical fallback', async () => {
+  it.each(SURFACE_SCENARIOS)('builds double opt-in confirmation links on the member surface with $name', async (scenario) => {
     const deps = await setup([]);
-    const origin = await resolveTenantOrigin({ id: 'tenant-1', slug: 'acme' }, {
-      tenantDomains: createInMemoryTenantDomainRepository([
-        tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'courses.example.org', verified: true }),
-      ]),
-      appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false,
-    });
+    const confirmationBaseUrl = await surfaceUrl({ id: 'tenant-1', slug: 'acme' }, 'member', '/marketing/confirm', scenario.origins('tenant-1', routing));
     const result = await recordMarketingConsent(ctx, {
       email: 'new@example.test', memberId: null, definitionId: definition.id,
       evidence: { collectedAt: NOW, proofRef: 'form-1' }, source: 'api',
-      confirmationBaseUrl: `${origin}/marketing/confirm`,
+      confirmationBaseUrl,
     }, deps);
     expect(result.ok).toBe(true);
     expect(deps.outbox.items[0]?.payload).toMatchObject({
-      confirmationUrl: `https://courses.example.org/marketing/confirm/${deps.confirmations.rows[0]?.token}`,
+      confirmationUrl: `https://${scenario.host('member', 'acme.example.org')}/marketing/confirm/${deps.confirmations.rows[0]?.token}`,
     });
   });
 

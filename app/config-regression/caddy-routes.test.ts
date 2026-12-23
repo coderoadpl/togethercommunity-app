@@ -174,6 +174,25 @@ describe('generated Caddy routes', () => {
     expect(Object.fromEntries(response.headers)).toEqual({});
   });
 
+  it.each(['/', '/shop', '/shop/missing', '/p', '/p/old-product', '/cart', '/cart/missing', '/brand.css'])('leaves %s on the Node upstream without a SPA rewrite and preserves its security policy', (path) => {
+    const response = routeRequest(path, { 'Content-Security-Policy': upstreamPolicy, 'Cache-Control': 'no-store' });
+    expect(response.rewrite).toBeUndefined();
+    expect(response.headers.get('Content-Security-Policy')).toBe(upstreamPolicy);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it.each([
+    ['/api/public/assets/product-cover/00000000-0000-4000-8000-000000000001.png', 'cross-origin'],
+    ['/api/health', 'same-origin'],
+    ['/api/public/offer', 'same-origin'],
+  ])('preserves the upstream resource policy on %s', (path, policy) => {
+    const response = routeRequest(path, { 'Cross-Origin-Resource-Policy': policy });
+
+    expect(response.rewrite).toBeUndefined();
+    expect(Object.fromEntries(response.headers)).toEqual({ 'cross-origin-resource-policy': policy });
+    expect(Object.fromEntries(routeRequest(path).headers)).toEqual({});
+  });
+
   it('sets the immutable asset cache policy only when the upstream has no cache policy', () => {
     const path = '/assets/main-123.js';
     const response = routeRequest(path);

@@ -1,4 +1,4 @@
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { mainDomainSurfaceOrigins, SURFACE_SCENARIOS } from '../testing/surface-origin-fakes.js';
 import { probeStripePermissions } from './probe-stripe-permissions.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -350,7 +350,8 @@ describe('probeStripePermissions', () => {
     memberLanguage: null, memberVideoAutoplay: false,
   };
 
-  const harness = (checks: StripePermissionCheck[] = []) => {
+  const routing = { appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false };
+  const harness = (checks: StripePermissionCheck[] = [], surfaceOrigins = mainDomainSurfaceOrigins('tenant-1', 'learn.example.test', routing)) => {
     const probe = vi.fn<NonNullable<PaymentProvider['probeStripePermissions']>>(async () => ok(checks));
     const payment: PaymentProvider = {
       probeStripePermissions: probe,
@@ -366,10 +367,7 @@ describe('probeStripePermissions', () => {
         name: 'Studio', billingPortalUrl: null, bunnyStreamLibraryId: null, logoUrl: '/logo.png', faviconUrl: '/favicon.png', accentColor: '#112233',
         checkoutAppearance: { displayName: 'Store', backgroundColor: '#ffffff' },
       }) },
-      appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false,
-      tenantDomains: createInMemoryTenantDomainRepository([
-        tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'learn.example.test', verified: true }),
-      ]),
+      surfaceOrigins,
     } };
   };
 
@@ -384,6 +382,15 @@ describe('probeStripePermissions', () => {
       checkoutBranding: { displayName: 'Store', logoUrl: 'https://learn.example.test/logo.png',
         iconUrl: 'https://learn.example.test/favicon.png', buttonColor: '#112233', backgroundColor: '#ffffff' },
     });
+  });
+
+  it.each(SURFACE_SCENARIOS)('probes with the checkout origin and checkout branding with $name', async (scenario) => {
+    const h = harness([], scenario.origins('tenant-1', routing));
+    expect(await probeStripePermissions({ identity }, { mode: 'live' }, h.deps)).toMatchObject({ ok: true });
+    const origin = `https://${scenario.host('checkout', 'acme.example.test')}`;
+    expect(h.probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      origin, checkoutBranding: expect.objectContaining({ logoUrl: `${origin}/logo.png`, iconUrl: `${origin}/favicon.png` }),
+    }));
   });
 
   it.each(['missing', 'error'] as const)('makes allOk false for a %s check', async (status) => {
@@ -405,4 +412,31 @@ describe('probeStripePermissions', () => {
     expect(await probeStripePermissions({ identity }, { mode: 'live' }, h.deps))
       .toEqual(err(integrationUnavailable('The restricted key is not configured')));
   });
+});
+
+it('does not trust same-mode prefixes, and clears the previous pair on restricted-only rotation', async () => {
+  const h = harness(payment(async () => ok({ webhookEndpointId: 'we_created', webhookSecret: 'whsec_created' })));
+  const ctx = { identity: identity('owner') };
+  const pair = { restrictedKey: 'rk_live_example', publishableKey: 'pk_live_example' };
+  h.deps.stripeElementsEnabled = true;
+  h.deps.payment.verifyStripeKeyPair = async () => err(integrationUnavailable('Different accounts'));
+  expect(await configureStripe(ctx, pair, h.deps)).toMatchObject({ ok: false });
+  expect(h.rows).toHaveLength(0);
+  h.deps.payment.verifyStripeKeyPair = async () => ok(true as const);
+  expect(await configureStripe(ctx, pair, h.deps)).toMatchObject({ ok: true });
+  expect(h.rows.some(({ key }) => key === 'stripe.publishableKey')).toBe(true);
+  expect(await configureStripe(ctx, { restrictedKey: 'rk_live_rotated' }, h.deps)).toMatchObject({ ok: true });
+  expect(h.rows.some(({ key }) => key === 'stripe.publishableKey')).toBe(false);
+});
+
+it('keeps the previous key pair whole when a restricted-only rotation fails to store', async () => {
+  const h = harness(payment(async () => ok({ webhookEndpointId: 'we_created', webhookSecret: 'whsec_created' })));
+  const ctx = { identity: identity('owner') };
+  h.deps.stripeElementsEnabled = true;
+  h.deps.payment.verifyStripeKeyPair = async () => ok(true as const);
+  expect(await configureStripe(ctx, { restrictedKey: 'rk_live_example', publishableKey: 'pk_live_example' }, h.deps)).toMatchObject({ ok: true });
+  const paired = structuredClone(h.rows);
+  h.failNextBatchAt(1);
+  await expect(configureStripe(ctx, { restrictedKey: 'rk_live_rotated' }, h.deps)).rejects.toThrow('tenant secret batch failed at 1');
+  expect(h.rows).toEqual(paired);
 });

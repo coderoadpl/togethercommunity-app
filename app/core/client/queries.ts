@@ -19,6 +19,8 @@ import type {
 import type {
   MarkLessonEditionInput, UnmarkLessonEditionInput,
   AccountSessionRevokeInput,
+  AccountEmailChangeConfirmInput,
+  AccountEmailChangeRequestInput,
   CourseCreateInput,
   ApiKeyCreateInput,
   ApiKeyImportAuditQuery,
@@ -26,6 +28,7 @@ import type {
   AuthResolveRequest,
   CheckoutCartSessionRequest,
   CheckoutSessionRequest,
+  CheckoutInlineRetireRequest,
   ContentVersionRestoreInput,
   CouponCartCheckoutValidationRequest,
   CouponCheckoutValidationRequest,
@@ -62,6 +65,7 @@ import type {
   ImpersonationStartRequest,
   TenantAuditEventsQueryInput,
   MemberBanInput,
+  MemberEmailReassignmentInput,
   MemberCreateInput,
   MemberRemoveInput,
   MemberErasureRequestCreateInput,
@@ -709,11 +713,15 @@ export const publicCheckoutSessionStatusQuery = (api: ApiClient, sessionId: stri
     call: ({ signal }) => api.publicCheckoutSessionStatus(sessionId, signal, locale),
   });
 
+const PAYMENT_CONFIG_KEY = ['payment-config'] as const;
+
 export const publicPaymentConfigQuery = (api: ApiClient) =>
   defineQuery({
-    queryKey: ['payment-config'] as const,
+    queryKey: PAYMENT_CONFIG_KEY,
     call: ({ signal }) => api.publicPaymentConfig(signal),
   });
+
+export const publicPaymentConfigInvalidates = () => ({ queryKey: PAYMENT_CONFIG_KEY });
 
 export const publicParcelLockerQuery = (api: ApiClient, code: string) =>
   defineQuery({
@@ -733,10 +741,29 @@ export const stripeTestSessionMutation = (api: ApiClient) =>
     call: (input: { enabled: boolean }) => api.setStripeTestSession(input),
   });
 
+export const checkoutTestTokenMintMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-mint'] as const,
+    call: (input: { productId: string }) => api.mintCheckoutTestToken(input),
+  });
+
+export const checkoutTestTokenRedeemMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-redeem'] as const,
+    call: (input: { token: string }) => api.redeemCheckoutTestToken(input),
+  });
+
 export const createCheckoutSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['checkout-session'] as const,
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
+  });
+
+export const retireInlineCheckoutMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-session', 'inline-retire'] as const,
+    call: (input: CheckoutInlineRetireRequest) => api.retireInlineCheckout(input),
+    retry: false,
   });
 
 export const lookupCheckoutBillingMutation = (api: ApiClient) =>
@@ -1151,6 +1178,18 @@ export const revokeOtherAccountSessionsMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...accountSessionsKey, 'revoke-others'],
     call: () => api.revokeOtherAccountSessions(),
+  });
+
+export const requestAccountEmailChangeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['account-email-change', 'request'],
+    call: (input: AccountEmailChangeRequestInput) => api.requestAccountEmailChange(input),
+  });
+
+export const confirmAccountEmailChangeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['account-email-change', 'confirm'],
+    call: (input: AccountEmailChangeConfirmInput) => api.confirmAccountEmailChange(input),
   });
 
 export const myErasureRequestQuery = (api: ApiClient) =>
@@ -2037,6 +2076,9 @@ export const tenantSettingsQuery = (api: ApiClient) =>
     call: ({ signal }) => api.getTenantSettings(signal),
   });
 
+export const publicSurfacesQuery = (api: ApiClient) =>
+  defineQuery({ queryKey: ['public-surfaces'], call: ({ signal }) => api.publicSurfaces(signal) });
+
 export const tenantRoutingQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: tenantRoutingScopes.all(),
@@ -2197,6 +2239,18 @@ export const setMemberBannedMutation = (api: ApiClient) =>
     call: (input: MemberBanInput) => api.setMemberBanned(input),
   });
 
+export const changeMemberEmailMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'email-change'],
+    call: (input: MemberEmailReassignmentInput) => api.changeMemberEmail(input),
+  });
+
+export const transferMemberAccessMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'access-transfer'],
+    call: (input: MemberEmailReassignmentInput) => api.transferMemberAccess(input),
+  });
+
 export const memberGrantsInvalidates = (memberId: string) => ({ queryKey: membersScopes.grants(memberId) });
 
 export const memberLearningSummaryInvalidates = (memberId: string) => ({
@@ -2271,6 +2325,12 @@ export const changePasswordMutation = (
   defineMutation({
     mutationKey: [...authScopes.all(), 'change-password'],
     call: (input) => auth.changePassword(input),
+  });
+
+export const verifyPasswordMutation = (auth: AuthClientPort) =>
+  defineMutation({
+    mutationKey: [...authScopes.all(), 'verify-password'],
+    call: (input: { password: string }) => auth.verifyPassword(input.password),
   });
 
 export const signOutMutation = (auth: AuthClientPort): MutationDescriptor<void, void> =>

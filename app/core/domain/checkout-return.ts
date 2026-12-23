@@ -20,7 +20,7 @@ const parseUrl = (value: string): URL | null => {
   }
 };
 
-const normalizeCheckoutReturnOrigin = (value: string): string | null => {
+export const normalizeCheckoutReturnOrigin = (value: string): string | null => {
   if (!ORIGIN_FORM.test(value)) return null;
   const url = parseUrl(value);
   if (url === null || url.protocol !== 'https:' || url.username !== '' || url.password !== '') return null;
@@ -40,6 +40,8 @@ const checkoutReturnOriginSchema = z.string().trim().transform((value, context) 
 export const checkoutReturnOriginsSchema = z.array(checkoutReturnOriginSchema)
   .max(CHECKOUT_RETURN_ORIGINS_MAX, `At most ${String(CHECKOUT_RETURN_ORIGINS_MAX)} checkout return origins are allowed`)
   .refine((origins) => new Set(origins).size === origins.length, 'Checkout return origins must be unique');
+
+export const acceptedCheckoutReturnOriginsSchema = z.array(checkoutReturnOriginSchema);
 
 export const checkoutReturnUrlSchema = z.string()
   .max(CHECKOUT_RETURN_URL_MAX_LENGTH, `must be at most ${String(CHECKOUT_RETURN_URL_MAX_LENGTH)} characters`)

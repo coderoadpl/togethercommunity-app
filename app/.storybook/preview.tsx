@@ -32,7 +32,7 @@ import type { Decorator, Preview } from '@storybook/react-vite';
 import { CssBaseline, GlobalStyles, ThemeProvider } from '@mui/material';
 
 import { preloadMarkdownEditor } from '../apps/web/src/components/ui/MarkdownEditor.js';
-import { LanguageProvider } from '../apps/web/src/i18n/index.js';
+import { LanguageProvider, preloadDictionaries } from '../apps/web/src/i18n/index.js';
 import { createThemeForMode, MODES, type ThemeMode } from '../apps/web/src/theme.js';
 
 const isThemeMode = (value: unknown): value is ThemeMode =>
@@ -97,7 +97,7 @@ const preview: Preview = {
   decorators: [withThemeAndLanguage],
   loaders: [
     async () => {
-      await preloadMarkdownEditor();
+      await Promise.all([preloadMarkdownEditor(), preloadDictionaries()]);
       return {};
     },
   ],

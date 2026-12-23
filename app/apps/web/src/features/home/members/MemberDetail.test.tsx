@@ -595,3 +595,93 @@ it('explains a refused Stripe adoption in the operator language', async () => {
   await user.click(within(dialog).getByRole('button', { name: en.members.adoptSubscription }));
   expect(await within(dialog).findByText(en.members.adoptionRefusals['email-mismatch'])).toBeInTheDocument();
 });
+
+describe('member email reassignment', () => {
+  const openReassignment = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole('button', { name: en.members.colActions }));
+    await user.click(await screen.findByRole('menuitem', { name: en.members.reassignAction }));
+    return screen.findByRole('dialog', { name: en.members.reassignAction });
+  };
+
+  it('changes the address with the reason and lists what will happen first', async () => {
+    setup();
+    const bodies: unknown[] = [];
+    server.use(http.post('/api/members/email-change', async ({ request }) => {
+      bodies.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { memberId: member.id } });
+    }));
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    const confirm = within(dialog).getByRole('button', { name: en.members.reassignConfirmChange });
+    expect(confirm).toBeDisabled();
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'New.Student@example.test');
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignReasonLabel }), 'Typo at checkout');
+    expect(within(dialog).getByText(en.members.reassignChangeMoves({ from: member.email, to: 'new.student@example.test' }))).toBeInTheDocument();
+    expect(within(dialog).getByText(en.members.reassignChangeLocksOut)).toBeInTheDocument();
+    expect(within(dialog).getByText(en.members.reassignAuditNote)).toBeInTheDocument();
+    await user.click(confirm);
+
+    await waitFor(() => expect(bodies).toEqual([{ memberId: member.id, email: 'new.student@example.test', reason: 'Typo at checkout' }]));
+    expect(await screen.findByText(en.members.reassignChanged({ email: 'new.student@example.test' }))).toBeInTheDocument();
+  });
+
+  it('blocks an address in the reason before anything is sent', async () => {
+    setup();
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'next@example.test');
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignReasonLabel }), 'was next@example.test');
+
+    expect(within(dialog).getByText(en.members.reassignReasonAddress)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: en.members.reassignConfirmChange })).toBeDisabled();
+  });
+
+  it('offers a transfer when the address already belongs to a member and sends it', async () => {
+    setup();
+    const transfers: unknown[] = [];
+    server.use(
+      http.post('/api/members/email-change', () => HttpResponse.json({ ok: false, error: {
+        code: 'member_email_exists', message: 'A member with this email already exists in this tenant',
+      } }, { status: 409 })),
+      http.post('/api/members/access-transfer', async ({ request }) => {
+        transfers.push(await request.json());
+        return HttpResponse.json({ ok: true, data: { fromMemberId: member.id, toMemberId: 'member-2', createdMember: false, movedGrants: 1 } });
+      }),
+    );
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'partner@example.test');
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmChange }));
+    expect(await within(dialog).findByText(en.members.reassignEmailTaken)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignOfferTransfer }));
+
+    expect(within(dialog).getByRole('radio', { name: en.members.reassignModeTransfer })).toBeChecked();
+    expect(within(dialog).getByText(en.members.reassignTransferSubscriptions)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmTransfer }));
+
+    await waitFor(() => expect(transfers).toEqual([{ memberId: member.id, email: 'partner@example.test' }]));
+    expect(await screen.findByText(en.members.reassignTransferred({ email: 'partner@example.test' }))).toBeInTheDocument();
+  });
+
+  it.each(['subscription', 'recipient_access', 'recipient_subscription', 'recipient_live_record'] as const)('names the %s refusal of a transfer', async (reason) => {
+    setup();
+    server.use(http.post('/api/members/access-transfer', () => HttpResponse.json({ ok: false, error: {
+      code: 'conflict', message: 'The transfer was refused', details: { reason },
+    } }, { status: 409 })));
+    const user = userEvent.setup();
+    renderMemberDetail();
+
+    const dialog = await openReassignment(user);
+    await user.click(within(dialog).getByRole('radio', { name: en.members.reassignModeTransfer }));
+    await user.type(within(dialog).getByRole('textbox', { name: en.members.reassignEmailLabel }), 'partner@example.test');
+    await user.click(within(dialog).getByRole('button', { name: en.members.reassignConfirmTransfer }));
+
+    expect(await within(dialog).findByText(en.members.reassignRefusal[reason])).toBeInTheDocument();
+  });
+});

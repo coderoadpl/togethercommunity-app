@@ -738,9 +738,6 @@
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
   },
-  "0207_cross_border_vat.sql": {
-    "class": "alone"
-  },
   "0206_surface_assignments.sql": {
     "class": "unknown-needs-review"
   },
@@ -757,6 +754,9 @@
     "class": "window"
   },
   "0213_checkout_test_tokens.sql": {
+    "class": "alone"
+  },
+  "0214_cross_border_vat.sql": {
     "class": "alone"
   }
 }

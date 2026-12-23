@@ -11728,7 +11728,7 @@ describe('auth link host trust', () => {
     expect(captured.context?.context.baseUrl).toBe('https://learn.acme.example');
   });
 
-  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host, moves them to the member surface from a shared host and answers 404 on a public host with $name', async (scenario) => {
+  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and answers 404 on a public host with $name', async (scenario) => {
     const accountHosts = new Set([surfaceHostIn(scenario, 'member'), surfaceHostIn(scenario, 'studio')]);
     for (const [requested, expected] of [['member', 'member'], ['studio', 'studio'], ['checkout', 'member'], ['storefront', 'member']] as const) {
       const { app, captured } = capturingApp({ surfaces: scenario });
@@ -12164,21 +12164,26 @@ describe('impersonation HTTP surface', () => {
     expect(await asSubject.json()).toMatchObject({ error: { code: 'forbidden' } });
   });
 
-  it('runs the shared guard before every mutating route that relies on it and hides dormant activation', async () => {
-    const overrides = {
-      devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
-      platformReset: {
-        environment: 'staging',
-        ownerEmails: [],
-        productionDatabaseFingerprint: null,
-        dataReset: { run: async () => ({ wiped: [] }) },
-        audit: { record: async () => undefined },
-      },
-    } satisfies Partial<AppDeps>;
-    const { app } = impersonatingApp(overrides);
+  const everyOptionalRoute = {
+    devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
+    platformReset: {
+      environment: 'staging',
+      ownerEmails: [],
+      productionDatabaseFingerprint: null,
+      dataReset: { run: async () => ({ wiped: [] }) },
+      audit: { record: async () => undefined },
+    },
+  } satisfies Partial<AppDeps>;
+
+  it('registers every conditional route when its switch is on', () => {
+    const { app } = impersonatingApp(everyOptionalRoute);
     expect(app.routes.map(routeLabel)).toEqual(expect.arrayContaining(ROUTES_REGISTERED_ONLY_WHEN_ENABLED.map(routeLabel)));
+  });
+
+  it('runs the shared guard before every mutating route that relies on it and hides dormant activation', async () => {
+    const { app } = impersonatingApp(everyOptionalRoute);
     const { app: enabledApp } = impersonatingApp({
-      ...overrides,
+      ...everyOptionalRoute,
       signInClientActivation: deps({ oidcProvider: 'enabled' }).signInClientActivation,
     });
     const impersonatedHeaders = async (target: typeof app) => {

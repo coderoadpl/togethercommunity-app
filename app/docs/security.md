@@ -307,7 +307,10 @@ host, so its routes answer as before on every host.
 On a public host:
 
 - an `account` route and every path under `/api/auth/` answer `404` with the
-  same body as a path that matches no route;
+  same body as a path that matches no route; the eight `/api/oauth2/*` routes
+  instead answer their own `404` with `OAuth endpoint not found` on every host
+  except the issuer host, because that check runs before the guard, and the
+  six sign-in client routes answer the same way while the provider is off;
 - the request reaches every other route without its `Cookie` header, so the
   session cookie, the impersonation cookie and the checkout test-mode cookie
   are not seen, and an `any` route also loses its `Authorization` header, so a

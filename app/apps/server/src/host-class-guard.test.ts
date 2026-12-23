@@ -1,10 +1,11 @@
 import { Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { describe, expect, it, vi } from 'vitest';
 
 import { BETTER_AUTH_API_PATH_PATTERN, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SESSION_PATH } from '#adapters/auth/create-auth.js';
 import { API_ROUTES } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
-import type { Tenant, TenantDomain } from '#core/domain/index.js';
+import { CHECKOUT_TEST_MARKER_COOKIE_NAMES, type Tenant, type TenantDomain } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import { invalidateSurfaceOrigins } from '#core/server/index.js';
 import { createInMemorySurfaceAssignmentRepository } from '#core/server/testing/surface-assignment-fakes.js';
@@ -71,12 +72,25 @@ const harness = (deps: HostClassDeps) => {
     });
     c.header('set-cookie', 'session=refreshed; Path=/; HttpOnly');
     c.header('set-auth-token', 'refreshed');
+    if (c.req.query('marker') === '1') c.header('set-cookie', '__Host-together_checkout_test=sealed; Path=/; HttpOnly; Secure; SameSite=Strict', { append: true });
     if (c.req.query('fail') === '1') throw new Error('handler failure');
     return c.json({ ok: true });
   });
   const send = (host: string, path: string, init: { method?: string; headers?: Record<string, string> } = {}) =>
     app.request(`https://${host}${path}`, { method: init.method ?? 'GET', headers: { host, ...init.headers } });
   return { send, seen };
+};
+
+const cookieReaderHarness = (deps: HostClassDeps) => {
+  const app = new Hono<AppVars>();
+  const read = vi.fn<(cookies: Record<string, string | undefined>) => void>();
+  app.use('/api/*', hostClassGuard(deps, (c) => c.json({ ok: false }, 404)));
+  app.all('/api/*', (c) => {
+    read(Object.fromEntries(['together.session_token', 'together_checkout_test_other', ...CHECKOUT_TEST_MARKER_COOKIE_NAMES].map((name) => [name, getCookie(c, name)])));
+    return c.json({ ok: true });
+  });
+  const send = (host: string, path: string, cookie: string) => app.request(`https://${host}${path}`, { headers: { host, cookie } });
+  return { send, read };
 };
 
 const withFailingLookup = (deps: HostClassDeps): HostClassDeps => ({
@@ -209,6 +223,146 @@ describe('host class guard', () => {
     expect(response.status).toBe(500);
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('set-auth-token')).toBeNull();
+  });
+
+  it('passes only the checkout test-mode marker through on a host that serves Checkout', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed; together_checkout_test=dev`;
+    const path = `${API_ROUTES.checkoutTestTokenRedeem.path}?marker=1`;
+    const response = await send('pay.example.net', path, { method: 'POST', headers: { ...browserCredentials, cookie } });
+
+    expect(response.status).toBe(200);
+    expect(seen).toHaveBeenCalledWith({ cookie: '__Host-together_checkout_test=sealed; together_checkout_test=dev', authorization: null, apiKey: null });
+    expect(response.headers.getSetCookie()).toEqual(['__Host-together_checkout_test=sealed; Path=/; HttpOnly; Secure; SameSite=Strict']);
+    expect(response.headers.get('set-auth-token')).toBeNull();
+  });
+
+  it('drops the checkout test-mode marker on a public host that does not serve Checkout', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed`;
+    const response = await send('shop.example.net', `${API_ROUTES.publicPaymentConfig.path}?marker=1`, { headers: { cookie } });
+
+    expect(seen).toHaveBeenCalledWith({ cookie: null, authorization: null, apiKey: null });
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect((await send('shop.example.net', API_ROUTES.checkoutTestTokenRedeem.path, { method: 'POST', headers: { cookie } })).status).toBe(404);
+  });
+
+  it('drops only the checkout test-mode marker from the request on an account host that does not serve Checkout', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed; together_checkout_test=dev`;
+    for (const path of ['/api/me', API_ROUTES.health.path]) {
+      seen.mockClear();
+      expect((await send('studio.example.net', path, { headers: { ...browserCredentials, cookie } })).status).toBe(200);
+      expect(seen).toHaveBeenCalledWith({ ...browserCredentials, apiKey: null });
+    }
+  });
+
+  it('drops only the checkout test-mode marker from the response on an account host that does not serve Checkout', async () => {
+    const { send } = harness(fixture().deps);
+    for (const init of [{ path: '/api/me', headers: browserCredentials }, { path: API_ROUTES.health.path, headers: browserCredentials }, { path: API_ROUTES.health.path, headers: {} }]) {
+      const response = await send('studio.example.net', `${init.path}?marker=1`, { headers: init.headers });
+      expect(response.headers.getSetCookie()).toEqual(['session=refreshed; Path=/; HttpOnly']);
+      expect(response.headers.get('set-auth-token')).toBe('refreshed');
+    }
+  });
+
+  it.each(['__Host-together_checkout_test =M', '__Host-together_checkout_test\t=M', ' __Host-together_checkout_test=M', 'together_checkout_test \t =M'])(
+    'drops the checkout test-mode marker spelled %j that the cookie reader returns on an account host that does not serve Checkout',
+    async (marker) => {
+      const { send, read } = cookieReaderHarness(fixture().deps);
+      for (const path of ['/api/me', API_ROUTES.health.path]) {
+        read.mockClear();
+        expect((await send('studio.example.net', path, `together.session_token=signed;${marker}; together_checkout_test_other=K`)).status).toBe(200);
+        expect(read).toHaveBeenCalledWith({
+          'together.session_token': 'signed',
+          together_checkout_test_other: 'K',
+          '__Host-together_checkout_test': undefined,
+          together_checkout_test: undefined,
+        });
+      }
+    },
+  );
+
+  it.each([
+    { cookie: 'a=1\u00a0; together_checkout_test=M', a: undefined },
+    { cookie: 'a=X\u00a0; a=Y; together_checkout_test=M', a: 'Y' },
+  ])('removes only the marker from the cookie header $cookie and keeps how every other cookie reads', async ({ cookie, a }) => {
+    const app = new Hono<AppVars>();
+    const read = vi.fn<(cookies: Record<string, string | undefined>) => void>();
+    app.use('/api/*', hostClassGuard(fixture().deps, (c) => c.json({ ok: false }, 404)));
+    app.all('/api/*', (c) => {
+      read({ a: getCookie(c, 'a'), together_checkout_test: getCookie(c, 'together_checkout_test') });
+      return c.json({ ok: true });
+    });
+    for (const path of ['/api/me', API_ROUTES.health.path]) {
+      read.mockClear();
+      await app.request(`https://studio.example.net${path}`, { headers: { host: 'studio.example.net', cookie } });
+      expect(read).toHaveBeenCalledWith({ a, together_checkout_test: undefined });
+    }
+  });
+
+  it.each([
+    { cookie: 'together_checkout_test=X\u00a0' },
+    { cookie: 'session=S; together_checkout_test=X\u00a0' },
+    { cookie: 'together_checkout_test=X\u00a0; together_checkout_test=Y' },
+  ])('passes the marker through from the cookie header $cookie so the cookie reader returns what it returns from the original header on a public host that serves Checkout', async ({ cookie }) => {
+    const readMarker = (app: Hono<AppVars>, read: (marker: string | undefined) => void) =>
+      app.all('/api/*', (c) => {
+        read(getCookie(c, 'together_checkout_test'));
+        return c.json({ ok: true });
+      });
+    const original = vi.fn<(marker: string | undefined) => void>();
+    const guarded = vi.fn<(marker: string | undefined) => void>();
+    const reference = readMarker(new Hono<AppVars>(), original);
+    const app = new Hono<AppVars>();
+    app.use('/api/*', hostClassGuard(fixture().deps, (c) => c.json({ ok: false }, 404)));
+    readMarker(app, guarded);
+    for (const route of [{ path: API_ROUTES.health.path, method: 'GET' }, { path: API_ROUTES.checkoutTestTokenRedeem.path, method: 'POST' }]) {
+      original.mockClear();
+      guarded.mockClear();
+      const init = { method: route.method, headers: { host: 'pay.example.net', cookie } };
+      await reference.request(`https://pay.example.net${route.path}`, init);
+      expect((await app.request(`https://pay.example.net${route.path}`, init)).status).toBe(200);
+      expect(original).toHaveBeenCalledOnce();
+      expect(guarded).toHaveBeenCalledWith(original.mock.calls[0]?.[0]);
+    }
+  });
+
+  it('leaves a request cookie header and a response without a marker untouched on an account host that does not serve Checkout', async () => {
+    const app = new Hono<AppVars>();
+    const seen = vi.fn<(cookie: string | null) => void>();
+    const answers: Response[] = [];
+    app.use('/api/*', hostClassGuard(fixture().deps, (c) => c.json({ ok: false }, 404)));
+    app.all('/api/*', (c) => {
+      seen(c.req.header('cookie') ?? null);
+      const answer = new Response('{}', { headers: { 'set-cookie': 'session=refreshed; Path=/; HttpOnly', 'set-auth-token': 'refreshed' } });
+      answers.push(answer);
+      return answer;
+    });
+    for (const cookie of ['a=1;b=2', 'a=1; b=2;', 'a=1 ;\tb=2']) {
+      for (const path of ['/api/me', API_ROUTES.health.path]) {
+        seen.mockClear();
+        const response = await app.request(`https://studio.example.net${path}`, { headers: { host: 'studio.example.net', cookie } });
+        expect(seen).toHaveBeenCalledWith(cookie);
+        expect(response).toBe(answers.at(-1));
+      }
+    }
+  });
+
+  it('keeps the checkout test-mode marker in both directions on an account host that also serves Checkout', async () => {
+    const { deps } = fixture({ assigned: [{ role: 'main', domainId: 'd-main' }, { role: 'storefront', domainId: 'd-shop' }] });
+    expect(await hostAudience('example.net', null, deps)).toEqual({ account: true, checkout: true });
+    const { send, seen } = harness(deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed`;
+    for (const path of ['/api/me', API_ROUTES.health.path]) {
+      seen.mockClear();
+      const response = await send('example.net', `${path}?marker=1`, { headers: { ...browserCredentials, cookie } });
+      expect(seen).toHaveBeenCalledWith({ ...browserCredentials, cookie, apiKey: null });
+      expect(response.headers.getSetCookie()).toEqual([
+        'session=refreshed; Path=/; HttpOnly',
+        '__Host-together_checkout_test=sealed; Path=/; HttpOnly; Secure; SameSite=Strict',
+      ]);
+    }
   });
 
   it('answers checkout routes only on hosts that serve Checkout', async () => {

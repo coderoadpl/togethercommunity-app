@@ -118,8 +118,22 @@ const hostname = (host: string): string | null => {
   }
 };
 
+const platformHostName = (tenant: SurfaceTenant, deps: TenantUrlDeps): string => new URL(platformOrigin(tenant, deps)).hostname;
+
+const knowsHost = (state: SurfaceState, hostName: string, platformHost: string): boolean =>
+  hostName === platformHost || state.domains.has(hostName);
+
+export const surfaceStateKnowsHost = async (
+  tenant: SurfaceTenant,
+  host: string,
+  deps: SurfaceOriginDeps,
+): Promise<boolean> => {
+  const hostName = hostname(host);
+  return hostName !== null && knowsHost(await cachedSurfaceState(tenant.id, deps), hostName, platformHostName(tenant, deps));
+};
+
 const servedSurfaces = (state: SurfaceState, platformHost: string, hostName: string): SurfaceKey[] => {
-  if (hostName !== platformHost && !state.domains.has(hostName)) return [];
+  if (!knowsHost(state, hostName, platformHost)) return [];
   const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
   const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
   return inherits
@@ -135,11 +149,11 @@ export const surfacesServedBy = async (
   const hostName = hostname(host);
   if (hostName === null) return [];
   const state = await cachedSurfaceState(tenant.id, deps);
-  return servedSurfaces(state, new URL(platformOrigin(tenant, deps)).hostname, hostName);
+  return servedSurfaces(state, platformHostName(tenant, deps), hostName);
 };
 
 const accountHostsIn = (state: SurfaceState, tenant: SurfaceTenant, deps: TenantUrlDeps): string[] => {
-  const platformHost = new URL(platformOrigin(tenant, deps)).hostname;
+  const platformHost = platformHostName(tenant, deps);
   return [...state.domains].filter((domain) => surfaceHostClass(servedSurfaces(state, platformHost, domain)) === 'account');
 };
 

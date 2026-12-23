@@ -321,6 +321,93 @@ A custom domain is a separate credential world:
 Passwords, magic links and TOTP secrets are unaffected. The workspace
 subdomain keeps working, so the switch can be gradual.
 
+## Surfaces a host serves
+
+A workspace can assign its surfaces (Studio, Member area, Storefront and
+Checkout) to its verified custom domains. A host with its own assignment (an
+override host) serves exactly its assigned surfaces. The main domain, any other
+verified domain without an assignment (an alias) and the platform subdomain
+serve every surface that has no override host. A workspace without assignments
+serves every surface on each of its hosts, so its current web and server
+document routes keep their previous answers, with three exceptions: `/shop`,
+`/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
+segment after percent-decoding answers `404`; and when reading the surface
+assignments fails, the documents that reach this rule answer `500`, as described
+below.
+
+The server answers each document request (`/api/*` excluded) by the path owner
+and the surfaces the request host serves:
+
+| Request | Answer |
+|---|---|
+| `/panel` or `/panel/*` on a host without Studio and without the Member area or sign-in pages (a public host) | `404` with no `Location`; the Studio address appears nowhere in the answer |
+| `/panel` or `/panel/*` on another host without Studio | `302` to the same path and query on the Studio origin |
+| a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
+| `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
+| `/checkout/*` or `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` | `404` on every host while the built-in storefront is off |
+| `/` on a host with the Member area | the home page as before |
+| `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
+| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
+| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+| `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
+
+Redirects are temporary (`302`) because assignments can change, and they keep
+the path and query string unchanged. The target origin comes from the
+workspace's surface assignments only: the path is appended to that origin, so a
+request path that starts with `//`, a backslash or an encoded form of either
+still redirects to the surface origin. Dot segments that the URL itself
+resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path
+is then percent-decoded up to three times, with `\` read as `/`; a path that
+still holds a `..` segment, for example through an encoded separator
+(`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot segment
+(`/panel/%252E%252E/x`), answers `404` without a redirect on every host, because
+the web app routes it by its first segment while the decoded path names another
+surface. A run of escapes that is not valid UTF-8, such as `%FF`, keeps its
+escapes above `%7F` as written while the rest of the path is still decoded, so
+`/%70anel/%FF` belongs to Studio. The redirects and `404` answers of this
+rule carry `Cache-Control: no-store` and no `Vary` header, so caches are told
+not to keep an answer that a later assignment change replaces.
+
+Static files, `/assets/*`, `/legal/*`, `/marketing/*`, `/u/*`, `/link/*`,
+`/courses/*`, `/robots.txt`, `/sitemap.xml`, `/manifest.webmanifest`,
+`/.well-known/*` and paths that belong to no surface answer on every host as
+an app without this rule answers them while the assignment lookup works. A file
+path under a surface prefix, such as `/panel/app.js` or `/p/photo.png`, follows
+the row of its surface. Stored redirect rows (see below) answer first, on every
+host, including rows whose source path lies under a surface prefix such as
+`/panel/`, `/my/`, `/shop`, `/p/` or `/cart`.
+
+When reading the surface assignments fails, the server answers `500` for every
+request that reaches this rule, also on a workspace without assignments: `/`,
+the surface paths in the table, `/courses/*` and paths that belong to no
+surface. Files under `/assets/`, files at the root that belong to no surface
+(such as `/favicon.ico` and `/manifest.webmanifest`), `/legal/*`,
+`/marketing/*`, `/u/*`, `/link/*` and `/.well-known/*` keep their answers,
+because the server answers them without this rule. This is deliberate:
+answering a document without knowing the assignments could serve Studio on a
+public host. `/robots.txt` and `/sitemap.xml` answer `500` as well, because
+they name the Member area origin, which the server reads from the same
+assignments.
+
+The checkout documents carry the content security policy that `app/CLAUDE.md`
+decides for them, on a separate Checkout host and on a shared host alike.
+
+The server reads the surface assignments through the per-process resolver cache,
+which holds a workspace's assignments and verified domains for up to 60 seconds,
+so a change becomes visible within that time. The process that writes a change
+drops its own cache entry; every other server process can keep answering from
+the previous assignments for up to 60 seconds, so during that window two
+processes can redirect the same path in opposite directions. A domain verified
+within that window keeps its previous answers until the cache refreshes. With
+the built-in storefront on, the catalogue, product, cart and storefront offer documents are
+rendered by the storefront document seam of the server composition; the
+composition keeps the storefront off for now.
+
+On legacy Vercel deployments the edge serves the web app for most paths without
+asking the server, so there only the forwarded prefixes from `app/vercel.json`
+reach these answers; on Kubernetes deployments every non-API path does.
+
 ## Redirects for links minted elsewhere
 
 A domain moved onto Together usually carries years of links that were minted by
@@ -359,7 +446,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
-| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under a forwarded prefix or at `/brand.css` the server answers it, with `404` unless one of its routes serves that path, and elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
+| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected by an entry; under a surface prefix or at `/brand.css` it first follows [Surfaces a host serves](#surfaces-a-host-serves); where it is served, under a forwarded prefix or at `/brand.css` the server answers it, with `404` unless one of its routes serves that path, and elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
 
 An unknown short link, or a stored redirect whose course or lesson target resolves to an archived or missing course, counts no hit. See [course management](courses.md) for archive and restore rules.
 

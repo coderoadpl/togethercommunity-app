@@ -111,6 +111,7 @@ import {
   ensureMember,
   validateCartCoupon,
   validateCartSelection,
+  acceptedCheckoutReturnOrigins,
   validateCheckoutSelection,
   validateCouponForCheckout,
   validateTermsConsent,
@@ -771,7 +772,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
           testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
           ...(testEnabled ? { stripePublishableKey: testConfig.ok ? testConfig.value.stripePublishableKey ?? null : null } : {}),
-          checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
+          checkoutReturnOrigins: await acceptedCheckoutReturnOrigins(tenant.value.tenant.id, settings, deps),
           shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
           inpostGeowidgetToken: geowidgetWithheld ? null : geowidgetToken, inpostGeowidgetWithheld: geowidgetWithheld })
         : config,

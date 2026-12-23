@@ -1777,7 +1777,7 @@ export const en: Messages = {
     geowidgetToken: 'InPost parcel locker map token',
     geowidgetTokenHint: 'Public token from the InPost Geowidget portal. With a token the checkout shows a map of parcel lockers; without it buyers type the locker code. Owners and admins see the typed locker code instead of the map on their own checkout.',
     returnOriginsHeading: 'Return to your shop',
-    returnOriginsIntro: 'A shop on your own site may send buyers to checkout with its own cancel and return addresses. Only addresses on the origins listed here are accepted; any other address is refused. The payment success page stays on this workspace.',
+    returnOriginsIntro: 'A shop on your own site may send buyers to checkout with its own cancel and return addresses. Addresses on the origins listed here, on your storefront and checkout addresses and on the address of your own site are accepted; any other address is refused. The payment success page stays on this workspace.',
     returnOriginsLabel: 'Allowed shop origins',
     returnOriginsHint: 'One origin per line, at most five, for example https://shop.example.test. Use https only, with no path, query or wildcard. Leave empty to refuse all external addresses.',
     returnOriginsInvalid: 'Enter at most five different https origins, such as https://shop.example.test, with no path, query, fragment, user name or wildcard.',
@@ -4797,6 +4797,16 @@ export const en: Messages = {
     active: 'Active',
     actions: 'Actions',
     rowActions: ({ email }) => `Actions for ${email}`,
+  },
+  storefrontSetting: {
+    heading: 'Storefront',
+    intro: 'Buyers browse the built-in storefront or your own site. Your own site can send buyers to checkout and back without listing its address.',
+    builtin: 'Built-in storefront',
+    external: 'Your own site',
+    addressLabel: 'Site address',
+    addressHint: 'An https origin such as https://shop.example.com, with no path.',
+    invalid: 'Enter a public https origin such as https://shop.example.com, with no path, port or user name.',
+    save: 'Save storefront',
   },
   tenantDomains: {
     dnsReasons: {

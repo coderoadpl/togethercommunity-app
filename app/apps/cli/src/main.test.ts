@@ -539,6 +539,7 @@ beforeEach(() => {
   h.updateSalesLink.mockReset().mockResolvedValue(ok({ salesLink: { id: 'link-1' } }));
   h.sendInvoice.mockReset();
   h.updateTenantSettings.mockReset();
+  h.getTenantSettings.mockReset();
   h.consumerSalesSummary.mockReset().mockResolvedValue(ok({ totals: { grossCents: 105 } }));
   h.exportConsumerSales.mockReset().mockResolvedValue(ok({ filename: 'consumer-sales.csv', mimeType: 'text/csv', content: 'rate,gross_cents\n5,105' }));
   h.verifyOrder.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', status: 'paid' } }));
@@ -3254,6 +3255,49 @@ describe('shipping CLI', () => {
     await run('tenant', 'settings-set', '--checkout-return-origins', '');
     expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ checkoutReturnOrigins: [] });
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('checkout return origins: (none)'));
+  });
+
+  it('sets the external storefront with its address and switches back to built-in', async () => {
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
+    await run('tenant', 'settings-set', '--storefront-mode', 'external', '--storefront-external-origin', ' https://shop.example.test ');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    expect(h.getTenantSettings).not.toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('storefront: external (https://shop.example.test)'));
+    h.updateTenantSettings.mockClear();
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'builtin', externalOrigin: null } } }));
+    await run('tenant', 'settings-set', '--storefront-mode', 'builtin');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'builtin', externalOrigin: null } });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('storefront: built-in'));
+  });
+
+  it('keeps the stored external storefront address when only the mode is passed', async () => {
+    h.getTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
+    await run('tenant', 'settings-set', '--storefront-mode', 'external');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    h.updateTenantSettings.mockClear();
+    await run('tenant', 'settings-set', '--storefront-external-origin', '');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'external', externalOrigin: null } });
+    h.updateTenantSettings.mockClear();
+    h.getTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'builtin', externalOrigin: null } } }));
+    await run('tenant', 'settings-set', '--storefront-external-origin', '');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'builtin', externalOrigin: null } });
+  });
+
+  it('switches to the external storefront when only its address is passed', async () => {
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
+    await run('tenant', 'settings-set', '--storefront-external-origin', 'https://shop.example.test');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    expect(h.getTenantSettings).not.toHaveBeenCalled();
+  });
+
+  it('refuses an external storefront address with the built-in mode or an unknown mode before calling the server', async () => {
+    await run('--json', 'tenant', 'settings-set', '--storefront-mode', 'builtin', '--storefront-external-origin', 'https://shop.example.test');
+    expect(process.exitCode).toBe(2);
+    process.exitCode = undefined;
+    await run('--json', 'tenant', 'settings-set', '--storefront-mode', 'hosted');
+    expect(process.exitCode).toBe(2);
+    expect(h.updateTenantSettings).not.toHaveBeenCalled();
   });
 
   it('rejects more than five shipping rates before calling the server', async () => {

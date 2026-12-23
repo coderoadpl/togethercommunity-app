@@ -17,6 +17,7 @@ import { staffGrantSourceSchema, staffRoleSchema } from './identity.js';
 import { languageSchema } from './language.js';
 import { inpostGeowidgetTokenSchema, shippingRatesSchema, storedShippingRatesSchema } from './shipping.js';
 import { storageCorsStatusSchema } from './storage.js';
+import { storefrontSettingInputSchema, storefrontSettingSchema } from './storefront-setting.js';
 
 export const TENANT_NAME_MAX_LENGTH = 100;
 const tenantStatusSchema = z.enum(['active', 'suspended']);
@@ -193,6 +194,7 @@ export const tenantSettingsSchema = z.object({
   shippingRates: storedShippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.nullable().optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
+  storefront: storefrontSettingSchema.optional(),
 }).extend(tenantSocialSchema.shape);
 
 export type TenantSettings = z.output<typeof tenantSettingsSchema>;
@@ -293,6 +295,7 @@ export const updateTenantSettingsInputSchema = z.object({
   shippingRates: shippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.or(z.literal('')).nullable().transform((value) => value === '' ? null : value).optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
+  storefront: storefrontSettingInputSchema.optional(),
 });
 
 export type UpdateTenantSettingsInput = z.input<typeof updateTenantSettingsInputSchema>;

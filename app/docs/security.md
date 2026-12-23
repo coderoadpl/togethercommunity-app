@@ -76,6 +76,26 @@ the accounts that hold them on that workspace's host again.
 Deleting them from another address is tracked in
 [backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
 
+A custom domain serves only the surfaces assigned to it, as listed in
+[Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). When the
+request reaches the server, a public host, one that serves neither Studio nor
+the Member area, answers `/panel` and paths below it, including encoded and
+mixed-case forms, with `404` and no `Location` header, so the answer does not
+reveal or link to the Studio address. On legacy Vercel deployments only the
+paths that `app/vercel.json` forwards reach the server; for other paths, `/panel`
+among them, the web app answers there instead of this rule. Dot segments that
+the URL itself resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved
+first. The path is then percent-decoded up to three times, with `\` read as `/`;
+a path that still holds a `..` segment, for example through an encoded
+separator (`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot
+segment (`/panel/%252E%252E/x`), answers `404` on every host. A run of escapes
+that is not valid UTF-8, such as `%FF`, keeps its escapes above `%7F` as written
+while the rest of the path is still decoded, so `/%70anel/%FF` belongs to
+Studio. A document on a host that does not serve it is redirected only to an origin resolved from the workspace's own
+surface assignments, with the request path appended to that origin. These
+redirects and `404` answers carry `Cache-Control: no-store`. API routes are
+outside this rule.
+
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
 is opened. Links already issued without an account ID remain usable until they

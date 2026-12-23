@@ -749,5 +749,8 @@
   },
   "0210_oidc_provider.sql": {
     "class": "unknown-needs-review"
+  },
+  "0212_tenant_storefront_mode.sql": {
+    "class": "window"
   }
 }

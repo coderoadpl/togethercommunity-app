@@ -19,7 +19,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/oauth2/userinfo` | self-authenticating | account | read | Scope-limited identity claims with an OAuth access token |
 | `GET /api/webhooks/shipx/:capability` | public | platform | read | Capability-scoped InPost ShipX URL verification |
 | `POST /api/webhooks/shipx/:capability` | public | platform | mutating | Capability-scoped InPost ShipX tracking signal |
-| `GET /offer/:slug` | public | — | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
+| `GET /offer/:slug` | public | — | read | Sales-link metadata and checkout redirect without creating sessions for crawlers; hosts without Checkout redirect to the Checkout origin |
 | `POST /api/public/sales-links/:slug/checkout` | public | checkout | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | checkout | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
 | `POST /api/public/account/email-change/confirm` | public | any | mutating | Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace |
@@ -701,4 +701,4 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/messages/report` | authenticated | account | mutating | messages report |
 | `GET /api/messages/:conversationId` | authenticated | account | read | messages thread |
 | `GET /api/notifications/stream` | authenticated | account | read | notifications stream |
-| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; social previews remain read-only |
+| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; social previews remain read-only |

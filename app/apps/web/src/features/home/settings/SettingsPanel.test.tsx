@@ -81,6 +81,7 @@ interface StoredSettings {
   shippingRates?: StoredShippingRate[];
   inpostGeowidgetToken?: string | null;
   checkoutReturnOrigins?: string[];
+  storefront?: { mode: 'builtin' | 'external'; externalOrigin: string | null };
 }
 
 interface StubSpace {
@@ -1076,6 +1077,56 @@ describe('SettingsPanel security', () => {
       email: 'creator3@together.dev',
       redirectTo: 'http://localhost:3000/reset-password',
     });
+  });
+});
+
+describe('SettingsPanel storefront', () => {
+  const storefrontCard = async () => screen.findByTestId('storefront-settings');
+
+  it('opens the addresses page for the storefront link and keeps an untouched workspace on the built-in storefront', async () => {
+    window.history.replaceState(null, '', '/panel/settings#storefront');
+    renderPanel();
+
+    expect(await screen.findByRole('tab', { name: en.settingsNavigation.addresses })).toHaveAttribute('aria-selected', 'true');
+    const card = await storefrontCard();
+    expect(within(card).getByRole('heading', { name: en.storefrontSetting.heading })).toBeInTheDocument();
+    expect(within(card).getByRole('radio', { name: en.storefrontSetting.builtin })).toBeChecked();
+    expect(document.querySelector('#storefront-external-origin')).toBeNull();
+  });
+
+  it('saves the external storefront address, refuses a malformed one and switches back to built-in', async () => {
+    window.history.replaceState(null, '', '/panel/settings#storefront');
+    const { updates } = renderPanel();
+    const card = await storefrontCard();
+
+    await userEvent.click(within(card).getByRole('radio', { name: en.storefrontSetting.external }));
+    const address = await within(card).findByRole('textbox', { name: en.storefrontSetting.addressLabel });
+    await userEvent.type(address, 'https://shop.example.com/cart');
+    await userEvent.click(within(card).getByRole('button', { name: en.storefrontSetting.save }));
+    expect(await within(card).findByRole('alert')).toHaveTextContent(en.storefrontSetting.invalid);
+    expect(updates).toEqual([]);
+
+    await userEvent.clear(address);
+    await userEvent.type(address, ' https://Shop.Example.com ');
+    await userEvent.click(within(card).getByRole('button', { name: en.storefrontSetting.save }));
+    await waitFor(() => expect(updates).toEqual([{ storefront: { mode: 'external', externalOrigin: 'https://shop.example.com' } }]));
+    expect(await findToast('success')).toBeInTheDocument();
+
+    await userEvent.click(within(card).getByRole('radio', { name: en.storefrontSetting.builtin }));
+    await userEvent.click(within(card).getByRole('button', { name: en.storefrontSetting.save }));
+    await waitFor(() => expect(updates).toContainEqual({ storefront: { mode: 'builtin', externalOrigin: null } }));
+  });
+
+  it('shows the stored external address with Polish copy and keeps it read-only for an admin', async () => {
+    window.history.replaceState(null, '', '/panel/settings#storefront');
+    renderPanel({ ...EMPTY_SETTINGS, storefront: { mode: 'external', externalOrigin: 'https://shop.example.com' } }, true, [], [], null, { language: 'pl', staffRole: 'admin' });
+    const card = await storefrontCard();
+
+    expect(within(card).getByRole('heading', { name: pl.storefrontSetting.heading })).toBeInTheDocument();
+    await waitFor(() => expect(within(card).getByRole('radio', { name: pl.storefrontSetting.external })).toBeChecked());
+    expect(within(card).getByRole('radio', { name: pl.storefrontSetting.builtin })).toBeDisabled();
+    expect(within(card).getByRole('textbox', { name: pl.storefrontSetting.addressLabel })).toHaveValue('https://shop.example.com');
+    expect(within(card).queryByRole('button', { name: pl.storefrontSetting.save })).not.toBeInTheDocument();
   });
 });
 

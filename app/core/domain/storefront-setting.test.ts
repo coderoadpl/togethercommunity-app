@@ -31,7 +31,7 @@ describe('storefront setting input', () => {
     ['a trailing dot', 'https://shop.example.com.'],
     ['an IPv4 address', 'https://203.0.113.10'],
     ['an IPv6 address', 'https://[2001:db8::1]'],
-    ['an IPv4 address in dotted form', 'https://1.2.3.4'],
+    ['an IPv4 address in dotted form', 'https://198.51.100.4'],
     ['an IPv4 address as one number', 'https://2130706433'],
     ['an IPv4 address with a hexadecimal part', 'https://0x7f.1'],
     ['the IPv6 loopback address', 'https://[::1]'],

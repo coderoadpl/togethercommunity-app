@@ -495,7 +495,7 @@ describe('storefront setting', () => {
     ['a domain registered to another workspace', 'https://shop.other.example.org'],
     ['a path', 'https://site.alpha.example.org/shop'],
     ['credentials', 'https://owner@site.alpha.example.org'],
-    ['a private address', 'https://192.168.1.10'],
+    ['an IPv4 address', 'https://192.0.2.10'],
     ['the default port written out', 'https://site.alpha.example.org:443'],
     ['the default port written out with a slash', 'https://site.alpha.example.org:443/'],
     ['the default port written out with an upper-case scheme', 'HTTPS://site.alpha.example.org:443'],

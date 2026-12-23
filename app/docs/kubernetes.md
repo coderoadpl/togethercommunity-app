@@ -450,6 +450,7 @@ settings in a separate overlay if using SMTP instead.
 Optional: `DATABASE_POOL_MAX`, `OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `PLATFORM_OWNER_EMAILS`,
 `PRODUCTION_DATABASE_FINGERPRINT`, `APP_CUSTOM_DOMAIN_TARGET`,
 `DOMAIN_PROVISIONER_APEX_A_RECORD`, `TENANT_CREATION`, `SHOP_MANAGEMENT_KEYS`,
+`BUILTIN_STOREFRONT` (see [Shop](shop.md#built-in-storefront)),
 `SIGN_IN_CLIENT_HOSTS` (see [deployment environments](deployment-environments.md)), `PLATFORM_EGRESS_IP`,
 `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`, `PERSONALISATION_MAX_BYTES`
 and the tuning variables in [`.env.example`](../.env.example).

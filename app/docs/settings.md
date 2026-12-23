@@ -131,7 +131,8 @@ cached for up to 60 seconds after an assignment changes.
 
 When the setting was introduced, every workspace that listed return origins
 was set to `external` without an address; every other workspace starts on
-`builtin`.
+`builtin`. `builtin` serves the [built-in storefront](shop.md#built-in-storefront)
+only while the deployment sets `BUILTIN_STOREFRONT=enabled`.
 
 The owner edits it in **Studio → Settings → Addresses → Storefront** (the
 `#storefront` link opens it), through

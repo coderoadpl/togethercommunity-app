@@ -688,6 +688,24 @@ Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
 
+Storefront documents — the shop pages, the storefront not-found page and
+`/brand.css` that the server renders while the [built-in
+storefront](shop.md#built-in-storefront) is on — replace the whole policy
+instead of extending it:
+`default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
+No third-party source of any kind is listed, no `data:` or `https:` scheme is
+allowed, and the only address outside the document's own origin is the
+workspace's Checkout origin as a form target. The pages carry no script, no
+inline style attribute and no event handler; their only inline stylesheet
+carries the request nonce. The storefront responses never set a cookie, also when the
+request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped; logo
+and favicon addresses are kept only when they are paths on the request host;
+legal, support and social links are kept only with an `http:` or `https:`
+scheme and are rendered as plain links; and the accent colours in
+`/brand.css` pass the same `#rrggbb` validation as the settings, falling back
+to the default accent otherwise. The checkout document policies above are
+unchanged.
+
 The platform never loads tenant-authored scripts: checkout analytics is limited
 to Google's GA4 `gtag.js` and Meta's `fbevents.js` libraries for tenant-configured
 measurement and Pixel IDs, on the checkout success document only, after the

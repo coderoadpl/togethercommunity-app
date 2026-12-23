@@ -94,6 +94,11 @@ describe('path classification of unusual request paths', () => {
     { owner: 'storefront', paths: ['/%53hop', '/p/one.png', '/BRAND.CSS'] },
     { owner: 'checkout', paths: ['//checkout/one', '/%63heckout/one'] },
     { owner: 'root', paths: ['//', '/%2F'] },
+    {
+      owner: 'unresolvable',
+      paths: ['/panel/..%2Flegal', '/panel/..%5Clegal', '/panel/..%2Fcheckout/x', '/panel/..%2Fstart', '/panel/..%2F..%2Fcourses/x',
+        '/panel/x/..%2F..%2Fassets/a', '/panel/..%252Flegal', '/PANEL/..%2fLegal', '/panel/%252e%252e/legal', '/my/..%2F..%2Flegal'],
+    },
   ])('$owner', ({ owner, paths }) => {
     for (const path of paths) expect(surfacePathOwner(path), path).toBe(owner);
   });

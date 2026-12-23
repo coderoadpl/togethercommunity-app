@@ -15862,6 +15862,21 @@ describe('surface document guard', () => {
     }
   });
 
+  it('answers 404 without a redirect for a path whose decoded separators climb out of its surface', async () => {
+    const { app } = guardedApp();
+    const paths = ['/panel/..%2Flegal', '/panel/..%5Clegal', '/panel/..%2Fcheckout/x', '/panel/..%2Fstart', '/panel/..%2F..%2Fcourses/x',
+      '/panel/x/..%2F..%2Fassets/a', '/panel/..%252Flegal', '/PANEL/..%2fLegal'];
+    for (const host of [hosts.shop, hosts.pay]) {
+      for (const path of paths) {
+        const response = await get(app, host, path);
+
+        expect(response.status, `${host} ${path}`).toBe(404);
+        expect(response.headers.get('location'), `${host} ${path}`).toBeNull();
+        expect(await response.text(), `${host} ${path}`).not.toContain('Web app');
+      }
+    }
+  });
+
   it.each([
     [hosts.main, '//checkout/one', `${checkoutOrigin}//checkout/one`],
     [hosts.main, '/\\checkout/one', `${checkoutOrigin}//checkout/one`],

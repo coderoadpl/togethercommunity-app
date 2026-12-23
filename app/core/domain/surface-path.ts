@@ -1,6 +1,6 @@
 import { surfaceHostClass, type SurfaceKey } from './surface-domain.js';
 
-export type SurfacePathOwner = SurfaceKey | 'account' | 'root' | 'offer' | 'api' | 'shared' | 'unknown';
+export type SurfacePathOwner = SurfaceKey | 'account' | 'root' | 'offer' | 'api' | 'shared' | 'unknown' | 'unresolvable';
 
 export type StorefrontMode = 'off' | 'builtin' | 'external';
 
@@ -32,17 +32,26 @@ const decodeRepeatedly = (value: string): string => {
   return decoded;
 };
 
-const surfaceClassificationPath = (pathname: string): string => {
+const singleDotSegment = /^(?:\.|%2e)$/iu;
+const doubleDotSegment = /^(?:\.|%2e){2}$/iu;
+
+const withUrlDotSegmentsResolved = (pathname: string): string => {
   const segments: string[] = [];
-  for (const segment of decodeRepeatedly(pathname).replaceAll('\\', '/').toLowerCase().split('/')) {
-    if (segment === '' || segment === '.') continue;
-    if (segment === '..') segments.pop();
-    else segments.push(segment);
+  for (const segment of pathname.split(/[\\/]/u)) {
+    if (doubleDotSegment.test(segment)) segments.pop();
+    else if (!singleDotSegment.test(segment)) segments.push(segment);
   }
-  return `/${segments.join('/')}`;
+  return segments.join('/');
 };
 
-const classifiedOwner = (pathname: string): SurfacePathOwner => {
+const surfaceClassificationPath = (pathname: string): string | null => {
+  const segments = decodeRepeatedly(withUrlDotSegmentsResolved(pathname)).replaceAll('\\', '/').toLowerCase().split('/')
+    .filter((segment) => segment !== '' && segment !== '.');
+  return segments.includes('..') ? null : `/${segments.join('/')}`;
+};
+
+const classifiedOwner = (pathname: string | null): SurfacePathOwner => {
+  if (pathname === null) return 'unresolvable';
   const root = pathname.split('/')[1] ?? '';
   if (pathname === '/') return 'root';
   if (root === 'panel') return 'studio';
@@ -82,6 +91,7 @@ export const decideSurfacePath = (input: {
   const pathname = surfaceClassificationPath(rawPathname);
   const owner = input.storedRedirect === true ? 'shared' : classifiedOwner(pathname);
   if (owner === 'shared' || owner === 'unknown') return { kind: 'serve' };
+  if (owner === 'unresolvable') return { kind: 'not_found' };
   if (owner === 'api') return { kind: 'api' };
   if (owner === 'root') {
     if (surfaces.includes('member')) return { kind: 'home' };

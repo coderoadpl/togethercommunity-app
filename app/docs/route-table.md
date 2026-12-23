@@ -12,7 +12,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
 | `GET /api/webhooks/shipx/:capability` | public | read | Capability-scoped InPost ShipX URL verification |
 | `POST /api/webhooks/shipx/:capability` | public | mutating | Capability-scoped InPost ShipX tracking signal |
-| `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
+| `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers; hosts without Checkout redirect to the Checkout origin |
 | `POST /api/public/sales-links/:slug/checkout` | public | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
 | `POST /api/public/account/email-change/confirm` | public | mutating | Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace |
@@ -679,4 +679,4 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/messages/report` | authenticated | mutating | messages report |
 | `GET /api/messages/:conversationId` | authenticated | read | messages thread |
 | `GET /api/notifications/stream` | authenticated | read | notifications stream |
-| `GET /*` | public | mutating | Tenant redirects increment a rate-limited aggregate hit counter; social previews remain read-only |
+| `GET /*` | public | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; social previews remain read-only |

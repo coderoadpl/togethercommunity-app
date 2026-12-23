@@ -2,67 +2,101 @@ import { surfaceHostClass, type SurfaceKey } from './surface-domain.js';
 
 export type SurfacePathOwner = SurfaceKey | 'account' | 'root' | 'offer' | 'api' | 'shared' | 'unknown';
 
-const memberRoots = ['start', 'search', 'my', 'account', 'notifications', 'messages', 'community', 'survey', 'register'];
+export type StorefrontMode = 'off' | 'builtin' | 'external';
+
+const memberRoots = ['start', 'search', 'my', 'account', 'notifications', 'messages', 'community', 'survey', 'register', 'confirm-email-change'];
 const sharedRoots = ['assets', 'legal', 'marketing', 'u', 'link', 'courses', '.well-known'];
 const sharedFiles = ['robots.txt', 'sitemap.xml', 'manifest.webmanifest'];
 const signInPaths = ['/login', '/forgot-password', '/reset-password'];
+const MAX_DECODE_PASSES = 3;
 
-export const surfacePathOwner = (path: string, storedRedirect = false): SurfacePathOwner => {
-  if (storedRedirect) return 'shared';
-  const pathname = path.split(/[?#]/)[0] ?? '';
+const splitPath = (path: string): { pathname: string; query: string } => {
+  const queryStart = path.search(/[?#]/u);
+  return queryStart === -1
+    ? { pathname: path, query: '' }
+    : { pathname: path.slice(0, queryStart), query: path.slice(queryStart) };
+};
+
+const decodeRepeatedly = (value: string): string => {
+  let decoded = value;
+  for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return decoded;
+    }
+    if (next === decoded) return decoded;
+    decoded = next;
+  }
+  return decoded;
+};
+
+const surfaceClassificationPath = (pathname: string): string => {
+  const segments: string[] = [];
+  for (const segment of decodeRepeatedly(pathname).replaceAll('\\', '/').toLowerCase().split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') segments.pop();
+    else segments.push(segment);
+  }
+  return `/${segments.join('/')}`;
+};
+
+const classifiedOwner = (pathname: string): SurfacePathOwner => {
   const root = pathname.split('/')[1] ?? '';
   if (pathname === '/') return 'root';
   if (root === 'panel') return 'studio';
   if (memberRoots.includes(root)) return 'member';
-  if (signInPaths.includes(pathname.replace(/\/$/, ''))) return 'account';
+  if (signInPaths.includes(pathname)) return 'account';
   if (root === 'shop' || root === 'p' || root === 'cart' || pathname === '/brand.css') return 'storefront';
   if (root === 'checkout') return 'checkout';
   if (root === 'offer') return 'offer';
   if (root === 'api') return 'api';
   if (sharedRoots.includes(root) || sharedFiles.includes(pathname.slice(1))) return 'shared';
-  if (/\.[a-z0-9]+$/i.test(pathname)) return 'shared';
+  if (/\.[a-z0-9]+$/iu.test(pathname)) return 'shared';
   return 'unknown';
 };
 
+export const surfacePathOwner = (path: string, storedRedirect = false): SurfacePathOwner =>
+  storedRedirect ? 'shared' : classifiedOwner(surfaceClassificationPath(splitPath(path).pathname));
+
+export type StorefrontDocument = 'catalogue' | 'storefront' | 'offer_page';
+
 export type SurfacePathDecision =
-  | { kind: 'serve' | 'home' | 'catalogue' | 'api' | 'not_found' }
+  | { kind: 'serve' | 'home' | 'api' | 'not_found' }
+  | { kind: 'storefront'; document: StorefrontDocument }
   | { kind: 'redirect'; status: 302; surface: SurfaceKey; path: string };
 
-const redirect = (surface: SurfaceKey, path: string): SurfacePathDecision =>
-  ({ kind: 'redirect', status: 302, surface, path });
+const redirect = (surface: SurfaceKey, path: string): SurfacePathDecision => ({ kind: 'redirect', status: 302, surface, path });
+const storefront = (document: StorefrontDocument): SurfacePathDecision => ({ kind: 'storefront', document });
 
 export const decideSurfacePath = (input: {
   path: string;
   surfaces: readonly SurfaceKey[];
-  storefrontEnabled: boolean;
-  externalStorefront?: boolean;
+  storefrontMode: StorefrontMode;
   storedRedirect?: boolean;
 }): SurfacePathDecision => {
-  const { path, surfaces, storefrontEnabled } = input;
-  const owner = surfacePathOwner(path, input.storedRedirect);
-  if (owner === 'shared') return { kind: 'serve' };
-  if (owner === 'unknown') return { kind: 'not_found' };
+  const { path, surfaces, storefrontMode } = input;
+  const builtin = storefrontMode === 'builtin';
+  const { pathname: rawPathname, query } = splitPath(path);
+  const pathname = surfaceClassificationPath(rawPathname);
+  const owner = input.storedRedirect === true ? 'shared' : classifiedOwner(pathname);
+  if (owner === 'shared' || owner === 'unknown') return { kind: 'serve' };
   if (owner === 'api') return { kind: 'api' };
   if (owner === 'root') {
     if (surfaces.includes('member')) return { kind: 'home' };
-    if (surfaces.includes('storefront')) return { kind: storefrontEnabled ? 'catalogue' : 'not_found' };
-    if (surfaces.includes('studio')) return redirect('studio', `/panel${path.slice(1)}`);
-    if (surfaces.includes('checkout')) {
-      return redirect(storefrontEnabled || input.externalStorefront ? 'storefront' : 'member', path);
-    }
+    if (surfaces.includes('storefront')) return builtin ? storefront('catalogue') : { kind: 'not_found' };
+    if (surfaces.includes('studio')) return redirect('studio', `/panel${query}`);
+    if (surfaces.includes('checkout')) return redirect(storefrontMode === 'off' ? 'member' : 'storefront', path);
     return { kind: 'not_found' };
   }
-  if (owner === 'account') {
-    return surfaceHostClass(surfaces) === 'account' ? { kind: 'serve' } : redirect('member', path);
-  }
-  const surface = owner === 'offer'
-    ? (surfaces.includes('checkout') || !storefrontEnabled ? 'checkout' : 'storefront')
-    : owner;
-  if (surface === 'storefront' && !storefrontEnabled) return { kind: 'not_found' };
+  if (owner === 'account') return surfaceHostClass(surfaces) === 'account' ? { kind: 'serve' } : redirect('member', path);
+  const surface = owner === 'offer' ? (surfaces.includes('checkout') || !builtin ? 'checkout' : 'storefront') : owner;
+  if (surface === 'storefront' && !builtin) return { kind: 'not_found' };
   if (surface === 'studio' && surfaceHostClass(surfaces) === 'public') return { kind: 'not_found' };
   if (!surfaces.includes(surface)) return redirect(surface, path);
-  if (surface === 'storefront' && path.split(/[?#]/)[0] === '/shop' && !surfaces.includes('member')) {
-    return redirect('storefront', `/${path.slice('/shop'.length)}`);
-  }
-  return { kind: 'serve' };
+  if (owner === 'offer') return surface === 'storefront' ? storefront('offer_page') : { kind: 'serve' };
+  if (surface !== 'storefront') return { kind: 'serve' };
+  if (pathname !== '/shop') return storefront('storefront');
+  return surfaces.includes('member') ? storefront('catalogue') : redirect('storefront', `/${query}`);
 };

@@ -19,6 +19,7 @@ export * from './usecases/impersonation.js';
 export * from './usecases/resolve-tenant.js';
 export * from './usecases/public-offer.js';
 export * from './usecases/public-surface.js';
+export * from './usecases/surface-document.js';
 export * from './usecases/products.js';
 export * from './usecases/product-access-issues.js';
 export * from './usecases/ensure-member.js';

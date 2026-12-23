@@ -153,6 +153,60 @@ A custom domain is a separate credential world:
 Passwords, magic links and TOTP secrets are unaffected. The workspace
 subdomain keeps working, so the switch can be gradual.
 
+## Surfaces a host serves
+
+A workspace can assign its surfaces (Studio, Member area, Storefront and
+Checkout) to its verified custom domains. A host with its own assignment (an
+override host) serves exactly its assigned surfaces. The main domain, any other
+verified domain without an assignment (an alias) and the platform subdomain
+serve every surface that has no override host. A workspace without assignments
+answers every document exactly as before on every host.
+
+The server answers each document request (`/api/*` excluded) by the path owner
+and the surfaces the request host serves:
+
+| Request | Answer |
+|---|---|
+| `/panel` or `/panel/*` on a host without Studio and without the Member area or sign-in pages (a public host) | `404` with no `Location`; the Studio address appears nowhere in the answer |
+| `/panel` or `/panel/*` on another host without Studio | `302` to the same path and query on the Studio origin |
+| a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
+| `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
+| `/checkout/*` or `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` | `404` on every host while the built-in storefront is off |
+| `/` on a host with the Member area | the home page as before |
+| `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
+| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
+| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+
+Redirects are temporary (`302`) because assignments can change, and they keep
+the path and query string unchanged. The target origin comes from the
+workspace's surface assignments only: the path is appended to that origin and
+never chooses the host, so a request path that starts with `//`, a backslash or
+an encoded form of either still redirects to the surface origin.
+
+Static files, `/assets/*`, `/legal/*`, `/marketing/*`, `/u/*`, `/link/*`,
+`/courses/*`, `/robots.txt`, `/sitemap.xml`, `/manifest.webmanifest`,
+`/.well-known/*` and paths that belong to no surface answer on every host as
+before. A file path under a surface prefix, such as `/panel/app.js` or
+`/p/photo.png`, follows the row of its surface. Stored redirect rows (see below) answer first, on every host, including
+rows whose source path lies under a surface prefix such as `/panel/`, `/my/`,
+`/shop`, `/p/` or `/cart`.
+
+The checkout documents carry the content security policy that `app/CLAUDE.md`
+decides for them, on a separate Checkout host and on a shared host alike.
+
+The server reads the surface assignments through the per-process resolver cache,
+which holds a workspace's assignments and verified domains for up to 60 seconds,
+so a change becomes visible within that time. A domain verified within that
+window keeps its previous answers until the cache refreshes. With the built-in
+storefront on, the catalogue, product, cart and storefront offer documents are
+rendered by the storefront document seam of the server composition; the
+composition keeps the storefront off for now.
+
+On legacy Vercel deployments the edge serves the web app for most paths without
+asking the server, so there only the forwarded prefixes from `app/vercel.json`
+reach these answers; on Kubernetes deployments every non-API path does.
+
 ## Redirects for links minted elsewhere
 
 A domain moved onto Together usually carries years of links that were minted by
@@ -190,7 +244,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
-| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under `/courses/` or `/link/` the server answers `404`, elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
+| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected by an entry; under `/courses/` or `/link/` the server answers `404`, under a surface prefix it follows [Surfaces a host serves](#surfaces-a-host-serves), elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
 
 An unknown short link, or a stored redirect whose course or lesson target resolves to an archived or missing course, counts no hit. See [course management](courses.md) for archive and restore rules.
 

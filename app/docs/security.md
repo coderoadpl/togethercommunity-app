@@ -29,6 +29,16 @@ verifies the relying-party ID as well as the origin, so a credential for the
 shared base-domain relying party cannot be used for a custom domain's relying
 party, or the other way around.
 
+A custom domain serves only the surfaces assigned to it, as listed in
+[Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). A public
+host, one that serves neither Studio nor the Member area, answers `/panel` and
+every path below it with `404` and no `Location` header, so a shop address
+never reveals or links to the Studio address. A document on a host that does
+not serve it is redirected only to an origin resolved from the workspace's own
+surface assignments, with the request path appended; the path never chooses the
+redirect host. This covers documents only: API routes answer as before on every
+host of the workspace.
+
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
 is opened. Links already issued without an account ID remain usable until they

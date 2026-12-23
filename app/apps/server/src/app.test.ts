@@ -8654,8 +8654,8 @@ describe('API host classes across the hosts of a workspace', () => {
     const findAnyByDomain = vi.fn(() => new Promise<TenantDomain | null>(() => {}));
     const app = buildApp({ ...base, tenantDomains: { ...base.tenantDomains, findAnyByDomain } });
     const pending = Symbol('pending');
-    const settled = <T>(promise: Promise<T>) =>
-      Promise.race([promise, new Promise<typeof pending>((resolve) => { setTimeout(() => resolve(pending), 200); })]);
+    const settled = (response: Response | Promise<Response>) =>
+      Promise.race([response, new Promise<typeof pending>((resolve) => { setTimeout(() => resolve(pending), 200); })]);
 
     const live = await settled(app.request(API_PATHS.healthLive, { headers: { host: hosts.storefront } }));
     expect(live === pending ? pending : live.status).toBe(200);

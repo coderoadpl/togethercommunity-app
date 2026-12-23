@@ -203,5 +203,7 @@
   "0201_organization_storage.sql": "window",
   "0202_marketing_outbox_uncertain_resolution.sql": "window",
   "0203_product_variant_position.sql": "unknown-needs-review",
-  "0204_surface_assignments.sql": "unknown-needs-review"
+  "0204_push_devices.sql": "alone",
+  "0205_account_email_change_requests.sql": "alone",
+  "0206_surface_assignments.sql": "unknown-needs-review"
 }

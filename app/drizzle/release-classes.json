@@ -1,4 +1,10 @@
 {
+  "0205_account_email_change_requests.sql": {
+    "class": "alone"
+  },
+  "0204_push_devices.sql": {
+    "class": "alone"
+  },
   "0203_product_variant_position.sql": {
     "class": "unknown-needs-review"
   },
@@ -726,7 +732,7 @@
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
   },
-  "0204_surface_assignments.sql": {
+  "0206_surface_assignments.sql": {
     "class": "unknown-needs-review"
   }
 }

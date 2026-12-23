@@ -49,7 +49,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: bo
       <Typography variant="h3" component="h3">{copy.heading}</Typography>
       <Typography variant="body2" color="text.secondary">{copy.intro}</Typography>
       <FormControlLabel
-        control={<Checkbox checked={current.enabled} disabled={disabled} onChange={(event) => save({ enabled: event.target.checked })} />}
+        control={<Checkbox checked={current.enabled} disabled={disabled || bound} onChange={(event) => save({ enabled: event.target.checked })} />}
         label={copy.enabled}
       />
       {current.enabled ? (

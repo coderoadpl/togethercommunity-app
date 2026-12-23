@@ -61,6 +61,7 @@ describe('cross-border VAT settings', () => {
     renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true }} />);
     expect(await screen.findByText(copy.destinationChoiceBinding('2999-03-02'))).toBeVisible();
     expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+    expect(screen.getByLabelText(copy.enabled)).toBeDisabled();
     expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled();
   });
 

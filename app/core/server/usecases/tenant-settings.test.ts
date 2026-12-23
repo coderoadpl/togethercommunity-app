@@ -502,8 +502,9 @@ describe('cross-border VAT settings restrictions', () => {
   it('refuses withdrawing taxation at destination within two years of the first covered sale', async () => {
     const bound = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, '2026-03-02');
     expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, bound.deps))
-      .toMatchObject({ ok: false, error: { code: 'conflict', message: 'Taxation at destination was chosen and binds until 2028-03-02' } });
+      .toMatchObject({ ok: false, error: { code: 'conflict', message: 'Taxation at destination was chosen and binds until 2028-03-02; it cannot be withdrawn or switched off before then' } });
     expect(await updateTenantSettings(adminCtx, { crossBorderVat: null }, bound.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, enabled: false } }, bound.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
     expect(bound.current().crossBorderVat).toEqual(crossBorderOn);
     expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, ossRegistered: false } }, bound.deps)).toMatchObject({ ok: true });
   });

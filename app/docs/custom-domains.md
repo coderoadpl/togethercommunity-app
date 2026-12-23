@@ -54,6 +54,34 @@ workspace: `tenant surfaces show`, `tenant surfaces set <role> <domain>` and
 `tenant surfaces clear <role>`; see [Surface assignments](cli.md#surface-assignments)
 in the CLI guide.
 
+### Surfaces card
+
+Studio shows the same assignments in **Settings → Addresses → Surfaces**
+(`/panel/settings#surfaces`), below the custom domains. Each role has a
+selector whose first entry inherits: the workspace address for `main`, the
+main address for the four surfaces. Domains that are not verified, and a
+domain that a surface of the other host class already uses, are listed but
+cannot be chosen, so the card offers only what the routes above accept.
+
+Before saving, the card shows the resolved address of every surface today and
+after the save, and a **What will happen** list for the pending choice:
+
+- the new Studio address, when the address in the browser stops serving
+  Studio; after the save the browser opens Studio settings there;
+- signing in again and registering passkeys again when Studio or the Member
+  area moves, and that Google sign-in is unavailable when either lands on a
+  custom domain;
+- the new Furgonetka OAuth redirect address when Studio moves while an
+  integration slot is connected, and that the pickup-point map turns off until
+  it is registered for the new Checkout address when Checkout moves while a
+  map is configured.
+
+Saving sends the changed roles one by one, clears first, and stops at the
+first refusal; a refusal is shown on the card and the pending choice stays.
+Staff without `tenant:settings:write` see the assignments and the resolved
+addresses read-only. The card does not check that a new Studio address
+answers before moving there.
+
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
 validation error.

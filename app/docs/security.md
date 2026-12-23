@@ -372,6 +372,14 @@ request reads again. How the refusal reaches the client differs by path:
   response, which does not pass through the server error seam; no passkey
   challenge, credential or session cookie is issued.
 
+Only a session holding `tenant:settings:write` (the workspace owner) changes
+surface assignments; the [Surfaces card](custom-domains.md#surfaces-card) in
+Studio shows other staff a read-only view and the routes refuse them with
+`forbidden`. When a change moves Studio off the host in the browser, the card
+leaves with a full document navigation to the new Studio origin, which comes
+from the workspace's own verified domains as listed by the routing view; no
+session or token travels with it, so the owner signs in again there.
+
 Session cookies stay host-only on every verified custom domain (no `Domain`
 attribute). That decision reads only whether the host is a verified custom
 domain and does not depend on surface assignments. The base domain and its

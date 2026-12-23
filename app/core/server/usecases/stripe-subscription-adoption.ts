@@ -92,14 +92,16 @@ const resolvePrice = async (
   return ok({ price, created: true });
 };
 
+const backsAccess = (subscription: Pick<MemberSubscription, 'status' | 'currentPeriodEnd'>, now: string): boolean =>
+  subscription.status === 'active' || subscription.status === 'past_due' || subscription.currentPeriodEnd > now;
+
 const reconcileGrant = async (
   tenantId: string,
-  memberId: string,
-  productId: string,
-  periodEnd: string,
+  subscription: Pick<MemberSubscription, 'memberId' | 'productId' | 'status' | 'currentPeriodEnd'>,
   now: string,
   deps: AdoptionRepositories,
 ): Promise<GrantOutcome> => {
+  const { memberId, productId, currentPeriodEnd: periodEnd } = subscription;
   const grant = await deps.grants.findGrant(tenantId, memberId, productId);
   if (grant === null) {
     const grantId = deps.ids.nextId();
@@ -109,14 +111,13 @@ const reconcileGrant = async (
     });
     return { grantId, grantCreated: true, grantExtended: false };
   }
+  if (!backsAccess(subscription, now)) return { grantId: grant.id, grantCreated: false, grantExtended: false };
   const grantExtended = grant.expiresAt !== null && grant.expiresAt < periodEnd;
-  if (grantExtended || grant.startsAt > now) {
-    await deps.grants.setGrantWindow(tenantId, grant.id, {
-      startsAt: grant.startsAt > now ? now : grant.startsAt,
-      expiresAt: grantExtended ? periodEnd : grant.expiresAt,
-      occurredAt: now,
-    });
-  }
+  await deps.grants.setGrantWindow(tenantId, grant.id, {
+    startsAt: grant.startsAt > now ? now : grant.startsAt,
+    expiresAt: grantExtended ? periodEnd : grant.expiresAt,
+    occurredAt: now,
+  });
   return { grantId: grant.id, grantCreated: false, grantExtended };
 };
 
@@ -153,9 +154,7 @@ const reconcileAdoption = async (
     || refreshed.cancelAtPeriodEnd !== existing.cancelAtPeriodEnd;
   if (drifted) await deps.subscriptions.update(tenantId, refreshed);
   const subscription = drifted ? refreshed : existing;
-  const grant = await reconcileGrant(
-    tenantId, subscription.memberId, subscription.productId, subscription.currentPeriodEnd, now, deps,
-  );
+  const grant = await reconcileGrant(tenantId, subscription, now, deps);
   return ok({ subscription, price: resolved.value.price, subscriptionCreated: false,
     priceCreated: resolved.value.created, ...grant });
 };
@@ -200,9 +199,7 @@ const saveAdoption = async (
     couponDiscountCents: 0, couponRecurringDuration: null, createdAt: now, updatedAt: now,
   };
   await deps.subscriptions.create(tenantId, subscription);
-  const grant = await reconcileGrant(
-    tenantId, member.value.id, product.id, remote.currentPeriodEnd, now, deps,
-  );
+  const grant = await reconcileGrant(tenantId, subscription, now, deps);
   await deps.memberEvents.append(tenantId, {
     id: deps.ids.nextId(), memberId: member.value.id, type: 'subscription-adopted',
     payload: { subscriptionId: subscription.id, providerSubscriptionId: remote.id,

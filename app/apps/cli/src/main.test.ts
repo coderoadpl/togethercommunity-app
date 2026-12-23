@@ -116,6 +116,8 @@ interface Hoisted {
   updateCourse: ReturnType<typeof vi.fn>;
   configureStorage: ReturnType<typeof vi.fn>;
   requestAccountEmailChange: ReturnType<typeof vi.fn>;
+  changeMemberEmail: ReturnType<typeof vi.fn>;
+  transferMemberAccess: ReturnType<typeof vi.fn>;
   confirmAccountEmailChange: ReturnType<typeof vi.fn>;
   changePassword: ReturnType<typeof vi.fn>;
   requestPasswordReset: ReturnType<typeof vi.fn>;
@@ -260,6 +262,8 @@ const h = vi.hoisted(
     updateCourse: vi.fn(),
     configureStorage: vi.fn(),
     requestAccountEmailChange: vi.fn(),
+    changeMemberEmail: vi.fn(),
+    transferMemberAccess: vi.fn(),
     confirmAccountEmailChange: vi.fn(),
     changePassword: vi.fn(),
     requestPasswordReset: vi.fn(),
@@ -455,6 +459,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
     requestAccountEmailChange: h.requestAccountEmailChange,
+    changeMemberEmail: h.changeMemberEmail,
+    transferMemberAccess: h.transferMemberAccess,
     confirmAccountEmailChange: h.confirmAccountEmailChange,
     configureStripe: h.configureStripe,
     getWorkspacePaymentSources: h.getWorkspacePaymentSources,
@@ -613,6 +619,10 @@ beforeEach(() => {
   }));
   h.requestAccountEmailChange.mockReset();
   h.requestAccountEmailChange.mockResolvedValue(ok({ requested: true }));
+  h.changeMemberEmail.mockReset();
+  h.changeMemberEmail.mockResolvedValue(ok({ memberId: 'member-a' }));
+  h.transferMemberAccess.mockReset();
+  h.transferMemberAccess.mockResolvedValue(ok({ fromMemberId: 'member-a', toMemberId: 'member-b', createdMember: false, movedGrants: 2 }));
   h.confirmAccountEmailChange.mockReset();
   h.confirmAccountEmailChange.mockResolvedValue(ok({ changed: true, signInRequired: true }));
   h.signOut.mockReset();
@@ -1136,6 +1146,41 @@ describe('change-email', () => {
 
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'invalid_credentials' } });
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.invalid_credentials);
+  });
+});
+
+describe('member change-email and transfer-access', () => {
+  it('changes the member address with the reason and prints the member id', async () => {
+    await run('member', 'change-email', '--member', 'member-a', '--email', 'next@example.test', '--reason', 'Typo in the address');
+
+    expect(h.changeMemberEmail).toHaveBeenCalledExactlyOnceWith({ memberId: 'member-a', email: 'next@example.test', reason: 'Typo in the address' });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('changed the email of member member-a');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('transfers access without a reason and reports the moved grants', async () => {
+    await run('--json', 'member', 'transfer-access', '--member', 'member-a', '--email', 'next@example.test');
+
+    expect(h.transferMemberAccess).toHaveBeenCalledExactlyOnceWith({ memberId: 'member-a', email: 'next@example.test' });
+    expect(soleJson()).toEqual({ ok: true, data: { fromMemberId: 'member-a', toMemberId: 'member-b', createdMember: false, movedGrants: 2 } });
+  });
+
+  it('keeps the refusal reason of a taken address in the envelope', async () => {
+    h.changeMemberEmail.mockResolvedValue(err(appError('member_email_exists', 'A member with this email already exists in this tenant')));
+
+    await run('--json', 'member', 'change-email', '--member', 'member-a', '--email', 'taken@example.test');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'member_email_exists' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.member_email_exists);
+  });
+
+  it('keeps the refusal reason of a receiving member that already holds the access', async () => {
+    h.transferMemberAccess.mockResolvedValue(err(appError('conflict', 'The receiving member already holds access to a moved product', { reason: 'recipient_access' })));
+
+    await run('--json', 'member', 'transfer-access', '--member', 'member-a', '--email', 'holder@example.test');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'recipient_access' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.conflict);
   });
 });
 

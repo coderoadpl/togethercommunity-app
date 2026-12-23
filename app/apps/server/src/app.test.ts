@@ -73,6 +73,7 @@ import {
   BETTER_AUTH_MAGIC_LINK_PATH,
   BETTER_AUTH_PASSWORD_SIGN_IN_PATH,
   BETTER_AUTH_PASSWORD_RESET_PATH,
+  BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
@@ -92,6 +93,7 @@ import type { Env } from './env.js';
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
 import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-manifest.js';
+import { ALL_METHOD_API_MOUNTS, ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './route-host-class.js';
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
@@ -478,6 +480,7 @@ const deps = (input: {
       listAccessRetainingOrdersForMemberProduct: async () => [],
       markOrderRefunded: async () => null,
       markOrderPartiallyRefunded: async () => null,
+      revokeTransferredAccess: async () => 0,
     },
     subscriptions: {
       findById: async () => null,
@@ -568,6 +571,7 @@ const deps = (input: {
       result: async () => null,
     },
     purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
+    memberEmailReassignment: { run: async () => { throw new Error('No route in this suite reassigns a member email'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
     shopCourseCatalog: {
@@ -8527,6 +8531,160 @@ describe('public surface map route', () => {
   });
 });
 
+describe('API host classes across the hosts of a workspace', () => {
+  const hostDomain = (id: string, domain: string) => tenantDomainFixture({ id, tenantId: acme.id, domain, verified: true });
+  const hostDomains = [
+    hostDomain('h-main', 'example.net'),
+    hostDomain('h-alias', 'alias.example.net'),
+    hostDomain('h-studio', 'studio.example.net'),
+    hostDomain('h-member', 'learn.example.net'),
+    hostDomain('h-shop', 'shop.example.net'),
+    hostDomain('h-pay', 'pay.example.net'),
+  ];
+  const overrides: Array<SurfaceAssignment & { tenantId: string }> = [
+    { tenantId: acme.id, role: 'main', domainId: 'h-main' },
+    { tenantId: acme.id, role: 'studio', domainId: 'h-studio' },
+    { tenantId: acme.id, role: 'member', domainId: 'h-member' },
+    { tenantId: acme.id, role: 'storefront', domainId: 'h-shop' },
+    { tenantId: acme.id, role: 'checkout', domainId: 'h-pay' },
+  ];
+  const hosts = {
+    platformHost: 'start.localhost',
+    platformSubdomain: 'acme.localhost:48730',
+    main: 'example.net',
+    alias: 'alias.example.net',
+    studio: 'studio.example.net',
+    member: 'learn.example.net',
+    storefront: 'shop.example.net',
+    checkout: 'pay.example.net',
+  } as const;
+  type HostKey = keyof typeof hosts;
+  const routes = {
+    any: { method: 'GET', path: API_PATHS.publicSurfaces },
+    checkout: { method: 'POST', path: API_PATHS.directSalesLinkCheckout.replace(':slug', 'spring'), body: { attribution: {} } },
+    account: { method: 'GET', path: API_PATHS.me },
+    platform: { method: 'POST', path: API_PATHS.stripeWebhook.replace(':tenantId', acme.id), body: {} },
+    auth: { method: 'GET', path: BETTER_AUTH_SESSION_PATH },
+    optionalSession: { method: 'POST', path: API_PATHS.checkoutSession, body: {} },
+  } as const;
+  type RouteKey = keyof typeof routes;
+  const sessionCookie = 'together.session_token=signed';
+  const publicHosts: ReadonlySet<HostKey> = new Set(['main', 'alias', 'storefront', 'checkout']);
+  const checkoutHosts: ReadonlySet<HostKey> = new Set(['platformHost', 'platformSubdomain', 'checkout']);
+  const answers = (assigned: boolean, host: HostKey, route: RouteKey): boolean => {
+    if (!assigned) return true;
+    if (route === 'account' || route === 'auth') return !publicHosts.has(host);
+    if (route === 'checkout') return checkoutHosts.has(host);
+    return true;
+  };
+  const build = (assigned: boolean) => {
+    const cookies: Array<string | null> = [];
+    const base = deps({
+      domains: hostDomains,
+      surfaceAssignments: assigned ? overrides : [],
+      getAuthenticatedUser: async (headers) => {
+        cookies.push(headers.get('cookie'));
+        return headers.get('cookie') === sessionCookie
+          ? { sessionId: 'session-1', userId: 'user-1', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null }
+          : null;
+      },
+    });
+    base.auth = { ...base.auth, handler: async () => Response.json({ session: 'signed' }, { headers: { 'set-cookie': `${sessionCookie}; Path=/` } }) };
+    return { app: buildApp(base), cookies };
+  };
+  const send = (app: ReturnType<typeof buildApp>, host: string, method: string, path: string, body?: object) =>
+    app.request(path, {
+      method,
+      headers: {
+        host,
+        cookie: sessionCookie,
+        origin: `${host.includes('localhost') ? 'http' : 'https'}://${host}`,
+        'content-type': 'application/json',
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+  const hostKeys: HostKey[] = ['platformHost', 'platformSubdomain', 'main', 'alias', 'studio', 'member', 'storefront', 'checkout'];
+  const routeKeys: RouteKey[] = ['any', 'checkout', 'account', 'platform', 'auth', 'optionalSession'];
+
+  it.each(hostKeys.flatMap((hostKey) => [false, true].map((assigned) => ({ hostKey, assigned }))))(
+    'answers on the $hostKey host (assignments: $assigned) by route class',
+    async ({ hostKey, assigned }) => {
+      const host = hosts[hostKey];
+      const { app, cookies } = build(assigned);
+      const isPublic = assigned && publicHosts.has(hostKey);
+      for (const routeKey of routeKeys) {
+        const route = routes[routeKey];
+        const body = 'body' in route ? route.body : undefined;
+        const response = await send(app, host, route.method, route.path, body);
+        const unknown = await send(app, host, route.method, '/api/zz-unregistered', body);
+        const answer = await response.text();
+        const unknownAnswer = await unknown.text();
+        if (answers(assigned, hostKey, routeKey)) {
+          expect({ route: routeKey, answer }).not.toEqual({ route: routeKey, answer: unknownAnswer });
+        } else {
+          expect({ route: routeKey, status: response.status, answer }).toEqual({ route: routeKey, status: 404, answer: unknownAnswer });
+        }
+        if (isPublic) expect({ route: routeKey, cookie: response.headers.get('set-cookie') }).toEqual({ route: routeKey, cookie: null });
+      }
+      if (isPublic) expect(cookies.every((cookie) => cookie === null)).toBe(true);
+      else expect(cookies).toContain(sessionCookie);
+    },
+  );
+
+  it('answers the sign-in client activation and approval routes on account hosts only', async () => {
+    const app = buildApp(deps({ domains: hostDomains, surfaceAssignments: overrides, authenticated: true, oidcProvider: 'enabled' }));
+    expect(activationRoutes).toHaveLength(6);
+    for (const route of activationRoutes) {
+      const path = route.path.replace(':id', 'client-1');
+      const body = route.method === 'POST' ? {} : undefined;
+      const unknownAnswer = await (await send(app, hosts.storefront, route.method, '/api/zz-unregistered', body)).text();
+      for (const hostKey of ['studio', 'member', 'platformHost'] as const) {
+        const response = await send(app, hosts[hostKey], route.method, path, body);
+        expect({ route: route.path, hostKey, answer: await response.text() }).not.toEqual({ route: route.path, hostKey, answer: unknownAnswer });
+      }
+      for (const hostKey of ['main', 'storefront', 'checkout'] as const) {
+        const response = await send(app, hosts[hostKey], route.method, path, body);
+        expect({ route: route.path, hostKey, status: response.status, answer: await response.text() })
+          .toEqual({ route: route.path, hostKey, status: 404, answer: unknownAnswer });
+      }
+    }
+  });
+
+  it('answers the liveness probe without waiting on a domain lookup that an account route still waits on', async () => {
+    const base = deps({ domains: hostDomains, surfaceAssignments: overrides, authenticated: true });
+    const findAnyByDomain = vi.fn(() => new Promise<TenantDomain | null>(() => {}));
+    const app = buildApp({ ...base, tenantDomains: { ...base.tenantDomains, findAnyByDomain } });
+    const pending = Symbol('pending');
+    const settled = (response: Response | Promise<Response>) =>
+      Promise.race([response, new Promise<typeof pending>((resolve) => { setTimeout(() => resolve(pending), 200); })]);
+
+    const live = await settled(app.request(API_PATHS.healthLive, { headers: { host: hosts.storefront } }));
+    expect(live === pending ? pending : live.status).toBe(200);
+    expect(findAnyByDomain).not.toHaveBeenCalled();
+
+    expect(await settled(app.request(API_PATHS.me, { headers: { host: hosts.studio, cookie: sessionCookie } }))).toBe(pending);
+    expect(findAnyByDomain).toHaveBeenCalledWith(hosts.studio);
+  });
+
+  it('lets the public rate limiter answer an account route on a public host before the host class guard', async () => {
+    const magicLink = (rateLimitBuckets?: AppDeps['rateLimitBuckets']) => {
+      const base = deps({ domains: hostDomains, surfaceAssignments: overrides, ...(rateLimitBuckets === undefined ? {} : { rateLimitBuckets }) });
+      const handler = vi.fn(base.auth.handler);
+      const app = buildApp({ ...base, auth: { ...base.auth, handler } });
+      return { handler, request: () => send(app, hosts.storefront, 'POST', BETTER_AUTH_MAGIC_LINK_PATH, { email: 'buyer@example.test' }) };
+    };
+
+    const refused = magicLink({ claim: async () => false, purgeExpired: async () => 0 });
+    expect((await refused.request()).status).toBe(429);
+    expect(refused.handler).not.toHaveBeenCalled();
+
+    const admitted = magicLink();
+    expect((await admitted.request()).status).toBe(404);
+    expect(admitted.handler).not.toHaveBeenCalled();
+  });
+});
+
 describe('single-tenant mode', () => {
   const singleTenantApp = (tenant: Tenant) => {
     const base = deps({ tenants: [tenant], authenticated: true });
@@ -10446,6 +10604,7 @@ describe('checkout consent ordering', () => {
         listAccessRetainingOrdersForMemberProduct: async () => [],
         markOrderRefunded: async () => null,
         markOrderPartiallyRefunded: async () => null,
+        revokeTransferredAccess: async () => 0,
       },
     });
     let invoiceRequests = 0;
@@ -11615,15 +11774,21 @@ describe('auth link host trust', () => {
     expect(captured.context?.context.baseUrl).toBe('https://learn.acme.example');
   });
 
-  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and moves others to the member surface with $name', async (scenario) => {
+  it.each(SURFACE_SCENARIOS)('keeps sign-in links on a member or Studio host and answers 404 on a public host with $name', async (scenario) => {
+    const accountHosts = new Set([surfaceHostIn(scenario, 'member'), surfaceHostIn(scenario, 'studio')]);
     for (const [requested, expected] of [['member', 'member'], ['studio', 'studio'], ['checkout', 'member'], ['storefront', 'member']] as const) {
       const { app, captured } = capturingApp({ surfaces: scenario });
-      await app.request(BETTER_AUTH_MAGIC_LINK_PATH, {
+      const response = await app.request(BETTER_AUTH_MAGIC_LINK_PATH, {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin: surfaceOriginIn(scenario, requested), host: surfaceHostIn(scenario, requested) },
         body: JSON.stringify({ email: 'login@together.dev' }),
       });
-      expect(captured.context?.context.baseUrl).toBe(surfaceOriginIn(scenario, expected));
+      if (accountHosts.has(surfaceHostIn(scenario, requested))) {
+        expect(captured.context?.context.baseUrl).toBe(surfaceOriginIn(scenario, expected));
+      } else {
+        expect(response.status).toBe(404);
+        expect(captured.context).toBeNull();
+      }
     }
   });
 
@@ -11689,7 +11854,7 @@ describe('auth link host trust', () => {
       body: JSON.stringify({ email: `${'a'.repeat(250)}@together.dev` }),
     });
 
-    expect(resolvedTenants).toBe(1);
+    expect(resolvedTenants).toBe(2);
   });
 });
 
@@ -11806,7 +11971,7 @@ describe('impersonation HTTP surface', () => {
       },
       auditEvents: {
         list: async () => ({
-          events: [...audit].reverse().map((event) => ({ ...event, subjectLabel: 'User' })),
+          events: [...audit].reverse().map((event) => ({ ...event, subjectLabel: 'User', relatedMemberId: event.relatedMemberId ?? null, relatedLabel: null })),
           nextCursor: null,
         }),
         record: async () => undefined,
@@ -12045,20 +12210,33 @@ describe('impersonation HTTP surface', () => {
     expect(await asSubject.json()).toMatchObject({ error: { code: 'forbidden' } });
   });
 
+  const everyOptionalRoute = {
+    devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
+    platformReset: {
+      environment: 'staging',
+      ownerEmails: [],
+      productionDatabaseFingerprint: null,
+      dataReset: { run: async () => ({ wiped: [] }) },
+      audit: { record: async () => undefined },
+    },
+  } satisfies Partial<AppDeps>;
+
+  it('registers every conditional route when its switch is on', () => {
+    const { app } = impersonatingApp(everyOptionalRoute);
+    expect(app.routes.map(routeLabel)).toEqual(expect.arrayContaining(ROUTES_REGISTERED_ONLY_WHEN_ENABLED.map(routeLabel)));
+  });
+
+  it('registers all-method API handlers only at the named mounts, with and without the conditional routes', () => {
+    for (const app of [buildApp(deps()), impersonatingApp(everyOptionalRoute).app]) {
+      const allMethodPaths = new Set(app.routes.filter((route) => route.method === 'ALL' && route.path.startsWith('/api/')).map((route) => route.path));
+      expect([...allMethodPaths].sort()).toEqual([...ALL_METHOD_API_MOUNTS].sort());
+    }
+  });
+
   it('runs the shared guard before every mutating route that relies on it and hides dormant activation', async () => {
-    const overrides = {
-      devEndpoints: { simulatedPayments: true, exposeMagicLinks: true },
-      platformReset: {
-        environment: 'staging',
-        ownerEmails: [],
-        productionDatabaseFingerprint: null,
-        dataReset: { run: async () => ({ wiped: [] }) },
-        audit: { record: async () => undefined },
-      },
-    } satisfies Partial<AppDeps>;
-    const { app } = impersonatingApp(overrides);
+    const { app } = impersonatingApp(everyOptionalRoute);
     const { app: enabledApp } = impersonatingApp({
-      ...overrides,
+      ...everyOptionalRoute,
       signInClientActivation: deps({ oidcProvider: 'enabled' }).signInClientActivation,
     });
     const impersonatedHeaders = async (target: typeof app) => {

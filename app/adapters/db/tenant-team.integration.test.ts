@@ -15,7 +15,7 @@ const audit = (
   kind: TenantAuditEventInput['kind'] = 'team.admin_invited',
 ): TenantAuditEventInput => ({
   id, tenantId: 'acme', kind, actorUserId: 'owner', actorEmail: 'owner@example.test',
-  subjectMemberId: null, reason: userId, at,
+  subjectMemberId: null, relatedMemberId: null, reason: userId, at,
 });
 
 beforeAll(async () => {

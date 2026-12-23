@@ -1904,11 +1904,31 @@ describe('pending domain claims', () => {
     const rows: TenantDomain[] = [];
     const holder = legacyClaim('t-other', '2026-09-07T23:00:00.000Z');
     const tenantDomains = losingFirstCommit(rows, () => { rows.push(holder); });
-    const { deps } = harness({ now, provisioner: attachments, rows, tenantDomains });
+    const { deps, warnings } = harness({ now, provisioner: attachments, rows, tenantDomains });
     await expect(addTenantDomain(ctx, { domain }, deps)).rejects.toThrow('commit failed');
     expect(rows).toEqual([holder]);
     expect(attachments.attachmentCalls()).toEqual([`add:${domain}`]);
     expect(attachments.attached.has(domain)).toBe(true);
+    expect(warnings).toEqual([`[tenant-domain] unreconciled-attachment domain=${domain} reason=a row holds the name`]);
+  });
+
+  it('answers a failure before the attach without any provider call', async () => {
+    const attachments = new AttachmentProvisioner();
+    const rows: TenantDomain[] = [];
+    const base = createInMemoryTenantDomainRepository(rows);
+    let lookups = 0;
+    const tenantDomains = tenantDomainRepositoryStub({
+      findAnyByDomain: async (host) => {
+        lookups += 1;
+        if (lookups === 1) throw new Error('lookup failed');
+        return base.findAnyByDomain(host);
+      },
+    }, base);
+    const { deps, warnings } = harness({ now, provisioner: attachments, rows, tenantDomains });
+    await expect(addTenantDomain(ctx, { domain }, deps)).rejects.toThrow('lookup failed');
+    expect(attachments.calls).toEqual([]);
+    expect(rows).toEqual([]);
+    expect(warnings).toEqual([]);
   });
 
   it('logs the host left attached when the detach after a lost add fails', async () => {

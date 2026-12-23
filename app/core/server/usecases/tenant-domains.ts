@@ -334,6 +334,7 @@ const claimDomain = async (
   deps: TenantDomainDeps,
   tenantId: string,
   domain: string,
+  onAttached: () => void,
 ): Promise<Result<TenantDomain, AppError>> => {
   const dns = deps.provisioner.provider === 'dns';
   const holder = await domains.findAnyByDomain(domain);
@@ -345,6 +346,7 @@ const claimDomain = async (
     signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
   });
   if (!added.ok) return added;
+  onAttached();
   if (dns && added.value.ownershipToken === undefined) {
     return err(appError('internal', 'The domain ownership record could not be created'));
   }
@@ -383,18 +385,20 @@ const errorText = (cause: unknown): string => cause instanceof Error ? cause.mes
 /**
  * A lost or failed commit can leave the host attached with no row, and the lock it held is
  * gone with the transaction, so only a fresh lock and a fresh read may decide the detach.
+ * A row found there may be the one the attachment serves, so it keeps the attachment.
  */
+const reconcileUnclaimedHost = async (deps: TenantDomainDeps, domain: string): Promise<string | null> => {
+  const reconciled = await deps.tenantDomains.withHostLock(domain, HOST_LOCK_WAIT_MS, async (domains) => {
+    if ((await domains.findAnyByDomain(domain)) !== null) return 'reason=a row holds the name';
+    const removed = await deps.provisioner.remove(domain, { signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS) });
+    return removed.ok ? null : `error=${removed.error.message}`;
+  }).catch((cause: unknown) => ({ value: `error=${errorText(cause)}` }));
+  return reconciled === null ? 'error=the host stayed locked' : reconciled.value;
+};
+
 const detachUnclaimedHost = async (deps: TenantDomainDeps, domain: string): Promise<void> => {
-  const reconciled = await deps.tenantDomains.withHostLock(domain, HOST_LOCK_WAIT_MS, async (domains) =>
-    (await domains.findAnyByDomain(domain)) === null
-      ? deps.provisioner.remove(domain, { signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS) })
-      : ok(undefined),
-  ).catch((cause: unknown) => ({
-    value: err(appError('internal', errorText(cause))),
-  }));
-  const failure = reconciled === null ? 'the host stayed locked'
-    : reconciled.value.ok ? null : reconciled.value.error.message;
-  if (failure !== null) deps.logger?.warn(`[tenant-domain] unreconciled-attachment domain=${domain} error=${failure}`);
+  const unreconciled = await reconcileUnclaimedHost(deps, domain);
+  if (unreconciled !== null) deps.logger?.warn(`[tenant-domain] unreconciled-attachment domain=${domain} ${unreconciled}`);
 };
 
 const claimOrReconcile = async (
@@ -402,10 +406,13 @@ const claimOrReconcile = async (
   tenantId: string,
   domain: string,
 ): Promise<{ value: Result<TenantDomain, AppError> } | null> => {
+  const attach = { confirmed: false };
   try {
-    return await withHostLockForAttachment(deps, domain, (domains) => claimDomain(domains, deps, tenantId, domain));
+    return await withHostLockForAttachment(deps, domain, (domains) => claimDomain(domains, deps, tenantId, domain, () => {
+      attach.confirmed = true;
+    }));
   } catch (cause) {
-    if (deps.provisioner.provider === 'vercel') await detachUnclaimedHost(deps, domain);
+    if (attach.confirmed && deps.provisioner.provider === 'vercel') await detachUnclaimedHost(deps, domain);
     throw cause;
   }
 };

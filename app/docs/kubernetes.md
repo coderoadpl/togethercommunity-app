@@ -229,6 +229,32 @@ non-production rehearsal only, and the delivery repository must reject that
 artifact for production. `rollback-production.yml` verifies an older signed
 candidate with `edgeMode: default` in `release.json`; it does not deploy it.
 Both workflows accept only `workflow_dispatch` (manual dispatch).
+Neither deploys the artifact or starts a production smoke.
+
+With repository variable `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke.yml` polls the
+canonical tenant origin's public health commit every ten minutes. It measures
+served commits without an unexpired cluster pass marker at or after the newest
+unexpired alert state, including a previously passed rollback target after a
+newer recorded failure. Before scheduled checkout, one comparison proves the
+served commit belongs to `main`; the checks then use that commit. The marker
+requires all measured checks green, alert state written, active cluster delivery
+and a canonical measurement on `main`. The probe uses one health request and two
+exact-name artifacts requests (at most three attempts each, six total), independent
+of history size. Missing state, expiry or a failed lookup makes the commit due.
+If the alias wait ends on a different valid commit, only a scheduled measurement
+is superseded and ends green without gate, SMS, state or marker; the next tick
+decides again. Unreachable or invalid health remains an alias failure.
+A served tree predating `state_written` is measured on every tick until a newer
+commit is served, even after a pass: one configured fixture reset and member
+sign-in each time, six per hour. This is expected after rollback to such a tree.
+Provider deployment events then skip; unset or `hosting` preserves the provider
+trigger. Manual dispatch on `main` at the canonical origin with a full lower-case
+`expected_sha` repeats an already-passed commit in the active delivery mode.
+Off-main cluster dispatches and noncanonical dispatches are diagnostic, without
+production credentials, alert gate or pass marker. Schedule delays are measured
+in minutes, a same-SHA re-release is not detected automatically, and health cannot
+attest an image digest. See
+[the trigger and alert-state contract](observability.md#post-deploy-remote-smoke).
 
 ## Production overlay ownership
 

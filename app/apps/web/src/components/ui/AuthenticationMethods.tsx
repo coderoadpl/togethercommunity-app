@@ -219,12 +219,14 @@ export const AuthenticationMethods = ({
                 <AccountWrappingText variant="body2" sx={{ minWidth: 0 }}>
                   {passkey.name.length > 0 ? passkey.name : t.security.unnamedPasskey}
                 </AccountWrappingText>
+                {passkey.usable ? null : <Chip size="small" color="warning" variant="outlined" label={t.security.passkeyUnusable} data-testid={`passkey-unusable-${passkey.id}`} />}
               </Stack>
               <Typography variant="caption">
                 {t.security.passkeyAddedAt({
                   date: new Date(passkey.createdAt).toLocaleDateString(language),
                 })}
               </Typography>
+              {passkey.usable ? null : <Typography variant="caption" component="p">{t.security.passkeyUnusableHint}</Typography>}
             </Box>
             <Button size="small" color="error" onClick={() => { if (presentation === 'account') setProofPassword(''); setConfirmingPasskeyId(passkey.id); }}>
               {t.security.removePasskey}

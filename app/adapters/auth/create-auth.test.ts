@@ -1079,6 +1079,20 @@ describe('real-provider sign-in and passkey proofs', () => {
 
 const authBaseUrl = 'http://localhost:48730';
 
+const longStandingDomainAddedAt = '2000-01-01T00:00:00.000Z';
+
+const accountDomainLookup = (options: {
+  customAccountHosts?: string[];
+  customAccountDomains?: Map<string, string>;
+  customAccountDomainAddedAt?(host: string): Promise<string | null>;
+}) => {
+  const { customAccountHosts, customAccountDomains, customAccountDomainAddedAt } = options;
+  if (customAccountDomainAddedAt !== undefined) return customAccountDomainAddedAt;
+  if (customAccountDomains !== undefined) return async (host: string) => customAccountDomains.get(host) ?? null;
+  if (customAccountHosts === undefined) return undefined;
+  return async (host: string) => customAccountHosts.includes(host) ? longStandingDomainAddedAt : null;
+};
+
 const buildAuth = (options: {
   consentRequired?: boolean;
   recordedEmails?: string[];
@@ -1089,7 +1103,8 @@ const buildAuth = (options: {
   singleTenantMode?: boolean;
   verifiedCustomHosts?: string[];
   customAccountHosts?: string[];
-  isCustomAccountHost?(host: string): Promise<boolean>;
+  customAccountDomains?: Map<string, string>;
+  customAccountDomainAddedAt?(host: string): Promise<string | null>;
   trustedOrigins?: Parameters<typeof createAuth>[1]['trustedOrigins'];
   captureSignInBinding?: Parameters<typeof createAuth>[1]['captureSignInBinding'];
   recordSignIn?: Parameters<typeof createAuth>[1]['recordSignIn'];
@@ -1124,7 +1139,7 @@ const buildAuth = (options: {
       trigger: 'manual',
     });
   const consentRequired = options.consentRequired ?? false;
-  const customAccountHosts = options.customAccountHosts;
+  const accountDomainAddedAt = accountDomainLookup(options);
   let platformSendAttempts = 0;
   const auth = createAuth(db, {
     secret: 'create-auth-test-secret-at-least-32-characters',
@@ -1137,10 +1152,7 @@ const buildAuth = (options: {
     trackRecentAuthentication: options.trackRecentAuthentication ?? false,
     isVerifiedCustomHost: async (host) =>
       (options.verifiedCustomHosts ?? []).includes(host),
-    ...(options.isCustomAccountHost !== undefined ? { isCustomAccountHost: options.isCustomAccountHost }
-      : customAccountHosts === undefined ? {} : {
-        isCustomAccountHost: async (host: string) => customAccountHosts.includes(host),
-      }),
+    ...(accountDomainAddedAt === undefined ? {} : { customAccountDomainAddedAt: accountDomainAddedAt }),
     exposeMagicLinks: true,
     emailOutbox,
     emailSender: {
@@ -2099,9 +2111,9 @@ describe('host-scoped credentials', () => {
     it('answers 500 and grants nothing when the account-host lookup fails during a ceremony on the custom host', async () => {
       let lookupFails = false;
       const { auth } = buildCeremonyAuth({
-        isCustomAccountHost: async (host) => {
+        customAccountDomainAddedAt: async (host) => {
           if (lookupFails) throw new Error('account host lookup failed');
-          return host === customHost;
+          return host === customHost ? longStandingDomainAddedAt : null;
         },
       });
       const { email, authenticated, credential } = await registerPasskey(auth, customHost, customHost);
@@ -2184,6 +2196,175 @@ describe('host-scoped credentials', () => {
       }
       await expectOk(await authenticatePasskey(auth, customHost, customHost, custom.credential));
       await expectOk(await authenticatePasskey(auth, tenantHost, baseDomain, platform.credential));
+    });
+
+    describe('when the custom domain stops serving accounts', () => {
+      const laterDomainHost = 'shop.studio.example';
+      const earlierDomainHost = 'learn.studio.example';
+      const buildDomainAuth = () => {
+        const verifiedHosts = [customHost];
+        const accountDomains = new Map([[customHost, longStandingDomainAddedAt]]);
+        const built = buildCeremonyAuth({
+          verifiedCustomHosts: verifiedHosts, customAccountDomains: accountDomains,
+          trustedOrigins: [...origins, browserOrigin(laterDomainHost), browserOrigin(earlierDomainHost)],
+        });
+        return { ...built, verifiedHosts, accountDomains };
+      };
+      type DomainAuth = ReturnType<typeof buildDomainAuth>;
+
+      const withdrawDomain = ({ verifiedHosts, accountDomains }: DomainAuth) => {
+        verifiedHosts.length = 0;
+        accountDomains.delete(customHost);
+      };
+
+      const domainChanges: [string, (built: DomainAuth) => void][] = [
+        ['the domain is removed', withdrawDomain],
+        ['the domain is no longer verified', withdrawDomain],
+        ['the workspace becomes inactive', ({ accountDomains }) => accountDomains.delete(customHost)],
+      ];
+
+      const listedPasskeys = async (auth: DomainAuth['auth'], host: string, cookie: string) => {
+        const response = await call(auth, host, '/passkey/list-user-passkeys', { cookie });
+        await expectOk(response);
+        return z.array(z.object({ id: z.string(), credentialID: z.string(), usable: z.boolean() }))
+          .parse(await response.json());
+      };
+
+      const deletePasskey = (auth: DomainAuth['auth'], host: string, cookie: string, id: string) =>
+        call(auth, host, '/passkey/delete-passkey', { body: { id }, cookie });
+
+      const expectNoRelyingParty = async (response: Response) => {
+        expect(response.status, await response.clone().text()).toBe(403);
+        expect(await response.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
+      };
+
+      const registeredAt = async (credentialId: string) => {
+        const [row] = await database.db.select({ createdAt: passkey.createdAt }).from(passkey)
+          .where(eq(passkey.credentialID, credentialId));
+        expect(row?.createdAt).toBeInstanceOf(Date);
+        return row?.createdAt?.getTime() ?? 0;
+      };
+
+      it.each(domainChanges)('signs in nowhere once %s', async (_case, change) => {
+        const built = buildDomainAuth();
+        const { auth } = built;
+        const { credential } = await registerPasskey(auth, customHost, customHost);
+        change(built);
+
+        await expectNoRelyingParty(await call(auth, customHost, '/passkey/generate-authenticate-options'));
+        await expectNoRelyingParty(await call(auth, customHost, '/passkey/verify-authentication', { body: { response: {} } }));
+        for (const host of [platformHost, tenantHost]) {
+          await expectPasskeyNotOffered(await authenticatePasskey(auth, host, baseDomain, credential));
+        }
+      });
+
+      it.each(domainChanges)('lists the passkey as unusable on other hosts and deletes it after a fresh proof once %s', async (_case, change) => {
+        const built = buildDomainAuth();
+        const { auth } = built;
+        const { email, password, credential } = await registerPasskey(auth, customHost, customHost);
+        change(built);
+        const proven = await sensitiveSession(auth, platformHost, email, password, '/sign-in/email');
+        const unproven = proven.split('; ')[0] ?? '';
+
+        for (const host of [platformHost, tenantHost]) {
+          expect(await listedPasskeys(auth, host, proven))
+            .toEqual([expect.objectContaining({ credentialID: credential.id, usable: false })]);
+        }
+        const [listed] = await listedPasskeys(auth, platformHost, proven);
+        const refused = await deletePasskey(auth, platformHost, unproven, listed?.id ?? '');
+        expect(refused.status, await refused.clone().text()).toBe(403);
+        expect(await passkeysOf(email)).toHaveLength(1);
+
+        await expectOk(await deletePasskey(auth, platformHost, proven, listed?.id ?? ''));
+        expect(await passkeysOf(email)).toEqual([]);
+        expect(await listedPasskeys(auth, platformHost, proven)).toEqual([]);
+      });
+
+      it('signs in again when the same domain record serves accounts again', async () => {
+        const built = buildDomainAuth();
+        const { auth, verifiedHosts, accountDomains } = built;
+        const { credential } = await registerPasskey(auth, customHost, customHost);
+        withdrawDomain(built);
+
+        verifiedHosts.push(customHost);
+        accountDomains.set(customHost, longStandingDomainAddedAt);
+
+        await expectOk(await authenticatePasskey(auth, customHost, customHost, credential));
+      });
+
+      it('signs in with a passkey registered at the creation time of the domain record', async () => {
+        const { auth, accountDomains } = buildDomainAuth();
+        const { credential } = await registerPasskey(auth, customHost, customHost);
+        accountDomains.set(customHost, new Date(await registeredAt(credential.id)).toISOString());
+
+        await expectOk(await authenticatePasskey(auth, customHost, customHost, credential));
+      });
+
+      it('refuses a passkey without a stored creation time on the current domain record', async () => {
+        const { auth } = buildDomainAuth();
+        const { credential } = await registerPasskey(auth, customHost, customHost);
+        await database.db.update(passkey).set({ createdAt: null }).where(eq(passkey.credentialID, credential.id));
+
+        await expectPasskeyNotOffered(await authenticatePasskey(auth, customHost, customHost, credential));
+      });
+
+      it('keeps a passkey unusable once the domain record serving its host was created after it, and accepts a new one there', async () => {
+        const built = buildDomainAuth();
+        const { auth, accountDomains } = built;
+        const earlier = await registerPasskey(auth, customHost, customHost);
+        accountDomains.set(customHost, new Date(await registeredAt(earlier.credential.id) + 1).toISOString());
+
+        await expectPasskeyNotOffered(await authenticatePasskey(auth, customHost, customHost, earlier.credential));
+        await forgetRelyingParty(earlier.credential.id);
+        await expectPasskeyNotOffered(await authenticatePasskey(auth, customHost, customHost, earlier.credential));
+
+        const session = await sensitiveSession(auth, customHost, earlier.email, earlier.password, '/sign-in/email');
+        const current = await addPasskey(auth, customHost, session, customHost);
+        expect(current.excluded).toEqual([]);
+        await expectOk(await authenticatePasskey(auth, customHost, customHost, current.credential));
+        expect(await listedPasskeys(auth, customHost, session)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ credentialID: current.credential.id, usable: true }),
+        ]));
+      });
+
+      it('lists a passkey without a recorded relying party as working on the shared hosts and deletes it there once its domain is removed', async () => {
+        const built = buildDomainAuth();
+        const { auth, verifiedHosts, accountDomains } = built;
+        const { email, password, credential } = await registerPasskey(auth, customHost, customHost);
+        await forgetRelyingParty(credential.id);
+        withdrawDomain(built);
+        verifiedHosts.push(laterDomainHost, earlierDomainHost);
+        accountDomains.set(laterDomainHost, new Date(await registeredAt(credential.id) + 1).toISOString());
+        accountDomains.set(earlierDomainHost, longStandingDomainAddedAt);
+        const proven = await sensitiveSession(auth, platformHost, email, password, '/sign-in/email');
+
+        for (const host of [platformHost, tenantHost, earlierDomainHost]) {
+          expect(await listedPasskeys(auth, host, proven))
+            .toEqual([expect.objectContaining({ credentialID: credential.id, usable: true })]);
+        }
+        expect(await listedPasskeys(auth, laterDomainHost, proven)).toEqual([]);
+        await expectNoRelyingParty(await call(auth, customHost, '/passkey/list-user-passkeys', { cookie: proven }));
+
+        const [listed] = await listedPasskeys(auth, platformHost, proven);
+        await expectOk(await deletePasskey(auth, platformHost, proven, listed?.id ?? ''));
+        expect(await passkeysOf(email)).toEqual([]);
+      });
+
+      it('neither lists nor deletes the orphaned passkey of another account', async () => {
+        const built = buildDomainAuth();
+        const { auth } = built;
+        const owner = await registerPasskey(auth, customHost, customHost);
+        withdrawDomain(built);
+        const [orphan] = await passkeysOf(owner.email);
+        const other = await sensitiveSession(
+          auth, platformHost, `passkey-other-${crypto.randomUUID()}@example.test`, passwordFixture('passkey-other'), '/sign-up/email',
+        );
+
+        expect(await listedPasskeys(auth, platformHost, other)).toEqual([]);
+        const refused = await deletePasskey(auth, platformHost, other, orphan?.id ?? '');
+        expect(refused.status, await refused.clone().text()).toBe(401);
+        expect(await passkeysOf(owner.email)).toHaveLength(1);
+      });
     });
 
     it.each([

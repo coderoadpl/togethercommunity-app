@@ -665,11 +665,18 @@ launch record.
 **STATUS:** pre-launch-verify
 
 `smoke:remote` silently skips its SHA comparison when `EXPECTED_SHA` is absent.
-On Kubernetes, the supported `prod-smoke` path is manual `workflow_dispatch`
-passing the full 40-character `expected_sha` (its `deployment_status` trigger
-fires only if an external delivery step publishes a GitHub `Production`
-deployment status); the `staging-smoke` workflow runs the same script as
-`smoke:staging` on
+Today's Kubernetes path is manual `workflow_dispatch` with the full
+40-character `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster`
+under the [switching prerequisites](observability.md#prod_smoke_delivery).
+With `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
+every ten minutes until a current pass marker exists; manual `workflow_dispatch`
+on `main` with the full 40-character `expected_sha` repeats a passed commit.
+A green skipped tick is not a measurement. Unset or `hosting` preserves
+successful `Production` deployment-status and manual triggers, with scheduled
+ticks skipped before credentials. Neither release publication nor rollback
+approval deploys or starts smoke. See
+[trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+The `staging-smoke` workflow runs the same script as `smoke:staging` on
 `staging` pushes, daily, and on manual dispatch. Those runs are post-deployment
 monitors that do not block a deployment, not this attestation. For launch,
 `EXPECTED_SHA` is mandatory. Fetch the promoted branch, resolve its exact head,

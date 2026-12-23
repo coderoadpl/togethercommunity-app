@@ -603,12 +603,17 @@ pnpm run smoke:remote
 
 The command checks the health/database/SHA attestation, the public offer API
 using the tenant header, and the public web page. It does not mutate deployed
-data. The `prod-smoke` workflow invokes `smoke:remote` on manual `workflow_dispatch`
-(the supported Kubernetes path, passing the full 40-character `expected_sha`)
-and also listens to `deployment_status` if an external delivery step publishes
-a GitHub `Production` deployment status. Deployment-status runs use the
-deployment SHA; manual dispatch permits an empty expected SHA, which skips the
-match and is not sufficient promotion evidence. The workflow may
+data. With `PROD_SMOKE_DELIVERY` unset or `hosting`, `prod-smoke` keeps successful
+GitHub `Production` deployment statuses and manual `workflow_dispatch` as its
+triggers; scheduled ticks skip both jobs before credentials. Hosting dispatch
+still permits an empty expected SHA, which skips the match and is not promotion
+evidence. With `PROD_SMOKE_DELIVERY=cluster`, provider events skip and ten-minute
+polling measures verified served commits until a current pass marker exists.
+Manual cluster dispatch requires the full lower-case `expected_sha`; use `main`
+and the canonical tenant origin for a production measurement. Neither publishing
+a release nor approving a rollback starts smoke or deploys anything. See
+[trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+The workflow may
 reseed the demo tenant before the probe when its operator-secret and host
 checks pass, so the workflow as a whole is not read-only.
 

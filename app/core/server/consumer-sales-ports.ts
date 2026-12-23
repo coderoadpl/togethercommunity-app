@@ -7,7 +7,7 @@ export type ConsumerSalesRefund = {
   recordedAt: string;
 };
 
-export type ConsumerSalesOrder = Order & { refunds?: ConsumerSalesRefund[] };
+export type ConsumerSalesOrder = Order & { refunds?: ConsumerSalesRefund[]; crossBorderVatDecision?: boolean };
 
 export interface ConsumerSalesRepository {
   listUninvoicedConsumers(tenantId: string, query: ConsumerSalesQuery): Promise<ConsumerSalesOrder[]>;

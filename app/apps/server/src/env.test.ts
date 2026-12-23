@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
 import { isProductionEnvironment } from '#core/domain/index.js';
+import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
 import {
   createMultipleTenantsReporter,
@@ -21,6 +22,7 @@ import {
   selectTenantCreationMode,
   selectTenantRouting,
   selectTrustedAuthOrigins,
+  verifiedCustomHostCheck,
 } from './composition.js';
 import { envSchema, isLocalDevelopmentEnvironment, loadEnv } from './env.js';
 
@@ -478,6 +480,21 @@ describe('tenant routing mode', () => {
     verified = false;
     expect(await memoized('course.acme.example')).toBe(true);
     expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves a verified custom host from memory for five seconds by default', async () => {
+    let at = 10_000;
+    const row = tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'course.acme.example', verified: true });
+    const findByDomain = vi.fn(async () => row);
+    const isVerifiedCustomHost = verifiedCustomHostCheck({ findByDomain }, { now: () => at });
+
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    at += 4_999;
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    expect(findByDomain).toHaveBeenCalledTimes(1);
+    at += 1;
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    expect(findByDomain).toHaveBeenCalledTimes(2);
   });
 });
 

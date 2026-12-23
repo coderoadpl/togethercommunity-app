@@ -17,15 +17,21 @@ const splitPath = (path: string): { pathname: string; query: string } => {
     : { pathname: path.slice(0, queryStart), query: path.slice(queryStart) };
 };
 
+const asciiEscape = /%([0-7][0-9a-f])/giu;
+const escapeRun = /(?:%[0-9a-f]{2})+/giu;
+
+const decodedEscapeRun = (run: string): string => {
+  try {
+    return decodeURIComponent(run);
+  } catch {
+    return run.replaceAll(asciiEscape, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  }
+};
+
 const decodeRepeatedly = (value: string): string => {
   let decoded = value;
   for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
-    let next: string;
-    try {
-      next = decodeURIComponent(decoded);
-    } catch {
-      return decoded;
-    }
+    const next = decoded.replaceAll(escapeRun, decodedEscapeRun);
     if (next === decoded) return decoded;
     decoded = next;
   }

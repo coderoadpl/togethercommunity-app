@@ -15894,6 +15894,21 @@ describe('surface document guard', () => {
     }
   });
 
+  const undecodablePathTable: Array<[string, Record<HostKind, Expected>]> = [
+    ...['/%70anel/%FF', '/panel/%FF'].map((path): [string, Record<HostKind, Expected>] => [path, studioPath(path)]),
+    ['/%6Dy/products%FF', memberPath('/%6Dy/products%FF')],
+    ['/%63heckout/one%FF', checkoutPath('/%63heckout/one%FF')],
+  ];
+  it.each(undecodablePathTable.flatMap(([path, expected]) => (['shop', 'pay', 'main'] as const).map((kind) => [kind, path, expected[kind]] as const)))(
+    'answers %s host %s, which holds an escape that does not decode, with %s',
+    async (kind, path, expected) => {
+      const response = await get(guardedApp().app, hosts[kind], path);
+
+      expect(response.status).toBe(typeof expected === 'number' ? expected : 302);
+      expect(response.headers.get('location')).toBe(typeof expected === 'number' ? null : expected);
+    },
+  );
+
   it.each([
     [hosts.main, '//checkout/one', `${checkoutOrigin}//checkout/one`],
     [hosts.main, '/\\checkout/one', `${checkoutOrigin}//checkout/one`],

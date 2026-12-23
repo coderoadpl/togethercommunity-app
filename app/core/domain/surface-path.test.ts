@@ -103,6 +103,15 @@ describe('path classification of unusual request paths', () => {
     for (const path of paths) expect(surfacePathOwner(path), path).toBe(owner);
   });
 
+  it.each<{ owner: SurfacePathOwner; paths: string[] }>([
+    { owner: 'studio', paths: ['/%70anel/%FF', '/panel/%FF', '/%70anel/%', '/%FF/../%70anel'] },
+    { owner: 'member', paths: ['/%6Dy/products%FF', '/%6D%79/products%FF'] },
+    { owner: 'checkout', paths: ['/%63heckout/one%FF'] },
+    { owner: 'unresolvable', paths: ['/panel/..%2F%FF', '/panel/%FF..%2F..%2Flegal'] },
+  ])('classifies a path with an escape that does not decode by its decodable part: $owner', ({ owner, paths }) => {
+    for (const path of paths) expect(surfacePathOwner(path), path).toBe(owner);
+  });
+
   it('answers an encoded Studio path on a public host with 404 and redirects it unchanged from another account host', () => {
     for (const path of ['//panel', '/%70anel?q=one', '/%2F%2Fpanel']) {
       expect(decideSurfacePath({ path, surfaces: ['storefront', 'checkout'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'not_found' });

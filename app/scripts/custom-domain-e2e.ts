@@ -85,6 +85,11 @@ const devMagicLinkSchema = z.object({
 
 const authErrorSchema = z.object({ code: z.string() });
 
+const originRefusalSchema = z.object({
+  ok: z.literal(false),
+  error: z.object({ code: z.literal('forbidden'), message: z.literal('Request origin is not allowed') }),
+});
+
 const devEmailSchema = z.object({
   ok: z.literal(true),
   data: z.object({ email: z.object({ text: z.string() }).nullable() }),
@@ -1105,7 +1110,9 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     const accepted = await reassign(studioBaseUrl);
     assert(accepted.status() === 200, `the Studio host refused its own origin (HTTP ${accepted.status()}): ${await accepted.text()}`);
     const rejected = await reassign(`http://${SURFACE_HOSTS.storefront}:${input.port}`);
-    assert(rejected.status() === 403, `the Studio host accepted the Storefront origin (HTTP ${rejected.status()}): ${await rejected.text()}`);
+    const rejectedBody = await rejected.text();
+    assert(rejected.status() === 403, `the Studio host accepted the Storefront origin (HTTP ${rejected.status()}): ${rejectedBody}`);
+    assert(originRefusalSchema.safeParse(parseJson(rejectedBody)).success, `the Storefront origin was refused by something other than the request-origin check: ${rejectedBody}`);
     console.log('custom-domain-e2e: a signed-in account request accepts the Studio origin and refuses the Storefront origin OK');
 
     const [cookie, ...others] = await sessionCookies(context);

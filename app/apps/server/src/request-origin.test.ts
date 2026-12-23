@@ -244,6 +244,8 @@ describe('surface-aware request origins', () => {
     ['an unregistered sibling subdomain', 'https://other.example.test'],
     ['another workspace domain', 'https://studio.example.test'],
     ['a pending domain', 'https://pending.example.test'],
+    ['a host that only shares a suffix with an account host', 'https://evilalias.example.test'],
+    ['a deeper subdomain of an account host', 'https://x.alias.example.test'],
   ])('refuses %s', async (_case, origin) => {
     const config = deps({}, split);
     expect(await allowed({ origin, 'sec-fetch-site': 'same-site' }, config, onAccountHost)).toBe(false);

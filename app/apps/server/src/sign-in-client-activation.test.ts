@@ -312,7 +312,7 @@ it('accepts fresh password evidence for its own session only and requires TOTP o
     .find((line) => line.includes(`.${field}=`))?.split(';')[0]);
   const signup = await auth(BETTER_AUTH_SIGN_UP_PATH, { email, password, name: 'Platform operator' });
   expect(signup.status).toBe(200);
-  const userId = z.object({ user: z.object({ id: z.string() }) }).parse(await signup.json()).user.id;
+  const { token: initialToken, user: { id: userId } } = z.object({ token: z.string(), user: z.object({ id: z.string() }) }).parse(await signup.json());
   await verifyFixtureEmail(tx, userId);
   const initialCookie = cookies(signup, 'session_token');
   const list = (cookie: string) => f.call(pending, '', { app, cookie });
@@ -323,8 +323,13 @@ it('accepts fresh password evidence for its own session only and requires TOTP o
   expect(verified.status).toBe(200);
   const passwordProof = cookies(verified, 'recent_authentication');
   expect((await list(`${initialCookie}; ${passwordProof}`)).status).toBe(200);
-  const anotherSession = signedSession(await f.startSession(userId, Date.parse(f.clock.nowIso()) - 16 * 60 * 1000));
+  const anotherToken = await f.startSession(userId, Date.parse(f.clock.nowIso()) - 16 * 60 * 1000);
+  const anotherSession = signedSession(anotherToken);
   await reasonIs(await list(`${anotherSession}; ${passwordProof}`), 409, 'reauthentication_required');
+  const sessionIdOf = async (token: string) => z.string().parse((await tx.query.session.findFirst({ where: (table, { eq }) => eq(table.token, token) }))?.id);
+  const evidence = new Headers({ cookie: `${initialCookie}; ${passwordProof}` });
+  expect(await deps.sessionAuthentication.read(evidence, await sessionIdOf(initialToken))).toBe(f.clock.nowIso());
+  expect(await deps.sessionAuthentication.read(evidence, await sessionIdOf(anotherToken))).toBeNull();
 
   const enabled = await auth(BETTER_AUTH_TWO_FACTOR_ENABLE_PATH, { password }, initialCookie);
   expect(enabled.status).toBe(200);

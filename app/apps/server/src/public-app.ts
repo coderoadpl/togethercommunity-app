@@ -40,6 +40,7 @@ import {
   publicNavigationOutputSchema,
   publicOfferOutputSchema,
   publicOfferQuerySchema,
+  publicSurfacesOutputSchema,
   spaceFeedOutputSchema,
   studentLessonOutputSchema,
   STRIPE_WEBHOOK_PATH_PATTERN,
@@ -95,6 +96,7 @@ import {
   getPublicSpaceEvents,
   getPublicSpaceFeed,
   getPublicSpaceThread,
+  getPublicSurfaceMap,
   describeInstance,
   resolveIdentity,
   resolveSignInMethods,
@@ -175,6 +177,8 @@ const registerOpenCors = (
     return middleware(c, next);
   });
 };
+
+const PUBLIC_SURFACES_CACHE_CONTROL = 'public, max-age=30';
 
 const publicHeaders = (etag?: string): Headers => {
   const headers = new Headers({
@@ -383,6 +387,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   registerOpenCors(app, API_PATHS.publicOffer, 'GET');
   registerOpenCors(app, API_PATHS.getPublicSalesLink, 'GET');
   registerOpenCors(app, API_PATHS.publicNavigation, 'GET');
+  registerOpenCors(app, API_PATHS.publicSurfaces, 'GET');
   registerOpenCors(app, API_PATHS.publicCourseStructure, 'GET');
   registerOpenCors(app, API_PATHS.publicSpaceFeed, 'GET');
   registerOpenCors(app, API_PATHS.publicSpaceThread, 'GET');
@@ -484,6 +489,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       return respondPublic(err(internal('Public navigation response does not match the contract')), etag);
     }
     return respondPublic(ok(parsed.data), etag);
+  });
+
+  app.get(API_PATHS.publicSurfaces, async (c) => {
+    const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
+    if (!tenant.ok) return respondPublic(tenant);
+    if (!tenant.value) return respondPublic(err(tenantNotFound()));
+
+    const parsed = publicSurfacesOutputSchema.safeParse(await getPublicSurfaceMap(tenant.value, deps.surfaceOrigins));
+    if (!parsed.success) return respondPublic(err(internal('Public surface map does not match the contract')));
+    return respond(ok(parsed.data), { cacheControl: PUBLIC_SURFACES_CACHE_CONTROL, headers: publicHeaders() });
   });
 
   app.get(API_PATHS.publicCourseStructure, async (c) => {

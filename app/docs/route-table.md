@@ -28,6 +28,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `OPTIONS /api/public/offer` | public | read | Public offer discovery |
 | `OPTIONS /api/public/sales-links/:slug` | public | read | Active workspace sales-link offer and product VAT lines |
 | `OPTIONS /api/public/navigation` | public | read | Anonymous tenant-home navigation |
+| `OPTIONS /api/public/surfaces` | public | read | Surfaces of the requesting host and their origins |
 | `OPTIONS /api/public/courses/:courseId/structure` | public | read | Public course program without lesson content |
 | `OPTIONS /api/public/spaces/:spaceId/feed` | public | read | Read-only feed of a publicly readable space |
 | `OPTIONS /api/public/spaces/:spaceId/posts/:postId` | public | read | Read-only thread of a publicly readable space |
@@ -46,6 +47,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/public/orders/qr/:token` | public | read | Opaque order token QR image without order or buyer details; verification requires staff authorization |
 | `GET /api/public/offer` | public | read | Public offer discovery |
 | `GET /api/public/navigation` | public | read | Anonymous tenant-home navigation |
+| `GET /api/public/surfaces` | public | read | Surfaces of the requesting host and their origins |
 | `GET /api/public/courses/:courseId/structure` | public | read | Public course program without lesson content |
 | `GET /api/public/spaces/:spaceId/feed` | public | read | Read-only feed of a publicly readable space |
 | `GET /api/public/spaces/:spaceId/posts/:postId` | public | read | Read-only thread of a publicly readable space |

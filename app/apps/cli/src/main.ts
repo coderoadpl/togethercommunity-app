@@ -1099,6 +1099,15 @@ publicCommand.command('payment-config').description('Show public payment configu
   }),
 );
 
+publicCommand.command('surfaces').description('Show the surfaces this host serves and the origin of each surface').action(
+  withCtx(async (ctx) => {
+    emit(await ctx.api.publicSurfaces(), ctx.json, (data) => [
+      `surfaces: ${data.surfaces.length === 0 ? 'none' : data.surfaces.join(', ')}`,
+      ...Object.entries(data.origins).map(([surface, origin]) => `- ${surface}  ${origin}`),
+    ].join('\n'));
+  }),
+);
+
 const checkout = program.command('checkout').description('Public checkout');
 
 checkout.command('session-status').description('Show checkout payment confirmation')

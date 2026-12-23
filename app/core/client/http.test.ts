@@ -754,6 +754,26 @@ it.each(['pending', 'paid'] as const)('requests public checkout status %s with a
     .resolves.toEqual(ok({ status }));
 });
 
+it('reads the surface map of the host and rejects an answer with a domain id', async () => {
+  const map = {
+    surfaces: ['storefront', 'checkout'],
+    origins: { member: 'https://example.net', storefront: 'https://shop.example.net', checkout: 'https://shop.example.net' },
+  };
+  const requests: string[] = [];
+  const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async (input, init) => {
+    requests.push(`${init?.method ?? ''} ${String(input)}`);
+    return jsonResponse({ ok: true, data: map });
+  } });
+  await expect(client.publicSurfaces()).resolves.toEqual(ok(map));
+  expect(requests).toEqual(['GET https://api.example.test/api/public/surfaces']);
+
+  const leaking = createApiClient({
+    baseUrl: 'https://api.example.test',
+    fetchImpl: async () => jsonResponse({ ok: true, data: { ...map, domainId: 'domain-1' } }),
+  });
+  expect((await leaking.publicSurfaces()).ok).toBe(false);
+});
+
 it('looks a parcel locker up by its encoded code alone', async () => {
   const fetchImpl: typeof fetch = async (input, init) => {
     expect(input).toBe('https://api.example.test/api/public/parcel-lockers/WAW01M%3Fx%3D1');

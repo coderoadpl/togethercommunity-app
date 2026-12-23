@@ -41,6 +41,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: API_PATHS.healthDeep, methods: ['GET'], mutating: false, why: 'Aggregated production readiness probe over every tenant' },
   { path: '/api/public/offer', methods: ['GET', 'OPTIONS'], mutating: false, why: 'Public offer discovery' },
   { path: API_PATHS.publicNavigation, methods: ['GET', 'OPTIONS'], mutating: false, why: 'Anonymous tenant-home navigation' },
+  { path: API_PATHS.publicSurfaces, methods: ['GET', 'OPTIONS'], mutating: false, why: 'Surfaces of the requesting host and their origins' },
   { path: API_PATHS.publicCourseStructure, methods: ['GET', 'OPTIONS'], mutating: false, why: 'Public course program without lesson content' },
   { path: API_PATHS.publicSpaceFeed, methods: ['GET', 'OPTIONS'], mutating: false, why: 'Read-only feed of a publicly readable space' },
   { path: API_PATHS.publicSpaceThread, methods: ['GET', 'OPTIONS'], mutating: false, why: 'Read-only thread of a publicly readable space' },

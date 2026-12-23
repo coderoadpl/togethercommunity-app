@@ -47,15 +47,7 @@ const useSettledOnce = (pending: boolean): boolean => {
   return settled || !pending;
 };
 
-/**
- * Probes the public offer at SPA boot. On a tenant subdomain that fails to
- * resolve (`tenant_not_found`), a friendly 404 replaces the app instead of the
- * misleading login page; the apex picker and valid tenants render normally.
- * On workspace hosts it also holds the surfaces the host serves, so the router
- * is built only from their routes, and, where the host serves an account
- * surface, the first session answer so the app mounts with it instead of
- * asking again behind a second splash.
- */
+/** An unknown workspace host gets a friendly 404 instead of the misleading login page. */
 export const TenantGate = ({
   children,
   hostname = window.location.hostname,

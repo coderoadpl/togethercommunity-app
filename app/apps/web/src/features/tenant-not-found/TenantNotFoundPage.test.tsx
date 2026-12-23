@@ -479,6 +479,34 @@ describe('TenantGate', () => {
     expect(me).toHaveBeenCalledOnce();
   });
 
+  it('asks for the session only after the surfaces of an account host have answered', async () => {
+    const surfacesHeld = deferred();
+    const requested: string[] = [];
+    server.use(
+      okOffer(),
+      http.get('/api/public/surfaces', async () => {
+        requested.push('surfaces');
+        await surfacesHeld.gate;
+        return HttpResponse.json({ ok: true, data: { surfaces: ['studio', 'member'], origins: {
+          studio: 'https://acme.example.com', member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org',
+        } } });
+      }),
+      http.get('/api/me', () => {
+        requested.push('me');
+        return HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 });
+      }),
+    );
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/panel"><SurfacesProbe /></TenantGate>);
+
+    await waitFor(() => expect(requested).toEqual(['surfaces']));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(requested).toEqual(['surfaces']);
+    surfacesHeld.release();
+    expect(await screen.findByTestId('host-surfaces')).toHaveTextContent('studio,member');
+    expect(requested).toEqual(['surfaces', 'me']);
+  });
+
   it('asks for no session on a known host that serves no surface', async () => {
     const me = vi.fn(() => HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));
     server.use(okOffer(), hostSurfaces([]), http.get('/api/me', me));

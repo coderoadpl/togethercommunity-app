@@ -46,7 +46,7 @@ const STRIPE_JS_ORIGINS = 'https://js.stripe.com https://*.js.stripe.com';
 const STRIPE_FRAME_ORIGINS = `${STRIPE_JS_ORIGINS} https://hooks.stripe.com`;
 const STRIPE_API_ORIGIN = 'https://api.stripe.com';
 
-export const storefrontDocumentPolicy = (nonce: string, checkoutOrigin: string): string => [
+const storefrontDocumentPolicy = (nonce: string, checkoutOrigin: string): string => [
   "default-src 'self'",
   `script-src 'self' 'nonce-${nonce}'`,
   `style-src 'self' 'nonce-${nonce}'`,

@@ -93,7 +93,7 @@ import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/w
 import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
-import { buildApp, storefrontDocumentPolicy } from './app.js';
+import { buildApp } from './app.js';
 import { forwardedPathNotFound } from './forwarded-paths.js';
 import { DEEP_HEALTH_CACHE_TTL_MS } from './deep-health-route.js';
 import type { Env } from './env.js';
@@ -17093,7 +17093,19 @@ describe('surface document guard', () => {
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('content-security-policy')).toBe(storefrontDocumentPolicy(nonce.slice("'nonce-".length, -1), checkoutOrigin));
+      expect(response.headers.get('content-security-policy')).toBe([
+        "default-src 'self'",
+        `script-src 'self' ${nonce}`,
+        `style-src 'self' ${nonce}`,
+        "img-src 'self'",
+        "font-src 'self'",
+        "connect-src 'self'",
+        "frame-src 'none'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self' https://pay.example.net",
+        "frame-ancestors 'none'",
+      ].join('; '));
       expect(directives.get('form-action')).toEqual(new Set(["'self'", checkoutOrigin]));
       expect(html).toContain('<html lang="en">');
       expect(html).toContain('<span>Acme</span>');

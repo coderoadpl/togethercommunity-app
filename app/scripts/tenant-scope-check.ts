@@ -165,6 +165,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   HostControlResolver: 'DNS TXT lookups of registered return hosts with no workspace persistence access.',
   OAuth2Crypto: 'Random identifiers, hashes and constant-time comparisons with no persistence access.',
   OAuth2Signing: 'Issuer-wide cryptographic signing and public-key export with no persistence access.',
+  OAuthMessages: 'Localized sign-in consent message formatter callbacks.',
   BackfillCursorCodec: 'Cryptographic primitive with no persistence access.',
   ApnsSenderOptions: 'Push transport clock, origin and logging configuration with no persistence access.',
   AppDeps: 'Server composition callbacks with no direct persistence access.',
@@ -282,6 +283,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   TestDatabase: 'Test-only ephemeral database handle with no tenant data.',
   TokenGenerator: 'Token source with no persistence access.',
   TransactionalEmailSender: 'Transactional email delivery boundary.',
+  UnenvelopedJson: 'HTTP client response decoder callback with no persistence access.',
   VatRegister: 'External public VAT register lookup, the same for every tenant, with no application persistence access.',
   VideoLibraryPort: 'External video-library boundary.',
 };

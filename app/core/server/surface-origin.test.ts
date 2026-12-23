@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { surfaceKeySchema, type SurfaceAssignment } from '#core/domain/surface-domain.js';
+import {
+  assignmentsAfterRemoval,
+  assignmentsAfterVerification,
+  surfaceKeySchema,
+  type SurfaceAssignment,
+} from '#core/domain/surface-domain.js';
 import type { TenantDomain } from '#core/domain/tenant.js';
 
 import {
@@ -9,7 +14,6 @@ import {
   resolveSurfaceOrigin,
   surfacesServedBy,
 } from './surface-origin.js';
-import { resolveTenantOrigin } from './tenant-url.js';
 import { tenantDomainFixture } from './testing/tenant-domain-fakes.js';
 
 const tenant = { id: 'acme', slug: 'acme' };
@@ -54,39 +58,52 @@ describe('surface origin inheritance', () => {
       .toEqual(expected.map((host) => `https://${host}`));
   });
 
-  it('preserves the current canonical origin for every surface when no assignment exists', async () => {
+  it('resolves every surface to the platform subdomain without a main assignment while verified aliases keep serving every surface', async () => {
     const { deps } = fixture([], [
       domain('later.example.net', { verifiedAt: '2026-12-22T00:00:00.000Z' }),
       domain('legacy.example.net', { verifiedAt: null, createdAt: '2026-01-01T00:00:00.000Z' }),
       domain('pending.example.net', { verified: false }),
     ]);
-    const previous = await resolveTenantOrigin(tenant, deps);
-    expect(previous).toBe('https://legacy.example.net');
-    for (const surface of allSurfaces) expect(await resolveSurfaceOrigin(tenant, surface, deps)).toBe(previous);
+    for (const surface of allSurfaces) expect(await resolveSurfaceOrigin(tenant, surface, deps)).toBe(`https://${platform}`);
     for (const host of ['legacy.example.net', 'later.example.net', platform]) {
       expect(await surfacesServedBy(tenant, host, deps)).toEqual(allSurfaces);
     }
+    expect(await surfacesServedBy(tenant, 'pending.example.net', deps)).toEqual([]);
   });
 
   it.each<{
     name: string;
-    remainingAssignments: SurfaceAssignment[];
+    before: SurfaceAssignment[];
     expected: [string, string, string, string];
   }>([
-    { name: 'no assignment remains', remainingAssignments: [], expected: ['alias.example.net', 'alias.example.net', 'alias.example.net', 'alias.example.net'] },
-    { name: 'a checkout assignment remains', remainingAssignments: [assignment('checkout', 'pay.example.net')], expected: [platform, platform, platform, 'pay.example.net'] },
-  ])('keeps the temporary post-removal fallback when $name', async ({ remainingAssignments, expected }) => {
-    const { state, deps, resolver } = fixture([assignment('main', 'main.example.net'), ...remainingAssignments], [
+    { name: 'aliases remain', before: [assignment('main', 'main.example.net')], expected: ['pay.example.net', 'pay.example.net', 'pay.example.net', 'pay.example.net'] },
+    { name: 'an alias and a checkout override remain', before: [assignment('main', 'main.example.net'), assignment('checkout', 'pay.example.net')], expected: ['alias.example.net', 'alias.example.net', 'alias.example.net', 'pay.example.net'] },
+    { name: 'only override hosts remain', before: [assignment('main', 'main.example.net'), assignment('checkout', 'pay.example.net'), assignment('studio', 'alias.example.net')], expected: ['alias.example.net', platform, platform, 'pay.example.net'] },
+  ])('applies the main-removal policy when $name', async ({ before, expected }) => {
+    const domains = [
       domain('main.example.net', { verifiedAt: '2026-01-01T00:00:00.000Z' }),
-      domain('alias.example.net', { verifiedAt: '2026-02-01T00:00:00.000Z' }),
-      domain('pay.example.net', { verifiedAt: '2026-03-01T00:00:00.000Z' }),
-    ]);
-    expect(await resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://main.example.net');
-    state.domains = state.domains.filter((entry) => entry.id !== 'main.example.net');
-    state.assignments = remainingAssignments;
+      domain('pay.example.net', { verifiedAt: '2026-02-01T00:00:00.000Z' }),
+      domain('alias.example.net', { verifiedAt: '2026-03-01T00:00:00.000Z' }),
+    ];
+    const { state, deps, resolver } = fixture(before, domains);
+    expect(await resolver.resolveSurfaceOrigin(tenant, 'member')).toBe('https://main.example.net');
+    state.assignments = assignmentsAfterRemoval(tenant.id, before, domains, 'main.example.net');
+    state.domains = domains.filter((entry) => entry.id !== 'main.example.net');
     invalidateSurfaceOrigins(tenant.id, deps);
     expect(await Promise.all(allSurfaces.map((surface) => resolver.resolveSurfaceOrigin(tenant, surface))))
       .toEqual(expected.map((host) => `https://${host}`));
+    expect(state.assignments.filter((entry) => entry.role !== 'main'))
+      .toEqual(before.filter((entry) => entry.role !== 'main'));
+  });
+
+  it('moves every surface from the platform subdomain to the first verified custom domain', async () => {
+    const pending = domain('example.net', { verified: false });
+    const { state, deps, resolver } = fixture([], [pending]);
+    expect(await resolver.resolveSurfaceOrigin(tenant, 'storefront')).toBe(`https://${platform}`);
+    state.domains = [{ ...pending, verified: true, verifiedAt: '2026-12-23T00:00:00.000Z' }];
+    state.assignments = assignmentsAfterVerification(tenant.id, [], state.domains, 'example.net');
+    invalidateSurfaceOrigins(tenant.id, deps);
+    for (const surface of allSurfaces) expect(await resolver.resolveSurfaceOrigin(tenant, surface)).toBe('https://example.net');
   });
 
   it('ignores missing, unverified, foreign and subdomain assignment targets', async () => {
@@ -185,6 +202,9 @@ describe('workspace surface cache', () => {
 
   it('keys by workspace id even when slugs match and never admits another workspace host', async () => {
     const { deps } = fixture([], [domain('one.example.net'), domain('two.example.net', { tenantId: 'other' })]);
+    deps.surfaceAssignments.listByTenant.mockImplementation(async (tenantId: string) => [
+      assignment('main', tenantId === tenant.id ? 'one.example.net' : 'two.example.net'),
+    ]);
     const other = { id: 'other', slug: tenant.slug };
     const resolver = createSurfaceOriginResolver(deps);
     expect(await resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://one.example.net');
@@ -208,8 +228,8 @@ describe('workspace surface cache', () => {
   });
 
   it('keeps caches separate for different resolver dependencies', async () => {
-    const first = fixture([], [domain('first.example.net')]);
-    const second = fixture([], [domain('second.example.net')]);
+    const first = fixture([assignment('main', 'first.example.net')], [domain('first.example.net')]);
+    const second = fixture([assignment('main', 'second.example.net')], [domain('second.example.net')]);
     expect(await first.resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://first.example.net');
     expect(await second.resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://second.example.net');
   });
@@ -230,7 +250,8 @@ describe('workspace surface cache', () => {
 
   it('bounds previously empty assignments and domain removal by the same TTL', async () => {
     const { state, resolver } = fixture([], [domain('example.net')]);
-    expect(await resolver.resolveSurfaceOrigin(tenant, 'checkout')).toBe('https://example.net');
+    expect(await resolver.resolveSurfaceOrigin(tenant, 'checkout')).toBe(`https://${platform}`);
+    expect(await resolver.surfacesServedBy(tenant, 'example.net')).toEqual(allSurfaces);
     state.assignments = [assignment('checkout', 'example.net')];
     state.now = 60_000;
     expect(await resolver.surfacesServedBy(tenant, 'example.net')).toEqual(['checkout']);
@@ -244,6 +265,9 @@ describe('workspace surface cache', () => {
 
   it('invalidates only the selected workspace immediately', async () => {
     const { state, deps, resolver } = fixture([], [domain('example.net'), domain('other.example.net', { tenantId: 'other' })]);
+    deps.surfaceAssignments.listByTenant.mockImplementation(async (tenantId: string) => [
+      assignment('main', tenantId === tenant.id ? 'example.net' : 'other.example.net'),
+    ]);
     await resolver.resolveSurfaceOrigin(tenant, 'studio');
     await resolver.resolveSurfaceOrigin({ id: 'other', slug: 'other' }, 'studio');
     state.domains = [];
@@ -261,15 +285,15 @@ describe('workspace surface cache', () => {
   });
 
   it('starts the TTL when reading begins and does not let an old in-flight read replace a fresh one', async () => {
-    const { deps, state, resolver } = fixture();
+    const { deps, state, resolver } = fixture([assignment('main', 'fresh.example.net')]);
     const old = deferred<TenantDomain[]>();
     deps.tenantDomains.listByTenant.mockReturnValueOnce(old.promise);
     const pending = resolver.resolveSurfaceOrigin(tenant, 'studio');
     state.now = 60_000;
     state.domains = [domain('fresh.example.net')];
     expect(await resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://fresh.example.net');
-    old.resolve([domain('old.example.net')]);
-    expect(await pending).toBe('https://old.example.net');
+    old.resolve([domain('fresh.example.net', { verified: false })]);
+    expect(await pending).toBe(`https://${platform}`);
     expect(await resolver.resolveSurfaceOrigin(tenant, 'studio')).toBe('https://fresh.example.net');
     expect(deps.tenantDomains.listByTenant).toHaveBeenCalledTimes(2);
   });

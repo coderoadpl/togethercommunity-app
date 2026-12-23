@@ -1,4 +1,4 @@
-import type { TenantDomain } from '#core/domain/index.js';
+import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
 
 import type { TenantDomainRepository, TenantRepository } from './ports.js';
 
@@ -34,25 +34,6 @@ export const tenantOriginUrl = (
   tenant.customDomain === null
     ? new URL(tenantUrl(tenant.slug, '/', deps)).origin
     : customDomainOrigin(tenant.customDomain, deps);
-
-const utf8Encoder = new TextEncoder();
-
-const compareUtf8 = (left: string, right: string): number => {
-  const leftBytes = utf8Encoder.encode(left);
-  const rightBytes = utf8Encoder.encode(right);
-  const length = Math.min(leftBytes.length, rightBytes.length);
-  for (let index = 0; index < length; index += 1) {
-    const difference = (leftBytes[index] ?? 0) - (rightBytes[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return leftBytes.length - rightBytes.length;
-};
-
-export const canonicalTenantDomain = (domains: TenantDomain[]): TenantDomain | null =>
-  domains.filter((domain) => domain.kind === 'custom' && domain.verified)
-    .toSorted((left, right) =>
-      new Date(left.verifiedAt ?? left.createdAt).getTime() - new Date(right.verifiedAt ?? right.createdAt).getTime()
-      || compareUtf8(left.domain, right.domain))[0] ?? null;
 
 export interface TenantOriginDeps extends TenantUrlDeps {
   tenantDomains: TenantDomainRepository;

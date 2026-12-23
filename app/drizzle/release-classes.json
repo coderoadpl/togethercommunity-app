@@ -734,5 +734,8 @@
   },
   "0206_surface_assignments.sql": {
     "class": "unknown-needs-review"
+  },
+  "0207_surface_main_first_verified.sql": {
+    "class": "unknown-needs-review"
   }
 }

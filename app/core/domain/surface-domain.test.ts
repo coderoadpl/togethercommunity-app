@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  surfaceClass, surfaceHostClass, surfaceHostClassSchema, surfaceKeySchema, surfaceRoleSchema,
+  assignmentsAfterRemoval, assignmentsAfterVerification, surfaceAssignmentSetInputSchema, surfaceClass, surfaceHostClass, surfaceHostClassSchema, surfaceKeySchema, surfaceRoleSchema,
   surfaceAssignmentSchema, validateSurfaceAssignments, type SurfaceAssignment, type SurfaceRole,
 } from './surface-domain.js';
 
@@ -57,5 +57,44 @@ describe('surface assignments', () => {
     expect(surfaceHostClass(surfaceKeySchema.options)).toBe('account');
     expect(surfaceHostClass(['storefront', 'checkout'])).toBe('public');
     expect(surfaceHostClass([])).toBe('public');
+  });
+});
+
+describe('main-domain policy', () => {
+  const custom = (id: string, at: string, overrides: { verified?: boolean; tenantId?: string } = {}) => ({
+    id, tenantId: 'workspace', domain: `${id}.example.net`, kind: 'custom' as const, verified: true,
+    verifiedAt: at, createdAt: at, ...overrides,
+  });
+
+  it.each<{ name: string; domains: ReturnType<typeof custom>[]; assignments: SurfaceAssignment[]; expected: SurfaceAssignment[] }>([
+    { name: 'first verified domain becomes main', domains: [custom('a', '2026-01-01T00:00:00.000Z')], assignments: [], expected: [assignment('main')] },
+    { name: 'another domain is already verified', domains: [custom('b', '2025-01-01T00:00:00.000Z'), custom('a', '2026-01-01T00:00:00.000Z')], assignments: [], expected: [] },
+    { name: 'a main already exists', domains: [custom('a', '2026-01-01T00:00:00.000Z')], assignments: [assignment('main', 'b')], expected: [assignment('main', 'b')] },
+    { name: 'a foreign verified domain does not count', domains: [custom('foreign', '2025-01-01T00:00:00.000Z', { tenantId: 'other' }), custom('a', '2026-01-01T00:00:00.000Z')], assignments: [], expected: [assignment('main')] },
+    { name: 'the row is not verified', domains: [custom('a', '2026-01-01T00:00:00.000Z', { verified: false })], assignments: [], expected: [] },
+  ])('on verification: $name', ({ domains: rows, assignments, expected }) => {
+    expect(assignmentsAfterVerification('workspace', assignments, rows, 'a')).toEqual(expected);
+  });
+
+  it.each<{ name: string; assignments: SurfaceAssignment[]; expected: SurfaceAssignment[] }>([
+    { name: 'moves main to the earliest remaining alias', assignments: [assignment('main', 'gone')], expected: [assignment('main', 'b')] },
+    { name: 'skips override hosts and keeps overrides', assignments: [assignment('main', 'gone'), assignment('checkout', 'b')], expected: [assignment('checkout', 'b'), assignment('main', 'c')] },
+    { name: 'leaves the platform subdomain when only overrides remain', assignments: [assignment('main', 'gone'), assignment('checkout', 'b'), assignment('studio', 'c')], expected: [assignment('checkout', 'b'), assignment('studio', 'c')] },
+    { name: 'drops overrides on the removed domain without touching main', assignments: [assignment('main', 'b'), assignment('checkout', 'gone')], expected: [assignment('main', 'b')] },
+  ])('on removal: $name', ({ assignments, expected }) => {
+    const rows = [
+      custom('gone', '2025-01-01T00:00:00.000Z'),
+      custom('b', '2026-01-01T00:00:00.000Z'),
+      custom('c', '2026-02-01T00:00:00.000Z'),
+      custom('pending', '2024-01-01T00:00:00.000Z', { verified: false }),
+      custom('foreign', '2024-01-01T00:00:00.000Z', { tenantId: 'other' }),
+    ];
+    expect(assignmentsAfterRemoval('workspace', assignments, rows, 'gone')).toEqual(expected);
+  });
+
+  it('normalizes nothing in the set input beyond trimming and rejects extra fields', () => {
+    expect(surfaceAssignmentSetInputSchema.parse({ role: 'checkout', domain: ' Pay.example.net ' })).toEqual({ role: 'checkout', domain: 'Pay.example.net' });
+    expect(surfaceAssignmentSetInputSchema.safeParse({ role: 'checkout', domain: 'pay.example.net', tenantId: 'other' }).success).toBe(false);
+    expect(surfaceAssignmentSetInputSchema.safeParse({ role: 'checkout', domain: '' }).success).toBe(false);
   });
 });

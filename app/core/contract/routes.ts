@@ -4,6 +4,7 @@ import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopM
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
 import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
+import { surfaceAssignmentClearInputSchema, surfaceAssignmentSetInputSchema, surfaceAssignmentsViewSchema } from '#core/domain/surface-domain.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
@@ -1741,6 +1742,10 @@ export const tenantDomainRemovalOutputSchema = z.object({
   redirectTo: z.string().url().nullable(),
 });
 
+export const surfaceAssignmentsOutputSchema = z.object({ surfaces: surfaceAssignmentsViewSchema });
+export const surfaceAssignmentSetSchema = surfaceAssignmentSetInputSchema;
+export const surfaceAssignmentClearSchema = surfaceAssignmentClearInputSchema;
+
 export const tenantSettingsUpdateInputSchema = updateTenantSettingsInputSchema;
 
 export type TenantSettingsUpdateInput = z.input<typeof tenantSettingsUpdateInputSchema>;
@@ -2482,6 +2487,9 @@ export const API_ROUTES = {
   tenantDomainCheck: { method: 'POST', path: '/api/tenant/domains/check' },
   tenantDomainStorageCorsCheck: { method: 'POST', path: '/api/tenant/domains/storage-cors/check' },
   tenantDomainRemove: { method: 'POST', path: '/api/tenant/domains/remove' },
+  surfaceAssignments: { method: 'GET', path: '/api/tenant/surfaces' },
+  surfaceAssignmentSet: { method: 'POST', path: '/api/tenant/surfaces' },
+  surfaceAssignmentClear: { method: 'POST', path: '/api/tenant/surfaces/clear' },
   tenantSettingsUpdate: { method: 'POST', path: '/api/tenant/settings' },
   supportMessage: { method: 'POST', path: '/api/support/message' },
   platformDataReset: { method: 'POST', path: '/api/platform/data-reset' },
@@ -2924,6 +2932,9 @@ export const API_PATHS = {
   tenantDomainCheck: API_ROUTES.tenantDomainCheck.path,
   tenantDomainStorageCorsCheck: API_ROUTES.tenantDomainStorageCorsCheck.path,
   tenantDomainRemove: API_ROUTES.tenantDomainRemove.path,
+  surfaceAssignments: API_ROUTES.surfaceAssignments.path,
+  surfaceAssignmentSet: API_ROUTES.surfaceAssignmentSet.path,
+  surfaceAssignmentClear: API_ROUTES.surfaceAssignmentClear.path,
   tenantSettingsUpdate: API_ROUTES.tenantSettingsUpdate.path,
   supportMessage: API_ROUTES.supportMessage.path,
   platformDataReset: API_ROUTES.platformDataReset.path,

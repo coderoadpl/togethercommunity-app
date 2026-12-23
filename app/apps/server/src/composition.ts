@@ -6,6 +6,7 @@ import { createMetaCapiRepository } from '#adapters/db/meta-capi.js';
 import { createMetaCapiGateway } from '#adapters/marketing/meta-capi.js';
 import type { MetaCapiDispatchDeps } from '#core/server/usecases/meta-capi.js';
 import { createTenantTeamRepository } from '#adapters/db/repositories.js';
+import { createSurfaceAssignmentRepository } from '#adapters/db/surface-assignment-repository.js';
 import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } from '#adapters/db/change-proposal-people.js';
 import {
   createOrganizationAuditRepository,
@@ -47,6 +48,7 @@ import {
   type WorkspaceTenantSecretResolver,
 } from '#core/server/index.js';
 import type { TenantTeamRepository } from '#core/server/index.js';
+import type { SurfaceAssignmentRepository, SurfaceOriginDeps } from '#core/server/index.js';
 import { createProductDraftRepository } from '#adapters/db/product-drafts.js';
 import { createConsumerSalesRepository } from '#adapters/db/consumer-sales.js';
 import type { ConsumerSalesRepository } from '#core/server/index.js';
@@ -803,6 +805,8 @@ export interface AppDeps extends SignInClientDeps {
   devMagicLinks: DevMagicLinkReader;
   devSinkPurge?: DevSinkPurge;
   tenantDomains: TenantDomainRepository;
+  surfaceAssignments: SurfaceAssignmentRepository;
+  surfaceOrigins: SurfaceOriginDeps;
   tenantDomainEvents: TenantDomainEventRepository;
   domainProvisioner: DomainProvisioner;
   tenants: TenantRepository;
@@ -1689,6 +1693,8 @@ export const createDeps = (
   };
   const realtimeBus = createRealtimeTransport({ env, db, logger });
   const routing = { appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode };
+  const surfaceAssignments = createSurfaceAssignmentRepository(db);
+  const surfaceOrigins: SurfaceOriginDeps = { ...routing, tenantDomains, surfaceAssignments, clock };
   const memberLink = async (tenantId: string, tenantSlug: string | null, path: string): Promise<string> =>
     new URL(path, await resolveTenantOrigin({ id: tenantId, slug: tenantSlug }, { ...routing, tenantDomains })).toString();
   const links: DiscussionLinkPort = {
@@ -1732,6 +1738,7 @@ export const createDeps = (
     storage,
     secretResolver,
     storageCorsCache,
+    surfaceOrigins,
     logger,
     routing,
     customDomainTarget,
@@ -2136,6 +2143,8 @@ export const createDeps = (
     devMagicLinks: createDevMagicLinkReader(db),
     ...(devSinkPurge === undefined ? {} : { devSinkPurge }),
     tenantDomains,
+    surfaceAssignments,
+    surfaceOrigins,
     tenantDomainEvents,
     domainProvisioner,
     tenants,

@@ -30,9 +30,41 @@ The adapter requires timestamps representable by JavaScript `Date`; PostgreSQL
 infinities and out-of-range dates do not produce an application canonical origin.
 
 Settings → Addresses displays this derived address read-only as **Canonical address**
-in the English UI. There is no primary flag or manual selection. Removing the canonical
-domain makes the next eligible domain canonical; removing the last one restores
-the platform address.
+in the English UI. Removing the canonical domain makes the next eligible domain
+canonical; removing the last one restores the platform address. Server-built
+links do not read the surface assignments below yet.
+
+## Surface assignments
+
+A workspace can assign a verified custom domain as its `main` domain and as the
+override of the `studio`, `member`, `storefront` and `checkout` surfaces. A
+surface resolves to its override, then to `main`, then to the platform
+subdomain. A verified domain without an assignment is an alias and serves every
+surface without an override. One override host cannot serve both an account
+surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
+
+| Route | Who |
+| --- | --- |
+| `GET /api/tenant/surfaces` | Owner and administrators: each role's host and each surface's origin. |
+| `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
+| `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
+
+Every change appends one event per changed role in the same transaction.
+An unknown, foreign, pending or platform host is refused with the same
+validation error.
+
+- **First verification.** When a domain becomes verified and the workspace has
+  no `main` and no other verified custom domain, the domain becomes `main` in
+  the verification transaction.
+- **Removal.** Removing a domain clears its assignments. If it was `main`,
+  `main` moves to the canonical remaining alias (the ordering above, skipping
+  override hosts); without an alias, the surfaces without an override fall back
+  to the platform subdomain. Other overrides are kept.
+
+The server caches each workspace's surface origins for 60 seconds per process.
+The process that commits an assignment change, a verification or a removal
+clears its own cache entry after commit; other processes see the change within
+60 seconds.
 
 Enrollment, subscription, support, erasure, notification and marketing emails,
 including campaign unsubscribe and double opt-in fallbacks, use this origin.
@@ -332,9 +364,26 @@ installation. After confirming control of the name and that it points to this
 installation, an operator can approve a manual row:
 
 ```sql
-UPDATE tenant_domains SET verified = true, verified_at = now()
-WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false;
+WITH approved AS (
+  UPDATE tenant_domains SET verified = true, verified_at = date_trunc('milliseconds', now())
+  WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false
+  RETURNING id, tenant_id, verified_at
+), assigned AS (
+  INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
+  SELECT tenant_id, 'main', id, verified_at FROM approved
+  WHERE NOT EXISTS (
+    SELECT 1 FROM tenant_domains other
+    WHERE other.tenant_id = approved.tenant_id AND other.kind = 'custom' AND other.verified AND other.id <> approved.id
+  )
+  ON CONFLICT (tenant_id, role) DO NOTHING
+  RETURNING tenant_id, domain_id, updated_at
+)
+INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, domain_id, NULL, updated_at FROM assigned;
 ```
+
+The statement applies the first-verification policy above. Running servers see
+the approval within 60 seconds.
 
 Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
 in manual mode. For unrelated custom hostnames, the bundled Caddy configuration

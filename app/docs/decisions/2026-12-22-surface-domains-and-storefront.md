@@ -345,6 +345,62 @@ manage the assignment.
 
 Revert: "remove the temporary canonical-domain bridge after defining the T-15 policy".
 
+T-15 removed the bridge under the implementation decision of 2026-12-23 below.
+
+## Implementation decision of 2026-12-23: first verification and main-domain removal
+
+**Context.** Removing the temporary bridge leaves the three-step rule of section
+4.2 of the PRD: `override → main → platform subdomain`. Without a policy, a
+workspace that verifies its first custom domain would keep resolving to the
+platform subdomain, and removing the main domain would move every inheriting
+surface to the platform subdomain even when other verified domains remain.
+Both would change today's origin. FR-5 and section 4.2 require only that a
+removed domain's assignments are cleared in the removal transaction and that
+the affected surfaces then resolve by the rule.
+
+**Decision.**
+
+- First verification: when a custom domain becomes verified, the workspace has
+  no `main` assignment and no other verified custom domain, the domain becomes
+  `main` in the verification transaction, with its assignment event. The event
+  carries the verifier, or no actor for the scheduled check.
+- Main-domain removal: the removal transaction clears every assignment of the
+  removed domain. If that domain was `main`, `main` moves to the next canonical
+  domain among the workspace's remaining aliases, by the ordering of the T-05
+  backfill (verification time, then the UTF-8 byte order of the host name). If
+  no alias remains, the workspace has no `main` and inheriting surfaces fall
+  back to the platform subdomain. Overrides of other domains are kept.
+- An override host is never chosen as the new `main`. This differs from
+  choosing the next canonical domain of all remaining domains: an override
+  host serves exactly the surfaces it is assigned to (PRD section 4.3), and
+  making a public override host `main` would turn it into an account host.
+- Migration `0207_surface_main_first_verified` assigns `main` to the canonical
+  verified custom domain of every workspace that has a verified custom domain
+  and no assignment row: the workspaces that verified their first domain after
+  the T-05 backfill and resolved through the bridge.
+- Assignment and domain changes invalidate the resolver cache of the changing
+  process after commit. Other processes see the change within the 60-second
+  cache lifetime.
+
+**Consequences.**
+
+- Every workspace resolves the same canonical origin before and after the
+  bridge removal; a test covers the T-05 backfill cases.
+- A workspace that has only overrides and no `main` does not gain `main` when
+  it verifies another domain: that domain is an alias and serves the surfaces
+  without an override, as D8 requires, but links use the platform subdomain
+  until an owner assigns `main`.
+- No path expires or demotes a verified domain today; a verified domain stays
+  verified until it is removed. A future demotion path must apply the removal
+  policy and invalidate the cache.
+
+**Alternatives rejected.** Keep the bridge (two resolution rules for the same
+state); let main removal fall back to the platform subdomain (changes the
+origin of workspaces with several domains); move `main` to an override host
+(breaks D2 and PRD section 4.3).
+
+Revert: "revert the T-15 main-domain policy → clear main on removal without a successor".
+
 ## Owner decisions of 2026-12-22: separately deployed storefronts
 
 These decisions add to the PRD's migration plan (PRD section 9.2) and do not

@@ -307,6 +307,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   }
   if (path === '/api/tenant/domains/storage-cors/check') return 'integration:test';
   if (path.startsWith('/api/tenant/domains')) return 'tenant:settings:write';
+  if (path.startsWith('/api/tenant/surfaces')) return method === 'GET' ? 'tenant:domain:read' : 'tenant:settings:write';
   if (path === '/api/support/message') return 'support:request';
   if (path === '/api/platform/data-reset') return 'platform:data:reset';
   if (path.startsWith('/api/onboarding')) return method === 'GET' ? 'tenant:onboarding:read' : 'tenant:onboarding:write';
@@ -465,6 +466,7 @@ const beforeForRoute = (
   if (path === '/api/tenant/config-sources' || path === '/api/tenant/config-sources/invoicing' || path === '/api/tenant/config-sources/storage' || path === '/api/tenant/email-source') return method === 'GET' ? staff : owner;
   if (path === '/api/tenant/routing') return staff;
   if (path.startsWith('/api/tenant/redirects')) return method === 'GET' ? staff : owner;
+  if (path.startsWith('/api/tenant/surfaces')) return method === 'GET' ? staff : owner;
   if (path === '/api/support/message') return tenantActors;
   if (path === '/api/platform/data-reset') return platformOwner;
   if (path === '/api/api-keys/:id/import-audit') return owner;
@@ -1074,7 +1076,7 @@ const beforeForUseCase = (
   if (file === 'product-downloads.ts') return capability === 'member:product:read' ? tenantActors : staff;
   if (file === 'progress.ts') return name === 'resetMemberCourseProgress' ? staff : tenantActors;
   if (file === 'lesson-playback.ts') return tenantActors;
-  if (file === 'tenant-domains.ts' || file === 'tenant-redirects.ts') {
+  if (file === 'tenant-domains.ts' || file === 'tenant-redirects.ts' || file === 'surface-assignments.ts') {
     return capability === 'tenant:domain:read' ? staff : owner;
   }
   if (file === 'telemetry-store.ts') return name.endsWith('Hidden') || name === 'getTelemetryStore' ? staff : owner;

@@ -98,6 +98,7 @@ import { ALL_METHOD_API_MOUNTS, ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './ro
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
+  CHECKOUT_MODE_CHANGED_MESSAGE,
   INVOICE_BILLING_DETAILS_INCOMPLETE,
   appError,
   err,
@@ -16098,8 +16099,14 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     const tokens = createCheckoutTestTokenFake();
     const base = deps({ ...surface, checkoutTestTokens: tokens });
     const createSession = vi.fn(base.payment.createCheckoutSession);
+    const captureConsent = vi.fn(base.checkoutConsentCaptures.create);
+    const createMember = vi.fn(base.members.create);
+    const reserveStock = vi.fn(base.stock.reserve);
     const shared: Partial<AppDeps> = {
       secretCrypto: crypto,
+      checkoutConsentCaptures: { ...base.checkoutConsentCaptures, create: captureConsent },
+      members: { ...base.members, create: createMember },
+      stock: { ...base.stock, reserve: reserveStock },
       tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
         id: key, tenantId: acme.id, key, ciphertext: key.startsWith('stripe.test') ? 'rk_test_slot' : 'rk_live_slot', iv: 'iv', authTag: 'tag',
         maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
@@ -16123,7 +16130,7 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     const redeem = (token: unknown, headers: Record<string, string> = payHeaders) =>
       checkout.request(API_PATHS.checkoutTestTokenRedeem, { method: 'POST', headers, body: JSON.stringify({ token }) });
     const markerOf = (response: Response) => response.headers.getSetCookie().find((cookie) => cookie.startsWith('together_checkout_test='))?.split(';')[0];
-    return { studio, checkout, tokens, createSession, mint, redeem, markerOf };
+    return { studio, checkout, tokens, createSession, captureConsent, createMember, reserveStock, mint, redeem, markerOf };
   };
 
   it('mints only on an account host and sends the Checkout host a token in the URL fragment', async () => {
@@ -16235,6 +16242,24 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live', customerEmail: 'buyer@example.test' }));
     expect((await checkout.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...payHeaders, cookie: `together_checkout_test=${token}` },
       body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', termsAccepted: true, expectedMode: 'test' }) })).status).toBe(400);
+  });
+
+  it.each([
+    ['test', 'live', false],
+    ['live', 'test', true],
+  ] as const)('writes nothing when the page shows %s mode and the server resolves %s mode', async (expectedMode, _resolved, marked) => {
+    const h = setup();
+    const marker = marked ? h.markerOf(await h.redeem((await h.mint()).token)) : undefined;
+    const calledBefore = h.createMember.mock.calls.length;
+    const response = await h.checkout.request(API_PATHS.checkoutSession, { method: 'POST',
+      headers: marker === undefined ? payHeaders : { ...payHeaders, cookie: marker },
+      body: JSON.stringify({ productId: 'acme-published', email: 'buyer@example.test', termsAccepted: true, expectedMode }) });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE } });
+    expect(h.captureConsent).not.toHaveBeenCalled();
+    expect(h.createMember).toHaveBeenCalledTimes(calledBefore);
+    expect(h.reserveStock).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
   });
 
   it('drops test mode once the minter loses the staff role', async () => {

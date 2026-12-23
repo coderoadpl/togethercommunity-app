@@ -311,6 +311,40 @@ next to the PRD, and its tasks are not opened as GitHub issues.
 
 Revert: "revert D11 → issues".
 
+## Implementation decision of 2026-12-22: temporary canonical-domain bridge
+
+**Context.** Section 4.2 of the PRD and the main-domain definition above specify
+`override → main → platform subdomain`. Before assignment management exists, a
+workspace can verify its first custom domain without gaining an assignment.
+D8 requires a workspace with no assignment to answer every current route as
+before.
+
+**Decision.** T-06 keeps the existing `legacyDomain` bridge:
+`override → main → legacyDomain → platform subdomain`. `legacyDomain` is the
+workspace's canonical verified custom domain, available only when the workspace
+has no assignment at all. This preserves today's behaviour for a workspace that
+verifies its first custom domain before assignments can be managed. This entry
+records the current resolver behaviour; it does not change it.
+
+**Consequences.**
+
+- The bridge is temporary. T-15 must define what happens on first verification
+  and on removal of the main domain, then remove `legacyDomain` from resolution
+  so the PRD's three-step rule applies.
+- Until then, removing the main domain exposes an asymmetry: a workspace with
+  no remaining assignment falls back to its next canonical verified custom
+  domain; a workspace with any other assignment still present falls back to
+  the platform subdomain for surfaces without an override. Its assigned
+  overrides continue to resolve normally.
+- T-06 pins both removal outcomes in a table test. T-15 must replace that
+  expectation with the final first-verification and main-removal policy.
+
+**Alternatives rejected.** Remove the bridge before assignment management;
+that would change today's origin after first verification without a way to
+manage the assignment.
+
+Revert: "remove the temporary canonical-domain bridge after defining the T-15 policy".
+
 ## Owner decisions of 2026-12-22: separately deployed storefronts
 
 These decisions add to the PRD's migration plan (PRD section 9.2) and do not

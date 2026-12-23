@@ -2045,6 +2045,19 @@ describe('cross-border KSeF invoices', () => {
     expect(preview).toEqual(issued);
   });
 
+  it('answers the preview of a manual order with the decision refusal before the existing-invoice refusal', async () => {
+    const h = crossBorderHarness();
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: true });
+    const decided = h.fake.stored.get('order-1');
+    if (decided === undefined) throw new Error('Expected a stored decision');
+    h.fake.stored.set('order-1', { ...decided, status: 'manual', lines: [], manualReasons: [{ reason: 'tax_point_unclear', lineIndex: null, country: null }] });
+
+    const preview = await previewKsefInvoice(ctx, 'order-1', { ...h.deps, invoices: { listInvoiceRecordsByOrder: async () => h.invoices } });
+
+    expect(h.invoices).toHaveLength(1);
+    expect(preview).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+  });
+
   it('refuses a billing correction once the VAT decision for the order was taken', async () => {
     const h = crossBorderHarness({ order: euroOrder({ billing }) });
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder({ billing }), h.deps)).toEqual({ status: 'done' });

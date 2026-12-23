@@ -12,6 +12,7 @@ import { z } from 'zod';
 import {
   AUTH_POLICY,
   BETTER_AUTH_MAGIC_LINK_PATH,
+  BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_TWO_FACTOR_TOTP_PATH,
 } from '#adapters/auth/create-auth.js';
@@ -1000,6 +1001,125 @@ const runActiveDomainRemoval = async (customBaseUrl: string, tenantBaseUrl: stri
   }
 };
 
+const SURFACE_HOSTS = {
+  studio: `team.acme.${PLATFORM_BASE_DOMAIN}`,
+  storefront: `store.acme.${PLATFORM_BASE_DOMAIN}`,
+  checkout: `pay.acme.${PLATFORM_BASE_DOMAIN}`,
+} as const;
+
+const writeSurfaceDomains = async (databaseUrl: string, present: boolean): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    for (const [surface, domain] of Object.entries(SURFACE_HOSTS)) {
+      await client.query(
+        present
+          ? `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified, verified_at)
+             VALUES ($1, 'tenant-acme', $2, 'custom', true, now())`
+          : 'DELETE FROM tenant_domains WHERE id = $1 AND domain = $2',
+        [`domain-acme-surface-${surface}`, domain],
+      );
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const fetchInPage = (page: Page, path: string, body?: unknown) =>
+  page.evaluate(async ({ path: target, body: payload }) => {
+    const response = await fetch(target, payload === undefined
+      ? { credentials: 'same-origin' }
+      : {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+    return { status: response.status, body: await response.text() };
+  }, { path, body });
+
+const assertAnonymousOnPublicHost = async (
+  connectUrl: string,
+  host: string,
+  cookiePair: string,
+): Promise<void> => {
+  const unknownGet = await requestWithHost(connectUrl, '/api/zz-unregistered', host);
+  const unknownPost = await requestWithHost(connectUrl, '/api/zz-unregistered', host, { method: 'POST' });
+  assert(unknownGet.status === 404 && unknownPost.status === 404, `an unknown API path did not answer 404 on ${host}`);
+  const origin = `http://${host}`;
+  const probes = [
+    { path: BETTER_AUTH_SESSION_PATH, method: 'GET', unknown: unknownGet },
+    { path: API_PATHS.me, method: 'GET', unknown: unknownGet },
+    { path: AUTH_EMAIL_SIGN_IN_PATH, method: 'POST', unknown: unknownPost },
+  ] as const;
+  for (const probe of probes) {
+    const response = await requestWithHost(connectUrl, probe.path, host, {
+      method: probe.method,
+      headers: probe.method === 'POST'
+        ? { cookie: cookiePair, origin, 'content-type': 'application/json' }
+        : { cookie: cookiePair },
+      ...(probe.method === 'POST'
+        ? { body: JSON.stringify({ email: SMOKE_TENANT_CREATOR_EMAIL, password: CREATOR_PASSWORD }) }
+        : {}),
+    });
+    assert(
+      response.status === 404 && response.body === probe.unknown.body,
+      `${probe.method} ${probe.path} on ${host} did not answer like an unknown route: HTTP ${response.status} ${response.body}`,
+    );
+    assert(setCookieValues(response.headers).length === 0, `${probe.path} on ${host} set a cookie`);
+  }
+  const withSession = await requestWithHost(connectUrl, API_PATHS.publicSurfaces, host, { headers: { cookie: cookiePair } });
+  const anonymous = await requestWithHost(connectUrl, API_PATHS.publicSurfaces, host);
+  assert(
+    withSession.status === 200 && withSession.body === anonymous.body,
+    `the public surface map on ${host} changed with a Studio session: HTTP ${withSession.status} ${withSession.body}`,
+  );
+  assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
+};
+
+const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string }): Promise<void> => {
+  await writeSurfaceDomains(input.databaseUrl, true);
+  const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
+  const browser = await launchBrowser();
+  try {
+    const context = await browser.newContext();
+    await restrictBrowserToLocalRequests(context);
+    const page = await context.newPage();
+    await page.goto(`${studioBaseUrl}/login`, { waitUntil: 'networkidle' });
+    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+    await page.waitForURL('**/start', { timeout: 20000 });
+    for (const [role, domain] of Object.entries(SURFACE_HOSTS)) {
+      const assigned = await fetchInPage(page, API_PATHS.surfaceAssignmentSet, { role, domain });
+      assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
+    }
+
+    const me = await fetchInPage(page, API_PATHS.me);
+    assert(me.status === 200, `the Studio host refused an account request (HTTP ${me.status}): ${me.body}`);
+    assert(meSchema.parse(parseJson(me.body)).data.email === SMOKE_TENANT_CREATOR_EMAIL, 'the Studio host returned another account');
+    console.log('custom-domain-e2e: sign-in and an account request on the Studio host OK');
+
+    const [cookie, ...others] = await sessionCookies(context);
+    assert(cookie !== undefined && others.length === 0 && cookie.domain === SURFACE_HOSTS.studio, 'the Studio host session cookie was not host-only');
+    const cookiePair = `${cookie.name}=${cookie.value}`;
+    for (const host of [SURFACE_HOSTS.storefront, SURFACE_HOSTS.checkout]) {
+      await assertAnonymousOnPublicHost(input.connectUrl, `${host}:${input.port}`, cookiePair);
+    }
+    console.log('custom-domain-e2e: a Studio session is anonymous and account routes answer 404 on the Storefront and Checkout hosts OK');
+
+    for (const role of Object.keys(SURFACE_HOSTS)) {
+      const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });
+      assert(cleared.status === 200, `clearing ${role} failed (HTTP ${cleared.status}): ${cleared.body}`);
+    }
+    const restored = await requestWithHost(input.connectUrl, BETTER_AUTH_SESSION_PATH, `${SURFACE_HOSTS.storefront}:${input.port}`);
+    assert(restored.status === 200, `a cleared Storefront host did not answer like an account host (HTTP ${restored.status}): ${restored.body}`);
+    console.log('custom-domain-e2e: clearing the assignments makes the hosts account hosts again OK');
+    await context.close();
+  } finally {
+    await browser.close();
+    await writeSurfaceDomains(input.databaseUrl, false);
+  }
+};
+
 const runGoogleAccountLinking = async (databaseUrl: string): Promise<void> => {
   const port = await ephemeralPort();
   const connectUrl = `http://127.0.0.1:${port}`;
@@ -1156,6 +1276,7 @@ try {
   await runStudioDomainStatus(tenantBaseUrl);
   await runSelfServeAdd({ tenantBaseUrl, connectUrl, databaseUrl: e2eDatabaseUrl });
   await runActiveDomainRemoval(customBaseUrl, tenantBaseUrl);
+  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl });
   await killServer(server);
   server = null;
   await runGoogleAccountLinking(e2eDatabaseUrl);

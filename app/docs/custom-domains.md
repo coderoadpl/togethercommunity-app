@@ -155,6 +155,28 @@ built on the same resolver, whose in-process cache keeps a workspace's
 assignments for up to 60 seconds. Read it from the command line with
 `pnpm --silent run cli public surfaces` (`--json` prints the envelope).
 
+## API on a public host
+
+A verified custom domain whose surface set contains neither Studio nor the
+Member area is a public host. The platform subdomain and every host that is not
+a verified custom domain answer every API route whatever the surface map lists
+for them. On a public host the API has no sign-in and no session:
+
+- every path under `/api/auth/` and every account route answer `404` with the
+  same body as a path that matches no route;
+- every other route runs without the request's cookies, and every route other
+  than provider webhooks and operator, scheduler and development routes also
+  without its `Authorization` header, so a signed-in browser is anonymous there;
+- no response sets a cookie or a `set-auth-token` header.
+
+The public checkout routes, public reads, machine-key routes, provider webhooks
+and scheduler routes answer on every host. On a verified custom domain, direct
+sales-link checkout and the analytics consent decision answer only when its
+surface set contains Checkout. A
+workspace without surface assignments has no public host. Host classes follow
+the 60-second surface cache above. [API host classes](security.md#api-host-classes)
+describes the classes, the credentials and the failure behaviour.
+
 ## DNS mode on a self-hosted edge
 
 1. In **Settings → Addresses**, add your hostname, for example

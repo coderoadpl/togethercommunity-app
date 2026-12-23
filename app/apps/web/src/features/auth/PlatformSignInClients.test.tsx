@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { expect, it, vi } from 'vitest';
 
-import { en } from '../../i18n/en.js';
 import { oauthEn } from '../../i18n/oauth.en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';

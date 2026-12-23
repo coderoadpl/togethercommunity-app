@@ -2,7 +2,7 @@ import path from 'node:path';
 
 const QUERY_HOOKS = new Set(['useQuery', 'useQueries', 'useMutation']);
 const CORE_CLIENT_PREFIX = '#core/client/';
-const WEB_API_BINDINGS = new Set(['apps/web/src/api', 'apps/web/src/api.sign-in-clients']);
+const WEB_API_BINDING = 'apps/web/src/api';
 const ISLAND_CORE_INDEX = /^apps\/web\/src\/features\/[^/]+\/core\/index$/;
 const ISLAND_WEB_BINDING = /^apps\/web\/src\/features\/[^/]+\/index\.web$/;
 
@@ -15,7 +15,7 @@ const resolveDescriptorSource = (specifier, importerFile, cwd) => {
   const absolute = path.resolve(path.dirname(importerFile), specifier);
   const repoRel = stripExt(path.relative(cwd, absolute).split(path.sep).join('/'));
   if (
-    WEB_API_BINDINGS.has(repoRel) ||
+    repoRel === WEB_API_BINDING ||
     ISLAND_CORE_INDEX.test(repoRel) ||
     ISLAND_WEB_BINDING.test(repoRel)
   ) {
@@ -74,7 +74,7 @@ export default {
       notImported:
         'The {{hook}} argument must originate from an imported action descriptor, not `{{name}}`.',
       foreignModule:
-        'The {{hook}} argument must come from a canonical descriptor module (#core/client, a web api binding module, an island core/index.ts, or an island index.web.ts), not `{{name}}` imported from "{{module}}".',
+        'The {{hook}} argument must come from a canonical descriptor module (#core/client, the web api.ts binding, an island core/index.ts, or an island index.web.ts), not `{{name}}` imported from "{{module}}".',
     },
   },
   create(context) {

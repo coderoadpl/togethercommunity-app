@@ -636,8 +636,10 @@ order the access left behind never outnumbers A's remaining payments.
 Access a member obtains on their own is never revoked by a refund of another
 member's order. Only the transfer records the member a grant came from; every
 other write of a grant window clears it in the grant repository and the two
-importers: a purchase, a subscription start or renewal, a manual grant, a users
-import that changes the grant, and a legacy import that adopts the row. A grant
+importers: a purchase, a subscription start or renewal, the adoption of an
+existing subscription (also when the grant already covers its period), a
+manual grant, a users import that changes the grant, and a legacy import that
+adopts the row. A grant
 moved on after such an acquisition records the member who acquired it. Accepted
 limits, all because a member holds one grant row per product and mode: once B
 acquires the product on their own, a refund of A's order no longer removes the

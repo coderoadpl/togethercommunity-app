@@ -110,13 +110,11 @@ const reconcileGrant = async (
     return { grantId, grantCreated: true, grantExtended: false };
   }
   const grantExtended = grant.expiresAt !== null && grant.expiresAt < periodEnd;
-  if (grantExtended || grant.startsAt > now) {
-    await deps.grants.setGrantWindow(tenantId, grant.id, {
-      startsAt: grant.startsAt > now ? now : grant.startsAt,
-      expiresAt: grantExtended ? periodEnd : grant.expiresAt,
-      occurredAt: now,
-    });
-  }
+  await deps.grants.setGrantWindow(tenantId, grant.id, {
+    startsAt: grant.startsAt > now ? now : grant.startsAt,
+    expiresAt: grantExtended ? periodEnd : grant.expiresAt,
+    occurredAt: now,
+  });
   return { grantId: grant.id, grantCreated: false, grantExtended };
 };
 

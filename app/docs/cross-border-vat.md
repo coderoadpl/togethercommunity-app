@@ -52,6 +52,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `vat_number_not_tied_to_buyer` | VIES confirms the number but the registered name differs from the buyer's company name |
 | `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
 | `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
+| `later_sale_decided_first` | a sale positioned later in the same year already has a final decision, and counting this sale at its position would change that decision ([OSS threshold](#oss-threshold)) |
 
 ## Sources
 
@@ -248,13 +249,20 @@ not in the table because sales to Polish buyers are domestic.
   not reduce the counter (**needs accountant confirmation**), which is the
   conservative direction. A paid order counts only once a decision row is
   stored for it; see [When the decision is taken](#how-together-applies-the-rules).
-- **Order of sales.** Each decision row gets a sequence number when Together
-  first stores a row for the order, pending or final; a pending row keeps its
-  number when it is resolved. Within a tax
-  year, sales are ordered by that number. A sale sees the current-year total
-  of the sales before it and the whole previous-year total, never the sales
-  after it, so the totals and the crossing sale match a strictly sequential
-  computation whatever order pending sales are retried in.
+- **Order of sales.** Within a tax year, sales are ordered by their position:
+  the tax point date, then the order id (code-point order) for sales on the
+  same date. A sale sees the current-year total of the sales positioned before
+  it and the whole previous-year total, never the sales positioned after it,
+  whenever its decision is taken. A final decision is never rewritten.
+- **A sale decided after a later one.** When a sale is first decided after a
+  sale positioned later in the same year and mode already has a final
+  decision, Together checks whether counting the new sale at its position
+  would have changed that later decision: whether the threshold was already
+  exceeded before it, whether it is exceeded after it, and so which sale
+  crosses the threshold. If it would, the new sale goes to manual handling
+  (`later_sale_decided_first`) and its amount still counts toward the
+  threshold for every later-positioned sale decided from then on. In every
+  other case the result equals a sequential computation by position.
 - **Pending sales.** A sale whose exchange rate is not yet published is stored
   as `pending` (`exchange_rate_unavailable`) when it counts toward the
   threshold; a sale that does not count is not stored and fails with
@@ -485,8 +493,9 @@ Check each point with the accountant before turning the switch on:
 10. Goods to a business confirmed in VIES and taxed in Poland (row B3) are
     invoiced to that business and listed among the orders excluded from the
     consumer sales summary.
-11. Sales are ordered for the threshold by the time Together first stored their
-    decision row. A previous-year sale that gets its row only after current-year
+11. Sales are ordered for the threshold by tax point date, then order id. A
+    sale first decided after a later-positioned sale goes to manual handling
+    when counting it would change that later decision. A previous-year sale that gets its row only after current-year
     sales were decided adds to the previous-year total but does not reopen
     those decisions.
 12. Orders that reach the paid state without a Stripe webhook (imports,
@@ -542,9 +551,9 @@ Check each point with the accountant before turning the switch on:
 21. The binding period of the destination choice starts with the first counting
     sale with a final decision under it, `manual` sales included, and also
     blocks switching the handling off.
-22. Sales are ordered for the threshold by the first stored decision row; any
-    pending sale of the previous year holds every counting sale of the current
-    year.
+22. Sales are ordered for the threshold by tax point date, then order id;
+    any pending sale of the previous year holds every counting sale of the
+    current year.
 23. Orders that establish a VIES-confirmed business buyer are left out of the
     consumer sales summary, also when the sale is taxed in Poland (row B3).
 24. Open question: whether the simplification in the second paragraph of
@@ -554,3 +563,9 @@ Check each point with the accountant before turning the switch on:
     an order without a billing country with a consumer service line goes to
     manual handling while destination taxation is in force. Applying it needs
     the turnover condition tracked and this confirmation.
+25. A sale first decided after a later-positioned sale of the same year and
+    mode already has a final decision goes to manual handling
+    (`later_sale_decided_first`) when counting it at its position would change
+    that later decision (the threshold state before or after it, or which sale
+    crosses the threshold). Its amount still counts for every later-positioned
+    sale decided afterwards, and the earlier final decision stays as stored.

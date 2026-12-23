@@ -41,7 +41,7 @@ const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): O
 });
 
 const input = (orderId: string, overrides: { mode?: 'live' | 'test'; taxYear?: number } = {}) =>
-  ({ orderId, mode: overrides.mode ?? 'live', taxYear: overrides.taxYear ?? 2027 });
+  ({ orderId, mode: overrides.mode ?? 'live', taxYear: overrides.taxYear ?? 2027, taxPointDate: `${String(overrides.taxYear ?? 2027)}-01-02` });
 
 beforeAll(async () => {
   database = await createTestDatabase('together_order_vat_decisions', baseDatabaseUrl);
@@ -89,12 +89,15 @@ describe('order VAT decision repository', () => {
     expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ pendingOrders: 0 });
   });
 
-  it('serializes concurrent decisions of one workspace so each sees the sales stored before it', async () => {
+  it('serializes concurrent decisions of one workspace so each sees the earlier-positioned sales stored before it', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
-    const seen: number[] = [];
-    const before = (await repository.thresholdTotals('workspace', 'live', 2027, null)).currentYearNetPlnCents;
+    const seen = new Map<string, number>();
+    const decidedFirst: string[] = [];
+    const precedingRace = (orderId: string) => ({ orderId: 'race-', taxPointDate: input(orderId).taxPointDate });
+    const before = (await repository.thresholdTotals('workspace', 'live', 2027, precedingRace('race-0'))).currentYearNetPlnCents;
     const results = await Promise.all(raceOrderIds.map((orderId) => repository.decide('workspace', input(orderId), (locked) => {
-      seen.push(locked.totals.currentYearNetPlnCents - before);
+      seen.set(orderId, locked.totals.currentYearNetPlnCents - before);
+      decidedFirst.push(orderId);
       return ok(decision(orderId, {
         thresholdNetPlnCents: 1_000_000,
         thresholdExceeded: locked.totals.currentYearExceeded || locked.totals.currentYearNetPlnCents + 1_000_000 > OSS_THRESHOLD_PLN_CENTS,
@@ -102,10 +105,11 @@ describe('order VAT decision repository', () => {
     })));
 
     expect(results.every((result) => result.ok)).toBe(true);
-    expect([...seen].sort((a, b) => a - b)).toEqual(raceOrderIds.map((_, index) => index * 1_000_000));
-    const crossings = results.filter((result) => result.ok && result.value.thresholdExceeded);
-    expect(crossings.length).toBe(raceOrderIds.length - 4);
-    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ currentYearExceeded: true });
+    expect(Object.fromEntries(seen)).toEqual(Object.fromEntries(decidedFirst.map((orderId, index) => [
+      orderId,
+      decidedFirst.slice(0, index).filter((earlier) => earlier < orderId).length * 1_000_000,
+    ])));
+    expect((await repository.thresholdTotals('workspace', 'live', 2027, null)).currentYearNetPlnCents - before).toBe(raceOrderIds.length * 1_000_000);
   });
 
   it('keeps test-mode decisions out of the live totals and carries the previous year crossing', async () => {
@@ -115,7 +119,7 @@ describe('order VAT decision repository', () => {
     await repository.decide('workspace', input('manual'), () => ok(decision('manual', { status: 'manual', thresholdNetPlnCents: 7 })));
 
     const live: OssThresholdTotals = await repository.thresholdTotals('workspace', 'live', 2028, null);
-    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1 });
+    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1, laterFinalSalesReachPlnCents: null });
     expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ previousYearNetPlnCents: 5, previousYearExceeded: true, manualOrders: 1 });
     expect(await repository.thresholdTotals('workspace', 'test', 2027, null)).toMatchObject({ currentYearNetPlnCents: 9_000_000, manualOrders: 0 });
   });
@@ -125,7 +129,7 @@ describe('order VAT decision repository', () => {
     await repository.decide('workspace', input('excluded'), () => ok(decision('excluded', { thresholdNetPlnCents: 123 })));
 
     const all = await repository.thresholdTotals('workspace', 'live', 2027, null);
-    const others = await repository.thresholdTotals('workspace', 'live', 2027, 'excluded');
+    const others = await repository.thresholdTotals('workspace', 'live', 2027, { orderId: 'excluded', taxPointDate: '2027-12-31' });
     expect(all.currentYearNetPlnCents - others.currentYearNetPlnCents).toBe(123);
   });
 

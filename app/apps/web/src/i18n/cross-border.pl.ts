@@ -54,6 +54,7 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
     intra_community_supply: 'Wewnątrzwspólnotową dostawę towarów (WDT) fakturuje się ręcznie.',
     product_vat_rate_missing: 'Nie można ustalić stawki VAT produktu ani z produktu, ani z ustawień fakturowania przestrzeni.',
     vies_request_date_mismatch: 'VIES potwierdził numer VAT z datą inną niż dzień sprawdzenia.',
+    later_sale_decided_first: 'Późniejsza sprzedaż liczona do progu OSS została rozstrzygnięta wcześniej; ujęcie tej sprzedaży w jej dacie zmieniłoby tamto rozstrzygnięcie.',
   },
   manualLine: (line: number) => `pozycja ${String(line)}`,
   buyerCountry: 'Kraj kupującego',

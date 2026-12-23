@@ -50,6 +50,7 @@ export const crossBorderEn = {
     intra_community_supply: 'Intra-Community supply of goods (WDT) is invoiced manually.',
     product_vat_rate_missing: 'The product VAT rate cannot be resolved from the product or the workspace invoicing settings.',
     vies_request_date_mismatch: 'VIES confirmed the VAT id with a date other than the day of the check.',
+    later_sale_decided_first: 'A later sale counting toward the OSS threshold was decided first; counting this sale at its date would change that decision.',
   },
   manualLine: (line: number) => `line ${String(line)}`,
   buyerCountry: 'Buyer country',

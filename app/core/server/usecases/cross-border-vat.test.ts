@@ -12,7 +12,7 @@ import {
 } from '#core/domain/index.js';
 import type { ViesConsultation } from '#core/domain/cross-border-vat.js';
 
-import type { InvoiceExchangeRatePort, OssThresholdTotals, ViesPort } from '../cross-border-ports.js';
+import type { InvoiceExchangeRatePort, LedgerPosition, OssThresholdTotals, ViesPort } from '../cross-border-ports.js';
 import { EMPTY_THRESHOLD_TOTALS, createOrderVatDecisionsFake } from '../testing/order-vat-decisions-fake.js';
 import {
   decideStoredOrderVat,
@@ -78,7 +78,7 @@ const harness = (options: {
   const rateLookups: string[] = [];
   const viesCalls: (string | null)[] = [];
   const decideCalls: { mode: string; taxYear: number }[] = [];
-  const totalsCalls: { mode: string; taxYear: number; excludeOrderId: string | null }[] = [];
+  const totalsCalls: { mode: string; taxYear: number; position: LedgerPosition | null }[] = [];
   let rateAvailable: (taxPointDate: string) => boolean = () => options.rate !== 'down';
   const known = new Map<string, CrossBorderOrder>();
   const fake = createOrderVatDecisionsFake({
@@ -95,7 +95,7 @@ const harness = (options: {
       return decide(...args);
     },
     thresholdTotals: async (...args: Parameters<typeof thresholdTotals>) => {
-      totalsCalls.push({ mode: args[1], taxYear: args[2], excludeOrderId: args[3] });
+      totalsCalls.push({ mode: args[1], taxYear: args[2], position: args[3] });
       return thresholdTotals(...args);
     },
   };
@@ -479,7 +479,7 @@ describe('previewOrderVat', () => {
     expect(await h.preview()).toMatchObject({ ok: true, value: { status: 'decided', thresholdNetPlnCents: 32_520 } });
     expect(h.fake.writes).toEqual([]);
     expect(h.decideCalls).toEqual([]);
-    expect(h.totalsCalls).toEqual([{ mode: 'live', taxYear: 2026, excludeOrderId: 'order-1' }]);
+    expect(h.totalsCalls).toEqual([{ mode: 'live', taxYear: 2026, position: { orderId: 'order-1', taxPointDate: expect.any(String) } }]);
   });
 
   it('returns the stored decision once one exists', async () => {

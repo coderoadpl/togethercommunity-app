@@ -74,6 +74,7 @@ const MANUAL_HANDLING_REASONS = [
   'intra_community_supply',
   'product_vat_rate_missing',
   'vies_request_date_mismatch',
+  'later_sale_decided_first',
 ] as const;
 const manualHandlingReasonSchema = z.object({
   reason: z.enum(MANUAL_HANDLING_REASONS),
@@ -296,6 +297,7 @@ export interface OssThresholdState {
   currentYearExceeded: boolean;
   previousYearExceeded: boolean;
   pendingOrders: number;
+  laterFinalSalesReachPlnCents: number | null;
 }
 
 export interface OrderDecisionInput {
@@ -370,6 +372,11 @@ const thresholdSettled = (settings: CrossBorderVatSettings, threshold: OssThresh
   || threshold.currentYearExceeded
   || threshold.currentYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
 
+const changesLaterFinalSale = (threshold: OssThresholdState, netPlnCents: number, exceeded: boolean): boolean => {
+  const reach = threshold.laterFinalSalesReachPlnCents;
+  return netPlnCents > 0 && reach !== null && (exceeded || reach + netPlnCents > OSS_THRESHOLD_PLN_CENTS);
+};
+
 export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult => {
   const vies = viesOutcome(input.vies, input.buyerName);
   const facts: ThresholdFacts = { ...input, business: vies.business };
@@ -383,6 +390,7 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
   };
+  if (changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) manual('later_sale_decided_first');
   if (!input.linesKnown) manual('order_lines_missing');
   const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
   const destinationTaxedConsumerService = !vies.business
@@ -463,7 +471,7 @@ export const ossThresholdCounterSchema = z.object({
 });
 export type OssThresholdCounter = z.infer<typeof ossThresholdCounterSchema>;
 
-export const ossThresholdExceeded = (threshold: Omit<OssThresholdState, 'pendingOrders'>): boolean =>
+export const ossThresholdExceeded = (threshold: Omit<OssThresholdState, 'pendingOrders' | 'laterFinalSalesReachPlnCents'>): boolean =>
   threshold.previousYearExceeded
   || threshold.currentYearExceeded
   || threshold.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS

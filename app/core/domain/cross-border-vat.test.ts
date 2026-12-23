@@ -130,13 +130,13 @@ const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
   sellerVatExempt: false,
   settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
   lines: [{ supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 }],
-  threshold: { currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0 },
+  threshold: { currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null },
   plnRateScaled: null,
   ...over,
 });
 
 const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
-  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, ...over,
+  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, ...over,
 });
 
 describe('OSS threshold', () => {
@@ -166,6 +166,14 @@ describe('OSS threshold', () => {
       thresholdNetPlnCents: 10_000,
       lines: [{ row: 'E2', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 }, netCents: 10_336, vatCents: 1_964 }],
     });
+  });
+
+  it('sends a sale decided after a later sale to manual handling only when counting it would change that later decision', () => {
+    const decidedFirst = (reach: number, before: number) => order({ threshold: threshold({ currentYearNetPlnCents: before, laterFinalSalesReachPlnCents: reach }) });
+    expect(decidedFirst(4_190_000, 0)).toMatchObject({ status: 'decided', manualReasons: [] });
+    expect(decidedFirst(4_190_001, 0)).toMatchObject({ status: 'manual', thresholdNetPlnCents: 10_000, manualReasons: [{ reason: 'later_sale_decided_first' }] });
+    expect(decidedFirst(0, 4_190_001)).toMatchObject({ status: 'manual', thresholdExceeded: true, manualReasons: [{ reason: 'later_sale_decided_first' }] });
+    expect(order({ threshold: threshold({ currentYearNetPlnCents: 4_190_001 }) })).toMatchObject({ status: 'decided', manualReasons: [] });
   });
 
   it('keeps destination taxation for the rest of the year after the crossing', () => {

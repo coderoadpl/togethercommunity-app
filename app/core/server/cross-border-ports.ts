@@ -19,6 +19,12 @@ export interface OssThresholdTotals {
   previousYearExceeded: boolean;
   pendingOrders: number;
   manualOrders: number;
+  laterFinalSalesReachPlnCents: number | null;
+}
+
+export interface LedgerPosition {
+  orderId: string;
+  taxPointDate: string;
 }
 
 export interface DecisionLockedOrder {
@@ -38,11 +44,11 @@ export interface OrderVatDecisionLock {
 
 export interface OrderVatDecisionRepository {
   findByOrder(tenantId: string, orderId: string): Promise<OrderVatDecision | null>;
-  thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, orderId: string | null): Promise<OssThresholdTotals>;
+  thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, position: LedgerPosition | null): Promise<OssThresholdTotals>;
   firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
   decide(
     tenantId: string,
-    input: { orderId: string; mode: 'live' | 'test'; taxYear: number },
+    input: LedgerPosition & { mode: 'live' | 'test'; taxYear: number },
     compute: (locked: OrderVatDecisionLock) => Result<OrderVatDecision, AppError>,
   ): Promise<Result<OrderVatDecision, AppError>>;
 }

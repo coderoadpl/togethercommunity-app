@@ -192,6 +192,7 @@ const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string
   intra_community_supply: 'an intra-Community supply of goods needs its own tax point and transport evidence',
   product_vat_rate_missing: 'the product VAT rate cannot be resolved from the product or the workspace settings',
   vies_request_date_mismatch: 'the EU VAT number confirmation is not dated on the day it was requested',
+  later_sale_decided_first: 'a later sale counting toward the OSS threshold was decided first, and counting this sale at its date would change that decision',
 };
 
 export const manualHandlingMessage = (decision: Pick<OrderVatDecision, 'manualReasons'>, order: Pick<CrossBorderOrder, 'lines'>): string => {
@@ -353,7 +354,8 @@ export const decideStoredOrderVat = async (
   const recorded = withRecordedElection(input, stored);
   const facts = await gatherDecisionFacts(recorded, deps);
   if (!facts.ok) return facts;
-  const decided = await deps.decisions.decide(tenantId, { orderId: order.id, mode: facts.value.mode, taxYear: facts.value.taxYear }, (locked) => {
+  const position = { orderId: order.id, taxPointDate: facts.value.taxPointDate };
+  const decided = await deps.decisions.decide(tenantId, { ...position, mode: facts.value.mode, taxYear: facts.value.taxYear }, (locked) => {
     if (locked.order === null) return err(notFound('Order not found'));
     if (locked.stored !== null && locked.stored.status !== 'pending') return ok(locked.stored);
     if (!DECIDABLE_ORDER_STATUSES.has(locked.order.status)) return err(notPaid());
@@ -380,7 +382,7 @@ export const previewOrderVat = async (
   const facts = await gatherDecisionFacts(recorded, deps);
   if (!facts.ok) return facts;
   if (!facts.value.rate.ok) return facts.value.rate;
-  const totals = await deps.decisions.thresholdTotals(tenantId, facts.value.mode, facts.value.taxYear, order.id);
+  const totals = await deps.decisions.thresholdTotals(tenantId, facts.value.mode, facts.value.taxYear, { orderId: order.id, taxPointDate: facts.value.taxPointDate });
   return computeDecision(recorded, facts.value, totals, deps.clock.nowIso());
 };
 

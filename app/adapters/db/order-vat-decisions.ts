@@ -1,4 +1,4 @@
-import { and, count, eq, gt, inArray, lt, ne, sql } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, ne, sql } from 'drizzle-orm';
 
 import {
   billingDataSchema,
@@ -6,27 +6,36 @@ import {
   orderShippingSchema,
 } from '#core/domain/index.js';
 import {
+  OSS_THRESHOLD_PLN_CENTS,
   orderVatDecisionIsDomestic,
   orderVatDecisionSchema,
   viesBuyerVatId,
   type OrderVatDecision,
 } from '#core/domain/cross-border-vat.js';
-import type { OrderVatDecisionRepository, OssThresholdTotals } from '#core/server/index.js';
+import type { LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { orders, orderVatDecisions } from './app-schema.js';
 
 type YearTotals = { net: number; exceeded: boolean; pending: number; manual: number };
 
-const ownSequence = (orderId: string) =>
-  sql`coalesce((select ${orderVatDecisions.sequence} from ${orderVatDecisions} where ${orderVatDecisions.orderId} = ${orderId}), 9223372036854775807)`;
+const taxPointDate = sql<string>`${orderVatDecisions.decision}->>'taxPointDate'`;
+const ledgerOrder = sql`${taxPointDate} collate "C", ${orderVatDecisions.orderId} collate "C"`;
+const positionKey = sql`(${taxPointDate} collate "C", ${orderVatDecisions.orderId} collate "C")`;
+const positionOf = (position: LedgerPosition) => sql`(${position.taxPointDate}::text collate "C", ${position.orderId}::text collate "C")`;
+
+const yearScope = (tenantId: string, mode: 'live' | 'test', taxYear: number) => and(
+  eq(orderVatDecisions.tenantId, tenantId),
+  eq(orderVatDecisions.mode, mode),
+  eq(orderVatDecisions.taxYear, taxYear),
+);
 
 const yearTotals = async (
   db: Db,
   tenantId: string,
   mode: 'live' | 'test',
   taxYear: number,
-  precedingOrderId: string | null,
+  before: LedgerPosition | null,
 ): Promise<YearTotals> => {
   const rows = await db
     .select({
@@ -37,14 +46,41 @@ const yearTotals = async (
     })
     .from(orderVatDecisions)
     .where(and(
-      eq(orderVatDecisions.tenantId, tenantId),
-      eq(orderVatDecisions.mode, mode),
-      eq(orderVatDecisions.taxYear, taxYear),
-      precedingOrderId === null ? undefined : ne(orderVatDecisions.orderId, precedingOrderId),
-      precedingOrderId === null ? undefined : lt(orderVatDecisions.sequence, ownSequence(precedingOrderId)),
+      yearScope(tenantId, mode, taxYear),
+      before === null ? undefined : ne(orderVatDecisions.orderId, before.orderId),
+      before === null ? undefined : sql`${positionKey} < ${positionOf(before)}`,
     ));
   const row = rows[0];
   return { net: Number(row?.net ?? 0), exceeded: row?.exceeded === true, pending: row?.pending ?? 0, manual: row?.manual ?? 0 };
+};
+
+const laterFinalSalesReach = async (
+  db: Db,
+  tenantId: string,
+  mode: 'live' | 'test',
+  taxYear: number,
+  position: LedgerPosition,
+): Promise<number | null> => {
+  const precedingNet = sql`coalesce(sum(${orderVatDecisions.thresholdNetPlnCents}) over (order by ${ledgerOrder} rows between unbounded preceding and 1 preceding), 0)`;
+  const precedingExceeded = sql`coalesce(bool_or(${orderVatDecisions.thresholdExceeded}) filter (where ${orderVatDecisions.thresholdNetPlnCents} > 0) over (order by ${ledgerOrder} rows between unbounded preceding and 1 preceding), false)`;
+  const ledger = db
+    .select({
+      later: sql<boolean>`${positionKey} > ${positionOf(position)}`.as('later'),
+      settledBefore: sql<boolean>`(${precedingExceeded} or ${precedingNet} > ${OSS_THRESHOLD_PLN_CENTS})`.as('settled_before'),
+      reach: sql<string>`case when ${precedingNet} + ${orderVatDecisions.thresholdNetPlnCents} > ${OSS_THRESHOLD_PLN_CENTS} then ${precedingNet} else ${precedingNet} + ${orderVatDecisions.thresholdNetPlnCents} end`.as('reach'),
+    })
+    .from(orderVatDecisions)
+    .where(and(
+      yearScope(tenantId, mode, taxYear),
+      inArray(orderVatDecisions.status, ['decided', 'manual']),
+      ne(orderVatDecisions.orderId, position.orderId),
+    ))
+    .as('ledger');
+  const [row] = await db
+    .select({ reach: sql<string | null>`max(${ledger.reach})` })
+    .from(ledger)
+    .where(and(sql`${ledger.later}`, sql`not ${ledger.settledBefore}`));
+  return row?.reach == null ? null : Number(row.reach);
 };
 
 const thresholdTotals = async (
@@ -52,9 +88,9 @@ const thresholdTotals = async (
   tenantId: string,
   mode: 'live' | 'test',
   taxYear: number,
-  orderId: string | null,
+  position: LedgerPosition | null,
 ): Promise<OssThresholdTotals> => {
-  const current = await yearTotals(db, tenantId, mode, taxYear, orderId);
+  const current = await yearTotals(db, tenantId, mode, taxYear, position);
   const previous = await yearTotals(db, tenantId, mode, taxYear - 1, null);
   return {
     currentYearNetPlnCents: current.net,
@@ -63,6 +99,7 @@ const thresholdTotals = async (
     previousYearExceeded: previous.exceeded,
     pendingOrders: current.pending + previous.pending,
     manualOrders: current.manual + previous.manual,
+    laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
   };
 };
 
@@ -84,7 +121,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .limit(1);
     return row === undefined ? null : orderVatDecisionSchema.parse(row.decision);
   },
-  thresholdTotals: async (tenantId, mode, taxYear, orderId) => thresholdTotals(db, tenantId, mode, taxYear, orderId),
+  thresholdTotals: async (tenantId, mode, taxYear, position) => thresholdTotals(db, tenantId, mode, taxYear, position),
   firstDestinationChoiceSaleDate: async (tenantId) => {
     const [row] = await db
       .select({ first: sql<string | null>`min(${orderVatDecisions.decision}->>'taxPointDate')` })
@@ -125,7 +162,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
         shippingCountry: orderRow.shipping === null ? null : orderShippingSchema.parse(orderRow.shipping).address.country.toUpperCase(),
       },
       stored,
-      totals: await thresholdTotals(tx, tenantId, input.mode, input.taxYear, input.orderId),
+      totals: await thresholdTotals(tx, tenantId, input.mode, input.taxYear, { orderId: input.orderId, taxPointDate: input.taxPointDate }),
     });
     if (!result.ok || result.value === stored) return result;
     const decision = result.value;

@@ -230,7 +230,7 @@ describe('consumer sales selection with decisions made by the decision code', ()
         const result: unknown = await Reflect.apply(query, pool, args);
         reads += 1;
         if (reads === 1) {
-          await createOrderVatDecisionRepository(database.db).decide('workspace', { orderId: 'raced', mode: 'live', taxYear: 2026 }, () => ok(orderVatDecisionFor('raced', august)));
+          await createOrderVatDecisionRepository(database.db).decide('workspace', { orderId: 'raced', mode: 'live', taxYear: 2026, taxPointDate: '2026-08-12' }, () => ok(orderVatDecisionFor('raced', august)));
         }
         return result;
       },

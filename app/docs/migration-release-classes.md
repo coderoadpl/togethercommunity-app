@@ -111,7 +111,7 @@ neither the detector nor the validation strength. `0177` detects as `window` and
 
 ## Declared classes and reasons
 
-- `0211_checkout_test_tokens.sql` is declared `alone`, the detected minimum: it
+- `0213_checkout_test_tokens.sql` is declared `alone`, the detected minimum: it
   creates the new `checkout_test_tokens` table with indexes on that table only
   and touches no existing table, so the previous release keeps working while
   it runs. The table holds the single-use test-purchase tokens described in

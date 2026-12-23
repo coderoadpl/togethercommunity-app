@@ -208,7 +208,10 @@ const isPublicWritePath = (path: string): boolean =>
   /^\/api\/public\/sales-links\/[^/]+\/checkout$/.test(path)
   || path === API_PATHS.publicMetaCapiConsent
   || path === API_PATHS.checkoutSession
+  || path === API_PATHS.checkoutInlineRetire
   || path === API_PATHS.couponCheckoutValidation
+  || path === API_PATHS.accountEmailChangeConfirm
+  || path === API_PATHS.checkoutTestTokenRedeem
   || isPublicFormPath(path)
   || isSurveySubmissionPath(path);
 

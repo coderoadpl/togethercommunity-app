@@ -88,8 +88,8 @@ const lockerLookups = {
   [lockerLookupCall('OUTAGE01')]: { ok: true, value: { status: 'unavailable' } },
   [lockerLookupCall('PENDING1')]: { ok: true, value: { status: 'unavailable' } },
 };
-const mapRefusalCall = 'createCheckoutSession:[{"language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"address":"Example Street 5, 00-001 Warsaw","code":"WAW01M","name":"Next to the pharmacy entrance","provider":"inpost"},"rateId":"locker"}}]';
-const typedRefusalCall = 'createCheckoutSession:[{"language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"code":"WAW02M","provider":"inpost"},"rateId":"locker"}}]';
+const mapRefusalCall = 'createCheckoutSession:[{"expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"address":"Example Street 5, 00-001 Warsaw","code":"WAW01M","name":"Next to the pharmacy entrance","provider":"inpost"},"rateId":"locker"}}]';
+const typedRefusalCall = 'createCheckoutSession:[{"expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"pickupPoint":{"code":"WAW02M","provider":"inpost"},"rateId":"locker"}}]';
 const notOperatingRefusal = { ok: false, error: { code: 'validation', message: PICKUP_POINT_REJECTION_MESSAGES.not_operating, details: { pickupPointReason: 'not_operating' } } };
 const lockerCheckFixture = (pending: boolean) => {
   const fixture = fixtureFor('together-checkout-locker-check', stand, lockerMapPayment, { calls: {
@@ -101,6 +101,9 @@ const lockerCheckFixture = (pending: boolean) => {
 };
 const variantsFixture = fixtureFor('together-checkout-variants', { ...stand, variants: standVariants }, { shippingRates });
 const freeFixture = fixtureFor('together-checkout-free', { priceCents: 0, prices: [price(0)] }, {});
+const paidCourse = { type: 'course', deliveryMethod: 'pickup', priceCents: 15900, prices: [price(15900)] };
+const inlinePaymentUnavailableFixture = fixtureFor('together-checkout-inline-payment-unavailable', paidCourse, { stripePublishableKey: null });
+const inlinePaymentConfiguredFixture = fixtureFor('together-checkout-inline-payment-configured', paidCourse, { stripePublishableKey: 'pk_live_story' });
 const signedInFixture = fixtureFor('together-checkout-signed-in', stand, { shippingRates }, { calls: { 'me:[]': account.calls['me:[]'] } });
 const safetyFixture = (scenario: string, change: Record<string, unknown>) => fixtureFor(scenario, { ...stand, coverUrl: standCover, ...change }, { shippingRates });
 const safetyNoWarningFixture = safetyFixture('together-checkout-safety-no-warning', { compliance: { ...compliance, safetyWarnings: '', safetyWarningsHtml: '' } });
@@ -123,13 +126,13 @@ const safetyOutsideEuFixture = safetyFixture('together-checkout-safety-outside-e
 const cartSafetyOutsideEuFixture = cartFixtureFor('together-cart-checkout-safety-outside-eu', { ...stand, coverUrl: standCover, compliance: outsideEuCompliance }, { shippingRates });
 const personalisationFixture = (scenario: string, condition: string | null) => fixtureFor(scenario, { ...stand, personalization: { ...engraving, condition } }, { shippingRates });
 
-const termsRefusalCall = 'createCheckoutSession:[{"language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]';
+const termsRefusalCall = 'createCheckoutSession:[{"expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]';
 const termsFallbackFixture = {
   ...fixtureFor('together-checkout-terms-fallback', stand, { shippingRates }, { calls: { [termsRefusalCall]: { ok: false, error: stripeTermsUrlMissing() } } }),
   expectedErrors: { [termsRefusalCall]: 'integration_not_configured' },
 };
 const signedInEmail = account.calls['me:[]'].value.email;
-const signedInTermsRefusalCall = `createCheckoutSession:[{"email":"${signedInEmail}","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]`;
+const signedInTermsRefusalCall = `createCheckoutSession:[{"email":"${signedInEmail}","expectedMode":"live","language":"en","priceId":"price-product-studio-course-101","productId":"product-studio-course-101","shipping":{"rateId":"courier"}}]`;
 const signedInTermsFallbackFixture = {
   ...fixtureFor('together-checkout-terms-fallback-signed-in', stand, { shippingRates }, { calls: { 'me:[]': account.calls['me:[]'], [signedInTermsRefusalCall]: { ok: false, error: stripeTermsUrlMissing() } } }),
   expectedErrors: { [signedInTermsRefusalCall]: 'integration_not_configured' },
@@ -526,6 +529,19 @@ export const ValidationError: Story = {
   },
 };
 export const FreeOrder: Story = { parameters: { fixture: freeFixture } };
+export const InlinePaymentConfigured: Story = {
+  parameters: {
+    fixture: inlinePaymentConfiguredFixture,
+    docs: { description: { story: 'A paid checkout with a tenant-scoped Stripe publishable key ready for inline Elements payment.' } },
+  },
+};
+export const InlinePaymentConfiguredMobile: Story = withMobile(InlinePaymentConfigured);
+export const InlinePaymentUnavailable: Story = {
+  parameters: {
+    fixture: inlinePaymentUnavailableFixture,
+    docs: { description: { story: 'A paid checkout whose Stripe account is configured without a matching publishable key; payment continues through hosted Checkout.' } },
+  },
+};
 export const SignedInBuyer: Story = { parameters: { fixture: signedInFixture }, play: async ({ canvasElement }) => chooseRate(canvasElement, /courier/u) };
 export const PersonalisationUnticked: Story = { parameters: { fixture: personalisationFixture('together-checkout-personalisation-unticked', null) } };
 export const PersonalisationTicked: Story = {

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   err,
   integrationUnavailable,
+  MAX_CUSTOM_DOMAINS_PER_TENANT,
   ok,
   notFound,
   type AppError,
@@ -32,6 +33,9 @@ import {
   tenantDomainFixture,
   tenantDomainRepositoryStub,
 } from '../testing/tenant-domain-fakes.js';
+import { createInMemorySurfaceAssignmentRepository } from '../testing/surface-assignment-fakes.js';
+import { resolveSurfaceOrigin, type SurfaceOriginDeps } from '../surface-origin.js';
+import type { SurfaceAssignment, SurfaceAssignmentEvent } from '#core/domain/surface-domain.js';
 import {
   addTenantDomain,
   checkTenantDomain,
@@ -194,9 +198,19 @@ const harness = (input: {
   storageConfigurationError?: AppError;
   storageCorsCache?: StorageCorsCacheEntry | null;
   storageCorsStatus?: 'ok' | 'blocked' | 'unknown';
+  assignments?: Record<string, SurfaceAssignment[]>;
 } = {}) => {
   const rows = input.rows ?? [];
   const events: TenantDomainEventInput[] = [];
+  const surfaceStore = new Map(Object.entries(input.assignments ?? {}));
+  const surfaceEvents: SurfaceAssignmentEvent[] = [];
+  const tenantDomains = input.tenantDomains ?? createInMemoryTenantDomainRepository(rows, events, { store: surfaceStore, events: surfaceEvents });
+  const routing = { appBaseUrl: 'https://start.together.example', baseDomain: 'together.example', singleTenantMode: false };
+  const surfaceOrigins: SurfaceOriginDeps = {
+    ...routing,
+    tenantDomains,
+    surfaceAssignments: createInMemorySurfaceAssignmentRepository(rows, surfaceStore, surfaceEvents),
+  };
   const notifications: Notification[] = [];
   const warnings: string[] = [];
   const storageCorsProbes: string[][] = [];
@@ -248,7 +262,8 @@ const harness = (input: {
     test: async () => ok({ code: 'storage.available', message: 'Storage is available.' }),
   };
   const deps: TenantDomainDeps = {
-    tenantDomains: input.tenantDomains ?? createInMemoryTenantDomainRepository(rows, events),
+    tenantDomains,
+    surfaceOrigins,
     domainEvents: {
       append: async (_tenantId, event) => {
         events.push(event);
@@ -271,14 +286,10 @@ const harness = (input: {
       },
     },
     logger: { warn: (message) => { warnings.push(message); } },
-    routing: {
-      appBaseUrl: 'https://start.together.example',
-      baseDomain: 'together.example',
-      singleTenantMode: false,
-    },
+    routing,
     customDomainTarget: 'cname.vercel-dns.com',
   };
-  return { deps, rows, events, notifications, warnings, storageCorsProbes, storageCorsWrites };
+  return { deps, rows, events, notifications, warnings, storageCorsProbes, storageCorsWrites, surfaceStore, surfaceEvents };
 };
 
 describe('getTenantRouting', () => {
@@ -497,18 +508,39 @@ describe('addTenantDomain', () => {
     });
   });
 
-  it('refuses a fourth custom domain', async () => {
-    const { deps } = harness({
-      rows: [1, 2, 3].map((index) => tenantDomainFixture({
-        id: `d-${String(index)}`,
-        tenantId: 't-acme',
-        domain: `course${String(index)}.acme.example`,
-      })),
+  it('accepts the sixth custom domain and refuses the seventh with the documented conflict', async () => {
+    const ownedRows = (tenantId: string, count: number) => Array.from({ length: count }, (_, index) =>
+      tenantDomainFixture({ id: `${tenantId}-${String(index)}`, tenantId, domain: `d${String(index)}.${tenantId}.example`, verified: index % 2 === 0 }));
+    const { deps, rows } = harness({
+      rows: [
+        tenantDomainFixture({ id: 'sub', tenantId: 't-acme', domain: 'acme.together.example', kind: 'subdomain', verified: true }),
+        ...ownedRows('t-acme', MAX_CUSTOM_DOMAINS_PER_TENANT - 1),
+        ...ownedRows('t-globex', MAX_CUSTOM_DOMAINS_PER_TENANT),
+      ],
     });
 
-    const result = await addTenantDomain(ctx, { domain: 'course4.acme.example' }, deps);
+    const sixth = await addTenantDomain(ctx, { domain: 'sixth.acme.example' }, deps);
+    const seventh = await addTenantDomain(ctx, { domain: 'seventh.acme.example' }, deps);
 
-    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(MAX_CUSTOM_DOMAINS_PER_TENANT).toBe(6);
+    expect(sixth).toMatchObject({ ok: true, value: { canAddCustomDomain: false } });
+    expect(sixth.ok && sixth.value.customDomains).toHaveLength(6);
+    expect(seventh).toEqual({
+      ok: false,
+      error: expect.objectContaining({ code: 'conflict', message: 'A workspace can hold at most 6 custom domains' }),
+    });
+    expect(rows.filter((row) => row.tenantId === 't-acme' && row.kind === 'custom')).toHaveLength(6);
+    expect(rows.some((row) => row.domain === 'seventh.acme.example')).toBe(false);
+  });
+
+  it('counts only the requesting workspace toward the custom domain limit', async () => {
+    const { deps } = harness({
+      rows: Array.from({ length: MAX_CUSTOM_DOMAINS_PER_TENANT }, (_, index) =>
+        tenantDomainFixture({ id: `g-${String(index)}`, tenantId: 't-globex', domain: `d${String(index)}.globex.example`, verified: true })),
+    });
+
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { canAddCustomDomain: true } });
+    expect(await addTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).toMatchObject({ ok: true });
   });
 
   it('refuses once the hourly budget is spent, without calling the provider', async () => {
@@ -1463,5 +1495,60 @@ describe('DNS proof transitions and provider isolation', () => {
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1, verified: 0, failed: 0, alerted: 1 } });
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1, alerted: 0 } });
     expect(notifications.map((notice) => notice.kind)).toEqual(['tenant-domain-error']);
+  });
+});
+
+describe('surface origins after domain changes', () => {
+  const acme = { id: 't-acme', slug: 'acme' };
+  const platform = 'https://acme.together.example';
+  const verifying = new FakeProvisioner({
+    status: { verified: true, misconfigured: false, verification: [] },
+    verify: { verified: true, misconfigured: false, verification: [] },
+  });
+
+  it.each([
+    { name: 'an owner check', verify: (deps: TenantDomainDeps) => checkTenantDomain(ctx, { domain: 'course.acme.example' }, deps) },
+    { name: 'the scheduled check', verify: (deps: TenantDomainDeps) => runTenantDomainChecks(deps) },
+  ])('assigns main to the first verified domain and refreshes the shared resolver after $name', async ({ verify }) => {
+    const { deps, surfaceStore, surfaceEvents } = harness({
+      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example' })],
+      provisioner: verifying,
+    });
+    expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe(platform);
+
+    expect(await verify(deps)).toMatchObject({ ok: true });
+
+    expect(surfaceStore.get('t-acme')).toEqual([{ role: 'main', domainId: 'd-1' }]);
+    expect(surfaceEvents).toMatchObject([{ role: 'main', previousDomainId: null, newDomainId: 'd-1' }]);
+    expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe('https://course.acme.example');
+  });
+
+  it('moves main to the next alias and refreshes the shared resolver after removal', async () => {
+    const { deps, surfaceStore } = harness({
+      rows: [
+        tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true, verifiedAt: '2026-01-01T00:00:00.000Z' }),
+        tenantDomainFixture({ id: 'd-2', tenantId: 't-acme', domain: 'pay.acme.example', verified: true, verifiedAt: '2026-02-01T00:00:00.000Z' }),
+        tenantDomainFixture({ id: 'd-3', tenantId: 't-acme', domain: 'alias.acme.example', verified: true, verifiedAt: '2026-03-01T00:00:00.000Z' }),
+      ],
+      assignments: { 't-acme': [{ role: 'main', domainId: 'd-1' }, { role: 'checkout', domainId: 'd-2' }] },
+    });
+    expect(await resolveSurfaceOrigin(acme, 'studio', deps.surfaceOrigins)).toBe('https://course.acme.example');
+
+    expect(await removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).toMatchObject({ ok: true });
+
+    expect(surfaceStore.get('t-acme')).toEqual([{ role: 'checkout', domainId: 'd-2' }, { role: 'main', domainId: 'd-3' }]);
+    expect(await resolveSurfaceOrigin(acme, 'studio', deps.surfaceOrigins)).toBe('https://alias.acme.example');
+    expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe('https://pay.acme.example');
+  });
+
+  it('keeps a stale origin for a resolver object the change path did not receive', async () => {
+    const { deps } = harness({
+      rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example' })],
+      provisioner: verifying,
+    });
+    const detached: SurfaceOriginDeps = { ...deps.surfaceOrigins };
+    expect(await resolveSurfaceOrigin(acme, 'member', detached)).toBe(platform);
+    await checkTenantDomain(ctx, { domain: 'course.acme.example' }, deps);
+    expect(await resolveSurfaceOrigin(acme, 'member', detached)).toBe(platform);
   });
 });

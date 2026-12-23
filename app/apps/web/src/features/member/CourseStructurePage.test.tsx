@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { Course, CourseStructureWithAccess, ProgressView } from '#core/domain/index.js';
 
+import { previewLessonCounts } from '#core/domain/index.js';
+
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/index.js';
 import { pl } from '../../i18n/pl.js';
@@ -33,12 +35,16 @@ const structure: CourseStructureWithAccess = {
       name: '01 - Fundamentals',
       accessStatus: 'fully-accessible',
       completionStatus: 'partially-completed',
+      lessonCount: 3,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c1',
           name: 'Getting started',
           accessStatus: 'fully-accessible',
           completionStatus: 'partially-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct1',
@@ -63,6 +69,8 @@ const structure: CourseStructureWithAccess = {
           name: 'Preview chapter',
           accessStatus: 'partially-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct3',
@@ -80,12 +88,16 @@ const structure: CourseStructureWithAccess = {
       name: '02 - Advanced',
       accessStatus: 'not-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 2,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'c3',
           name: 'Locked chapter',
           accessStatus: 'not-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct4',
@@ -229,9 +241,13 @@ const anonCoursePage = (imageUrl: string | null, offer: NonNullable<CourseStruct
     http.get('/api/public/courses/:courseId/structure', () =>
       HttpResponse.json({ ok: true, data: { structure: {
         ...structure, offer: { ...offer, imageUrl },
-        modules: structure.modules.map((module) => ({ ...module, chapters: module.chapters.map((chapter) => ({
-          ...chapter, lessons: chapter.lessons.map((lesson) => ({ ...lesson, isPreview: lesson.lessonId === 'l1' })),
-        })) })),
+        modules: structure.modules.map((module) => {
+          const chapters = module.chapters.map((chapter) => {
+            const lessons = chapter.lessons.map((lesson) => ({ ...lesson, isPreview: lesson.lessonId === 'l1' }));
+            return { ...chapter, ...previewLessonCounts(lessons), lessons };
+          });
+          return { ...module, ...previewLessonCounts(chapters.flatMap((chapter) => chapter.lessons)), chapters };
+        }),
       } } }),
     ),
     http.get('/api/public/navigation', () =>
@@ -705,12 +721,16 @@ describe('CourseStructurePage', () => {
           name: '01 - Fundamentals',
           accessStatus: 'fully-accessible',
           completionStatus: 'fully-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           chapters: [
             {
               id: 'c1',
               name: 'Getting started',
               accessStatus: 'fully-accessible',
               completionStatus: 'fully-completed',
+              lessonCount: 2,
+              previewLessonCount: 0,
               lessons: [
                 {
                   contentId: 'ct1',
@@ -1152,6 +1172,25 @@ describe('CourseStructurePage', () => {
     expect(screen.getByTestId('lesson-button-l2').closest('[role="treeitem"]')).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByTestId('lesson-button-l2')).not.toHaveAttribute('href');
     expect(screen.queryByTestId('unlock-lesson-l2')).not.toBeInTheDocument();
+  });
+
+  it('counts the free lessons on the visitor module and chapter rows that hold a preview', async () => {
+    anonCoursePage(null);
+    await renderPage(<CourseStructurePage courseId="course-1" />);
+    await userEvent.setup().click(await screen.findByTestId('module-toggle-m1'));
+
+    expect(await screen.findByTestId('module-preview-m1')).toHaveTextContent(en.anon.previewLessonsOf({ preview: 1, total: 3 }));
+    expect(screen.getByTestId('chapter-preview-c1')).toHaveTextContent(en.anon.previewLessonsOf({ preview: 1, total: 2 }));
+    expect(screen.queryByTestId('chapter-preview-c2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('module-preview-m2')).not.toBeInTheDocument();
+  });
+
+  it('counts the visitor free lessons in Polish', async () => {
+    languagePreference.save('pl');
+    anonCoursePage(null);
+    await renderPage(<LanguageProvider><CourseStructurePage courseId="course-1" /></LanguageProvider>);
+
+    expect(await screen.findByTestId('module-preview-m1')).toHaveTextContent('1 z 3 za darmo');
   });
 
   it('wraps a visitor preview lesson name beside the Polish preview chip instead of truncating it', async () => {

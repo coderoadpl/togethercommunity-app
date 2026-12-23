@@ -51,10 +51,15 @@ order after erasure.
   orders' attribution also removes the click identifier from which fbc is built.
   The order locks serialize erasure with dispatch; after erasure commits no
   queued conversion can send. New grants and dispatch also reject deleted members;
+- deletes the linked auth user's OAuth authorization requests, authorization
+  codes, access tokens, grants, and per-workspace subject identifiers in the current workspace;
 - deletes all tenant-scoped `download_copies` for the member;
 - deletes all tenant-scoped `survey_responses` linked to the member;
 - deletes pending `tenant_admin_invitations` for the member's auth user in the
   tenant, including their plaintext e-mail;
+- deletes the member's auth user's pending `account_email_change_requests`
+  started in the tenant, including the requested new address (requests
+  started elsewhere expire and are purged a day after expiry);
 - end-dates product grants and marks member subscriptions canceled locally;
 - replaces post author labels with `deletedMemberDisplay()`;
 - relabels the erased side of every `dm_reports` row — `reporter_display`,
@@ -110,8 +115,8 @@ order after erasure.
   `external_customer_ids`, so that Stripe customer is unowned again and a later
   subscription adoption follows the normal ownership rules; rows of other
   tenants stay;
-- deletes the member's auth user's `staff_list_layouts` rows in the current
-  tenant before severing the user id;
+- deletes the member's auth user's `staff_list_layouts` and `push_devices`
+  rows in the current tenant before severing the user id;
 - replaces the member `userId` and e-mail with tombstone values;
 - clears the display name, tags, marketing-consent projection, external
   customer identifiers, legacy identifier, avatar URL, and ban state
@@ -132,9 +137,9 @@ administrator invitation. Migration
 `0147_tenant_admin_invitations.sql` creates the invitation table with an `ON DELETE CASCADE` foreign
 key as a safeguard for auth-user deletion through any other path. Invitation
 rows store pending state only; activation and revocation already remove them.
-Staff list layouts in other workspaces stay until their auth user is deleted,
-which cascades through the `user_id` foreign key in
-`0173_staff_list_layouts.sql`.
+Staff list layouts and push devices in other workspaces stay until their auth
+user is deleted, which cascades through the `user_id` foreign keys in
+`0173_staff_list_layouts.sql` and `0204_push_devices.sql`.
 
 The same transaction redacts conversations owned by the erased member and any
 member-less conversation from every ownership epoch of an associated contact
@@ -162,6 +167,15 @@ the `reason` inside a `member_events.payload` and `post_reports.note` keep
 their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
+Team activity entries keep the erased member's id as subject or related
+member, and the activity log then labels it as removed; the e-mail change and
+access transfer entries store no address of the affected members, so nothing
+about them needs rewriting. Erasure does not rewrite team activity entries:
+when the erased member is also a staff member who changed an address or
+transferred access, the entries keep the account id and e-mail address
+recorded for them as the actor. A grant moved by an access transfer keeps the id of the member it
+was first transferred away from after either member is erased, so a later
+refund of that member's order still revokes it.
 
 Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that

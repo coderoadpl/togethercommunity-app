@@ -1,7 +1,8 @@
-import type { CheckoutPersonalizationRequest, CheckoutSessionInput, CheckoutSnapshot, CouponCheckoutSession } from '#core/domain/index.js';
+import type { CheckoutPersonalizationRequest, CheckoutSessionInput, CheckoutSnapshot, CouponCheckoutSession, StripeMode } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  CHECKOUT_MODE_CHANGED_MESSAGE,
   COUPON_CODE_MAX_LENGTH,
   err,
   integrationUnavailable,
@@ -18,6 +19,7 @@ import {
 import type { CheckoutDeps, PaymentProvider, PaymentSourceReader } from '#core/server/index.js';
 
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
+import { createCheckoutInlineAttemptFake } from '../testing/checkout-inline-attempt-fake.js';
 import { workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
 
 const tenant: Tenant = {
@@ -1495,7 +1497,7 @@ describe('workspace payment readiness for coupon checkout', () => {
   });
 });
 
-it('surfaces the snapshot binding failure and still releases the SPA stock hold when expiring the session fails too', async () => {
+it('surfaces the snapshot binding failure and keeps the SPA stock hold to its own expiry when expiring the session fails too', async () => {
   const h = bundleCheckout();
   const held = trackPrintedItem(h.deps);
   const logger = { error: vi.fn() };
@@ -1505,9 +1507,9 @@ it('surfaces the snapshot binding failure and still releases the SPA stock hold 
   h.deps.payment.expireCheckoutSession = async () => { throw new Error('Stripe unavailable'); };
   const { createCheckoutSession } = await import('./checkout.js');
   await expect(createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps)).rejects.toThrow('Storage unavailable');
-  expect(held.release).toHaveBeenCalledOnce();
+  expect(held.release).not.toHaveBeenCalled();
   expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] Could not expire session=bundle-session');
-  expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
+  expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 1 });
 });
 
 it.each(['succeeds', 'fails'] as const)('surfaces the SPA coupon binding failure when the stock release %s', async (releaseOutcome) => {
@@ -1532,6 +1534,53 @@ it.each(['succeeds', 'fails'] as const)('surfaces the SPA coupon binding failure
     expect(logger.error).not.toHaveBeenCalled();
     expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
   }
+});
+
+const expiryOutcomes = [
+  ['is confirmed', async () => ok({ expired: true as const }), 'released'],
+  ['is refused', async () => err(validation('Stripe could not expire the session')), 'active'],
+  ['throws', async () => { throw new Error('Stripe unavailable'); }, 'active'],
+] as const;
+
+const invalidHostedResponses = [
+  ['without a URL', { sessionId: 'bundle-session' }],
+  ['with a client secret', { sessionId: 'bundle-session', url: 'https://checkout.stripe.test/bundle', clientSecret: 'bundle-secret' }],
+] as const;
+
+it.each(invalidHostedResponses.flatMap(([shape, response]) => expiryOutcomes.map(([expiry, outcome, status]) => [shape, expiry, response, outcome, status] as const)))(
+  'refuses a hosted session response %s and keeps the stock hold unless its expiry %s',
+  async (_shape, _expiry, response, outcome, status) => {
+    const h = bundleCheckout();
+    const held = trackPrintedItem(h.deps);
+    h.deps.logger = { error: vi.fn() };
+    h.deps.payment.createCheckoutSession = async () => ok(response);
+    const expire = vi.fn(outcome);
+    h.deps.payment.expireCheckoutSession = expire;
+    const { createCheckoutSession } = await import('./checkout.js');
+    expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id }, h.deps))
+      .toEqual(err(validation('Invalid checkout session response')));
+    expect(expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' });
+    expect(held.stock.reservations.map((reservation) => reservation.status)).toEqual([status]);
+    expect(h.snapshots[0]?.providerSessionId).toBeUndefined();
+  },
+);
+
+it.each(expiryOutcomes)('expires the SPA session when binding the coupon session fails and keeps the stock hold unless the expiry %s', async (_expiry, outcome, status) => {
+  const h = bundleCheckout();
+  const held = trackPrintedItem(h.deps);
+  h.deps.logger = { error: vi.fn() };
+  const coupon = { ...freeCoupon, code: 'SAVE', value: 50 };
+  h.deps.coupons = { findByCode: async () => coupon, findById: async () => coupon, cacheStripeIds: async () => coupon };
+  h.deps.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => true };
+  h.deps.couponCheckoutSessions = { create: async () => undefined, findById: async () => null, attachProviderSession: async () => { throw new Error('Coupon storage unavailable'); } };
+  h.deps.priceHistory = { lowestSince: async (_, input) => input.currentAmountCents };
+  h.deps.payment.ensureCouponPromotion = async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-save' });
+  const expire = vi.fn(outcome);
+  h.deps.payment.expireCheckoutSession = expire;
+  const { createCheckoutSession } = await import('./checkout.js');
+  await expect(createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, salesLinkId: h.link.id, couponCode: 'SAVE', email: 'buyer@example.test' }, h.deps)).rejects.toThrow('Coupon storage unavailable');
+  expect(expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' });
+  expect(held.stock.reservations.map((reservation) => reservation.status)).toEqual([status]);
 });
 
 describe('a checkout started directly through the use-case for a mode inherited from the organization', () => {
@@ -1603,7 +1652,7 @@ it('releases the stock hold without opening a session when the direct snapshot c
   expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
 });
 
-it.each(['succeeds', 'fails'] as const)('expires the session and releases the direct handoff stock hold once when binding the coupon session fails and the expiry %s', async (expiryOutcome) => {
+it.each(['succeeds', 'fails'] as const)('expires the session when binding the coupon session fails and releases the direct handoff stock hold only once the expiry %s', async (expiryOutcome) => {
   const h = await directCouponCheckout();
   const held = trackPrintedItem(h.deps);
   const expired: string[] = [];
@@ -1615,10 +1664,34 @@ it.each(['succeeds', 'fails'] as const)('expires the session and releases the di
   h.attach.mockRejectedValueOnce(new Error('Coupon storage unavailable'));
   await expect(h.start(undefined, 'SAVE')).rejects.toThrow('Coupon storage unavailable');
   expect(expired).toEqual(['bundle-session']);
-  expect(held.release).toHaveBeenCalledOnce();
-  expect(held.release).toHaveBeenCalledWith(tenant.id, expect.objectContaining({ checkoutSnapshotId: h.calls[0]?.checkoutSnapshotId, reason: 'checkout_failed' }));
   expect(h.deps.logger.error).toHaveBeenCalledTimes(expiryOutcome === 'fails' ? 1 : 0);
+  if (expiryOutcome === 'fails') {
+    expect(held.release).not.toHaveBeenCalled();
+    expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 1 });
+    return;
+  }
+  expect(held.release).toHaveBeenCalledExactlyOnceWith(tenant.id, expect.objectContaining({ checkoutSnapshotId: h.calls[0]?.checkoutSnapshotId, reason: 'checkout_failed' }));
   expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved: 0 });
+});
+
+it.each([
+  ['is confirmed', async () => ok({ expired: true as const }), 0],
+  ['is refused', async () => err(validation('Provider diagnostic')), 1],
+  ['throws', async () => { throw new Error('Stripe unavailable'); }, 1],
+] as const)('expires a direct session created without a URL and releases its stock hold only when the expiry %s', async (_case, expire, reserved) => {
+  const h = await directCheckout();
+  const held = trackPrintedItem(h.deps);
+  h.deps.payment.createCheckoutSession = async (input) => {
+    h.calls.push(input);
+    return ok({ sessionId: 'bundle-session' });
+  };
+  const expiry = vi.fn(expire);
+  h.deps.payment.expireCheckoutSession = expiry;
+  expect(await h.start()).toEqual(err(validation('Hosted checkout URL is missing')));
+  expect(expiry).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' });
+  expect(held.release).toHaveBeenCalledTimes(1 - reserved);
+  expect(held.stock.levels.get(tenant.id, 'physical-1')).toMatchObject({ onHand: 1, reserved });
+  expect(h.snapshots[0]?.providerSessionId).toBeUndefined();
 });
 
 const variantBundleCheckout = () => {
@@ -1879,4 +1952,760 @@ describe('checkout personalisation', () => {
     expect(h.calls).toHaveLength(0);
     expect(h.snapshots).toHaveLength(0);
   });
+});
+
+const withElements = (deps: CheckoutDeps) => {
+  deps.stripeElementsEnabled = true;
+  deps.secretCrypto = {
+    encrypt: (ciphertext) => ({ ciphertext, iv: 'iv', authTag: 'tag' }),
+    decrypt: ({ ciphertext }) => ok(ciphertext),
+  };
+  deps.tenantSecrets.findByKey = async (_tenant, key) => ({ ...secret(key), ciphertext:
+    key === 'stripe.publishableKey' ? 'tag:pk_live_example' : key === 'stripe.restrictedKey' ? 'rk_live_example' : 'other' });
+  deps.checkoutInlineAttempts ??= createCheckoutInlineAttemptFake().repository;
+  deps.clock ??= { nowIso: () => '2026-12-22T10:00:00.000Z' };
+  return deps;
+};
+
+const attemptId = '7d1c2a40-5d43-4bd6-9a1e-3f0f4b8d2c11';
+const inlineInput = { productId: product.id, inline: true, expectedMode: 'live' as const, inlinePublishableKey: 'pk_live_example', email: 'buyer@example.test', inlineAttemptId: attemptId };
+
+it.each(['no key', 'different account', 'missing email', 'terms', 'shipping', 'policy disabled', 'rotated credential'])(
+  'binds the hosted fallback to the attempt for %s', async (reason) => {
+    const { startCheckoutSession } = await import('./checkout.js');
+    const deps = withElements(checkoutDeps());
+    const read = deps.tenantSecrets.findByKey;
+    if (reason === 'rotated credential') {
+      deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.restrictedKey'
+        ? { ...secret(key), authTag: 'new-tag', ciphertext: 'rk_live_rotated' } : read(id, key);
+    }
+    if (reason === 'policy disabled') deps.stripeElementsEnabled = false;
+    if (reason === 'no key') deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.publishableKey' ? null : read(id, key);
+    const create = vi.spyOn(deps.payment, 'createCheckoutSession');
+    const input = { ...inlineInput, ...(reason === 'missing email' ? { email: undefined } : {}),
+      ...(reason === 'different account' ? { inlinePublishableKey: 'pk_live_different' } : {}) };
+    const selected = reason === 'shipping' ? { ...product, deliveryMethod: 'shipping' as const } : product;
+    const result = await startCheckoutSession(tenant, 'https://shop.example.test', input, { product: selected, price: null }, deps,
+      undefined, undefined, reason === 'terms' ? { termsUrl: 'https://shop.example.test/terms', privacyUrl: 'https://shop.example.test/privacy', termsAcceptanceMessage: 'Accept terms' } : undefined);
+    expect(result).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/default' } });
+    const [request, credential] = create.mock.calls[0] ?? [];
+    expect(request?.inline).toBeUndefined();
+    expect(request?.inlineAttempt).toEqual({ id: attemptId, generation: 1 });
+    expect(credential).toEqual({ restrictedKey: reason === 'rotated credential' ? 'rk_live_rotated' : 'rk_live_example' });
+  },
+);
+
+it.each([true, false])('leaves attempt storage untouched for a hosted request without an attempt (inline enabled: %s)', async (enabled) => {
+  const { createCheckoutSession } = await import('./checkout.js');
+  const deps = withElements(checkoutDeps());
+  deps.stripeElementsEnabled = enabled;
+  const attempts = createCheckoutInlineAttemptFake();
+  deps.checkoutInlineAttempts = attempts.repository;
+  const touched = (['claim', 'retire', 'settle', 'record'] as const).map((method) => vi.spyOn(attempts.repository, method));
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession');
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', { productId: product.id, email: 'buyer@example.test' }, deps))
+    .toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/default' } });
+  for (const method of touched) expect(method).not.toHaveBeenCalled();
+  expect(create.mock.calls[0]).toHaveLength(1);
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty('inlineAttempt');
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty('idempotencyKey');
+});
+
+it('refuses an attempt it cannot bind to the workspace payment account', async () => {
+  const { createCheckoutSession } = await import('./checkout.js');
+  const deps = withElements(checkoutDeps());
+  deps.paymentSource = { read: async () => ({ source: 'organization', keyPresent: true, webhookReady: true, keyMode: 'live' }) };
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession');
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, deps))
+    .toMatchObject({ ok: false, error: { code: 'conflict', message: 'This checkout can no longer continue here; reload the page' } });
+  expect(create).not.toHaveBeenCalled();
+});
+
+const paidCoupon: Coupon = { ...freeCoupon, id: 'coupon-paid', code: 'SAVE', value: 10 };
+
+it.each([
+  ...(['inline', 'hosted', 'coupon-discounted inline'] as const).flatMap((kind) => (['restricted key', 'webhook secret', 'readable key'] as const).map((missing) => [kind, missing] as const)),
+])('refuses a %s request naming an attempt as unconfigured, before claiming it, when the workspace has no %s', async (kind, missing) => {
+  const { createCheckoutSession } = await import('./checkout.js');
+  const deps = withElements(checkoutDeps());
+  const ensurePromotion = vi.fn(async () => ok({ stripeCouponId: 'stripe-coupon', stripePromotionCodeId: 'promotion-save' }));
+  deps.payment.ensureCouponPromotion = ensurePromotion;
+  deps.coupons = { findByCode: async () => paidCoupon, findById: async () => paidCoupon, cacheStripeIds: async () => paidCoupon };
+  deps.couponRedemptions = { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => true };
+  deps.couponCheckoutSessions = { create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null };
+  deps.priceHistory = { lowestSince: async (_, history) => history.currentAmountCents };
+  deps.ids = { nextId: () => 'coupon-session-1' };
+  const attempts = createCheckoutInlineAttemptFake();
+  deps.checkoutInlineAttempts = attempts.repository;
+  const read = deps.tenantSecrets.findByKey;
+  deps.tenantSecrets.findByKey = async (id, key) => {
+    if (missing === 'restricted key' && key === 'stripe.restrictedKey') return null;
+    if (missing === 'webhook secret' && key === 'stripe.webhookSecret') return null;
+    return read(id, key);
+  };
+  if (missing === 'readable key') deps.secretCrypto = { encrypt: (ciphertext) => ({ ciphertext, iv: 'iv', authTag: 'tag' }), decrypt: () => err(validation('Unreadable secret')) };
+  const claim = vi.spyOn(attempts.repository, 'claim');
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession');
+  const input = kind === 'hosted' ? { ...inlineInput, inline: undefined } : kind === 'inline' ? inlineInput : { ...inlineInput, couponCode: 'SAVE' };
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', input, deps))
+    .toEqual(err(validation('Stripe is not configured for this tenant')));
+  expect(ensurePromotion).not.toHaveBeenCalled();
+  expect(claim).not.toHaveBeenCalled();
+  expect(attempts.rowOf(tenant.id, attemptId)).toBeUndefined();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('pins the verified tenant credential, never projects live into test and rejects drift before creation', async () => {
+  const { getPaymentConfig, createCheckoutSession } = await import('./checkout.js');
+  const deps = withElements(checkoutDeps());
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession').mockResolvedValue(ok({ clientSecret: 'client', sessionId: 'cs_live_one' }));
+  expect(await getPaymentConfig(tenant.id, deps)).toMatchObject({ value: { stripePublishableKey: 'pk_live_example' } });
+  expect(await getPaymentConfig(tenant.id, deps, 'test')).not.toHaveProperty('value.stripePublishableKey');
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', { ...inlineInput, expectedMode: 'test' }, deps)).toMatchObject({ ok: false });
+  expect(create).not.toHaveBeenCalled();
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, deps)).toMatchObject({ value: { clientSecret: 'client' } });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ inline: true, successUrl: expect.stringContaining('session_id={CHECKOUT_SESSION_ID}') }), { restrictedKey: 'rk_live_example' });
+});
+
+it('refuses a hosted checkout that expects test mode where the session resolves live and accepts one that names no mode', async () => {
+  const { createCheckoutSession } = await import('./checkout.js');
+  const deps = checkoutDeps();
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession').mockResolvedValue(ok({ url: 'https://checkout.stripe.test/live', sessionId: 'cs_live_one' }));
+  const hosted = { productId: product.id, email: 'buyer@example.test' };
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', { ...hosted, expectedMode: 'test' }, deps))
+    .toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE }) });
+  expect(create).not.toHaveBeenCalled();
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', hosted, deps)).toMatchObject({ ok: true });
+  expect(create).toHaveBeenCalledOnce();
+});
+
+describe('inline checkout attempts', () => {
+  const liveKey = { restrictedKey: 'rk_live_example' };
+  const keyVersion = 'stripe.restrictedKey:2026-07-14T10:00:00.000Z';
+  const startedAt = '2026-12-22T10:00:00.000Z';
+  const hostedInput = { ...inlineInput, inline: undefined };
+  const replaced = { ok: false, error: { code: 'conflict', message: 'This checkout was replaced by a newer one' } };
+  const inProgress = { ok: false, error: { code: 'conflict', message: 'A payment for this checkout is already in progress' } };
+  type SessionResponse = { sessionId: string; url?: string; clientSecret?: string };
+  const claimedSession = (sessionId: string | null) => ({ claimedAt: startedAt, mode: 'live' as const, keyVersion, sessionId });
+
+  interface Gate { arrive: () => void; released: Promise<void> }
+  const gate = (queue: Gate[]) => {
+    let arrive: () => void = () => undefined;
+    let release: () => void = () => undefined;
+    const arrived = new Promise<void>((resolve) => { arrive = () => resolve(); });
+    const released = new Promise<void>((resolve) => { release = () => resolve(); });
+    queue.push({ arrive: () => arrive(), released });
+    return { arrived, release: () => release() };
+  };
+  const pass = async (queue: Gate[]) => {
+    const next = queue.shift();
+    if (next === undefined) return;
+    next.arrive();
+    await next.released;
+  };
+
+  const attemptHarness = () => {
+    const deps = withElements(checkoutDeps());
+    const attempts = createCheckoutInlineAttemptFake();
+    deps.checkoutInlineAttempts = attempts.repository;
+    let now = Date.parse(startedAt);
+    deps.clock = { nowIso: () => new Date(now).toISOString() };
+    const provider = new Map<string, { generation: number; createdAt: number; expiresAt: number }>();
+    const returned: string[] = [];
+    const gates: { request: Gate[]; create: Gate[]; record: Gate[]; sweep: Gate[] } = { request: [], create: [], record: [], sweep: [] };
+    const record = attempts.repository.record;
+    vi.spyOn(attempts.repository, 'record').mockImplementation(async (...args) => {
+      const recorded = await record(...args);
+      await pass(gates.record);
+      return recorded;
+    });
+    let created = 0;
+    let reshapeNext: ((response: SessionResponse) => SessionResponse) | undefined;
+    const create = vi.spyOn(deps.payment, 'createCheckoutSession').mockImplementation(async (input) => {
+      await pass(gates.request);
+      created += 1;
+      const sessionId = `cs_live_${String(created)}`;
+      provider.set(sessionId, {
+        generation: input.inlineAttempt?.generation ?? 0, createdAt: now, expiresAt: Date.parse(input.expiresAt ?? '2026-12-23T10:00:00.000Z'),
+      });
+      await pass(gates.create);
+      const response = input.inline === true ? { clientSecret: `${sessionId}_secret`, sessionId } : { url: `https://checkout.stripe.test/${sessionId}`, sessionId };
+      const shape = reshapeNext;
+      reshapeNext = undefined;
+      return ok(shape === undefined ? response : shape(response));
+    });
+    const expire = vi.spyOn(deps.payment, 'expireCheckoutSession').mockImplementation(async ({ sessionId }) => {
+      provider.delete(sessionId);
+      return ok({ expired: true });
+    });
+    const sweep = vi.fn<NonNullable<PaymentProvider['expireOpenInlineSessions']>>(async ({ beforeGeneration, createdSince }) => {
+      await pass(gates.sweep);
+      const older = [...provider]
+        .filter(([, session]) => session.generation < beforeGeneration && session.createdAt >= Date.parse(createdSince))
+        .map(([sessionId]) => sessionId);
+      for (const sessionId of older) provider.delete(sessionId);
+      return ok({ expired: older.length });
+    });
+    deps.payment.expireOpenInlineSessions = sweep;
+    const openSessions = () => [...provider].filter(([, session]) => now < session.expiresAt).map(([sessionId]) => sessionId);
+    const start = async (input: CheckoutSessionInput) => {
+      const { createCheckoutSession } = await import('./checkout.js');
+      const result = await createCheckoutSession(tenant, 'https://shop.example.test', input, deps);
+      const sessionId = result.ok ? result.value.clientSecret?.replace(/_secret$/, '') ?? result.value.url?.replace('https://checkout.stripe.test/', '') : undefined;
+      if (sessionId !== undefined) returned.push(sessionId);
+      return result;
+    };
+    const retire = async (generation: number) => {
+      const { retireCheckoutInlineAttempt } = await import('./checkout.js');
+      return retireCheckoutInlineAttempt(tenant.id, { attemptId, generation }, deps);
+    };
+    return {
+      deps, attempts, create, expire, sweep, returned, start, retire, openSessions,
+      payable: () => returned.filter((sessionId) => openSessions().includes(sessionId)),
+      pauseRequest: () => gate(gates.request),
+      pauseCreation: () => gate(gates.create),
+      pauseAfterRecord: () => gate(gates.record),
+      pauseSweep: () => gate(gates.sweep),
+      advance: (ms: number) => { now += ms; },
+      answerNext: (shape: (response: SessionResponse) => SessionResponse) => { reshapeNext = shape; },
+      loseNextRecord: () => {
+        vi.spyOn(attempts.repository, 'record').mockRejectedValueOnce(new Error('connection lost'));
+        expire.mockRejectedValueOnce(new Error('connection lost'));
+      },
+    };
+  };
+  const inputs = { inline: inlineInput, hosted: hostedInput };
+  const orders = [['inline', 'hosted'], ['hosted', 'inline'], ['inline', 'inline'], ['hosted', 'hosted']] as const;
+
+  it('expires the payable session of the attempt before replacing it and keys each creation by generation', async () => {
+    const h = attemptHarness();
+    expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_1_secret', inlineGeneration: 1 } });
+    expect(h.expire).not.toHaveBeenCalled();
+    expect(await h.start({ ...inlineInput, email: 'changed@example.test' })).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_2_secret', inlineGeneration: 2 } });
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+    expect(h.create.mock.calls.map(([input]) => [input.idempotencyKey, input.inlineAttempt])).toEqual([
+      [`inline-checkout:${tenant.id}:${attemptId}:1`, { id: attemptId, generation: 1 }],
+      [`inline-checkout:${tenant.id}:${attemptId}:2`, { id: attemptId, generation: 2 }],
+    ]);
+    expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 2, session: claimedSession('cs_live_2') });
+    expect(h.payable()).toEqual(['cs_live_2']);
+  });
+
+  it.each([
+    ['without a client secret', ({ sessionId }: SessionResponse) => ({ sessionId })],
+    ['with a URL', (response: SessionResponse) => ({ ...response, url: 'https://checkout.stripe.test/cs_live_1' })],
+  ] as const)('refuses an inline session response %s whose expiry fails, returns nothing payable and expires it at the next request', async (_shape, shape) => {
+    const h = attemptHarness();
+    h.answerNext(shape);
+    h.expire.mockRejectedValueOnce(new Error('Stripe unavailable'));
+    expect(await h.start(inlineInput)).toEqual(err(validation('Invalid checkout session response')));
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+    expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 1, session: claimedSession(null) });
+    expect(h.openSessions()).toEqual(['cs_live_1']);
+    expect(h.payable()).toEqual([]);
+    expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_2_secret', inlineGeneration: 2 } });
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+    expect(h.payable()).toEqual(['cs_live_2']);
+  });
+
+  it.each(orders)('expires the returned %s session before a later %s request returns another', async (first, second) => {
+    const h = attemptHarness();
+    expect(await h.start(inputs[first])).toMatchObject({ ok: true });
+    expect(await h.start(inputs[second])).toMatchObject({ ok: true });
+    expect(h.returned).toEqual(['cs_live_1', 'cs_live_2']);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+  });
+
+  it.each(orders)('leaves one payable session when a %s request is overtaken during creation by a %s request', async (first, second) => {
+    const h = attemptHarness();
+    const held = h.pauseCreation();
+    const overtaken = h.start(inputs[first]);
+    await held.arrived;
+    expect(await h.start(inputs[second])).toMatchObject({ ok: true });
+    expect(h.payable()).toEqual(['cs_live_2']);
+    held.release();
+    expect(await overtaken).toMatchObject(replaced);
+    expect(h.returned).toEqual(['cs_live_2']);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+  });
+
+  it.each(orders)('returns a %s session recorded before a %s request overtook it only after that request has expired it', async (first, second) => {
+    const h = attemptHarness();
+    const recorded = h.pauseAfterRecord();
+    const overtaken = h.start(inputs[first]);
+    await recorded.arrived;
+    expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 1, session: claimedSession('cs_live_1') });
+    expect(await h.start(inputs[second])).toMatchObject({ ok: true });
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+    recorded.release();
+    expect(await overtaken).toMatchObject({ ok: true });
+    expect(h.returned).toEqual(['cs_live_2', 'cs_live_1']);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+    expect(h.payable()).toEqual(['cs_live_2']);
+  });
+
+  it.each(orders)('refuses to record a %s session once a %s request has claimed, even before that sweep ends', async (first, second) => {
+    const h = attemptHarness();
+    const creating = h.pauseCreation();
+    const overtaken = h.start(inputs[first]);
+    await creating.arrived;
+    const sweeping = h.pauseSweep();
+    const newer = h.start(inputs[second]);
+    await sweeping.arrived;
+    creating.release();
+    expect(await overtaken).toMatchObject(replaced);
+    sweeping.release();
+    expect(await newer).toMatchObject({ ok: true });
+    expect(h.returned).toEqual(['cs_live_2']);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+  });
+
+  const expiryFailures = ['is refused', 'throws'] as const;
+  const failOwnExpiry = (h: ReturnType<typeof attemptHarness>, failure: (typeof expiryFailures)[number]) => {
+    if (failure === 'throws') h.expire.mockRejectedValueOnce(new Error('connection lost'));
+    else h.expire.mockResolvedValueOnce(err(validation('Stripe could not expire the session')));
+  };
+  const overtakeBeforeCreation = async (h: ReturnType<typeof attemptHarness>, first: keyof typeof inputs, second: keyof typeof inputs, failure: (typeof expiryFailures)[number]) => {
+    const slow = h.pauseRequest();
+    const overtaken = h.start(inputs[first]);
+    await slow.arrived;
+    expect(await h.start(inputs[second])).toMatchObject({ ok: true, value: second === 'inline' ? { inlineGeneration: 2 } : {} });
+    failOwnExpiry(h, failure);
+    slow.release();
+    expect(await overtaken).toMatchObject(replaced);
+    expect(h.returned).toEqual(['cs_live_1']);
+    expect(h.openSessions()).toEqual(['cs_live_1', 'cs_live_2']);
+  };
+  const leftoverCases = orders.flatMap(([first, second]) => expiryFailures.map((failure) => [first, second, failure] as const));
+
+  it.each(leftoverCases)('expires the unreturned session of a %s request overtaken by a %s request before it existed, whose own expiry %s, at the next request', async (first, second, failure) => {
+    const h = attemptHarness();
+    await overtakeBeforeCreation(h, first, second, failure);
+    expect(await h.start(inputs[first])).toMatchObject({ ok: true });
+    expect(h.returned).toEqual(['cs_live_1', 'cs_live_3']);
+    expect(h.openSessions()).toEqual(['cs_live_3']);
+  });
+
+  it.each(leftoverCases)('expires the unreturned session of a %s request overtaken by a %s request before it existed, whose own expiry %s, at the retire', async (first, second, failure) => {
+    const h = attemptHarness();
+    await overtakeBeforeCreation(h, first, second, failure);
+    expect(await h.retire(2)).toEqual(ok({ retired: true }));
+    expect(h.openSessions()).toEqual([]);
+  });
+
+  it('lets a late sweep of an overtaken request expire only generations older than its own claim', async () => {
+    const h = attemptHarness();
+    h.loseNextRecord();
+    await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    expect(h.openSessions()).toEqual(['cs_live_1']);
+    const late = h.pauseSweep();
+    const overtaken = h.start(inlineInput);
+    await late.arrived;
+    expect(await h.start(hostedInput)).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/cs_live_2' } });
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+    late.release();
+    expect(await overtaken).toMatchObject(replaced);
+    expect(h.sweep.mock.calls.map(([input]) => input.beforeGeneration)).toEqual([2, 3]);
+    expect(h.payable()).toEqual(['cs_live_2']);
+    expect(h.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a new session while the previous one cannot be expired and keeps it recorded', async () => {
+    const h = attemptHarness();
+    await h.start(inlineInput);
+    h.expire.mockResolvedValue(err(validation('Checkout session is complete')));
+    expect(await h.start(inlineInput)).toMatchObject(inProgress);
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession('cs_live_1'));
+    expect(h.payable()).toEqual(['cs_live_1']);
+  });
+
+  it.each([['inline', inlineInput], ['hosted', hostedInput]] as const)('caps every %s session bound to the attempt at one hour from its claim', async (_kind, input) => {
+    const h = attemptHarness();
+    await h.start(input);
+    expect(h.create.mock.calls[0]?.[0].expiresAt).toBe('2026-12-22T11:00:00.000Z');
+  });
+
+  it('retires only the generation the client holds and only within its workspace', async () => {
+    const h = attemptHarness();
+    expect(await h.retire(1)).toEqual(ok({ retired: false }));
+    await h.start(inlineInput);
+    const { retireCheckoutInlineAttempt } = await import('./checkout.js');
+    expect(await retireCheckoutInlineAttempt('tenant-b', { attemptId, generation: 1 }, h.deps)).toEqual(ok({ retired: false }));
+    expect(h.expire).not.toHaveBeenCalled();
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession('cs_live_1'));
+    expect(await h.retire(1)).toEqual(ok({ retired: true }));
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession(null));
+    expect(h.openSessions()).toEqual([]);
+    expect(await h.retire(2)).toEqual(ok({ retired: false }));
+    expect(await retireCheckoutInlineAttempt(tenant.id, { attemptId: 'not-a-uuid', generation: 1 }, h.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+  });
+
+  it('retires a session still being created so the overtaken request expires its own', async () => {
+    const h = attemptHarness();
+    const held = h.pauseCreation();
+    const pending = h.start(inlineInput);
+    await held.arrived;
+    expect(await h.retire(1)).toEqual(ok({ retired: false }));
+    expect(h.openSessions()).toEqual([]);
+    held.release();
+    expect(await pending).toMatchObject(replaced);
+    expect(h.returned).toEqual([]);
+  });
+
+  const closes = {
+    retire: (h: ReturnType<typeof attemptHarness>) => h.retire(1),
+    'free order': async (h: ReturnType<typeof attemptHarness>) => {
+      const find = h.deps.products.findById;
+      h.deps.products.findById = async (tenantId, id) => id === 'free-1' ? { ...product, id, priceCents: 0 } : find(tenantId, id);
+      return h.start({ productId: 'free-1', email: 'buyer@example.test', inlineAttemptId: attemptId });
+    },
+  };
+
+  it.each(Object.entries(closes).flatMap(([name, close]) => expiryFailures.map((failure) => [name, failure, close] as const)))(
+    'expires at the next request a session that arrives minutes after a %s closed its attempt and whose own expiry %s',
+    async (_name, failure, close) => {
+      const h = attemptHarness();
+      const requested = h.pauseRequest();
+      const late = h.start(inlineInput);
+      await requested.arrived;
+      expect(await close(h)).toMatchObject({ ok: true });
+      expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 2, session: claimedSession(null) });
+      h.advance(20 * 60 * 1000);
+      failOwnExpiry(h, failure);
+      requested.release();
+      expect(await late).toMatchObject(replaced);
+      expect(h.openSessions()).toEqual(['cs_live_1']);
+      expect(h.payable()).toEqual([]);
+      h.sweep.mockClear();
+      expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_2_secret', inlineGeneration: 3 } });
+      expect(h.sweep).toHaveBeenCalledExactlyOnceWith({
+        mode: 'live', tenantId: tenant.id, inlineAttemptId: attemptId, createdSince: '2026-12-22T09:45:00.000Z', beforeGeneration: 3,
+      }, liveKey);
+      expect(h.openSessions()).toEqual(['cs_live_2']);
+      expect(h.payable()).toEqual(['cs_live_2']);
+    },
+  );
+
+  it('sweeps from the claim of the replaced session, not from the clock of the replacing request', async () => {
+    const h = attemptHarness();
+    h.loseNextRecord();
+    await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    h.advance(40 * 60 * 1000);
+    const requested = h.pauseRequest();
+    const late = h.start(inlineInput);
+    await requested.arrived;
+    h.advance(10 * 60 * 1000);
+    h.expire.mockRejectedValueOnce(new Error('connection lost'));
+    expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_2_secret', inlineGeneration: 3 } });
+    expect(h.sweep.mock.calls.map(([query]) => [query.createdSince, query.beforeGeneration])).toEqual([
+      ['2026-12-22T09:45:00.000Z', 2],
+      ['2026-12-22T10:25:00.000Z', 3],
+    ]);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+    requested.release();
+    expect(await late).toMatchObject(replaced);
+    expect(h.openSessions()).toEqual(['cs_live_2', 'cs_live_3']);
+    expect(h.payable()).toEqual(['cs_live_2']);
+    h.advance(5 * 60 * 1000);
+    expect(await h.start(hostedInput)).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/cs_live_4' } });
+    expect(h.sweep.mock.calls.at(-1)?.[0]).toMatchObject({ createdSince: '2026-12-22T10:35:00.000Z', beforeGeneration: 4 });
+    expect(h.openSessions()).toEqual(['cs_live_4']);
+    expect(h.payable()).toEqual(['cs_live_4']);
+  });
+
+  it('ignores a late retire of an older session once a newer one exists', async () => {
+    const h = attemptHarness();
+    await h.start(inlineInput);
+    expect(await h.start(inlineInput)).toMatchObject({ value: { inlineGeneration: 2 } });
+    expect(await h.retire(1)).toEqual(ok({ retired: false }));
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession('cs_live_2'));
+  });
+
+  it('refuses to retire a session that can no longer be expired and keeps refusing the hosted fallback', async () => {
+    const h = attemptHarness();
+    await h.start(inlineInput);
+    h.expire.mockResolvedValue(err(validation('Checkout session is complete')));
+    expect(await h.retire(1)).toMatchObject(inProgress);
+    expect(await h.start(hostedInput)).toMatchObject(inProgress);
+    expect(h.create).toHaveBeenCalledOnce();
+  });
+
+  it('expires the inline session before the hosted fallback when the retire never arrived', async () => {
+    const h = attemptHarness();
+    await h.start(inlineInput);
+    h.create.mockImplementationOnce(async (input) => {
+      expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+      expect(input.inline).toBeUndefined();
+      expect(input.inlineAttempt).toEqual({ id: attemptId, generation: 2 });
+      return ok({ url: 'https://checkout.stripe.test/hosted', sessionId: 'cs_live_hosted' });
+    });
+    expect(await h.start(hostedInput)).toEqual(ok({ url: 'https://checkout.stripe.test/hosted', free: false }));
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession('cs_live_hosted'));
+  });
+
+  it('expires its own session and gives none to the buyer when recording it throws', async () => {
+    const h = attemptHarness();
+    vi.spyOn(h.attempts.repository, 'record').mockRejectedValueOnce(new Error('connection lost'));
+    await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: 'live' }, liveKey);
+    expect(h.openSessions()).toEqual([]);
+    expect(h.returned).toEqual([]);
+  });
+
+  it('sweeps a created but unrecorded session before creating the next one', async () => {
+    const h = attemptHarness();
+    h.loseNextRecord();
+    await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 1, session: claimedSession(null) });
+    expect(h.openSessions()).toEqual(['cs_live_1']);
+    expect(await h.start(inlineInput)).toMatchObject({ ok: true, value: { clientSecret: 'cs_live_2_secret', inlineGeneration: 2 } });
+    expect(h.sweep).toHaveBeenCalledExactlyOnceWith({
+      mode: 'live', tenantId: tenant.id, inlineAttemptId: attemptId, createdSince: '2026-12-22T09:45:00.000Z', beforeGeneration: 2,
+    }, liveKey);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+    expect(h.attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 2, session: claimedSession('cs_live_2') });
+  });
+
+  it('refuses a new session while an unrecorded one cannot be swept', async () => {
+    const h = attemptHarness();
+    h.loseNextRecord();
+    await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    h.sweep.mockResolvedValue(err(validation('Too many open checkout sessions to search')));
+    expect(await h.start(inlineInput)).toMatchObject(inProgress);
+    expect(await h.start(hostedInput)).toMatchObject(inProgress);
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.openSessions()).toEqual(['cs_live_1']);
+  });
+
+  const credentialChanges = {
+    removed: (deps: CheckoutDeps) => {
+      const read = deps.tenantSecrets.findByKey;
+      deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.restrictedKey' ? null : read(id, key);
+    },
+    undecryptable: (deps: CheckoutDeps) => {
+      const read = deps.tenantSecrets.findByKey;
+      deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.restrictedKey' ? { ...secret(key), ciphertext: 'damaged' } : read(id, key);
+      deps.secretCrypto = {
+        encrypt: (ciphertext) => ({ ciphertext, iv: 'iv', authTag: 'tag' }),
+        decrypt: ({ ciphertext }) => ciphertext === 'damaged' ? err(validation('Secret cannot be decrypted')) : ok(ciphertext),
+      };
+    },
+    'replaced by another account': (deps: CheckoutDeps) => {
+      const read = deps.tenantSecrets.findByKey;
+      deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.restrictedKey'
+        ? { ...secret(key), updatedAt: '2026-12-22T10:05:00.000Z', ciphertext: 'rk_live_other', iv: 'iv-2', authTag: 'tag-2' } : read(id, key);
+    },
+    'saved again': (deps: CheckoutDeps) => {
+      const read = deps.tenantSecrets.findByKey;
+      deps.tenantSecrets.findByKey = async (id, key) => key === 'stripe.restrictedKey'
+        ? { ...secret(key), updatedAt: '2026-12-22T10:05:00.000Z', ciphertext: 'rk_live_example', iv: 'iv-2', authTag: 'tag-2' } : read(id, key);
+    },
+  };
+  const changeNames = ['removed', 'undecryptable', 'replaced by another account', 'saved again'] as const;
+  const changes = changeNames.flatMap((change) => [[change, 'recorded'], [change, 'unrecorded']] as const);
+
+  it.each(changes)('keeps the attempt in progress when its credential was %s (%s session)', async (change, state) => {
+    const h = attemptHarness();
+    if (state === 'unrecorded') {
+      h.loseNextRecord();
+      await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    } else {
+      await h.start(inlineInput);
+    }
+    h.expire.mockClear();
+    credentialChanges[change](h.deps);
+    expect(await h.retire(1)).toMatchObject(inProgress);
+    expect(await h.start(hostedInput)).toMatchObject({ ok: false });
+    expect(await h.start(inlineInput)).toMatchObject({ ok: false });
+    expect(h.expire).not.toHaveBeenCalled();
+    expect(h.sweep).not.toHaveBeenCalled();
+    expect(h.create).toHaveBeenCalledOnce();
+    expect(h.attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession(state === 'recorded' ? 'cs_live_1' : null));
+    expect(h.openSessions()).toEqual(['cs_live_1']);
+  });
+
+  const replacements = (['replaced by another account', 'saved again'] as const).flatMap((change) => [[change, 'recorded'], [change, 'unrecorded']] as const);
+
+  it.each(replacements)('continues without the provider once the credential was %s and every %s session of the claim has expired', async (change, state) => {
+    const h = attemptHarness();
+    if (state === 'unrecorded') {
+      h.loseNextRecord();
+      await expect(h.start(inlineInput)).rejects.toThrow('connection lost');
+    } else {
+      await h.start(inlineInput);
+    }
+    h.expire.mockClear();
+    credentialChanges[change](h.deps);
+    h.advance(75 * 60 * 1000 - 1);
+    expect(await h.start(hostedInput)).toMatchObject(inProgress);
+    h.advance(1);
+    expect(h.openSessions()).toEqual([]);
+    expect(await h.start(hostedInput)).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/cs_live_2' } });
+    expect(h.expire).not.toHaveBeenCalled();
+    expect(h.sweep).not.toHaveBeenCalled();
+    expect(h.create.mock.calls[1]?.[1]).toEqual({ restrictedKey: change === 'saved again' ? 'rk_live_example' : 'rk_live_other' });
+    expect(h.payable()).toEqual(['cs_live_2']);
+  });
+
+  it.each([
+    ['live', 'test', 'with'], ['live', 'test', 'without'], ['test', 'live', 'with'], ['test', 'live', 'without'],
+  ] as const)('releases a %s session for a %s request only %s the key of the mode it was created in', async (from, to, key) => {
+    const h = attemptHarness();
+    const read = h.deps.tenantSecrets.findByKey;
+    const keys = { live: 'stripe.restrictedKey', test: 'stripe.testRestrictedKey' } as const;
+    const restrictedKeys = { live: 'rk_live_example', test: 'rk_test_example' } as const;
+    const storeKeys = (stored: readonly StripeMode[]) => {
+      h.deps.tenantSecrets.findByKey = async (id, name) => {
+        const mode = name === keys.test ? 'test' : name === keys.live ? 'live' : null;
+        if (mode === null) return read(id, name);
+        return stored.includes(mode) ? { ...secret(name), ciphertext: restrictedKeys[mode] } : null;
+      };
+    };
+    storeKeys(['live', 'test']);
+    h.deps.orders = { create: async () => undefined, completeTestCheckout: async () => null,
+      list: async () => ({ orders: [], total: 0 }), revenueSince: async () => [], countSince: async () => 0, listPaidWithoutGrant: async () => [] };
+    h.deps.ids = { nextId: () => 'order-1' };
+    const { startCheckoutSession } = await import('./checkout.js');
+    const request = (mode: StripeMode) => mode === 'live'
+      ? h.start(hostedInput)
+      : startCheckoutSession(tenant, 'https://shop.example.test', { ...hostedInput, expectedMode: 'test' }, { product, price: null }, h.deps,
+        undefined, { mode: 'test', memberId: 'staff-member' });
+    expect(await request(from)).toMatchObject({ ok: true });
+    if (key === 'without') storeKeys([to]);
+    const next = await request(to);
+    if (key === 'without') {
+      expect(next).toMatchObject(inProgress);
+      expect(h.expire).not.toHaveBeenCalled();
+      expect(h.create).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(next).toMatchObject({ ok: true });
+    expect(h.expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_1', mode: from }, { restrictedKey: restrictedKeys[from] });
+    expect(h.create.mock.calls[1]).toEqual([expect.objectContaining({ mode: to, inlineAttempt: { id: attemptId, generation: 2 } }), { restrictedKey: restrictedKeys[to] }]);
+    expect(h.openSessions()).toEqual(['cs_live_2']);
+  });
+
+  const seedHeldSession = async (deps: CheckoutDeps) => {
+    const attempts = createCheckoutInlineAttemptFake();
+    deps.checkoutInlineAttempts = attempts.repository;
+    await attempts.repository.claim(tenant.id, attemptId, startedAt);
+    await attempts.repository.settle(tenant.id, attemptId, 1, claimedSession(null), startedAt);
+    await attempts.repository.record(tenant.id, attemptId, 1, 'cs_live_held', startedAt);
+    deps.payment.expireOpenInlineSessions = async () => ok({ expired: 0 });
+    return attempts;
+  };
+
+  it.each(['zero total', 'free coupon'] as const)('closes the attempt before completing a %s order', async (path) => {
+    const coupon = path === 'free coupon' ? await directCouponCheckout({ kind: 'amount', value: 4900, currency: 'PLN', appliesTo: 'one_time', scope: { kind: 'all', mode: 'per_unit' } }) : undefined;
+    const deps = withElements(coupon?.deps ?? checkoutDeps());
+    if (coupon === undefined) deps.products.findById = async () => ({ ...product, priceCents: 0 });
+    const attempts = await seedHeldSession(deps);
+    const expire = vi.spyOn(deps.payment, 'expireCheckoutSession');
+    const { createCheckoutSession } = await import('./checkout.js');
+    const input = { productId: product.id, email: 'buyer@example.test', inlineAttemptId: attemptId,
+      ...(coupon === undefined ? {} : { salesLinkId: coupon.link.id, couponCode: 'SAVE' }) };
+    expect(await createCheckoutSession(tenant, 'https://workspace.example.com', input, deps)).toMatchObject({ ok: true, value: { free: true } });
+    expect(expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'cs_live_held', mode: 'live' }, liveKey);
+    expect(attempts.rowOf(tenant.id, attemptId)).toEqual({ generation: 2, session: claimedSession(null) });
+  });
+
+  it('refuses a free order while the held session cannot be expired', async () => {
+    const deps = withElements(checkoutDeps());
+    deps.products.findById = async () => ({ ...product, priceCents: 0 });
+    const attempts = await seedHeldSession(deps);
+    vi.spyOn(deps.payment, 'expireCheckoutSession').mockResolvedValue(err(validation('Checkout session is complete')));
+    const { createCheckoutSession } = await import('./checkout.js');
+    expect(await createCheckoutSession(tenant, 'https://workspace.example.com', { productId: product.id, email: 'buyer@example.test', inlineAttemptId: attemptId }, deps))
+      .toMatchObject(inProgress);
+    expect(attempts.rowOf(tenant.id, attemptId)?.session).toEqual(claimedSession('cs_live_held'));
+  });
+
+  const stockedAttempt = () => {
+    const h = bundleCheckout();
+    withElements(h.deps);
+    const { stock, release } = trackPrintedItem(h.deps);
+    const attempts = createCheckoutInlineAttemptFake();
+    h.deps.checkoutInlineAttempts = attempts.repository;
+    const start = async () => {
+      const { createCheckoutSession } = await import('./checkout.js');
+      return createCheckoutSession(tenant, 'https://workspace.example.com', {
+        productId: product.id, salesLinkId: h.link.id, email: 'buyer@example.test', inlineAttemptId: attemptId,
+      }, h.deps);
+    };
+    return { ...h, stock, release, attempts, start };
+  };
+
+  it.each(['throws', 'is refused'] as const)('releases the stock hold when claiming the attempt %s', async (outcome) => {
+    const h = stockedAttempt();
+    if (outcome === 'throws') vi.spyOn(h.attempts.repository, 'claim').mockRejectedValueOnce(new Error('connection lost'));
+    else vi.spyOn(h.attempts.repository, 'settle').mockResolvedValueOnce(false);
+    if (outcome === 'throws') await expect(h.start()).rejects.toThrow('connection lost');
+    else expect(await h.start()).toMatchObject(replaced);
+    expect(h.calls).toHaveLength(0);
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(h.stock.reservations.map((reservation) => reservation.status)).toEqual(['released']);
+  });
+
+  it.each(['throws', 'loses its generation'] as const)('expires the session and releases the stock hold when recording it %s', async (outcome) => {
+    const h = stockedAttempt();
+    const expire = vi.spyOn(h.deps.payment, 'expireCheckoutSession');
+    if (outcome === 'throws') vi.spyOn(h.attempts.repository, 'record').mockRejectedValueOnce(new Error('connection lost'));
+    else vi.spyOn(h.attempts.repository, 'record').mockResolvedValueOnce(false);
+    if (outcome === 'throws') await expect(h.start()).rejects.toThrow('connection lost');
+    else expect(await h.start()).toMatchObject(replaced);
+    expect(h.calls[0]?.inlineAttempt).toEqual({ id: attemptId, generation: 1 });
+    expect(expire).toHaveBeenCalledExactlyOnceWith({ tenantId: tenant.id, sessionId: 'bundle-session', mode: 'live' }, liveKey);
+    expect(h.release).toHaveBeenCalledOnce();
+    expect(h.stock.reservations.map((reservation) => reservation.status)).toEqual(['released']);
+  });
+
+  it.each([
+    ['throws', 'throws'], ['loses its generation', 'is refused'],
+  ] as const)('keeps the stock hold to its own expiry when recording the session %s and expiring it %s', async (recording, expiry) => {
+    const h = stockedAttempt();
+    if (recording === 'throws') vi.spyOn(h.attempts.repository, 'record').mockRejectedValueOnce(new Error('connection lost'));
+    else vi.spyOn(h.attempts.repository, 'record').mockResolvedValueOnce(false);
+    const expire = vi.spyOn(h.deps.payment, 'expireCheckoutSession');
+    if (expiry === 'throws') expire.mockRejectedValueOnce(new Error('Stripe unavailable'));
+    else expire.mockResolvedValueOnce(err(validation('Stripe could not expire the session')));
+    if (recording === 'throws') await expect(h.start()).rejects.toThrow('connection lost');
+    else expect(await h.start()).toMatchObject(replaced);
+    expect(expire).toHaveBeenCalledOnce();
+    expect(h.release).not.toHaveBeenCalled();
+    expect(h.stock.reservations.map((reservation) => reservation.status)).toEqual(['active']);
+  });
+});
+
+it('hands eligible direct links to the consent form before creating a session and preserves explicit cancel destinations', async () => {
+  const h = await directCheckout();
+  for (const item of h.products) item.type = 'course';
+  withElements(h.deps);
+  expect(await h.start()).toEqual(ok({ url: 'https://workspace.example.com/offer/collection?checkout=together&terms=page' }));
+  expect(h.calls).toHaveLength(0);
+  expect(h.snapshots).toHaveLength(0);
+  const custom = await directCheckout('https://shop.example.test/cart');
+  withElements(custom.deps);
+  await custom.start();
+  expect(custom.calls[0]?.cancelUrl).toBe('https://shop.example.test/cart');
+});
+
+it('keeps a stock hold hosted and attaches one coupon capture even with a verified pair', async () => {
+  const h = await directCouponCheckout();
+  for (const item of h.products) item.type = 'course';
+  withElements(h.deps);
+  const { stock } = trackPrintedItem(h.deps);
+  const { createCheckoutSession } = await import('./checkout.js');
+  const result = await createCheckoutSession(tenant, 'https://workspace.example.com', {
+    ...inlineInput, salesLinkId: h.link.id, couponCode: 'SAVE',
+  }, h.deps);
+  expect(result).toMatchObject({ ok: true, value: { url: 'https://checkout.stripe.test/bundle' } });
+  expect(h.calls).toHaveLength(1);
+  expect(h.calls[0]?.inline).toBeUndefined();
+  expect(stock.reservations).toHaveLength(1);
+  expect(h.sessions).toHaveLength(1);
+  expect(h.attach).toHaveBeenCalledOnce();
 });

@@ -5,6 +5,7 @@ const harness = vi.hoisted(() => {
   const deps = { auth: { flushAuthEmails: vi.fn() }, marker: 'deps' };
   const flush = vi.fn();
   const listener = vi.fn();
+  const env = { marker: 'env', PERSONALISATION_MAX_BYTES: 20 * 1024 * 1024 };
   const request = { marker: 'request' };
   const response = { marker: 'response' };
   return {
@@ -18,7 +19,7 @@ const harness = vi.hoisted(() => {
     buildApp: vi.fn(() => app),
     createDeps: vi.fn(() => deps),
     getRequestListener: vi.fn(() => listener),
-    loadEnv: vi.fn(() => ({ marker: 'env', PERSONALISATION_MAX_BYTES: 20 * 1024 * 1024 })),
+    loadEnv: vi.fn<() => Promise<typeof env>>().mockResolvedValue(env),
     startServerObservability: vi.fn(() => flush),
   };
 });
@@ -34,6 +35,8 @@ vi.mock('./observability.js', () => ({
 }));
 
 const importEntry = () => import('./entry.vercel.js');
+const invokeHandler = (handler: Awaited<ReturnType<typeof importEntry>>['default']) =>
+  Reflect.apply(handler, undefined, [harness.request, harness.response]);
 
 beforeEach(() => {
   vi.resetModules();
@@ -46,7 +49,8 @@ afterEach(() => {
 
 describe('entry.vercel composition', () => {
   it('creates the request listener from app.fetch', async () => {
-    await importEntry();
+    const { default: handler } = await importEntry();
+    await invokeHandler(handler);
 
     expect(harness.getRequestListener).toHaveBeenCalledOnce();
     expect(harness.getRequestListener).toHaveBeenCalledWith(harness.app.fetch);
@@ -54,6 +58,7 @@ describe('entry.vercel composition', () => {
 
   it('passes keepAlive into dependency composition for coalesced runs and background work', async () => {
     const entry = await importEntry();
+    await invokeHandler(entry.default);
 
     expect(harness.createDeps).toHaveBeenCalledOnce();
     expect(harness.createDeps).toHaveBeenCalledWith(
@@ -63,8 +68,9 @@ describe('entry.vercel composition', () => {
   });
 
   it('preserves a configured ceiling below the platform cap', async () => {
-    harness.loadEnv.mockReturnValueOnce({ marker: 'env', PERSONALISATION_MAX_BYTES: 1024 });
-    await importEntry();
+    harness.loadEnv.mockResolvedValueOnce({ marker: 'env', PERSONALISATION_MAX_BYTES: 1024 });
+    const { default: handler } = await importEntry();
+    await invokeHandler(handler);
     expect(harness.createDeps).toHaveBeenCalledWith(
       { marker: 'env', PERSONALISATION_MAX_BYTES: 1024 }, expect.anything(),
     );
@@ -86,7 +92,7 @@ describe('entry.vercel composition', () => {
     harness.flush.mockReturnValueOnce(flushResult);
     const { default: handler } = await importEntry();
 
-    const result = Reflect.apply(handler, undefined, [harness.request, harness.response]);
+    const result = invokeHandler(handler);
     let settled = false;
     void result.then(
       () => {
@@ -117,7 +123,7 @@ describe('entry.vercel composition', () => {
     });
     const { default: handler } = await importEntry();
 
-    await Reflect.apply(handler, undefined, [harness.request, harness.response]);
+    await invokeHandler(handler);
 
     expect(calls).toEqual(['auth', 'observability']);
   });
@@ -132,7 +138,7 @@ describe('entry.vercel composition', () => {
       });
       const { default: handler } = await importEntry();
 
-      const result = Reflect.apply(handler, undefined, [harness.request, harness.response]);
+      const result = invokeHandler(handler);
       await vi.advanceTimersByTimeAsync(25_000);
 
       await expect(result).resolves.toBeUndefined();

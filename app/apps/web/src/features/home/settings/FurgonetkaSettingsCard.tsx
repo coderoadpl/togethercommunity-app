@@ -11,13 +11,14 @@ const senderFields = ['name', 'company', 'email', 'phone', 'street', 'city', 'po
 const dimensions = ['lengthCm', 'widthCm', 'heightCm', 'weightKg'] as const;
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
-const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, redirectUri, refresh }: {
+const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, redirectUri, checkoutOrigin, refresh }: {
   slot: FurgonetkaSlot;
   view: FurgonetkaSlotView;
   canEdit: boolean;
   inherited: boolean;
   organizationSuspended: boolean;
   redirectUri: string;
+  checkoutOrigin: string;
   refresh(): Promise<unknown>;
 }) => {
   const t = useTranslations();
@@ -67,6 +68,7 @@ const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, r
           {`${m.companyIdLabel}: ${String(view.companyId)}`}
         </Typography>
       )}
+      {view.registration === 'renew_required' ? <Alert severity="warning" data-testid={`furgonetka-${slot}-registration`}>{m.registrationRenew}</Alert> : null}
       {notice === null ? null : <Alert severity={notice.severity}>{notice.text}</Alert>}
       {!canEdit ? null : <>
         <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, app: { clientId: text(form, 'clientId'), clientSecret: text(form, 'clientSecret') } }))}>
@@ -84,8 +86,8 @@ const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, r
         <Divider />
         <Typography variant="subtitle1">{m.mapHeading}</Typography>
         {view.map === null ? null : <Typography>{m[view.map.status]}</Typography>}
-        {canonical && origin.startsWith('https://') ? <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void rerun(() => actions.furgonetka.createMapClient({ slot }))} disabled={mapDisabled || view.status !== 'connected' || view.map?.status === 'configured'}>{m.createMap}</Button> : null}
-        <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, map: { apiKey: text(form, 'apiKey'), origin } }))}>
+        {canonical && checkoutOrigin.startsWith('https://') ? <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void rerun(() => actions.furgonetka.createMapClient({ slot }))} disabled={mapDisabled || view.status !== 'connected' || view.map?.status === 'configured'}>{m.createMap}</Button> : null}
+        <form method="post" onSubmit={(event) => submit(event, (form) => actions.furgonetka.configure({ slot, map: { apiKey: text(form, 'apiKey'), origin: checkoutOrigin } }))}>
           <Stack spacing={1.5}>
             <TextField name="apiKey" label={m.mapKey} type="password" autoComplete="new-password" required disabled={mapDisabled} />
             <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} type="submit" disabled={mapDisabled}>{m.saveMap}</Button>
@@ -184,6 +186,7 @@ export const FurgonetkaSettingsCard = ({ canEdit, initialSlot = 'production' }: 
         inherited={inherited}
         organizationSuspended={organizationSuspended}
         redirectUri={settings.data.redirectUri}
+        checkoutOrigin={settings.data.checkoutOrigin ?? new URL(settings.data.redirectUri).origin}
         refresh={refresh}
       />
     </Stack>}

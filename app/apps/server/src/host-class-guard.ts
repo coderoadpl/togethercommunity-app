@@ -27,10 +27,12 @@ export const hostAudience = async (host: string, tenantHeader: string | null, de
 const hasCredentialResponseHeaders = (response: Response): boolean =>
   CREDENTIAL_RESPONSE_HEADERS.some((name) => response.headers.has(name));
 
-// hono/cookie reads the name before the first `=` and trims only spaces and tabs around it.
+// hono/cookie trims only spaces and tabs around a cookie's name and value.
+const trimCookieWhitespace = (value: string): string => value.replace(/^[ \t]+|[ \t]+$/gu, '');
+
 const cookieName = (cookie: string): string | null => {
   const separator = cookie.indexOf('=');
-  return separator === -1 ? null : cookie.slice(0, separator).replace(/^[ \t]+|[ \t]+$/gu, '');
+  return separator === -1 ? null : trimCookieWhitespace(cookie.slice(0, separator));
 };
 
 const isCheckoutTestMarker = (cookie: string): boolean => {
@@ -39,7 +41,7 @@ const isCheckoutTestMarker = (cookie: string): boolean => {
 };
 
 const checkoutTestMarkerCookies = (header: string | null): string | null => {
-  const kept = (header ?? '').split(';').map((part) => part.trim()).filter(isCheckoutTestMarker);
+  const kept = (header ?? '').split(';').map(trimCookieWhitespace).filter(isCheckoutTestMarker);
   return kept.length === 0 ? null : kept.join('; ');
 };
 
@@ -63,7 +65,7 @@ const withoutCredentialHeaders = (c: Context<AppVars>, keepCheckoutTestMarker: b
 const withoutCheckoutTestMarkerCookie = (headers: Headers): void => {
   const parts = (headers.get('cookie') ?? '').split(';');
   if (!parts.some(isCheckoutTestMarker)) return;
-  const kept = parts.map((part) => part.trim()).filter((part) => part !== '' && !isCheckoutTestMarker(part));
+  const kept = parts.map(trimCookieWhitespace).filter((part) => part !== '' && !isCheckoutTestMarker(part));
   if (kept.length === 0) headers.delete('cookie');
   else headers.set('cookie', kept.join('; '));
 };

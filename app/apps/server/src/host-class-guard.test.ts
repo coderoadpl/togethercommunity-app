@@ -283,6 +283,24 @@ describe('host class guard', () => {
     },
   );
 
+  it.each([
+    { cookie: 'a=1\u00a0; together_checkout_test=M', a: undefined },
+    { cookie: 'a=X\u00a0; a=Y; together_checkout_test=M', a: 'Y' },
+  ])('removes only the marker from the cookie header $cookie and keeps how every other cookie reads', async ({ cookie, a }) => {
+    const app = new Hono<AppVars>();
+    const read = vi.fn<(cookies: Record<string, string | undefined>) => void>();
+    app.use('/api/*', hostClassGuard(fixture().deps, (c) => c.json({ ok: false }, 404)));
+    app.all('/api/*', (c) => {
+      read({ a: getCookie(c, 'a'), together_checkout_test: getCookie(c, 'together_checkout_test') });
+      return c.json({ ok: true });
+    });
+    for (const path of ['/api/me', API_ROUTES.health.path]) {
+      read.mockClear();
+      await app.request(`https://studio.example.net${path}`, { headers: { host: 'studio.example.net', cookie } });
+      expect(read).toHaveBeenCalledWith({ a, together_checkout_test: undefined });
+    }
+  });
+
   it('leaves a request cookie header and a response without a marker untouched on an account host that does not serve Checkout', async () => {
     const app = new Hono<AppVars>();
     const seen = vi.fn<(cookie: string | null) => void>();

@@ -283,8 +283,8 @@ anonymous and types their e-mail address. No session is handed over.
   an owner who wants vendor scripts away from staff sessions.
 - A test-mode purchase from Studio on a separate Checkout host follows US-006:
   Studio opens the Checkout origin with a random single-use value whose
-  digest is stored with the workspace, member and host, valid for 10 minutes
-  and redeemable once; the Checkout host exchanges it for
+  digest is stored with the workspace, the minting account and the Checkout
+  host, valid for 10 minutes and redeemable once; the Checkout host exchanges it for
   a host-only test-mode marker that grants payment test mode for that
   workspace and nothing else. Without a valid marker, a public host always
   runs live mode (US-006, FR-21).

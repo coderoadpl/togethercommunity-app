@@ -294,7 +294,7 @@ checkout lives on another address than Studio.
 **Acceptance criteria:**
 
 - [ ] Studio opens the Checkout origin with a random single-use value whose digest is
-      stored with the workspace, member and host, is valid for 10 minutes and can be
+      stored with the workspace, the minting account and the Checkout host, is valid for 10 minutes and can be
       redeemed once.
 - [ ] The Checkout host exchanges it for a host-only test-mode marker that grants
       payment test mode for that workspace and nothing else.

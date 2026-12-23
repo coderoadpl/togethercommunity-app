@@ -79,6 +79,7 @@
           "bunnyStreamLibraryId": null,
           "checkoutAppearance": null,
           "checkoutReturnOrigins": [],
+          "crossBorderVat": null,
           "defaultHomeSpaceId": "space-studio-community",
           "defaultLanguage": "en",
           "directMessagesEnabled": true,

@@ -105,6 +105,7 @@
           "bunnyStreamLibraryId": null,
           "checkoutAppearance": null,
           "checkoutReturnOrigins": [],
+          "crossBorderVat": null,
           "defaultHomeSpaceId": "space-studio-community",
           "defaultLanguage": "en",
           "directMessagesEnabled": true,
@@ -232,6 +233,10 @@
         "twoFactorEnabled": false,
         "userId": "fixture-user-f9e5468247b51d08"
       }
+    },
+    "orderVatDecision:[\"order-studio-active-js\"]": {
+      "ok": true,
+      "value": null
     },
     "publicOffer:[]": {
       "ok": true,

@@ -1,3 +1,4 @@
+import { crossBorderEn } from './cross-border.en.js';
 import { furgonetkaEn } from './furgonetka.en.js';
 import { oauthEn } from './oauth.en.js';
 
@@ -342,6 +343,7 @@ export const en: Messages = {
     },
     home: 'Home',
     reload: 'Reload',
+    sectionLoadFailed: 'This section could not be loaded.',
     cancel: 'Cancel',
     remove: 'Remove',
     save: 'Save',
@@ -564,6 +566,8 @@ export const en: Messages = {
     messageFulfilmentConflict: 'This order has already been marked as shipped.',
     messageShipxUnavailable: 'InPost is not answering right now. Try again in a moment.',
     messageShipxRejected: 'InPost rejected the request.',
+    messageExchangeRateUnavailable: 'The NBP exchange rate for this invoice is not available yet. Try again later.',
+    messageCrossBorderManualHandling: 'This order needs manual VAT handling. Its VAT decision lists the reasons.',
     messageSlugReserved: ({ slug }) =>
       format('The `{slug}` address is reserved by the platform. Pick another one — adding your brand name usually works.', { slug }),
     messageInternal: 'Something went wrong on our end. Please try again in a moment.',
@@ -1823,6 +1827,7 @@ export const en: Messages = {
   },
   furgonetka: furgonetkaEn,
   oauth: oauthEn,
+  crossBorder: crossBorderEn,
   furgonetkaOrder: {
     invalid: 'Check the parcel dimensions and the recipient company.',
     name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',
@@ -2166,6 +2171,8 @@ export const en: Messages = {
     consumerSalesLoadRange: 'Load range',
     consumerSalesChooseMonth: 'Choose a month or a custom range and load the export preview. Nothing is loaded before you confirm.',
     consumerSalesRange: ({ from, to }) => format('Range: {from} – {to}', { from, to }),
+    consumerSalesCrossBorderTitle: 'Orders with a cross-border VAT decision',
+    consumerSalesCrossBorderHint: 'Outside the totals; each needs its own record. Covers stored decisions that are not domestic, need manual handling or are pending, and sales to a business confirmed in VIES.',
     orderNumber: 'Order number',
     copyOrderNumber: 'Copy order number',
     inspector: 'Order inspector',

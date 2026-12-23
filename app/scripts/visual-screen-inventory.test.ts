@@ -37,9 +37,10 @@ interface RecordedElement {
 
 interface RecordingLocator {
   first: () => RecordingLocator;
-  filter: () => RecordingLocator;
+  filter: (options?: { hasText?: RegExp | string }) => RecordingLocator;
   locator: (selector: string) => RecordingLocator;
   getByTestId: (testId: string) => RecordingLocator;
+  getByRole: (role: string) => RecordingLocator;
   waitFor: () => Promise<void>;
   click: () => Promise<void>;
   blur: () => Promise<void>;
@@ -49,6 +50,8 @@ interface RecordingLocator {
 
 const recordingPage = (width = 390) => {
   const repaints: { target: string; visibility: string }[] = [];
+  const events: string[] = [];
+  const textFilters = new Map<string, RegExp | string>();
   const elements = new Map<string, RecordedElement>();
   const elementFor = (target: string): RecordedElement => {
     const known = elements.get(target);
@@ -59,24 +62,39 @@ const recordingPage = (width = 390) => {
   };
   const locator = (target: string): RecordingLocator => ({
     first: () => locator(target),
-    filter: () => locator(target),
+    filter: (options) => {
+      if (options?.hasText === undefined) return locator(target);
+      const filtered = `${target} hasText:${String(options.hasText)}`;
+      textFilters.set(filtered, options.hasText);
+      return locator(filtered);
+    },
     locator: (selector) => locator(`${target} > css:${selector}`),
     getByTestId: (testId) => locator(`${target} > testId:${testId}`),
-    waitFor: async () => undefined,
+    getByRole: (role) => locator(`${target} > role:${role}`),
+    waitFor: async () => {
+      events.push(`wait ${target}`);
+    },
     click: async () => undefined,
     blur: async () => undefined,
-    evaluate: async () => ({ overflowY: 'auto', top: 1, height: 1, scrollHeight: 2 }),
+    evaluate: async () => {
+      events.push(`evaluate ${target}`);
+      return { overflowY: 'auto', top: 1, height: 1, scrollHeight: 2 };
+    },
     evaluateAll: async (apply, hide) => {
       const element = elementFor(target);
       apply([element], hide);
       repaints.push({ target, visibility: element.style.visibility });
+      events.push(`repaint ${target}`);
     },
   });
   return {
     repaints,
+    events,
+    textFilters,
     page: {
       viewportSize: () => ({ width, height: 844 }),
       getByTestId: (testId: string) => locator(`testId:${testId}`),
+      getByRole: (role: string) => locator(`role:${role}`),
       locator: (selector: string) => locator(`css:${selector}`),
       evaluate: async () => true,
       keyboard: { press: async () => undefined },
@@ -148,13 +166,14 @@ describe('antialias repaint', () => {
   });
 
   it('keeps the repainted testids in sync with the components that render them', async () => {
-    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore] = await Promise.all([
+    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore, appShell] = await Promise.all([
       readFile('apps/web/src/components/ui/ImageAssetField.tsx', 'utf8'),
       readFile('apps/web/src/features/home/courses/CourseDetail.tsx', 'utf8'),
       readFile('apps/web/src/features/member/shell/AnonSidebar.tsx', 'utf8'),
       readFile('apps/web/src/features/member/LessonPlayerPage.tsx', 'utf8'),
       readFile('apps/web/src/NotificationBell.tsx', 'utf8'),
       readFile('apps/web/src/stories/TelemetryStore.stories.tsx', 'utf8'),
+      readFile('apps/web/src/components/layout/AppShell.tsx', 'utf8'),
     ]);
     expect(imageField).toContain('data-testid={`${testId}-upload`}');
     expect(courseDetail).toContain('testId="course-image"');
@@ -163,6 +182,7 @@ describe('antialias repaint', () => {
     expect(lessonPlayer).toContain('data-testid="prev-lesson"');
     expect(notificationBell).toMatch(/<NotificationCountBadge\b[^>]*\bdata-testid="notification-badge"/u);
     expect(telemetryStore).toContain('render: () => <Box data-testid="telemetry-overview">');
+    expect(appShell).toMatch(/<SidebarColumn component="aside">\s*\{brand\}\s*<Box data-testid="navigation-scroll"/u);
   });
 
   it.each(['course', 'course-long-curriculum'])('hides and shows the bell wrapper itself in the %s capture', async (name) => {
@@ -186,6 +206,53 @@ describe('antialias repaint', () => {
       { target: 'testId:telemetry-overview', visibility: 'hidden' },
       { target: 'testId:telemetry-overview', visibility: '' },
     ]);
+  });
+
+  it('re-rasters the sticky panel sidebar after the final scroll of the desktop storefront settings capture', async () => {
+    const probe = recordingPage(1440);
+    const settled = SCREENS.find((entry) => entry.name === 'panel-settings-storefront')?.settled;
+    if (settled === undefined || !isCapturePage(probe.page)) throw new Error('panel-settings-storefront has no settled hook the recording page can run');
+    await settled(probe.page);
+    expect(probe.repaints).toEqual([
+      { target: 'css:aside', visibility: 'hidden' },
+      { target: 'css:aside', visibility: '' },
+    ]);
+    expect(probe.events.lastIndexOf('evaluate testId:storefront-settings')).toBeLessThan(probe.events.indexOf('repaint css:aside'));
+  });
+
+  it('leaves the mobile storefront settings capture without a sidebar repaint', async () => {
+    const probe = recordingPage(390);
+    const settled = SCREENS.find((entry) => entry.name === 'panel-settings-storefront')?.settled;
+    if (settled === undefined || !isCapturePage(probe.page)) throw new Error('panel-settings-storefront has no settled hook the recording page can run');
+    await settled(probe.page);
+    expect(probe.repaints).toEqual([]);
+  });
+});
+
+describe('redirect edit capture', () => {
+  const dialogSelect = (field: string) => `testId:redirect-edit > testId:${field} > role:combobox`;
+  const matches = (filter: RegExp | string | undefined, text: string): boolean =>
+    filter instanceof RegExp ? filter.test(text) : filter !== undefined && text.includes(filter);
+
+  it('waits until the dialog selects show the stored course, lesson and anchor', async () => {
+    const probe = recordingPage(390);
+    const ready = SCREENS.find((entry) => entry.name === 'panel-settings-redirects-edit')?.ready;
+    if (ready === undefined || !isCapturePage(probe.page)) throw new Error('panel-settings-redirects-edit has no ready hook the recording page can run');
+    await ready(probe.page);
+    const waits = probe.events.filter((event) => event.startsWith('wait '));
+    const waitFor = (field: string) => waits.find((event) => event.startsWith(`wait ${dialogSelect(field)} hasText:`))?.slice('wait '.length);
+    const course = waitFor('redirect-target-course');
+    const lesson = waitFor('redirect-target-lesson');
+    const anchor = waitFor('redirect-target-anchor');
+    expect([course, lesson, anchor].every((target) => target !== undefined)).toBe(true);
+    for (const target of [course, lesson]) {
+      const filter = probe.textFilters.get(target ?? '');
+      expect(matches(filter, '\u200b')).toBe(false);
+      expect(matches(filter, 'Declaring variables')).toBe(true);
+    }
+    const anchorFilter = probe.textFilters.get(anchor ?? '');
+    expect(matches(anchorFilter, '#variables-in-javascript')).toBe(false);
+    expect(matches(anchorFilter, 'Variables in JavaScript (#variables-in-javascript)')).toBe(true);
   });
 });
 

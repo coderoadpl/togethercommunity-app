@@ -5,6 +5,8 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 
+import { fa3RateLabel } from '#core/domain/index.js';
+
 import { actions } from '../../../api.js';
 import { localizeInvoiceError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { downloadBlob } from '../../../lib/download-blob.js';
@@ -94,7 +96,7 @@ const PreviewDialog = ({ orderId, onClose }: { orderId: string; onClose: () => v
                 </TableRow></TableHead>
                 <TableBody>
                   {summary.vatTotals.map((row) => <TableRow key={row.vatRate}>
-                    <TableCell component="th" scope="row">{row.vatRate === 'exempt' ? copy.exempt : `${String(row.vatRate)}%`}</TableCell>
+                    <TableCell component="th" scope="row">{row.vatRate === 'exempt' ? copy.exempt : fa3RateLabel(row)}</TableCell>
                     <TableCell align="right">{amount(row.netCents)}</TableCell>
                     <TableCell align="right">{amount(row.vatCents)}</TableCell>
                     <TableCell align="right">{amount(row.grossCents)}</TableCell>

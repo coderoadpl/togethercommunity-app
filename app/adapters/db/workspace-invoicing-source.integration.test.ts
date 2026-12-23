@@ -104,6 +104,7 @@ describe('organization invoicing over the database', () => {
       configSources,
       ids: { nextId: () => globalThis.crypto.randomUUID() },
       clock: { nowIso: () => at },
+      crossBorder: null,
       ksef: {
         environment: 'production',
         credentials: createEffectiveKsefCredentialResolver(configSources, crypto),

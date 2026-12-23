@@ -285,6 +285,8 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.memberLearningSummary,
     API_ROUTES.memberProgressReset,
     API_ROUTES.memberRemove,
+    API_ROUTES.memberEmailChange,
+    API_ROUTES.memberAccessTransfer,
     API_ROUTES.adoptStripeSubscription,
     API_ROUTES.listStripeSubscriptions,
     API_ROUTES.grantsCreate,

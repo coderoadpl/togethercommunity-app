@@ -1,6 +1,6 @@
 {
-  "hash": "6eb2f0c5c7f61cbf232abe8e12b059351bbf9fbe024844e4a0a7e0c617cd4931",
-  "shortId": "6eb2f0c5c7f6",
+  "hash": "25e82b3c6b79aaa1e93d280543e386b309fcc80fa87f0c31baa89c6557fc8901",
+  "shortId": "25e82b3c6b79",
   "schema": {
     "constraints": [
       {
@@ -8079,6 +8079,14 @@
             "name": "tenant_id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "transferred_from_member_id",
+            "notNull": false,
+            "type": "text"
           }
         ],
         "name": "product_grants"
@@ -13495,6 +13503,14 @@
             "generated": "",
             "identity": "",
             "name": "reason",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "related_member_id",
             "notNull": false,
             "type": "text"
           },

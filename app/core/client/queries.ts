@@ -65,6 +65,7 @@ import type {
   ImpersonationStartRequest,
   TenantAuditEventsQueryInput,
   MemberBanInput,
+  MemberEmailReassignmentInput,
   MemberCreateInput,
   MemberRemoveInput,
   MemberErasureRequestCreateInput,
@@ -2236,6 +2237,18 @@ export const setMemberBannedMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...membersScopes.all(), 'ban'],
     call: (input: MemberBanInput) => api.setMemberBanned(input),
+  });
+
+export const changeMemberEmailMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'email-change'],
+    call: (input: MemberEmailReassignmentInput) => api.changeMemberEmail(input),
+  });
+
+export const transferMemberAccessMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...membersScopes.all(), 'access-transfer'],
+    call: (input: MemberEmailReassignmentInput) => api.transferMemberAccess(input),
   });
 
 export const memberGrantsInvalidates = (memberId: string) => ({ queryKey: membersScopes.grants(memberId) });

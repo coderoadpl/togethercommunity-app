@@ -517,6 +517,8 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/members` | authenticated | account | mutating | member create |
 | `GET /api/members/export` | authenticated | account | read | members export |
 | `POST /api/members/ban` | authenticated | account | mutating | member ban |
+| `POST /api/members/email-change` | authenticated | account | mutating | member email change |
+| `POST /api/members/access-transfer` | authenticated | account | mutating | member access transfer |
 | `GET /api/members/:memberId/grants` | authenticated | account | read | member grants |
 | `GET /api/members/:memberId/commerce` | authenticated | account | read | member commerce |
 | `GET /api/members/:memberId/timeline` | authenticated | account | read | member timeline |

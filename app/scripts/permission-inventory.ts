@@ -281,6 +281,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/my/products') return 'member:product:read';
   if (path.startsWith('/api/my/products/')) return 'member:product:read';
   if (path === '/api/members/ban') return 'member:ban';
+  if (path === '/api/members/email-change' || path === '/api/members/access-transfer') return 'member:email:reassign';
   if (path.startsWith('/api/impersonation/') || path === '/api/tenant/audit-events') return 'member:impersonate';
   if (path === '/api/members') return method === 'POST' ? 'member:create' : 'member:read';
   if (path === '/api/members/erasure-requests') return 'member:erasure:read';

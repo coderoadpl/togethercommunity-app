@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(694);
-    expect(inventory.useCases).toHaveLength(533);
+    expect(inventory.routes).toHaveLength(696);
+    expect(inventory.useCases).toHaveLength(535);
     expect(inventory.routes.find((entry) => entry.subject === 'GET /.well-known/together-domain-check'))
       .toMatchObject({ capability: 'health:read', before: ['public'], after: ['public'] });
     for (const row of [
@@ -49,6 +49,14 @@ describe('permission inventory', () => {
       inventory.useCases.find((entry) => entry.subject === 'create-member.ts#createMember'),
     ]) {
       expect(row).toMatchObject({ capability: 'member:create', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
+    }
+    for (const row of [
+      inventory.routes.find((entry) => entry.subject === 'POST /api/members/email-change'),
+      inventory.routes.find((entry) => entry.subject === 'POST /api/members/access-transfer'),
+      inventory.useCases.find((entry) => entry.subject === 'member-email-reassignment.ts#changeMemberEmail'),
+      inventory.useCases.find((entry) => entry.subject === 'member-email-reassignment.ts#transferMemberAccess'),
+    ]) {
+      expect(row).toMatchObject({ capability: 'member:email:reassign', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
     }
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))

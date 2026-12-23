@@ -3390,11 +3390,21 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .for('update');
     if (current === undefined) return null;
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
+      if (current.transferredFromMemberId !== null) {
+        await tx.update(productGrants)
+          .set({ transferredFromMemberId: null })
+          .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)));
+      }
       return parseGrant(current);
     }
     const rows = await tx
       .update(productGrants)
-      .set({ startsAt: window.startsAt, expiresAt: window.expiresAt, eventRevision: current.eventRevision + 1 })
+      .set({
+        startsAt: window.startsAt,
+        expiresAt: window.expiresAt,
+        transferredFromMemberId: null,
+        eventRevision: current.eventRevision + 1,
+      })
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .returning();
     const row = rows[0];
@@ -4028,6 +4038,33 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       .returning();
     const row = rows[0];
     return row ? parseOrder(row) : null;
+  },
+  revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at, keep }) => {
+    const grants = createProductGrantRepository(db);
+    const attempted = new Set<string>();
+    let revoked = 0;
+    for (;;) {
+      const rows = await db
+        .select({ id: productGrants.id })
+        .from(productGrants)
+        .where(and(
+          eq(productGrants.tenantId, tenantId),
+          eq(productGrants.transferredFromMemberId, originMemberId),
+          ne(productGrants.memberId, originMemberId),
+          eq(productGrants.productId, productId),
+          eq(productGrants.mode, mode),
+          or(isNull(productGrants.expiresAt), gt(productGrants.expiresAt, at)),
+        ))
+        .orderBy(productGrants.id)
+        .for('update');
+      const excess = rows.slice(keep);
+      if (excess.length === 0) return revoked;
+      for (const { id } of excess) {
+        if (attempted.has(id)) throw new Error(`Transferred grant ${id} is still unexpired after its revocation`);
+        attempted.add(id);
+        if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
+      }
+    }
   },
 });
 

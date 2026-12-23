@@ -5,7 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, checkoutCartInputSchema, checkoutSessionInputSchema, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/language.js';
@@ -180,6 +180,187 @@ const renderCheckoutRoutes = (path: string) => {
   const router = createRouter({ routeTree: root.addChildren([cart, single]), history: createMemoryHistory({ initialEntries: [path] }) });
   return renderWithProviders(<RouterProvider router={router} />);
 };
+
+type ConfirmOutcome = { type: 'error'; error: { message: string } } | { type: 'success' };
+const confirmPayment = vi.hoisted(() => vi.fn(async (): Promise<ConfirmOutcome> => ({ type: 'error', error: { message: 'Try another card' } })));
+const stripeBoundary = vi.hoisted(() => ({ loads: true, elementsFail: false }));
+vi.mock('@stripe/stripe-js/pure', () => ({ loadStripe: async () => (stripeBoundary.loads ? {} : null) }));
+vi.mock('@stripe/react-stripe-js/checkout', () => ({
+  CheckoutElementsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  ExpressCheckoutElement: () => <div data-testid="express-wallet" />,
+  PaymentElement: () => <div data-testid="card-fields" />,
+  useCheckoutElements: () => stripeBoundary.elementsFail
+    ? { type: 'error', error: { message: 'Elements failed' } }
+    : { type: 'success', checkout: {
+      id: 'cs_live_example', livemode: true, canConfirm: true, confirm: confirmPayment,
+      currency: 'pln', total: { total: { amount: 'PLN 25.00', minorUnitsAmount: 2500 } },
+    } },
+}));
+
+const inlineFields = { inline: true, expectedMode: true, inlinePublishableKey: true, inlineAttemptId: true } as const;
+const previousRequestParsers = {
+  cart: checkoutCartInputSchema.omit(inlineFields).strict(),
+  single: checkoutSessionInputSchema.omit(inlineFields),
+};
+
+const inlineSessionBody = z.object({ inline: z.literal(true).optional(), expectedMode: z.enum(['live', 'test']).optional(), inlineAttemptId: z.string().optional() });
+
+const serveInlineCheckout = () => {
+  const bodies: z.infer<typeof inlineSessionBody>[] = [];
+  const retired: unknown[] = [];
+  serve();
+  server.use(anonymousMe(),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, simulatedPaymentsEnabled: false, stripePublishableKey: 'pk_live_example',
+    } })),
+    http.post('/api/public/checkout/session', async ({ request }) => {
+      const body = inlineSessionBody.parse(await request.json());
+      bodies.push(body);
+      return HttpResponse.json({ ok: true, data: body.inline === true
+        ? { clientSecret: 'cs_live_example_secret', inlineGeneration: bodies.length } : { url: 'https://checkout.example.test/hosted' } });
+    }),
+    http.post('/api/public/checkout/inline-retire', async ({ request }) => {
+      retired.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { retired: true } });
+    }),
+  );
+  return { bodies, retired };
+};
+
+const openInlineCheckout = async (kind: 'cart' | 'single') => {
+  if (kind === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+  else renderCheckoutRoutes(`/checkout/${ebook}`);
+  const email = await screen.findByLabelText(en.checkout.emailLabel);
+  await userEvent.type(email, 'buyer@example.test');
+  await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+  await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+  return email;
+};
+
+beforeEach(() => {
+  stripeBoundary.loads = true;
+  stripeBoundary.elementsFail = false;
+});
+
+describe('inline payment attempt', () => {
+  beforeEach(() => {
+    confirmPayment.mockReset();
+  });
+
+  it.each([
+    { kind: 'cart', viewer: 'a buyer', staff: { canTest: false } },
+    { kind: 'single', viewer: 'a buyer', staff: { canTest: false } },
+    { kind: 'cart', viewer: 'a staff session in live mode', staff: { canTest: true, testConfigured: true, testEnabled: false } },
+    { kind: 'single', viewer: 'a staff session in live mode', staff: { canTest: true, testConfigured: true, testEnabled: false } },
+    { kind: 'cart', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
+    { kind: 'single', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
+  ] as const)('sends the previous hosted $kind request for $viewer from a page that never held an inline session', async ({ kind, staff }) => {
+    const bodies: unknown[] = [];
+    serve();
+    server.use(anonymousMe(),
+      http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: { stripeConfigured: true, simulatedPaymentsEnabled: false, ...staff } })),
+      http.post('/api/public/checkout/session', async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Stop before redirect' } }, { status: 400 });
+      }),
+    );
+    await openInlineCheckout(kind);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).not.toHaveProperty('inlineAttemptId');
+    expect(bodies[0]).not.toHaveProperty('expectedMode');
+    const previous = previousRequestParsers[kind].safeParse(bodies[0]);
+    expect(previous.success).toBe(true);
+    expect(previous.data).toMatchObject(z.record(z.string(), z.unknown()).parse(bodies[0]));
+  });
+
+  it.each(['cart', 'single'] as const)('freezes the order while a payment is confirming and retires the replaced session afterwards: %s', async (kind) => {
+    const { bodies, retired } = serveInlineCheckout();
+    let settle: (outcome: ConfirmOutcome) => void = () => undefined;
+    confirmPayment.mockImplementation(() => new Promise<ConfirmOutcome>((resolve) => { settle = resolve; }));
+    const email = await openInlineCheckout(kind);
+    const card = await screen.findByTestId('card-fields');
+    const pay = screen.getByTestId('checkout-pay-cta');
+    await userEvent.click(pay);
+    await waitFor(() => expect(confirmPayment).toHaveBeenCalledOnce());
+    expect(pay).toHaveTextContent(en.checkout.payPending);
+    expect(email).toBeDisabled();
+    await userEvent.type(email, 'x');
+    expect(email).toHaveValue('buyer@example.test');
+    expect(screen.getByTestId('card-fields')).toBe(card);
+    expect(retired).toEqual([]);
+
+    await act(async () => settle({ type: 'error', error: { message: 'Try another card' } }));
+    expect(await screen.findByText('Try another card')).toBeVisible();
+    await userEvent.type(email, 'x');
+    await waitFor(() => expect(screen.queryByTestId('card-fields')).toBeNull());
+    const attemptId = bodies[0]?.inlineAttemptId;
+    expect(attemptId).toEqual(expect.any(String));
+    await waitFor(() => expect(retired).toEqual([{ attemptId, generation: 1 }]));
+
+    await userEvent.click(pay);
+    await screen.findByTestId('card-fields');
+    expect(bodies.map((body) => body.inlineAttemptId)).toEqual([attemptId, attemptId]);
+  });
+
+  it.each([
+    ['cart', 'loader'], ['single', 'loader'], ['cart', 'elements'], ['single', 'elements'],
+  ] as const)('falls back to the hosted payment page with a fresh session when the %s form cannot start its %s', async (kind, failure) => {
+    if (failure === 'loader') stripeBoundary.loads = false;
+    else stripeBoundary.elementsFail = true;
+    const { bodies, retired } = serveInlineCheckout();
+    await openInlineCheckout(kind);
+    expect(await screen.findByText(en.checkout.inlineUnavailable)).toBeVisible();
+    expect(screen.queryByTestId('card-fields')).toBeNull();
+    await waitFor(() => expect(retired).toEqual([{ attemptId: bodies[0]?.inlineAttemptId, generation: 1 }]));
+
+    const assign = vi.fn();
+    const current = window.location;
+    vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...current, assign }));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith('https://checkout.example.test/hosted'));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).not.toHaveProperty('inline');
+    expect(bodies.map((body) => body.expectedMode)).toEqual(['live', 'live']);
+    expect(bodies[1]?.inlineAttemptId).toBe(bodies[0]?.inlineAttemptId);
+    expect(confirmPayment).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+});
+
+it.each(['cart', 'single'])('creates one session only on explicit submit and invalidates it on buyer edit: %s', async (kind) => {
+  const bodies: unknown[] = [];
+  serve();
+  server.use(anonymousMe(),
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, simulatedPaymentsEnabled: false, stripePublishableKey: 'pk_live_example',
+    } })),
+    http.post('/api/public/checkout/session', async ({ request }) => {
+      bodies.push(await request.json());
+      return HttpResponse.json({ ok: true, data: { clientSecret: 'cs_live_example_secret', inlineGeneration: 1 } });
+    }),
+  );
+  if (kind === 'cart') renderCart(`${HOSTED_CART_PATH}?lines=${ebook}.1`);
+  else renderCheckoutRoutes(`/checkout/${ebook}`);
+  const email = await screen.findByLabelText(en.checkout.emailLabel);
+  await userEvent.type(email, 'buyer@example.test');
+  await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+  expect(bodies).toHaveLength(0);
+  const pay = screen.getByTestId('checkout-pay-cta');
+  await userEvent.click(pay);
+  const card = await screen.findByTestId('card-fields');
+  expect(bodies).toEqual([expect.objectContaining({ inline: true, inlinePublishableKey: 'pk_live_example', expectedMode: 'live', email: 'buyer@example.test', termsAccepted: true })]);
+  expect(screen.getByTestId('express-wallet').compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByText(en.checkout.paymentTitle).compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(card.compareDocumentPosition(pay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  confirmPayment.mockClear();
+  await userEvent.click(pay);
+  expect(await screen.findByText('Try another card')).toBeVisible();
+  expect(confirmPayment).toHaveBeenCalledExactlyOnceWith({});
+  expect(screen.getByTestId('card-fields')).toBe(card);
+  await userEvent.type(email, 'x');
+  expect(screen.queryByTestId('card-fields')).toBeNull();
+  expect(bodies).toHaveLength(1);
+});
 
 describe('hosted cart checkout', () => {
   it.each(['replace', 'email', 'refused'] as const)('removes unlocked delivery and clears its selection when the coupon becomes invalid by %s', async (change) => {
@@ -654,6 +835,7 @@ describe('hosted cart checkout', () => {
       billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
       shipping: { rateId: 'courier' },
     });
+    expect(previousRequestParsers.cart.safeParse(bodies[0]).success).toBe(true);
   });
 
   it('shows the responsible person in the shape of the manufacturer, each e-mail row closer to its party than to the other party', async () => {

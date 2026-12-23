@@ -22,6 +22,7 @@ import {
   createAuthPort,
   hostServedByBaseDomain,
   isPasskeyCeremonyPath,
+  passkeyRelyingParty,
   sharedCookieDomain,
   EMAIL_VERIFICATION_CONTEXT_MAX_ENTRIES,
   isAdditionalTwoFactorPath,
@@ -1082,6 +1083,7 @@ const buildAuth = (options: {
   baseDomain?: string;
   singleTenantMode?: boolean;
   verifiedCustomHosts?: string[];
+  customAccountHosts?: string[];
   trustedOrigins?: Parameters<typeof createAuth>[1]['trustedOrigins'];
   captureSignInBinding?: Parameters<typeof createAuth>[1]['captureSignInBinding'];
   recordSignIn?: Parameters<typeof createAuth>[1]['recordSignIn'];
@@ -1116,6 +1118,7 @@ const buildAuth = (options: {
       trigger: 'manual',
     });
   const consentRequired = options.consentRequired ?? false;
+  const customAccountHosts = options.customAccountHosts;
   let platformSendAttempts = 0;
   const auth = createAuth(db, {
     secret: 'create-auth-test-secret-at-least-32-characters',
@@ -1127,6 +1130,9 @@ const buildAuth = (options: {
     secureCookies: options.secureCookies ?? false,
     isVerifiedCustomHost: async (host) =>
       (options.verifiedCustomHosts ?? []).includes(host),
+    ...(customAccountHosts === undefined ? {} : {
+      isCustomAccountHost: async (host: string) => customAccountHosts.includes(host),
+    }),
     exposeMagicLinks: true,
     emailOutbox,
     emailSender: {
@@ -1307,6 +1313,65 @@ describe('host scope derivation', () => {
     expect(hostServedByBaseDomain('course.acme.localhost', 'localhost')).toBe(false);
   });
 
+  describe('passkey relying party', () => {
+    const customHost = 'course.acme.example';
+    const platformOrigin = 'https://start.together.example';
+    const wildcard = 'https://*.together.example';
+    const customOrigin = `https://${customHost}`;
+    const trustedOrigins = [platformOrigin, wildcard, customOrigin, `http://${customHost}:8443`, 'https://unrelated.example'];
+    const derive = (host: string | null, customAccountHost: string | null = null) =>
+      passkeyRelyingParty({ routing: deployed, host, customAccountHost, trustedOrigins });
+
+    it.each([
+      ['the platform host', 'start.together.example', []],
+      ['a workspace subdomain', 'acme.together.example', ['https://acme.together.example']],
+      ['the base domain', 'together.example', []],
+      ['a server-side call without a host', null, []],
+    ])('shares the base relying party on %s', (_case, host, servingOrigins) => {
+      expect(derive(host)).toEqual({
+        rpId: 'together.example',
+        trustedOrigins: [platformOrigin, wildcard, ...servingOrigins],
+      });
+    });
+
+    it('gives a verified custom account host its own relying party and only its own origins', () => {
+      expect(derive(customHost, customHost)).toEqual({
+        rpId: customHost,
+        trustedOrigins: [customOrigin, `http://${customHost}:8443`],
+        expectedServerOrigin: customOrigin,
+      });
+    });
+
+    it.each([
+      ['a pending or unverified custom domain', customHost],
+      ['a foreign domain', 'unrelated.example'],
+      ['a host two labels under the base domain', 'deep.acme.together.example'],
+      ['a lookalike of the base domain', 'together.example.attacker.example'],
+    ])('gives no relying party to %s', (_case, host) => {
+      expect(derive(host)).toBeNull();
+    });
+
+    it('gives no relying party to a custom account host without an exactly trusted origin', () => {
+      expect(passkeyRelyingParty({
+        routing: deployed, host: customHost, customAccountHost: customHost, trustedOrigins: [platformOrigin, wildcard],
+      })).toBeNull();
+    });
+
+    it.each([
+      ['a custom domain origin reported on the platform host', 'start.together.example', null, customOrigin],
+      ['the platform origin reported on the custom host', customHost, customHost, platformOrigin],
+      ['an unrelated trusted origin reported on a workspace host', 'acme.together.example', null, 'https://unrelated.example'],
+    ])('never expects %s', (_case, host, customAccountHost, spoofedOrigin) => {
+      expect(derive(host, customAccountHost)?.trustedOrigins).not.toContain(spoofedOrigin);
+    });
+
+    it('adds the serving workspace origin only when the matching wildcard is trusted', () => {
+      expect(passkeyRelyingParty({
+        routing: deployed, host: 'acme.together.example', customAccountHost: null, trustedOrigins: [platformOrigin],
+      })?.trustedOrigins).toEqual([platformOrigin]);
+    });
+  });
+
   it('recognizes the ceremonies that carry a relying party', () => {
     expect(isPasskeyCeremonyPath('/passkey/verify-authentication')).toBe(true);
     expect(isPasskeyCeremonyPath('/passkey/list-user-passkeys')).toBe(false);
@@ -1340,6 +1405,7 @@ describe('host-scoped credentials', () => {
     baseUrl: browserOrigin(baseDomain),
     baseDomain,
     verifiedCustomHosts: [customHost],
+    customAccountHosts: [customHost],
     trustedOrigins: [baseDomain, tenantHost, customHost].map(browserOrigin),
   });
 
@@ -1620,7 +1686,7 @@ describe('host-scoped credentials', () => {
     const origins = [browserOrigin(platformHost), wildcard, browserOrigin(customHost), browserOrigin(exactHost)];
     const buildCeremonyAuth = (overrides: Parameters<typeof buildAuth>[0] = {}) => buildAuth({
       baseUrl: browserOrigin(platformHost), baseDomain, secureCookies: true,
-      verifiedCustomHosts: [customHost], trustedOrigins: origins,
+      verifiedCustomHosts: [customHost], customAccountHosts: [customHost], trustedOrigins: origins,
       ...overrides,
     });
 
@@ -1635,30 +1701,71 @@ describe('host-scoped credentials', () => {
       expect(response.status, await response.clone().text()).toBe(200);
     };
 
-    const registerPasskey = async (auth: ReturnType<typeof buildAuth>['auth'], host: string, expectedRpId: string) => {
-      const email = `passkey-${crypto.randomUUID()}@example.test`;
-      const password = passwordFixture('passkey-ceremony');
-      const signedUp = await call(auth, host, '/sign-up/email', { body: { name: 'Ada', email, password } });
-      await expectOk(signedUp);
-      const session = requireCookie(signedUp, 'session_token');
+    const sensitiveSession = async (
+      auth: ReturnType<typeof buildAuth>['auth'], host: string, email: string, password: string,
+      entry: '/sign-up/email' | '/sign-in/email',
+    ) => {
+      const body = entry === '/sign-up/email' ? { name: 'Ada', email, password } : { email, password };
+      const signedIn = await call(auth, host, entry, { body });
+      await expectOk(signedIn);
+      const session = requireCookie(signedIn, 'session_token');
       const proof = await call(auth, host, '/verify-password', { body: { password }, cookie: session });
       await expectOk(proof);
-      const authenticated = `${session}; ${requireCookie(proof, 'passkey_sensitive')}`;
+      return `${session}; ${requireCookie(proof, 'passkey_sensitive')}`;
+    };
+
+    const credentialIds = z.array(z.object({ id: z.string() })).optional()
+      .transform((credentials) => (credentials ?? []).map(({ id }) => id));
+
+    const submitRegistration = async (
+      auth: ReturnType<typeof buildAuth>['auth'], host: string, authenticated: string, expectedRpId: string,
+      extraBody: { createSession?: boolean } = {},
+    ) => {
       const options = await call(auth, host, '/passkey/generate-register-options', { cookie: authenticated });
       await expectOk(options);
-      const { challenge, rp, authenticatorSelection } = z.object({
+      const { challenge, rp, authenticatorSelection, excludeCredentials } = z.object({
         challenge: z.string(), rp: z.object({ id: z.string() }),
         authenticatorSelection: z.object({ userVerification: z.string() }),
+        excludeCredentials: credentialIds,
       }).parse(await options.json());
       expect(rp.id).toBe(expectedRpId);
       expect(authenticatorSelection.userVerification).toBe('preferred');
       const credential = createTestPasskey(rp.id);
       const response = await call(auth, host, '/passkey/verify-registration', {
-        body: { response: credential.register({ challenge, origin: browserOrigin(host) }) },
+        body: { response: credential.register({ challenge, origin: browserOrigin(host) }), ...extraBody },
         cookie: `${authenticated}; ${requireCookie(options, 'better-auth-passkey')}`,
       });
+      return { credential, excluded: excludeCredentials, response };
+    };
+
+    const addPasskey = async (
+      auth: ReturnType<typeof buildAuth>['auth'], host: string, authenticated: string, expectedRpId: string,
+    ) => {
+      const { credential, excluded, response } = await submitRegistration(auth, host, authenticated, expectedRpId);
       await expectOk(response);
-      return { email, credential };
+      return { credential, excluded };
+    };
+
+    const registerPasskey = async (auth: ReturnType<typeof buildAuth>['auth'], host: string, expectedRpId: string) => {
+      const email = `passkey-${crypto.randomUUID()}@example.test`;
+      const password = passwordFixture('passkey-ceremony');
+      const authenticated = await sensitiveSession(auth, host, email, password, '/sign-up/email');
+      const { credential } = await addPasskey(auth, host, authenticated, expectedRpId);
+      return { email, password, authenticated, credential };
+    };
+
+    const recordedRelyingParty = async (credentialId: string) => {
+      const [row] = await database.db.select({ rpId: passkey.rpId }).from(passkey)
+        .where(eq(passkey.credentialID, credentialId));
+      return row?.rpId;
+    };
+
+    const passkeysOf = async (email: string) => database.db.select({ id: passkey.id }).from(passkey)
+      .innerJoin(user, eq(user.id, passkey.userId))
+      .where(eq(user.email, email));
+
+    const forgetRelyingParty = async (credentialId: string) => {
+      await database.db.update(passkey).set({ rpId: null }).where(eq(passkey.credentialID, credentialId));
     };
 
     const passkeyAssertion = async (
@@ -1693,6 +1800,12 @@ describe('host-scoped credentials', () => {
       expect(response.headers.get('set-auth-token')).toBeNull();
     };
 
+    const expectPasskeyNotOffered = async (response: Response) => {
+      expect(response.status, await response.clone().text()).toBe(401);
+      expect(await response.json()).toMatchObject({ code: 'PASSKEY_NOT_FOUND' });
+      expect(response.headers.get('set-auth-token')).toBeNull();
+    };
+
     it.each([
       [platformHost, baseDomain, [platformHost]],
       [tenantHost, baseDomain, [tenantHost, otherWorkspaceHost, platformHost]],
@@ -1717,8 +1830,207 @@ describe('host-scoped credentials', () => {
         [customHost, customHost, platform.credential],
         [platformHost, baseDomain, custom.credential],
       ] as const) {
+        await expectPasskeyNotOffered(await authenticatePasskey(auth, host, rpId, credential));
+        await forgetRelyingParty(credential.id);
         await expectPasskeyRefused(await authenticatePasskey(auth, host, rpId, credential));
+        expect(await recordedRelyingParty(credential.id)).toBeNull();
       }
+    });
+
+    it('records the relying party each credential was registered under', async () => {
+      const { auth } = buildCeremonyAuth();
+      const workspace = await registerPasskey(auth, tenantHost, baseDomain);
+      const custom = await registerPasskey(auth, customHost, customHost);
+
+      expect(await recordedRelyingParty(workspace.credential.id)).toBe(baseDomain);
+      expect(await recordedRelyingParty(custom.credential.id)).toBe(customHost);
+    });
+
+    it('writes the relying party in the insert that creates the credential', async () => {
+      const { auth } = buildCeremonyAuth();
+      const context = await auth.$context;
+      const update = vi.spyOn(context.adapter, 'update');
+
+      const { credential } = await registerPasskey(auth, customHost, customHost);
+
+      expect(await recordedRelyingParty(credential.id)).toBe(customHost);
+      expect(update.mock.calls.filter(([input]) => input.model === 'passkey')).toEqual([]);
+    });
+
+    it('records the relying party when the registration also starts a session', async () => {
+      const { auth } = buildCeremonyAuth();
+      const email = `passkey-session-${crypto.randomUUID()}@example.test`;
+      const authenticated = await sensitiveSession(auth, customHost, email, passwordFixture('passkey-session'), '/sign-up/email');
+      const context = await auth.$context;
+      const transaction = vi.spyOn(context.adapter, 'transaction');
+
+      const { credential, response } = await submitRegistration(
+        auth, customHost, authenticated, customHost, { createSession: true },
+      );
+
+      await expectOk(response);
+      expect(transaction).toHaveBeenCalled();
+      expect(await recordedRelyingParty(credential.id)).toBe(customHost);
+    });
+
+    it('leaves no credential behind when the insert carrying the relying party fails', async () => {
+      const { auth } = buildCeremonyAuth();
+      const email = `passkey-rp-write-rejected-${crypto.randomUUID()}@example.test`;
+      const authenticated = await sensitiveSession(auth, customHost, email, passwordFixture('passkey-insert'), '/sign-up/email');
+      await database.db.execute(sql`CREATE FUNCTION reject_passkey_rp_write() RETURNS trigger AS $$ BEGIN IF NEW.rp_id IS NOT NULL AND EXISTS (SELECT 1 FROM "user" WHERE id = NEW.user_id AND email LIKE 'passkey-rp-write-rejected-%') THEN RAISE EXCEPTION 'Test relying party write failure'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`);
+      await database.db.execute(sql`CREATE TRIGGER reject_passkey_rp_write BEFORE INSERT OR UPDATE ON passkey FOR EACH ROW EXECUTE FUNCTION reject_passkey_rp_write()`);
+      try {
+        const { response } = await submitRegistration(auth, customHost, authenticated, customHost);
+
+        expect(response.status, await response.clone().text()).toBe(500);
+        expect(await response.json()).toMatchObject({ code: 'FAILED_TO_VERIFY_REGISTRATION' });
+      } finally {
+        await database.db.execute(sql`DROP TRIGGER reject_passkey_rp_write ON passkey`);
+        await database.db.execute(sql`DROP FUNCTION reject_passkey_rp_write()`);
+      }
+      expect(await passkeysOf(email)).toEqual([]);
+    });
+
+    it('refuses to store a credential outside a request bound to a relying party', async () => {
+      const { auth } = buildCeremonyAuth();
+      const email = `passkey-unbound-${crypto.randomUUID()}@example.test`;
+      const authenticated = await sensitiveSession(auth, platformHost, email, passwordFixture('passkey-unbound'), '/sign-up/email');
+      const options = await call(auth, platformHost, '/passkey/generate-register-options', { cookie: authenticated });
+      await expectOk(options);
+      const { challenge } = z.object({ challenge: z.string() }).parse(await options.json());
+      const origin = browserOrigin(platformHost);
+      const headers = new Headers({ origin, cookie: `${authenticated}; ${requireCookie(options, 'better-auth-passkey')}` });
+      const request = new Request(`${origin}/api/auth/passkey/verify-registration`, { method: 'POST', headers });
+
+      const refused = await auth.api.verifyPasskeyRegistration({
+        request, headers, asResponse: true, body: { response: createTestPasskey(baseDomain).register({ challenge, origin }) },
+      });
+
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
+
+      expect(await passkeysOf(email)).toEqual([]);
+    });
+
+    it('stores no credential when the custom domain stops being an account host during the ceremony', async () => {
+      const accountHosts = [customHost];
+      const { auth } = buildCeremonyAuth({ customAccountHosts: accountHosts });
+      const email = `passkey-domain-change-${crypto.randomUUID()}@example.test`;
+      const authenticated = await sensitiveSession(auth, customHost, email, passwordFixture('passkey-domain-change'), '/sign-up/email');
+      const options = await call(auth, customHost, '/passkey/generate-register-options', { cookie: authenticated });
+      await expectOk(options);
+      const { challenge } = z.object({ challenge: z.string() }).parse(await options.json());
+      accountHosts.length = 0;
+
+      const response = await call(auth, customHost, '/passkey/verify-registration', {
+        body: { response: createTestPasskey(customHost).register({ challenge, origin: browserOrigin(customHost) }) },
+        cookie: `${authenticated}; ${requireCookie(options, 'better-auth-passkey')}`,
+      });
+
+      expect(response.status, await response.clone().text()).toBe(403);
+      expect(await response.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
+      expect(await passkeysOf(email)).toEqual([]);
+    });
+
+    it.each([
+      [tenantHost, baseDomain],
+      [customHost, customHost],
+    ] as const)('registers and signs in on %s with sign-in binding capture enabled', async (host, rpId) => {
+      const { auth, authPort } = buildCeremonyAuth({ captureSignInBinding: async () => null });
+      const { email, credential } = await registerPasskey(auth, host, rpId);
+
+      expect(await recordedRelyingParty(credential.id)).toBe(rpId);
+      const response = await authenticatePasskey(auth, host, rpId, credential);
+      await expectOk(response);
+      const headers = new Headers({ cookie: requireCookie(response, 'session_token') });
+      expect(await authPort.getAuthenticatedUser(headers)).toMatchObject({ email });
+    });
+
+    it('records the relying party of an earlier credential at its first sign-in', async () => {
+      const { auth } = buildCeremonyAuth();
+      const { credential } = await registerPasskey(auth, tenantHost, baseDomain);
+      await forgetRelyingParty(credential.id);
+
+      await expectOk(await authenticatePasskey(auth, platformHost, baseDomain, credential));
+
+      expect(await recordedRelyingParty(credential.id)).toBe(baseDomain);
+    });
+
+    it('keeps one passkey per relying party and offers and lists each only on its own hosts', async () => {
+      const { auth } = buildCeremonyAuth();
+      const platform = await registerPasskey(auth, platformHost, baseDomain);
+      const customSession = await sensitiveSession(auth, customHost, platform.email, platform.password, '/sign-in/email');
+      const custom = await addPasskey(auth, customHost, customSession, customHost);
+      const offered = async (host: string, cookie: string) => {
+        const options = await call(auth, host, '/passkey/generate-authenticate-options', { cookie });
+        await expectOk(options);
+        return z.object({ allowCredentials: credentialIds }).parse(await options.json()).allowCredentials;
+      };
+      const listed = async (host: string, cookie: string) => {
+        const response = await call(auth, host, '/passkey/list-user-passkeys', { cookie });
+        await expectOk(response);
+        return z.array(z.object({ credentialID: z.string() })).parse(await response.json())
+          .map(({ credentialID }) => credentialID);
+      };
+
+      expect(custom.excluded).toEqual([]);
+      for (const [host, cookie, credential] of [
+        [platformHost, platform.authenticated, platform.credential],
+        [tenantHost, platform.authenticated, platform.credential],
+        [customHost, customSession, custom.credential],
+      ] as const) {
+        expect(await offered(host, cookie)).toEqual([credential.id]);
+        expect(await listed(host, cookie)).toEqual([credential.id]);
+      }
+      await expectOk(await authenticatePasskey(auth, customHost, customHost, custom.credential));
+      await expectOk(await authenticatePasskey(auth, tenantHost, baseDomain, platform.credential));
+    });
+
+    it.each([
+      ['the platform host', platformHost, baseDomain, browserOrigin(customHost)],
+      ['the custom host', customHost, customHost, browserOrigin(platformHost)],
+    ] as const)('refuses an assertion on %s that reports another trusted origin', async (_case, host, rpId, spoofedOrigin) => {
+      const { auth } = buildCeremonyAuth();
+      const { credential } = await registerPasskey(auth, host, rpId);
+
+      await expectPasskeyRefused(await authenticatePasskey(auth, host, rpId, credential, spoofedOrigin));
+    });
+
+    it.each([
+      ['a host two labels under the base domain', `deep.${tenantHost}`],
+      ['a foreign domain', 'unverified.example'],
+      ['a pending custom domain', 'pending.acme.example'],
+      ['a verified domain that is not an account host', 'dormant.acme.example'],
+    ])('gives %s no relying party', async (_case, host) => {
+      const { auth } = buildCeremonyAuth({
+        verifiedCustomHosts: [customHost, 'dormant.acme.example'],
+        customAccountHosts: [customHost],
+        trustedOrigins: [...origins, ...['pending.acme.example', 'dormant.acme.example', 'unverified.example'].map(browserOrigin)],
+      });
+
+      for (const path of [
+        '/passkey/generate-authenticate-options', '/passkey/verify-authentication',
+        '/passkey/generate-register-options', '/passkey/list-user-passkeys',
+      ]) {
+        const response = await call(auth, host, path, {
+          ...(path === '/passkey/verify-authentication' ? { body: { response: {} } } : {}),
+          transportOrigin: browserOrigin(platformHost),
+        });
+        expect(response.status, await response.clone().text()).toBe(403);
+        expect(await response.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
+      }
+    });
+
+    it('gives a verified custom domain no relying party when the account-host check is missing', async () => {
+      const { auth } = buildAuth({
+        baseUrl: browserOrigin(platformHost), baseDomain, secureCookies: true,
+        verifiedCustomHosts: [customHost], trustedOrigins: origins,
+      });
+
+      const response = await call(auth, customHost, '/passkey/generate-authenticate-options');
+
+      expect(response.status, await response.clone().text()).toBe(403);
+      expect(await response.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
     });
 
     it.each([platformHost, exactHost])('accepts the independently trusted origin %s on a workspace host', async (originHost) => {
@@ -1732,10 +2044,8 @@ describe('host-scoped credentials', () => {
       [tenantHost, browserOrigin(otherWorkspaceHost)],
       [tenantHost, `http://${tenantHost}`],
       [tenantHost, `https://${tenantHost}:8443`],
-      [`deep.${tenantHost}`, `https://deep.${tenantHost}`],
       [baseDomain, browserOrigin(baseDomain)],
       [`caf\u00e9.${baseDomain}`, `https://xn--caf-dma.${baseDomain}`],
-      ['unverified.example', 'https://unverified.example'],
     ] as const)('does not authenticate on %s with unlisted exact origin %s', async (host, origin) => {
       const { auth } = buildCeremonyAuth();
       const { credential } = await registerPasskey(auth, platformHost, baseDomain);

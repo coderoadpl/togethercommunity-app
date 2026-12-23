@@ -386,7 +386,9 @@ pnpm --silent run cli --tenant studio stripe test-connection
 ```
 
 The restricted key needs write access to Checkout Sessions, Coupons, Promotion
-Codes, Subscriptions, Webhook Endpoints, and Charges and Refunds. Together enables the event set it
+Codes, Subscriptions, Webhook Endpoints, and Charges and Refunds. Saving a publishable key for inline
+checkout also needs write access to SetupIntents: Together creates and cancels one SetupIntent to
+prove that both keys belong to the same account. Together enables the event set it
 handles when creating the endpoint. For localhost without a public callback,
 the Stripe CLI can still forward events, but by default it forwards sandbox
 (test-mode) events; point them at the [test slot](docs/payments.md#test-mode-for-staff)'s

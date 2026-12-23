@@ -4,7 +4,7 @@ import type { Tenant, TenantDomain } from '#core/domain/index.js';
 
 import type { TenantRepository } from '../ports.js';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture, tenantDomainRepositoryStub } from '../testing/tenant-domain-fakes.js';
-import { authLinkBaseUrl, resolveTenant } from './resolve-tenant.js';
+import { authLinkBaseUrl, resolveTenant, servesCustomAccountHost } from './resolve-tenant.js';
 
 const acme: Tenant = {
   id: 't-acme',
@@ -432,5 +432,32 @@ describe('authLinkBaseUrl', () => {
       { tenant: acme, source: 'subdomain' },
       { ...routing, singleTenantMode: true },
     )).toBe('http://localhost:48730');
+  });
+});
+
+describe('servesCustomAccountHost', () => {
+  const domains = [
+    tenantDomainFixture({ id: 'domain-verified', tenantId: acme.id, domain: 'learn.example.com', verified: true }),
+    tenantDomainFixture({ id: 'domain-pending', tenantId: acme.id, domain: 'pending.example.com' }),
+    tenantDomainFixture({ id: 'domain-suspended', tenantId: 't-suspended', domain: 'paused.example.com', verified: true }),
+    tenantDomainFixture({ id: 'domain-subdomain', tenantId: acme.id, domain: 'acme.localhost', kind: 'subdomain', verified: true }),
+  ];
+  const deps = {
+    tenantDomains: createInMemoryTenantDomainRepository(domains),
+    tenants: fakeTenants([acme, { ...globex, id: 't-suspended', slug: 'paused', status: 'suspended' }]),
+    baseDomain: 'localhost',
+    platformHost: 'start.localhost',
+    singleTenantMode: false,
+  };
+
+  it.each([
+    ['a verified custom domain of an active workspace', 'learn.example.com', true],
+    ['a pending custom domain', 'pending.example.com', false],
+    ['a verified custom domain of a suspended workspace', 'paused.example.com', false],
+    ['a verified subdomain record', 'acme.localhost', false],
+    ['the platform host', 'start.localhost', false],
+    ['an unknown host', 'unknown.example.com', false],
+  ])('answers %s with %s', async (_case, host, expected) => {
+    await expect(servesCustomAccountHost(host, deps)).resolves.toBe(expected);
   });
 });

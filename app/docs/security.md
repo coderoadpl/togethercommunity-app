@@ -426,10 +426,11 @@ the marker too, so selecting live runs live. Every hosted single-product and
 sales-link checkout request names the mode the page displays
 (`expectedMode`); a server that resolves another mode refuses it with
 `Checkout mode changed` and creates no session, and the page reads the mode
-again. The cart's hosted request names no mode, so a server running the
-release before this one, whose cart request schema refuses unknown fields,
-still accepts it; the cart's inline payment attempt names the mode, and the
-server still accepts a request that names none.
+again. A cart request names the mode only when it is inline or names an
+inline attempt, a hosted retry after the inline form failed to start included,
+so a cart page that never went inline sends a hosted request that a server
+running the release before this one, whose cart request schema refuses unknown
+fields, still accepts; the server still accepts a request that names none.
 Stored tokens are removed by the scheduled purge one day after they expire.
 
 ## Account and delivery boundaries

@@ -38,7 +38,7 @@ export const selectFixture = (input: unknown): Fixture => {
 const offlineClientOptions: ApiClientOptions = { baseUrl: '', fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) };
 
 const fixtureMethods = <C extends object>(client: C): C => new Proxy(client, {
-  get: (target, property) => (...args: unknown[]) => {
+  get: (target, property) => property === 'then' ? undefined : (...args: unknown[]) => {
     const key = fixtureKey(String(property), args);
     fixtureCalls.add(key);
     if (active === undefined || !Object.hasOwn(active.calls, key)) {

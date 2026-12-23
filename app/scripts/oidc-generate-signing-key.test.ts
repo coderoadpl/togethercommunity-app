@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,15 +11,32 @@ const appDirectory = fileURLToPath(new URL('..', import.meta.url));
 const script = fileURLToPath(new URL('./oidc-generate-signing-key.ts', import.meta.url));
 const run = promisify(execFile);
 
-const generate = async (...args: string[]) => {
+const generateWith = async (preload: readonly string[], args: readonly string[]) => {
   try {
-    const { stdout, stderr } = await run(process.execPath, ['--import', 'tsx', script, ...args], { cwd: appDirectory });
+    const { stdout, stderr } = await run(process.execPath, [...preload, '--import', 'tsx', script, ...args], { cwd: appDirectory });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
     const failed = z.object({ code: z.number(), stdout: z.string(), stderr: z.string() }).parse(error);
     return { exitCode: failed.code, stdout: failed.stdout, stderr: failed.stderr };
   }
 };
+const generate = async (...args: string[]) => await generateWith([], args);
+
+const interruptAfterPartialWrite = [
+  "import { open, rm } from 'node:fs/promises';",
+  "import { tmpdir } from 'node:os';",
+  "import { join } from 'node:path';",
+  "const probePath = join(tmpdir(), `oidc-signing-key-probe-${process.pid}`);",
+  "const probe = await open(probePath, 'w');",
+  'const handle = Object.getPrototypeOf(probe);',
+  'await probe.close();',
+  'await rm(probePath, { force: true });',
+  'const writeFile = handle.writeFile;',
+  'handle.writeFile = async function (data) {',
+  '  await writeFile.call(this, String(data).slice(0, 16));',
+  "  throw new Error('Simulated interrupted write');",
+  '};',
+].join('\n');
 
 const keyFileSchema = z.tuple([z.object({ kid: z.string().min(1), d: z.string().min(1) })]);
 
@@ -90,6 +107,42 @@ describe('OIDC signing key generator', { timeout: 60000 }, () => {
 
     expectRefusal(await generate(join(directory, 'oidc-signing-keys.json')), /grants access to other users/u);
     expect(await readdir(directory)).toEqual([]);
+  });
+
+  it('refuses a parent path that is not a directory', async () => {
+    const directory = await directoryWithMode(0o700);
+    const file = join(directory, 'not-a-directory');
+    await writeFile(file, 'existing\n', { mode: 0o600 });
+
+    expectRefusal(await generate(join(file, 'oidc-signing-keys.json')), /is not a directory/u);
+    expect(await readFile(file, 'utf8')).toBe('existing\n');
+  });
+
+  it.each(['an existing file', 'a missing file'])('refuses a destination that is a symlink to %s', async (target) => {
+    const directory = await directoryWithMode(0o700);
+    const linked = join(directory, 'linked-target.json');
+    if (target === 'an existing file') await writeFile(linked, 'existing\n', { mode: 0o600 });
+    const path = join(directory, 'oidc-signing-keys.json');
+    await symlink(linked, path);
+
+    expectRefusal(await generate(path), /already exists/u);
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    if (target === 'an existing file') expect(await readFile(linked, 'utf8')).toBe('existing\n');
+    else expect(await readdir(directory)).toEqual(['oidc-signing-keys.json']);
+  });
+
+  it('leaves no partial file when the write is interrupted', async () => {
+    const directory = await directoryWithMode(0o700);
+    const preload = `data:text/javascript,${encodeURIComponent(interruptAfterPartialWrite)}`;
+
+    expectRefusal(await generateWith(['--import', preload], [join(directory, 'oidc-signing-keys.json')]), /Simulated interrupted write/u);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('refuses a parent directory owned by another user', async () => {
+    const before = await readdir('/');
+    expectRefusal(await generate('/oidc-signing-keys.json'), /is not owned by the current user/u);
+    expect(await readdir('/')).toEqual(before);
   });
 
   it('refuses a parent directory that does not exist', async () => {

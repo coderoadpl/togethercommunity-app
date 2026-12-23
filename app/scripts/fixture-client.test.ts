@@ -6,7 +6,7 @@ import { z } from 'zod';
 import bootSplash from '../apps/web/src/stories/fixtures/boot-splash.json';
 import login from '../apps/web/src/stories/fixtures/login.json';
 import panelSettingsSecurity from '../apps/web/src/stories/fixtures/panel-settings-security.json';
-import { fixtureClient, fixtureErrors, fixtureExpectationErrors, fixturePendingCalls, fixtureQueriesReady, selectFixture } from '../apps/web/src/stories/fixture-client.js';
+import { fixtureCalls, fixtureClient, fixtureErrors, fixtureExpectationErrors, fixturePendingCalls, fixtureQueriesReady, fixtureSignInClientApi, selectFixture } from '../apps/web/src/stories/fixture-client.js';
 
 const fixturesDirectory = new URL('../apps/web/src/stories/fixtures/', import.meta.url);
 
@@ -118,5 +118,16 @@ describe('page fixture client', () => {
     expect(fixtureQueriesReady([])).toBe(true);
     expect(fixtureQueriesReady([['publicOffer']])).toBe(false);
     expect(fixtureExpectationErrors()).toEqual([]);
+  });
+});
+
+describe('fixture sign-in client', () => {
+  it('resolves without being treated as a thenable fixture call', async () => {
+    fixtureCalls.clear();
+    fixtureErrors.clear();
+    const client = await fixtureSignInClientApi();
+    expect(Reflect.get(client, 'then')).toBeUndefined();
+    expect(typeof client.getOAuth2ConsentRequest).toBe('function');
+    expect([...fixtureCalls, ...fixtureErrors]).toEqual([]);
   });
 });

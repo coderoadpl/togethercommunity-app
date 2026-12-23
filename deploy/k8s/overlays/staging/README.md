@@ -74,7 +74,8 @@ currently requested.
 | Total | **310m / 1000m** | **480 / 1024 MiB** |
 
 The solver reservation is arithmetic, not a cert-manager configuration. Its
-actual resources must be explicitly configured and checked before public TLS;
+actual resources must be explicitly configured, and the operator checks them
+before the first publication; the publication command does not read them.
 LimitRange defaults are not evidence of cert-manager's effective resources.
 During publication the edge probe pod (10m / 100m, 32 / 64 MiB) runs in
 `together` after the certificate is issued and uses the migration reservation,
@@ -108,16 +109,19 @@ loopback only, so reach it with a port-forward to the pod.
 
 ## Sign-in on a public deployment
 
-The app runs with `DEPLOYMENT_EXPOSURE=public`. The code, not this document,
-enforces the preconditions for public sign-in:
+The app runs with `DEPLOYMENT_EXPOSURE=public`. Each precondition for public
+sign-in below names what enforces it and when; what the code does not enforce
+is listed under [operator preconditions](#first-run-operator-preconditions):
 
-| Precondition | Enforced by |
-| --- | --- |
-| The full demo seed never runs | `seed.ts` exits with an error |
-| The demo reseed never runs | `reseed.ts` and the staging data reset refuse; the platform data reset route is not composed |
-| The smoke-tenant reseed uses configured passwords | It refuses when `SMOKE_MEMBER_PASSWORD` or `SMOKE_CREATOR_PASSWORD` is missing or equals the shared demo password |
-| No seeded account accepts the demo password, Studio included | Each smoke-tenant reseed deletes the password credential of every seeded account that accepts it, then refuses and rolls back if one still does |
-| Sessions from before a reseed end | Each smoke-tenant reseed deletes the sessions of every seeded account |
+| Precondition | Enforced by | When |
+| --- | --- | --- |
+| The app process runs with `DEPLOYMENT_EXPOSURE=public` | The publication command reads the environment of process 1 in each app pod and refuses otherwise | At each publication, before the Ingress is applied |
+| The full demo seed never runs | `seed.ts` exits with an error when its own environment has `DEPLOYMENT_EXPOSURE=public` | At each start of `seed.ts` |
+| The demo reseed never runs | `reseed.ts` and the staging data reset refuse under the same condition; the app does not compose the platform data reset route | At each start of the script; the route at each app start |
+| The smoke-tenant reseed uses configured passwords | The reseed refuses when `SMOKE_MEMBER_PASSWORD` or `SMOKE_CREATOR_PASSWORD` is missing or equals the shared demo password | At each smoke-tenant reseed |
+| No seeded account accepts the demo password, Studio included | The smoke-tenant reseed deletes the password credential of every seeded account that accepts it, then refuses and rolls back if one still does | At each smoke-tenant reseed |
+| No seeded account accepts the demo password, Studio included | The publication command counts, read-only and with the reseed's own definition, the seeded accounts that accept it in the database of each app pod, and refuses unless the count is zero | At each publication, before the Ingress is applied |
+| Sessions of seeded accounts from before a reseed end | The smoke-tenant reseed deletes the sessions of every seeded account | At each smoke-tenant reseed; the publication command does not check sessions |
 
 The flag defaults to `private`; any value other than empty or `private` counts
 as public. A script run without the variable therefore assumes a private
@@ -177,6 +181,17 @@ outside what this overlay and the command can prevent.
 The command cannot establish these. The operator confirms them before the
 first run; they are preconditions, not facts the command has proven:
 
+- sessions created before the deployment became public end only at a
+  smoke-tenant reseed, so the operator runs one reseed with configured
+  passwords before the first publication; the command counts password
+  credentials, not sessions;
+- the HTTP-01 solver's actual resources are explicitly configured and fit the
+  [budget](#budget-including-the-http-01-solver); the command does not read them;
+- nothing writes a demo-password credential into the database outside the
+  seed and reseed paths above, and after publication seeding runs only through
+  the reseed route, because a script run without `DEPLOYMENT_EXPOSURE` assumes a
+  private deployment; the command counts once per app pod before the apply and
+  does not watch the database afterwards;
 - the kube context names the intended staging cluster;
 - no other Ingress, IngressRoute or TLSStore exists for the three hosts (the
   command refuses on any other Traefik router it can see for them, but a
@@ -232,6 +247,7 @@ given. It stops at the first failed step:
 | Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
 | Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes, or Secret `together-app-tls` holds no readable certificate |
 | Read the app's settings | an app pod has no ready endpoint, does not answer its own health check, its process 1 is not the app server, or that process's environment does not have `DEPLOYMENT_EXPOSURE=public`, `INTERNAL_ROUTES=unproxied-only` and one trusted proxy header shared by every pod |
+| Count demo-password accounts | in an app pod, `node adapters/db/demo-password-check.js`, which counts in a read-only transaction against the `DATABASE_URL` of process 1 with the smoke-tenant reseed's own definition of a seeded account that accepts the shared demo password, reports any such account, gives no readable answer, does not finish (it stops itself after 25 seconds), exits with an error, finds no `DATABASE_URL`, or the pod's UID or app container differs from the one whose settings were read; the run prints only the count, and every refusal names the remedy: run the smoke-tenant reseed with configured passwords, then publish again |
 | Edge probe | one of its four objects cannot be created under a fresh name, the probe is not ready within three minutes, or is not confirmed removed afterwards; an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
 | Negative control | a one-off pod in `default`, run from the app image, cannot be created under a fresh name, is replaced under its name by a pod with another UID or is gone at any read up to and including the one after its log is read, does not complete within five minutes, cannot reach cluster DNS, reaches the app Service or any app pod on 48730, or is not confirmed removed afterwards |
 | Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, or `kubectl diff` reports a spec difference |
@@ -320,14 +336,17 @@ Observed directly: Traefik's effective entrypoints and routers as its own API
 reports them for each running pod at the time of reading; the client address
 the echo backend receives through each resolved address; the leaf certificate
 served at each address; the plain-HTTP and internal-route answers of the
-published app at each address; the environment of the app process; NetworkPolicy
-names and specs; one pod in `default` reaching the app port.
+published app at each address; the environment of the app process; the number
+of seeded accounts accepting the shared demo password in the app's database at
+the time of the count; NetworkPolicy names and specs; one pod in `default`
+reaching the app port.
 
 Not observed: the app's own view of the client address (no endpoint reports it,
 and none is added; the internal-route 404 with forged headers is the only check
 against the published app); DNS as other resolvers see it; clients on other
 networks; pods in namespaces other than `default`; a TLSStore default
-certificate; Traefik's state between reads or after the run; any change made
+certificate; Traefik's state between reads or after the run; sessions of
+seeded accounts; the database between the count and the apply; any change made
 after the run ends.
 
 ## Smoke is a separate step

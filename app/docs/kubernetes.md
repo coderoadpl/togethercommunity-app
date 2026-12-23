@@ -443,7 +443,7 @@ Required by the chosen configuration:
 - Paid-order push notifications: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (optional `APNS_BUNDLE_ID`; see [shop](shop.md#paid-order-push-notifications))
 - Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [notes below](#oidc-signing-keys))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
-- A publicly reachable non-production deployment: `DEPLOYMENT_EXPOSURE=public`
+- A non-production deployment reachable without an access wall in front of it: `DEPLOYMENT_EXPOSURE=public`
   and `INTERNAL_ROUTES=unproxied-only` (see the
   [staging cluster overlay](../../deploy/k8s/overlays/staging/README.md))
 

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { BETTER_AUTH_API_PATH_PATTERN, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SESSION_PATH } from '#adapters/auth/create-auth.js';
 import { API_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import type { Tenant, TenantDomain } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import { invalidateSurfaceOrigins } from '#core/server/index.js';
@@ -11,7 +12,7 @@ import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/te
 
 import type { AppVars } from './app-vars.js';
 import { hostAudience, hostClassGuard, type HostClassDeps } from './host-class-guard.js';
-import { assertRouteHostClassCoverage, routeHostClass } from './route-host-class.js';
+import { assertRouteHostClassCoverage, ROUTE_HOST_CLASSES, routeHostClass } from './route-host-class.js';
 
 const acme: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 const verified = (id: string, domain: string): TenantDomain => tenantDomainFixture({ id, tenantId: acme.id, domain, verified: true });
@@ -78,6 +79,11 @@ const harness = (deps: HostClassDeps) => {
   return { send, seen };
 };
 
+const withFailingLookup = (deps: HostClassDeps): HostClassDeps => ({
+  ...deps,
+  surfaceOrigins: { ...deps.surfaceOrigins, surfaceAssignments: { listByTenant: async () => { throw new Error('database down'); } } },
+});
+
 const browserCredentials = {
   cookie: 'together.session_token=signed; __Host-together_impersonation=token; together_stripe_test=1',
   authorization: 'Bearer session-token',
@@ -131,6 +137,24 @@ describe('host class guard', () => {
     expect(await response.json()).toEqual({ ok: false, error: { code: 'not_found', message: 'unknown' } });
     expect(seen).not.toHaveBeenCalled();
     expect((await send('studio.example.net', path)).status).toBe(200);
+  });
+
+  it('answers the sign-in provider routes on account hosts and the unknown-route answer on public hosts', async () => {
+    const { send, seen } = harness(fixture().deps);
+    for (const route of Object.values(OAUTH2_ROUTES)) {
+      seen.mockClear();
+      const path = route.path.replace(':id', 'request-1');
+      expect(routeHostClass(route.method, path)).toBe('account');
+      for (const host of ['shop.example.net', 'pay.example.net']) {
+        const response = await send(host, path, { method: route.method, headers: browserCredentials });
+        expect({ path, host, status: response.status, body: await response.json() })
+          .toEqual({ path, host, status: 404, body: { ok: false, error: { code: 'not_found', message: 'unknown' } } });
+      }
+      expect(seen).not.toHaveBeenCalled();
+      for (const host of ['start.together.test', 'studio.example.net']) {
+        expect({ path, host, status: (await send(host, path, { method: route.method })).status }).toEqual({ path, host, status: 200 });
+      }
+    }
   });
 
   it('lets account routes through on account hosts with every credential intact', async () => {
@@ -208,12 +232,7 @@ describe('host class guard', () => {
   });
 
   it('never answers an account route when the surface lookup fails, and keeps public routes answering', async () => {
-    const { deps } = fixture();
-    const failing: HostClassDeps = {
-      ...deps,
-      surfaceOrigins: { ...deps.surfaceOrigins, surfaceAssignments: { listByTenant: async () => { throw new Error('database down'); } } },
-    };
-    const { send, seen } = harness(failing);
+    const { send, seen } = harness(withFailingLookup(fixture().deps));
 
     expect((await send('studio.example.net', '/api/me', { headers: browserCredentials })).status).toBe(500);
     expect((await send('pay.example.net', API_ROUTES.directSalesLinkCheckout.path.replace(':slug', 'offer'), { method: 'POST' })).status).toBe(500);
@@ -221,6 +240,24 @@ describe('host class guard', () => {
     expect(health.status).toBe(200);
     expect(health.headers.get('set-cookie')).toBeNull();
     expect(seen).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveBeenCalledWith({ cookie: null, authorization: null, apiKey: null });
+  });
+
+  it('removes the credential headers an any route sets without request credentials on a public host or a failed lookup, and keeps them on an account host', async () => {
+    const { deps } = fixture();
+    const refreshed = async (guardDeps: HostClassDeps, host: string) => {
+      const response = await harness(guardDeps).send(host, API_ROUTES.health.path);
+      return { status: response.status, cookie: response.headers.get('set-cookie'), token: response.headers.get('set-auth-token') };
+    };
+
+    expect(await refreshed(deps, 'shop.example.net')).toEqual({ status: 200, cookie: null, token: null });
+    expect(await refreshed(withFailingLookup(deps), 'studio.example.net')).toEqual({ status: 200, cookie: null, token: null });
+    expect(await refreshed(deps, 'studio.example.net')).toEqual({ status: 200, cookie: 'session=refreshed; Path=/; HttpOnly', token: 'refreshed' });
+  });
+
+  it('removes a lone Authorization header before an any route on a public host', async () => {
+    const { send, seen } = harness(fixture().deps);
+    expect((await send('shop.example.net', API_ROUTES.health.path, { headers: { authorization: browserCredentials.authorization } })).status).toBe(200);
     expect(seen).toHaveBeenCalledWith({ cookie: null, authorization: null, apiKey: null });
   });
 
@@ -260,23 +297,43 @@ describe('host class guard', () => {
 describe('route host class coverage', () => {
   it('stops start-up when an API route has no host class', () => {
     const declared = [API_ROUTES.me, API_ROUTES.health];
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared)).not.toThrow();
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health, { method: 'GET', path: '/api/public/new-read' }], declared))
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], { declared, mounts: [] })).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health, { method: 'GET', path: '/api/public/new-read' }], { declared, mounts: [] }))
       .toThrow('API routes missing host class: GET /api/public/new-read');
   });
 
   it('stops start-up when a host class is declared for a route that is not registered', () => {
     const declared = [API_ROUTES.me, API_ROUTES.health, API_ROUTES.authConfig, { method: 'GET', path: '/api/public/removed-read' }];
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared))
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], { declared, mounts: [] }))
       .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.authConfig.method} ${API_ROUTES.authConfig.path}, GET /api/public/removed-read`);
   });
 
   it('accepts a declared route that the composition registers only when it is enabled', () => {
     const declared = [API_ROUTES.me, API_ROUTES.devGrant];
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, [API_ROUTES.devGrant])).not.toThrow();
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, []))
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], { declared, optional: [API_ROUTES.devGrant], mounts: [] })).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], { declared, optional: [], mounts: [] }))
       .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.devGrant.method} ${API_ROUTES.devGrant.path}`);
     expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health])).toThrow('Host classes declared for unregistered API routes: ');
+  });
+
+  it('stops start-up when an all-method API registration is not a named mount', () => {
+    const declared = [API_ROUTES.me];
+    const mount = { method: 'ALL', path: '/api/*' };
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, mount], { declared, mounts: ['/api/*'] })).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, mount, { method: 'ALL', path: '/api/public/new-endpoint' }], { declared, mounts: ['/api/*'] }))
+      .toThrow('All-method API registrations outside the named mounts: ALL /api/public/new-endpoint');
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, { method: 'ALL', path: '/*' }], { declared, mounts: [] })).not.toThrow();
+  });
+
+  it('stops start-up when a named all-method mount is not registered', () => {
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], { declared: [API_ROUTES.me], mounts: ['/api/*'] }))
+      .toThrow('Named all-method API mounts that are not registered: /api/*');
+  });
+
+  it('declares every route under the sign-in path prefix as account', () => {
+    const signInDeclarations = ROUTE_HOST_CLASSES.filter((entry) => entry.path.startsWith(betterAuthPath('')));
+    expect(signInDeclarations.length).toBeGreaterThan(0);
+    expect(signInDeclarations.filter((entry) => entry.hostClass !== 'account')).toEqual([]);
   });
 
   it('classifies an unregistered auth path as an account route', () => {

@@ -1,7 +1,7 @@
 # Server route table
 
 Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.
-Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.
+Self-authenticating routes enforce their own session or credential before the shared tenant identity middleware.
 Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.
 The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.
 Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.
@@ -11,6 +11,12 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 |---|---|---|---|---|
 | `GET /.well-known/together-domain-check` | public | — | read | Bounded DNS domain routing challenge without tenant or session access |
 | `POST /api/webhooks/furgonetka/:capability` | public | platform | mutating | Capability-scoped Furgonetka tracking signal |
+| `GET /api/oauth2/.well-known/openid-configuration` | public | account | read | OpenID Connect discovery |
+| `GET /api/oauth2/.well-known/jwks.json` | public | account | read | Public OIDC signing keys |
+| `GET /api/oauth2/authorize` | public | account | mutating | Rate-limited authorization request for a registered client |
+| `POST /api/oauth2/token` | self-authenticating | account | mutating | Confidential OAuth client exchanges a single-use authorization code |
+| `GET /api/oauth2/userinfo` | self-authenticating | account | read | Scope-limited identity claims with an OAuth access token |
+| `POST /api/oauth2/userinfo` | self-authenticating | account | read | Scope-limited identity claims with an OAuth access token |
 | `GET /api/webhooks/shipx/:capability` | public | platform | read | Capability-scoped InPost ShipX URL verification |
 | `POST /api/webhooks/shipx/:capability` | public | platform | mutating | Capability-scoped InPost ShipX tracking signal |
 | `GET /offer/:slug` | public | — | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
@@ -91,6 +97,8 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/public/marketing/forms/:slug/submit` | public | any | mutating | Rate-limited public signup recording contacts, consent evidence and confirmation mail requests |
 | `POST /api/webhooks/stripe-organization/:organizationId` | public | platform | mutating | Stripe payment webhook |
 | `POST /api/webhooks/stripe/:tenantId` | public | platform | mutating | Stripe payment webhook |
+| `GET /api/oauth2/consent-requests/:id` | self-authenticating | account | mutating | Bind a pending OAuth authorization request to the browser session |
+| `POST /api/oauth2/consent-requests/:id/decision` | self-authenticating | account | mutating | Record OAuth consent with recent authentication |
 | `POST /api/internal/tenants/provision` | self-authenticating | platform | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | platform | read | operator tenant readiness |
 | `POST /api/internal/erasure/backfill-addresses` | self-authenticating | platform | mutating | operator erasure backfill |
@@ -350,6 +358,12 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/sign-in-clients` | authenticated | account | mutating | sign in client create |
 | `POST /api/sign-in-clients/:id/rotate-secret` | authenticated | account | mutating | sign in client rotate secret |
 | `POST /api/sign-in-clients/:id/disable` | authenticated | account | mutating | sign in client disable |
+| `POST /api/sign-in-clients/:id/activation-request` | authenticated | account | mutating | sign in client activation request |
+| `POST /api/sign-in-clients/:id/activation-check` | authenticated | account | mutating | sign in client activation check |
+| `GET /api/platform/sign-in-clients/pending` | authenticated | account | read | platform sign in clients pending |
+| `POST /api/platform/sign-in-clients/:id/attest-host` | authenticated | account | mutating | platform sign in client attest host |
+| `POST /api/platform/sign-in-clients/:id/approve` | authenticated | account | mutating | platform sign in client approve |
+| `POST /api/platform/sign-in-clients/:id/reject` | authenticated | account | mutating | platform sign in client reject |
 | `GET /api/orders/changes` | authenticated | account | read | order changes |
 | `POST /api/me/email-change` | authenticated | account | mutating | account email change request |
 | `GET /api/orders/:orderId/timeline` | authenticated | account | read | Staff session: buyer timeline (order:read) |

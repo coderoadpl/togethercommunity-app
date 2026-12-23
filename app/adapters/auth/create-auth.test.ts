@@ -13,6 +13,7 @@ import { createEmailOutboxRepository, createPlatformAuthSendLog } from '#adapter
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createEmailSendRepository } from '#adapters/db/email-sends.js';
 import { dispatchEmailBatch } from '#core/server/index.js';
+import { SESSION_AUTHENTICATION_MAX_AGE_SECONDS } from '#core/server/session-authentication.js';
 import { InMemorySchedulerRunRepository } from '#core/server/testing/marketing-fakes.js';
 
 import {
@@ -20,6 +21,7 @@ import {
   baseRelyingPartyId,
   createAuth,
   createAuthPort,
+  createSessionAuthenticationReader,
   hostServedByBaseDomain,
   isPasskeyCeremonyPath,
   passkeyRelyingParty,
@@ -34,10 +36,12 @@ import {
   PASSKEY_SENSITIVE_PROOF_MAX_AGE_SECONDS,
   passwordResetOriginMatches,
   PASSWORD_RESET_TOKEN_EXPIRES_IN_SECONDS,
+  primarySignInFactor,
   RESET_PASSWORD_CONTEXT_MAX_ENTRIES,
 } from './create-auth.js';
 import { createTestPasskey } from './passkey-test-authenticator.js';
 import { totpCode } from './totp-test-helper.js';
+import { readSessionAuthentication } from './session-authentication.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 beforeAll(async () => {
@@ -1079,6 +1083,7 @@ const buildAuth = (options: {
   consentRequired?: boolean;
   recordedEmails?: string[];
   secureCookies?: boolean;
+  trackRecentAuthentication?: boolean;
   baseUrl?: string;
   baseDomain?: string;
   singleTenantMode?: boolean;
@@ -1129,6 +1134,7 @@ const buildAuth = (options: {
     trustedOrigins: options.trustedOrigins ??
       ['http://localhost:48730', 'http://studio.localhost:48730'],
     secureCookies: options.secureCookies ?? false,
+    trackRecentAuthentication: options.trackRecentAuthentication ?? false,
     isVerifiedCustomHost: async (host) =>
       (options.verifiedCustomHosts ?? []).includes(host),
     ...(options.isCustomAccountHost !== undefined ? { isCustomAccountHost: options.isCustomAccountHost }
@@ -1181,6 +1187,162 @@ const buildAuth = (options: {
     platformSendAttempts: () => platformSendAttempts,
   };
 };
+
+describe('recent authentication after-hooks during sign-in', () => {
+  it.each([
+    { factor: 'passkey', outcome: 'success', issues: true },
+    { factor: 'passkey', outcome: 'failed', issues: false },
+    { factor: 'passkey', outcome: 'malformed', issues: false },
+    { factor: 'passkey', outcome: 'mismatched session', issues: false },
+    { factor: 'totp', outcome: 'success', issues: true },
+    { factor: 'totp', outcome: 'failed', issues: false },
+    { factor: 'totp', outcome: 'malformed', issues: false },
+    { factor: 'totp', outcome: 'mismatched user', issues: false },
+  ])('$factor $outcome issues recent authentication: $issues', async ({ factor, outcome, issues }) => {
+    const { auth } = buildAuth({ trackRecentAuthentication: true, secureCookies: true });
+    const context = await auth.$context;
+    const account = await context.internalAdapter.createUser({
+      name: 'Example account', email: `${crypto.randomUUID()}@example.test`, emailVerified: true,
+    }, { method: 'admin' });
+    const session = await context.internalAdapter.createSession(account.id);
+    if (session === null) throw new Error('Missing new sign-in session');
+    const plugin: unknown = context.options.plugins?.find((candidate) => candidate.id === 'sensitive-passkey-management');
+    const hooks = typeof plugin === 'object' && plugin !== null ? Reflect.get(plugin, 'hooks') : undefined;
+    const after = typeof hooks === 'object' && hooks !== null ? Reflect.get(hooks, 'after') : undefined;
+    const hook = z.object({
+      matcher: z.function().args(z.object({ path: z.string() })).returns(z.boolean()),
+      handler: z.function().args(z.unknown()).returns(z.promise(z.unknown())),
+    }).parse(Array.isArray(after) ? after[1] : undefined);
+    const path = factor === 'passkey' ? '/passkey/verify-authentication' : '/two-factor/verify-totp';
+    const success = factor === 'passkey' ? { session: { id: session.id } } : { token: session.token, user: { id: account.id } };
+    const returned = outcome === 'success' ? success
+      : outcome === 'failed' ? { error: 'verification_failed' }
+        : outcome === 'mismatched session' ? { session: { id: 'other-session' } }
+          : outcome === 'mismatched user' ? { token: session.token, user: { id: 'other-user' } }
+            : factor === 'passkey' ? { session: { id: 42 } } : { token: '', user: { id: account.id } };
+    expect(hook.matcher({ path })).toBe(true);
+    const result = z.object({ headers: z.instanceof(Headers) }).parse(await hook.handler({
+      path,
+      headers: new Headers(),
+      context: { ...context, session: null, newSession: { session, user: account }, returned },
+      returnHeaders: true,
+    }));
+    const cookie = result.headers.getSetCookie().find((entry) => entry.startsWith('__Secure-better-auth.recent_authentication='));
+    expect(cookie !== undefined).toBe(issues);
+    if (cookie !== undefined) {
+      expect(/; HttpOnly(?:;|$)/u.test(cookie)).toBe(true);
+      expect(/; Secure(?:;|$)/u.test(cookie)).toBe(true);
+      expect(/; SameSite=Lax(?:;|$)/iu.test(cookie)).toBe(true);
+      expect(/;\s*Max-Age=900(?:;|$)/u.test(cookie)).toBe(true);
+      const proof = cookie.split(';')[0]?.split('=')[1];
+      expect(readSessionAuthentication({ id: session.id, createdAt: session.createdAt, twoFactorEnabled: true },
+        proof === undefined ? undefined : decodeURIComponent(proof), context.secret, new Date().toISOString())).not.toBeNull();
+    }
+  });
+});
+
+describe('recent authentication evidence from real authentication flows', () => {
+  const cookiesFrom = (...responses: Response[]) => responses.flatMap((response) => response.headers.getSetCookie())
+    .map((entry) => entry.split(';')[0] ?? '').filter((entry) => !entry.endsWith('=')).join('; ');
+  const recentProof = (response: Response) => response.headers.getSetCookie()
+    .find((entry) => entry.startsWith('better-auth.recent_authentication='));
+
+  it('refuses a sign-up session kept across email verification inside the freshness window', async () => {
+    const { auth, emails, flushEmails } = buildAuth({ trackRecentAuthentication: true });
+    const reader = createSessionAuthenticationReader(auth, { nowIso: () => new Date().toISOString() });
+    const email = `recent-sign-up-${crypto.randomUUID()}@together.dev`;
+    const signedUp = await signUp(auth, email);
+    expect(signedUp.status).toBe(200);
+    expect(recentProof(signedUp)).toBeUndefined();
+    const signUpCookie = cookiesFrom(signedUp);
+    await flushEmails();
+    const verificationUrl = (await emails.findByRecipient(normalizeEmail(email)))?.text.match(/https?:\/\/\S+/)?.[0] ?? '';
+    expect((await auth.handler(new Request(verificationUrl, { headers: { cookie: signUpCookie } }))).status).toBe(302);
+    const signUpHeaders = new Headers({ cookie: signUpCookie });
+    const kept = await auth.api.getSession({ headers: signUpHeaders });
+    expect(kept?.user.emailVerified).toBe(true);
+    expect(Date.now() - (kept?.session.createdAt.getTime() ?? 0)).toBeLessThan(SESSION_AUTHENTICATION_MAX_AGE_SECONDS * 1000);
+    expect(await reader.read(signUpHeaders, kept?.session.id ?? '')).toBeNull();
+
+    const signedIn = await auth.handler(new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json', origin: 'http://studio.localhost:48730',
+        'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
+      },
+      body: JSON.stringify({ email, password: SIGN_UP_PASSWORD }),
+    }));
+    expect(signedIn.status).toBe(200);
+    expect(recentProof(signedIn)).toBeDefined();
+    const signedInHeaders = new Headers({ cookie: cookiesFrom(signedIn) });
+    const current = await auth.api.getSession({ headers: signedInHeaders });
+    expect(await reader.read(signedInHeaders, current?.session.id ?? '')).toBe(current?.session.createdAt.toISOString());
+    const borrowedProof = new Headers({ cookie: `${signUpCookie}; ${cookiesFrom(signedIn).split('; ').filter((entry) => entry.startsWith('better-auth.recent_authentication=')).join('')}` });
+    expect(await reader.read(borrowedProof, kept?.session.id ?? '')).toBeNull();
+  });
+
+  it('writes no proof for a primary sign-in on an account with two-factor authentication', async () => {
+    const { auth, db } = buildAuth({ trackRecentAuthentication: true });
+    const email = `recent-two-factor-${crypto.randomUUID()}@together.dev`;
+    const signedUp = await signUp(auth, email);
+    const account = await auth.api.getSession({ headers: new Headers({ cookie: cookiesFrom(signedUp) }) });
+    const userId = account?.user.id ?? '';
+    await db.insert(twoFactor).values({
+      id: crypto.randomUUID(), userId, secret: 'recent-two-factor-secret', backupCodes: 'recent-two-factor-backup-codes',
+    });
+    await db.update(user).set({ emailVerified: true, twoFactorEnabled: true }).where(eq(user.id, userId));
+
+    const challenged = await auth.handler(new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json', origin: 'http://studio.localhost:48730',
+        'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
+      },
+      body: JSON.stringify({ email, password: SIGN_UP_PASSWORD }),
+    }));
+
+    expect(challenged.status).toBe(200);
+    expect(await challenged.json()).toMatchObject({ twoFactorRedirect: true });
+    expect(recentProof(challenged)).toBeUndefined();
+  });
+
+  it.each([
+    { twoFactorEnabled: true, issues: false },
+    { twoFactorEnabled: false, issues: true },
+  ])('the primary sign-in hook issues a proof for two-factor $twoFactorEnabled: $issues', async ({ twoFactorEnabled, issues }) => {
+    const { auth } = buildAuth({ trackRecentAuthentication: true });
+    const context = await auth.$context;
+    const account = await context.internalAdapter.createUser({
+      name: 'Example account', email: `${crypto.randomUUID()}@example.test`, emailVerified: true, twoFactorEnabled,
+    }, { method: 'admin' });
+    const session = await context.internalAdapter.createSession(account.id);
+    if (session === null) throw new Error('Missing new sign-in session');
+    const plugin: unknown = context.options.plugins?.find((candidate) => candidate.id === 'sensitive-passkey-management');
+    const hooks = typeof plugin === 'object' && plugin !== null ? Reflect.get(plugin, 'hooks') : undefined;
+    const after = typeof hooks === 'object' && hooks !== null ? Reflect.get(hooks, 'after') : undefined;
+    const hook = z.object({
+      matcher: z.function().args(z.object({ path: z.string() })).returns(z.boolean()),
+      handler: z.function().args(z.unknown()).returns(z.promise(z.unknown())),
+    }).parse(Array.isArray(after) ? after[2] : undefined);
+    expect(hook.matcher({ path: '/sign-in/email' })).toBe(true);
+
+    const result = z.object({ headers: z.instanceof(Headers) }).parse(await hook.handler({
+      path: '/sign-in/email',
+      headers: new Headers(),
+      context: { ...context, session: null, newSession: { session, user: { ...account, twoFactorEnabled } }, returned: { token: session.token } },
+      returnHeaders: true,
+    }));
+
+    expect(result.headers.getSetCookie().some((entry) => entry.startsWith('better-auth.recent_authentication='))).toBe(issues);
+  });
+
+  it.each([
+    ['/sign-in/email', 'password'], ['/magic-link/verify', 'magic_link'], ['/callback/:id', 'social'], ['/one-tap/callback', 'social'],
+    ['/sign-up/email', null], ['/verify-email', null], ['/two-factor/verify-backup-code', null], ['/get-session', null],
+  ] as const)('records %s as the qualifying factor %s', (path, factor) => {
+    expect(primarySignInFactor(path)).toBe(factor);
+  });
+});
 
 const googleIdToken = (picture: string): string =>
   `header.${Buffer.from(JSON.stringify({ picture })).toString('base64url')}.signature`;

@@ -7,7 +7,8 @@ import {
   BETTER_AUTH_PASSWORD_RESET_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
-import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 export type RouteHostClass = 'any' | 'checkout' | 'account' | 'platform';
 type Route = Pick<RouterRoute, 'method' | 'path'>;
@@ -18,7 +19,7 @@ const classify = (hostClass: RouteHostClass, routes: readonly Route[]): Entry[] 
 
 const preflight = (route: Route): Route => ({ method: 'OPTIONS', path: route.path });
 
-const ROUTE_HOST_CLASSES: readonly Entry[] = [
+export const ROUTE_HOST_CLASSES: readonly Entry[] = [
   ...classify('account', [
     preflight(API_ROUTES.authConfig),
     preflight(API_ROUTES.authResolve),
@@ -112,6 +113,20 @@ const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.signInClientCreate,
     API_ROUTES.signInClientRotateSecret,
     API_ROUTES.signInClientDisable,
+    API_ROUTES.signInClientActivationRequest,
+    API_ROUTES.signInClientActivationCheck,
+    API_ROUTES.platformSignInClientsPending,
+    API_ROUTES.platformSignInClientAttestHost,
+    API_ROUTES.platformSignInClientApprove,
+    API_ROUTES.platformSignInClientReject,
+    OAUTH2_ROUTES.discovery,
+    OAUTH2_ROUTES.jwks,
+    OAUTH2_ROUTES.authorize,
+    OAUTH2_ROUTES.consentRequest,
+    OAUTH2_ROUTES.consentDecision,
+    OAUTH2_ROUTES.token,
+    OAUTH2_ROUTES.userinfo,
+    OAUTH2_ROUTES.userinfoPost,
     API_ROUTES.orderChanges,
     API_ROUTES.accountEmailChangeRequest,
     API_ROUTES.orderTimeline,
@@ -620,7 +635,7 @@ export const routeHostClass = (method: string, path: string): RouteHostClass | u
 export const routeHostClassEntry = (route: Route): RouteHostClass | undefined =>
   ROUTE_HOST_CLASSES.find((entry) => entry.method === route.method && entry.path === route.path)?.hostClass;
 
-const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
+export const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
   API_ROUTES.platformDataReset,
   API_ROUTES.devSimulatePurchase,
   API_ROUTES.devMagicLink,
@@ -630,24 +645,68 @@ const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
   API_ROUTES.devSubscriptionSimulateFailure,
 ];
 
+export const ALL_METHOD_API_MOUNTS: readonly string[] = [
+  '/api/*',
+  API_PATHS.memberProductDownload,
+  API_PATHS.operatorTenantProvision,
+  API_PATHS.operatorErasureBackfill,
+  API_PATHS.operatorTenantReadiness,
+  API_PATHS.secretFingerprints,
+  API_PATHS.operatorOrganizationCreate,
+  API_PATHS.operatorOrganizationLimits,
+  API_PATHS.getPublicSurvey,
+  API_PATHS.submitSurvey,
+  API_PATHS.publicOffer,
+  API_PATHS.getPublicSalesLink,
+  API_PATHS.publicNavigation,
+  API_PATHS.publicSurfaces,
+  API_PATHS.publicCourseStructure,
+  API_PATHS.publicSpaceFeed,
+  API_PATHS.publicSpaceThread,
+  API_PATHS.publicSpaceEvents,
+  API_PATHS.publicSpaceEvent,
+  API_PATHS.studentLesson,
+  API_PATHS.studentLessonEditions,
+  API_PATHS.studentLessonEdition,
+  API_PATHS.publicPaymentConfig,
+  API_PATHS.publicCheckoutSessionStatus,
+  API_PATHS.couponCheckoutValidation,
+  API_PATHS.checkoutSession,
+  API_PATHS.authConfig,
+  API_PATHS.authResolve,
+];
+
 const routeKey = (route: Route): string => `${route.method} ${route.path}`;
+
+const isApiRoute = (route: Route): boolean => route.path.startsWith('/api/');
+
+const failWhenAny = (message: string, items: readonly string[]): void => {
+  if (items.length > 0) throw new Error(`${message}: ${items.join(', ')}`);
+};
 
 export const assertRouteHostClassCoverage = (
   routes: readonly Route[],
-  declared: readonly Route[] = ROUTE_HOST_CLASSES,
-  optional: readonly Route[] = ROUTES_REGISTERED_ONLY_WHEN_ENABLED,
+  {
+    declared = ROUTE_HOST_CLASSES,
+    optional = ROUTES_REGISTERED_ONLY_WHEN_ENABLED,
+    mounts = ALL_METHOD_API_MOUNTS,
+  }: { declared?: readonly Route[]; optional?: readonly Route[]; mounts?: readonly string[] } = {},
 ): void => {
+  const apiRoutes = routes.filter(isApiRoute);
+  const allMethod = apiRoutes.filter((route) => route.method === 'ALL');
+  const mountPaths = new Set(mounts);
+  failWhenAny('All-method API registrations outside the named mounts', allMethod
+    .filter((route) => !mountPaths.has(route.path))
+    .map(routeKey));
   const declaredKeys = new Set(declared.map(routeKey));
-  const missing = routes
-    .filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/'))
-    .filter((route) => !declaredKeys.has(routeKey(route)));
-  if (missing.length > 0) {
-    throw new Error(`API routes missing host class: ${missing.map(routeKey).join(', ')}`);
-  }
+  failWhenAny('API routes missing host class', apiRoutes
+    .filter((route) => route.method !== 'ALL' && !declaredKeys.has(routeKey(route)))
+    .map(routeKey));
   const registeredKeys = new Set(routes.map(routeKey));
   const optionalKeys = new Set(optional.map(routeKey));
-  const unregistered = declared.filter((entry) => !registeredKeys.has(routeKey(entry)) && !optionalKeys.has(routeKey(entry)));
-  if (unregistered.length > 0) {
-    throw new Error(`Host classes declared for unregistered API routes: ${unregistered.map(routeKey).join(', ')}`);
-  }
+  failWhenAny('Host classes declared for unregistered API routes', declared
+    .filter((entry) => !registeredKeys.has(routeKey(entry)) && !optionalKeys.has(routeKey(entry)))
+    .map(routeKey));
+  const allMethodPaths = new Set(allMethod.map((route) => route.path));
+  failWhenAny('Named all-method API mounts that are not registered', mounts.filter((path) => !allMethodPaths.has(path)));
 };

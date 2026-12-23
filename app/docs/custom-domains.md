@@ -1,7 +1,7 @@
 # Custom domains
 
 A workspace is always reachable at `<slug>.<APP_BASE_DOMAIN>`. A creator can
-additionally connect up to three of their own domains from
+additionally connect up to six of their own domains from
 **Panel → Settings → Addresses**. Only the workspace owner sees the controls;
 administrators can read the section but cannot change it.
 
@@ -157,8 +157,10 @@ assignments for up to 60 seconds. Read it from the command line with
 
 ## API on a public host
 
-A host whose surface set contains neither Studio nor the Member area is a
-public host. On a public host the API has no sign-in and no session:
+A verified custom domain whose surface set contains neither Studio nor the
+Member area is a public host. The platform subdomain and every host that is not
+a verified custom domain answer every API route whatever the surface map lists
+for them. On a public host the API has no sign-in and no session:
 
 - every path under `/api/auth/` and every account route answer `404` with the
   same body as a path that matches no route;
@@ -168,8 +170,9 @@ public host. On a public host the API has no sign-in and no session:
 - no response sets a cookie or a `set-auth-token` header.
 
 The public checkout routes, public reads, machine-key routes, provider webhooks
-and scheduler routes answer on every host. Direct sales-link checkout and the
-analytics consent decision answer only on hosts that serve Checkout. A
+and scheduler routes answer on every host. On a verified custom domain, direct
+sales-link checkout and the analytics consent decision answer only when its
+surface set contains Checkout. A
 workspace without surface assignments has no public host. Host classes follow
 the 60-second surface cache above. [API host classes](security.md#api-host-classes)
 describes the classes, the credentials and the failure behaviour.
@@ -431,7 +434,7 @@ writes it again.
 
 ## Limits
 
-- three custom domains per workspace;
+- six custom domains per workspace;
 - ten add attempts and sixty checks per workspace per hour;
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;

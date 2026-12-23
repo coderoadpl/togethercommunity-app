@@ -166,6 +166,10 @@ instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.
+The redirect edit capture waits until the dialog's course and lesson selects show
+a value and its anchor select shows the lesson heading option; the dialog opens
+before the course, module and lesson queries resolve, and a capture that fired
+earlier recorded empty selects and the raw stored anchor.
 The email integration story preserves the initial font-loading sequence used
 by its recorded tab-underline measurement through `preloadFonts: false`.
 The Meta settings capture fires a window resize and waits until the autosized

@@ -8664,6 +8664,23 @@ describe('API host classes across the hosts of a workspace', () => {
     expect(await settled(app.request(API_PATHS.me, { headers: { host: hosts.studio, cookie: sessionCookie } }))).toBe(pending);
     expect(findAnyByDomain).toHaveBeenCalledWith(hosts.studio);
   });
+
+  it('lets the public rate limiter answer an account route on a public host before the host class guard', async () => {
+    const magicLink = (rateLimitBuckets?: AppDeps['rateLimitBuckets']) => {
+      const base = deps({ domains: hostDomains, surfaceAssignments: overrides, ...(rateLimitBuckets === undefined ? {} : { rateLimitBuckets }) });
+      const handler = vi.fn(base.auth.handler);
+      const app = buildApp({ ...base, auth: { ...base.auth, handler } });
+      return { handler, request: () => send(app, hosts.storefront, 'POST', BETTER_AUTH_MAGIC_LINK_PATH, { email: 'buyer@example.test' }) };
+    };
+
+    const refused = magicLink({ claim: async () => false, purgeExpired: async () => 0 });
+    expect((await refused.request()).status).toBe(429);
+    expect(refused.handler).not.toHaveBeenCalled();
+
+    const admitted = magicLink();
+    expect((await admitted.request()).status).toBe(404);
+    expect(admitted.handler).not.toHaveBeenCalled();
+  });
 });
 
 describe('single-tenant mode', () => {

@@ -279,9 +279,15 @@ Furgonetka addresses on the canonical origin, which can be a custom domain, and
 scheduler calls on the deployment or cluster host. They authenticate with a
 signature, a path token or a secret, never with a session.
 
-The host class guard (`apps/server/src/host-class-guard.ts`) runs on every
-`/api/*` request after the unknown-route check and before the origin guard,
-impersonation, identity resolution and every handler. It resolves the workspace
+The host class guard (`apps/server/src/host-class-guard.ts`) decides every
+`/api/*` request that reaches it, before the origin guard, impersonation,
+identity resolution and every handler. Five checks are registered before it
+and run in this order: the sign-in provider boundary (`/api/oauth2/*` and the
+sign-in client routes), the shop management keys switch, the body-size limit,
+the public rate limiter and the unknown-route check. Their answers, for example
+the rate limiter's `429` or the body-size refusal, come first on every host, so
+the `404` of this section is the answer to a request those checks admit. It
+resolves the workspace
 from the `Host` header and the `x-tenant` header with the same function as
 every route (`resolveTenant`). A verified custom domain resolves from `Host`
 alone, so `x-tenant` cannot change its class. The guard never reads

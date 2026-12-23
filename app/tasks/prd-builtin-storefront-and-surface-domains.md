@@ -752,7 +752,13 @@ Every API route declares where it answers:
 | `any` | Every host of the workspace | Public reads (offer, navigation, payment config, sales links, image assets, surfaces), the public checkout routes (`/api/public/checkout/coupon`, `/session`, `/session-status`), health |
 | `checkout` | Hosts that serve Checkout | Direct sales-link checkout, test-mode token exchange (US-006), analytics consent |
 | `account` | Account hosts | Sign-in, every `session` and `auth` route |
-| `platform` | Every host (D12) | Provider webhooks, operator and scheduler routes |
+| `platform` | Every host (D12, proposed) | Provider webhooks, operator and scheduler routes |
+
+The `platform` row is D12, proposed by the pull request of backlog task T-10 and
+awaiting the owner's dated approval at the promotion to `main`. It replaces the rule
+that `platform` routes answer only on the platform host and the platform subdomain.
+Revert: "revert D12 → platform routes only on platform addresses", after reissuing
+provider webhook addresses on the platform subdomain.
 
 The public checkout routes stay in `any` because an external storefront calls them on
 the workspace address it already uses. Every address in their answers is built for the
@@ -992,8 +998,10 @@ and completion checks is in
 - D11. The backlog is a file next to this PRD, and tasks are not opened as GitHub issues
   (alternative: one issue per task). Why: feature plans in this repository live in
   `tasks/`; issues are used for defects and CI. Revert: "revert D11 → issues".
-- D12. `platform` routes answer on every host of the workspace, as today (alternative:
-  only the platform host and the platform subdomain). Why: ShipX and Furgonetka webhook
+- D12 (proposed by the pull request of backlog task T-10, awaiting the owner's dated
+  approval at the promotion to `main`; it replaces the rule that `platform` routes answer
+  only on the platform host and the platform subdomain). `platform` routes answer on
+  every host of the workspace, as today. Why: ShipX and Furgonetka webhook
   addresses are issued on the canonical origin, which can be a custom domain, and
   scheduler calls use the deployment or cluster host; these routes authenticate with a
   signature, a path token or a secret, never a session, and on a public host they run

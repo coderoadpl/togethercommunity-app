@@ -24,7 +24,7 @@ Before proposing or adding a shop or e-commerce feature, read
 
 Before building per-surface domains, host isolation or the built-in storefront,
 read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
-decisions D1–D12 of the
+decisions D1–D11 and the proposed D12 of the
 [PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
 separately deployed storefronts with the Phase 6 closure criterion, and the
 questions still open. The owner approves it on the pull request that promotes

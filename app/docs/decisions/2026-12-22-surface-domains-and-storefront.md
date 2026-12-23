@@ -6,7 +6,7 @@ review of the pull request that promotes this record to `main` approves it; the
 review date is the decision date. Passing checks, an AI PASS or a merge into an
 integration branch are not approval.**
 
-This record collects decisions D1–D12 of the
+This record collects decisions D1–D11 and the proposed D12 of the
 [PRD: Built-in storefront and per-surface domains](../../tasks/prd-builtin-storefront-and-surface-domains.md)
 (section 15) and the owner decisions of 2026-12-22 about retiring separately deployed
 storefronts. It is task T-01 of
@@ -314,8 +314,9 @@ Revert: "revert D11 → issues".
 ## D12. `platform` routes answer on every host of the workspace
 
 **Status.** Proposed by the pull request of backlog task T-10 (API host-class
-enforcement, PRD section 7.2). The owner confirms it with the approving review
-of the promotion to `main`, like every decision in this record.
+enforcement, PRD section 7.2) and awaiting the owner's dated approval at the
+promotion to `main`. It replaces the rule of PRD section 7.2 that `platform`
+routes answer only on the platform host and the platform subdomain.
 
 **Context.** Provider webhooks, operator routes and scheduler routes answer
 today on every host that reaches the server. ShipX and Furgonetka webhook

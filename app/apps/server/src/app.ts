@@ -15,6 +15,7 @@ import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
 import { isMarketingSignupSubmissionPath, requestBodyLimit } from './body-limits.js';
 import { trustedAuthRequest } from './auth-network.js';
+import { hostClassGuard } from './host-class-guard.js';
 import { applyOAuth2ResponseHeaders, checkOAuth2Boundary, isOAuth2Path } from './oauth2-routes.js';
 import { impersonationGuard } from './impersonation-guard.js';
 import { registerInternalRoutes } from './internal-app.js';
@@ -31,6 +32,7 @@ import { publicRateLimitMiddleware } from './public-rate-limit.js';
 import { respond } from './respond.js';
 import { requestOriginGuard } from './request-origin.js';
 import { assertRequestOriginCoverage } from './request-origin-policy.js';
+import { assertRouteHostClassCoverage } from './route-host-class.js';
 import { shopManagementKeysSwitchMiddleware } from './shop-machine-auth.js';
 import { registerSocialPreviewRoute } from './social-preview.js';
 import { registerTenantRedirects } from './tenant-redirects.js';
@@ -186,6 +188,7 @@ export const buildApp = (deps: AppDeps) => {
     }
     await next();
   });
+  app.use('/api/*', hostClassGuard(deps, (c) => respond(err(notFound(apiNotFoundMessage([], c.req.method, c.req.path))))));
   app.use(API_PATHS.memberProductDownload, memberDownloadNavigation);
   app.use('/api/*', requestOriginGuard(deps));
   app.use(API_PATHS.operatorTenantProvision, operatorTenantSecretGuard(deps.operatorSecret));
@@ -218,6 +221,7 @@ export const buildApp = (deps: AppDeps) => {
   registerSocialPreviewRoute(app, deps);
   assertPublicRouteManifest(app.routes.slice(socialRouteStart), PUBLIC_ROUTE_MANIFEST);
   assertRequestOriginCoverage(app.routes);
+  assertRouteHostClassCoverage(app.routes);
 
   return app;
 };

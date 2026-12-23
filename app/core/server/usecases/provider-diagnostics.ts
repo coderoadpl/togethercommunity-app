@@ -21,11 +21,13 @@ import type {
   TenantRepository,
   TransactionalEmailSender,
 } from '../ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { resolveSurfaceOrigin, type SurfaceOriginDeps } from '../surface-origin.js';
+import type { TenantUrlDeps } from '../tenant-url.js';
 import { authorizeTenant } from '../authorize.js';
 import { resolveTenantTransactionalTransport } from './layered-transactional-email.js';
 
-export interface TestIntegrationDeps extends TenantOriginDeps {
+export interface TestIntegrationDeps extends TenantUrlDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   corsOrigins?: string[] | undefined;
   email: EmailPort;
   emailSender: TransactionalEmailSender;
@@ -85,7 +87,7 @@ const testPayment = async (
   deps: TestIntegrationDeps,
 ): Promise<Result<ProviderDiagnostic, AppError>> => {
   const settings = await deps.tenants.findSettings(tenantId);
-  const origin = await resolveTenantOrigin({ id: tenantId, slug: ctx.identity.tenantSlug }, deps);
+  const origin = await resolveSurfaceOrigin({ id: tenantId, slug: ctx.identity.tenantSlug }, 'checkout', deps.surfaceOrigins);
   const checkoutBranding = settings === null ? undefined : resolveCheckoutBranding(settings, origin);
   return deps.payment.test({
     tenantId,

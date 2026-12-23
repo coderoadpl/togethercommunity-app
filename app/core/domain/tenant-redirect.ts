@@ -107,6 +107,7 @@ const RESERVED_REDIRECT_ROOTS = [
   'cart',
   'checkout',
   'community',
+  'confirm-email-change',
   'forgot-password',
   'login',
   'messages',

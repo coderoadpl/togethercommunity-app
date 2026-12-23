@@ -1,6 +1,7 @@
 import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { LanguageProvider } from '../../../i18n/index.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -86,5 +87,47 @@ describe('FurgonetkaSettingsCard inheritance UI', () => {
     const alert = await screen.findByTestId('furgonetka-inherited-notice');
     expect(alert).toHaveTextContent(/suspended/i);
     expect(screen.getByRole('button', { name: 'Save map key' })).toBeDisabled();
+  });
+});
+
+describe('FurgonetkaSettingsCard surface origins', () => {
+  it('asks for a new registration after Studio moved and saves the map key for the Checkout origin', async () => {
+    let savedOrigin: unknown = null;
+    server.use(
+      http.get('*/api/integrations/furgonetka', () =>
+        HttpResponse.json({
+          ok: true,
+          data: {
+            source: 'workspace',
+            redirectUri: 'https://studio.example.org/api/integrations/furgonetka/oauth/callback',
+            checkoutOrigin: 'https://checkout.example.org',
+            slots: {
+              sandbox: { status: 'not_configured', clientId: null, clientSecret: null, companyId: null, defaults: null, map: null },
+              production: {
+                status: 'connected', clientId: '••••1234', clientSecret: '••••5678', companyId: 4201, defaults: null,
+                registration: 'renew_required',
+                map: { origin: 'https://shop.example.org', status: 'origin_changed', managed: false },
+              },
+            },
+          },
+        })),
+      http.post('*/api/integrations/furgonetka/configure', async ({ request }) => {
+        const body: unknown = await request.json();
+        savedOrigin = typeof body === 'object' && body !== null && 'map' in body
+          && typeof body.map === 'object' && body.map !== null && 'origin' in body.map ? body.map.origin : null;
+        return HttpResponse.json({
+          ok: true,
+          data: { status: 'connected', clientId: '••••1234', clientSecret: '••••5678', companyId: 4201, defaults: null, map: null },
+        });
+      }),
+    );
+
+    renderCard();
+
+    expect(await screen.findByTestId('furgonetka-production-registration')).toHaveTextContent('Studio moved to a new address');
+    expect(screen.getByText(/checkout moved to a new address/i)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/map key/i), 'example-map-key');
+    await userEvent.click(screen.getByRole('button', { name: 'Save map key' }));
+    await vi.waitFor(() => expect(savedOrigin).toBe('https://checkout.example.org'));
   });
 });

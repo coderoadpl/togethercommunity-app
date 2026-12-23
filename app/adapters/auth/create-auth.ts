@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { passkey } from '@better-auth/passkey';
 import { BASE_ERROR_CODES, betterAuth, type AuthContext, type DBAdapterInstance, type DBTransactionAdapter } from 'better-auth';
 import {
@@ -22,6 +24,7 @@ import {
   magicLink as renderMagicLink,
   normalizeEmail,
   PASSWORD_MIN_LENGTH,
+  prerenderedTransactionalPayload,
   resetPassword as renderResetPassword,
   verifyEmail as renderVerifyEmail,
   type AppError,
@@ -31,7 +34,7 @@ import {
   type RedactedAuthEmailKind,
   type Result,
 } from '#core/domain/index.js';
-import type { AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
+import type { AccountEmailChangeAuthPort, AuthPort, Clock, EmailOutboxRepository, IdGenerator, PlatformAuthSendLog, TransactionalEmailSender } from '#core/server/index.js';
 import { safeErrorMessage, safeLogMessage, serializeErrorChain } from '#core/server/log-safety.js';
 import { authUserColumns, rateLimit } from '#adapters/db/auth-schema.js';
 import type { Db } from '#adapters/db/client.js';
@@ -228,6 +231,7 @@ export interface AuthSettings {
   logger?: { warn(message: string): void };
   /** Resolves whether a request host is a tenant's verified custom domain. */
   isVerifiedCustomHost?(host: string): Promise<boolean>;
+  isCustomAccountHost?(host: string): Promise<boolean>;
   validateSignUpConsent?(input: {
     request: Request;
     accepted: boolean | undefined;
@@ -482,47 +486,185 @@ const verifiedCustomHost = async (settings: AuthSettings, host: string | null): 
   return (await settings.isVerifiedCustomHost(host)) ? host : null;
 };
 
-/**
- * Better Auth freezes the cookie domain and the passkey relying party into the
- * instance it is constructed with, so both are re-derived here from the host that
- * is actually being served: a verified custom domain is its own cookie world and
- * relying party, every other host keeps the base-domain scope. Better Auth hands
- * each dispatch its own copy of the auth context, so replacing these fields in a
- * before hook stays confined to the request being served.
- */
-const hostScopedCredentials = (settings: AuthSettings) => {
+const customAccountHost = async (settings: AuthSettings, host: string | null): Promise<string | null> => {
+  const customHost = await verifiedCustomHost(settings, host);
+  if (customHost === null || settings.isCustomAccountHost === undefined) return null;
+  return (await settings.isCustomAccountHost(customHost)) ? customHost : null;
+};
+
+const exactOrigin = (entry: string): URL | null => {
+  if (entry.includes('*')) return null;
+  try {
+    const url = new URL(entry);
+    return url.origin === entry ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+const withinRelyingParty = (hostname: string, rpId: string): boolean =>
+  hostname === rpId || hostname.endsWith(`.${rpId}`);
+
+const servingSubdomainOrigin = (routing: HostRouting, host: string, trustedOrigins: readonly string[]): string | null => {
+  if (host.length <= routing.baseDomain.length + 1 || !hostServedByBaseDomain(host, routing.baseDomain)) return null;
+  const url = new URL(routing.baseUrl);
+  url.hostname = host;
+  const wildcard = `${url.protocol}//*.${routing.baseDomain}${url.port ? `:${url.port}` : ''}`;
+  if (url.hostname !== host || !trustedOrigins.includes(wildcard) || trustedOrigins.includes(url.origin)) return null;
+  return url.origin;
+};
+
+export interface PasskeyRelyingParty {
+  rpId: string;
+  trustedOrigins: string[];
+  expectedServerOrigin?: string;
+}
+
+const passkeyRelyingPartyId = (routing: HostRouting, host: string | null, customAccountHost: string | null): string | null => {
+  if (customAccountHost !== null) return customAccountHost;
+  const sharedHost = host === null
+    || hostServedByBaseDomain(host, routing.baseDomain)
+    || host === new URL(routing.baseUrl).hostname;
+  return sharedHost ? baseRelyingPartyId(routing) : null;
+};
+
+export const passkeyRelyingParty = (input: {
+  routing: HostRouting;
+  host: string | null;
+  customAccountHost: string | null;
+  trustedOrigins: readonly string[];
+}): PasskeyRelyingParty | null => {
+  const { routing, host, customAccountHost: customHost, trustedOrigins } = input;
+  const rpId = passkeyRelyingPartyId(routing, host, customHost);
+  if (rpId === null) return null;
+  if (customHost !== null) {
+    const origins = trustedOrigins.filter((entry) => exactOrigin(entry)?.hostname === customHost);
+    const expectedServerOrigin = origins.find((origin) => origin === `https://${customHost}`) ?? origins[0];
+    return expectedServerOrigin === undefined ? null : { rpId, trustedOrigins: origins, expectedServerOrigin };
+  }
+  const origins = trustedOrigins.filter((entry) => {
+    const url = exactOrigin(entry);
+    return url === null || withinRelyingParty(url.hostname, rpId);
+  });
+  const serving = host === null ? null : servingSubdomainOrigin(routing, host, trustedOrigins);
+  return { rpId, trustedOrigins: serving === null ? origins : [...origins, serving] };
+};
+
+const passkeyListPath = '/passkey/list-user-passkeys';
+
+const relyingPartyScopedPaths = new Set([...passkeyCeremonyPaths, passkeyListPath]);
+
+const passkeyScopeSchema = z.object({ id: z.string(), rpId: z.string().nullish() });
+
+const recordedRelyingParty = (row: unknown): { id: string; rpId: string | null } | null => {
+  const parsed = passkeyScopeSchema.safeParse(row);
+  return parsed.success ? { id: parsed.data.id, rpId: parsed.data.rpId ?? null } : null;
+};
+
+const usableUnder = (row: unknown, rpId: string): boolean => {
+  const recorded = recordedRelyingParty(row)?.rpId ?? null;
+  return recorded === null || recorded === rpId;
+};
+
+const passkeyIdOf = (where: readonly { field: string; value: unknown }[]): string | null => {
+  const [condition] = where;
+  return where.length === 1 && condition?.field === 'id' && typeof condition.value === 'string' ? condition.value : null;
+};
+
+const scopePasskeysToRelyingParty = (context: Pick<AuthContext, 'adapter'>, rpId: string): void => {
+  const adapter = context.adapter;
+  const unrecorded = new Set<string>();
+  context.adapter = {
+    ...adapter,
+    findMany: async <T>(input: Parameters<typeof adapter.findMany>[0]): Promise<T[]> => {
+      const rows = await adapter.findMany<T>(input);
+      return input.model === 'passkey' ? rows.filter((row) => usableUnder(row, rpId)) : rows;
+    },
+    findOne: async <T>(input: Parameters<typeof adapter.findOne>[0]): Promise<T | null> => {
+      const row = await adapter.findOne<T>(input);
+      if (input.model !== 'passkey' || row === null) return row;
+      if (!usableUnder(row, rpId)) return null;
+      const recorded = recordedRelyingParty(row);
+      if (recorded !== null && recorded.rpId === null) unrecorded.add(recorded.id);
+      return row;
+    },
+    update: async <T>(input: Parameters<typeof adapter.update>[0]): Promise<T | null> => {
+      const id = input.model === 'passkey' ? passkeyIdOf(input.where) : null;
+      const recording = id !== null && unrecorded.has(id);
+      return adapter.update<T>(recording ? { ...input, update: { ...input.update, rpId } } : input);
+    },
+  };
+};
+
+const passkeyHostRefused = () => APIError.from('FORBIDDEN', {
+  code: 'PASSKEY_UNAVAILABLE_ON_HOST',
+  message: 'Passkeys are not available on this address',
+});
+
+const adaptersRecordingRelyingParty = new WeakSet<DBTransactionAdapter>();
+
+const recordRelyingPartyOnCreate = (adapter: DBTransactionAdapter, relyingPartyOfRequest: () => string): void => {
+  if (adaptersRecordingRelyingParty.has(adapter)) return;
+  adaptersRecordingRelyingParty.add(adapter);
+  const { create } = adapter;
+  adapter.create = async (input) => create(
+    input.model === 'passkey' ? { ...input, data: { ...input.data, rpId: relyingPartyOfRequest() } } : input,
+  );
+};
+
+const passkeysCreatedUnderRelyingParty = (
+  factory: DBAdapterInstance,
+  relyingPartyOfRequest: () => string,
+): DBAdapterInstance => (options) => {
+  const adapter = factory(options);
+  recordRelyingPartyOnCreate(adapter, relyingPartyOfRequest);
+  const { transaction } = adapter;
+  adapter.transaction = async <R>(callback: (trx: DBTransactionAdapter) => Promise<R>): Promise<R> =>
+    transaction(async (trx) => {
+      recordRelyingPartyOnCreate(trx, relyingPartyOfRequest);
+      return callback(trx);
+    });
+  return adapter;
+};
+
+// Better Auth freezes the cookie domain and the passkey relying party into the instance
+// and hands each dispatch its own copy of the auth context, so a before hook re-derives both per request.
+const hostScopedCredentials = (settings: AuthSettings, bindRequestToRelyingParty: (rpId: string) => void) => {
   const routing = {
     baseUrl: settings.baseUrl,
     baseDomain: settings.baseDomain,
     singleTenantMode: settings.singleTenantMode,
   };
-  const fallbackRelyingParty = baseRelyingPartyId(routing);
   return {
     id: 'host-scoped-credentials',
+    schema: {
+      passkey: { fields: { rpId: { type: 'string' as const, required: false, input: false } } },
+    },
     hooks: {
       before: [{
         matcher: () => true,
         handler: createAuthMiddleware(async (ctx) => {
           const host = authRequestHost(ctx);
           const customHost = await verifiedCustomHost(settings, host);
-          const ceremony = isPasskeyCeremonyPath(ctx.path);
-          if (customHost === null && !ceremony) return;
-          if (ceremony && ctx.request && customHost === null && host !== null
-            && host.length > routing.baseDomain.length + 1 && hostServedByBaseDomain(host, routing.baseDomain)) {
-            const url = new URL(routing.baseUrl);
-            url.hostname = host;
-            const wildcard = `${url.protocol}//*.${routing.baseDomain}${url.port ? `:${url.port}` : ''}`;
-            const origins = ctx.context.trustedOrigins;
-            if (url.hostname === host && origins.includes(wildcard) && !origins.includes(url.origin)) {
-              ctx.context.trustedOrigins = [...origins, url.origin];
+          if (customHost !== null) ctx.context.options = withoutSharedCookieDomain(ctx.context.options);
+          if (relyingPartyScopedPaths.has(ctx.path ?? '')) {
+            const relyingParty = passkeyRelyingParty({
+              routing,
+              host,
+              customAccountHost: await customAccountHost(settings, host),
+              trustedOrigins: ctx.context.trustedOrigins,
+            });
+            if (relyingParty === null) throw passkeyHostRefused();
+            scopePasskeysToRelyingParty(ctx.context, relyingParty.rpId);
+            bindRequestToRelyingParty(relyingParty.rpId);
+            if (isPasskeyCeremonyPath(ctx.path)) {
+              ctx.context.trustedOrigins = relyingParty.trustedOrigins;
+              ctx.context.options = { ...ctx.context.options, baseURL: `https://${relyingParty.rpId}` };
+              if (relyingParty.expectedServerOrigin !== undefined) {
+                ctx.context.baseURL = `${relyingParty.expectedServerOrigin}${new URL(ctx.context.baseURL).pathname}`;
+              }
             }
           }
-          const scoped = customHost === null
-            ? ctx.context.options
-            : withoutSharedCookieDomain(ctx.context.options);
-          ctx.context.options = ceremony
-            ? { ...scoped, baseURL: `https://${customHost ?? fallbackRelyingParty}` }
-            : scoped;
           if (customHost === null) return;
           ctx.context.authCookies = getCookies(ctx.context.options);
           ctx.context.createAuthCookie = createCookieGetter(ctx.context.options);
@@ -1011,9 +1153,23 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
   const capturedLinks = new Map<string, { url: string; token: string }>();
   const authEmails = createAuthEmailSender(settings);
   const cookieDomain = sharedCookieDomain(settings);
+  // The passkey plugin inserts through Better Auth's per-request adapter store, which never sees the scoped context adapter.
+  const requestRelyingParty = new AsyncLocalStorage<{ rpId: string | null }>();
+  const relyingPartyOfRequest = (): string => {
+    const rpId = requestRelyingParty.getStore()?.rpId ?? null;
+    if (rpId === null) throw passkeyHostRefused();
+    return rpId;
+  };
+  const bindRequestToRelyingParty = (rpId: string): void => {
+    const scope = requestRelyingParty.getStore();
+    if (scope !== undefined) scope.rpId = rpId;
+  };
 
   const auth = betterAuth({
-    database: settings.captureSignInBinding === undefined ? drizzleAdapter(db, { provider: 'pg' }) : signInObservationAdapter(db, joinedReader),
+    database: passkeysCreatedUnderRelyingParty(
+      settings.captureSignInBinding === undefined ? drizzleAdapter(db, { provider: 'pg' }) : signInObservationAdapter(db, joinedReader),
+      relyingPartyOfRequest,
+    ),
     secret: settings.secret,
     baseURL: settings.baseUrl,
     trustedOrigins: settings.trustedOrigins,
@@ -1221,7 +1377,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       : {}),
     plugins: [
       ...(settings.google ? [oneTap()] : []),
-      hostScopedCredentials(settings),
+      hostScopedCredentials(settings, bindRequestToRelyingParty),
       passwordSessionGuard(db),
       magicLinkMailboxProof(db, settings),
       bearer(),
@@ -1374,7 +1530,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
   return {
     ...auth,
     handler: async (request: Request): Promise<Response> => {
-      const response = await auth.handler(request);
+      const response = await requestRelyingParty.run({ rpId: null }, () => auth.handler(request));
       return withoutBrowserSessionToken(request, response, sessionCookieName);
     },
     setMagicLinkDeliveryContext: (email: string, context: MagicLinkDeliveryContext) => {
@@ -1401,6 +1557,15 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       capturedLinks.delete(normalizedEmail);
       return captured;
     },
+    sendAccountEmailChangeLink: (input: { tenantId: string; userId: string; to: string; message: EmailMessage }) =>
+      authEmails.send({
+        tenantId: input.tenantId,
+        authUserId: input.userId,
+        to: normalizeEmail(input.to),
+        kind: 'auth-email-verification',
+        message: input.message,
+        outboxPayload: prerenderedTransactionalPayload(input.message),
+      }),
     flushAuthEmails: () => authEmails.drain(),
   };
 };
@@ -1408,6 +1573,17 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
 export type Auth = ReturnType<typeof createAuth>;
 
 const nameFromEmail = (email: string): string => email.split('@')[0] ?? email;
+
+export const createAccountEmailChangeAuthPort = (auth: Auth): AccountEmailChangeAuthPort => ({
+  verifyPassword: async (userId, password) => {
+    const context = await auth.$context;
+    const accounts = await context.internalAdapter.findAccounts(userId);
+    const hash = accounts.find((row) => row.providerId === 'credential')?.password ?? null;
+    if (hash === null) return 'no_password';
+    return await context.password.verify({ hash, password }) ? 'verified' : 'invalid';
+  },
+  sendEmailChangeLink: (input) => auth.sendAccountEmailChangeLink(input),
+});
 
 /**
  * AuthPort implementation: the only place the core's identity touches Better Auth.

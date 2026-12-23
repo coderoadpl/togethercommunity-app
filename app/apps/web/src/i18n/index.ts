@@ -1,4 +1,10 @@
-export { LanguageProvider, languageOptions, useLanguage, useTranslations } from './language.js';
+export {
+  LanguageProvider,
+  languageOptions,
+  preloadDictionaries,
+  useLanguage,
+  useTranslations,
+} from './language.js';
 export {
   adoptionRefusalOf,
   errorCodeOf,
@@ -10,6 +16,7 @@ export {
   localizeInvoiceError,
   localizePanelError,
   providerCodeOf,
+  reasonOf,
   rejectedCorsOriginOf,
   retryAfterSecondsOf,
   serverMessageOf,

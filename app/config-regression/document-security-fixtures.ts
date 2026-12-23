@@ -1,11 +1,14 @@
 import { HOSTED_CART_PATH } from '#core/domain/index.js';
 
 export const geowidget = 'https://geowidget.inpost.pl';
+export const stripeOrigins = ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com', 'https://api.stripe.com'];
 export const baseline = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 export const extended = baseline.replace("script-src 'self'", "script-src 'self' https://www.googletagmanager.com/gtag/ https://connect.facebook.net");
 export const checkoutForm = baseline
-  .replace("script-src 'self'", `script-src 'self' ${geowidget}`)
-  .replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'unsafe-inline' ${geowidget}`);
+  .replace("script-src 'self'", `script-src 'self' ${geowidget} https://js.stripe.com https://*.js.stripe.com`)
+  .replace("style-src 'self' 'unsafe-inline'", `style-src 'self' 'unsafe-inline' ${geowidget}`)
+  .replace("connect-src 'self' https:", "connect-src 'self' https: https://api.stripe.com")
+  .replace('frame-src https:', 'frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com');
 export const securityHeaders = (policy: string) => [
   { key: 'Content-Security-Policy', value: policy },
   { key: 'X-Content-Type-Options', value: 'nosniff' },

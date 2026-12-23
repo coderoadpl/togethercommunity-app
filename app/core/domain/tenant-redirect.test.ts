@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { EMAIL_CHANGE_CONFIRM_PATH } from './account-email-change.js';
 import { MEMBER_ROUTE_PATHS } from './member-routes.js';
 import {
   isReservedRedirectPath,
@@ -12,7 +13,7 @@ import {
 const spaRoutePaths = (): string[] => {
   const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'main.tsx'), 'utf8');
   const literals = [...source.matchAll(/path: '([^']+)'/g)].map(([, path]) => path ?? '');
-  return [...literals, ...Object.values(MEMBER_ROUTE_PATHS)].filter((path) => path.startsWith('/'));
+  return [...literals, ...Object.values(MEMBER_ROUTE_PATHS), EMAIL_CHANGE_CONFIRM_PATH].filter((path) => path.startsWith('/'));
 };
 
 describe('normalizeRedirectPath', () => {

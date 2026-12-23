@@ -19,6 +19,8 @@ import type {
 import type {
   MarkLessonEditionInput, UnmarkLessonEditionInput,
   AccountSessionRevokeInput,
+  AccountEmailChangeConfirmInput,
+  AccountEmailChangeRequestInput,
   CourseCreateInput,
   ApiKeyCreateInput,
   ApiKeyImportAuditQuery,
@@ -26,6 +28,7 @@ import type {
   AuthResolveRequest,
   CheckoutCartSessionRequest,
   CheckoutSessionRequest,
+  CheckoutInlineRetireRequest,
   ContentVersionRestoreInput,
   CouponCartCheckoutValidationRequest,
   CouponCheckoutValidationRequest,
@@ -739,6 +742,13 @@ export const createCheckoutSessionMutation = (api: ApiClient) =>
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
   });
 
+export const retireInlineCheckoutMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-session', 'inline-retire'] as const,
+    call: (input: CheckoutInlineRetireRequest) => api.retireInlineCheckout(input),
+    retry: false,
+  });
+
 export const lookupCheckoutBillingMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['checkout-billing-lookup'] as const,
@@ -1151,6 +1161,18 @@ export const revokeOtherAccountSessionsMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...accountSessionsKey, 'revoke-others'],
     call: () => api.revokeOtherAccountSessions(),
+  });
+
+export const requestAccountEmailChangeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['account-email-change', 'request'],
+    call: (input: AccountEmailChangeRequestInput) => api.requestAccountEmailChange(input),
+  });
+
+export const confirmAccountEmailChangeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['account-email-change', 'confirm'],
+    call: (input: AccountEmailChangeConfirmInput) => api.confirmAccountEmailChange(input),
   });
 
 export const myErasureRequestQuery = (api: ApiClient) =>

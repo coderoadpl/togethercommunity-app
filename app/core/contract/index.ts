@@ -27,6 +27,7 @@ export * from './organizations.js';
 export * from './sign-in-clients.js';
 export * from './surveys.js';
 export * from './list-layouts.js';
+export * from './push-devices.js';
 export * from './sales-links.js';
 export * from './order-verification.js';
 export * from './order-fulfilment.js';

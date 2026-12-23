@@ -17,17 +17,59 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
-Passkey registration and sign-in accept the configured platform origin and
-origins trusted explicitly for the request. On a host one label under the base
-domain, they also accept that host's own origin at the configured scheme and
-port when an existing workspace wildcard already covers it. A wildcard does
-not make other workspace origins eligible for that ceremony. The added entry
-comes from the host of the request being served, not the `Origin` header or the
-origin the credential reports. A verified custom domain's own origin is trusted
-explicitly; no workspace origin is synthesized for that request. WebAuthn
-verifies the relying-party ID as well as the origin, so a credential for the
-shared base-domain relying party cannot be used for a custom domain's relying
-party, or the other way around.
+The relying party of a passkey request comes from the host of the request
+being served, never from a client value. The platform host and hosts one label
+under the base domain get the shared base-domain relying party by the
+base-domain rule. Any other host gets a relying party only when the workspace
+domain lookup resolves it to a verified custom domain of an active workspace;
+that domain is then its own relying party. The server caches the lookup result
+per host for up to five seconds, so removing a domain or suspending its
+workspace reaches passkey requests within that window. A ceremony on a custom
+domain also needs that domain's own origin in the trusted-origin list, which
+the server caches separately for up to 60 seconds, so a newly verified domain
+can stay unavailable for passkeys for up to a minute. Any
+other host — a pending or failing domain, a domain of an inactive workspace, a
+deeper subdomain or an unrelated host — gets no relying party: the passkey
+registration and sign-in ceremonies and the passkey list answer `403` with
+`PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
+a relying party; they act on one of the signed-in member's own passkeys by its
+ID on any host.
+
+Passkey registration and sign-in check the origin together with the relying
+party. On the shared relying party they accept the configured platform origin
+and origins trusted explicitly for the request that fall inside the base
+domain. On a host one label under the base domain, they also accept that host's
+own origin at the configured scheme and port when an existing workspace
+wildcard already covers it. A wildcard does not make other workspace origins
+eligible for that ceremony. The added entry comes from the host of the request
+being served, not the `Origin` header or the origin the credential reports. On
+a custom domain only that domain's own trusted origin is accepted; the platform
+origin and other workspace origins are not. This narrowing applies only to the
+origins a passkey ceremony expects in the credential; the general origin check
+of auth requests uses the unchanged trusted-origin list on every route.
+
+Each passkey records the relying party it was registered under (`rp_id`).
+Registration excludes, and sign-in and the passkey list offer, only passkeys
+of the current relying party, and a sign-in that presents a passkey of another
+relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
+Passkeys registered before the column existed have no recorded relying party;
+WebAuthn still binds each of them to the relying party it was created for, and
+its first successful sign-in records that relying party. No existing passkey
+is invalidated. A new passkey is stored with its relying party in the same
+insert that creates it; a registration whose request has no relying party
+stores nothing.
+
+When a custom domain is removed, stops being verified or its workspace becomes
+inactive, the passkeys registered under it keep that relying party. They no
+longer appear in any Security panel, because the list shows only passkeys of
+the relying party being served, so a member cannot delete them in the
+interface. They cannot sign anyone in while no host has that relying party, and
+they work again if the same domain becomes a verified account host again.
+That can happen under a different workspace, because a removed domain can be
+added and verified by another workspace: the passkeys bound to it then sign in
+the accounts that hold them on that workspace's host again.
+Deleting them from another address is tracked in
+[backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
@@ -400,6 +442,20 @@ For the InPost map no other directive changes: `connect-src` and
 unchanged. Enabling the Furgonetka provider does not add any CSP source or
 serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
 codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
+The same three checkout form document kinds also allow Stripe.js for the
+inline payment form (owner decision 2026-12-22): `https://js.stripe.com` and
+`https://*.js.stripe.com` in `script-src`, `https://api.stripe.com` in
+`connect-src`, and `https://js.stripe.com`, `https://*.js.stripe.com` and
+`https://hooks.stripe.com` in `frame-src`. The server middleware, the static
+hosting headers and the generated edge routes list these origins only for those
+documents; success, sign-in, member and Studio documents never list them, which
+the configuration regression tests assert. The origins are listed in every
+environment, independent of the flag, so production checkout form documents
+carry them even though the form stays off there. The page requests Stripe.js only
+when the deployment enables the inline form (`STRIPE_ELEMENTS_ENABLED`, refused
+in production), the workspace has a verified publishable key and the buyer has
+submitted a payable order; once requested, leaving the document becomes a full
+document navigation. See [the inline payment form](payments.md#inline-payment-form).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
@@ -459,6 +515,107 @@ navigation. The accepted session exposure is platform-wide, because the base-dom
 session cookie is valid on every workspace subdomain. Every other document
 keeps the same-origin script policy, except the checkout form documents, which
 also list the InPost parcel locker map origin as described above.
+
+## Self-service e-mail change
+
+A signed-in account changes its own sign-in address in two steps. The request
+(`POST /api/me/email-change`, capability `account:email:self-change`) is open
+only to the account's own real session: impersonation and machine actors are
+refused, and so is an account without a password, because the only proof of
+the current credential the platform can check again is the password, which the
+request checks against the stored credential with the same verifier as
+password sign-in. Passwordless
+accounts set a password first. A second factor is not asked for, so a stolen
+password alone is enough to start a change; the confirmation link still has to
+be opened from the new inbox.
+
+The request answers the same way whether or not the new address already
+belongs to another account. For a taken address nothing is stored and no mail
+is sent, so no usable link exists; the remaining signal is the difference in
+work done, which is small but not padded. The current address and malformed
+addresses fail validation. A new request deletes every earlier pending request
+of the account.
+
+The link carries 32 bytes from the platform's cryptographically secure random
+source, encoded in the URL fragment (`/confirm-email-change#token=…`), so the
+token is not sent to the server on the page load, is not written to access
+logs and does not leak through the `Referer` header. Only its SHA-256 digest is
+stored, in `account_email_change_requests`, together with the account, the
+workspace the request came from, the normalized new address and an expiry 30
+minutes after the request. An expired request that nobody used is kept for one
+more day, so the first use of its link in that day reads as expired rather than
+invalid. That first use deletes the request, so any later use reads as invalid.
+The run that purges expired rate-limit windows deletes the unused ones after
+that day. The lookup is an equality match on the digest
+through a unique index, never a comparison of the token itself. The link origin
+is computed from the workspace's canonical origin like the other
+authentication links (see [Account and delivery boundaries](#account-and-delivery-boundaries));
+nothing in the request chooses it, and the flow never redirects.
+
+Opening the link shows a confirmation page that only reads the fragment and
+removes it from the address bar and history; the change happens when the page
+sends `POST /api/public/account/email-change/confirm`. That route needs no
+session, because the link may be opened in another browser, and is bound
+instead to the workspace resolved from the request host: a token issued in one
+workspace is refused on another, before anything is consumed, and still works
+on its own workspace. It is classified `auth:use`, uses the
+`optional-session` origin policy and the public write limits per client
+address and per workspace. `confirm-email-change` is a reserved redirect root, so a
+workspace redirect row cannot shadow the page.
+
+The confirmation runs in one transaction. It first takes the tenant erasure
+lock of the confirming workspace, which member removal in that workspace also
+takes first, so the two run one after the other there. It then deletes the
+request row, so a token works at most once, and refuses an expired one. The
+delete matches the token digest and the confirming workspace together, so a
+request of another workspace is not matched and stays pending. It then
+locks every member row of the account in all workspaces, in `tenant_id, id`
+order, and only then the account row. Member removal in another workspace holds
+that workspace's erasure lock, not this one, and locks its member row before
+the account row. The matching member-then-account order means the two can wait
+on a row lock but never in opposite orders, so they cannot deadlock. Member
+rows of other workspaces are therefore written under their row locks, not under
+those workspaces' erasure locks. With the rows locked, the confirmation checks
+again that no other account holds the new address (the unique index on the
+address is the final guard), writes the new address marked as verified,
+rotates the account's sign-in incarnation, copies the address into the
+account's live memberships, deletes its member sign-in proofs, its pending
+password-reset, verification and magic-link tokens for the old and the new
+address and its other pending change requests, and deletes every session of
+the account, including the one that confirmed. The confirming browser
+therefore has to sign in again with the new address; keeping one session
+alive would leave a session that was created on the old credential. The same
+transaction queues a notice to the old address in the transactional outbox,
+in the request's language, showing the new address only masked (the first
+character of the local part and of the domain name, and the top-level domain).
+Delivery starts only after the commit. If the notice cannot be queued, the
+whole transaction rolls back: the address, sessions, tokens and memberships
+stay as they were, the request row is kept, and the same link can be used again
+until it expires. An address never changes without its notice queued.
+
+Rate limits: requests are limited to five per account and three per new
+address an hour; confirmations to ten per account and ten per new address an
+hour, in addition to the public write limits of the confirmation route.
+The address buckets are keyed by the address digest.
+
+Staff grants and organization roles, linked Google accounts, passkeys and
+two-factor settings stay attached to the account id and are not changed. A pending admin
+invitation addressed to the old address can no longer be accepted, because
+acceptance matches the signed-in address. A Google sign-in with the old
+address that is not linked to the account does not reach it any more and is
+treated like any other unknown Google account. A magic link requested for the
+old address is handled like one for any unknown address and never signs in to
+the changed account. Marketing contacts and suppressions keyed by the old
+address are not rewritten.
+
+The auth end-to-end run (`scripts/auth-e2e.ts`, through
+`scripts/email-change-e2e.ts`) drives the flow in a browser. It requests the
+change from the account page, opens the captured links and asserts that a link
+opened on another workspace changes nothing and stays pending, that an expired
+link changes nothing, that a confirmed change signs every session out and
+notifies the old address with the new one masked, that the used link is
+refused, that the old address no longer reaches the account by password or
+magic link, and that the new address does.
 
 ## Staff refunds
 
@@ -1685,7 +1842,8 @@ scopes on every shop key.
   not name. `POST /api/m2m/shop/settings` names exactly the fields present in
   its body, and its strict body schema is derived from that same allow-list.
   Every other use-case that needs `tenant:settings:write` (team,
-  domains, redirects, Meta Conversions API settings, telemetry store) refuses
+  domains, surface assignments, redirects, Meta Conversions API settings,
+  telemetry store) refuses
   a key ctx; owner and admin sessions are unchanged.
 
 Whoever holds a key can change that workspace's shop within its scopes and,
@@ -1971,8 +2129,8 @@ The fingerprinted variables are the secrets the server environment schema reads:
 `STAGING_OPERATOR_SECRET`, `SECRET_FINGERPRINT_READ_SECRET`, `DATABASE_URL`,
 `DATABASE_URL_UNPOOLED`,
 `REALTIME_DATABASE_URL`, `DOMAIN_PROVISIONER_TOKEN`, `DOMAIN_CHECK_SECRET`, `SMTP_PASSWORD`,
-`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD` and
-`SMOKE_PURCHASE_STRIPE_TEST_KEY`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
+`GOOGLE_CLIENT_SECRET`, `SMOKE_MEMBER_PASSWORD`, `SMOKE_CREATOR_PASSWORD`,
+`SMOKE_PURCHASE_STRIPE_TEST_KEY` and `APNS_KEY_P8`, followed by `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, which the AWS SDK
 reads for platform SES mail straight from the process environment, outside the
 schema. A test classifies every schema variable as fingerprinted or not, so a
 new variable fails it until someone decides; a second list pins the
@@ -2140,6 +2298,29 @@ or signed redirect. Personalised files are private, `no-store` responses.
 Member erasure removes registry rows; see [copy identifiers](storage.md#copy-identifiers).
 A shop management key never reaches this path, which needs a member, and no
 shop route answers a signed link or the content of a product file.
+
+## Staff push devices
+
+Only an owner or admin of the resolved workspace registers a device, in their
+own session or with a bearer session token; machine keys and impersonation are
+refused, and a `tenantId` in the body must equal the resolved workspace. The
+device token is the primary key. A registration moves a token only between
+workspaces of the same person: it first deletes that person's own row for the
+token in other workspaces, and its upsert updates an existing row only when
+the row belongs to the same person and workspace. When the token belongs to
+another person, in any workspace, the registration answers `conflict` and
+leaves that row unchanged, so one workspace can neither cut off another
+workspace's alerts nor point another person's device at itself; the previous
+person must remove the device first with `POST /api/push/devices/remove`.
+No route returns stored tokens and logs show at most the first eight
+characters. Removal deletes only the caller's own row, and Apple's
+invalid-token answer deletes the row only in the workspace that sent to it.
+
+A notification carries the buyer name, or the buyer e-mail when there is no
+name, and the order total to Apple's push service and the registered device,
+together with the workspace and order ids. Nothing is sent until the operator
+sets the `APNS_*` credentials, and erasing a member deletes their devices in
+that workspace.
 
 ## Parcel locker lookup
 

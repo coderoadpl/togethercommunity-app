@@ -1,3 +1,4 @@
+import { lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
@@ -7,10 +8,12 @@ import { normalizeOrderDates } from './order-dates.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { assignmentsAfterRemoval, assignmentsAfterVerification } from '#core/domain/surface-domain.js';
+import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
@@ -164,6 +167,7 @@ import type {
   TenantAccessReader,
   TenantApiKeyRepository,
   TenantDirectory,
+  CertificateAdmissionDirectory,
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
@@ -189,6 +193,7 @@ import { createNotificationFanoutBatchRepository } from './notification-fanout-b
 import { buildPrefixTsquery } from './post-search-query.js';
 import { fingerprintHash, introspectSchema, shortFingerprint } from './schema-fingerprint.js';
 import {
+  accountEmailChangeRequests,
   account,
   consents,
   checkoutSnapshots,
@@ -234,6 +239,7 @@ import {
   salesLinks,
   products,
   spaces,
+  pushDevices,
   staffListLayouts,
   suppressions,
   spaceEventRsvps,
@@ -2937,6 +2943,10 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         eq(tenantAdminInvitations.tenantId, tenantId),
         eq(tenantAdminInvitations.userId, member.userId),
       )).returning({ id: tenantAdminInvitations.id });
+      await tx.delete(accountEmailChangeRequests).where(and(
+        eq(accountEmailChangeRequests.tenantId, tenantId),
+        eq(accountEmailChangeRequests.userId, member.userId),
+      ));
       await tx.delete(surveyResponses).where(and(eq(surveyResponses.tenantId, tenantId), eq(surveyResponses.memberId, input.memberId)));
       await tx.delete(downloadCopies).where(and(eq(downloadCopies.tenantId, tenantId), eq(downloadCopies.memberId, input.memberId)));
       const [openErasureRequest] = await tx
@@ -3148,6 +3158,11 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
       await tx.delete(staffListLayouts).where(and(
         eq(staffListLayouts.tenantId, tenantId),
         eq(staffListLayouts.userId, member.userId),
+      ));
+
+      await tx.delete(pushDevices).where(and(
+        eq(pushDevices.tenantId, tenantId),
+        eq(pushDevices.userId, member.userId),
       ));
 
       await tx
@@ -4247,6 +4262,21 @@ export const createApiKeyRateLimitRepository = (db: Db): ApiKeyRateLimitReposito
   },
 });
 
+export const createCertificateAdmissionDirectory = (db: Db): CertificateAdmissionDirectory => ({
+  readSnapshot: async () => {
+    const rows = await db.select({ kind: sql<string>`'workspace'`, name: tenants.slug }).from(tenants)
+      .unionAll(db.select({ kind: sql<string>`'domain'`, name: tenantDomains.domain }).from(tenantDomains)
+        .where(eq(tenantDomains.verified, true)));
+    const workspaceSlugs: string[] = [];
+    const verifiedDomains: string[] = [];
+    for (const raw of rows) {
+      const row = certificateAdmissionNameSchema.parse(raw);
+      (row.kind === 'workspace' ? workspaceSlugs : verifiedDomains).push(row.name);
+    }
+    return { workspaceSlugs, verifiedDomains };
+  },
+});
+
 export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
@@ -4258,12 +4288,12 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
     }).onConflictDoUpdate({
       target: [rateLimitBuckets.scope, rateLimitBuckets.key],
       set: {
-        windowStartedAt: input.windowStartedAt,
-        expiresAt: input.expiresAt,
-        count: sql`case when ${rateLimitBuckets.windowStartedAt} = ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
+        windowStartedAt: sql`greatest(${rateLimitBuckets.windowStartedAt}, ${input.windowStartedAt}::timestamptz)`,
+        expiresAt: sql`case when ${rateLimitBuckets.windowStartedAt} < ${input.windowStartedAt}::timestamptz then ${input.expiresAt}::timestamptz else ${rateLimitBuckets.expiresAt} end`,
+        count: sql`case when ${rateLimitBuckets.windowStartedAt} >= ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
       },
       setWhere: or(
-        ne(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+        lt(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
         sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });
@@ -4342,11 +4372,15 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       return write(tx);
     }, { isolationLevel: 'read committed' });
   },
-  upsertMany: async (tenantId, secrets) => {
+  upsertMany: async (tenantId, secrets, options) => {
     if (secrets.length === 0) return [];
     const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
+    const removed = options?.remove ?? [];
     return db.transaction(async (tx) => {
       if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
+      if (removed.length > 0) {
+        await tx.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...removed])));
+      }
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({
@@ -4677,6 +4711,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
   },
   markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return null;
     const rows = await tx
       .update(tenantDomains)
       .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
@@ -4692,15 +4727,28 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     await tx.insert(tenantDomainEvents).values({
       ...event, tenantId, domain: row.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt,
     });
+    await reconcileSurfaceAssignments(
+      tx,
+      tenantId,
+      (current, domains) => assignmentsAfterVerification(tenantId, current, domains, row.id),
+      { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt },
+    );
     return toTenantDomain(row);
   }),
-  remove: async (tenantId, id) => {
-    const rows = await db
+  remove: async (tenantId, id, change) => db.transaction(async (tx) => {
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
+    await reconcileSurfaceAssignments(
+      tx,
+      tenantId,
+      (current, domains) => assignmentsAfterRemoval(tenantId, current, domains, id),
+      change ?? { id: crypto.randomUUID(), actorUserId: null, at: new Date().toISOString() },
+    );
+    const rows = await tx
       .delete(tenantDomains)
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
-  },
+  }),
   listOldestPendingPerTenant: async (limit, providers) => {
     const ranked = db
       .select({

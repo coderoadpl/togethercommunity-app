@@ -5,3 +5,10 @@ export const SHUTDOWN_WORST_CASE_MS = SHUTDOWN_DRAIN_TIMEOUT_MS + SHUTDOWN_RELEA
 
 export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 125_000;
 export const SERVER_HEADERS_TIMEOUT_MS = 126_000;
+
+export const CERTIFICATE_ADMISSION_POOL = {
+  max: 5,
+  connectionTimeoutMillis: 500,
+  statement_timeout: 750,
+  query_timeout: 1_000,
+} as const;

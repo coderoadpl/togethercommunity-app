@@ -52,7 +52,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 160. Route rows: 697. Exported `Ctx` use-case rows: 524.
+Closed capability count: 161. Route rows: 707. Exported `Ctx` use-case rows: 530.
 
 ## Human-readable diff
 
@@ -69,6 +69,7 @@ no changes
 | `GET /offer/:slug` | offer:read | public | public | yes | public route manifest |
 | `POST /api/public/sales-links/:slug/checkout` | checkout:start | public | public | yes | public route manifest |
 | `POST /api/public/meta-capi/consent` | marketing:consent:write | token | token | yes | public route manifest |
+| `POST /api/public/account/email-change/confirm` | auth:use | public | public | yes | public route manifest |
 | `GET /manifest.webmanifest` | offer:read | public | public | yes | public route manifest |
 | `GET /robots.txt` | offer:read | public | public | yes | public route manifest |
 | `GET /sitemap.xml` | offer:read | public | public | yes | public route manifest |
@@ -81,6 +82,7 @@ no changes
 | `OPTIONS /api/public/offer` | offer:read | public | public | yes | public route manifest |
 | `OPTIONS /api/public/sales-links/:slug` | offer:read | public | public | yes | public route manifest |
 | `OPTIONS /api/public/navigation` | offer:read | public | public | yes | public route manifest |
+| `OPTIONS /api/public/surfaces` | offer:read | public | public | yes | public route manifest |
 | `OPTIONS /api/public/courses/:courseId/structure` | offer:read | public | public | yes | public route manifest |
 | `OPTIONS /api/public/spaces/:spaceId/feed` | offer:read | public | public | yes | public route manifest |
 | `OPTIONS /api/public/spaces/:spaceId/posts/:postId` | offer:read | public | public | yes | public route manifest |
@@ -99,6 +101,7 @@ no changes
 | `GET /api/public/orders/qr/:token` | offer:read | public | public | yes | public route manifest |
 | `GET /api/public/offer` | offer:read | public | public | yes | public route manifest |
 | `GET /api/public/navigation` | offer:read | public | public | yes | public route manifest |
+| `GET /api/public/surfaces` | offer:read | public | public | yes | public route manifest |
 | `GET /api/public/courses/:courseId/structure` | offer:read | public | public | yes | public route manifest |
 | `GET /api/public/spaces/:spaceId/feed` | offer:read | public | public | yes | public route manifest |
 | `GET /api/public/spaces/:spaceId/posts/:postId` | offer:read | public | public | yes | public route manifest |
@@ -113,6 +116,7 @@ no changes
 | `GET /api/public/checkout/session-status` | checkout:read | public | public | yes | public route manifest |
 | `GET /api/public/payment-config` | checkout:read | public | public | yes | public route manifest |
 | `GET /api/public/parcel-lockers/:code` | checkout:read | public | public | yes | public route manifest |
+| `POST /api/public/checkout/inline-retire` | checkout:start | public | public | yes | public route manifest |
 | `POST /api/public/checkout/billing-lookup` | checkout:read | public | public | yes | public route manifest |
 | `POST /api/public/checkout/coupon` | checkout:read | public | public | yes | public route manifest |
 | `POST /api/public/checkout/session` | checkout:start | public | public | yes | public route manifest |
@@ -395,6 +399,8 @@ no changes
 | `GET /api/panel/list-layouts/:listId` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `PUT /api/panel/list-layouts/:listId` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `DELETE /api/panel/list-layouts/:listId` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/push/devices` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/push/devices/remove` | tenant:list-own | owner, admin, member, authenticated | owner, admin, member, authenticated | yes | identity middleware + use-case guard |
 | `GET /api/sales-links` | product:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/sales-links/:id` | product:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/sales-links` | product:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -427,6 +433,7 @@ no changes
 | `POST /api/sign-in-clients/:id/rotate-secret` | sign-in-client:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/sign-in-clients/:id/disable` | sign-in-client:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/orders/changes` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/me/email-change` | account:email:self-change | owner, admin, member | owner, admin, member | yes | identity middleware + use-case guard |
 | `GET /api/orders/:orderId/timeline` | order:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/marketing/contacts/:contactId/timeline` | marketing:contact:read | owner, admin | owner, admin | yes | staff session + marketing:contact:read and order:read |
 | `POST /api/orders/:orderId/timeline/notes` | order:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -616,6 +623,9 @@ no changes
 | `POST /api/tenant/domains/check` | tenant:settings:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/tenant/domains/storage-cors/check` | integration:test | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/tenant/domains/remove` | tenant:settings:write | owner | owner | yes | identity middleware + use-case guard |
+| `GET /api/tenant/surfaces` | tenant:domain:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/tenant/surfaces` | tenant:settings:write | owner | owner | yes | identity middleware + use-case guard |
+| `POST /api/tenant/surfaces/clear` | tenant:settings:write | owner | owner | yes | identity middleware + use-case guard |
 | `POST /api/tenant/settings` | tenant:settings:write | owner | owner | yes | identity middleware + use-case guard |
 | `GET /api/onboarding` | tenant:onboarding:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/onboarding/dismiss` | tenant:onboarding:write | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -764,6 +774,7 @@ no changes
 
 | Use-case | Required capability | BEFORE | AFTER | Machine-equivalent | Evidence |
 |---|---|---|---|---|---|
+| `account-email-change.ts#requestMyEmailChange` | account:email:self-change | owner, admin, member | owner, admin, member | yes | core/server/usecases/account-email-change.ts authorization call |
 | `account-sessions.ts#listMyAccountSessions` | account:session:self-read | owner, admin, member | owner, admin, member | yes | core/server/usecases/account-sessions.ts authorization call |
 | `account-sessions.ts#revokeMyAccountSession` | account:session:self-revoke | owner, admin, member | owner, admin, member | yes | core/server/usecases/account-sessions.ts authorization call |
 | `account-sessions.ts#revokeMyOtherAccountSessions` | account:session:self-revoke | owner, admin, member | owner, admin, member | yes | core/server/usecases/account-sessions.ts authorization call |
@@ -1170,6 +1181,8 @@ no changes
 | `provision-tenant.ts#provisionTenant` | tenant:provision | operator-secret | operator-secret | yes | core/server/usecases/provision-tenant.ts authorization call |
 | `purchase-smoke.ts#startPurchaseSmokeCheckout` | purchase-smoke:run | purchase-smoke-key | purchase-smoke-key | yes | core/server/usecases/purchase-smoke.ts authorization call |
 | `purchase-smoke.ts#getPurchaseSmokeResult` | purchase-smoke:run | purchase-smoke-key | purchase-smoke-key | yes | core/server/usecases/purchase-smoke.ts authorization call |
+| `push-devices.ts#registerPushDevice` | order:read | owner, admin | owner, admin | yes | core/server/usecases/push-devices.ts authorization call |
+| `push-devices.ts#removePushDevice` | tenant:list-own | owner, admin, member, authenticated | owner, admin, member, authenticated | yes | core/server/usecases/push-devices.ts authorization call |
 | `sales-links.ts#listSalesLinks` | product:read | owner, admin | owner, admin | yes | core/server/usecases/sales-links.ts authorization call |
 | `sales-links.ts#getSalesLink` | product:read | owner, admin | owner, admin | yes | core/server/usecases/sales-links.ts authorization call |
 | `sales-links.ts#createSalesLink` | product:write | owner, admin | owner, admin | yes | core/server/usecases/sales-links.ts authorization call |
@@ -1238,6 +1251,9 @@ no changes
 | `stripe-subscription-adoption.ts#listStripeSubscriptions` | subscriptions:read | owner, admin | owner, admin | yes | core/server/usecases/stripe-subscription-adoption.ts authorization call |
 | `stripe-test-session.ts#createStripeTestSession` | product:write | owner, admin | owner, admin | yes | core/server/usecases/stripe-test-session.ts authorization call |
 | `support.ts#sendSupportMessage` | support:request | owner, admin, member | owner, admin, member | yes | core/server/usecases/support.ts authorization call |
+| `surface-assignments.ts#getSurfaceAssignments` | tenant:domain:read | owner, admin | owner, admin | yes | core/server/usecases/surface-assignments.ts authorization call |
+| `surface-assignments.ts#setSurfaceAssignment` | tenant:settings:write | owner | owner | yes | core/server/usecases/surface-assignments.ts authorization call |
+| `surface-assignments.ts#clearSurfaceAssignment` | tenant:settings:write | owner | owner | yes | core/server/usecases/surface-assignments.ts authorization call |
 | `surveys.ts#listSurveys` | survey:read | owner, admin | owner, admin | yes | core/server/usecases/surveys.ts authorization call |
 | `surveys.ts#getSurvey` | survey:read | owner, admin | owner, admin | yes | core/server/usecases/surveys.ts authorization call |
 | `surveys.ts#createSurvey` | survey:write | owner, admin | owner, admin | yes | core/server/usecases/surveys.ts authorization call |
@@ -1299,23 +1315,23 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/entitlement-routes.ts:71` | `const key = headers.get(API_KEY_HEADER);` |
 | api-key | `apps/server/src/furgonetka-routes.ts:2` | `import { API_KEY_HEADER, SHOP_INTEGRATION_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
-| api-key | `apps/server/src/internal-app.ts:52` | `API_KEY_HEADER,` |
-| api-key | `apps/server/src/internal-app.ts:242` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1431` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1433` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1455` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1469` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:2052` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:2052` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:54` | `API_KEY_HEADER,` |
+| api-key | `apps/server/src/internal-app.ts:246` | `authenticateApiKey,` |
+| api-key | `apps/server/src/internal-app.ts:1447` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1449` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1471` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1485` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:2070` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:2070` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
-| api-key | `apps/server/src/marketing-routes.ts:95` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
-| api-key | `apps/server/src/marketing-routes.ts:107` | `identity: apiIdentity(tenant),` |
-| api-key | `apps/server/src/marketing-routes.ts:118` | `const key = headers.get(API_KEY_HEADER);` |
-| api-key | `apps/server/src/marketing-routes.ts:120` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
-| api-key | `apps/server/src/marketing-routes.ts:126` | `identity: apiIdentity(resolved.value.tenant),` |
-| api-key | `apps/server/src/marketing-routes.ts:609` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:711` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
+| api-key | `apps/server/src/marketing-routes.ts:106` | `identity: apiIdentity(tenant),` |
+| api-key | `apps/server/src/marketing-routes.ts:117` | `const key = headers.get(API_KEY_HEADER);` |
+| api-key | `apps/server/src/marketing-routes.ts:119` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
+| api-key | `apps/server/src/marketing-routes.ts:125` | `identity: apiIdentity(resolved.value.tenant),` |
+| api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
+| staff-role | `apps/server/src/public-app.ts:736` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:4` | `import { API_KEY_HEADER, SHIPX_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:21` | `\|\| c.req.header(API_KEY_HEADER) !== undefined` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
@@ -1352,8 +1368,8 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | member-scope | `core/server/usecases/member-billing-orders.ts:32` | `if (ctx.identity.memberId === null) return err(forbidden('Only tenant members can read billing history'));` |
 | member-scope | `core/server/usecases/member-data-export.ts:46` | `if (ctx.identity.memberId === null) {` |
 | member-scope | `core/server/usecases/member-data-export.ts:52` | `return err(notFound(\`No member "${ctx.identity.memberId}" in this tenant\`));` |
-| member-scope | `core/server/usecases/member-erasure-requests.ts:47` | `if (ctx.identity.memberId === null) {` |
-| member-scope | `core/server/usecases/member-erasure-requests.ts:52` | `return err(notFound(\`No member "${ctx.identity.memberId}" in this tenant\`));` |
+| member-scope | `core/server/usecases/member-erasure-requests.ts:49` | `if (ctx.identity.memberId === null) {` |
+| member-scope | `core/server/usecases/member-erasure-requests.ts:54` | `return err(notFound(\`No member "${ctx.identity.memberId}" in this tenant\`));` |
 | staff-role | `core/server/usecases/member-navigation.ts:77` | `ctx.identity.staffRole === null && ctx.identity.memberId !== null` |
 | member-scope | `core/server/usecases/member-navigation.ts:77` | `ctx.identity.staffRole === null && ctx.identity.memberId !== null` |
 | member-scope | `core/server/usecases/member-navigation.ts:78` | `? { tenantId, memberId: ctx.identity.memberId }` |

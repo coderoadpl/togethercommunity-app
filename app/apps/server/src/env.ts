@@ -1,7 +1,13 @@
 import { z } from 'zod';
 
 import { publicDomainIpv4 } from '#adapters/domains/dns-public-address.js';
-import { canonicalPublicDnsHost, isProductionEnvironment, shopManagementKeysSwitchSchema, signInClientHostsSchema } from '#core/domain/index.js';
+import {
+  canonicalPublicDnsHost,
+  isProductionEnvironment,
+  pushDeviceBundleIdSchema,
+  shopManagementKeysSwitchSchema,
+  signInClientHostsSchema,
+} from '#core/domain/index.js';
 import { DOMAIN_ROUTING_MIN_SECRET_BYTES } from '#core/domain/domain-routing-challenge.js';
 import { isLocalHostname } from '#core/domain/network.js';
 import { MARKETING_RETENTION_DAYS } from '#core/server/index.js';
@@ -34,6 +40,8 @@ const optionalDomainCheckSecret = optionalNonEmptyString.refine(
 const VERCEL_PROVISIONING_SETTINGS = [
   'DOMAIN_PROVISIONER_TOKEN', 'DOMAIN_PROVISIONER_PROJECT_ID', 'DOMAIN_PROVISIONER_TEAM_ID', 'DOMAIN_PROVISIONER_GIT_BRANCH',
 ] as const;
+
+const APNS_CREDENTIAL_SETTINGS = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8'] as const;
 
 export const DEV_EMAIL_DISPATCH_SECRET = 'dev-email-dispatch-secret';
 
@@ -124,6 +132,10 @@ export const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    STRIPE_ELEMENTS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     SIMULATED_PAYMENTS: z
       .enum(['true', 'false'])
       .default('false')
@@ -207,6 +219,10 @@ export const envSchema = z
       .transform((value) => value === 'true'),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
+    APNS_KEY_ID: optionalNonEmptyString.pipe(z.string().regex(/^[A-Z0-9]{10}$/u).optional()),
+    APNS_TEAM_ID: optionalNonEmptyString.pipe(z.string().regex(/^[A-Z0-9]{10}$/u).optional()),
+    APNS_KEY_P8: optionalNonEmptyString,
+    APNS_BUNDLE_ID: optionalNonEmptyString.pipe(pushDeviceBundleIdSchema.optional()),
     WEB_DIST_DIR: z.string().default('dist/web'),
   })
   .superRefine((env, ctx) => {
@@ -253,6 +269,12 @@ export const envSchema = z
         message: 'SMTP_USER and SMTP_PASSWORD must be set together',
       });
     }
+    const missingApnsCredentials = APNS_CREDENTIAL_SETTINGS.filter((setting) => env[setting] === undefined);
+    if (missingApnsCredentials.length < APNS_CREDENTIAL_SETTINGS.length) {
+      for (const setting of missingApnsCredentials) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [setting], message: 'APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_P8 must be set together' });
+      }
+    }
     if (env.EMAIL_PROVIDER === 'smtp' && !env.EMAIL_FROM) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -285,6 +307,13 @@ export const envSchema = z
       }
     }
     if (!isProductionEnvironment(env)) return;
+    if (env.STRIPE_ELEMENTS_ENABLED) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['STRIPE_ELEMENTS_ENABLED'],
+        message: 'STRIPE_ELEMENTS_ENABLED cannot be enabled in production',
+      });
+    }
     if (env.BETTER_AUTH_SECRET === 'dev-only-secret-do-not-use-in-prod') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

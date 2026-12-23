@@ -19,7 +19,7 @@ const classify = (hostClass: RouteHostClass, routes: readonly Route[]): Entry[] 
 
 const preflight = (route: Route): Route => ({ method: 'OPTIONS', path: route.path });
 
-const ROUTE_HOST_CLASSES: readonly Entry[] = [
+export const ROUTE_HOST_CLASSES: readonly Entry[] = [
   ...classify('account', [
     preflight(API_ROUTES.authConfig),
     preflight(API_ROUTES.authResolve),

@@ -1,4 +1,7 @@
 {
+  "0208_passkey_rp_id.sql": {
+    "class": "additive-safe"
+  },
   "0205_account_email_change_requests.sql": {
     "class": "alone"
   },

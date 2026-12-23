@@ -5064,3 +5064,44 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
   expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_expired_grace type=${event.type}`]);
 });
+
+describe('Studio links built by the payment webhook', () => {
+  const routing = { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false };
+  const owner = { userId: 'owner', email: 'owner@example.test', staffRole: 'owner' as const, language: 'en' as const };
+  const originOf = (surfaces: SurfaceScenario, surface: 'studio' | 'member') => `https://${surfaces.host(surface, 'alpha.example.com')}`;
+
+  it.each(SURFACE_SCENARIOS)('links the out-of-stock staff alert to the Studio order page: $name', async (surfaces) => {
+    const h = harness({ productType: 'physical', surfaces });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    expect(h.queued.find(({ to }) => to === owner.email)?.payload)
+      .toMatchObject({ kind: 'order-out-of-stock', orderUrl: `${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the external refund review to the Studio order page: $name', async (surfaces) => {
+    const h = shippedPayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } }), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: 'evt-later-succeeded', refund: { full: true, amountRefundedCents: 13899, amountCents: 13899, allRefundsSucceeded: true } }), h.deps)).toEqual(ok({ processed: true }));
+    const review = h.queued.find(({ to }) => to === owner.email)?.payload;
+    expect(review).toMatchObject({ kind: 'm2m-transactional', text: expect.stringContaining(`${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}`) });
+  });
+
+  it.each(SURFACE_SCENARIOS)('puts the order verification address on Studio and the QR image on the member origin: $name', async (surfaces) => {
+    const h = bundlePayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(true);
+    expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: {
+      verificationUrl: `${originOf(surfaces, 'studio')}/panel/orders/verify/${'b'.repeat(64)}`,
+      qrImageUrl: `${originOf(surfaces, 'member')}/api/public/orders/qr/${'b'.repeat(64)}`,
+    } });
+  });
+});

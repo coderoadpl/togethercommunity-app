@@ -166,6 +166,10 @@ off and has no external address (PRD section 4.4).
   `/` before rewrites; Kubernetes already sends `/` to Node. T-22 must settle
   a different static-edge mechanism for the dedicated-host catalogue at `/`,
   without a `/` ↔ `/shop` redirect loop. Owner approval is reserved for promotion.
+- The same proposal covers FR-11, implemented by T-19: every workspace
+  publishes and accepts its own Storefront and Checkout origins, and in
+  `external` mode its saved external address, as checkout return origins
+  without a separate opt-in (see [Open questions](#open-questions), item 2).
 
 **Alternatives rejected.** The catalogue replaces the anonymous home
 everywhere.
@@ -194,8 +198,9 @@ Storefront row) and in the CLI.
   Storefront override cannot be assigned, and the public offer API, checkout,
   sales links and `checkoutReturnOrigins` work unchanged (FR-28).
 - With `external` and an address, that address is the Storefront origin for
-  links and is accepted as a checkout return origin without being listed
-  (FR-11, see [Open questions](#open-questions)).
+  links. It is accepted as a checkout return origin without being listed
+  (FR-11, implemented by T-19, see [Open questions](#open-questions)); using
+  it for links is not implemented yet.
 
 **Alternatives rejected.** `builtin` for everyone (a second shop next to an
 owner's own); off for every existing workspace (existing workspaces without a
@@ -496,16 +501,26 @@ These are not decided by this record.
      a splitter cannot fall back on a `404` from one side to choose the other.
 2. **Forwarded paths for the storefront** (PRD section 15). T-20 supplies the
    [dated proposal in `app/CLAUDE.md`](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
-   for `/shop`, `/p/`, `/cart` and `/brand.css` (FR-16). The static-edge root
+   for `/shop`, `/p` and `/cart` (each exact path and its subtree) and the
+   exact file `/brand.css` (FR-16). The static-edge root
    remains a static web-app response; T-22 must settle the dedicated-host root
    mechanism before its catalogue can answer there. Implementation proceeds
    on the integration branch under the owner's
    2026-12-22 instruction. Approval requires the owner's personal approving
    review on the later promotion pull request to `main`, not integration merge,
-   AI review or checks. The proposal also acknowledges FR-11's widening of
-   accepted checkout return origins to the workspace's own Storefront and
-   Checkout origins and its stored external storefront address; T-20 does not
-   implement FR-11.
+   AI review or checks. The proposal also covers FR-11, implemented by T-19
+   in `core/server/checkout-return-origins.ts`: the accepted checkout return
+   origins are the listed `checkoutReturnOrigins` plus the workspace's own
+   Storefront and Checkout origins and, only in `external` mode, its saved
+   external address; only `https` origins are kept. Only the workspace owner
+   saves that address; a shop management key cannot. On save it is refused on
+   the platform domain or when another workspace has registered its host; on
+   read it is dropped once another workspace registers that host.
+   `/offer/<slug>` honours `return` on these workspace origins and its own
+   cancel return address's origin, not on the listed origins. Risk proposed
+   for acceptance: every workspace now publishes (in the public payment
+   configuration) and accepts these origins without a separate opt-in,
+   outside the five-entry limit of the listed origins.
 3. **Sign-in handoff between account hosts** (D3). Specified first in a PRD
    addition that needs a security review and owner approval (backlog T-33).
 4. **Analytics on storefront product pages** (D9). A dated decision proposal

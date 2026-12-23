@@ -609,6 +609,13 @@ without a moment when it does not answer.
   5-entry limit applies to listed origins only. `/offer/<slug>` honours a `return`
   address today only on the origin of the link's own cancel return address; it must
   also honour one on the workspace's Storefront origin.
+  Implemented by T-19 in `core/server/checkout-return-origins.ts`: the accepted origins
+  are the listed ones plus the workspace's Storefront and Checkout origins and, only in
+  `external` storefront mode, its saved external address; only `https` origins are
+  kept, and the external address is dropped once another workspace registers its host.
+  Every workspace gets them without a separate opt-in, and the public payment
+  configuration publishes them. `/offer/<slug>` honours `return` on these workspace
+  origins and on its own cancel return address's origin, not on the listed origins.
 
 ### Routing isolation
 
@@ -1016,7 +1023,10 @@ and completion checks is in
 Open, needs the owner (nothing else waits on it):
 
 - A dated owner decision in `CLAUDE.md` for the new forwarded paths `/shop`, `/p/`,
-  `/cart` and `/brand.css` (FR-16); the text ships in the phase 4 pull request and is
-  approved there. The same record states that FR-11 widens the accepted checkout return
-  origins to the workspace's own Storefront and Checkout origins and its stored external
-  storefront address, all of which only the workspace owner controls.
+  `/cart` and `/brand.css` (FR-16); the text ships as a
+  [proposal](../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+  and approval is asked for on the promotion pull request to `main`. The same proposal
+  covers FR-11, already implemented by T-19: every workspace publishes and accepts its
+  own Storefront and Checkout origins, and in `external` mode its saved external
+  storefront address, as checkout return origins without a separate opt-in; only the
+  workspace owner saves that address.

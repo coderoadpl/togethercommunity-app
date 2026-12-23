@@ -1357,14 +1357,14 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:119` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
 | api-key | `apps/server/src/marketing-routes.ts:125` | `identity: apiIdentity(resolved.value.tenant),` |
 | api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:741` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| staff-role | `apps/server/src/public-app.ts:738` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:4` | `import { API_KEY_HEADER, SHIPX_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:21` | `\|\| c.req.header(API_KEY_HEADER) !== undefined` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shop-machine-auth.ts:128` | `const key = headers.get(API_KEY_HEADER);` |
 | staff-role | `core/server/usecases/application-key-auth.ts:77` | `if (grant?.staffRole !== 'owner' \|\| grant.source !== 'direct' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |
 | staff-role | `core/server/usecases/buyer-timeline.ts:13` | `const staffSessionDenial = (ctx: Ctx) => ctx.machineActor !== undefined \|\| ctx.identity.staffRole === null` |
-| staff-role | `core/server/usecases/checkout-test-purchase.ts:46` | `if (ctx.identity.staffRole === null \|\| ctx.impersonation !== undefined \|\| ctx.machineActor !== undefined) return err(forbidden());` |
+| staff-role | `core/server/usecases/checkout-test-purchase.ts:48` | `if (ctx.identity.staffRole === null \|\| ctx.impersonation !== undefined \|\| ctx.machineActor !== undefined) return err(forbidden());` |
 | staff-role | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |
 | member-scope | `core/server/usecases/community-access.ts:63` | `if (!ctx.identity.staffRole && !ctx.identity.memberId) {` |
 | staff-role | `core/server/usecases/community-access.ts:75` | `if (ctx.identity.staffRole === null && ctx.identity.memberBannedAt !== null) {` |

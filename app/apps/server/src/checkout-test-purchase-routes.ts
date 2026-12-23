@@ -16,7 +16,7 @@ type CheckoutTestPurchaseRouteDeps = Pick<AppDeps,
 
 const requestHostHeader = (c: Context<AppVars>): string => (c.req.header('host') ?? '').toLowerCase();
 
-const requestHost = (c: Context<AppVars>): string => {
+export const requestHost = (c: Context<AppVars>): string => {
   try {
     return new URL(`http://${requestHostHeader(c)}`).hostname;
   } catch {
@@ -49,6 +49,11 @@ export const checkoutTestMarkerBuyer = async (
 export const clearCheckoutTestMarker = (c: Context<AppVars>, deps: Pick<AppDeps, 'secureCookies'>): void => {
   const name = checkoutTestMarkerCookieName(deps.secureCookies);
   if (getCookie(c, name) !== undefined) deleteCookie(c, name, { path: '/', secure: deps.secureCookies });
+};
+
+export const clearCheckoutTestModes = (c: Context<AppVars>, deps: Pick<AppDeps, 'secureCookies'>): void => {
+  if (getCookie(c, 'together_stripe_test') !== undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
+  clearCheckoutTestMarker(c, deps);
 };
 
 export const registerCheckoutTestPurchaseRoute = (app: Hono<AppVars>, deps: CheckoutTestPurchaseRouteDeps): void => {

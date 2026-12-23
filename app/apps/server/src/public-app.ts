@@ -6,7 +6,7 @@ import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVarian
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
-import { getCookie, deleteCookie } from 'hono/cookie';
+import { getCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
 import { registerAccountEmailChangeConfirmRoute } from './account-email-change-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
@@ -129,7 +129,7 @@ import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
 import { registerCrawlerFiles } from './crawler-files.js';
 import { stripeTestCheckoutIdentity } from './stripe-test-checkout-identity.js';
-import { checkoutTestMarkerBuyer, clearCheckoutTestMarker, registerCheckoutTestPurchaseRoute } from './checkout-test-purchase-routes.js';
+import { checkoutTestMarkerBuyer, clearCheckoutTestModes, registerCheckoutTestPurchaseRoute } from './checkout-test-purchase-routes.js';
 import { registerDirectSalesLinkRoutes } from './direct-sales-link-routes.js';
 import { registerPublicParcelLockerRoutes } from './parcel-locker-routes.js';
 import { registerCheckoutInlineRetireRoute } from './checkout-inline-retire-route.js';
@@ -726,10 +726,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!parsed.success) return respondPublic(err(validation('Invalid checkout session id')));
     const status = await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale);
     c.res = respondPublic(status);
-    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test') {
-      if (getCookie(c, 'together_stripe_test') !== undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
-      clearCheckoutTestMarker(c, deps);
-    }
+    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test') clearCheckoutTestModes(c, deps);
     return c.res;
   });
 
@@ -1029,10 +1026,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       deps.logger.warn(`[checkout] Stripe refused to collect the terms without a Dashboard terms URL; the page collects them instead tenant=${tenant.value.tenant.id} mode=${testMode ? 'test' : 'live'}`);
     }
     c.res = respondPublic(session);
-    if (session.ok && testMode && session.value.clientSecret === undefined) {
-      if (staffTestMode) deleteCookie(c, 'together_stripe_test', { path: '/' });
-      else clearCheckoutTestMarker(c, deps);
-    }
+    if (session.ok && testMode && session.value.clientSecret === undefined) clearCheckoutTestModes(c, deps);
     return c.res;
   });
 

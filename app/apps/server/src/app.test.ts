@@ -154,6 +154,7 @@ import {
 import {
   authorize,
   CHECKOUT_TEST_TOKEN_REFUSAL,
+  CHECKOUT_TEST_TOKEN_SHARED_HOST,
   dispatchAutoInvoiceJobs,
   type AutoInvoiceJob,
   type CheckoutConsentJob,
@@ -16187,5 +16188,48 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     if (cookie === undefined) throw new Error('Missing test session cookie');
     const config = await app.request(API_PATHS.publicPaymentConfig, { headers: { ...studioHeaders, cookie } });
     expect(await config.json()).toMatchObject({ data: { canTest: true, testEnabled: true, testBuyerEmail: null } });
+  });
+
+  it('refuses to mint where the Checkout host is the Studio host and stores no token', async () => {
+    const tokens = createCheckoutTestTokenFake();
+    const app = scopedApp('staff', { overrides: { checkoutTestTokens: tokens.repository, checkoutTestTokenCodec: tokens.codec } });
+    const response = await app.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message: CHECKOUT_TEST_TOKEN_SHARED_HOST } });
+    expect(tokens.rows()).toEqual([]);
+  });
+
+  const sharedHostStates = async (studio: ReturnType<typeof setup>['studio']) => {
+    const enabled = await studio.request(API_PATHS.stripeTestSession, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ enabled: true }) });
+    const staffCookie = enabled.headers.get('set-cookie')?.split(';')[0];
+    if (staffCookie === undefined) throw new Error('Missing test session cookie');
+    const encrypted = crypto.encrypt(JSON.stringify({
+      purpose: 'checkout-test-marker', tenantId: acme.id, host: 'acme.localhost', userId: 'user-1', email: 'user@acme.test', expiresAt: Date.parse('2100-01-01T00:00:00.000Z'),
+    }));
+    const marker = `together_checkout_test=${encodeURIComponent(JSON.stringify(encrypted))}`;
+    const configWith = async (cookie: string) =>
+      z.object({ data: z.object({ testEnabled: z.boolean() }) }).parse(await (await studio.request(API_PATHS.publicPaymentConfig, { headers: { ...studioHeaders, cookie } })).json()).data.testEnabled;
+    return { staffCookie, marker, configWith };
+  };
+
+  it('clears a marker on the same host when the staff switch selects live', async () => {
+    const { studio } = setup();
+    const { staffCookie, marker, configWith } = await sharedHostStates(studio);
+    expect([await configWith(`${staffCookie}; ${marker}`), await configWith(marker)]).toEqual([true, true]);
+    const disabled = await studio.request(API_PATHS.stripeTestSession, { method: 'POST', headers: { ...studioHeaders, cookie: `session=staff; ${staffCookie}; ${marker}` }, body: JSON.stringify({ enabled: false }) });
+    expect(disabled.status).toBe(200);
+    const cleared = disabled.headers.getSetCookie();
+    expect(cleared).toEqual(expect.arrayContaining([expect.stringMatching(/^together_stripe_test=; .*Max-Age=0/u), expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]));
+    expect(await configWith('session=staff')).toBe(false);
+  });
+
+  it('clears both test states on the same host after a redirect test checkout session', async () => {
+    const { studio, createSession } = setup();
+    const { staffCookie, marker } = await sharedHostStates(studio);
+    const session = await studio.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...studioHeaders, cookie: `session=staff; ${staffCookie}; ${marker}` },
+      body: JSON.stringify({ productId: 'acme-published', email: 'someone@example.test', termsAccepted: true, expectedMode: 'test' }) });
+    expect(session.status).toBe(200);
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ mode: 'test' }));
+    expect(session.headers.getSetCookie()).toEqual(expect.arrayContaining([expect.stringMatching(/^together_stripe_test=; .*Max-Age=0/u), expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]));
   });
 });

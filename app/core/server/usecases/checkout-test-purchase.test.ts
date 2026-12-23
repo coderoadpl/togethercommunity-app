@@ -9,6 +9,7 @@ import { createInMemorySurfaceAssignmentRepository } from '../testing/surface-as
 import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import {
   CHECKOUT_TEST_TOKEN_REFUSAL,
+  CHECKOUT_TEST_TOKEN_SHARED_HOST,
   mintCheckoutTestToken,
   purgeExpiredCheckoutTestTokens,
   readCheckoutTestMarker,
@@ -58,12 +59,14 @@ const setup = (input: { assigned?: boolean } = {}) => {
   return { deps, tokens, findStaffGrant, advance: (ms: number) => { now += ms; } };
 };
 
+const mintInput = { productId: 'course-1', studioHost: 'acme.together.test' };
+
 const tokenOf = (url: string): string => new URLSearchParams(new URL(url).hash.slice(1)).get('test_purchase_token') ?? '';
 
 describe('checkout test purchase token', () => {
   it('opens the checkout host with a token in the fragment that expires ten minutes after minting', async () => {
     const { deps, tokens } = setup();
-    const minted = await mintCheckoutTestToken(ctx, { productId: 'course-1' }, deps);
+    const minted = await mintCheckoutTestToken(ctx, mintInput, deps);
     if (!minted.ok) throw new Error('mint failed');
     const url = new URL(minted.value.url);
     expect(url.origin).toBe('https://pay.example.net');
@@ -78,11 +81,21 @@ describe('checkout test purchase token', () => {
     expect(JSON.stringify(tokens.rows())).not.toContain(`"${tokenOf(minted.value.url)}"`);
   });
 
-  it('binds the token to the workspace host when no checkout domain is assigned', async () => {
+  it('binds the token to the workspace host when no checkout domain is assigned and Studio is elsewhere', async () => {
     const { deps, tokens } = setup({ assigned: false });
-    const minted = await mintCheckoutTestToken(ctx, { productId: 'course-1' }, deps);
+    const minted = await mintCheckoutTestToken(ctx, { ...mintInput, studioHost: 'studio.example.net' }, deps);
     expect(minted.ok && new URL(minted.value.url).origin).toBe('https://acme.together.test');
     expect(tokens.rows()[0]?.checkoutHost).toBe('acme.together.test');
+  });
+
+  it.each([
+    ['no checkout domain is assigned', { assigned: false }, 'acme.together.test'],
+    ['Studio runs on the assigned checkout domain', {}, 'PAY.example.net'],
+  ])('refuses to mint when Studio and Checkout share a host because %s', async (_label, input, studioHost) => {
+    const { deps, tokens } = setup(input);
+    expect(await mintCheckoutTestToken(ctx, { ...mintInput, studioHost }, deps))
+      .toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: CHECKOUT_TEST_TOKEN_SHARED_HOST }) });
+    expect(tokens.rows()).toEqual([]);
   });
 
   it.each([
@@ -91,18 +104,18 @@ describe('checkout test purchase token', () => {
     ['a shop management key', { identity, machineActor: { kind: 'shop_management_key' as const, apiKeyId: 'key-1', mode: 'direct' as const } }, 'forbidden'],
   ])('refuses %s', async (_label, refused: Ctx, code) => {
     const { deps, tokens } = setup();
-    expect(await mintCheckoutTestToken(refused, { productId: 'course-1' }, deps)).toMatchObject({ ok: false, error: { code } });
+    expect(await mintCheckoutTestToken(refused, mintInput, deps)).toMatchObject({ ok: false, error: { code } });
     expect(tokens.rows()).toEqual([]);
   });
 
   it('refuses a product of another workspace', async () => {
     const { deps } = setup();
-    expect(await mintCheckoutTestToken(ctx, { productId: 'course-2' }, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await mintCheckoutTestToken(ctx, { ...mintInput, productId: 'course-2' }, deps)).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
   it('redeems once on the minted host and refuses every other attempt with one answer', async () => {
     const { deps, advance } = setup();
-    const minted = await mintCheckoutTestToken(ctx, { productId: 'course-1' }, deps);
+    const minted = await mintCheckoutTestToken(ctx, mintInput, deps);
     if (!minted.ok) throw new Error('mint failed');
     const token = tokenOf(minted.value.url);
     const refusal = { ok: false, error: { code: 'not_found', message: CHECKOUT_TEST_TOKEN_REFUSAL } };
@@ -120,7 +133,7 @@ describe('checkout test purchase token', () => {
 
   it('refuses a token after its ten minutes', async () => {
     const { deps, advance } = setup();
-    const minted = await mintCheckoutTestToken(ctx, { productId: 'course-1' }, deps);
+    const minted = await mintCheckoutTestToken(ctx, mintInput, deps);
     if (!minted.ok) throw new Error('mint failed');
     advance(CHECKOUT_TEST_TOKEN_TTL_MS);
     expect(await redeemCheckoutTestToken({ tenantId: 'tenant-1', host: 'pay.example.net', token: tokenOf(minted.value.url) }, deps))
@@ -129,7 +142,7 @@ describe('checkout test purchase token', () => {
 
   it('reads the marker only for its workspace and host, before expiry, while the minter keeps a staff role', async () => {
     const { deps, advance, findStaffGrant } = setup();
-    const minted = await mintCheckoutTestToken(ctx, { productId: 'course-1' }, deps);
+    const minted = await mintCheckoutTestToken(ctx, mintInput, deps);
     if (!minted.ok) throw new Error('mint failed');
     const redeemed = await redeemCheckoutTestToken({ tenantId: 'tenant-1', host: 'pay.example.net', token: tokenOf(minted.value.url) }, deps);
     if (!redeemed.ok) throw new Error('redeem failed');
@@ -149,7 +162,7 @@ describe('checkout test purchase token', () => {
 
   it('purges tokens a day after they expire', async () => {
     const { deps, tokens, advance } = setup();
-    await mintCheckoutTestToken(ctx, { productId: 'course-1' }, deps);
+    await mintCheckoutTestToken(ctx, mintInput, deps);
     advance(CHECKOUT_TEST_TOKEN_TTL_MS + 23 * 60 * 60 * 1000);
     expect(await purgeExpiredCheckoutTestTokens(deps)).toEqual({ ok: true, value: { purged: 0 } });
     advance(60 * 60 * 1000);

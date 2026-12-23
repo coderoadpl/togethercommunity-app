@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
@@ -27,12 +27,26 @@ const serveMint = (status: 200 | 403) => {
   return bodies;
 };
 
+const serveSeparateCheckout = () => server.use(http.get('/api/public/surfaces', () => HttpResponse.json({ ok: true, data: {
+  surfaces: ['studio', 'member'],
+  origins: { studio: window.location.origin, member: window.location.origin, storefront: 'https://pay.example.net', checkout: 'https://pay.example.net' },
+} })));
+
 afterEach(() => {
   vi.restoreAllMocks();
   document.querySelectorAll('iframe').forEach((frame) => frame.remove());
 });
 
 describe('Studio test purchase button', () => {
+  beforeEach(serveSeparateCheckout);
+
+  it('renders nothing where Checkout shares the Studio host', async () => {
+    server.resetHandlers();
+    const { container, queryClient } = renderWithProviders(<TestPurchaseButton productId="course-1" disabled={false} />);
+    await waitFor(() => expect(queryClient.getQueryState(['public-surfaces'])?.status).toBe('success'));
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it('opens the tab inside the click, detaches it and mints for the product', async () => {
     const bodies = serveMint(200);
     const tab = blankTab();
@@ -40,7 +54,7 @@ describe('Studio test purchase button', () => {
     const close = vi.spyOn(tab, 'close');
     renderWithProviders(<TestPurchaseButton productId="course-1" disabled={false} />);
 
-    await userEvent.click(screen.getByTestId('studio-test-purchase'));
+    await userEvent.click(await screen.findByTestId('studio-test-purchase'));
     expect(open).toHaveBeenCalledWith('', '_blank');
     expect(tab.opener).toBeNull();
     await waitFor(() => expect(bodies).toEqual([{ productId: 'course-1' }]));
@@ -56,7 +70,7 @@ describe('Studio test purchase button', () => {
     const close = vi.spyOn(tab, 'close');
     renderWithProviders(<TestPurchaseButton productId="course-1" disabled={false} />);
 
-    await userEvent.click(screen.getByTestId('studio-test-purchase'));
+    await userEvent.click(await screen.findByTestId('studio-test-purchase'));
     expect(await screen.findByRole('alert')).toBeVisible();
     expect(close).toHaveBeenCalledOnce();
   });
@@ -66,13 +80,13 @@ describe('Studio test purchase button', () => {
     vi.spyOn(window, 'open').mockReturnValue(null);
     renderWithProviders(<TestPurchaseButton productId="course-1" disabled={false} />);
 
-    await userEvent.click(screen.getByTestId('studio-test-purchase'));
+    await userEvent.click(await screen.findByTestId('studio-test-purchase'));
     expect(await screen.findByText(en.studioEditor.testPurchaseBlocked)).toBeVisible();
     expect(bodies).toEqual([]);
   });
 
-  it('stays disabled while the product has unsaved changes', () => {
+  it('stays disabled while the product has unsaved changes', async () => {
     renderWithProviders(<TestPurchaseButton productId="course-1" disabled />);
-    expect(screen.getByTestId('studio-test-purchase')).toBeDisabled();
+    expect(await screen.findByTestId('studio-test-purchase')).toBeDisabled();
   });
 });

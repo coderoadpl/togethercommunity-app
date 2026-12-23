@@ -540,7 +540,7 @@ import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { readJson } from './read-json.js';
 import { impersonationDeps } from './impersonation-guard.js';
 import { checkoutConsentEvidence } from './auth-network.js';
-import { isRequestHostOrigin } from './checkout-test-purchase-routes.js';
+import { clearCheckoutTestMarker, isRequestHostOrigin, requestHost } from './checkout-test-purchase-routes.js';
 import { dispatchKsefInBackground } from './ksef-dispatch.js';
 import { registerAuthenticatedMarketingRoutes } from './marketing-routes.js';
 import { registerReportRoutes } from './report-routes.js';
@@ -3012,6 +3012,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       });
     } else {
       deleteCookie(c, 'together_stripe_test', { path: '/' });
+      clearCheckoutTestMarker(c, deps);
     }
     return c.res;
   });
@@ -3021,7 +3022,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (origin !== undefined && !isRequestHostOrigin(c, origin)) return respond(err(forbidden('Request origin is not allowed')));
     const parsed = checkoutTestTokenMintInputSchema.safeParse(await readJson(c.req.raw));
     if (!parsed.success) return respond(err(validation('Invalid test purchase payload')));
-    return respond(await mintCheckoutTestToken(ctxOf(c), parsed.data, deps));
+    return respond(await mintCheckoutTestToken(ctxOf(c), { ...parsed.data, studioHost: requestHost(c) }, deps));
   });
 
   app.post(API_PATHS.stripeTestRemove, async (c) => respond(await removeStripeTestMode(ctxOf(c), deps)));

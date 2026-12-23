@@ -2075,6 +2075,9 @@ export const tenantSettingsQuery = (api: ApiClient) =>
     call: ({ signal }) => api.getTenantSettings(signal),
   });
 
+export const publicSurfacesQuery = (api: ApiClient) =>
+  defineQuery({ queryKey: ['public-surfaces'], call: ({ signal }) => api.publicSurfaces(signal) });
+
 export const tenantRoutingQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: tenantRoutingScopes.all(),

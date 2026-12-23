@@ -11,6 +11,7 @@ import {
   notFound,
   ok,
   stripeTestSessionEncryptedSchema,
+  validation,
   type AppError,
   type Result,
 } from '#core/domain/index.js';
@@ -22,6 +23,7 @@ import type { Clock, IdGenerator, SecretCrypto, TenantAccessReader } from '../po
 import { resolveSurfaceOrigin, type SurfaceOriginDeps } from '../surface-origin.js';
 
 export const CHECKOUT_TEST_TOKEN_REFUSAL = 'This test purchase link is not valid';
+export const CHECKOUT_TEST_TOKEN_SHARED_HOST = 'Test purchase links are only for a Checkout host separate from Studio';
 
 export interface CheckoutTestPurchaseDeps {
   checkoutTestTokens: CheckoutTestTokenRepository;
@@ -35,7 +37,7 @@ const normalizeHost = (host: string): string => host.trim().toLowerCase();
 
 export const mintCheckoutTestToken = async (
   ctx: Ctx,
-  input: { productId: string },
+  input: { productId: string; studioHost: string },
   deps: CheckoutTestPurchaseDeps & {
     products: { findById(tenantId: string, productId: string): Promise<{ id: string } | null> };
     surfaceOrigins: SurfaceOriginDeps;
@@ -47,13 +49,15 @@ export const mintCheckoutTestToken = async (
   const product = await deps.products.findById(tenantId.value, input.productId);
   if (product === null) return err(notFound('Product not found'));
   const origin = await resolveSurfaceOrigin({ id: tenantId.value, slug: ctx.identity.tenantSlug }, 'checkout', deps.surfaceOrigins);
+  const checkoutHost = normalizeHost(new URL(origin).hostname);
+  if (checkoutHost === normalizeHost(input.studioHost)) return err(validation(CHECKOUT_TEST_TOKEN_SHARED_HOST));
   const now = Date.parse(deps.clock.nowIso());
   const expiresAt = new Date(now + CHECKOUT_TEST_TOKEN_TTL_MS).toISOString();
   const { token, tokenHash } = deps.checkoutTestTokenCodec.issue();
   await deps.checkoutTestTokens.create(tenantId.value, {
     id: deps.ids.nextId(),
     tenantId: tenantId.value,
-    checkoutHost: normalizeHost(new URL(origin).hostname),
+    checkoutHost,
     userId: ctx.identity.userId,
     email: ctx.identity.email,
     tokenHash,

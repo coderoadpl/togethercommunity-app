@@ -1,4 +1,5 @@
 import { furgonetkaPl } from './furgonetka.pl.js';
+import { oauthPl } from './oauth.pl.js';
 
 import { format, type CourseReachAddressParams, type Messages } from './messages.js';
 
@@ -689,6 +690,7 @@ export const pl: Messages = {
   tenant: {
     visitorNotice: ({ email }: { email: string }) => `Zalogowano jako ${email}, ale nie należysz do tej społeczności`,
     visitorOwnCommunity: 'Twoje społeczności',
+    signInClientApprovals: 'Zatwierdzanie aplikacji',
     choose: 'Wybierz platformę',
     eachOwnDomain: 'Każda platforma ma własną domenę',
     welcome: 'Witaj w Together. Otwórz istniejącą platformę albo utwórz nową.',
@@ -1861,6 +1863,7 @@ export const pl: Messages = {
     memberBeingPrepared: 'Przygotowujemy do wysyłki',
   },
   furgonetka: furgonetkaPl,
+  oauth: oauthPl,
   furgonetkaOrder: {
     invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
     name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',

@@ -1,4 +1,5 @@
 import { furgonetkaEn } from './furgonetka.en.js';
+import { oauthEn } from './oauth.en.js';
 
 import { format, type CourseReachAddressParams, type Messages } from './messages.js';
 
@@ -682,6 +683,7 @@ export const en: Messages = {
   tenant: {
     visitorNotice: ({ email }: { email: string }) => `You are signed in as ${email}, but you are not a member of this community`,
     visitorOwnCommunity: 'Your communities',
+    signInClientApprovals: 'Sign-in client approvals',
     choose: 'Choose a workspace',
     eachOwnDomain: 'Every workspace lives on its own domain',
     welcome: 'Welcome to Together. Open an existing workspace or create a new one.',
@@ -1819,6 +1821,7 @@ export const en: Messages = {
     memberBeingPrepared: 'Being prepared for shipping',
   },
   furgonetka: furgonetkaEn,
+  oauth: oauthEn,
   furgonetkaOrder: {
     invalid: 'Check the parcel dimensions and the recipient company.',
     name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',

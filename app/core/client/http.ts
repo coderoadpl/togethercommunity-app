@@ -649,6 +649,12 @@ const serverErrorWithout = (error: AppError, secret: CredentialRedaction | undef
 
 type RedactedResponse = { label: string; details: z.ZodType<{ reason: string }> };
 
+export interface UnenvelopedJson<T> {
+  label: string;
+  init: Pick<RequestInit, 'referrerPolicy' | 'cache'>;
+  decode: (response: Response, payload: unknown) => Result<T, AppError>;
+}
+
 const ORGANIZATION_STRIPE_RESPONSE: RedactedResponse = { label: 'organization Stripe request', details: organizationStripeErrorDetailsSchema };
 const PAYMENT_SOURCE_RESPONSE: RedactedResponse = { label: 'payment source request', details: paymentSourceErrorDetailsSchema };
 const EMAIL_SOURCE_RESPONSE: RedactedResponse = { label: 'e-mail source request', details: emailSourceErrorDetailsSchema };
@@ -663,20 +669,21 @@ const redactResponseError = ({ code, details }: AppError, redacted: RedactedResp
   return { code, message: 'Request failed', ...(parsed.success ? { details: parsed.data } : {}) };
 };
 
-const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
+export const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   options: ApiClientOptions,
   method: M,
   path: string,
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean; refuseRedirect?: boolean; unenveloped?: UnenvelopedJson<z.output<S>> },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
   let redirectRefused = typeof options.refuseRedirects === 'object'
     ? `${options.refuseRedirects.label} request to ${path} refused a redirect`
     : options.refuseRedirects === true ? REDIRECT_REFUSED : null;
+  if (raw?.unenveloped !== undefined || raw?.refuseRedirect === true) redirectRefused = REDIRECT_REFUSED;
   let response: Response;
   try {
     const headers: Record<string, string> = {
@@ -694,11 +701,12 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
       body: raw?.body ?? (body === undefined ? null : JSON.stringify(body)),
       credentials: 'include',
       ...(redirectRefused === null ? {} : { redirect: 'error' as const }),
+      ...raw?.unenveloped?.init,
       signal: signal ?? null,
     });
   } catch (cause) {
     if (redirectRefused !== null && isRedirectFailure(cause)) return err(internal(redirectRefused));
-    return err(failedAt('network', internal(raw?.redactErrors === true || raw?.redactResponseErrors === true
+    return err(failedAt('network', internal(raw?.unenveloped !== undefined ? `${raw.unenveloped.label} request failed` : raw?.redactErrors === true || raw?.redactResponseErrors === true
       ? 'Operator request failed' : `Network error calling ${path}: ${String(cause)}`)));
   }
 
@@ -731,7 +739,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   }
 
   const redacted = raw?.redactResponseErrors === true ? raw.redactedResponse ?? ORGANIZATION_STRIPE_RESPONSE : null;
-  const diagnosticPath = redacted === null ? path : redacted.label;
+  const diagnosticPath = raw?.unenveloped?.label ?? (redacted === null ? path : redacted.label);
   let payload: unknown;
   try {
     payload = await response.json();
@@ -739,6 +747,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     return err(internal(`Non-JSON response from ${diagnosticPath} (HTTP ${response.status})`));
   }
 
+  if (raw?.unenveloped !== undefined) return raw.unenveloped.decode(response, payload);
   const envelope = looseEnvelopeSchema.safeParse(payload);
   if (!envelope.success) {
     return err(internal(`Response from ${diagnosticPath} does not match the contract envelope`));

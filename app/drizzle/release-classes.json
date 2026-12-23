@@ -744,7 +744,10 @@
   "0209_surface_main_first_verified.sql": {
     "class": "unknown-needs-review"
   },
-  "0210_checkout_test_tokens.sql": {
+  "0210_oidc_provider.sql": {
+    "class": "unknown-needs-review"
+  },
+  "0211_checkout_test_tokens.sql": {
     "class": "alone"
   }
 }

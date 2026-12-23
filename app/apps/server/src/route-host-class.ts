@@ -7,7 +7,8 @@ import {
   BETTER_AUTH_PASSWORD_RESET_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
-import { API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
+import { API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 export type RouteHostClass = 'any' | 'checkout' | 'account' | 'platform';
 type Route = Pick<RouterRoute, 'method' | 'path'>;
@@ -448,6 +449,9 @@ const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.messagesReport,
     API_ROUTES.messagesThread,
     API_ROUTES.notificationsStream,
+    ...Object.values(OAUTH2_ROUTES),
+    ...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES),
+    ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES),
   ]),
   ...classify('checkout', [
     API_ROUTES.directSalesLinkCheckout,

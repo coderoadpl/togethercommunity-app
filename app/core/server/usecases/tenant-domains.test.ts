@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   err,
   integrationUnavailable,
+  MAX_CUSTOM_DOMAINS_PER_TENANT,
   ok,
   notFound,
   type AppError,
@@ -507,18 +508,39 @@ describe('addTenantDomain', () => {
     });
   });
 
-  it('refuses a fourth custom domain', async () => {
-    const { deps } = harness({
-      rows: [1, 2, 3].map((index) => tenantDomainFixture({
-        id: `d-${String(index)}`,
-        tenantId: 't-acme',
-        domain: `course${String(index)}.acme.example`,
-      })),
+  it('accepts the sixth custom domain and refuses the seventh with the documented conflict', async () => {
+    const ownedRows = (tenantId: string, count: number) => Array.from({ length: count }, (_, index) =>
+      tenantDomainFixture({ id: `${tenantId}-${String(index)}`, tenantId, domain: `d${String(index)}.${tenantId}.example`, verified: index % 2 === 0 }));
+    const { deps, rows } = harness({
+      rows: [
+        tenantDomainFixture({ id: 'sub', tenantId: 't-acme', domain: 'acme.together.example', kind: 'subdomain', verified: true }),
+        ...ownedRows('t-acme', MAX_CUSTOM_DOMAINS_PER_TENANT - 1),
+        ...ownedRows('t-globex', MAX_CUSTOM_DOMAINS_PER_TENANT),
+      ],
     });
 
-    const result = await addTenantDomain(ctx, { domain: 'course4.acme.example' }, deps);
+    const sixth = await addTenantDomain(ctx, { domain: 'sixth.acme.example' }, deps);
+    const seventh = await addTenantDomain(ctx, { domain: 'seventh.acme.example' }, deps);
 
-    expect(result).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(MAX_CUSTOM_DOMAINS_PER_TENANT).toBe(6);
+    expect(sixth).toMatchObject({ ok: true, value: { canAddCustomDomain: false } });
+    expect(sixth.ok && sixth.value.customDomains).toHaveLength(6);
+    expect(seventh).toEqual({
+      ok: false,
+      error: expect.objectContaining({ code: 'conflict', message: 'A workspace can hold at most 6 custom domains' }),
+    });
+    expect(rows.filter((row) => row.tenantId === 't-acme' && row.kind === 'custom')).toHaveLength(6);
+    expect(rows.some((row) => row.domain === 'seventh.acme.example')).toBe(false);
+  });
+
+  it('counts only the requesting workspace toward the custom domain limit', async () => {
+    const { deps } = harness({
+      rows: Array.from({ length: MAX_CUSTOM_DOMAINS_PER_TENANT }, (_, index) =>
+        tenantDomainFixture({ id: `g-${String(index)}`, tenantId: 't-globex', domain: `d${String(index)}.globex.example`, verified: true })),
+    });
+
+    expect(await getTenantRouting(ctx, deps)).toMatchObject({ ok: true, value: { canAddCustomDomain: true } });
+    expect(await addTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).toMatchObject({ ok: true });
   });
 
   it('refuses once the hourly budget is spent, without calling the provider', async () => {

@@ -280,6 +280,29 @@ workspace that held it and stores the new attachment in one transaction. When
 two workspaces add the same name at once, the database stores one row and the
 other add gets the generic conflict.
 
+Expiry frees a name only when its holder stops renewing it. The holder can
+renew a pending attachment by removing it and adding it again, or by adding it
+again once it reaches its deadline; each renewal starts a new seven-day
+lifetime and spends an add attempt. A workspace that controls a name another
+workspace keeps pending can ask the platform operator to release it. After
+confirming that the requesting workspace controls the name, the operator
+removes the pending row and records the removal in the same statement:
+
+```sql
+WITH removed AS (
+  DELETE FROM tenant_domains
+  WHERE domain = 'shop.example.net' AND kind = 'custom' AND verified = false
+  RETURNING tenant_id, domain
+)
+INSERT INTO tenant_domain_events (id, tenant_id, domain, kind, actor_user_id, detail, at)
+SELECT gen_random_uuid()::text, tenant_id, domain, 'domain_removed', NULL, 'operator release', now()
+FROM removed;
+```
+
+The requesting workspace should add the name right away; until then any
+workspace may add it again. The statement leaves any Vercel-mode provider
+attachment in place.
+
 ### API outcomes
 
 The existing routes and error codes are unchanged. Studio translates the
@@ -301,8 +324,8 @@ before the deadline arrives later. The scheduled job removes expired pending
 custom rows in bounded batches across all providers, including manual mode,
 and appends `domain_expired` events in the deletion transaction. Expired rows
 are never picked for a verification check. After cleanup the attachment
-disappears from Studio; the normal add form remains available. No operator
-deletion is needed.
+disappears from Studio; the normal add form remains available. Expiry cleanup
+needs no operator step.
 
 A Vercel-mode host is detached at the provider when its row is removed, when
 its row cannot be stored after the host was attached, and when the scheduled
@@ -318,6 +341,16 @@ migrated schema. Its number is provisional until the serialized merge queue
 assigns the next contiguous number. This is a `window` migration: the index is
 built without `CONCURRENTLY` on an existing table, which blocks writes to
 `tenant_domains` while it builds.
+
+While servers of both releases serve traffic, two effects are known:
+
+- Servers of the previous release still pick expired pending rows for
+  scheduled checks and can activate them, because their verification has no
+  deadline.
+- Web and CLI clients of the previous release reject a routing response that
+  contains `status: 'expired'`, so the Addresses panel fails for a workspace
+  with an expired row until the client is refreshed or the scheduled job has
+  removed the row. The job removes at most 25 expired rows per run.
 
 Every add, verification, expiry and removal is appended to `tenant_domain_events`,
 which is never updated or deleted. The table is evidence for the platform

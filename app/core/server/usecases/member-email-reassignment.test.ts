@@ -210,6 +210,65 @@ describe('member email reassignment notices', () => {
   });
 });
 
+describe.each([
+  ['an email change', () => repositoriesFor().repositories, changeMemberEmail],
+  ['an access transfer', () => transferScenario({}).repositories, transferMemberAccess],
+] as const)('notice failures after %s commits', (_action, repositories, action) => {
+  const OLD = 'first@example.test';
+  const NEW = 'second.person@example.test';
+
+  const failing = (outcomes: Partial<Record<number, 'throw' | 'refuse'>>) => {
+    const { deps, script, dispatchEmail } = fixture();
+    script.repositories = repositories();
+    const queued: string[] = [];
+    const warnings: string[] = [];
+    let call = 0;
+    deps.emailOutbox = {
+      enqueue: async (input) => {
+        call += 1;
+        if (outcomes[call] === 'throw') throw new Error(`outbox unavailable for ${input.to}`);
+        if (outcomes[call] === 'refuse') return err(appError('conflict', `refused ${input.to}`));
+        queued.push(input.to);
+        return { ok: true, value: { id: input.id } };
+      },
+    };
+    deps.logger = { warn: (message) => warnings.push(message) };
+    const run = () => action(ctxWith(['member:email:reassign']), { memberId: member.id, email: NEW }, deps);
+    return { deps, run, queued, warnings, dispatchEmail };
+  };
+
+  it.each([
+    ['the first notice throws', { 1: 'throw' }, [NEW], ['notice=old-address failed=Error']],
+    ['the second notice throws', { 2: 'throw' }, [OLD], ['notice=new-address failed=Error']],
+    ['the second notice is refused', { 2: 'refuse' }, [OLD], ['notice=new-address refused=conflict']],
+    ['both notices throw', { 1: 'throw', 2: 'throw' }, [], ['notice=old-address failed=Error', 'notice=new-address failed=Error']],
+  ] as const)('answers success when %s and still tries the other notice', async (_case, outcomes, expected, logged) => {
+    const { run, queued, warnings, dispatchEmail } = failing(outcomes);
+
+    const result = await run();
+
+    expect(result.ok).toBe(true);
+    expect(queued).toEqual(expected);
+    expect(dispatchEmail).toHaveBeenCalledTimes(expected.length > 0 ? 1 : 0);
+    expect(warnings).toEqual(logged.map((line) => `[member-email-reassignment] tenant=tenant ${line}`));
+  });
+
+  it('answers success and queues both notices when the workspace lookup throws', async () => {
+    const { deps, run, queued, warnings, dispatchEmail } = failing({});
+    deps.tenants = {
+      findById: async () => { throw new Error('tenant lookup unavailable'); },
+      findSettings: async () => { throw new Error('settings lookup unavailable'); },
+    };
+
+    const result = await run();
+
+    expect(result.ok).toBe(true);
+    expect(queued).toEqual([OLD, NEW]);
+    expect(dispatchEmail).toHaveBeenCalledOnce();
+    expect(warnings).toEqual(['[member-email-reassignment] tenant=tenant notice=both lookup-failed=Error']);
+  });
+});
+
 describe('member email reassignment onto an account that changes its address', () => {
   it.each([
     ['change', changeMemberEmail],

@@ -422,8 +422,10 @@ The web app decides with the same path-ownership table as the server
 (`core/domain/surface-path.ts`). On a workspace host it reads the surface map
 (`GET /api/public/surfaces`) before it renders any route, and it keeps a route
 only when the table answers it on that host as a page or the home page. `/` on
-a host that serves Studio but not the Member area, which the table sends to
-`/panel` on the same host, moves to `/panel` in the app. Every other path,
+a host that serves Studio but neither the Member area nor the Storefront, which
+the table sends to `/panel` on the same host, moves to `/panel` in the app; a
+signed-in account without a role in the workspace then sees the not-found
+screen at `/panel` instead of being sent back to `/`. Every other path,
 including a path the server would redirect, shows the not-found screen. Typing such a path or following an in-app link to it never renders
 the foreign surface. The not-found screen offers a full-document link to `/` on
 a host with the Member area, otherwise to `/panel` on a host with Studio, and

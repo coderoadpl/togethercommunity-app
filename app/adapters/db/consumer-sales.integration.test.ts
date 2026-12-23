@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ksefInvoiceDataSchema, orderLineSchema, orderSchema, type Identity } from '#core/domain/index.js';
-import { summarizeUninvoicedConsumerSales } from '#core/server/index.js';
+import { consumerSalesToCsv, summarizeUninvoicedConsumerSales } from '#core/server/index.js';
 
 import { createConsumerSalesRepository } from './consumer-sales.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -149,6 +149,19 @@ describe('consumer sales selection through the use case and local database', () 
       { id: 'later-failed', tenantId: 'workspace', orderId: 'payment-period', paymentIntentId: 'payment', amountCents: 55, currency: 'PLN', kind: 'amount', requestKey: 'later-failed', idempotencyKey: 'later-failed', status: 'failed', providerRefundId: 'provider-failed', requestedByUserId: 'staff', requestedByEmail: 'staff@example.org', createdAt: '2026-11-17T12:00:00.000Z', updatedAt: '2026-11-17T12:00:00.000Z' },
     ]);
     expect(await summarize('2026-11-17', '2026-11-17')).toMatchObject({ ok: true, value: { orderIds: ['payment-period'], details: [expect.objectContaining({ kind: 'refund', refundDate: '2026-11-17', grossCents: -50 })], totals: { grossCents: -50 } } });
+  });
+
+  it('exports rows in sale order when a failed order is paid after a later order', async () => {
+    await database.db.insert(orders).values([
+      order('failed-then-paid', { createdAt: '2027-01-05T10:00:00.000Z', paidAt: '2027-01-20T10:00:00.000Z' }),
+      order('created-later-paid-earlier', { createdAt: '2027-01-10T10:00:00.000Z', paidAt: '2027-01-10T10:05:00.000Z' }),
+    ]);
+    const result = await summarize('2027-01-01', '2027-01-31');
+    if (!result.ok) throw new Error('Summary failed');
+    const exportedOrderNumbers = consumerSalesToCsv(result.value).split('\n')
+      .filter((exportedRow) => exportedRow.startsWith('"details","') && !exportedRow.startsWith('"details","order_number"'))
+      .map((exportedRow) => exportedRow.split(',')[1]);
+    expect(exportedOrderNumbers).toEqual(['"created-later-paid-earlier"', '"failed-then-paid"']);
   });
 
   it('changes the past-period summary when an invoice is issued later', async () => {

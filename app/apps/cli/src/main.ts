@@ -1481,7 +1481,7 @@ tenant
   .option('--shipping-rates <json>', 'inline JSON array of up to five shipping rates, e.g. [{"id":"locker","label":"Parcel locker","amountCents":1499,"carrier":"inpost","pickupPoint":"inpost_locker","active":true}]')
   .option('--inpost-geowidget-token <token>', 'public InPost parcel locker map token; empty string clears')
   .option('--checkout-return-origins <origins>', 'comma-separated https origins (at most five) an external shop may send buyers back to; empty string clears')
-  .option('--storefront-mode <mode>', "'builtin' or 'external' — whether the workspace's storefront is the built-in one or a separate site")
+  .option('--storefront-mode <mode>', "'builtin' or 'external': whether the workspace's storefront is the built-in one or a separate site")
   .option('--storefront-external-origin <origin>', 'https origin of the external storefront, accepted as a checkout return origin; empty string clears')
   .action(
     withInput(z.tuple([tenantSettingsOptionsSchema]), async (ctx, [options]) => {

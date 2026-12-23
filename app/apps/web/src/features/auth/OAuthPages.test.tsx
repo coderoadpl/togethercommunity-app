@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
+import { oauthEn } from '../../i18n/oauth.en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { OAuthConsentPage } from './OAuthConsentPage.js';
@@ -37,12 +38,12 @@ afterEach(() => vi.restoreAllMocks());
 it('renders the full destination, disclosures and signed-in identity as text without a cross-origin referrer', async () => {
   serveConsent();
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
-  const heading = await screen.findByRole('heading', { name: en.oauth.requestTitle({ name: data.clientName }) });
+  const heading = await screen.findByRole('heading', { name: oauthEn.requestTitle({ name: data.clientName }) });
   expect(heading.querySelector('img')).toBeNull();
-  for (const text of [data.redirectHost, data.workspaceName, data.email, en.oauth.disclosureId, en.oauth.disclosureProfile, en.oauth.disclosureEmail]) {
+  for (const text of [data.redirectHost, data.workspaceName, data.email, oauthEn.disclosureId, oauthEn.disclosureProfile, oauthEn.disclosureEmail]) {
     expect(screen.getByText(text)).toBeVisible();
   }
-  expect(screen.getByRole('button', { name: en.oauth.switchAccount })).toBeVisible();
+  expect(screen.getByRole('button', { name: oauthEn.switchAccount })).toBeVisible();
   expect(document.head.querySelector('meta[name="referrer"]')).toHaveAttribute('content', 'same-origin');
 });
 
@@ -54,10 +55,10 @@ it('omits profile and email disclosures not requested and only posts the choice'
     return HttpResponse.json({ error: 'unexpected_error' }, { status: 500 });
   }));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
-  await userEvent.click(await screen.findByRole('button', { name: en.oauth.deny }));
-  expect(await screen.findByText(en.oauth.actionFailed)).toBeVisible();
-  expect(screen.queryByText(en.oauth.disclosureProfile)).toBeNull();
-  expect(screen.queryByText(en.oauth.disclosureEmail)).toBeNull();
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.deny }));
+  expect(await screen.findByText(oauthEn.actionFailed)).toBeVisible();
+  expect(screen.queryByText(oauthEn.disclosureProfile)).toBeNull();
+  expect(screen.queryByText(oauthEn.disclosureEmail)).toBeNull();
   expect(choices).toEqual([{ decision: 'deny' }]);
 });
 
@@ -71,10 +72,10 @@ it('retries the same choice after password proof for a non-MFA account', async (
     return posts.length === 1 ? needsStepUp() : HttpResponse.json({ error: 'invalid_request' }, { status: 400 });
   }));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
-  await userEvent.click(await screen.findByRole('button', { name: en.oauth.allow }));
-  await userEvent.type(await screen.findByLabelText(en.oauth.password), 'password-for-test');
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.verify }));
-  expect(await screen.findByText(en.oauth.actionFailed)).toBeVisible();
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.allow }));
+  await userEvent.type(await screen.findByLabelText(oauthEn.password), 'password-for-test');
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.verify }));
+  expect(await screen.findByText(oauthEn.actionFailed)).toBeVisible();
   expect(verify).toHaveBeenCalledWith({ password: 'password-for-test' }, expect.anything());
   expect(posts).toEqual([{ decision: 'allow' }, { decision: 'allow' }]);
 });
@@ -89,23 +90,23 @@ it.each([false, true])('restarts rather than retrying bound consent after passke
     .mockResolvedValue({ token: 'new-session-token', twoFactorRedirect: false });
   server.use(http.post(`${endpoint}/decision`, () => { submissions += 1; return needsStepUp(); }));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
-  await userEvent.click(await screen.findByRole('button', { name: en.oauth.allow }));
-  expect(await screen.findByRole('textbox', { name: en.oauth.totp })).toBeVisible();
-  expect(screen.queryByLabelText(en.oauth.password)).toBeNull();
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.allow }));
+  expect(await screen.findByRole('textbox', { name: oauthEn.totp })).toBeVisible();
+  expect(screen.queryByLabelText(oauthEn.password)).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: en.auth.passkeyLink }));
 
   if (twoFactorRedirect) {
     await waitFor(() => expect(screen.queryByRole('button', { name: en.auth.passkeyLink })).not.toBeInTheDocument());
-    expect(screen.queryByRole('link', { name: en.oauth.restart })).not.toBeInTheDocument();
-    await userEvent.type(screen.getByRole('textbox', { name: en.oauth.totp }), '111111');
-    await userEvent.click(screen.getByRole('button', { name: en.oauth.verify }));
+    expect(screen.queryByRole('link', { name: oauthEn.restart })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: oauthEn.totp }), '111111');
+    await userEvent.click(screen.getByRole('button', { name: oauthEn.verify }));
     expect(await screen.findByRole('alert')).toBeVisible();
-    expect(screen.queryByRole('link', { name: en.oauth.restart })).not.toBeInTheDocument();
-    await userEvent.type(screen.getByRole('textbox', { name: en.oauth.totp }), '123456');
-    await userEvent.click(screen.getByRole('button', { name: en.oauth.verify }));
+    expect(screen.queryByRole('link', { name: oauthEn.restart })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: oauthEn.totp }), '123456');
+    await userEvent.click(screen.getByRole('button', { name: oauthEn.verify }));
   }
 
-  expect(await screen.findByRole('link', { name: en.oauth.restart })).toHaveAttribute('href', restartTo);
+  expect(await screen.findByRole('link', { name: oauthEn.restart })).toHaveAttribute('href', restartTo);
   expect(submissions).toBe(1);
   expect(verify).toHaveBeenCalledTimes(twoFactorRedirect ? 2 : 0);
 });
@@ -122,12 +123,12 @@ it.each(['allow', 'deny', 'read'] as const)('shows a manual callback without nav
   }
   const navigate = vi.fn<(url: string) => void>();
   renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
-  if (operation !== 'read') await userEvent.click(await screen.findByRole('button', { name: en.oauth[operation] }));
-  const link = await screen.findByRole('link', { name: en.oauth.continueToClient });
+  if (operation !== 'read') await userEvent.click(await screen.findByRole('button', { name: oauthEn[operation] }));
+  const link = await screen.findByRole('link', { name: oauthEn.continueToClient });
   expect(link).toHaveAttribute('href', denialCallback);
   expect(link).toHaveAttribute('rel', 'noreferrer');
   expect(screen.getByRole('alert')).toHaveTextContent('access_denied');
-  expect(screen.getByText(en.oauth.consentDeniedDescription)).toBeVisible();
+  expect(screen.getByText(oauthEn.consentDeniedDescription)).toBeVisible();
   expect(navigate).not.toHaveBeenCalled();
 });
 
@@ -143,9 +144,9 @@ it('returns through an explicit deny decision after a read without a callback', 
   }));
   renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
   try {
-    const button = await screen.findByRole('button', { name: en.oauth.continueToClient });
+    const button = await screen.findByRole('button', { name: oauthEn.continueToClient });
     expect(screen.getByRole('alert')).toHaveTextContent('access_denied');
-    expect(screen.queryByRole('link', { name: en.oauth.continueToClient })).toBeNull();
+    expect(screen.queryByRole('link', { name: oauthEn.continueToClient })).toBeNull();
     expect(choices).toEqual([]);
     expect(navigate).not.toHaveBeenCalled();
     await userEvent.click(button);
@@ -163,15 +164,15 @@ it.each([401, 404])('shows restart instead of navigating when the denial decisio
   server.use(http.post(`${endpoint}/decision`, () => HttpResponse.json({ error: 'unavailable' }, { status })));
   const navigate = vi.fn<(url: string) => void>();
   renderRoute(() => <OAuthConsentPage navigate={navigate} />, `${consent}?request=${id}`);
-  await userEvent.click(await screen.findByRole('button', { name: en.oauth.continueToClient }));
-  expect(await screen.findByRole('heading', { name: en.oauth.restartTitle })).toBeVisible();
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.continueToClient }));
+  expect(await screen.findByRole('heading', { name: oauthEn.restartTitle })).toBeVisible();
   expect(navigate).not.toHaveBeenCalled();
 });
 
 it('builds a safe returnTo for a signed-out browser and ignores query-supplied returnTo', async () => {
   server.use(http.get(endpoint, () => HttpResponse.json({ error: 'login_required' }, { status: 401 })));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}&returnTo=//attacker.example`);
-  const href = (await screen.findByRole('link', { name: en.oauth.signInAgain })).getAttribute('href') ?? '';
+  const href = (await screen.findByRole('link', { name: oauthEn.signInAgain })).getAttribute('href') ?? '';
   const target = new URL(href, window.location.origin);
   expect(target.pathname).toBe('/login');
   expect(target.searchParams.get('returnTo')).toBe(`${consent}?request=${id}`);

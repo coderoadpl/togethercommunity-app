@@ -1,5 +1,7 @@
 export const START_PATH = '/start';
 export const PLATFORM_SIGN_IN_CLIENTS_PATH = '/platform/sign-in-clients';
+export const OAUTH2_CONSENT_PATH = '/oauth/consent';
+export const OAUTH2_ERROR_PATH = '/oauth/error';
 
 export const safeReturnTo = (value: string | null): string | null => {
   if (value === null) return null;

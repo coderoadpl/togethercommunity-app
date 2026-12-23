@@ -14,9 +14,9 @@ import { session, tenantAdmins, tenantDomains, tenants, user } from '#adapters/d
 import { deleteFixtureDomain, verifyFixtureEmail } from '#adapters/db/oidc-activation-test-fixtures.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
-  PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, SIGN_IN_CLIENT_ROUTES, platformSignInClientsPendingOutputSchema,
-  signInClientActivationRequestOutputSchema, signInClientCredentialSchema,
+  PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, SIGN_IN_CLIENT_ROUTES, signInClientCredentialSchema,
 } from '#core/contract/index.js';
+import { platformSignInClientsPendingOutputSchema, signInClientActivationRequestOutputSchema } from '#core/contract/sign-in-client-activation.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 import { buildApp } from './app.js';

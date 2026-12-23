@@ -25,7 +25,6 @@ export * from './secret-fingerprints.js';
 export * from './erasure-backfill.js';
 export * from './organizations.js';
 export * from './sign-in-clients.js';
-export * from './platform-sign-in-clients.js';
 export * from './surveys.js';
 export * from './list-layouts.js';
 export * from './push-devices.js';

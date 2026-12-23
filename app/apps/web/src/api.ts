@@ -54,6 +54,7 @@ import {
   coursesQuery,
   createApiClient,
   type ApiClient,
+  type ApiClientOptions,
   type AuthClientPort,
   createApiKeyMutation,
   createCourseMutation,
@@ -297,7 +298,6 @@ import {
   promptGoogleOneTapMutation,
   signInWithPasskeyMutation,
   signOutMutation,
-  signInClientActions,
   verifyPasswordMutation,
   signUpMutation,
   simulatePurchaseMutation,
@@ -390,8 +390,12 @@ const traceparent = (): string | undefined => {
 };
 
 /** Same-origin: the SPA is always served from the tenant's own domain. */
-const apiClient = createApiClient({ baseUrl: '', traceparent });
+const apiClientOptions: ApiClientOptions = { baseUrl: '', traceparent };
+const apiClient = createApiClient(apiClientOptions);
 const authClient = createBetterAuthClientAdapter('');
+
+export const bindOnDemand = <T>(bind: (api: ApiClient, connect: <C extends object>(create: (options: ApiClientOptions) => C) => C) => T): T =>
+  bind(apiClient, (create) => create(apiClientOptions));
 
 /**
  * The one binding site. Core/client action factories are bound to their
@@ -400,7 +404,6 @@ const authClient = createBetterAuthClientAdapter('');
  */
 export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClientPort, 'listPasskeys'> = authClient) => ({
   metaCapi: metaCapiActions(apiClient),
-  signInClients: signInClientActions(apiClient),
   salesLinks: salesLinkActions(apiClient),
   surveys: surveyActions(apiClient),
   listLayouts: (scope: Parameters<typeof listLayoutActions>[1]) => listLayoutActions(apiClient, scope),

@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { en } from '../apps/web/src/i18n/en.js';
+import { oauthEn } from '../apps/web/src/i18n/oauth.en.js';
 
 import { generate } from 'otplib';
 import pg from 'pg';
@@ -533,7 +534,7 @@ const completeOidcConsent = async (page: Page, authorizationUrl: string): Promis
   assert(returnTarget.pathname === '/oauth/consent' && returnTarget.searchParams.has('request'), 'Sign-in lost the consent return target');
   const stateResponse = await page.context().request.get(`${returnTarget.origin}/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}`);
   assert(stateResponse.ok(), 'Browser consent request was not readable');
-  await page.getByRole('button', { name: en.oauth.allow, exact: true }).click();
+  await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
   await page.waitForURL((url) => url.origin === 'https://client.example', { timeout: 15000 });
   const callback = new URL(page.url());
   assert(callback.pathname === '/callback' && /^tc_ac_[A-Za-z0-9_-]{43}$/u.test(callback.searchParams.get('code') ?? '')
@@ -598,7 +599,7 @@ const runOidcPasswordAndDeniedPaths = async (webBaseUrl: string, databaseUrl: st
           const consentStatus = (await consentRead).status();
           releaseOffer();
           assert(consentStatus === 401, 'Impersonated session could read consent');
-          const signInAgain = page.getByRole('link', { name: en.oauth.signInAgain, exact: true });
+          const signInAgain = page.getByRole('link', { name: oauthEn.signInAgain, exact: true });
           await signInAgain.waitFor({ state: 'visible', timeout: 15000 });
           const href = await signInAgain.getAttribute('href');
           assert(href !== null, 'Impersonated consent denial did not offer sign-in');

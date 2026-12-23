@@ -61,72 +61,72 @@ export const format = (template: string, params: MessageParams): string =>
     Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : `{${key}}`,
   );
 
-export interface Messages {
-  oauth: {
-    requestTitle: (params: { name: string }) => string;
-    eyebrow: string;
-    redirectHost: string;
-    workspace: string;
-    disclosureTitle: string;
-    disclosureId: string;
-    disclosureProfile: string;
-    disclosureEmail: string;
-    signedInAs: string;
-    switchAccount: string;
-    allow: string;
-    deny: string;
-    errorTitle: string;
-    consentDeniedDescription: string;
-    continueToClient: string;
-    actionFailed: string;
-    restartTitle: string;
-    restartDescription: string;
-    restart: string;
-    reauthTitle: string;
-    reauthDescription: string;
-    verify: string;
-    password: string;
-    totp: string;
-    signInAgain: string;
-    workspaceClients: string;
-    manageClients: string;
-    requestActivation: string;
-    replaceChallenge: string;
-    checkDns: string;
-    txtInstruction: string;
-    txtName: string;
-    txtValue: string;
-    txtExpiry: string;
-    clientId: string;
-    noClients: string;
-    previous: string;
-    next: string;
-    providerDisabled: string;
-    dnsNotFound: string;
-    challengeExpired: string;
-    operatorEyebrow: string;
-    pendingTitle: string;
-    emptyPending: string;
-    dnsProof: string;
-    operatorProof: string;
-    approve: string;
-    reject: string;
-    attest: string;
-    attestReason: string;
-    attestDescription: string;
-    approveDescription: string;
-    rejectDescription: string;
-    selfApprovalForbidden: string;
-    attestationDisabled: string;
-    attestationSessionReused: string;
-    backToWorkspaces: string;
-    activationStatus: {
-      pending_activation: string;
-      awaitingApproval: string;
-      active: string;
-      retired: string;
-    };
+export interface OAuthMessages {
+  requestTitle: (params: { name: string }) => string;
+  eyebrow: string;
+  redirectHost: string;
+  workspace: string;
+  disclosureTitle: string;
+  disclosureId: string;
+  disclosureProfile: string;
+  disclosureEmail: string;
+  signedInAs: string;
+  switchAccount: string;
+  allow: string;
+  deny: string;
+  errorTitle: string;
+  consentDeniedDescription: string;
+  continueToClient: string;
+  actionFailed: string;
+  restartTitle: string;
+  restartDescription: string;
+  restart: string;
+  reauthTitle: string;
+  reauthDescription: string;
+  verify: string;
+  password: string;
+  totp: string;
+  signInAgain: string;
+  workspaceClients: string;
+  manageClients: string;
+  requestActivation: string;
+  replaceChallenge: string;
+  checkDns: string;
+  txtInstruction: string;
+  txtName: string;
+  txtValue: string;
+  txtExpiry: string;
+  clientId: string;
+  noClients: string;
+  previous: string;
+  next: string;
+  providerDisabled: string;
+  dnsNotFound: string;
+  challengeExpired: string;
+  operatorEyebrow: string;
+  emptyPending: string;
+  dnsProof: string;
+  operatorProof: string;
+  approve: string;
+  reject: string;
+  attest: string;
+  attestReason: string;
+  attestDescription: string;
+  approveDescription: string;
+  rejectDescription: string;
+  selfApprovalForbidden: string;
+  attestationDisabled: string;
+  attestationSessionReused: string;
+  backToWorkspaces: string;
+  activationStatus: {
+    pending_activation: string;
+    awaitingApproval: string;
+    active: string;
+    retired: string;
   };
+}
+
+export interface Messages {
   metaCapi: {
     privacyPolicy: string;
     newTabHint: string;
@@ -775,6 +775,7 @@ export interface Messages {
   };
   tenant: {
     visitorNotice: (params: { email: string }) => string;
+    signInClientApprovals: string;
     visitorOwnCommunity: string;
     choose: string;
     eachOwnDomain: string;

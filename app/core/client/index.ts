@@ -19,4 +19,3 @@ export { shipxSenderReview, SHIPX_SENDER_EFFECT_FIELDS, SHIPX_SENDER_FIELDS, SHI
 export type { ShipxSenderField, ShipxSenderFieldChange, ShipxSenderReview, ShipxSenderReviewRow, ShipxSenderStoredState } from '#core/domain/index.js';
 export * from './buyer-timeline.js';
 
-export { signInClientActions } from './sign-in-clients.js';

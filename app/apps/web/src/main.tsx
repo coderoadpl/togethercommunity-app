@@ -41,7 +41,6 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router';
-import { OAUTH2_CONSENT_PATH, OAUTH2_ERROR_PATH } from '#core/contract/oauth2.js';
 import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 
@@ -66,7 +65,7 @@ import { renderRootErrorFallback } from './RootErrorFallback.js';
 import { RouteErrorFallback } from './RouteErrorFallback.js';
 import { validateAccountSearch } from './routes/member-search.js';
 import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
-import { PLATFORM_SIGN_IN_CLIENTS_PATH } from './lib/auth-return.js';
+import { OAUTH2_CONSENT_PATH, OAUTH2_ERROR_PATH, PLATFORM_SIGN_IN_CLIENTS_PATH } from './lib/auth-return.js';
 import { sessionFlag, ThemeModeProvider } from './theme-mode.js';
 
 /** Dev-only, lazy so the devtools chunk never reaches the production bundle. */

@@ -10,6 +10,7 @@ import { ok, type AppError, type Result } from '#core/domain/index.js';
 
 import { ApiError, apiFailureSource, createApiClient, unwrap } from './http.js';
 import { publicParcelLockerQuery } from './queries.js';
+import { createSignInClientApi } from './sign-in-clients.js';
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -32,7 +33,7 @@ describe('createApiClient', () => {
       expect(input).toBe(init?.method === 'GET' ? endpoint : `${endpoint}/decision`);
       return jsonResponse(init?.method === 'GET' ? request : decision);
     };
-    const client = createApiClient({ baseUrl, fetchImpl });
+    const client = createSignInClientApi({ baseUrl, fetchImpl });
     await expect(client.getOAuth2ConsentRequest(id)).resolves.toEqual(ok(request));
     await expect(client.decideOAuth2Consent({ id, decision: 'deny' })).resolves.toEqual(ok(decision));
   });

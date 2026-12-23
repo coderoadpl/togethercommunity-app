@@ -1,8 +1,6 @@
 import { z } from 'zod';
 
-import {
-  listSignInClientsInputSchema, SIGN_IN_CLIENT_HOST_CHALLENGE_PREFIX, signInClientHostSchema, signInClientPublicSchema,
-} from '#core/domain/index.js';
+import { listSignInClientsInputSchema, signInClientPublicSchema } from '#core/domain/index.js';
 
 export {
   createSignInClientInputSchema,
@@ -36,15 +34,9 @@ export const SIGN_IN_CLIENT_ACTIVATION_ROUTES = {
   signInClientActivationCheck: { method: 'POST', path: '/api/sign-in-clients/:id/activation-check' },
 } as const;
 
-export const signInClientActivationBodySchema = z.object({}).strict();
-
-export const signInClientActivationRequestOutputSchema = z.object({
-  txtName: z.string().refine((name) => name.startsWith(SIGN_IN_CLIENT_HOST_CHALLENGE_PREFIX)
-    && signInClientHostSchema.safeParse(name.slice(SIGN_IN_CLIENT_HOST_CHALLENGE_PREFIX.length)).success),
-  txtValue: z.string().regex(/^tc-host-proof=[A-Za-z0-9_-]{43}$/u),
-  expiresAt: z.string().datetime(),
-}).strict();
-
-export const signInClientActivationCheckOutputSchema = z.object({
-  client: signInClientPublicSchema.refine((client) => client.state === 'pending_activation' && client.hostProofMethod === 'dns_txt'),
-}).strict();
+export const PLATFORM_SIGN_IN_CLIENT_ROUTES = {
+  platformSignInClientsPending: { method: 'GET', path: '/api/platform/sign-in-clients/pending' },
+  platformSignInClientAttestHost: { method: 'POST', path: '/api/platform/sign-in-clients/:id/attest-host' },
+  platformSignInClientApprove: { method: 'POST', path: '/api/platform/sign-in-clients/:id/approve' },
+  platformSignInClientReject: { method: 'POST', path: '/api/platform/sign-in-clients/:id/reject' },
+} as const;

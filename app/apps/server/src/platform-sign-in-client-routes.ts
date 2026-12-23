@@ -1,11 +1,7 @@
 import type { Context, Hono } from 'hono';
 
-import {
-  PLATFORM_SIGN_IN_CLIENT_ROUTES,
-  platformSignInClientAttestHostBodySchema,
-  platformSignInClientDecisionBodySchema,
-  signInClientIdSchema,
-} from '#core/contract/index.js';
+import { PLATFORM_SIGN_IN_CLIENT_ROUTES, signInClientIdSchema } from '#core/contract/index.js';
+import { platformSignInClientAttestHostBodySchema, platformSignInClientDecisionBodySchema } from '#core/contract/sign-in-client-activation.js';
 import { err, ok, validation } from '#core/domain/index.js';
 import {
   approvePlatformSignInClient,

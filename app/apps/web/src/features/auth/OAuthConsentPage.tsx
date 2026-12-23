@@ -3,15 +3,17 @@ import { Button, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 
-import { OAUTH2_CONSENT_PATH, oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestIdSchema, type OAuth2ConsentDecision } from '#core/contract/oauth2.js';
+import { oauth2ConsentDecisionOutputSchema, oauth2ConsentRequestIdSchema, type OAuth2ConsentDecision } from '#core/contract/oauth2.js';
 
 import { actions } from '../../api.js';
+import { signInClientActions } from '../../api.sign-in-clients.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { OAuthConsentView, OAuthErrorView } from './OAuthConsentView.js';
 import { RecentAuthenticationDialog } from './RecentAuthenticationDialog.js';
 import { requiresRecentAuthentication } from '../../lib/reauthentication-error.js';
 import { errorCodeOf, errorDetailsOf, useTranslations } from '../../i18n/index.js';
-import { loginPathWithReturnTo, safeReturnTo } from '../../lib/auth-return.js';
+import { useOAuthTranslations } from '../../i18n/oauth.js';
+import { loginPathWithReturnTo, OAUTH2_CONSENT_PATH, safeReturnTo } from '../../lib/auth-return.js';
 import { CardTitle } from '../../theme.js';
 
 const navigateTo = (url: string) => window.location.assign(url);
@@ -31,12 +33,13 @@ const denialRedirect = (error: unknown) => {
 
 const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) => void }) => {
   const t = useTranslations();
+  const oauth = useOAuthTranslations();
   const cache = useQueryClient();
-  const request = useQuery({ ...actions.signInClients.consent(id), retry: false, gcTime: 0, refetchOnWindowFocus: false });
+  const request = useQuery({ ...signInClientActions.consent(id), retry: false, gcTime: 0, refetchOnWindowFocus: false });
   const [stepUp, setStepUp] = useState<OAuth2ConsentDecision | null>(null);
   const [restart, setRestart] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const decide = useMutation({ ...actions.signInClients.decide, gcTime: 0 });
+  const decide = useMutation({ ...signInClientActions.decide, gcTime: 0 });
   const signOut = useMutation(actions.signOut);
   const login = loginPathWithReturnTo(`${OAUTH2_CONSENT_PATH}?${new URLSearchParams({ request: id }).toString()}`);
   const restartTo = safeReturnTo(request.data?.restartTo ?? null);
@@ -70,21 +73,21 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
     });
   };
 
-  if (request.isPending) return <FocusCard eyebrow={t.oauth.eyebrow}><Typography role="status">{t.common.loading}</Typography></FocusCard>;
+  if (request.isPending) return <FocusCard eyebrow={oauth.eyebrow}><Typography role="status">{t.common.loading}</Typography></FocusCard>;
   if (restart) {
     return (
-      <FocusCard eyebrow={t.oauth.eyebrow} data-testid="oauth-restart">
+      <FocusCard eyebrow={oauth.eyebrow} data-testid="oauth-restart">
         <Stack spacing={2}>
-          <CardTitle variant="h1">{t.oauth.restartTitle}</CardTitle>
-          <Typography>{t.oauth.restartDescription}</Typography>
-          {restartTo === null ? null : <Button variant="contained" href={restartTo} rel="noreferrer">{t.oauth.restart}</Button>}
+          <CardTitle variant="h1">{oauth.restartTitle}</CardTitle>
+          <Typography>{oauth.restartDescription}</Typography>
+          {restartTo === null ? null : <Button variant="contained" href={restartTo} rel="noreferrer">{oauth.restart}</Button>}
         </Stack>
       </FocusCard>
     );
   }
   if (request.isError) {
     if (errorCodeOf(request.error) === 'unauthorized') {
-      return <FocusCard eyebrow={t.oauth.eyebrow}><Button href={login}>{t.oauth.signInAgain}</Button></FocusCard>;
+      return <FocusCard eyebrow={oauth.eyebrow}><Button href={login}>{oauth.signInAgain}</Button></FocusCard>;
     }
     if (errorCodeOf(request.error) === 'forbidden') {
       const redirectTo = denialRedirect(request.error);

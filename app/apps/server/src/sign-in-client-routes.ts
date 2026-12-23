@@ -3,13 +3,13 @@ import type { Hono } from 'hono';
 import {
   SIGN_IN_CLIENT_ACTIVATION_ROUTES,
   SIGN_IN_CLIENT_ROUTES,
-  signInClientActivationBodySchema,
   createSignInClientInputSchema,
   rotateSignInClientSecretInputSchema,
   signInClientDisableBodySchema,
   signInClientIdSchema,
   signInClientListQuerySchema,
 } from '#core/contract/index.js';
+import { signInClientActivationBodySchema } from '#core/contract/sign-in-client-activation.js';
 import { err, ok, validation } from '#core/domain/index.js';
 import {
   checkSignInClientActivation,

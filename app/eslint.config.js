@@ -280,7 +280,7 @@ export default tseslint.config(
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
         { type: 'web-main', pattern: 'apps/web/src/main.tsx', mode: 'full' },
-        { type: 'web-api', pattern: 'apps/web/src/api.ts', mode: 'full' },
+        { type: 'web-api', pattern: ['apps/web/src/api.ts', 'apps/web/src/api.sign-in-clients.ts'], mode: 'full' },
         { type: 'web-routes', pattern: 'apps/web/src/routes/**', mode: 'full' },
         {
           type: 'web-island-core',

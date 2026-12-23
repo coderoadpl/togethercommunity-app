@@ -32,6 +32,7 @@ it('query-descriptors-only', () => {
       web("import { actions } from './api.js'; useMutation({ ...actions.addTodo, onSuccess() {} });"),
       web("import { actions } from './api.js'; useQueries({ queries: [actions.me, actions.todos()] });"),
       web("import { actions } from './api.js'; const q = actions.me; useQuery(q);"),
+      web("import { signInClientActions } from './api.sign-in-clients.js'; useQuery(signInClientActions.pending);"),
       web('foo({ queryKey: [] });'),
     ],
     invalid: [
@@ -65,6 +66,10 @@ it('query-descriptors-only', () => {
       },
       {
         ...web("import { fake } from './helpers/api.js'; useQuery(fake);"),
+        errors: [{ messageId: 'foreignModule' }],
+      },
+      {
+        ...web("import { fake } from './api.unbound.js'; useQuery(fake);"),
         errors: [{ messageId: 'foreignModule' }],
       },
     ],

@@ -7,14 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import pkg from '../../../../../package.json' with { type: 'json' };
 
 import { ApiError } from '#core/client/index.js';
-import { OAUTH2_CONSENT_PATH } from '#core/contract/oauth2.js';
 import { MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS, type Language } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/index.js';
 import { pl } from '../../i18n/pl.js';
-import { PLATFORM_SIGN_IN_CLIENTS_PATH, validateLoginSearch } from '../../lib/auth-return.js';
+import { OAUTH2_CONSENT_PATH, PLATFORM_SIGN_IN_CLIENTS_PATH, validateLoginSearch } from '../../lib/auth-return.js';
 import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, memberMe, server, staffMe, tenantlessMe } from '../../test/server.js';
 import { denySiteData } from '../../test/site-data.js';

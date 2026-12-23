@@ -5,6 +5,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { actions } from '../../api.js';
 import { AccountDialog } from '../../components/ui/AccountDialog.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
+import { useOAuthTranslations } from '../../i18n/oauth.js';
 
 export const RecentAuthenticationDialog = ({ onVerified, onClose, onSignInAgain, expectedEmail }: {
   onVerified: (session: 'same-session' | 'new-session') => void;
@@ -13,6 +14,7 @@ export const RecentAuthenticationDialog = ({ onVerified, onClose, onSignInAgain,
   expectedEmail?: string;
 }) => {
   const t = useTranslations();
+  const oauth = useOAuthTranslations();
   const me = useQuery({ ...actions.me, staleTime: 0, refetchOnMount: 'always' });
   const [proof, setProof] = useState('');
   const [passkeyNeedsTotp, setPasskeyNeedsTotp] = useState(false);
@@ -49,14 +51,14 @@ export const RecentAuthenticationDialog = ({ onVerified, onClose, onSignInAgain,
   };
 
   return (
-    <AccountDialog open title={t.oauth.reauthTitle} pending={pending} onClose={onClose}>
-      <Typography>{t.oauth.reauthDescription}</Typography>
+    <AccountDialog open title={oauth.reauthTitle} pending={pending} onClose={onClose}>
+      <Typography>{oauth.reauthDescription}</Typography>
       {me.isPending ? <Typography role="status">{t.common.loading}</Typography> : null}
       {error === null ? null : <Alert severity="error">{localizeError(error, t)}</Alert>}
       {factor === null ? null : (
         <Box component="form" onSubmit={submit} sx={{ display: 'grid', gap: 2 }}>
           <TextField
-            label={factor === 'totp' ? t.oauth.totp : t.oauth.password}
+            label={factor === 'totp' ? oauth.totp : oauth.password}
             value={proof}
             onChange={(event) => setProof(event.target.value)}
             disabled={pending}
@@ -64,7 +66,7 @@ export const RecentAuthenticationDialog = ({ onVerified, onClose, onSignInAgain,
             autoComplete={factor === 'totp' ? 'one-time-code' : 'current-password'}
             slotProps={{ htmlInput: factor === 'totp' ? { inputMode: 'numeric', maxLength: 6 } : {} }}
           />
-          <Button type="submit" variant="contained" disabled={!canSubmit || pending}>{t.oauth.verify}</Button>
+          <Button type="submit" variant="contained" disabled={!canSubmit || pending}>{oauth.verify}</Button>
         </Box>
       )}
       {account === undefined || passkeyNeedsTotp ? null : (
@@ -72,7 +74,7 @@ export const RecentAuthenticationDialog = ({ onVerified, onClose, onSignInAgain,
           password.reset(); totp.reset(); setProof(''); passkey.mutate(undefined);
         }}>{t.auth.passkeyLink}</Button>
       )}
-      <Button disabled={pending} onClick={onSignInAgain}>{t.oauth.signInAgain}</Button>
+      <Button disabled={pending} onClick={onSignInAgain}>{oauth.signInAgain}</Button>
     </AccountDialog>
   );
 };

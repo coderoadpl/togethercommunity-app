@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type SyntheticEvent } from 'react';
+import { lazy, Suspense, useState, type FormEvent, type SyntheticEvent } from 'react';
 import {
   Alert,
   Box,
@@ -50,7 +50,6 @@ import { TenantAuditLogSection } from '../members/TenantAuditLogSection.js';
 import { TeamSettingsPanel } from './TeamSettingsPanel.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
 import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
-import { SignInClientsPanel } from './SignInClientsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
@@ -612,9 +611,11 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const LazySignInClientsPanel = lazy(async () => ({ default: (await import('./SignInClientsPanel.js')).SignInClientsPanel }));
+
 const ProviderSignInClients = ({ tenantId }: { tenantId: string }) => {
   const tenants = useQuery(actions.tenants);
-  return tenants.data?.oidcProviderEnabled === true ? <SignInClientsPanel tenantId={tenantId} /> : null;
+  return tenants.data?.oidcProviderEnabled === true ? <Suspense fallback={null}><LazySignInClientsPanel tenantId={tenantId} /></Suspense> : null;
 };
 
 const SecuritySection = ({ hash }: { hash: string }) => {

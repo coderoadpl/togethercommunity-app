@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { expect, it, vi } from 'vitest';
 
 import { en } from '../../i18n/en.js';
+import { oauthEn } from '../../i18n/oauth.en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { PlatformSignInClients } from './PlatformSignInClients.js';
@@ -28,9 +29,9 @@ it('does not load or offer activation controls when the provider is disabled', a
   const pendingRequest = vi.fn(() => success({ clients: [pending] }));
   server.use(tenantListing(false), http.get(`${platform}/pending`, pendingRequest));
   renderWithProviders(<PlatformSignInClients />);
-  expect(await screen.findByText(en.oauth.providerDisabled)).toBeVisible();
-  expect(screen.queryByRole('button', { name: en.oauth.attest })).toBeNull();
-  expect(screen.queryByRole('button', { name: en.oauth.approve })).toBeNull();
+  expect(await screen.findByText(oauthEn.providerDisabled)).toBeVisible();
+  expect(screen.queryByRole('button', { name: oauthEn.attest })).toBeNull();
+  expect(screen.queryByRole('button', { name: oauthEn.approve })).toBeNull();
   expect(pendingRequest).not.toHaveBeenCalled();
 });
 
@@ -46,10 +47,10 @@ it.each(['approve', 'reject'] as const)('shows return addresses and confirms %s 
   );
   renderWithProviders(<PlatformSignInClients />);
   expect(await screen.findByText(client.redirectUris[0] ?? '')).toBeVisible();
-  await userEvent.click(screen.getByRole('button', { name: en.oauth[kind] }));
+  await userEvent.click(screen.getByRole('button', { name: oauthEn[kind] }));
   expect(changed).toBe(false);
-  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: en.oauth[kind] }));
-  expect(await screen.findByText(en.oauth.emptyPending)).toBeVisible();
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: oauthEn[kind] }));
+  expect(await screen.findByText(oauthEn.emptyPending)).toBeVisible();
 });
 
 it('accepts a client ID and a reason for attestation before the client appears in the queue', async () => {
@@ -62,13 +63,13 @@ it('accepts a client ID and a reason for attestation before the client appears i
     }),
   );
   renderWithProviders(<PlatformSignInClients />);
-  await userEvent.click(await screen.findByRole('button', { name: en.oauth.attest }));
-  const submit = screen.getByRole('button', { name: en.oauth.attest });
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.attest }));
+  const submit = screen.getByRole('button', { name: oauthEn.attest });
   expect(submit).toBeDisabled();
-  await userEvent.type(screen.getByRole('textbox', { name: en.oauth.clientId }), id);
-  await userEvent.type(screen.getByRole('textbox', { name: en.oauth.attestReason }), 'Verified control with the hosting provider');
+  await userEvent.type(screen.getByRole('textbox', { name: oauthEn.clientId }), id);
+  await userEvent.type(screen.getByRole('textbox', { name: oauthEn.attestReason }), 'Verified control with the hosting provider');
   await userEvent.click(submit);
-  expect(await screen.findByText(en.oauth.operatorProof)).toBeVisible();
+  expect(await screen.findByText(oauthEn.operatorProof)).toBeVisible();
   expect(submissions).toEqual([{ reason: 'Verified control with the hosting provider' }]);
 });
 
@@ -76,5 +77,5 @@ it('does not render operator controls when the server refuses access', async () 
   server.use(tenantListing(true), http.get(`${platform}/pending`, () => HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } }, { status: 403 })));
   renderWithProviders(<PlatformSignInClients />);
   await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
-  expect(screen.queryByRole('button', { name: en.oauth.attest })).toBeNull();
+  expect(screen.queryByRole('button', { name: oauthEn.attest })).toBeNull();
 });

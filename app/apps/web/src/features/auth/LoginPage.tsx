@@ -13,7 +13,6 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 
-import { OAUTH2_CONSENT_PATH } from '#core/contract/oauth2.js';
 import { MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS, type SignInMethod } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
@@ -34,7 +33,7 @@ import {
   useTranslations,
 } from '../../i18n/index.js';
 import { rememberedLoginIdentifier, rememberLoginIdentifier } from '../../lib/login-identifier.js';
-import { loginCallbackUrl, loginPathWithReturnTo, safeReturnTo, PLATFORM_SIGN_IN_CLIENTS_PATH, START_PATH } from '../../lib/auth-return.js';
+import { loginCallbackUrl, loginPathWithReturnTo, safeReturnTo, OAUTH2_CONSENT_PATH, PLATFORM_SIGN_IN_CLIENTS_PATH, START_PATH } from '../../lib/auth-return.js';
 import { isConfiguredBaseDomainHost, usesPlatformAuthSurface } from '../../lib/tenant.js';
 import { DemoValue, FinePrint, VisuallyHidden } from '../../theme.js';
 import {

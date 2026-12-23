@@ -28,6 +28,7 @@ import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { FONT_MONO } from '../../../theme.js';
 import { en } from '../../../i18n/en.js';
+import { oauthEn } from '../../../i18n/oauth.en.js';
 import { LanguageProvider, type Language, type Messages } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { BUILD_VERSION } from '../../../lib/build-info.js';
@@ -916,10 +917,10 @@ describe('SettingsPanel security', () => {
     server.use(http.get('/api/tenants', () => HttpResponse.json({ ok: true, data })));
     const { queryClient } = renderPanel();
     await openAccountSecurity();
-    if (enabled) expect(await screen.findByRole('button', { name: en.oauth.manageClients })).toBeVisible();
+    if (enabled) expect(await screen.findByRole('button', { name: oauthEn.manageClients })).toBeVisible();
     else {
       await waitFor(() => expect(queryClient.getQueryData(actions.tenants.queryKey)).toMatchObject(data));
-      expect(screen.queryByRole('button', { name: en.oauth.manageClients })).toBeNull();
+      expect(screen.queryByRole('button', { name: oauthEn.manageClients })).toBeNull();
     }
   });
 

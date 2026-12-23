@@ -11,7 +11,7 @@ import {
   regenerateBackupCodesMutation,
 } from '#core/client/index.js';
 import { z } from 'zod';
-import { ApiError, createApiClient, type ApiClient, type AuthClientPort } from '#core/client/index.js';
+import { ApiError, createApiClient, type ApiClient, type ApiClientOptions, type AuthClientPort } from '#core/client/index.js';
 import { abortVisualMutation } from '../../../../scripts/visual-request-policy.js';
 import { canonicalJson, fixtureKey, fixtureSchema, type Fixture } from './fixture-key.js';
 
@@ -34,7 +34,9 @@ export const selectFixture = (input: unknown): Fixture => {
   return active;
 };
 
-export const fixtureClient: ApiClient = new Proxy(createApiClient({ baseUrl: '', fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) }), {
+const offlineClientOptions: ApiClientOptions = { baseUrl: '', fetchImpl: () => Promise.reject(new TypeError('Failed to fetch')) };
+
+const fixtureMethods = <C extends object>(client: C): C => new Proxy(client, {
   get: (target, property) => (...args: unknown[]) => {
     const key = fixtureKey(String(property), args);
     fixtureCalls.add(key);
@@ -55,6 +57,10 @@ export const fixtureClient: ApiClient = new Proxy(createApiClient({ baseUrl: '',
     return Promise.resolve(structuredClone(active.calls[key]));
   },
 });
+
+export const fixtureClient: ApiClient = fixtureMethods(createApiClient(offlineClientOptions));
+
+export const connectFixture = <C extends object>(create: (options: ApiClientOptions) => C): C => fixtureMethods(create(offlineClientOptions));
 
 const PREVIEWABLE_PROPOSAL_IMAGE = `data:image/svg+xml,${encodeURIComponent([
   '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">',

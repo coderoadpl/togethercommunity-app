@@ -17,8 +17,6 @@ export const OAUTH2_ROUTES = {
 } as const;
 
 export const oauth2ConsentRequestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
-export const OAUTH2_CONSENT_PATH = '/oauth/consent';
-export const OAUTH2_ERROR_PATH = '/oauth/error';
 
 export const oauth2ConsentRequestOutputSchema = z.object({
   clientName: signInClientNameSchema,

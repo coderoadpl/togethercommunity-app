@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { expect, it } from 'vitest';
 
 import { en } from '../../i18n/en.js';
+import { oauthEn } from '../../i18n/oauth.en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { SignInClientsPanel } from './settings/SignInClientsPanel.js';
@@ -30,13 +31,13 @@ it('shows the one-time TXT proof and refreshes the status when DNS is verified',
     http.post(`${endpoint}/activation-check`, () => { verified = true; return success({ client: current() }); }),
   );
   renderWithProviders(<SignInClientsPanel tenantId="workspace" />);
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.manageClients }));
-  expect(await screen.findByText(en.oauth.activationStatus.pending_activation)).toBeVisible();
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.requestActivation }));
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.manageClients }));
+  expect(await screen.findByText(oauthEn.activationStatus.pending_activation)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.requestActivation }));
   expect(await screen.findByText(txtName)).toBeVisible();
   expect(screen.getByText(txtValue)).toBeVisible();
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.checkDns }));
-  expect(await screen.findByText(en.oauth.activationStatus.awaitingApproval)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.checkDns }));
+  expect(await screen.findByText(oauthEn.activationStatus.awaitingApproval)).toBeVisible();
   expect(screen.queryByText(txtValue)).toBeNull();
 });
 
@@ -53,13 +54,13 @@ it('replaces an expired DNS proof and reloads the pending status', async () => {
     }),
   );
   renderWithProviders(<SignInClientsPanel tenantId="workspace" />);
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.manageClients }));
-  expect(await screen.findByText(en.oauth.activationStatus.awaitingApproval)).toBeVisible();
-  expect(screen.queryByRole('button', { name: en.oauth.checkDns })).toBeNull();
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.replaceChallenge }));
-  expect(await screen.findByText(en.oauth.activationStatus.pending_activation)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.manageClients }));
+  expect(await screen.findByText(oauthEn.activationStatus.awaitingApproval)).toBeVisible();
+  expect(screen.queryByRole('button', { name: oauthEn.checkDns })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.replaceChallenge }));
+  expect(await screen.findByText(oauthEn.activationStatus.pending_activation)).toBeVisible();
   expect(screen.getByText(txtValue)).toBeVisible();
-  expect(screen.getByRole('button', { name: en.oauth.checkDns })).toBeVisible();
+  expect(screen.getByRole('button', { name: oauthEn.checkDns })).toBeVisible();
 });
 
 it.each([
@@ -68,8 +69,8 @@ it.each([
 ] as const)('does not replace proof for a client with status %j', async (current, status) => {
   server.use(http.get('/api/sign-in-clients', () => success({ clients: [current], nextCursor: null })));
   renderWithProviders(<SignInClientsPanel tenantId="workspace" />);
-  await userEvent.click(screen.getByRole('button', { name: en.oauth.manageClients }));
-  expect(await screen.findByText(en.oauth.activationStatus[status])).toBeVisible();
-  expect(screen.queryByRole('button', { name: en.oauth.replaceChallenge })).toBeNull();
-  expect(screen.queryByRole('button', { name: en.oauth.requestActivation })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.manageClients }));
+  expect(await screen.findByText(oauthEn.activationStatus[status])).toBeVisible();
+  expect(screen.queryByRole('button', { name: oauthEn.replaceChallenge })).toBeNull();
+  expect(screen.queryByRole('button', { name: oauthEn.requestActivation })).toBeNull();
 });

@@ -11,20 +11,17 @@ import {
   oauth2UserinfoOutputSchema,
 } from './oauth2.js';
 import {
-  PLATFORM_SIGN_IN_CLIENT_ROUTES,
   platformSignInClientApproveOutputSchema,
   platformSignInClientAttestHostBodySchema,
   platformSignInClientAttestHostOutputSchema,
   platformSignInClientDecisionBodySchema,
   platformSignInClientRejectOutputSchema,
   platformSignInClientsPendingOutputSchema,
-} from './platform-sign-in-clients.js';
-import {
-  SIGN_IN_CLIENT_ACTIVATION_ROUTES,
   signInClientActivationBodySchema,
   signInClientActivationCheckOutputSchema,
   signInClientActivationRequestOutputSchema,
-} from './sign-in-clients.js';
+} from './sign-in-client-activation.js';
+import { PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from './sign-in-clients.js';
 
 const at = '2026-12-11T08:00:00.000Z';
 const id = `sc_${'a'.repeat(22)}`;

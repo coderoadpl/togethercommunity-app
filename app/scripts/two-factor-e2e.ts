@@ -18,6 +18,7 @@ import { activateOAuthFixtureClient } from '#adapters/db/oidc-activation-test-fi
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 
 import { en } from '../apps/web/src/i18n/en.js';
+import { oauthEn } from '../apps/web/src/i18n/oauth.en.js';
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import {
   createGoogleSigner,
@@ -544,7 +545,7 @@ const runOidcMagicLinkJourney = async (browser: Browser, baseUrl: string, secret
         'Browser recent authentication cookie did not match the local HTTP policy');
         await page.getByTestId('oauth-consent').waitFor(visible);
         assert(new URL(page.url()).pathname + new URL(page.url()).search === returnTo, 'Completed TOTP lost the consent request');
-        await page.getByRole('button', { name: en.oauth.allow, exact: true }).click();
+        await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
         await page.waitForURL((url) => url.origin === 'https://client.example', { timeout: 15000 });
         const callback = new URL(page.url());
         assert(callback.pathname === '/callback' && /^tc_ac_[A-Za-z0-9_-]{43}$/u.test(callback.searchParams.get('code') ?? '')
@@ -558,7 +559,7 @@ const runOidcMagicLinkJourney = async (browser: Browser, baseUrl: string, secret
           await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
         }
         await page.goto(`${baseUrl}${returnTo}`, { waitUntil: 'domcontentloaded' });
-        const signInAgain = page.getByRole('link', { name: en.oauth.signInAgain, exact: true });
+        const signInAgain = page.getByRole('link', { name: oauthEn.signInAgain, exact: true });
         await signInAgain.waitFor(visible);
         const signInHref = await signInAgain.getAttribute('href');
         assert(signInHref !== null, `${mode} TOTP consent denial did not offer sign-in`);

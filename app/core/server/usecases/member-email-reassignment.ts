@@ -23,6 +23,7 @@ import {
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type {
+  MemberEmailReassignmentRepositories,
   MemberEmailReassignmentStore,
   MemberEmailReassignmentTransaction,
   TransferableGrant,
@@ -63,16 +64,25 @@ const refuseProtectedAccount = async (
   return null;
 };
 
+const requireAccountAddress = async (
+  userId: string,
+  email: string,
+  store: MemberEmailReassignmentStore,
+): Promise<Result<void, AppError>> => {
+  const address = await store.lockAccountEmail(userId);
+  if (address === null || normalizeEmail(address) !== email) {
+    return err(appError('conflict', 'The receiving account changed its address during the request'));
+  }
+  return ok(undefined);
+};
+
 const ensureAccountOf = async (
   email: string,
   { authPort, store }: { authPort: Pick<AuthPort, 'ensureUser'>; store: MemberEmailReassignmentStore },
 ): Promise<Result<string, AppError>> => {
   const { userId } = await authPort.ensureUser(email);
-  const address = await store.lockAccountEmail(userId);
-  if (address === null || normalizeEmail(address) !== email) {
-    return err(appError('conflict', 'The receiving account changed its address during the request'));
-  }
-  return ok(userId);
+  const held = await requireAccountAddress(userId, email, store);
+  return held.ok ? ok(userId) : held;
 };
 
 const lockLiveMember = async (
@@ -250,6 +260,31 @@ const moveGrants = async (
   return ok(undefined);
 };
 
+const lockReceivingMember = async (
+  tenantId: string,
+  email: string,
+  ctx: Ctx,
+  { authPort, members, store }: MemberEmailReassignmentRepositories,
+  deps: Pick<MemberEmailReassignmentDeps, 'ids' | 'clock'>,
+): Promise<Result<{ member: Member; created: boolean }, AppError>> => {
+  const listed = await members.findByEmail(tenantId, email);
+  const userId = listed?.userId ?? (await authPort.ensureUser(email)).userId;
+  const holder = await refuseProtectedAccount(tenantId, userId, ctx, store);
+  if (holder !== null) return holder;
+  const existing = listed ?? await store.findMemberByUserId(tenantId, userId);
+  const member = existing === null
+    ? await ensureMember(tenantId, email, { authPort, members, ids: deps.ids, clock: deps.clock })
+    : ok(existing);
+  if (!member.ok) return member;
+  const locked = await lockLiveMember(tenantId, member.value.id, store);
+  if (!locked.ok) return locked;
+  if (listed === null) {
+    const held = await requireAccountAddress(locked.value.userId, email, store);
+    if (!held.ok) return held;
+  }
+  return ok({ member: locked.value, created: existing === null });
+};
+
 export const transferMemberAccess = async (
   ctx: Ctx,
   input: unknown,
@@ -262,7 +297,7 @@ export const transferMemberAccess = async (
   const { tenantId, memberId, email, reason } = parsed.value;
 
   const outcome = await deps.memberEmailReassignment.run(tenantId, async (repos) => {
-    const { authPort, members, grants, store, auditEvents } = repos;
+    const { grants, store, auditEvents } = repos;
     const source = await lockLiveMember(tenantId, memberId, store);
     if (!source.ok) return source;
     if (source.value.email === email) return refuse('unchanged', 'The member already uses this address');
@@ -276,22 +311,12 @@ export const transferMemberAccess = async (
     const moving = await store.listUnexpiredGrants(tenantId, memberId, now);
     if (moving.length === 0) return refuse('nothing_to_transfer', 'The member has no current access to move');
 
-    const listed = await members.findByEmail(tenantId, email);
-    const targetAccount = listed === null ? await ensureAccountOf(email, { authPort, store }) : ok(listed.userId);
-    if (!targetAccount.ok) return targetAccount;
-    const targetUserId = targetAccount.value;
-    const targetHolder = await refuseProtectedAccount(tenantId, targetUserId, ctx, store);
-    if (targetHolder !== null) return targetHolder;
-    const existingTarget = listed ?? await store.findMemberByUserId(tenantId, targetUserId);
-    const target = existingTarget === null
-      ? await ensureMember(tenantId, email, { authPort, members, ids: deps.ids, clock: deps.clock })
-      : ok(existingTarget);
-    if (!target.ok) return target;
-    const lockedTarget = await lockLiveMember(tenantId, target.value.id, store);
-    if (!lockedTarget.ok) return lockedTarget;
-    if (lockedTarget.value.id === memberId) return refuse('unchanged', 'The member already uses this address');
+    const receiving = await lockReceivingMember(tenantId, email, ctx, repos, deps);
+    if (!receiving.ok) return receiving;
+    const target = receiving.value.member;
+    if (target.id === memberId) return refuse('unchanged', 'The member already uses this address');
 
-    const moved = await moveGrants(tenantId, moving, lockedTarget.value.id, { grants, store, now, nextId: () => deps.ids.nextId() });
+    const moved = await moveGrants(tenantId, moving, target.id, { grants, store, now, nextId: () => deps.ids.nextId() });
     if (!moved.ok) return moved;
 
     await auditEvents.record(tenantId, {
@@ -301,20 +326,20 @@ export const transferMemberAccess = async (
       actorUserId: ctx.identity.userId,
       actorEmail: ctx.identity.email,
       subjectMemberId: memberId,
-      relatedMemberId: lockedTarget.value.id,
+      relatedMemberId: target.id,
       reason,
       at: now,
     });
     const notice: Notice = {
       mode: 'transfer',
       movedFrom: { memberId, email: source.value.email, language: source.value.language ?? null },
-      movedTo: { memberId: lockedTarget.value.id, email: lockedTarget.value.email, language: lockedTarget.value.language ?? null },
+      movedTo: { memberId: target.id, email: target.email, language: target.language ?? null },
     };
     return ok({
       transferred: {
         fromMemberId: memberId,
-        toMemberId: lockedTarget.value.id,
-        createdMember: existingTarget === null,
+        toMemberId: target.id,
+        createdMember: receiving.value.created,
         movedGrants: moving.length,
       },
       notice,

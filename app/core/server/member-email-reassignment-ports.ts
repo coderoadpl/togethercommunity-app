@@ -16,7 +16,7 @@ export interface MemberEmailReassignmentStore {
   markTransferred(tenantId: string, grantId: string, originMemberId: string): Promise<boolean>;
 }
 
-type MemberEmailReassignmentRepositories = {
+export type MemberEmailReassignmentRepositories = {
   authPort: Pick<AuthPort, 'ensureUser'>;
   members: MemberRepository;
   grants: ProductGrantRepository;

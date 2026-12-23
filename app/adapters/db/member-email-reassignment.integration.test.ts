@@ -666,4 +666,69 @@ describe('staff reassignment next to a self-service address change', () => {
     expect(await memberRow(dana.memberId)).toMatchObject({ userId: dana.userId, email: dana.email });
     expect(await accountEmail(ezra.userId)).toBe('ezra.new@example.test');
   });
+
+  const holdAccount = async (userId: string, strength: 'share' | 'update') => {
+    const held = latch();
+    const release = latch();
+    const transaction = database.db.transaction(async (tx) => {
+      await tx.select({ id: dbSchema.user.id }).from(dbSchema.user).where(eq(dbSchema.user.id, userId)).for(strength);
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    return async () => {
+      release.resolve();
+      await transaction;
+    };
+  };
+
+  const seedUnlistedReceiver = async (key: string) => {
+    const receiver = await seedMember(key);
+    await database.db.update(dbSchema.members).set({ email: `${key}.listed@example.test` })
+      .where(and(eq(dbSchema.members.tenantId, TENANT), eq(dbSchema.members.id, receiver.memberId)));
+    await database.db.insert(dbSchema.members).values({ id: `${receiver.memberId}-n`, tenantId: NEIGHBOUR, userId: receiver.userId, email: receiver.email, createdAt: NOW });
+    return receiver;
+  };
+
+  it('refuses a transfer to an unlisted address whose account confirms a new address while holding its member row', async () => {
+    const faye = await seedMember('faye');
+    await grant(faye.memberId, 'course', {});
+    const gwen = await seedUnlistedReceiver('gwen');
+    const confirm = await selfServiceChange(gwen.userId, NEIGHBOUR, 'gwen.new@example.test');
+    const releaseAccount = await holdAccount(gwen.userId, 'share');
+
+    const selfService = confirm();
+    await vi.waitFor(async () => expect(await lockWaits('row')).toBe(1));
+    const staff = transferMemberAccess(ctxFor(TENANT), { memberId: faye.memberId, email: gwen.email }, depsOf());
+    await vi.waitFor(async () => expect(await lockWaits('row')).toBe(2));
+    await releaseAccount();
+    const [staffResult, selfServiceResult] = await settledValues(staff, selfService);
+
+    expect(selfServiceResult).toMatchObject({ status: 'changed', memberId: `${gwen.memberId}-n`, newEmail: 'gwen.new@example.test' });
+    expect(staffResult).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await grantsOf(faye.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+    expect(await grantsOf(gwen.memberId)).toEqual([]);
+    expect(await memberRow(gwen.memberId)).toMatchObject({ userId: gwen.userId, email: 'gwen.new@example.test' });
+  });
+
+  it('transfers to an unlisted address whose account member row it locked before a confirmation of a new address', async () => {
+    const hugo = await seedMember('hugo');
+    await grant(hugo.memberId, 'course', {});
+    const inez = await seedUnlistedReceiver('inez');
+    const confirm = await selfServiceChange(inez.userId, NEIGHBOUR, 'inez.new@example.test');
+    const releaseAccount = await holdAccount(inez.userId, 'update');
+
+    const staff = transferMemberAccess(ctxFor(TENANT), { memberId: hugo.memberId, email: inez.email }, depsOf());
+    await vi.waitFor(async () => expect(await lockWaits('row')).toBe(1));
+    const selfService = confirm();
+    await vi.waitFor(async () => expect(await lockWaits('row')).toBe(2));
+    await releaseAccount();
+    const [staffResult, selfServiceResult] = await settledValues(staff, selfService);
+
+    expect(staffResult).toMatchObject({ ok: true, value: { toMemberId: inez.memberId, createdMember: false, movedGrants: 1 } });
+    expect(selfServiceResult).toMatchObject({ status: 'changed', memberId: `${inez.memberId}-n`, newEmail: 'inez.new@example.test' });
+    expect(await grantsOf(inez.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+    expect(await memberRow(inez.memberId)).toMatchObject({ userId: inez.userId, email: 'inez.new@example.test' });
+    expect(await accountEmail(inez.userId)).toBe('inez.new@example.test');
+  });
 });

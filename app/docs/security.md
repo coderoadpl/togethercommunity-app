@@ -628,13 +628,21 @@ product, or the end of B's subscription for it, also ends the access moved to
 B, as it would end B's own.
 
 Both actions share the lock order of the self-service address change: the
-workspace lock, then member rows, then an account row. They lock the member
-rows they change; an account they look up by address is read under a share
-lock and must still hold that address, so a holder who moved it away
+workspace lock, then member rows, then an account row, and neither locks a
+member row after an account row. A change of address locks the member, then
+share-locks the account it found or created for the new address. A transfer
+locks the source member, then the receiving member (the member listed under
+the address, or else the member of the account that holds the address, created
+when that account has none here), and only after that share-locks the account
+when it found it by the address. An account looked up by address must still
+hold that address under the share lock, so a holder who moved it away
 meanwhile gets the request refused as a conflict instead of a member row
 with a stale address. A confirmation of the member's own address change in
-the same workspace waits for the workspace lock; one from another workspace
-waits on the member row. Whichever commits first wins: after a staff change
+the same workspace waits for the workspace lock. One from another workspace
+locks every member row of its account before the account row, so either it
+waits on a member row the staff action holds or the staff action waits on
+one it holds; neither side holds the account while it waits for a member row.
+Whichever commits first wins: after a staff change
 the confirmation changes the account's address everywhere but no longer
 touches the re-pointed membership; after a confirmation the staff action
 sees the new address. A transfer leaves the source account in place, so a

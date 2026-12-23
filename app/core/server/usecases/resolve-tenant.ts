@@ -13,7 +13,7 @@ import type { TenantDomainRepository, TenantRepository } from '../ports.js';
 
 export interface ResolveTenantDeps {
   tenantDomains: TenantDomainRepository;
-  tenants: TenantRepository;
+  tenants: Pick<TenantRepository, 'findById' | 'findBySlug' | 'findSole'>;
   baseDomain: string;
   platformHost: string | null;
   singleTenantMode: boolean;
@@ -71,6 +71,11 @@ export const resolveTenant = async (
   const tenant = await deps.tenants.findBySlug(slug);
   if (!tenant) return err(tenantNotFound(tenantNotFoundMessage(slug)));
   return resolvedIfActive(tenant, subdomain ? 'subdomain' : 'tenant-header');
+};
+
+export const servesCustomAccountHost = async (host: string, deps: ResolveTenantDeps): Promise<boolean> => {
+  const resolved = await resolveTenant(host, null, deps);
+  return resolved.ok && resolved.value?.source === 'custom-domain' && resolved.value.domain?.kind === 'custom';
 };
 
 const subdomainOf = (host: string, baseDomain: string): string | null => {

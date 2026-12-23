@@ -4372,11 +4372,15 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       return write(tx);
     }, { isolationLevel: 'read committed' });
   },
-  upsertMany: async (tenantId, secrets) => {
+  upsertMany: async (tenantId, secrets, options) => {
     if (secrets.length === 0) return [];
     const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
+    const removed = options?.remove ?? [];
     return db.transaction(async (tx) => {
       if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
+      if (removed.length > 0) {
+        await tx.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...removed])));
+      }
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({

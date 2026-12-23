@@ -177,7 +177,7 @@ describe('checkout stock reservations', () => {
     expect(h.stock.levels.get(tenant.id, poster.id)).toMatchObject({ onHand: 1, reserved: 0 });
   });
 
-  it('logs a failed expiry without masking the original checkout error or releasing stock twice', async () => {
+  it('logs a failed expiry without masking the original checkout error and keeps the reservation to its own expiry', async () => {
     const h = checkoutHarness();
     h.stock.track(tenant.id, poster.id, 1);
     const release = vi.spyOn(h.stock.repository, 'release');
@@ -188,7 +188,8 @@ describe('checkout stock reservations', () => {
     h.deps.checkoutSnapshots.attachProviderSession = async () => { throw new Error('database unavailable'); };
     await expect(createCheckoutSession(tenant, 'https://alpha.example.com', { productId: poster.id }, h.deps)).rejects.toThrow('database unavailable');
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('[checkout] Could not expire session=cs-1 error=integration_unavailable');
-    expect(release).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(h.stock.levels.get(tenant.id, poster.id)).toMatchObject({ onHand: 1, reserved: 1 });
   });
 
   it('returns sold_out with the product title before capturing a snapshot or calling Stripe', async () => {

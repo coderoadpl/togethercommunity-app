@@ -14,7 +14,7 @@ import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const migration = readFileSync(new URL('../../drizzle/0206_surface_assignments.sql', import.meta.url), 'utf8');
-const mainMigration = readFileSync(new URL('../../drizzle/0207_surface_main_first_verified.sql', import.meta.url), 'utf8');
+const mainMigration = readFileSync(new URL('../../drizzle/0209_surface_main_first_verified.sql', import.meta.url), 'utf8');
 const at = '2026-12-22T00:00:00.000Z';
 const primaryTenant = 'example-com';
 const secondaryTenant = 'example-org';
@@ -334,6 +334,23 @@ describe('surface main-domain policy', () => {
     expect(await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.tenantId)).toEqual(projected);
     expect(await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence)).toEqual(events);
     expect(await originsAfter()).toEqual(after);
+  }));
+
+  it('leaves a workspace that already has assignment rows but no main unchanged', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([
+      domain('guard-alias', primaryTenant, true, { verifiedAt: '2026-01-01T00:00:00.000Z' }),
+      domain('guard-shop', primaryTenant, true, { verifiedAt: '2026-02-01T00:00:00.000Z' }),
+    ]);
+    const repository = createSurfaceAssignmentRepository(db);
+    await repository.replace(primaryTenant, [{ role: 'checkout', domainId: 'guard-shop' }], change('guard'));
+    const projected = await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.role);
+    const events = await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence);
+
+    await applyMigration(db, mainMigration);
+
+    expect(projected).toEqual([expect.objectContaining({ tenantId: primaryTenant, role: 'checkout', domainId: 'guard-shop' })]);
+    expect(await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.role)).toEqual(projected);
+    expect(await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence)).toEqual(events);
   }));
 
   it('makes the first verified custom domain main in the verification transaction and leaves later verifications alone', async () => withDatabase(async (db) => {

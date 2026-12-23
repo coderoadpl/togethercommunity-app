@@ -1395,7 +1395,7 @@ export interface TenantSecretRepository {
   listByTenant(tenantId: string): Promise<TenantSecret[]>;
   findByKey(tenantId: string, key: TenantSecretKey): Promise<TenantSecret | null>;
   upsert(tenantId: string, secret: TenantSecret): Promise<TenantSecret>;
-  upsertMany(tenantId: string, secrets: readonly TenantSecret[]): Promise<TenantSecret[]>;
+  upsertMany(tenantId: string, secrets: readonly TenantSecret[], options?: { remove?: readonly TenantSecretKey[] }): Promise<TenantSecret[]>;
   delete(tenantId: string, key: TenantSecretKey): Promise<boolean>;
 }
 
@@ -1598,6 +1598,7 @@ export interface PaymentProvider {
   }): Promise<Result<StripePermissionCheck[], AppError>>;
   retrieveStripeSubscription?(tenantId: string, subscriptionId: string): Promise<Result<StripeSubscriptionSnapshot, AppError>>;
   listStripeSubscriptions?(tenantId: string, input: ListStripeSubscriptionsInput): Promise<Result<{ subscriptions: StripeSubscriptionListEntry[]; nextCursor: string | null }, AppError>>;
+  verifyStripeKeyPair?(input: { restrictedKey: string; publishableKey: string; mode: StripeMode }): Promise<Result<true, AppError>>;
   configureWebhook?(input: {
     tenantId: string;
     restrictedKey: string;
@@ -1607,6 +1608,7 @@ export interface PaymentProvider {
     restrictedKey: string;
     webhookEndpointId: string;
   }): Promise<Result<{ deleted: true }, AppError>>;
+  /** A session the provider created is returned even without its URL or client secret, so the caller can expire it before releasing stock. */
   createCheckoutSession(input: {
     attribution?: NonNullable<Order['attribution']>;
     mode?: 'live' | 'test';
@@ -1642,7 +1644,10 @@ export interface PaymentProvider {
     perUnitCoupon?: { couponId: string; code: string; discountCents: number; redeemBy: string };
     couponCheckoutSessionId?: string;
     expiresAt?: string;
-  }, credential?: { restrictedKey: string }): Promise<Result<{ url: string; sessionId: string }, AppError>>;
+    inline?: boolean;
+    inlineAttempt?: { id: string; generation: number };
+    idempotencyKey?: string;
+  }, credential?: { restrictedKey: string }): Promise<Result<{ url?: string; clientSecret?: string; sessionId: string }, AppError>>;
   ensureCouponPromotion?(input: {
     tenantId: string;
     couponId: string;
@@ -1659,6 +1664,13 @@ export interface PaymentProvider {
     tenantId: string;
     sessionId: string;
   }, credential?: { restrictedKey: string }): Promise<Result<{ expired: true }, AppError>>;
+  expireOpenInlineSessions?(input: {
+    mode: 'live' | 'test';
+    tenantId: string;
+    inlineAttemptId: string;
+    createdSince: string;
+    beforeGeneration: number;
+  }, credential: { restrictedKey: string }): Promise<Result<{ expired: number }, AppError>>;
   cancelSubscription(input: {
     mode?: 'live' | 'test';
     tenantId: string;

@@ -206,5 +206,7 @@
   "0204_push_devices.sql": "alone",
   "0205_account_email_change_requests.sql": "alone",
   "0206_surface_assignments.sql": "unknown-needs-review",
-  "0207_surface_main_first_verified.sql": "unknown-needs-review"
+  "0207_checkout_inline_attempts.sql": "unknown-needs-review",
+  "0208_passkey_rp_id.sql": "additive-safe",
+  "0209_surface_main_first_verified.sql": "unknown-needs-review"
 }

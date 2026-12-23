@@ -374,7 +374,7 @@ the affected surfaces then resolve by the rule.
   choosing the next canonical domain of all remaining domains: an override
   host serves exactly the surfaces it is assigned to (PRD section 4.3), and
   making a public override host `main` would turn it into an account host.
-- Migration `0207_surface_main_first_verified` assigns `main` to the canonical
+- Migration `0209_surface_main_first_verified` assigns `main` to the canonical
   verified custom domain of every workspace that has a verified custom domain
   and no assignment row: the workspaces that verified their first domain after
   the T-05 backfill and resolved through the bridge.

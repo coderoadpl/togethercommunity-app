@@ -3018,6 +3018,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
         appBaseUrl: deps.appBaseUrl,
         baseDomain: deps.baseDomain,
         singleTenantMode: deps.singleTenantMode,
+        stripeElementsEnabled: deps.stripeElementsEnabled === true,
         payment: deps.payment,
         tenantSecrets: deps.tenantSecrets,
         secretCrypto: deps.secretCrypto,

@@ -66,6 +66,43 @@ The process that commits an assignment change, a verification or a removal
 clears its own cache entry after commit; other processes see the change within
 60 seconds.
 
+**Stale assignment row.** Every change checks the workspace's whole set of
+assignments, so a row whose domain is no longer a verified custom domain of the
+workspace, for example after an operator unverified it in SQL, refuses every set
+and every clear of another role with the validation error above. The query
+below lists such rows for one workspace:
+
+```sql
+SELECT a.role, a.domain_id, d.domain, d.verified
+FROM surface_assignments a LEFT JOIN tenant_domains d ON d.id = a.domain_id
+WHERE a.tenant_id = 'tenant-acme'
+  AND (d.id IS NULL OR d.tenant_id <> a.tenant_id OR d.kind <> 'custom' OR NOT d.verified);
+```
+
+When only one role is stale, clearing that role through the route repairs it.
+Otherwise this statement removes the stale rows of that workspace under the
+workspace lock and appends one event per removed role:
+
+```sql
+BEGIN;
+SELECT 1 FROM tenants WHERE id = 'tenant-acme' FOR NO KEY UPDATE;
+WITH stale AS (
+  DELETE FROM surface_assignments a
+  WHERE a.tenant_id = 'tenant-acme' AND NOT EXISTS (
+    SELECT 1 FROM tenant_domains d
+    WHERE d.id = a.domain_id AND d.tenant_id = a.tenant_id AND d.kind = 'custom' AND d.verified
+  )
+  RETURNING a.tenant_id, a.role, a.domain_id
+)
+INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+SELECT 'operator-repair:' || gen_random_uuid() || ':' || role, tenant_id, role, domain_id, NULL, NULL, date_trunc('milliseconds', now())
+FROM stale;
+COMMIT;
+```
+
+If the removed row was `main`, assign `main` again through the route. Running
+servers see the repair within 60 seconds.
+
 Enrollment, subscription, support, erasure, notification and marketing emails,
 including campaign unsubscribe and double opt-in fallbacks, use this origin.
 Campaign unsubscribe addresses are resolved per tenant when sending, including
@@ -177,7 +214,13 @@ A custom domain is a separate credential world:
 - members are signed out once and sign in again on the new address;
 - passkeys are bound to a relying party: the platform host and workspace
   subdomains share one, but the verified custom domain has its own. Members
-  register a separate passkey there;
+  add a separate passkey there. Each passkey is offered, accepted and listed
+  in the Security panel only on the addresses of its own relying party; on the
+  other address the browser finds no passkey and the sign-in page says that a
+  passkey added on a workspace's own domain works only there. Passkeys added before
+  this rule recorded their relying party stay usable and are bound at their
+  next sign-in. A domain that is pending, failing or belongs to an inactive
+  workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.

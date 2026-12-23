@@ -212,5 +212,6 @@
   "0210_oidc_provider.sql": "unknown-needs-review",
   "0211_tenant_audit_related_member.sql": "additive-safe",
   "0212_tenant_storefront_mode.sql": "window",
-  "0213_checkout_test_tokens.sql": "alone"
+  "0213_checkout_test_tokens.sql": "alone",
+  "0214_cross_border_vat.sql": "alone"
 }

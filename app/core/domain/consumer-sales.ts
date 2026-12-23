@@ -66,6 +66,15 @@ const foreignOrderSchema = z.object({
   reasons: z.array(z.enum(CONSUMER_SALES_FOREIGN_REASONS)),
 });
 
+const crossBorderOrderSchema = z.object({
+  orderId: z.string(),
+  paidDate: calendarDaySchema,
+  paidDateSource: z.enum(['paidAt', 'createdAt']),
+  status: z.enum(['paid', 'partially_refunded', 'refunded']),
+  currency: currencySchema,
+  grossCents: z.number().int(),
+});
+
 export const CONSUMER_SALES_RECONCILIATION_REASONS = ['full_refund_not_recorded', 'partial_refund_not_recorded', 'provider_refunds_unverified'] as const;
 export type ConsumerSalesReconciliationReason = (typeof CONSUMER_SALES_RECONCILIATION_REASONS)[number];
 
@@ -122,6 +131,7 @@ export const consumerSalesSummarySchema = z.object({
     rows: z.array(manualRefundSchema),
   }),
   foreignOrders: z.array(foreignOrderSchema),
+  crossBorderOrders: z.array(crossBorderOrderSchema),
   refundsToReconcile: z.array(refundToReconcileSchema),
   ordersNeedingManualHandling: z.array(orderNeedingManualHandlingSchema),
 });

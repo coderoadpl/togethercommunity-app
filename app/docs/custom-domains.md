@@ -271,7 +271,11 @@ Checkout) to its verified custom domains. A host with its own assignment (an
 override host) serves exactly its assigned surfaces. The main domain, any other
 verified domain without an assignment (an alias) and the platform subdomain
 serve every surface that has no override host. A workspace without assignments
-answers every document exactly as before on every host.
+serves every surface on each of its hosts, so its current web and server
+document routes keep their previous answers, with three exceptions: `/shop`,
+`/p/*`, `/cart` and `/brand.css` answer `404`; a path in which a decoded `%2F`
+or `%5C` produces a `..` segment answers `404`; and a document request answers
+`500` when reading the surface assignments fails.
 
 The server answers each document request (`/api/*` excluded) by the path owner
 and the surfaces the request host serves:

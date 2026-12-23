@@ -39,7 +39,7 @@ import { createInMemoryMarketingDelivery } from '#core/server/testing/marketing-
 import { createHtmlToText } from '#adapters/email/html-to-text.js';
 import { createFa3XsdValidator } from '#adapters/invoicing/fa3-validator.js';
 import { createKsefInvoicePdf } from '#adapters/invoicing/ksef-pdf.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createHmac } from 'node:crypto';
 import { createStripePaymentProvider } from '#adapters/payment/stripe.js';
@@ -15741,8 +15741,7 @@ describe('surface document guard', () => {
     storefrontDocuments?: StorefrontDocumentRenderer;
     rows?: TenantRedirect[];
     singleTenantMode?: boolean;
-    reference?: boolean;
-  } = {}) => {
+  } = {}, build: typeof buildApp = buildApp) => {
     const base = deps({
       ...(input.singleTenantMode === true ? { tenants: [acme], singleTenantMode: true } : {}),
       domains: surfaceDomains,
@@ -15750,14 +15749,12 @@ describe('surface document guard', () => {
     });
     const rows = input.rows ?? [];
     const surfaceReads = { domains: 0, assignments: 0 };
-    const surfaceOrigins: AppDeps['surfaceOrigins'] = input.reference === true
-      ? { ...base.surfaceOrigins, appBaseUrl: 'http://reference.invalid', baseDomain: 'reference.invalid' }
-      : {
-        ...base.surfaceOrigins,
-        tenantDomains: { listByTenant: async (tenantId) => { surfaceReads.domains += 1; return base.surfaceOrigins.tenantDomains.listByTenant(tenantId); } },
-        surfaceAssignments: { listByTenant: async (tenantId) => { surfaceReads.assignments += 1; return base.surfaceOrigins.surfaceAssignments.listByTenant(tenantId); } },
-      };
-    const app = buildApp({
+    const surfaceOrigins: AppDeps['surfaceOrigins'] = {
+      ...base.surfaceOrigins,
+      tenantDomains: { listByTenant: async (tenantId) => { surfaceReads.domains += 1; return base.surfaceOrigins.tenantDomains.listByTenant(tenantId); } },
+      surfaceAssignments: { listByTenant: async (tenantId) => { surfaceReads.assignments += 1; return base.surfaceOrigins.surfaceAssignments.listByTenant(tenantId); } },
+    };
+    const app = build({
       ...base,
       surfaceOrigins,
       storefrontMode: input.storefrontMode ?? base.storefrontMode,
@@ -15771,6 +15768,13 @@ describe('surface document guard', () => {
     app.get('*', (c) => c.html('<main>Web app</main>'));
     return { app, base, surfaceReads };
   };
+  let buildUnguardedApp: typeof buildApp = buildApp;
+  beforeAll(async () => {
+    vi.resetModules();
+    vi.doMock('./surface-document-guard.js', () => ({ surfaceDocumentResponse: async () => null }));
+    buildUnguardedApp = (await import('./app.js')).buildApp;
+    vi.doUnmock('./surface-document-guard.js');
+  });
   const get = (app: Hono<AppVars>, host: string, path: string) =>
     app.request(`http://localhost${path}`, { headers: { host } });
   const policyOf = (response: Response) =>
@@ -15839,7 +15843,8 @@ describe('surface document guard', () => {
 
   it('answers every path that every host serves exactly as a workspace whose hosts serve every surface', async () => {
     const guarded = guardedApp().app;
-    const reference = guardedApp({ reference: true }).app;
+    const reference = guardedApp({}, buildUnguardedApp).app;
+    expect((await get(reference, hosts.shop, '/panel')).status).toBe(200);
     for (const kind of hostKinds) {
       for (const [path] of everyHostAnswers) {
         expect(await answerOf(await get(guarded, hosts[kind], path)), `${kind} ${path}`)
@@ -16044,7 +16049,7 @@ describe('surface document guard', () => {
     ['single-workspace mode', true, ['localhost:48730', hosts.main, hosts.shop]],
   ])('answers every current document route of a workspace without assignments as before in %s', async (_mode, singleTenantMode, requestHosts) => {
     const guarded = guardedApp({ assignments: [], singleTenantMode }).app;
-    const reference = guardedApp({ assignments: [], singleTenantMode, reference: true }).app;
+    const reference = guardedApp({ assignments: [], singleTenantMode }, buildUnguardedApp).app;
     const paths = [...webDocumentPaths(), ...serverDocumentPaths()];
 
     expect(paths).toEqual(expect.arrayContaining(['/', '/panel', '/panel/settings/redirects', '/my/courses/sample/lessons/sample',

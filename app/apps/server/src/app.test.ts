@@ -69,6 +69,7 @@ import {
   BETTER_AUTH_MAGIC_LINK_PATH,
   BETTER_AUTH_PASSWORD_SIGN_IN_PATH,
   BETTER_AUTH_PASSWORD_RESET_PATH,
+  BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
 } from '#adapters/auth/create-auth.js';
@@ -8446,6 +8447,108 @@ describe('public surface map route', () => {
   });
 });
 
+describe('API host classes across the hosts of a workspace', () => {
+  const hostDomain = (id: string, domain: string) => tenantDomainFixture({ id, tenantId: acme.id, domain, verified: true });
+  const hostDomains = [
+    hostDomain('h-main', 'example.net'),
+    hostDomain('h-alias', 'alias.example.net'),
+    hostDomain('h-studio', 'studio.example.net'),
+    hostDomain('h-member', 'learn.example.net'),
+    hostDomain('h-shop', 'shop.example.net'),
+    hostDomain('h-pay', 'pay.example.net'),
+  ];
+  const overrides: Array<SurfaceAssignment & { tenantId: string }> = [
+    { tenantId: acme.id, role: 'main', domainId: 'h-main' },
+    { tenantId: acme.id, role: 'studio', domainId: 'h-studio' },
+    { tenantId: acme.id, role: 'member', domainId: 'h-member' },
+    { tenantId: acme.id, role: 'storefront', domainId: 'h-shop' },
+    { tenantId: acme.id, role: 'checkout', domainId: 'h-pay' },
+  ];
+  const hosts = {
+    platformHost: 'start.localhost',
+    platformSubdomain: 'acme.localhost:48730',
+    main: 'example.net',
+    alias: 'alias.example.net',
+    studio: 'studio.example.net',
+    member: 'learn.example.net',
+    storefront: 'shop.example.net',
+    checkout: 'pay.example.net',
+  } as const;
+  type HostKey = keyof typeof hosts;
+  const routes = {
+    any: { method: 'GET', path: API_PATHS.publicSurfaces },
+    checkout: { method: 'POST', path: API_PATHS.directSalesLinkCheckout.replace(':slug', 'spring'), body: { attribution: {} } },
+    account: { method: 'GET', path: API_PATHS.me },
+    platform: { method: 'POST', path: API_PATHS.stripeWebhook.replace(':tenantId', acme.id), body: {} },
+    auth: { method: 'GET', path: BETTER_AUTH_SESSION_PATH },
+    optionalSession: { method: 'POST', path: API_PATHS.checkoutSession, body: {} },
+  } as const;
+  type RouteKey = keyof typeof routes;
+  const sessionCookie = 'together.session_token=signed';
+  const publicHosts: ReadonlySet<HostKey> = new Set(['main', 'alias', 'storefront', 'checkout']);
+  const checkoutHosts: ReadonlySet<HostKey> = new Set(['platformHost', 'platformSubdomain', 'checkout']);
+  const answers = (assigned: boolean, host: HostKey, route: RouteKey): boolean => {
+    if (!assigned) return true;
+    if (route === 'account' || route === 'auth') return !publicHosts.has(host);
+    if (route === 'checkout') return checkoutHosts.has(host);
+    return true;
+  };
+  const build = (assigned: boolean) => {
+    const cookies: Array<string | null> = [];
+    const base = deps({
+      domains: hostDomains,
+      surfaceAssignments: assigned ? overrides : [],
+      getAuthenticatedUser: async (headers) => {
+        cookies.push(headers.get('cookie'));
+        return headers.get('cookie') === sessionCookie
+          ? { sessionId: 'session-1', userId: 'user-1', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null }
+          : null;
+      },
+    });
+    base.auth = { ...base.auth, handler: async () => Response.json({ session: 'signed' }, { headers: { 'set-cookie': `${sessionCookie}; Path=/` } }) };
+    return { app: buildApp(base), cookies };
+  };
+  const send = (app: ReturnType<typeof buildApp>, host: string, method: string, path: string, body?: object) =>
+    app.request(path, {
+      method,
+      headers: {
+        host,
+        cookie: sessionCookie,
+        origin: `${host.includes('localhost') ? 'http' : 'https'}://${host}`,
+        'content-type': 'application/json',
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+  const hostKeys: HostKey[] = ['platformHost', 'platformSubdomain', 'main', 'alias', 'studio', 'member', 'storefront', 'checkout'];
+  const routeKeys: RouteKey[] = ['any', 'checkout', 'account', 'platform', 'auth', 'optionalSession'];
+
+  it.each(hostKeys.flatMap((hostKey) => [false, true].map((assigned) => ({ hostKey, assigned }))))(
+    'answers on the $hostKey host (assignments: $assigned) by route class',
+    async ({ hostKey, assigned }) => {
+      const host = hosts[hostKey];
+      const { app, cookies } = build(assigned);
+      const isPublic = assigned && publicHosts.has(hostKey);
+      for (const routeKey of routeKeys) {
+        const route = routes[routeKey];
+        const body = 'body' in route ? route.body : undefined;
+        const response = await send(app, host, route.method, route.path, body);
+        const unknown = await send(app, host, route.method, '/api/zz-unregistered', body);
+        const answer = await response.text();
+        const unknownAnswer = await unknown.text();
+        if (answers(assigned, hostKey, routeKey)) {
+          expect({ route: routeKey, answer }).not.toEqual({ route: routeKey, answer: unknownAnswer });
+        } else {
+          expect({ route: routeKey, status: response.status, answer }).toEqual({ route: routeKey, status: 404, answer: unknownAnswer });
+        }
+        if (isPublic) expect({ route: routeKey, cookie: response.headers.get('set-cookie') }).toEqual({ route: routeKey, cookie: null });
+      }
+      if (isPublic) expect(cookies.every((cookie) => cookie === null)).toBe(true);
+      else expect(cookies).toContain(sessionCookie);
+    },
+  );
+});
+
 describe('single-tenant mode', () => {
   const singleTenantApp = (tenant: Tenant) => {
     const base = deps({ tenants: [tenant], authenticated: true });
@@ -8706,7 +8809,7 @@ describe('public payment-config route', () => {
     const base = deps({ domains: [tenantDomainFixture({ id: 'checkout-origin', tenantId: acme.id, domain: 'checkout.example.test', kind: 'custom', verified: true })] });
     const map = vi.fn(async () => ({ apiKey: 'example-map-key' }));
     const app = scopedApp(role, { overrides: {
-      appBaseUrl: 'https://app.example.test', tenantDomains: base.tenantDomains,
+      appBaseUrl: 'https://app.example.test', tenantDomains: base.tenantDomains, surfaceOrigins: base.surfaceOrigins,
       tenantSecrets: { ...base.tenantSecrets, findByKey: async (tenantId, key) => ({ tenantId, key, id: key, ciphertext: 'fixture', authTag: 'tag', iv: 'iv', maskedPreview: 'masked', updatedAt: '2026-11-05T12:00:00Z' }) },
       tenants: { ...base.tenants, findSettings: async (tenantId) => {
         const settings = await base.tenants.findSettings(tenantId);
@@ -11520,7 +11623,7 @@ describe('auth link host trust', () => {
       body: JSON.stringify({ email: `${'a'.repeat(250)}@together.dev` }),
     });
 
-    expect(resolvedTenants).toBe(1);
+    expect(resolvedTenants).toBe(2);
   });
 });
 

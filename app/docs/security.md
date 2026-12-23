@@ -259,6 +259,73 @@ listed in [Session tokens and browsers](#session-tokens-and-browsers) it cannot
 read the session token from auth responses or take a stored Google ID token to
 mint a new session.
 
+## API host classes
+
+Every `/api/*` route has a host class in `apps/server/src/route-host-class.ts`.
+Building the application throws when a registered `/api/*` route has none, in
+the same way as for an unsafe route without an origin policy. The
+[route table](route-table.md) lists the class of each route.
+
+| Class | Answers on | Routes |
+| --- | --- | --- |
+| `any` | Every host | Public reads, the public checkout routes, survey submission, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
+| `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
+| `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
+
+Provider webhooks and scheduler calls keep the addresses they were issued with:
+Stripe and SES addresses on the platform host or platform subdomain, ShipX and
+Furgonetka addresses on the canonical origin, which can be a custom domain, and
+scheduler calls on the deployment or cluster host. They authenticate with a
+signature, a path token or a secret, never with a session.
+
+The host class guard (`apps/server/src/host-class-guard.ts`) runs on every
+`/api/*` request after the unknown-route check and before the origin guard,
+impersonation, identity resolution and every handler. It resolves the workspace
+from the `Host` header and the `x-tenant` header with the same function as
+every route (`resolveTenant`). A verified custom domain resolves from `Host`
+alone, so `x-tenant` cannot change its class. The guard never reads
+`X-Forwarded-Host` or `Forwarded`.
+
+A **public host** is a verified custom domain whose surface set (see
+[Surface assignments](custom-domains.md#surface-assignments)) contains neither
+Studio nor the Member area. Every other host serves every API class: the
+platform host, a platform subdomain, a host resolved through `x-tenant` or in
+single-tenant mode, and a host that resolves to no workspace (an unknown host,
+a pending domain, an inactive workspace), which the route then handles as
+before. A workspace without surface assignments has no public
+host, so its routes answer as before on every host.
+
+On a public host:
+
+- an `account` route and every path under `/api/auth/` answer `404` with the
+  same body as a path that matches no route;
+- the request reaches every other route without its `Cookie` header, so the
+  session cookie, the impersonation cookie and the checkout test-mode cookie
+  are not seen, and an `any` route also loses its `Authorization` header, so a
+  bearer session is not seen; optional-session routes run as anonymous;
+- a `platform` route keeps `Authorization` for operator and scheduler secrets,
+  and every route keeps `x-api-key`, so tenant API keys, shop management keys,
+  application keys and the purchase smoke key work as on other hosts; because
+  the browser credentials are already removed, their refusal of a request that
+  also carries a cookie or `Authorization` does not apply there;
+- the response, an error answer included, leaves without `Set-Cookie` and
+  `set-auth-token`.
+
+A `checkout` route answers the same `404` on a host whose surface set does not
+contain Checkout.
+
+When the surface lookup fails, an `account` or `checkout` route answers `500`
+and never reaches its handler. An `any` or `platform` route is then handled as
+on a public host, so health checks and webhooks keep answering.
+
+The guard reads the same per-process surface cache as the surface map
+([Surface assignments](custom-domains.md#surface-assignments)). After an
+assignment change, a verification or a removal, the process that commits it
+sees the new host classes at once; other processes see them within 60 seconds.
+In another process, a domain verified after that process filled its cache
+entry is a public host until the entry expires.
+
 ## Account and delivery boundaries
 
 A signed-in account visiting another platform tenant without a staff grant or

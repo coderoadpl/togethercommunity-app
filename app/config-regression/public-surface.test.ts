@@ -115,8 +115,8 @@ describe('public route manifest fail-closed probe', () => {
     const callbackRows = read('docs', 'route-table.md').split('\n')
       .filter((line) => line.includes('/furgonetka/oauth/callback`'));
     expect(callbackRows).toEqual([
-      '| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | mutating | furgonetka oauth callback |',
-      '| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | mutating | organization furgonetka oauth callback |',
+      '| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | account | mutating | furgonetka oauth callback |',
+      '| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | account | mutating | organization furgonetka oauth callback |',
     ]);
   });
 });

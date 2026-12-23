@@ -331,3 +331,19 @@ it('documents linked-workspace webhook admission and the limits of payment accou
   expect(requiresVerifiedEmail('tenant:config-source:write')).toBe(true);
   expect(doc('cli.md')).toContain('direct owner with a verified e-mail address may');
 });
+
+it('documents the single-use test purchase token for a separate Checkout host', () => {
+  const doc = (name: string) => readFileSync(join(appRoot, 'docs', name), 'utf8').replace(/\s+/g, ' ');
+  const security = doc('security.md');
+  expect(security).toContain('The token is valid for 10 minutes and can be redeemed once.');
+  expect(security).toContain('The database stores only its SHA-256 digest; the plain value appears in no log line, telemetry attribute or error text.');
+  expect(security).toContain('The token travels in the URL fragment of the Checkout link');
+  expect(security).toContain('A request body is acceptable for the same reason as a password form');
+  expect(security).toContain('so of two concurrent exchanges exactly one succeeds');
+  expect(security).toContain('Without a valid marker a public host always runs live mode');
+  expect(security).toContain('Where Studio and Checkout share a host, the staff switch works as before and needs no token.');
+  const payments = doc('payments.md');
+  expect(payments).toContain('a single-use link valid for 10 minutes');
+  expect(payments).toContain('The token is stored only as a hash and travels in the link\'s fragment, never in a query string');
+  expect(doc('migration-release-classes.md')).toContain('the scheduled purge deletes each row one day after it expires');
+});

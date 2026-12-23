@@ -6,6 +6,7 @@ export * from './telemetry-schema.js';
 export * from './survey-schema.js';
 export * from './sales-link-schema.js';
 export * from './checkout-inline-attempt-schema.js';
+export * from './checkout-test-token-schema.js';
 export * from './checkout-snapshot-schema.js';
 export * from './order-issue-schema.js';
 export * from './meta-capi-schema.js';

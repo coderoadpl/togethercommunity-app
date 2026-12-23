@@ -1,6 +1,6 @@
 {
-  "hash": "f54d86e553015d45d35e2842944e1b831827fb492f14cb99c1d5053e07c952f6",
-  "shortId": "f54d86e55301",
+  "hash": "84e9e62280b3b11d4c1c3e0b02dbeae718fb4952c52d1994184c26d942bfc499",
+  "shortId": "84e9e62280b3",
   "schema": {
     "constraints": [
       {
@@ -964,6 +964,11 @@
         "table": "account_email_change_requests"
       },
       {
+        "definition": "CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "name": "checkout_test_tokens_token_hash_check",
+        "table": "checkout_test_tokens"
+      },
+      {
         "definition": "CHECK ((type = 'shipped'::text))",
         "name": "order_fulfilment_events_type_check",
         "table": "order_fulfilment_events"
@@ -1432,6 +1437,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "checkout_snapshots_tenant_id_fkey",
         "table": "checkout_snapshots"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "checkout_test_tokens_tenant_id_fkey",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2507,6 +2517,11 @@
         "definition": "PRIMARY KEY (id)",
         "name": "checkout_snapshots_pkey",
         "table": "checkout_snapshots"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "checkout_test_tokens_pkey",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -3698,6 +3713,16 @@
         "table": "checkout_consent_captures"
       },
       {
+        "definition": "CREATE INDEX checkout_test_tokens_expires_idx ON checkout_test_tokens USING btree (expires_at)",
+        "name": "checkout_test_tokens_expires_idx",
+        "table": "checkout_test_tokens"
+      },
+      {
+        "definition": "CREATE INDEX checkout_test_tokens_tenant_idx ON checkout_test_tokens USING btree (tenant_id)",
+        "name": "checkout_test_tokens_tenant_idx",
+        "table": "checkout_test_tokens"
+      },
+      {
         "definition": "CREATE INDEX consent_confirmation_tokens_expiry_idx ON consent_confirmation_tokens USING btree (expires_at)",
         "name": "consent_confirmation_tokens_expiry_idx",
         "table": "consent_confirmation_tokens"
@@ -4426,6 +4451,11 @@
         "definition": "CREATE UNIQUE INDEX checkout_snapshots_provider_session_idx ON checkout_snapshots USING btree (tenant_id, provider_session_id) WHERE (provider_session_id IS NOT NULL)",
         "name": "checkout_snapshots_provider_session_idx",
         "table": "checkout_snapshots"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX checkout_test_tokens_token_hash_uidx ON checkout_test_tokens USING btree (token_hash)",
+        "name": "checkout_test_tokens_token_hash_uidx",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "CREATE UNIQUE INDEX consent_confirmation_tokens_token_uidx ON consent_confirmation_tokens USING btree (token)",
@@ -17155,6 +17185,83 @@
           }
         ],
         "name": "storage_cors_checks"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "checkout_host",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "email",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redeemed_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "checkout_test_tokens"
       },
       {
         "columns": [

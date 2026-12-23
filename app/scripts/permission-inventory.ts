@@ -189,7 +189,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/image-assets/product-image/upload' || path === '/api/image-assets/product-image/complete') return 'product:write';
   if (path === '/api/image-assets/branding/upload' || path === '/api/image-assets/branding/complete') return 'tenant:settings:write';
   if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/checkout/billing-lookup' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
-  if (path === '/api/public/checkout/session' || path === '/api/public/checkout/inline-retire' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
+  if (path === '/api/public/checkout/session' || path === '/api/public/checkout/inline-retire' || path === '/api/public/checkout/test-purchase' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
   if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve' || path === '/api/public/account/email-change/confirm') return 'auth:use';
   if (path.startsWith('/api/webhooks/')) return 'webhook:process';
   if (path === '/api/public/meta-capi/consent') return 'marketing:consent:write';
@@ -313,6 +313,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/platform/data-reset') return 'platform:data:reset';
   if (path.startsWith('/api/onboarding')) return method === 'GET' ? 'tenant:onboarding:read' : 'tenant:onboarding:write';
   if (path === '/api/checkout/stripe-test-session') return 'product:write';
+  if (path === '/api/checkout/test-purchase-token') return 'product:write';
   if (path === '/api/integrations/stripe/test-mode/remove') return 'tenant:secret:write';
   if (path === '/api/integrations/stripe/probe') return 'tenant:secret:write';
   if (path === '/api/integrations/stripe/configure') return 'tenant:secret:write';
@@ -1111,6 +1112,7 @@ const beforeForUseCase = (
     return name === 'saveShipxSender' ? directShopManagementKey : owner;
   }
   if (file === 'stripe-test-session.ts') return staff;
+  if (file === 'checkout-test-purchase.ts') return staff;
   if (capability === 'integration:test') return owner;
   if (file === 'community.ts' && name === 'purgePost') return staff;
   if (

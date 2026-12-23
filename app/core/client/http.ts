@@ -326,6 +326,8 @@ import {
   publicParcelLockerOutputSchema,
   publicCheckoutSessionStatusOutputSchema,
   stripeTestSessionOutputSchema,
+  checkoutTestTokenMintOutputSchema,
+  checkoutTestTokenRedeemOutputSchema,
   stripeTestRemoveOutputSchema,
   productsCreateOutputSchema,
   productsListOutputSchema,
@@ -1618,6 +1620,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
   setStripeTestSession: (input: { enabled: boolean }, signal?: AbortSignal) =>
     request(options, API_ROUTES.stripeTestSession.method, API_ROUTES.stripeTestSession.path,
       stripeTestSessionOutputSchema, input, signal),
+  mintCheckoutTestToken: (input: { productId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutTestTokenMint.method, API_ROUTES.checkoutTestTokenMint.path,
+      checkoutTestTokenMintOutputSchema, input, signal),
+  redeemCheckoutTestToken: (input: { token: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutTestTokenRedeem.method, API_ROUTES.checkoutTestTokenRedeem.path,
+      checkoutTestTokenRedeemOutputSchema, input, signal),
   createCheckoutSession: (input: CheckoutSessionRequest, signal?: AbortSignal) =>
     request(
       options,

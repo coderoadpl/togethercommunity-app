@@ -301,16 +301,20 @@ On a public host:
 - an `account` route and every path under `/api/auth/` answer `404` with the
   same body as a path that matches no route;
 - the request reaches every other route without its `Cookie` header, so the
-  session cookie, the impersonation cookie and the checkout test-mode cookie
-  are not seen, and an `any` route also loses its `Authorization` header, so a
-  bearer session is not seen; optional-session routes run as anonymous;
+  session cookie, the impersonation cookie and the staff checkout test-mode
+  cookie are not seen, and an `any` route also loses its `Authorization`
+  header, so a bearer session is not seen; optional-session routes run as
+  anonymous; on a host whose surface set contains Checkout, the
+  [test-purchase marker](#test-purchases-on-a-separate-checkout-host) is the
+  one cookie that stays;
 - a `platform` route keeps `Authorization` for operator and scheduler secrets,
   and every route keeps `x-api-key`, so tenant API keys, shop management keys,
   application keys and the purchase smoke key work as on other hosts; because
   the browser credentials are already removed, their refusal of a request that
   also carries a cookie or `Authorization` does not apply there;
 - the response, an error answer included, leaves without `Set-Cookie` and
-  `set-auth-token`.
+  `set-auth-token`, except the test-purchase marker's own `Set-Cookie` on a
+  host whose surface set contains Checkout.
 
 A `checkout` route answers the same `404` on a host whose surface set does not
 contain Checkout.
@@ -325,6 +329,49 @@ assignment change, a verification or a removal, the process that commits it
 sees the new host classes at once; other processes see them within 60 seconds.
 In another process, a domain verified after that process filled its cache
 entry is a public host until the entry expires.
+
+### Test purchases on a separate Checkout host
+
+When Studio and Checkout are on different hosts, the staff session and the
+staff test-mode cookie never reach the Checkout host. A staff member starts a
+test purchase from the product editor instead. The `account` route
+`POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
+with `product:write`, refuses impersonation and every key, and mints a random
+256-bit token bound to the workspace, to the name of the Checkout host the
+workspace resolves at that moment and to the minting account. Like any
+same-origin session write, the request must come from the Studio page's own
+origin. The token is valid for 10
+minutes and can be redeemed once. The database stores only its SHA-256 digest;
+the plain value appears in no log line, telemetry attribute or error text.
+
+The token travels in the URL fragment of the Checkout link
+(`#test_purchase_token=…`). Browsers never send a fragment to a server, so the
+token does not reach access logs, the edge, the `Referer` header or analytics.
+The web app removes the token from the address bar and history when it starts,
+before error telemetry and the router read the address, and the checkout page
+then sends it once, in the JSON body of a same-origin
+`POST /api/public/checkout/test-purchase`. A request body is acceptable for the
+same reason as a password form: it is encrypted in transit and request bodies
+are not logged.
+
+The exchange route is a `checkout` route, rate-limited like the other public
+writes, and requires an `Origin` equal to the request host. It marks the row
+redeemed in one conditional database update, so of two concurrent exchanges
+exactly one succeeds. An expired, used, unknown, malformed, other-workspace or
+other-host token and a cross-origin request all get the same `404` answer.
+
+A successful exchange sets the test-purchase marker: an encrypted, host-only
+cookie (`__Host-together_checkout_test` over HTTPS) that is `HttpOnly`,
+`SameSite=Strict` and `Path=/`, has no `Domain` and lasts one hour. It names the
+workspace, the host and the minting account and grants payment test mode for
+that workspace's checkout on that host and nothing else: it is not a session
+and signs nobody in. Every use checks again that the minting account still holds
+a staff grant, and the marker is cleared once a test checkout session is
+created or the test order is paid. Without a valid marker a public host always
+runs live mode; a live purchase neither needs nor accepts the token, and a
+token cannot turn a live checkout into a test one by itself. Where Studio and
+Checkout share a host, the staff switch works as before and needs no token.
+Stored tokens are removed by the scheduled purge one day after they expire.
 
 ## Account and delivery boundaries
 

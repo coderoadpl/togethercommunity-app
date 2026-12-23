@@ -293,6 +293,9 @@ export const en: Messages = {
     danger: 'Danger zone', preview: 'Preview', edit: 'Edit', source: 'Source', basics: 'Basics',
     gives: 'What it delivers', priceVat: 'Price and VAT', sales: 'Sales', next: 'Next step',
     share: 'Share a link', createSalesLink: 'Create a sales link',
+    testPurchase: 'Open a test purchase',
+    testPurchaseHint: 'Opens the checkout in payment test mode for you. The link works once, for 10 minutes.',
+    testPurchaseBlocked: 'The browser blocked the new tab. Allow pop-ups for Studio and try again.',
     vatMissing: 'Set a VAT rate or the platform default.',
     noDelivery: 'No access, assigned space or ready file after purchase.',
     deliveryUnknown: 'Delivery details could not be checked.', spaces: 'Assigned spaces', readyFiles: 'Ready files',
@@ -4896,6 +4899,8 @@ export const en: Messages = {
   },
   checkout: {
     stripeTestMode: 'Stripe test mode',
+    testPurchaseLinkActive: 'Test purchase from Studio: this checkout uses the Stripe sandbox and your staff account. Pay with a Stripe test card.',
+    testPurchaseLinkRefused: 'This test purchase link is no longer valid. Open a new one from Studio. This checkout runs in live mode.',
     testPurchase: 'Test purchase',
     testPurchaseBody: 'This purchase used the Stripe sandbox. No member email was sent.',
     testModeHint: 'This checkout uses your staff account. Use a paid price without a coupon and a Stripe test card.',

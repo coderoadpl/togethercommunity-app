@@ -109,6 +109,15 @@ and rejected for new migration numbers or non-unknown declarations. It changes
 neither the detector nor the validation strength. `0177` detects as `window` and
 `0189` as `alone` from SQL alone; there are no filename-specific overrides.
 
+## Declared classes and reasons
+
+- `0210_checkout_test_tokens.sql` is declared `alone`, the detected minimum: it
+  creates the new `checkout_test_tokens` table with indexes on that table only
+  and touches no existing table, so the previous release keeps working while
+  it runs. The table holds the single-use test-purchase tokens described in
+  [Test purchases on a separate Checkout host](security.md#test-purchases-on-a-separate-checkout-host).
+  Retention: the scheduled purge deletes each row one day after it expires.
+
 ## Older-release rollback for fixed product prices
 
 The fixed product-price rollout is application-only and does not add or alter a

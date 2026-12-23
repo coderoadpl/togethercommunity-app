@@ -743,5 +743,8 @@
   },
   "0209_surface_main_first_verified.sql": {
     "class": "unknown-needs-review"
+  },
+  "0210_checkout_test_tokens.sql": {
+    "class": "alone"
   }
 }

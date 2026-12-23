@@ -178,6 +178,7 @@ import {
   stripeConfigureInputSchema,
   stripeProbePermissionsInputSchema,
   stripeTestSessionInputSchema,
+  checkoutTestTokenMintInputSchema,
   subscriptionSimulateInputSchema,
   supportMessageInputSchema,
   studentLessonPlaybackOutputSchema,
@@ -448,6 +449,8 @@ import {
   provisionSesInfrastructure,
   publishProduct,
   publishTenantDocument,
+  mintCheckoutTestToken,
+  purgeExpiredCheckoutTestTokens,
   purgeExpiredEmailChangeRequests,
   purgeExpiredRateLimitWindows,
   reactToPost,
@@ -1065,6 +1068,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     });
     if (!purgedEmailChanges.ok) {
       deps.logger.error(`[email-change-purge] ${purgedEmailChanges.error.code}:${purgedEmailChanges.error.message}`);
+    }
+    const purgedTestTokens = await purgeExpiredCheckoutTestTokens(deps);
+    if (!purgedTestTokens.ok) {
+      deps.logger.error(`[checkout-test-token-purge] ${purgedTestTokens.error.code}`);
     }
   };
 
@@ -3001,6 +3008,12 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       deleteCookie(c, 'together_stripe_test', { path: '/' });
     }
     return c.res;
+  });
+
+  app.post(API_PATHS.checkoutTestTokenMint, async (c) => {
+    const parsed = checkoutTestTokenMintInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respond(err(validation('Invalid test purchase payload')));
+    return respond(await mintCheckoutTestToken(ctxOf(c), parsed.data, deps));
   });
 
   app.post(API_PATHS.stripeTestRemove, async (c) => respond(await removeStripeTestMode(ctxOf(c), deps)));

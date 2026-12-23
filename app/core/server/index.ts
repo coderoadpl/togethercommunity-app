@@ -97,6 +97,8 @@ export * from './usecases/dispatch-ksef-job.js';
 export * from './usecases/public-rate-limit.js';
 export * from './account-email-change-ports.js';
 export * from './usecases/account-email-change.js';
+export * from './checkout-test-purchase-ports.js';
+export * from './usecases/checkout-test-purchase.js';
 export * from './usecases/dispatch-auto-invoice-jobs.js';
 export * from './usecases/dispatch-order-refund-jobs.js';
 export * from './usecases/staff-refunds.js';

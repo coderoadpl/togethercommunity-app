@@ -42,7 +42,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router';
 import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
-import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CHECKOUT_TEST_TOKEN_FRAGMENT, EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { TenantBrandingBoundary } from './branding.js';
 import { BrandLoader } from './components/layout/BrandLoader.js';
@@ -56,6 +56,7 @@ import { validateContactImportSearch, validateSendDetailSearch, validateSendsSea
 import { validateLessonSearch } from './features/member/lesson-search.js';
 import { LanguageProvider, useTranslations } from './i18n/index.js';
 import { validateLoginSearch } from './lib/auth-return.js';
+import { captureCheckoutTestToken } from './lib/checkout-test-token-capture.js';
 import { installStaleChunkReload } from './lib/stale-chunk-reload.js';
 import { NotificationsTransportProvider } from './notifications-transport.js';
 import { initWebObservability, reportError } from './observability.js';
@@ -66,6 +67,8 @@ import { RouteErrorFallback } from './RouteErrorFallback.js';
 import { validateAccountSearch } from './routes/member-search.js';
 import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
 import { sessionFlag, ThemeModeProvider } from './theme-mode.js';
+
+captureCheckoutTestToken(window, CHECKOUT_TEST_TOKEN_FRAGMENT);
 
 /** Dev-only, lazy so the devtools chunk never reaches the production bundle. */
 const ReactQueryDevtools = lazy(() =>

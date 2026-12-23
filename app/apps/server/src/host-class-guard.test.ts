@@ -70,6 +70,7 @@ const harness = (deps: HostClassDeps) => {
     });
     c.header('set-cookie', 'session=refreshed; Path=/; HttpOnly');
     c.header('set-auth-token', 'refreshed');
+    if (c.req.query('marker') === '1') c.header('set-cookie', '__Host-together_checkout_test=sealed; Path=/; HttpOnly; Secure; SameSite=Strict', { append: true });
     if (c.req.query('fail') === '1') throw new Error('handler failure');
     return c.json({ ok: true });
   });
@@ -172,6 +173,28 @@ describe('host class guard', () => {
     expect(response.status).toBe(500);
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('set-auth-token')).toBeNull();
+  });
+
+  it('passes only the checkout test-mode marker through on a host that serves Checkout', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed; together_checkout_test=dev`;
+    const path = `${API_ROUTES.checkoutTestTokenRedeem.path}?marker=1`;
+    const response = await send('pay.example.net', path, { method: 'POST', headers: { ...browserCredentials, cookie } });
+
+    expect(response.status).toBe(200);
+    expect(seen).toHaveBeenCalledWith({ cookie: '__Host-together_checkout_test=sealed; together_checkout_test=dev', authorization: null, apiKey: null });
+    expect(response.headers.getSetCookie()).toEqual(['__Host-together_checkout_test=sealed; Path=/; HttpOnly; Secure; SameSite=Strict']);
+    expect(response.headers.get('set-auth-token')).toBeNull();
+  });
+
+  it('drops the checkout test-mode marker on a public host that does not serve Checkout', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed`;
+    const response = await send('shop.example.net', `${API_ROUTES.publicPaymentConfig.path}?marker=1`, { headers: { cookie } });
+
+    expect(seen).toHaveBeenCalledWith({ cookie: null, authorization: null, apiKey: null });
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect((await send('shop.example.net', API_ROUTES.checkoutTestTokenRedeem.path, { method: 'POST', headers: { cookie } })).status).toBe(404);
   });
 
   it('answers checkout routes only on hosts that serve Checkout', async () => {

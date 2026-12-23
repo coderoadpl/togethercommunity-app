@@ -281,7 +281,9 @@ import {
 } from '#adapters/db/repositories.js';
 import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
 import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
+import { createCheckoutTestTokenCodec } from '#adapters/crypto/checkout-test-token-codec.js';
 import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
+import { createCheckoutTestTokenRepository } from '#adapters/db/checkout-test-tokens.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
@@ -340,6 +342,8 @@ import type {
   AccountIdentityReader,
   AccountSecurityReader,
   EmailChangeTokenCodec,
+  CheckoutTestTokenCodec,
+  CheckoutTestTokenRepository,
   AppErrorTelemetry,
   ApiKeyCrypto,
   AuthPort,
@@ -829,6 +833,8 @@ export interface AppDeps extends SignInClientDeps {
   accountSecurity: AccountSecurityReader;
   accountIdentities: AccountIdentityReader;
   accountEmailChange: AccountEmailChangeAppDeps;
+  checkoutTestTokens: CheckoutTestTokenRepository;
+  checkoutTestTokenCodec: CheckoutTestTokenCodec;
   health: HealthPort;
   ksefValidatorHealth(): Promise<'ok' | 'unavailable'>;
   appVersion: string;
@@ -2187,6 +2193,8 @@ export const createDeps = (
       requests: createAccountEmailChangeRepository(db),
       tokens: createEmailChangeTokenCodec(),
     },
+    checkoutTestTokens: createCheckoutTestTokenRepository(db),
+    checkoutTestTokenCodec: createCheckoutTestTokenCodec(),
     health: createHealthPort(db),
     ksefValidatorHealth: getFa3ValidatorHealth,
     appVersion: APP_VERSION,

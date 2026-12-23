@@ -125,6 +125,7 @@ import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
 import { registerCrawlerFiles } from './crawler-files.js';
 import { stripeTestCheckoutIdentity } from './stripe-test-checkout-identity.js';
+import { checkoutTestMarkerBuyer, clearCheckoutTestMarker, registerCheckoutTestPurchaseRoute } from './checkout-test-purchase-routes.js';
 import { registerDirectSalesLinkRoutes } from './direct-sales-link-routes.js';
 import { registerPublicParcelLockerRoutes } from './parcel-locker-routes.js';
 import { registerCheckoutInlineRetireRoute } from './checkout-inline-retire-route.js';
@@ -720,8 +721,9 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!parsed.success) return respondPublic(err(validation('Invalid checkout session id')));
     const status = await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale);
     c.res = respondPublic(status);
-    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test' && getCookie(c, 'together_stripe_test') !== undefined) {
-      deleteCookie(c, 'together_stripe_test', { path: '/' });
+    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test') {
+      if (getCookie(c, 'together_stripe_test') !== undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
+      clearCheckoutTestMarker(c, deps);
     }
     return c.res;
   });
@@ -735,7 +737,9 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testConfig = await getPaymentConfig(tenant.value.tenant.id, deps, 'test');
     const config = await getPaymentConfig(tenant.value.tenant.id, deps);
     const settings = await deps.tenants.findSettings(tenant.value.tenant.id);
-    const testEnabled = canTest && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const staffTestEnabled = canTest && hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const markerBuyer = staffTestEnabled ? null : await checkoutTestMarkerBuyer(c, tenant.value.tenant.id, deps);
+    const testEnabled = staffTestEnabled || markerBuyer !== null;
     const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
     const slot = testEnabled || simulated ? 'sandbox' : 'production';
     const companyId = settings?.shippingRates?.some((rate) => rate.active && rate.furgonetka?.services[slot] !== undefined)
@@ -748,7 +752,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const map = origin !== null && origin.protocol === 'https:' && origin.host.toLowerCase() === c.req.header('host')?.toLowerCase()
       ? await mapDirectory?.(tenant.value.tenant.id, origin.origin) : null;
     const geowidgetToken = settings?.inpostGeowidgetToken ?? null;
-    const geowidgetWithheld = geowidgetToken !== null && (canTest || c.get('impersonation') !== undefined);
+    const geowidgetWithheld = geowidgetToken !== null && (canTest || testEnabled || c.get('impersonation') !== undefined);
     const domain = tenant.value.domain;
     const baseDomain = deps.baseDomain.toLowerCase();
     const analytics = (settings?.analyticsTagId || settings?.analyticsMetaPixelId) ? {
@@ -763,8 +767,9 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     } : null;
     return respond(
       config.ok
-        ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
-          testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
+        ? ok({ ...config.value, analytics, canTest,
+          testConfigured: (canTest || markerBuyer !== null) && testConfig.ok && testConfig.value.stripeConfigured,
+          testEnabled, testBuyerEmail: markerBuyer?.email ?? null, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
           ...(testEnabled ? { stripePublishableKey: testConfig.ok ? testConfig.value.stripePublishableKey ?? null : null } : {}),
           checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
           shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
@@ -776,6 +781,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
 
   registerPublicParcelLockerRoutes(app, deps);
   registerCheckoutInlineRetireRoute(app, deps);
+  registerCheckoutTestPurchaseRoute(app, deps);
 
   const checkoutRequestSelection = async (tenantId: string, body: unknown) => {
     if (!isCheckoutCartRequest(body)) {
@@ -795,7 +801,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   };
 
   const couponShippingForRequest = async (c: Context<AppVars>, tenantId: string, couponId: string) => {
-    if (await stripeTestCheckoutIdentity(c, tenantId, deps) !== null) return [];
+    if (await stripeTestCheckoutIdentity(c, tenantId, deps) !== null || await checkoutTestMarkerBuyer(c, tenantId, deps) !== null) return [];
     const config = await getPaymentConfig(tenantId, deps);
     const simulated = deps.devEndpoints.simulatedPayments && (!config.ok || !config.value.stripeConfigured);
     return unlockedCheckoutShippingRates(tenantId, couponId, deps, simulated ? 'sandbox' : 'production');
@@ -894,8 +900,11 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const localSelection = request.value.selection;
     const identity = localSelection.salesLinkId === undefined
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
-    const testMode = identity?.tenantId === tenant.value.tenant.id &&
+    const staffTestMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
+    const markerBuyer = staffTestMode ? null : await checkoutTestMarkerBuyer(c, tenant.value.tenant.id, deps);
+    const testMode = staffTestMode || markerBuyer !== null;
+    const testBuyerEmail = staffTestMode && identity !== null ? identity.email : markerBuyer?.email ?? null;
     const mode = testMode ? 'test' : 'live';
     const { expectedMode } = request.value.input;
     if (expectedMode !== undefined && expectedMode !== mode) return respondPublic(err(validation('Checkout mode changed')));
@@ -923,8 +932,8 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       const rejected = testCheckoutRejection(input, selection);
       if (rejected !== null) return respondPublic(err(rejected));
     }
-    const testEmail = testMode && identity !== null ? identity.email : input.email;
-    const testMember = testMode && identity !== null ? await ensureMember(tenant.value.tenant.id, identity.email, deps) : null;
+    const testEmail = testBuyerEmail ?? input.email;
+    const testMember = testBuyerEmail !== null ? await ensureMember(tenant.value.tenant.id, testBuyerEmail, deps) : null;
     if (testMember !== null && !testMember.ok) return respondPublic(testMember);
     const baseUrl = await authLinkBaseUrl(tenant.value, deps);
     const checkoutConsentCaptureId = deps.ids.nextId();
@@ -1015,7 +1024,10 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       deps.logger.warn(`[checkout] Stripe refused to collect the terms without a Dashboard terms URL; the page collects them instead tenant=${tenant.value.tenant.id} mode=${testMode ? 'test' : 'live'}`);
     }
     c.res = respondPublic(session);
-    if (session.ok && testMode && session.value.clientSecret === undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
+    if (session.ok && testMode && session.value.clientSecret === undefined) {
+      if (staffTestMode) deleteCookie(c, 'together_stripe_test', { path: '/' });
+      else clearCheckoutTestMarker(c, deps);
+    }
     return c.res;
   });
 

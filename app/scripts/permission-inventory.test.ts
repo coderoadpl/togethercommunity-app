@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(674);
-    expect(inventory.useCases).toHaveLength(524);
+    expect(inventory.routes).toHaveLength(698);
+    expect(inventory.useCases).toHaveLength(537);
     expect(inventory.routes.find((entry) => entry.subject === 'GET /.well-known/together-domain-check'))
       .toMatchObject({ capability: 'health:read', before: ['public'], after: ['public'] });
     for (const row of [
@@ -49,6 +49,14 @@ describe('permission inventory', () => {
       inventory.useCases.find((entry) => entry.subject === 'create-member.ts#createMember'),
     ]) {
       expect(row).toMatchObject({ capability: 'member:create', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
+    }
+    for (const row of [
+      inventory.routes.find((entry) => entry.subject === 'POST /api/members/email-change'),
+      inventory.routes.find((entry) => entry.subject === 'POST /api/members/access-transfer'),
+      inventory.useCases.find((entry) => entry.subject === 'member-email-reassignment.ts#changeMemberEmail'),
+      inventory.useCases.find((entry) => entry.subject === 'member-email-reassignment.ts#transferMemberAccess'),
+    ]) {
+      expect(row).toMatchObject({ capability: 'member:email:reassign', before: ['owner', 'admin'], after: ['owner', 'admin'], derivable: true });
     }
     for (const name of ['startPurchaseSmokeCheckout', 'getPurchaseSmokeResult']) {
       expect(inventory.useCases.find((entry) => entry.subject === `purchase-smoke.ts#${name}`))
@@ -633,6 +641,27 @@ describe('permission inventory', () => {
     ]) {
       expect(row).toMatchObject({ capability: 'community:moderate', before: ['owner', 'admin'], after: ['owner', 'admin'] });
     }
+  });
+
+  it('classifies OAuth metadata, cookie consent, client exchange and access-token claims separately', () => {
+    const routes = collectPermissionInventory().routes;
+    const expected = [
+      ['GET /api/oauth2/.well-known/openid-configuration', 'public', 'public route manifest'],
+      ['GET /api/oauth2/.well-known/jwks.json', 'public', 'public route manifest'],
+      ['GET /api/oauth2/authorize', 'public', 'public route manifest'],
+      ['GET /api/oauth2/consent-requests/:id', 'authenticated', 'OAuth consent cookie session'],
+      ['POST /api/oauth2/consent-requests/:id/decision', 'authenticated', 'OAuth consent cookie session'],
+      ['POST /api/oauth2/token', 'oauth-client-credential', 'OAuth client credential'],
+      ['GET /api/oauth2/userinfo', 'oauth-access-token', 'OAuth access token'],
+      ['POST /api/oauth2/userinfo', 'oauth-access-token', 'OAuth access token'],
+    ] as const;
+    for (const [subject, principal, evidence] of expected) {
+      expect(routes.find((route) => route.subject === subject)).toMatchObject({
+        capability: 'auth:use', before: [principal], after: [principal], evidence,
+      });
+    }
+    expect(routes.filter((route) => route.subject.includes(' /api/oauth2/')).map((route) => route.subject).sort())
+      .toEqual(expected.map(([subject]) => subject).sort());
   });
 
   it('classifies the secret fingerprint route under its own read credential, which no other principal holds', () => {

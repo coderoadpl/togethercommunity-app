@@ -84,11 +84,60 @@ back to that site only through an address on one of these origins: a validated
 stored with the checkout. The payment success address and the confirmation page
 do not change. The hosted cart and standard single-product forms use the same
 list to validate their `?return=` parameter. These are public shop origins:
-`GET /api/public/payment-config` returns them as `checkoutReturnOrigins` (an
-empty array when none are configured). A workspace without origins refuses both
-request fields and ignores the hosted forms' parameter. The owner edits
+`GET /api/public/payment-config` returns them as `checkoutReturnOrigins`,
+together with the implicit origins described under [Storefront](#storefront)
+(an empty array when there are none). A workspace without any accepted origin
+refuses both request fields and ignores the hosted forms' parameter. The owner edits
 the list in **Studio → Settings → Sales and invoicing → Return to your shop**, through
 `tenant settings-set --checkout-return-origins '<origin>,<origin>'` (an empty
 string clears it) or through the shop manifest's `checkoutReturnOrigins`. See
 [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)
 for the request rules and error answers.
+
+## Storefront
+
+`storefront` says where buyers browse the workspace's shop:
+`{ "mode": "builtin", "externalOrigin": null }` is the built-in storefront, the
+default, and `{ "mode": "external", "externalOrigin": "https://shop.example.test" }`
+is a separate site. `externalOrigin` is optional with `external` (`null` or an
+empty string means no address) and always `null` with `builtin`, so switching to
+`builtin` clears it. Supplying `storefront` replaces the whole object; omitting
+it leaves the stored value.
+
+The external address is an exact `https://host` origin. The request is a
+`validation` error (400) and nothing is written when the address has a path,
+query, fragment, user name, password, wildcard or any written port, `:443`
+included; when its host is an IP address, or a name whose last label is all
+digits (such as `shop.example.123`), which URL parsers read as an IP address
+and is refused with them; when its host is a single label or a local name
+(`localhost`, `.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`);
+when it is the platform's base domain, one of its subdomains or the
+application host; or when the host is a custom domain of another workspace,
+verified or not. A trailing `/` is removed and the host is stored in lower
+case.
+
+Implicit return origins: besides the listed `checkoutReturnOrigins`, a checkout
+`returnUrl` or `cancelUrl`, the hosted forms' `?return=` parameter and
+`/offer/<slug>?return=` are accepted on the workspace's own Storefront and
+Checkout addresses (as resolved from its address assignments, `https` only)
+and on its stored external address, without listing them. Origins of another
+workspace are never accepted. The external address is compared with the
+domains of other workspaces both when it is saved and each time these return
+origins are computed: while another workspace has registered its host since,
+the stored address is ignored, and it is accepted again once that registration
+is gone. The list in the public payment configuration is
+therefore the union and can hold more than five origins. Surface addresses are
+cached for up to 60 seconds after an assignment changes.
+
+When the setting was introduced, every workspace that listed return origins
+was set to `external` without an address; every other workspace starts on
+`builtin`.
+
+The owner edits it in **Studio → Settings → Addresses → Storefront** (the
+`#storefront` link opens it), through
+`tenant settings-set --storefront-mode builtin|external` with
+`--storefront-external-origin <origin>` (an empty string clears the address;
+`--storefront-mode external` alone keeps the stored one) or through the shop
+manifest's `storefront`. `--storefront-external-origin <origin>` given alone,
+without `--storefront-mode`, switches the mode to `external`. Shop management
+keys cannot change it.

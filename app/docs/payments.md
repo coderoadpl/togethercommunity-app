@@ -69,7 +69,7 @@ wiring, or production rate fetch.
 
 ## Purchase confirmation and purchased files
 
-The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Free and fully discounted checkouts are fulfilled synchronously and return without a session ID, showing the order confirmation immediately without polling; legacy returns and empty session IDs follow the same behavior. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are fulfilled synchronously and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists; a return without a session ID or with an empty one, such as a legacy link, does not poll and shows the status error card instead of a confirmation. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
 
 ## Checkout analytics
 
@@ -178,8 +178,10 @@ Once Meta has loaded, the card emits
 `num_items` is the sum of the line quantities. The order ID is the event ID for future server-side deduplication. The
 separate local-storage key `together.analytics.meta-purchase.<session_id>` is set
 before emission, preventing another Meta event for that session on reload.
-Returns without a session ID, including free checkouts and legacy links, may load
-the libraries but never emit a purchase event.
+Free checkouts (a `free_` session ID) may load both libraries, and the Meta
+Pixel sends its page view, but they never emit a purchase event: the status
+endpoint returns no purchase analytics for a zero-value order. Returns without a
+session ID emit no purchase event either.
 
 For server-served HTML success returns under `/offer/` and `/checkout/`, the CSP
 extends `script-src` only when `status=success`, permitting
@@ -723,6 +725,202 @@ top-level payment references remain supported for older events, and every
 Checkout Session delivery address location is read for the same reason (see
 [Webhook API version](#webhook-api-version)). Signature
 verification and the signed mode check happen before any lookup.
+
+## Inline payment form
+
+Hosted Stripe Checkout is the default. A deployment can offer an inline payment
+form instead (Stripe's Payment Element and Express Checkout Element on the
+Together checkout page) when the server sets `STRIPE_ELEMENTS_ENABLED=true`.
+Server environment validation refuses that value in production, so the form is
+available only on development and staging deployments. A workspace opts in by
+saving a publishable key next to the restricted key in **Integrations →
+Payments**; saving it creates and cancels one SetupIntent to prove that both
+keys belong to the same account and mode, so the restricted key then also needs
+write access to SetupIntents. Without a publishable key, or for orders that
+need shipping, checkout keeps using the hosted page.
+
+The buyer fills in the form and submits it once; only then does the server
+create a custom-mode Checkout Session and the page load Stripe.js. Each page
+holds one purchase attempt. A request for the inline form names the attempt; a
+request for the hosted page names it only after the page has received an inline
+session for it (for example when the inline form then failed to start). Every
+single-product and sales-link request names the mode the page shows. A cart
+request names it only when it is inline or names an attempt, so a cart page that
+never went inline, for a buyer or a staff session, sends the hosted request a
+server running the release before this one accepts, although that server's cart
+request schema refuses unknown fields. The server touches no attempt storage
+for a request that names no attempt. The attempt id is chosen by the page: a caller in the same workspace who
+knows it can replace or retire that attempt, which exposes no secret, no session
+URL and nothing in another workspace.
+
+Per attempt the server stores a generation and at most one provider session:
+when it was claimed, its payment mode, a key version (the id and last update
+time of the stored restricted key, never the key) and, once stored, the session
+id. A request claims the next generation and releases the held session first: a
+recorded session is expired, and then, recorded or not, the open sessions tagged
+with the attempt are listed and those of older generations expired. The listing
+finds a session the server stopped before storing, and one that an overtaken
+request created after a newer claim had already listed and then failed to
+expire. Every session bound to an
+attempt, inline or hosted, carries the attempt id and generation in its metadata
+and expires at the provider at most 60 minutes after its claim. A request
+returns its session only after storing it under its own generation; a request
+overtaken by a newer claim tries to expire what it created and is refused.
+Guaranteed: a request overtaken before its record succeeds never stores or
+returns its session. One overtaken after its record succeeded can still return
+it, but the newer claim expired that session before creating its own, so the
+returned session is closed and cannot be paid. A newer request creates nothing
+until the held session and every listed older session are expired. Best effort: the overtaken request's own expiry, and the
+listing, which sees only the sessions the provider lists; a session either of
+them misses stays open, unreturned, until a later claim or retire of the attempt
+lists it or until it expires. A hosted
+request naming an attempt binds to it whether or not the deployment flag is on,
+so a page that went inline keeps working through a rollback. A retire and the
+close before a free order keep the claim time, mode and key version of the
+closed session without its id, so the next claim releases the attempt as for an
+unrecorded session and lists it again, which expires a session that an
+overtaken request created after the close.
+
+Invariant: for one attempt, after any request has returned a session, at most
+one returned session is open at the provider, for every interleaving of inline
+and hosted requests and retires. This covers sessions returned to a buyer, not
+every session open at the provider, and not charges:
+
+- Sessions open at the provider: when the server stops before storing a
+  session, when a creation request fails without a known outcome although the
+  provider created the session, or when a request is overtaken before its
+  provider session exists and then cannot expire that session, the session stays
+  open next to the newer one until the next claim or retire of the attempt
+  expires it, or until its own expiry at most 60 minutes after its claim. No
+  caller receives its URL or client secret.
+- Sessions returned to a buyer: the invariant above.
+- Completed charges: paying needs a session's URL or client secret, so only a
+  returned session can be paid. A held session that was already paid cannot be
+  expired, so the next request for its attempt is refused as in progress until
+  75 minutes after its claim; after that a request for the attempt starts a new
+  purchase.
+
+Every claim and retire raises the generation
+before it releases anything, so an older request can no longer store its
+session, and the held session is expired before anything newer is created. A
+sweep expires only sessions of generations older than the sweeping request's own
+claim (a session without a readable generation counts as older), so a late sweep
+never expires a newer request's session. The deterministic interleaving tests in
+`core/server/usecases/checkout.test.ts` cover inline and hosted requests in
+sequence, a newer request overtaking one during creation, a newer claim before
+an older sweep finishes, a late sweep, a lost record, a retire during creation,
+an overtaken request whose record succeeded, a sweep window taken from the
+replaced claim, and an overtaken request that creates its session after the
+newer claim's listing, or minutes after a retire or free-order close, and cannot
+expire it, followed by a later request or retire.
+
+A request naming an attempt passes the checks of every checkout in this order.
+A paid order without a coupon code runs the payment readiness check: without a
+restricted key and webhook signing secret for the mode that the server can
+read, it is refused with "Stripe is not configured for this tenant" and nothing
+is claimed. A paid order with a coupon code first validates the coupon, then
+runs the same readiness check, and reaches the coupon's provider step only after
+it. A free order, with a zero total or a coupon that makes it free, runs no
+readiness check: it closes the attempt and completes without a provider
+session. A paid request that passes these checks and whose attempt still cannot
+be bound is refused before anything is claimed: with a request to reload the
+page when the workspace uses an organization payment account or the server
+cannot use the workspace key for an attempt, and as a validation error saying
+that the inline checkout is not configured when the server has no attempt
+storage.
+
+The release uses only a credential for the stored mode whose key version
+matches the stored one. When that key was removed, cannot be decrypted or was
+replaced, by another account's key or by saving the same key again (which
+changes its last update time and so its version), or the workspace now checks
+out in the other mode without such a key, the session stays held and the
+attempt is refused as in progress. 75 minutes after the claim (the 60-minute
+lifetime plus 15 minutes of clock margin) every session of that claim has
+expired at the provider, so the held session is dropped without a provider call
+and the attempt continues. Any other failure to expire also refuses the request;
+a session that is already expired counts as released, and one session that
+cannot be expired fails the whole sweep. A free order (a zero total or a free
+coupon) closes the attempt first and is refused when the held session cannot be
+released. A failure after the stock reservation and before a provider session
+exists, including a failed claim, releases the reservation. Once a session
+exists, a failure (a response without the session's URL or client secret, or a
+failed record, snapshot link or coupon link) releases the reservation only after
+the provider confirmed that the session is closed, where an already expired
+session counts as closed; otherwise the reservation stays until its own expiry,
+at least five minutes after the session's. The provider adapter returns every
+session the provider created, with or without its URL or client secret, so this
+check runs in the checkout itself, and a direct sales link checkout follows the
+same rule. Not covered: a creation request that fails or times out without a
+known outcome leaves the server without a session ID, so it releases the
+reservation. A session the provider created anyway reaches no caller, so it
+cannot be paid; it stays open until its own expiry, or for a session bound to an
+attempt until the next claim or retire lists it.
+
+Each response with an inline session carries its generation. When the buyer
+changes the order, the page asks `POST /api/public/checkout/inline-retire` to
+expire the session of that generation and, like a claim, the listed older ones;
+a retire that names an older generation
+changes nothing, so a late retire never expires a newer session. The route
+refuses every request while the deployment flag is off.
+
+Repeating an identical request does not return the earlier provider session:
+the provider idempotency key covers only retries inside one request, because
+each request carries fresh checkout and consent record ids. A repeated request
+replaces the earlier session instead. A session whose request never returned it
+(the server stopped after creating it, or the request was overtaken and could
+not expire it) never reaches the buyer and expires after at most 60 minutes
+unless a later request or retire expires it first.
+While a payment is confirming, the order summary, the form and the test-mode
+switch are locked, and only one confirmation can run per page.
+
+If Stripe.js or the Elements form cannot start, the page retires the inline
+session, says so, and the pay button creates a fresh hosted Checkout Session.
+The form follows the light or dark theme of the page, including the wallet
+buttons. For staff test mode the test flag stays set while inline sessions are
+replaced, and the return page clears it once the server confirms the test
+payment as paid. The content security policy for this form is described in
+[Security](security.md#account-and-delivery-boundaries). The Stripe origins are
+part of the policy of every checkout form document in every environment,
+whether or not the flag is on.
+
+An installation that never enables the flag sees these changes:
+
+- the Stripe origins in the policy of checkout form documents; Stripe.js is
+  never requested;
+- migration 0207 adds the `checkout_inline_attempts` table. With the flag off,
+  a buyer page names an attempt only after it received an inline session while
+  the flag was on (a rollback or a flag switched off), and any other caller of
+  the public checkout route can add an attempt id by hand. Such a hosted request
+  creates or updates one row for that attempt, and its session is bound to the
+  attempt and expires at the earlier of its usual expiry and 60 minutes after its
+  claim;
+- `POST /api/public/checkout/inline-retire` exists and refuses every request,
+  and saving a publishable key is refused;
+- checkout requests accept the optional fields `inline`, `expectedMode`,
+  `inlinePublishableKey` and `inlineAttemptId`; a buyer or staff page that never
+  went inline sends none of them, and a request whose expected mode no longer
+  matches the workspace's mode is refused;
+- the return page reads the confirmed mode and purchase kind from the status
+  response and confirms free orders by their `free_` reference;
+- the status route clears the test-mode cookie once a test session is paid;
+- expiring a session that the provider refuses to expire now reads it back and
+  counts an already expired session as expired;
+- after a checkout step fails once the provider created a session, the stock
+  reservation is released only when the provider confirmed that session closed;
+  otherwise it stays until its own expiry, at least five minutes after the
+  session's;
+- saving or removing a restricted key also removes the stored publishable key
+  of that slot, and a publishable key is never written on its own;
+- a direct sales link checkout whose provider returns no hosted URL is refused,
+  and the created session is expired before its stock reservation is released.
+
+To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
+deployment, save the workspace's sandbox `rk_test_` restricted key (with the
+SetupIntents permission) together with its `pk_test_` publishable key in the
+**Test mode** card, sign in as an owner, enable **Stripe test mode** on a
+digital product checkout and pay with a Stripe test card. Wallets, BLIK,
+Przelewy24, 3-D Secure challenges and redirect-based methods have not been
+verified against the real provider.
 
 ## Stripe webhook ownership
 
@@ -1693,6 +1891,8 @@ Configuration registers a separate webhook endpoint at `/api/webhooks/stripe/<te
 
 Sign in as an owner or admin on the tenant's own domain, open a public product checkout, and enable **Stripe test mode**. The switch starts off, appears only once the sandbox key is saved, and is hidden from members and anonymous visitors. The server binds an encrypted, one-hour flag to the staff account and tenant and checks staff membership again when checkout starts. The flag is cleared after checkout creation. Impersonation cannot enable test checkout, and a `mode` field in the checkout body cannot select test mode.
 
+When the workspace serves Checkout on a host separate from Studio, the switch does not reach that host, because its cookie belongs only to the host where it was turned on. The staff session reaches it only where it is valid there: a session signed in on a platform host of a multi-tenant installation belongs to the platform's base domain and also reaches a Checkout host that is the workspace's platform subdomain, a session signed in on a verified custom domain stays on that domain, and a custom domain that serves Checkout without Studio or the member area receives no session at all. Where the staff session does reach the Checkout host, the switch turned on there decides the mode as on a shared host, and otherwise a valid test-purchase marker does. Use **Test purchase** in the product editor instead; the button appears, and a link can be created, only where the Checkout host differs from the Studio host: it opens the product's checkout on the Checkout host with a single-use link valid for 10 minutes. The checkout page exchanges the link once for a host-only, one-hour test-mode marker for that workspace, and the purchase then runs in test mode for the staff account that opened it, under the same rules as the switch. A used, expired or foreign link is refused with one answer and does not itself enable test mode; a marker already valid on that host or the staff switch still decides the mode. Where Studio and Checkout share a host, turning the switch off or creating a redirect test checkout session clears both the switch and any marker, so choosing live always runs live. Every hosted single-product and sales-link checkout names the mode the page shows; if the server resolves another mode, it refuses with `Checkout mode changed` and creates no session, and the page reads the mode again and tells the buyer. The token is stored only as a hash and travels in the link's fragment, never in a query string; see [Test purchases on a separate Checkout host](security.md#test-purchases-on-a-separate-checkout-host).
+
 Select a paid one-time or recurring price. The coupon field and the free-purchase action are disabled while the switch is on, and the server refuses a coupon or a zero price before it creates anything. The purchase is assigned to the signed-in staff account. Complete Stripe Checkout with a [Stripe test card](https://docs.stripe.com/testing), for example `4242 4242 4242 4242`, a future expiry date and a three-digit CVC. The return page identifies the purchase as a test for staff of the same tenant only. This banner confirms the checkout mode; webhook delivery completes fulfilment.
 
 Test orders, subscriptions and grants carry `mode=test`. Studio sales and member details identify them with **TEST** and provide a payment-mode filter. Test grants do not unlock member access or change an existing live grant. Test rows are excluded from revenue, sales counts, active-subscription counts, reconciliation and exports. Single-product staff test checkout records no consent capture and does not redeem coupons or send Together transactional or marketing-consent email to members; diagnostic messages go to the platform log. Sales-link staff test checkout preserves the member and test grants while suppressing purchase confirmation email and magic links. Test orders can be invoiced only through KSeF with a configured test slot (KSeF TEST); iFirma and tenants without that test slot refuse invoice issuance. Coupons and free purchases use the ordinary checkout flow.
@@ -1701,7 +1901,7 @@ A pre-existing unique index still constrains `product_grants` to one row per ten
 
 Each endpoint verifies its own signing secret and checks Stripe's signed `livemode` value. Every correlated order and subscription must match the endpoint mode. Test checkout events additionally require a recorded test checkout session; unknown test events and all cross-mode correlations are acknowledged with `processed:false` and a logged reason. Staff test checkout stores a pending order for the signed-in staff account before returning the URL. A test event for one tenant cannot fulfill a checkout for another tenant.
 
-Test mode never creates a member except for the verified staff user who starts the test checkout, and never creates a sign-in account. Only a verified staff session of the same tenant (or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member) can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
+Test mode never creates a member except for the verified staff user who starts the test checkout, and never creates a sign-in account. Only a verified staff session of the same tenant, a test-purchase marker established from a staff member's link (for that staff member only), or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
 
 ### Audit members with test orders
 

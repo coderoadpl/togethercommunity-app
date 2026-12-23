@@ -3,6 +3,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
   CAPABILITIES,
   PRINCIPALS,
@@ -41,7 +42,7 @@ export const SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL = 'shop-management-key in pro
 
 export const APPLICATION_KEY_PRINCIPAL = 'application-key (scope intersect issuing owner)';
 
-type InventoryPrincipal = Principal | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
+type InventoryPrincipal = Principal | 'oauth-client-credential' | 'oauth-access-token' | typeof SHOP_MANAGEMENT_KEY_PRINCIPAL | typeof SHOP_MANAGEMENT_PROPOSE_KEY_PRINCIPAL | typeof APPLICATION_KEY_PRINCIPAL;
 
 export interface PermissionModeRow {
   principal: InventoryPrincipal;
@@ -178,6 +179,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/public/offer' || path === '/offer/:slug') return 'offer:read';
   if (path === '/api/public/orders/qr/:token') return 'offer:read';
   if (path === '/api/public/navigation') return 'offer:read';
+  if (path === '/api/public/surfaces') return 'offer:read';
   if (path === '/api/public/courses/:courseId/structure') return 'offer:read';
   if (path === '/api/public/spaces/:spaceId/feed') return 'offer:read';
   if (path === '/api/public/spaces/:spaceId/posts/:postId') return 'offer:read';
@@ -188,7 +190,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/image-assets/product-image/upload' || path === '/api/image-assets/product-image/complete') return 'product:write';
   if (path === '/api/image-assets/branding/upload' || path === '/api/image-assets/branding/complete') return 'tenant:settings:write';
   if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/checkout/billing-lookup' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
-  if (path === '/api/public/checkout/session' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
+  if (path === '/api/public/checkout/session' || path === '/api/public/checkout/inline-retire' || path === '/api/public/checkout/test-purchase' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
   if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve' || path === '/api/public/account/email-change/confirm') return 'auth:use';
   if (path.startsWith('/api/webhooks/')) return 'webhook:process';
   if (path === '/api/public/meta-capi/consent') return 'marketing:consent:write';
@@ -279,6 +281,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/my/products') return 'member:product:read';
   if (path.startsWith('/api/my/products/')) return 'member:product:read';
   if (path === '/api/members/ban') return 'member:ban';
+  if (path === '/api/members/email-change' || path === '/api/members/access-transfer') return 'member:email:reassign';
   if (path.startsWith('/api/impersonation/') || path === '/api/tenant/audit-events') return 'member:impersonate';
   if (path === '/api/members') return method === 'POST' ? 'member:create' : 'member:read';
   if (path === '/api/members/erasure-requests') return 'member:erasure:read';
@@ -307,10 +310,13 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   }
   if (path === '/api/tenant/domains/storage-cors/check') return 'integration:test';
   if (path.startsWith('/api/tenant/domains')) return 'tenant:settings:write';
+  if (path.startsWith('/api/tenant/surfaces')) return method === 'GET' ? 'tenant:domain:read' : 'tenant:settings:write';
   if (path === '/api/support/message') return 'support:request';
+  if (path.startsWith('/api/platform/sign-in-clients/')) return 'platform:sign-in-client:activate';
   if (path === '/api/platform/data-reset') return 'platform:data:reset';
   if (path.startsWith('/api/onboarding')) return method === 'GET' ? 'tenant:onboarding:read' : 'tenant:onboarding:write';
   if (path === '/api/checkout/stripe-test-session') return 'product:write';
+  if (path === '/api/checkout/test-purchase-token') return 'product:write';
   if (path === '/api/integrations/stripe/test-mode/remove') return 'tenant:secret:write';
   if (path === '/api/integrations/stripe/probe') return 'tenant:secret:write';
   if (path === '/api/integrations/stripe/configure') return 'tenant:secret:write';
@@ -405,6 +411,8 @@ const beforeForRoute = (
   const route = { method, path };
   const publicEntry = publicRouteManifestEntry(route);
   if (publicEntry !== undefined) {
+    if (path === OAUTH2_ROUTES.token.path) return ['oauth-client-credential'];
+    if (path === OAUTH2_ROUTES.userinfo.path) return ['oauth-access-token'];
     if (path === '/api/public/meta-capi/consent') return token;
     if (path.startsWith('/api/webhooks/')) return webhook;
     if (path.startsWith('/u/') || path.startsWith('/marketing/confirm/')) return token;
@@ -467,8 +475,9 @@ const beforeForRoute = (
   if (path === '/api/tenant/config-sources' || path === '/api/tenant/config-sources/invoicing' || path === '/api/tenant/config-sources/storage' || path === '/api/tenant/email-source') return method === 'GET' ? staff : owner;
   if (path === '/api/tenant/routing') return staff;
   if (path.startsWith('/api/tenant/redirects')) return method === 'GET' ? staff : owner;
+  if (path.startsWith('/api/tenant/surfaces')) return method === 'GET' ? staff : owner;
   if (path === '/api/support/message') return tenantActors;
-  if (path === '/api/platform/data-reset') return platformOwner;
+  if (path === '/api/platform/data-reset' || path.startsWith('/api/platform/sign-in-clients/')) return platformOwner;
   if (path === '/api/api-keys/:id/import-audit') return owner;
   if (path === '/api/sign-in-clients' || path.startsWith('/api/sign-in-clients/')) return owner;
   if (path === '/api/api-keys/shop-management' || path.startsWith('/api/api-keys/shop-management/')) return owner;
@@ -502,7 +511,7 @@ const reachableForRoute = (
   if (selfAuthenticatingEntry !== undefined) return beforeForRoute(method, path);
   if (path === '/api/me' || path === '/api/tenants' || path === '/api/organizations' || path === '/api/push/devices/remove') return allHumans;
   if (path.startsWith('/api/organizations/')) return ORGANIZATION_PRINCIPALS;
-  if (path === '/api/platform/data-reset') return platformOwner;
+  if (path === '/api/platform/data-reset' || path.startsWith('/api/platform/sign-in-clients/')) return platformOwner;
   return tenantActors;
 };
 
@@ -687,8 +696,15 @@ const routeRows = (): PermissionRow[] =>
       if (keyModes !== undefined) {
         return keyModeRow(`${route.method} ${route.path}`, keyModes, 'Shop management key');
       }
-      const capability = capabilityForRoute(route.method, route.path);
       const before = beforeForRoute(route.method, route.path);
+      if (Object.values(OAUTH2_ROUTES).some((entry) => entry.method === route.method && entry.path === route.path)) {
+        const mechanism = selfAuthenticatingRouteManifestEntry(route)?.mechanism;
+        return {
+          subject: `${route.method} ${route.path}`, capability: 'auth:use', before,
+          after: mechanism === undefined ? effectiveAfter(before, 'auth:use') : before, derivable: mechanism === undefined, evidence: mechanism ?? 'public route manifest',
+        };
+      }
+      const capability = capabilityForRoute(route.method, route.path);
       const contactTimeline = route.path === '/api/marketing/contacts/:contactId/timeline';
       const reachable = contactTimeline ? staff.filter((actor) => effectiveAfter([actor], 'order:read').length > 0) : reachableForRoute(route.method, route.path);
       return {
@@ -703,9 +719,8 @@ const routeRows = (): PermissionRow[] =>
         derivable: capability !== null && route.path !== '/api/m2m/import/validate',
         evidence: contactTimeline ? 'staff session + marketing:contact:read and order:read' : route.path === '/api/m2m/import/validate'
           ? 'Tenant API key + either import scope'
-          : publicRouteManifestEntry(route) !== undefined
-          ? 'public route manifest'
-          : selfAuthenticatingRouteManifestEntry(route)?.mechanism ?? 'identity middleware + use-case guard',
+          : selfAuthenticatingRouteManifestEntry(route)?.mechanism
+            ?? (publicRouteManifestEntry(route) !== undefined ? 'public route manifest' : 'identity middleware + use-case guard'),
       };
     });
 
@@ -1076,7 +1091,7 @@ const beforeForUseCase = (
   if (file === 'product-downloads.ts') return capability === 'member:product:read' ? tenantActors : staff;
   if (file === 'progress.ts') return name === 'resetMemberCourseProgress' ? staff : tenantActors;
   if (file === 'lesson-playback.ts') return tenantActors;
-  if (file === 'tenant-domains.ts' || file === 'tenant-redirects.ts') {
+  if (file === 'tenant-domains.ts' || file === 'tenant-redirects.ts' || file === 'surface-assignments.ts') {
     return capability === 'tenant:domain:read' ? staff : owner;
   }
   if (file === 'telemetry-store.ts') return name.endsWith('Hidden') || name === 'getTelemetryStore' ? staff : owner;
@@ -1110,6 +1125,7 @@ const beforeForUseCase = (
     return name === 'saveShipxSender' ? directShopManagementKey : owner;
   }
   if (file === 'stripe-test-session.ts') return staff;
+  if (file === 'checkout-test-purchase.ts') return staff;
   if (capability === 'integration:test') return owner;
   if (file === 'community.ts' && name === 'purgePost') return staff;
   if (
@@ -1122,7 +1138,7 @@ const beforeForUseCase = (
   if (file === 'events.ts') return capability === 'event:write' ? staff : tenantActors;
   if (file === 'moderation.ts') return capability === 'community:report' ? tenantActors : staff;
   if (file === 'support.ts') return tenantActors;
-  if (file === 'platform-data-reset.ts') return platformOwner;
+  if (file === 'platform-data-reset.ts' || file === 'platform-sign-in-clients.ts') return platformOwner;
   if (file === 'spaces.ts') {
     return name === 'listSpacesForStaff' || capability === 'space:write' || capability === 'community:pin'
       ? staff
@@ -1306,7 +1322,9 @@ export const renderPermissionTable = (inventory: PermissionInventory): string =>
     '',
     'The workspace `owner` and `admin` principals in the rows below include organization-derived roles. In a workspace linked to an active organization, an organization `owner` holds the workspace `owner` principal and an organization `admin` the workspace `admin` principal; `findStaffGrant` returns the higher of the direct and the derived role with its source (`direct` or `organization`, a tie keeps `direct`), read on every request. A suspended organization derives no workspace role, and `authorizeOrganization` refuses every `organization:*` capability outside the read allow-list in `core/domain/authorization.ts` while the organization is suspended. Staff notification recipients and the team list\'s members come from direct grants only.',
     '',
-    'All four `/api/sign-in-clients` routes require a verified owner in their own session with a direct workspace grant. Organization-derived grants, machine keys and impersonated views do not qualify.',
+    'OIDC exchanges and userinfo are limited to their protocol credentials, not Together roles. Consent requires a verified workspace participant in their own cookie session.',
+    '',
+    'The `/api/sign-in-clients` routes require a verified owner in their own session with a direct workspace grant. Organization-derived grants, machine keys and impersonated views do not qualify. The `/api/platform/sign-in-clients` routes require a verified platform owner in their own recently authenticated session. Approval also checks workspace membership and blocks self-approval unless the client has a configured waiver.',
     '',
     `\`${SHOP_MANAGEMENT_KEY_PRINCIPAL}\` is the principal of every \`/api/m2m/shop\` route except the two \`/api/m2m/shop/purchase-smoke\` routes. Owner sessions are refused there; the caller is a shop management key acting as the owner who issued it, with the capabilities of its scopes (\`core/domain/shop-management-key.ts\`) intersected with that owner's capabilities, re-read on every request.`,
     '',

@@ -19,6 +19,7 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
+import { checkStorefrontExternalOrigin, type StorefrontExternalOriginCheckDeps } from '../checkout-return-origins.js';
 import type { OrderVatDecisionRepository } from '../cross-border-ports.js';
 import type { Clock, CouponRepository, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
@@ -35,7 +36,7 @@ export interface TenantSettingsDeps {
   personalisationMaxBytes: number;
 }
 
-export interface TenantSettingsWriteDeps {
+export interface TenantSettingsWriteDeps extends StorefrontExternalOriginCheckDeps {
   coupons?: Pick<CouponRepository, 'findById'> | undefined;
   furgonetkaCheckout?: FurgonetkaServiceCheck | undefined;
   verifiedFurgonetkaBindings?: FurgonetkaServiceCheck | undefined;
@@ -172,6 +173,8 @@ export const updateTenantSettings = async (
   if (ctx.machineActor !== undefined && !keyGrantCoversPatch(options.shopManagementKeyGrant, parsed.data)) {
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
   }
+  const storefront = await checkStorefrontExternalOrigin(tenant.value, parsed.data.storefront?.externalOrigin ?? null, deps);
+  if (!storefront.ok) return storefront;
   const shippingRates = parsed.data.shippingRates;
   const couponRead = await checkSettingsCouponRead(ctx, tenant.value, parsed.data, deps.tenants);
   if (!couponRead.ok) return couponRead;

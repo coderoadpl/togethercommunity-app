@@ -1,6 +1,6 @@
 {
-  "hash": "e6837f867944de87fd8e5dbe82c6fc70a875ba83ce4e822b3a7eff01141cbc38",
-  "shortId": "e6837f867944",
+  "hash": "61b938ef11eb9d8a8aa355f07a6b2c3a5a380cd6d344cf7a5c7b59289c061ced",
+  "shortId": "61b938ef11eb",
   "schema": {
     "constraints": [
       {
@@ -54,7 +54,12 @@
         "table": "buyer_conversations"
       },
       {
-        "definition": "CHECK ((((state = 'pending_activation'::text) AND (retired_at IS NULL) AND (name IS NOT NULL) AND ((char_length(name) >= 1) AND (char_length(name) <= 120)) AND ((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 5)) AND (array_position(redirect_uris, NULL::text) IS NULL) AND (secret_hash IS NOT NULL) AND (secret_hash ~ '^v1:[A-Za-z0-9_-]{43}$'::text) AND (secret_expires_at IS NOT NULL)) OR ((state = 'retired'::text) AND (retired_at IS NOT NULL) AND (name IS NULL) AND (cardinality(redirect_uris) = 0) AND (secret_hash IS NULL) AND (secret_expires_at IS NULL))))",
+        "definition": "CHECK ((((session_claimed_at IS NULL) = (provider_session_mode IS NULL)) AND ((session_claimed_at IS NULL) = (provider_key_version IS NULL)) AND ((provider_session_id IS NULL) OR (session_claimed_at IS NOT NULL)) AND ((provider_session_mode IS NULL) OR (provider_session_mode = ANY (ARRAY['live'::text, 'test'::text])))))",
+        "name": "checkout_inline_attempts_session_check",
+        "table": "checkout_inline_attempts"
+      },
+      {
+        "definition": "CHECK ((((state = ANY (ARRAY['pending_activation'::text, 'active'::text])) AND (retired_at IS NULL) AND (name IS NOT NULL) AND ((char_length(name) >= 1) AND (char_length(name) <= 120)) AND ((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 5)) AND (array_position(redirect_uris, NULL::text) IS NULL) AND (secret_hash IS NOT NULL) AND (secret_hash ~ '^v1:[A-Za-z0-9_-]{43}$'::text) AND (secret_expires_at IS NOT NULL) AND (((state = 'pending_activation'::text) AND (activated_at IS NULL) AND (host_verified_at IS NULL) AND ((pending_host_verified_at IS NULL) = (host_proof_method IS NULL))) OR ((state = 'active'::text) AND (host_verified_at IS NOT NULL) AND (pending_host_verified_at IS NULL) AND (host_proof_method IS NOT NULL) AND (activated_at IS NOT NULL)))) OR ((state = 'retired'::text) AND (retired_at IS NOT NULL) AND (name IS NULL) AND (cardinality(redirect_uris) = 0) AND (secret_hash IS NULL) AND (secret_expires_at IS NULL))))",
         "name": "sign_in_clients_lifecycle_check",
         "table": "sign_in_clients"
       },
@@ -177,11 +182,6 @@
         "definition": "CHECK (((group_id IS NULL) = (group_position IS NULL)))",
         "name": "change_proposals_group_shape_check",
         "table": "change_proposals"
-      },
-      {
-        "definition": "CHECK (((host_verified_at IS NULL) AND (activated_at IS NULL)))",
-        "name": "sign_in_clients_activation_check",
-        "table": "sign_in_clients"
       },
       {
         "definition": "CHECK (((jsonb_typeof(scopes) = 'array'::text) AND (scopes <> '[]'::jsonb) AND (scopes <@ '[\"shop:catalog:read\", \"shop:catalog:write\", \"shop:orders:read\", \"shop:fulfilment:write\", \"shop:settings:read\", \"shop:settings:write\", \"shop:integrations:read\", \"shop:integrations:write\", \"shop:courses:read\", \"shop:courses:write\", \"shop:coupons:read\", \"shop:coupons:write\"]'::jsonb)))",
@@ -309,6 +309,11 @@
         "table": "order_vat_decisions"
       },
       {
+        "definition": "CHECK (((storefront_mode = 'external'::text) OR (storefront_external_origin IS NULL)))",
+        "name": "tenants_storefront_external_origin_check",
+        "table": "tenants"
+      },
+      {
         "definition": "CHECK (((subfolder IS NULL) OR ((config_group = 'storage'::text) AND (length(subfolder) <= 128) AND (subfolder ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'::text) AND (POSITION(('..'::text) IN (subfolder)) = 0) AND (subfolder !~* '(^|/)workspaces(/|$)'::text))))",
         "name": "tenant_config_sources_subfolder_check",
         "table": "tenant_config_sources"
@@ -359,7 +364,7 @@
         "table": "products"
       },
       {
-        "definition": "CHECK ((actor_kind = 'direct_owner'::text))",
+        "definition": "CHECK ((actor_kind = ANY (ARRAY['direct_owner'::text, 'platform_owner'::text])))",
         "name": "sign_in_client_events_actor_check",
         "table": "sign_in_client_events"
       },
@@ -407,6 +412,11 @@
         "definition": "CHECK ((char_length(decision_note) <= 500))",
         "name": "change_proposals_decision_note_length_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK ((char_length(detail) <= 500))",
+        "name": "sign_in_client_events_detail_check",
+        "table": "sign_in_client_events"
       },
       {
         "definition": "CHECK ((char_length(failure_message) <= 2000))",
@@ -574,6 +584,11 @@
         "table": "change_proposals"
       },
       {
+        "definition": "CHECK ((host_proof_method = ANY (ARRAY['dns_txt'::text, 'operator_attested'::text])))",
+        "name": "sign_in_clients_host_proof_method_check",
+        "table": "sign_in_clients"
+      },
+      {
         "definition": "CHECK ((interval_count > 0))",
         "name": "product_prices_interval_count_positive",
         "table": "product_prices"
@@ -609,7 +624,7 @@
         "table": "shop_management_key_events"
       },
       {
-        "definition": "CHECK ((kind = ANY (ARRAY['created'::text, 'secret_rotated'::text, 'retired'::text])))",
+        "definition": "CHECK ((kind = ANY (ARRAY['created'::text, 'secret_rotated'::text, 'retired'::text, 'activation_requested'::text, 'host_verified'::text, 'host_attested'::text, 'activation_rejected'::text, 'activated'::text])))",
         "name": "sign_in_client_events_kind_check",
         "table": "sign_in_client_events"
       },
@@ -974,6 +989,11 @@
         "table": "meta_capi_events"
       },
       {
+        "definition": "CHECK ((storefront_mode = ANY (ARRAY['builtin'::text, 'external'::text])))",
+        "name": "tenants_storefront_mode_check",
+        "table": "tenants"
+      },
+      {
         "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text, 'coupon'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
@@ -982,6 +1002,11 @@
         "definition": "CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
         "name": "account_email_change_requests_token_hash_check",
         "table": "account_email_change_requests"
+      },
+      {
+        "definition": "CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "name": "checkout_test_tokens_token_hash_check",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "CHECK ((type = 'shipped'::text))",
@@ -1032,6 +1057,16 @@
         "definition": "CHECK (singleton)",
         "name": "order_feed_epoch_singleton_check",
         "table": "order_feed_epoch"
+      },
+      {
+        "definition": "FOREIGN KEY (activated_by_user_id) REFERENCES \"user\"(id) ON DELETE SET NULL",
+        "name": "sign_in_clients_activated_by_user_id_fkey",
+        "table": "sign_in_clients"
+      },
+      {
+        "definition": "FOREIGN KEY (actor_user_id) REFERENCES \"user\"(id) ON DELETE SET NULL",
+        "name": "sign_in_client_events_actor_user_id_fkey",
+        "table": "sign_in_client_events"
       },
       {
         "definition": "FOREIGN KEY (api_key_id) REFERENCES application_keys(id) ON DELETE CASCADE",
@@ -1339,6 +1374,16 @@
         "table": "campaign_sends"
       },
       {
+        "definition": "FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE",
+        "name": "oauth_authorization_requests_session_id_fkey",
+        "table": "oauth_authorization_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE SET NULL",
+        "name": "oauth_authorization_codes_session_id_fkey",
+        "table": "oauth_authorization_codes"
+      },
+      {
         "definition": "FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE",
         "name": "space_events_space_id_spaces_id_fk",
         "table": "space_events"
@@ -1445,8 +1490,18 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "checkout_inline_attempts_tenant_id_tenants_id_fk",
+        "table": "checkout_inline_attempts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "checkout_snapshots_tenant_id_fkey",
         "table": "checkout_snapshots"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "checkout_test_tokens_tenant_id_fkey",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1737,6 +1792,31 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "notifications_tenant_id_tenants_id_fk",
         "table": "notifications"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "oauth_access_tokens_tenant_id_fkey",
+        "table": "oauth_access_tokens"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "oauth_authorization_codes_tenant_id_fkey",
+        "table": "oauth_authorization_codes"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "oauth_authorization_requests_tenant_id_fkey",
+        "table": "oauth_authorization_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "oauth_grants_tenant_id_fkey",
+        "table": "oauth_grants"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "oauth_subjects_tenant_id_fkey",
+        "table": "oauth_subjects"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2075,6 +2155,26 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id, client_id) REFERENCES sign_in_clients(tenant_id, client_id) ON DELETE CASCADE",
+        "name": "oauth_access_tokens_client_fk",
+        "table": "oauth_access_tokens"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, client_id) REFERENCES sign_in_clients(tenant_id, client_id) ON DELETE CASCADE",
+        "name": "oauth_authorization_codes_client_fk",
+        "table": "oauth_authorization_codes"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, client_id) REFERENCES sign_in_clients(tenant_id, client_id) ON DELETE CASCADE",
+        "name": "oauth_authorization_requests_client_fk",
+        "table": "oauth_authorization_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, client_id) REFERENCES sign_in_clients(tenant_id, client_id) ON DELETE CASCADE",
+        "name": "oauth_grants_client_fk",
+        "table": "oauth_grants"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, client_id) REFERENCES sign_in_clients(tenant_id, client_id) ON DELETE CASCADE",
         "name": "sign_in_client_events_client_fk",
         "table": "sign_in_client_events"
       },
@@ -2400,6 +2500,31 @@
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "oauth_access_tokens_user_id_fkey",
+        "table": "oauth_access_tokens"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "oauth_authorization_codes_user_id_fkey",
+        "table": "oauth_authorization_codes"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "oauth_authorization_requests_user_id_fkey",
+        "table": "oauth_authorization_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "oauth_grants_user_id_fkey",
+        "table": "oauth_grants"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "oauth_subjects_user_id_fkey",
+        "table": "oauth_subjects"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "passkey_user_id_user_id_fk",
         "table": "passkey"
       },
@@ -2452,6 +2577,11 @@
         "definition": "PRIMARY KEY (client_id)",
         "name": "sign_in_clients_pkey",
         "table": "sign_in_clients"
+      },
+      {
+        "definition": "PRIMARY KEY (code_hash)",
+        "name": "oauth_authorization_codes_pkey",
+        "table": "oauth_authorization_codes"
       },
       {
         "definition": "PRIMARY KEY (email)",
@@ -2532,6 +2662,11 @@
         "definition": "PRIMARY KEY (id)",
         "name": "checkout_snapshots_pkey",
         "table": "checkout_snapshots"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "checkout_test_tokens_pkey",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -2737,6 +2872,11 @@
         "definition": "PRIMARY KEY (id)",
         "name": "notifications_pkey",
         "table": "notifications"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "oauth_authorization_requests_pkey",
+        "table": "oauth_authorization_requests"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -3099,6 +3239,11 @@
         "table": "change_proposal_images"
       },
       {
+        "definition": "PRIMARY KEY (tenant_id, attempt_id)",
+        "name": "checkout_inline_attempts_tenant_id_attempt_id_pk",
+        "table": "checkout_inline_attempts"
+      },
+      {
         "definition": "PRIMARY KEY (tenant_id, attempt_id, kind, digest, extension)",
         "name": "change_proposal_image_publications_pkey",
         "table": "change_proposal_image_publications"
@@ -3107,6 +3252,11 @@
         "definition": "PRIMARY KEY (tenant_id, checkout_session_id)",
         "name": "checkout_consent_jobs_pkey",
         "table": "checkout_consent_jobs"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, client_id, user_id)",
+        "name": "oauth_grants_pkey",
+        "table": "oauth_grants"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, config_group)",
@@ -3264,6 +3414,11 @@
         "table": "survey_events"
       },
       {
+        "definition": "PRIMARY KEY (tenant_id, user_id)",
+        "name": "oauth_subjects_pkey",
+        "table": "oauth_subjects"
+      },
+      {
         "definition": "PRIMARY KEY (tenant_id, user_id, list_id)",
         "name": "staff_list_layouts_tenant_id_user_id_list_id_pk",
         "table": "staff_list_layouts"
@@ -3272,6 +3427,11 @@
         "definition": "PRIMARY KEY (token)",
         "name": "push_devices_pkey",
         "table": "push_devices"
+      },
+      {
+        "definition": "PRIMARY KEY (token_hash)",
+        "name": "oauth_access_tokens_pkey",
+        "table": "oauth_access_tokens"
       },
       {
         "definition": "PRIMARY KEY (transaction_id)",
@@ -3312,6 +3472,11 @@
         "definition": "UNIQUE (slug)",
         "name": "tenants_slug_unique",
         "table": "tenants"
+      },
+      {
+        "definition": "UNIQUE (subject)",
+        "name": "oauth_subjects_subject_key",
+        "table": "oauth_subjects"
       },
       {
         "definition": "UNIQUE (tenant_id)",
@@ -3723,6 +3888,16 @@
         "table": "checkout_consent_captures"
       },
       {
+        "definition": "CREATE INDEX checkout_test_tokens_expires_idx ON checkout_test_tokens USING btree (expires_at)",
+        "name": "checkout_test_tokens_expires_idx",
+        "table": "checkout_test_tokens"
+      },
+      {
+        "definition": "CREATE INDEX checkout_test_tokens_tenant_idx ON checkout_test_tokens USING btree (tenant_id)",
+        "name": "checkout_test_tokens_tenant_idx",
+        "table": "checkout_test_tokens"
+      },
+      {
         "definition": "CREATE INDEX consent_confirmation_tokens_expiry_idx ON consent_confirmation_tokens USING btree (expires_at)",
         "name": "consent_confirmation_tokens_expiry_idx",
         "table": "consent_confirmation_tokens"
@@ -4056,6 +4231,51 @@
         "definition": "CREATE INDEX notifications_tenant_recipient_read_created_idx ON notifications USING btree (tenant_id, recipient_user_id, read_at, created_at DESC NULLS LAST)",
         "name": "notifications_tenant_recipient_read_created_idx",
         "table": "notifications"
+      },
+      {
+        "definition": "CREATE INDEX oauth_access_tokens_client_idx ON oauth_access_tokens USING btree (tenant_id, client_id)",
+        "name": "oauth_access_tokens_client_idx",
+        "table": "oauth_access_tokens"
+      },
+      {
+        "definition": "CREATE INDEX oauth_access_tokens_code_idx ON oauth_access_tokens USING btree (authorization_code_hash)",
+        "name": "oauth_access_tokens_code_idx",
+        "table": "oauth_access_tokens"
+      },
+      {
+        "definition": "CREATE INDEX oauth_access_tokens_user_idx ON oauth_access_tokens USING btree (user_id)",
+        "name": "oauth_access_tokens_user_idx",
+        "table": "oauth_access_tokens"
+      },
+      {
+        "definition": "CREATE INDEX oauth_authorization_codes_client_idx ON oauth_authorization_codes USING btree (tenant_id, client_id)",
+        "name": "oauth_authorization_codes_client_idx",
+        "table": "oauth_authorization_codes"
+      },
+      {
+        "definition": "CREATE INDEX oauth_authorization_codes_expires_idx ON oauth_authorization_codes USING btree (expires_at)",
+        "name": "oauth_authorization_codes_expires_idx",
+        "table": "oauth_authorization_codes"
+      },
+      {
+        "definition": "CREATE INDEX oauth_authorization_codes_user_idx ON oauth_authorization_codes USING btree (user_id)",
+        "name": "oauth_authorization_codes_user_idx",
+        "table": "oauth_authorization_codes"
+      },
+      {
+        "definition": "CREATE INDEX oauth_authorization_requests_expires_idx ON oauth_authorization_requests USING btree (expires_at)",
+        "name": "oauth_authorization_requests_expires_idx",
+        "table": "oauth_authorization_requests"
+      },
+      {
+        "definition": "CREATE INDEX oauth_grants_client_idx ON oauth_grants USING btree (tenant_id, client_id)",
+        "name": "oauth_grants_client_idx",
+        "table": "oauth_grants"
+      },
+      {
+        "definition": "CREATE INDEX oauth_grants_user_idx ON oauth_grants USING btree (user_id)",
+        "name": "oauth_grants_user_idx",
+        "table": "oauth_grants"
       },
       {
         "definition": "CREATE INDEX order_changes_tenant_cursor_idx ON order_changes USING btree (tenant_id, xact_id, id)",
@@ -4456,6 +4676,11 @@
         "definition": "CREATE UNIQUE INDEX checkout_snapshots_provider_session_idx ON checkout_snapshots USING btree (tenant_id, provider_session_id) WHERE (provider_session_id IS NOT NULL)",
         "name": "checkout_snapshots_provider_session_idx",
         "table": "checkout_snapshots"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX checkout_test_tokens_token_hash_uidx ON checkout_test_tokens USING btree (token_hash)",
+        "name": "checkout_test_tokens_token_hash_uidx",
+        "table": "checkout_test_tokens"
       },
       {
         "definition": "CREATE UNIQUE INDEX consent_confirmation_tokens_token_uidx ON consent_confirmation_tokens USING btree (token)",
@@ -5668,6 +5893,14 @@
             "type": "text"
           },
           {
+            "default": "'builtin'::text",
+            "generated": "",
+            "identity": "",
+            "name": "storefront_mode",
+            "notNull": true,
+            "type": "text"
+          },
+          {
             "default": "'en'::text",
             "generated": "",
             "identity": "",
@@ -6081,6 +6314,14 @@
             "identity": "",
             "name": "slug",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "storefront_external_origin",
+            "notNull": false,
             "type": "text"
           },
           {
@@ -7916,6 +8157,14 @@
             "identity": "",
             "name": "tenant_id",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "transferred_from_member_id",
+            "notNull": false,
             "type": "text"
           }
         ],
@@ -12548,6 +12797,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "rp_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "transports",
             "notNull": false,
             "type": "text"
@@ -12808,6 +13065,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "activated_by_user_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "client_id",
             "notNull": true,
             "type": "text"
@@ -12832,6 +13097,30 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "host_challenge_expires_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "host_challenge_hash",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "host_proof_method",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "host_verified_at",
             "notNull": false,
             "type": "timestamp with time zone"
@@ -12843,6 +13132,14 @@
             "name": "name",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "pending_host_verified_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
           },
           {
             "default": null,
@@ -13393,6 +13690,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "related_member_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "subject_member_id",
             "notNull": false,
             "type": "text"
@@ -13576,6 +13881,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "actor_user_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "client_id",
             "notNull": true,
             "type": "text"
@@ -13587,6 +13900,14 @@
             "name": "credential_version",
             "notNull": true,
             "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "detail",
+            "notNull": false,
+            "type": "text"
           },
           {
             "default": null,
@@ -15624,6 +15945,75 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "attempt_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_key_version",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_session_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_session_mode",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_claimed_at",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "checkout_inline_attempts"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "attempts",
             "notNull": true,
             "type": "integer"
@@ -16555,6 +16945,192 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "auth_time",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "code_challenge",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "code_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "consumed_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "nonce",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_uri",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scopes",
+            "notNull": true,
+            "type": "text[]"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "oauth_authorization_codes"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "authorization_code_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "revoked_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scopes",
+            "notNull": true,
+            "type": "text[]"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "oauth_access_tokens"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "batch_size",
             "notNull": true,
             "type": "integer"
@@ -17224,6 +17800,83 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "checkout_host",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "email",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redeemed_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "checkout_test_tokens"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "claimed_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -17294,6 +17947,176 @@
           }
         ],
         "name": "marketing_idempotency_keys"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "code_challenge",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "max_age",
+            "notNull": false,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "nonce",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "prompt",
+            "notNull": true,
+            "type": "text[]"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "redirect_uri",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scopes",
+            "notNull": true,
+            "type": "text[]"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "state",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": false,
+            "type": "text"
+          }
+        ],
+        "name": "oauth_authorization_requests"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "client_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "granted_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "scopes",
+            "notNull": true,
+            "type": "text[]"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "oauth_grants"
       },
       {
         "columns": [
@@ -19842,6 +20665,43 @@
           }
         ],
         "name": "tenant_documents"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "subject",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "oauth_subjects"
       },
       {
         "columns": [

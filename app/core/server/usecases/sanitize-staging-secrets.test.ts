@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   err,
@@ -40,6 +40,7 @@ const deps = (
       databaseFingerprint: 'staging-fingerprint',
       productionDatabaseFingerprint: 'production-fingerprint',
       ...markers,
+      removeCopiedSignInState: vi.fn(async () => undefined),
       secrets: {
         listAll: async () => [...remaining],
         deleteById: async (id) => {
@@ -87,6 +88,7 @@ describe('sanitizeStagingSecrets', () => {
       ok: true,
       value: {
         environment: 'staging',
+        copiedSignInStateRemoved: false,
         scanned: 3,
         kept: 1,
         removed: [
@@ -97,6 +99,7 @@ describe('sanitizeStagingSecrets', () => {
       },
     });
     expect(harness.remaining.map((secret) => secret.id)).toEqual(['secret-readable']);
+    expect(harness.deps.removeCopiedSignInState).not.toHaveBeenCalled();
   });
 
   it('records a platform audit event carrying the counts', async () => {
@@ -115,12 +118,25 @@ describe('sanitizeStagingSecrets', () => {
     })]);
   });
 
+  it('removes copied sign-in state only when the operator asks for it and records that', async () => {
+    const harness = deps([storedSecret({ id: 'secret-readable' })]);
+
+    const result = await sanitizeStagingSecrets(harness.deps, { removeCopiedSignInState: true });
+
+    expect(result).toMatchObject({ ok: true, value: { copiedSignInStateRemoved: true, scanned: 1, kept: 1 } });
+    expect(harness.deps.removeCopiedSignInState).toHaveBeenCalledOnce();
+    expect(harness.recorded).toEqual([expect.objectContaining({
+      action: 'sanitize-staging-secrets',
+      detail: 'scanned=1 kept=1 removed=0 copied-sign-in-state=removed',
+    })]);
+  });
+
   it('refuses a production deployment without reading a single secret', async () => {
     const harness = deps([storedSecret({ id: 'secret-foreign', ciphertext: 'foreign-key' })], {
       production: true,
     });
 
-    const result = await sanitizeStagingSecrets(harness.deps);
+    const result = await sanitizeStagingSecrets(harness.deps, { removeCopiedSignInState: true });
 
     expect(result).toEqual({
       ok: false,
@@ -131,6 +147,7 @@ describe('sanitizeStagingSecrets', () => {
     });
     expect(harness.remaining).toHaveLength(1);
     expect(harness.recorded).toEqual([]);
+    expect(harness.deps.removeCopiedSignInState).not.toHaveBeenCalled();
   });
 
   it('refuses a non-production deployment pointed at the production database', async () => {
@@ -149,6 +166,7 @@ describe('sanitizeStagingSecrets', () => {
       },
     });
     expect(harness.remaining).toHaveLength(1);
+    expect(harness.deps.removeCopiedSignInState).not.toHaveBeenCalled();
   });
 
   it('keeps an unexpected failure opaque while auditing it', async () => {

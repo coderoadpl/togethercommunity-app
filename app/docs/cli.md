@@ -163,6 +163,48 @@ This example takes 1000 minor units off each eligible unit, capped at its gross
 price. Human staff lists name the fixed-amount mode; JSON retains it in
 `scope.mode`. Use the shop commands below for a management key's proposal flow.
 
+## Public reads
+
+`public offer`, `public auth-config`, `public payment-config` and
+`public surfaces` read the anonymous public routes of the selected host.
+`public surfaces` prints the surfaces the host serves and the origin of each
+surface; see [the surface map](custom-domains.md#surface-map-of-a-host).
+
+```bash
+pnpm --silent run cli --tenant acme public surfaces
+pnpm --silent run cli --json --tenant acme public surfaces
+```
+
+## Surface assignments
+
+`tenant surfaces show`, `tenant surfaces set <role> <domain>` and
+`tenant surfaces clear <role>` read and change the
+[surface assignments](custom-domains.md#surface-assignments) of the selected
+workspace through the `/api/tenant/surfaces` routes. They send the profile's
+bearer session and the selected tenant, so the server applies the same
+capability checks, domain rules, events and cache clearing as every other
+caller. A role is one of `main`, `studio`, `member`, `storefront` and
+`checkout`.
+
+| Command | Capability |
+| --- | --- |
+| `tenant surfaces show` | `tenant:domain:read`: the owner and administrators |
+| `tenant surfaces set <role> <domain>` | `tenant:settings:write`: the owner |
+| `tenant surfaces clear <role>` | `tenant:settings:write`: the owner |
+
+```bash
+pnpm --silent run cli --tenant acme tenant surfaces show
+pnpm --silent run cli --tenant acme --json tenant surfaces set checkout shop.example.net
+pnpm --silent run cli --tenant acme --json tenant surfaces clear checkout
+```
+
+Each command prints the whole map: every role with its domain or `null`, and
+every surface with its resolved origin. Text output prints one tab-separated
+line per role (`-` without a domain), then one per surface. An unknown role,
+and a domain that is not a verified custom domain of the workspace, exit 2.
+A caller without the capability exits 4 and a missing session exits 3.
+Clearing a role without an assignment exits 0 and prints the unchanged map.
+
 ## Checkout and simulated purchases
 
 `checkout session` starts the same anonymous checkout as the storefront and
@@ -392,8 +434,8 @@ Create and rotate print the new secret once. With `--json` it is in `data.secret
 in the single output envelope. Keep that output out of logs and shell recordings.
 List includes the current version and prints a cursor when there is another page;
 pass it back with `list --cursor <id>`. Disable cannot be undone and the host
-cannot be registered again. The [registry](sign-in-clients.md) is dormant:
-none of these commands enables external sign-in.
+cannot be registered again. None of these commands activates a client; use the
+[workspace and operator flow](sign-in-clients.md#activate-a-client) for approval.
 
 ## CLI parity inventory
 

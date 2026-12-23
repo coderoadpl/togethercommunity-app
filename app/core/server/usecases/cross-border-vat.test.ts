@@ -343,13 +343,13 @@ describe('decideStoredOrderVat', () => {
     expect(await harness({ cardCountry }).run(unknownBuyer)).toMatchObject({ ok: true, value: expected });
   });
 
-  it.each([
+  it.each<[string, boolean, Partial<CrossBorderOrder>, string | null, Record<string, unknown>]>([
     ['a service paid with a Polish card', true, { lines: [line('course', 10_000)] }, 'PL', { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
     ['a mixed order without a card shipped to Poland', true, { lines: [line('course', 10_000), line('physical', 5_000)], shipping: shippingTo('PL') }, null, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
     ['a service paid with a Polish card', false, { lines: [line('course', 10_000)] }, 'PL', { status: 'decided', lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }] }],
     ['a mixed order without a card shipped to Poland', false, { lines: [line('course', 10_000), line('physical', 5_000)], shipping: shippingTo('PL') }, null, { status: 'decided', lines: [{ row: 'D1' }, { row: 'D1' }], evidence: [{ kind: 'delivery_address', country: 'PL' }] }],
     ['goods shipped to Poland', true, { lines: [line('physical', 10_000)], shipping: shippingTo('PL') }, null, { status: 'decided', lines: [{ row: 'D1' }], evidence: [{ kind: 'delivery_address', country: 'PL' }] }],
-  ] as const)('decides %s without a billing country when destination taxation in force is %s', async (_label, destinationTaxationChosen, overrides, cardCountry, expected) => {
+  ])('decides %s without a billing country when destination taxation in force is %s', async (_label, destinationTaxationChosen, overrides, cardCountry, expected) => {
     const unknownBuyer = order({ currency: 'PLN', billing: null, ...overrides });
 
     expect(await harness({ cardCountry }).run(unknownBuyer, { ...enabled, destinationTaxationChosen })).toMatchObject({ ok: true, value: expected });

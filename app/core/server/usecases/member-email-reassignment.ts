@@ -212,10 +212,8 @@ const placeMovedGrant = async (
   const firstHolder = grant.transferredFromMemberId ?? grant.memberId;
   const originMemberId = firstHolder === targetMemberId ? null : firstHolder;
   if (previous !== null && previous.mode === grant.mode) {
-    const window = { startsAt: grant.startsAt, expiresAt: grant.expiresAt, occurredAt: now };
-    if (await grants.setGrantWindow(tenantId, previous.id, window) === null) return receivingGrantChanged();
-    if (!await store.markTransferred(tenantId, previous.id, originMemberId)) return receivingGrantChanged();
-    return ok(undefined);
+    const placement = { startsAt: grant.startsAt, expiresAt: grant.expiresAt, occurredAt: now, originMemberId };
+    return await store.placeTransferredWindow(tenantId, previous.id, placement) ? ok(undefined) : receivingGrantChanged();
   }
   if (previous !== null && grant.mode === 'test') {
     return refuse('recipient_live_record', 'The receiving member has a live access record for a product moved in test mode');

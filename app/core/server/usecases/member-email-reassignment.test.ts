@@ -90,6 +90,10 @@ const repositoriesFor = (overrides: { store?: Partial<Repositories['store']> } =
         writes.push(`origin:${grantId}:${originMemberId}`);
         return true;
       },
+      placeTransferredWindow: async (_tenantId, grantId, placement) => {
+        writes.push(`place:${grantId}:${placement.startsAt}:${placement.originMemberId}`);
+        return true;
+      },
       ...overrides.store,
     },
     auditEvents: {
@@ -279,8 +283,7 @@ describe('member access transfer onto a receiving member', () => {
 
     expect(result).toMatchObject({ ok: true, value: { movedGrants: 1 } });
     expect(writes).toEqual([
-      'window:grant-b:2026-01-01T00:00:00.000Z',
-      'origin:grant-b:member-a',
+      'place:grant-b:2026-01-01T00:00:00.000Z:member-a',
       'revoke:grant-a',
       'audit:member.access_transferred',
     ]);

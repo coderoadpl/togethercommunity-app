@@ -117,6 +117,25 @@ const originsOf = async (memberId: string) => database.db
   .where(and(eq(dbSchema.productGrants.tenantId, TENANT), eq(dbSchema.productGrants.memberId, memberId)))
   .orderBy(dbSchema.productGrants.productId);
 
+const grantEventsOf = async (memberId: string) => {
+  const rows = await database.db
+    .select({ id: dbSchema.productGrants.id, productId: dbSchema.productGrants.productId, revision: dbSchema.productGrants.eventRevision })
+    .from(dbSchema.productGrants)
+    .where(and(eq(dbSchema.productGrants.tenantId, TENANT), eq(dbSchema.productGrants.memberId, memberId)))
+    .orderBy(dbSchema.productGrants.productId);
+  const events = await database.db.select({ id: dbSchema.memberEvents.id, payload: dbSchema.memberEvents.payload })
+    .from(dbSchema.memberEvents)
+    .where(and(eq(dbSchema.memberEvents.tenantId, TENANT), eq(dbSchema.memberEvents.memberId, memberId), eq(dbSchema.memberEvents.type, 'grant')));
+  return rows.map(({ id, productId, revision }) => ({
+    productId,
+    revision,
+    events: events.filter((event) => event.payload['grantId'] === id).map((event) => ({
+      atRowRevision: event.id === `grant-transition:${JSON.stringify([TENANT, id, revision])}`,
+      source: event.payload['source'],
+    })),
+  }));
+};
+
 const memberRow = async (memberId: string, tenantId = TENANT) => (await database.db
   .select({
     userId: dbSchema.members.userId,
@@ -274,6 +293,10 @@ describe('transferMemberAccess', () => {
       .where(and(eq(dbSchema.memberEvents.tenantId, TENANT), sql`${dbSchema.memberEvents.memberId} in (${fay.memberId}, ${gil.memberId})`));
     expect(events.filter(({ memberId }) => memberId === fay.memberId).map(({ type }) => type).sort()).toEqual(['revoke', 'revoke']);
     expect(events.filter(({ memberId }) => memberId === gil.memberId).map(({ type }) => type)).toEqual(['grant', 'grant']);
+    expect(await grantEventsOf(gil.memberId)).toEqual([
+      { productId: 'club', revision: 0, events: [{ atRowRevision: true, source: 'manual' }] },
+      { productId: 'course', revision: 1, events: [{ atRowRevision: true, source: 'manual' }] },
+    ]);
   });
 
   it.each([

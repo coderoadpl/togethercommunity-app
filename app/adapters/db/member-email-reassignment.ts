@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 
 import { productGrantSchema, type AppError, type Result } from '#core/domain/index.js';
 import type {
@@ -10,6 +10,7 @@ import type {
 import { createChangeProposalPeopleReader } from './change-proposal-people.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { appendGrantMemberEvent } from './member-events.js';
 import { createTenantAuditEventRepository } from './impersonation.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
 import { memberSubscriptions, members, productGrants, user } from './schema.js';
@@ -109,6 +110,28 @@ const createMemberEmailReassignmentStore = (tx: Db): MemberEmailReassignmentStor
         .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
         .returning({ id: productGrants.id });
       return rows.length > 0;
+    },
+    placeTransferredWindow: async (tenantId, grantId, { startsAt, expiresAt, occurredAt, originMemberId }) => {
+      const [row] = await tx
+        .update(productGrants)
+        .set({
+          startsAt,
+          expiresAt,
+          source: 'manual',
+          transferredFromMemberId: originMemberId,
+          eventRevision: sql`${productGrants.eventRevision} + 1`,
+        })
+        .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
+        .returning();
+      if (row === undefined) return false;
+      await appendGrantMemberEvent(tx, {
+        tenantId,
+        memberId: row.memberId,
+        type: 'grant',
+        payload: { grantId: row.id, productId: row.productId, source: row.source, startsAt: row.startsAt, expiresAt: row.expiresAt },
+        occurredAt,
+      }, row.eventRevision);
+      return true;
     },
   };
 };

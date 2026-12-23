@@ -4,6 +4,13 @@ import type { AuthPort, MemberRepository, ProductGrantRepository, TenantAuditEve
 
 export type TransferableGrant = ProductGrant & { transferredFromMemberId: string | null };
 
+interface TransferredWindow {
+  startsAt: string;
+  expiresAt: string | null;
+  occurredAt: string;
+  originMemberId: string | null;
+}
+
 export interface MemberEmailReassignmentStore {
   lockMember(tenantId: string, memberId: string): Promise<Member | null>;
   findMemberByUserId(tenantId: string, userId: string): Promise<Member | null>;
@@ -14,6 +21,7 @@ export interface MemberEmailReassignmentStore {
   listUnexpiredGrants(tenantId: string, memberId: string, now: string): Promise<TransferableGrant[]>;
   lockGrantsForProducts(tenantId: string, memberId: string, productIds: readonly string[]): Promise<ProductGrant[]>;
   markTransferred(tenantId: string, grantId: string, originMemberId: string | null): Promise<boolean>;
+  placeTransferredWindow(tenantId: string, grantId: string, placement: TransferredWindow): Promise<boolean>;
 }
 
 export type MemberEmailReassignmentRepositories = {

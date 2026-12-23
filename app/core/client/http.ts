@@ -152,6 +152,7 @@ import {
   bunnyVideosOutputSchema,
   courseOutputSchema,
   checkoutSessionOutputSchema,
+  checkoutInlineRetireOutputSchema,
   couponCheckoutValidationOutputSchema,
   couponOutputSchema,
   couponOptionsOutputSchema,
@@ -363,6 +364,7 @@ import {
   type CourseCreateInput,
   type CheckoutCartSessionRequest,
   type CheckoutSessionRequest,
+  type CheckoutInlineRetireRequest,
   type CouponCartCheckoutValidationRequest,
   type CouponCheckoutValidationRequest,
   type CouponArchiveRequest,
@@ -1625,6 +1627,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
       input,
       signal,
     ),
+  retireInlineCheckout: (input: CheckoutInlineRetireRequest, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutInlineRetire.method, API_ROUTES.checkoutInlineRetire.path, checkoutInlineRetireOutputSchema, input, signal),
   validateCouponForCheckout: (input: CouponCheckoutValidationRequest, signal?: AbortSignal) =>
     request(
       options,

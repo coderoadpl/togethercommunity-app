@@ -81,10 +81,11 @@ import { createBuyerConversationRepository } from '#adapters/db/buyer-conversati
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
 import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository, ShipmentTrackingRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
+import { createCheckoutInlineAttemptRepository } from '#adapters/db/checkout-inline-attempts.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
 import { createSalesLinkRepository } from '#adapters/db/sales-links.js';
-import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository } from '#core/server/index.js';
+import type { SalesLinkDeps, SalesLinkRepository, CheckoutSnapshotRepository, CheckoutInlineAttemptRepository } from '#core/server/index.js';
 import { createSurveyRepository } from '#adapters/db/surveys.js';
 import type { SurveyDeps } from '#core/server/index.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from '#adapters/db/lesson-editions.js';
@@ -265,6 +266,7 @@ import {
   createTenantApiKeyRepository,
   createApiKeyRateLimitRepository,
   createPublicRateLimitRepository,
+  createCertificateAdmissionDirectory,
   createTenantDirectory,
   createTenantDomainEventRepository,
   createTenantDomainRepository,
@@ -466,6 +468,7 @@ import type {
   VatRegister,
   DomainProvisioner,
   TenantDirectory,
+  CertificateAdmissionDirectory,
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
@@ -523,6 +526,7 @@ import { recordAppError } from './telemetry.js';
 import { type Env, isLocalDevelopmentEnvironment } from './env.js';
 import { selectPublicRateLimitPolicies, wiresRealPickupPointDirectory, type PublicRateLimitPolicies } from './public-rate-limit.js';
 import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
+import { CERTIFICATE_ADMISSION_POOL } from './node-server-limits.js';
 import { createRealtimeTransport } from './realtime-transport.js';
 import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
 import { APP_VERSION } from './version.js';
@@ -759,6 +763,7 @@ export interface AppDeps extends SignInClientDeps {
   secretResolver: TenantSecretResolver;
   paymentSource: PaymentSourceReader;
   payment: PaymentProvider;
+  stripeElementsEnabled?: boolean;
   checkoutConsentCaptures: CheckoutConsentCaptureRepository;
   invoices: InvoiceRepository;
   invoicing: InvoicingPort;
@@ -810,6 +815,12 @@ export interface AppDeps extends SignInClientDeps {
   domainProvisioner: DomainProvisioner;
   tenants: TenantRepository;
   tenantDirectory: TenantDirectory;
+  certificateAdmission: {
+    domains: Pick<TenantDomainRepository, 'findByDomain'>;
+    tenants: Pick<TenantRepository, 'findBySlug'>;
+    buckets: Pick<PublicRateLimitRepository, 'claim'>;
+    directory: CertificateAdmissionDirectory;
+  };
   consents: TermsConsentRepository;
   onboardingState: OnboardingStateRepository;
   tenantAccess: TenantAccessReader;
@@ -849,6 +860,7 @@ export interface AppDeps extends SignInClientDeps {
   salesLinkManagement?: SalesLinkDeps;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
+  checkoutInlineAttempts?: CheckoutInlineAttemptRepository;
   stock: StockRepository;
   releaseExpiredStockReservations(): Promise<Result<{ released: number }, AppError>>;
   sweepQuarantinedImages(tick?: SweepTick): Promise<Result<StagingSweepOutcome, AppError>>;
@@ -1218,6 +1230,8 @@ export const createDeps = (
   const { baseDomain, platformHost, singleTenantMode, tenantCreationMode } = selectTenantRouting(env);
   const deploymentAuthOrigins = selectDeploymentAuthOrigins(env);
   const db = options.db ?? createDb(env.DB_DRIVER, env.DATABASE_URL, selectDatabasePoolOptions(env));
+  const admissionDb = env.INTERNAL_PORT === undefined || options.db !== undefined ? db
+    : createDb(env.DB_DRIVER, env.DATABASE_URL, CERTIFICATE_ADMISSION_POOL);
   const tenantDomains = createTenantDomainRepository(db);
   const storageCorsCache = createStorageCorsCache(db);
   const tenantDomainEvents = createTenantDomainEventRepository(db);
@@ -2036,6 +2050,7 @@ export const createDeps = (
     signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),
     purchaseSmokeTransaction: createPurchaseSmokeTransaction(db, { payment, secretCrypto, ids, clock }),
+    stripeElementsEnabled: env.STRIPE_ELEMENTS_ENABLED,
     shopManagementKeyRateLimits: createShopManagementKeyRateLimitRepository(db),
     applicationKeys: createApplicationKeyRepository(db),
     applicationKeyRateLimits: createApplicationKeyRateLimitRepository(db),
@@ -2147,6 +2162,12 @@ export const createDeps = (
     domainProvisioner,
     tenants,
     tenantDirectory: createTenantDirectory(db, production),
+    certificateAdmission: {
+      domains: createTenantDomainRepository(admissionDb),
+      tenants: createTenantRepository(admissionDb),
+      buckets: createPublicRateLimitRepository(admissionDb),
+      directory: createCertificateAdmissionDirectory(admissionDb),
+    },
     consents,
     onboardingState: createOnboardingStateRepository(db),
     tenantAccess,
@@ -2189,6 +2210,7 @@ export const createDeps = (
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),
+    checkoutInlineAttempts: createCheckoutInlineAttemptRepository(db),
     stock,
     releaseExpiredStockReservations: () => releaseExpiredStockReservations({ stock, clock, logger }),
     sweepQuarantinedImages: throttledSweep(clock, (tick) =>
@@ -2243,6 +2265,7 @@ export const createDeps = (
   };
   const close = async (): Promise<void> => {
     if ('close' in realtimeBus) await realtimeBus.close();
+    if (admissionDb !== db) await closeDb(admissionDb);
     if (options.db === undefined) await closeDb(db);
   };
   return Object.assign(deps, { close });

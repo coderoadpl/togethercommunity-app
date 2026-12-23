@@ -101,6 +101,9 @@ const lockerCheckFixture = (pending: boolean) => {
 };
 const variantsFixture = fixtureFor('together-checkout-variants', { ...stand, variants: standVariants }, { shippingRates });
 const freeFixture = fixtureFor('together-checkout-free', { priceCents: 0, prices: [price(0)] }, {});
+const paidCourse = { type: 'course', deliveryMethod: 'pickup', priceCents: 15900, prices: [price(15900)] };
+const inlinePaymentUnavailableFixture = fixtureFor('together-checkout-inline-payment-unavailable', paidCourse, { stripePublishableKey: null });
+const inlinePaymentConfiguredFixture = fixtureFor('together-checkout-inline-payment-configured', paidCourse, { stripePublishableKey: 'pk_live_story' });
 const signedInFixture = fixtureFor('together-checkout-signed-in', stand, { shippingRates }, { calls: { 'me:[]': account.calls['me:[]'] } });
 const safetyFixture = (scenario: string, change: Record<string, unknown>) => fixtureFor(scenario, { ...stand, coverUrl: standCover, ...change }, { shippingRates });
 const safetyNoWarningFixture = safetyFixture('together-checkout-safety-no-warning', { compliance: { ...compliance, safetyWarnings: '', safetyWarningsHtml: '' } });
@@ -526,6 +529,19 @@ export const ValidationError: Story = {
   },
 };
 export const FreeOrder: Story = { parameters: { fixture: freeFixture } };
+export const InlinePaymentConfigured: Story = {
+  parameters: {
+    fixture: inlinePaymentConfiguredFixture,
+    docs: { description: { story: 'A paid checkout with a tenant-scoped Stripe publishable key ready for inline Elements payment.' } },
+  },
+};
+export const InlinePaymentConfiguredMobile: Story = withMobile(InlinePaymentConfigured);
+export const InlinePaymentUnavailable: Story = {
+  parameters: {
+    fixture: inlinePaymentUnavailableFixture,
+    docs: { description: { story: 'A paid checkout whose Stripe account is configured without a matching publishable key; payment continues through hosted Checkout.' } },
+  },
+};
 export const SignedInBuyer: Story = { parameters: { fixture: signedInFixture }, play: async ({ canvasElement }) => chooseRate(canvasElement, /courier/u) };
 export const PersonalisationUnticked: Story = { parameters: { fixture: personalisationFixture('together-checkout-personalisation-unticked', null) } };
 export const PersonalisationTicked: Story = {

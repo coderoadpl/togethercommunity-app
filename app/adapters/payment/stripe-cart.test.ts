@@ -29,7 +29,7 @@ const price = (id: string, productId: string, amountCents: number): ProductPrice
 const cartProducts = [product(POSTER, 'Poster', 8), product(MUG, 'Mug', 23)];
 const cartPrices = [price('price-poster', POSTER, 3500), price('price-mug', MUG, 2500)];
 
-const createCartHarness = () => {
+const createCartHarness = (respond: (path: string) => Response | undefined = () => undefined) => {
   const h = createLegacyCheckoutHarness();
   const findById = async (tenantId: string, id: string) => cartProducts.find((item) => item.tenantId === tenantId && item.id === id) ?? null;
   h.checkoutDeps.products = { ...h.checkoutDeps.products, findById };
@@ -46,7 +46,10 @@ const createCartHarness = () => {
     const request = new Request(input, init);
     bodies.push(await request.text());
     idempotencyKeys.push(request.headers.get('idempotency-key'));
-    if (new URL(request.url).pathname === '/v1/coupons') return new Response(JSON.stringify({ id: 'coupon_checkout_once', object: 'coupon' }), { headers: { 'content-type': 'application/json' } });
+    const path = new URL(request.url).pathname;
+    const answer = respond(path);
+    if (answer !== undefined) return answer;
+    if (path === '/v1/coupons') return new Response(JSON.stringify({ id: 'coupon_checkout_once', object: 'coupon' }), { headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify({ id: 'cs_live_cart1', object: 'checkout.session', url: 'https://checkout.stripe.com/c/pay/cs_live_cart1' }), {
       status: 200, headers: { 'content-type': 'application/json', 'request-id': 'req_cart' },
     });
@@ -130,6 +133,30 @@ describe('cart checkout through the Stripe adapter and a signed completion', () 
     expect(h.stockFake.levels.get(legacyTenant.id, POSTER)).toMatchObject({ onHand: 3, reserved: 0 });
     expect(h.stockFake.levels.get(legacyTenant.id, MUG)).toMatchObject({ onHand: 3, reserved: 0 });
     expect(h.errors).toStrictEqual([]);
+  });
+
+  it.each([
+    ['confirms', 200, 'released'],
+    ['fails', 500, 'active'],
+  ] as const)('expires an open session Stripe created without a URL and releases the stock hold only when the expiry %s', async (_case, expiryStatus, reservation) => {
+    const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const requested: string[] = [];
+    const { h } = createCartHarness((path) => {
+      requested.push(path);
+      if (path === '/v1/checkout/sessions') return json({ id: 'cs_live_nourl', object: 'checkout.session', status: 'open', url: null });
+      if (path === '/v1/checkout/sessions/cs_live_nourl/expire') {
+        return expiryStatus === 200
+          ? json({ id: 'cs_live_nourl', object: 'checkout.session', status: 'expired', url: null })
+          : json({ error: { type: 'api_error', message: 'Unavailable' } }, expiryStatus);
+      }
+      if (path === '/v1/checkout/sessions/cs_live_nourl') return json({ id: 'cs_live_nourl', object: 'checkout.session', status: 'open', url: null });
+      return undefined;
+    });
+    h.stockFake.track(legacyTenant.id, POSTER, 5);
+    expect(await cartCheckout(h, { lines: [{ productId: POSTER, quantity: 2 }], email: 'buyer@example.com', termsAccepted: true }))
+      .toStrictEqual({ ok: false, error: { code: 'validation', message: 'Invalid checkout session response' } });
+    expect(requested.slice(0, 2)).toStrictEqual(['/v1/checkout/sessions', '/v1/checkout/sessions/cs_live_nourl/expire']);
+    expect(h.stockFake.reservations.map((row) => [row.productId, row.quantity, row.status])).toStrictEqual([[POSTER, 2, reservation]]);
   });
 
   it('refuses a line quantity above the per-line hold maximum before calling Stripe', async () => {

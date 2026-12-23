@@ -62,6 +62,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/public/checkout/session-status` | public | read | Rate-limited checkout payment confirmation with opt-in purchase analytics and, for Meta conversions, the order consent state with locale-resolved consent copy; no buyer name, email or address |
 | `GET /api/public/payment-config` | public | read | Checkout capability discovery |
 | `GET /api/public/parcel-lockers/:code` | public | read | Rate-limited same-origin parcel locker lookup at the carrier for a workspace with a locker delivery option; code pattern-checked before the call |
+| `POST /api/public/checkout/inline-retire` | public | mutating | Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired |
 | `POST /api/public/checkout/billing-lookup` | public | read | Rate-limited public JSON lookup of VAT register billing fields; no request-origin check and no changes to checkout |
 | `POST /api/public/checkout/coupon` | public | read | Read-only coupon validation |
 | `POST /api/public/checkout/session` | public | mutating | Checkout session start |

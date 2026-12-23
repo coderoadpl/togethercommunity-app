@@ -118,6 +118,35 @@ it('moves focus off the decision buttons after password proof so a following Ent
   expect(posts).toEqual([{ decision: 'allow' }, { decision: 'allow' }]);
 });
 
+const dismissals = [
+  ['the close button', () => userEvent.click(screen.getByRole('button', { name: en.common.close }))],
+  ['Escape', () => userEvent.keyboard('{Escape}')],
+] as const;
+
+it.each(dismissals)('moves focus to the consent title after dismissing recent authentication with %s', async (_path, dismiss) => {
+  serveConsent();
+  serveAccount(false);
+  const posts: unknown[] = [];
+  server.use(http.post(`${endpoint}/decision`, async ({ request }) => {
+    posts.push(await request.json());
+    return needsStepUp();
+  }));
+  renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
+  const allow = await screen.findByRole('button', { name: oauthEn.allow });
+  await userEvent.click(allow);
+  await screen.findByLabelText(oauthEn.password);
+  await dismiss();
+  await waitFor(() => expect(screen.queryByLabelText(oauthEn.password)).toBeNull());
+  const title = screen.getByRole('heading', { name: oauthEn.requestTitle({ name: data.clientName }) });
+  await waitFor(() => expect(title).toHaveFocus());
+
+  await userEvent.keyboard('{Enter>3/}');
+  await userEvent.keyboard('{ >3/}');
+  expect(screen.queryByLabelText(oauthEn.password)).toBeNull();
+  expect(allow).toBeEnabled();
+  expect(posts).toEqual([{ decision: 'allow' }]);
+});
+
 it('restarts when the click after password proof still needs recent authentication', async () => {
   serveConsent();
   serveAccount(false);

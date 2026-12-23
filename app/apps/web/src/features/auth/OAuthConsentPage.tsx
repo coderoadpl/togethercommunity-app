@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Stack, Typography } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
@@ -39,10 +39,15 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
   const [verified, setVerified] = useState(false);
   const [restart, setRestart] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [dismissals, setDismissals] = useState(0);
+  const title = useRef<HTMLHeadingElement>(null);
   const decide = useMutation({ ...actions.signInClients.decide, gcTime: 0 });
   const signOut = useMutation(actions.signOut);
   const login = loginPathWithReturnTo(`${OAUTH2_CONSENT_PATH}?${new URLSearchParams({ request: id }).toString()}`);
   const restartTo = safeReturnTo(request.data?.restartTo ?? null);
+  useEffect(() => {
+    if (dismissals > 0) title.current?.focus();
+  }, [dismissals]);
 
   const leave = (redirectTo: string) => {
     setLeaving(true);
@@ -105,9 +110,10 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
     <>
       <OAuthConsentView request={request.data} busy={decide.isPending || signOut.isPending || leaving || stepUp}
         failed={decide.isError && !requiresRecentAuthentication(decide.error) || signOut.isError}
-        confirmed={verified && decide.isIdle}
+        confirmed={verified && decide.isIdle} titleRef={title}
         onDecision={(decision) => submit(decision, { retried: verified })} onSwitch={switchAccount} />
-      {stepUp ? <RecentAuthenticationDialog expectedEmail={request.data.email} onClose={() => setStepUp(false)}
+      {stepUp ? <RecentAuthenticationDialog expectedEmail={request.data.email}
+        onClose={() => { setStepUp(false); setDismissals((count) => count + 1); }}
         onSignInAgain={() => { setStepUp(false); switchAccount(); }}
         onVerified={(session) => {
           setStepUp(false);

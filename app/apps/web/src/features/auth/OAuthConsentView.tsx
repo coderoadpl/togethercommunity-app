@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type Ref } from 'react';
 import { Alert, Box, Button, Divider, Stack, Typography } from '@mui/material';
 import type { OAuth2ConsentDecision, OAuth2ConsentRequest } from '#core/contract/oauth2.js';
 import type { OAuth2Error } from '#core/domain/oauth2.js';
@@ -9,11 +9,12 @@ import { CardTitle } from '../../theme.js';
 
 type ConsentDisplay = Pick<OAuth2ConsentRequest, 'clientName' | 'redirectHost' | 'workspaceName' | 'email' | 'scopes'>;
 
-export const OAuthConsentView = ({ request, busy = false, failed = false, confirmed = false, onDecision, onSwitch }: {
+export const OAuthConsentView = ({ request, busy = false, failed = false, confirmed = false, titleRef, onDecision, onSwitch }: {
   request: ConsentDisplay;
   busy?: boolean;
   failed?: boolean;
   confirmed?: boolean;
+  titleRef?: Ref<HTMLHeadingElement>;
   onDecision: (decision: OAuth2ConsentDecision) => void;
   onSwitch: () => void;
 }) => {
@@ -25,7 +26,7 @@ export const OAuthConsentView = ({ request, busy = false, failed = false, confir
   return (
     <FocusCard eyebrow={oauth.eyebrow} data-testid="oauth-consent">
       <Stack spacing={2}>
-        <CardTitle variant="h1" sx={{ overflowWrap: 'anywhere' }}>{oauth.requestTitle({ name: request.clientName })}</CardTitle>
+        <CardTitle ref={titleRef} tabIndex={-1} variant="h1" sx={{ overflowWrap: 'anywhere' }}>{oauth.requestTitle({ name: request.clientName })}</CardTitle>
         <Box component="dl" sx={{ m: 0, overflowWrap: 'anywhere', '& dd': { m: 0, mb: 1 } }}>
           <Typography component="dt" variant="caption" color="text.secondary">{oauth.redirectHost}</Typography>
           <Typography component="dd" dir="ltr">{request.redirectHost}</Typography>

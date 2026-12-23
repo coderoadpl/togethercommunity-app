@@ -45,6 +45,7 @@ import {
   checkoutCartInputSchema,
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
+  checkoutInlineRetireInputSchema,
   salesLinkVariantSelectionSchema,
   salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
@@ -513,6 +514,8 @@ export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInput
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
   status: z.enum(['pending', 'paid', 'cancelled']),
+  mode: z.enum(['live', 'test']).optional(),
+  purchaseKind: z.enum(['one_time', 'subscription']).optional(),
   charged: z.boolean().optional(),
   clientReference: z.string().optional(),
   returnUrl: z.string().optional(),
@@ -529,6 +532,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   testConfigured: z.boolean().default(false),
   testEnabled: z.boolean().default(false),
   stripeConfigured: z.boolean(),
+  stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
@@ -549,10 +553,19 @@ export const isCheckoutCartRequest = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && Object.hasOwn(body, 'lines');
 
 export const checkoutSessionOutputSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().optional(),
+  clientSecret: z.string().min(1).optional(),
+  inlineGeneration: z.number().int().positive().optional(),
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
-});
+}).refine(({ url, clientSecret, inlineGeneration, free }) => (url === undefined) !== (clientSecret === undefined) &&
+  (inlineGeneration === undefined) === (clientSecret === undefined) && (!free || url !== undefined));
+
+export const checkoutInlineRetireRequestSchema = checkoutInlineRetireInputSchema;
+
+export type CheckoutInlineRetireRequest = z.input<typeof checkoutInlineRetireRequestSchema>;
+
+export const checkoutInlineRetireOutputSchema = z.object({ retired: z.boolean() }).strict();
 
 export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.pick({
   salesLinkId: true,
@@ -1642,6 +1655,7 @@ export const tenantSecretsListOutputSchema = z.object({
   secrets: z.array(tenantSecretMaskedSchema),
   stripeMode: stripeModeSchema.nullable(),
   stripeWebhookUrl: z.string().url(),
+  stripeElementsEnabled: z.boolean().optional(),
   stripeTestLastEventAt: z.string().datetime().nullable().default(null),
 });
 
@@ -2170,6 +2184,7 @@ export const API_ROUTES = {
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
   checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
+  checkoutInlineRetire: { method: 'POST', path: '/api/public/checkout/inline-retire' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
   authConfig: { method: 'GET', path: '/api/public/auth-config' },
@@ -2636,6 +2651,7 @@ export const API_PATHS = {
   stripeTestSession: API_ROUTES.stripeTestSession.path,
   checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
+  checkoutInlineRetire: API_ROUTES.checkoutInlineRetire.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
   authConfig: API_ROUTES.authConfig.path,

@@ -190,6 +190,7 @@ export * from './survey-ports.js';
 export * from './usecases/surveys.js';
 
 export type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
+export type { CheckoutInlineAttemptRepository, InlineAttemptSession, InlineAttemptState } from './checkout-inline-attempt-ports.js';
 export * from './sales-link-ports.js';
 export * from './usecases/sales-links.js';
 

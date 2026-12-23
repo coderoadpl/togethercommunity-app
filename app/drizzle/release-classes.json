@@ -734,5 +734,8 @@
   },
   "0206_surface_assignments.sql": {
     "class": "unknown-needs-review"
+  },
+  "0207_checkout_inline_attempts.sql": {
+    "class": "unknown-needs-review"
   }
 }

@@ -23,7 +23,6 @@ export const answerSurfaceDocument = async (
   deps: SurfaceDocumentDeps,
 ): Promise<SurfaceDocumentAnswer> => {
   const host = requestedSurfaceHost(resolved, deps.surfaceOrigins);
-  // A host verified within the cache lifetime is not in the cached state yet; it keeps today's answer until the state refreshes.
   if (!(await surfaceStateKnowsHost(resolved.tenant, host, deps.surfaceOrigins))) return { kind: 'serve' };
   const surfaces = await surfacesServedBy(resolved.tenant, host, deps.surfaceOrigins);
   const decision = decideSurfacePath({ path: pathAndQuery, surfaces, storefrontMode: deps.storefrontMode });

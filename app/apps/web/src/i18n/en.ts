@@ -3916,7 +3916,7 @@ export const en: Messages = {
     reassignTransferMoves: ({ from, to }) => format('Every current access of {from} moves to {to}, who is added as a member if needed. If {to} already has access to any of these products, nothing is transferred.', { from, to }),
     reassignTransferKeepsMember: 'This member stays in the workspace without that access. Orders and history stay with this member.',
     reassignTransferSubscriptions: 'Access paid by a subscription that is active, has a payment past due or still runs its paid period after cancellation cannot be transferred; cancel the subscription and wait for the period to end, or move the subscription first.',
-    reassignNotices: 'Both addresses receive an email about the change.',
+    reassignNotices: 'After the change an email about it is queued for both addresses; an address this workspace no longer sends email to is not told.',
     reassignAuditNote: 'The team activity log records the change, the reason and who made it, without the addresses of the affected members.',
     reassignConfirmChange: 'Change email',
     reassignConfirmTransfer: 'Transfer access',

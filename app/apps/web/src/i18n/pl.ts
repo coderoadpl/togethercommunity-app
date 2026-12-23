@@ -3972,7 +3972,7 @@ export const pl: Messages = {
     reassignTransferMoves: ({ from, to }) => format('Wszystkie aktualne dostępy {from} przejdą na {to}, a w razie potrzeby {to} zostanie dodany jako uczestnik. Jeśli {to} ma już dostęp do któregoś z tych produktów, nic nie zostanie przeniesione.', { from, to }),
     reassignTransferKeepsMember: 'Ten uczestnik zostaje na platformie, ale bez tych dostępów. Zamówienia i historia zostają przy nim.',
     reassignTransferSubscriptions: 'Dostępu opłacanego subskrypcją aktywną, z zaległą płatnością albo anulowaną, której opłacony okres jeszcze trwa, nie da się przenieść; anuluj subskrypcję i poczekaj na koniec okresu albo najpierw przenieś subskrypcję.',
-    reassignNotices: 'Oba adresy dostaną e-mail o zmianie.',
+    reassignNotices: 'Po zmianie e-mail o niej trafi do kolejki dla obu adresów; adres, na który ta platforma nie wysyła już poczty, nie dostanie powiadomienia.',
     reassignAuditNote: 'Dziennik aktywności zespołu zapisze zmianę, powód i osobę, która ją wprowadziła, bez adresów uczestników, których dotyczy.',
     reassignConfirmChange: 'Zmień e-mail',
     reassignConfirmTransfer: 'Przenieś dostęp',

@@ -615,9 +615,11 @@ or revoked grant row for the product in the same mode, that row is reused
 with the moved window; a test grant is not moved onto an expired live row
 of B. Each moved grant is revoked on A as of now, keeps its window on B, gets
 the `manual` source, and records the member it was first transferred away
-from; a grant moved on again keeps that first member. Every change
-bumps the grant's event revision and appends member events for both members,
-and A stays a member. Access paid by a subscription of A that is active, past
+from; a grant moved on again keeps that first member. Each moved grant
+appends a revoke event for A, at the next event revision of A's row, and one
+grant event for B whose payload matches the stored row: a fresh row of B
+starts at revision zero, and a reused row of B takes its window, the `manual`
+source and the origin in one write at its next revision. A stays a member. Access paid by a subscription of A that is active, past
 due or cancelled with the paid period still running is refused, because the
 subscription stays bound to A and would renew or revoke the wrong member.
 Orders stay with A, and a refund or chargeback of A's order follows the

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ok, type Tenant } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
-import { invalidateSurfaceOrigins, servesCustomAccountHost, type TenantDomainRepository } from '#core/server/index.js';
+import { customAccountDomainAddedAt, invalidateSurfaceOrigins, type TenantDomainRepository } from '#core/server/index.js';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createEmailOutboxRepository, createPlatformAuthSendLog } from '#adapters/db/email-outbox.js';
@@ -72,7 +72,7 @@ const trustedOriginsOf = (hosts: ReturnType<typeof workspaceHosts>) => createTru
 const workspaceTrustedOrigins = (listAssignments: (tenantId: string) => Promise<SurfaceAssignment[]>) =>
   trustedOriginsOf(workspaceHosts(createInMemoryTenantDomainRepository(domains), listAssignments));
 
-type HostChecks = Pick<Parameters<typeof createAuth>[1], 'isVerifiedCustomHost' | 'isCustomAccountHost'>;
+type HostChecks = Pick<Parameters<typeof createAuth>[1], 'isVerifiedCustomHost' | 'customAccountDomainAddedAt'>;
 
 const buildAuth = async (
   trustedOrigins: (request?: Request) => Promise<string[]>,
@@ -181,21 +181,21 @@ describe('a custom domain in the first moments after its verification', () => {
     ];
     const hosts = workspaceHosts(createInMemoryTenantDomainRepository(rows), async () => []);
     let clock = 0;
-    const isCustomAccountHost = vi.fn((host: string) => servesCustomAccountHost(host, hosts));
+    const accountDomainLookup = vi.fn((host: string) => customAccountDomainAddedAt(host, hosts));
     const auth = await buildAuth(trustedOriginsOf(hosts), {
       isVerifiedCustomHost: verifiedCustomHostCheck(hosts.tenantDomains, { now: () => clock }),
-      isCustomAccountHost,
+      customAccountDomainAddedAt: accountDomainLookup,
     });
     const verify = () => {
       for (const row of rows) if (row.id === 'new') row.verified = true;
       invalidateSurfaceOrigins(acme.id, hosts.surfaceOrigins);
       clock += 1;
     };
-    return { auth, verify, isCustomAccountHost };
+    return { auth, verify, accountDomainLookup };
   };
 
   it('offers passkeys on the host at once and runs the account-host lookup', async () => {
-    const { auth, verify, isCustomAccountHost } = await verificationTransition();
+    const { auth, verify, accountDomainLookup } = await verificationTransition();
     const pending = await call(auth, newHost, '/passkey/generate-authenticate-options');
     expect(pending.status).toBe(403);
     expect(await pending.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
@@ -205,7 +205,7 @@ describe('a custom domain in the first moments after its verification', () => {
     const offered = await call(auth, newHost, '/passkey/generate-authenticate-options');
     expect(offered.status, await offered.clone().text()).toBe(200);
     expect(await offered.json()).toMatchObject({ rpId: newHost });
-    expect(isCustomAccountHost).toHaveBeenCalledWith(newHost);
+    expect(accountDomainLookup).toHaveBeenCalledWith(newHost);
   });
 
   it('sets a host-only session cookie on the host at once', async () => {

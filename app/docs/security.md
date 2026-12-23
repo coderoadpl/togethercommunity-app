@@ -36,9 +36,16 @@ party: in the sign-in adapter the passkey registration and sign-in ceremonies
 and the passkey list answer `403` with `PASSKEY_UNAVAILABLE_ON_HOST`. On a
 public host a request never gets that far: at the application boundary every
 `/api/auth/*` path is an account route, which answers `404` there before the
-adapter runs (see [API host classes](#api-host-classes)). Renaming and deleting a passkey are not scoped to
-a relying party; they act on one of the signed-in member's own passkeys by its
-ID on any host.
+adapter runs (see [API host classes](#api-host-classes)). The application's
+request-origin check also runs before the sign-in adapter and refuses a
+state-changing request from a host and origin it does not admit with its own
+`403` and `forbidden` code, so on a removed custom domain verifying a
+registration or a sign-in, renaming and deleting never reach the sign-in
+adapter. Renaming and deleting a passkey are not scoped to a relying party;
+they act on one of the signed-in member's own passkeys by its ID on any host
+the application admits. Deleting, like registering, also needs a signed proof
+cookie that the password check sets for five minutes, and every passkey change
+is refused in an impersonated view.
 
 Passkey registration and sign-in check the origin together with the relying
 party. On the shared relying party they accept the configured platform origin
@@ -54,27 +61,54 @@ origins a passkey ceremony expects in the credential; the general origin check
 of auth requests uses the unchanged trusted-origin list on every route.
 
 Each passkey records the relying party it was registered under (`rp_id`).
-Registration excludes, and sign-in and the passkey list offer, only passkeys
-of the current relying party, and a sign-in that presents a passkey of another
-relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
-Passkeys registered before the column existed have no recorded relying party;
-WebAuthn still binds each of them to the relying party it was created for, and
-its first successful sign-in records that relying party. No existing passkey
-is invalidated. A new passkey is stored with its relying party in the same
-insert that creates it; a registration whose request has no relying party
-stores nothing.
+Registration excludes, and sign-in offers, only passkeys of the current
+relying party, and a sign-in that presents a passkey of another relying party
+answers `401` with `PASSKEY_NOT_FOUND` before any verification. Passkeys
+registered before the column existed have no recorded relying party; WebAuthn
+still binds each of them to the relying party it was created for, and its
+first successful sign-in records that relying party. A new passkey is stored
+with its relying party in the same insert that creates it; a registration
+whose request has no relying party stores nothing.
 
-When a custom domain is removed, stops being verified or its workspace becomes
-inactive, the passkeys registered under it keep that relying party. They no
-longer appear in any Security panel, because the list shows only passkeys of
-the relying party being served, so a member cannot delete them in the
-interface. They cannot sign anyone in while no host has that relying party, and
-they work again if the same domain becomes a verified account host again.
-That can happen under a different workspace, because a removed domain can be
-added and verified by another workspace: the passkeys bound to it then sign in
-the accounts that hold them on that workspace's host again.
-Deleting them from another address is tracked in
-[backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
+A custom domain's relying party also accepts only passkeys registered while
+its current domain record existed: a passkey whose creation time is earlier
+than the creation time of the verified domain record serving the host, or
+unknown, is treated like a passkey of another relying party. Removing a domain
+deletes its record, and adding the domain again, by the same workspace or by
+another one, creates a new record, so a passkey registered under the earlier
+record never signs in again, and never signs in to a workspace that verifies
+the domain after another workspace removed it. Members register a new passkey
+on that host instead. When this rule is first deployed, it stops every passkey
+on a custom domain whose creation time is earlier than the creation time of
+that domain's current record, both after a domain was removed and added again
+and where a domain record's creation time was written later than the record
+really came into being; such a member signs in another way and registers a new
+passkey on that host.
+
+When a custom domain is removed, its record loses its verification through a
+change made outside the application, the domain no longer serves Studio or the
+Member area, or its workspace becomes inactive, the passkeys registered under it keep that relying party and cannot
+sign anyone in, because no host serves that relying party. A passkey that no
+host can use any more stays in its holder's passkey list on every host that
+serves the list, marked as no longer working; deleting it is the only action
+the Security panel offers for it. The list holds at most 100 passkeys of an
+account, the page size the sign-in library applies when it reads them in no
+defined order, and the marking applies to those rows only; a member with more
+passkeys sees further ones after removing listed ones. The list shows a
+passkey of a relying party that another host can still use only on that
+host. If the same domain record
+becomes a verified account host of an active workspace again, its passkeys work
+again; a domain that was removed and added again keeps its earlier passkeys
+unusable, as described above.
+
+A passkey without a recorded relying party is never marked as no longer
+working, even when it was registered on a custom domain that has since been
+removed. The platform host and hosts one label under the base domain list it
+as working, and its holder can delete it there after a fresh password check.
+The host of a verified custom domain that is an account host of an active
+workspace lists it as working only when its creation time is not earlier than the creation time of
+that host's domain record, and does not list it otherwise. A host without a
+relying party, such as the removed domain itself, serves no list.
 
 A custom domain serves only the surfaces assigned to it, as listed in
 [Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). When the

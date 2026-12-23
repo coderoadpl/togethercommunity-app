@@ -208,7 +208,13 @@ grant window that the payment webhook keeps in step with the subscription:
 | `active` | the end of the paid period plus 3 days grace |
 | `active` with `cancelAtPeriodEnd` | the end of the paid period |
 | `past_due` | the end of the last paid period plus 3 days grace |
-| `canceled` | the date it was paid through |
+| `canceled` | the date it was paid through, never after the end of the last paid period |
+
+Stripe can also report `unpaid`; that provider status is handled like `past_due`
+for the paid-through window, while the local API status remains `past_due` until
+the subscription is canceled. Only a paid invoice moves the paid period and
+access forward. A subscription update from Stripe can shorten the period but
+never extends it, so an unpaid renewal gives no extra days.
 
 An order cancelled and refunded because the goods sold out never gives access.
 

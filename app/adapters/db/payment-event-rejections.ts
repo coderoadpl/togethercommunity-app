@@ -62,7 +62,7 @@ export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejec
       await createPaymentEventRejectionRepository(tx).record(tenantId, rejection);
     }, { isolationLevel: 'read committed' });
   },
-  resolve: async (tenantId, eventId, resolvedAt) => {
+  resolve: async (tenantId, eventId, resolvedAt, reason?: { reasonMessage: string }) => {
     await db.transaction(async (tx) => {
       await lockRejection(tx, tenantId, eventId);
       await tx.update(paymentEventRejections)
@@ -70,6 +70,9 @@ export const createPaymentEventRejectionRepository = (db: Db): PaymentEventRejec
         .where(and(
           eq(paymentEventRejections.tenantId, tenantId),
           eq(paymentEventRejections.eventId, eventId),
+          ...(reason === undefined ? [] : [
+            eq(paymentEventRejections.reasonMessage, reason.reasonMessage),
+          ]),
           isNull(paymentEventRejections.resolvedAt),
         ));
     }, { isolationLevel: 'read committed' });

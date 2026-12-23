@@ -38,6 +38,9 @@ outputs:
   reason:
     description: One line explaining the decision.
     value: ${{ steps.decide.outputs.reason }}
+  state_written:
+    description: Whether this run recorded the next alert state.
+    value: ${{ steps.decide.outputs.state_written }}
 runs:
   using: composite
   steps:

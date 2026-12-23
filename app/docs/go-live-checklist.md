@@ -91,9 +91,11 @@ applied through the operator's deployment configuration.
 
 Open **Integrations → Payments** and save an `rk_live_…` restricted key with write
 access to Checkout Sessions, Coupons, Promotion Codes, Subscriptions, Webhook
-Endpoints, and Charges and Refunds (`charge_write`), plus SetupIntents
-(`setup_intent_write`) when you also save a publishable key for inline checkout. The refund permission lets
-Together return the payment automatically when an order is cancelled because the
+Endpoints, and Charges and Refunds (`charge_write`), plus read access to Invoices
+(`invoice_read`) and, when you also save a publishable key for inline checkout,
+SetupIntents (`setup_intent_write`). The permission probe includes an Invoices
+(read) row, which must be `ok`. The refund permission lets Together return the
+payment automatically when an order is cancelled because the
 goods sold out before the payment arrived. **Check key permissions** reports
 the refund permission definitively: the Charges and Refunds row is `ok` when the
 key has it and `missing` when it does not; an `error` row means Stripe gave
@@ -665,11 +667,18 @@ launch record.
 **STATUS:** pre-launch-verify
 
 `smoke:remote` silently skips its SHA comparison when `EXPECTED_SHA` is absent.
-On Kubernetes, the supported `prod-smoke` path is manual `workflow_dispatch`
-passing the full 40-character `expected_sha` (its `deployment_status` trigger
-fires only if an external delivery step publishes a GitHub `Production`
-deployment status); the `staging-smoke` workflow runs the same script as
-`smoke:staging` on
+Today's Kubernetes path is manual `workflow_dispatch` with the full
+40-character `expected_sha` until `PROD_SMOKE_DELIVERY` is switched to `cluster`
+under the [switching prerequisites](observability.md#prod_smoke_delivery).
+With `PROD_SMOKE_DELIVERY=cluster`, `prod-smoke` polls verified served commits
+every ten minutes until a current pass marker exists; manual `workflow_dispatch`
+on `main` with the full 40-character `expected_sha` repeats a passed commit.
+A green skipped tick is not a measurement. Unset or `hosting` preserves
+successful `Production` deployment-status and manual triggers, with scheduled
+ticks skipped before credentials. Neither release publication nor rollback
+approval deploys or starts smoke. See
+[trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+The `staging-smoke` workflow runs the same script as `smoke:staging` on
 `staging` pushes, daily, and on manual dispatch. Those runs are post-deployment
 monitors that do not block a deployment, not this attestation. For launch,
 `EXPECTED_SHA` is mandatory. Fetch the promoted branch, resolve its exact head,

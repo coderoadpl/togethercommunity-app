@@ -21,7 +21,7 @@ import {
 } from '@mui/material';
 import { styled, useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
+import { Link, notFound, Outlet, useLocation, useNavigate } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
 
@@ -36,6 +36,7 @@ import { NotificationBell } from '../../NotificationBell.js';
 import { useChangeProposalSummary } from '../../notifications-data.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { actions } from '../../api.js';
+import { hostRootRedirect, useHostSurfaces } from '../../host-surfaces.js';
 import { AppShell, BrandLoader, StatusView } from '../../components/layout/index.js';
 import { PageTabsProvider } from '../../components/layout/page-tabs.js';
 import { localizePanelError, useTranslations, type Messages } from '../../i18n/index.js';
@@ -489,21 +490,23 @@ export const PanelLayout = () => {
   const tenant = me.data?.tenant ?? null;
   const noTenant = me.isSuccess && !tenant;
   const memberOnly = tenant !== null && !tenant.staffRole;
+  const startLeadsBackHere = hostRootRedirect(useHostSurfaces()) !== null;
 
   useEffect(() => {
     if (unauthorized) {
       if (loginTarget !== null) void navigate({ href: loginTarget, replace: true });
       return;
     }
-    if (noTenant) void navigate({ to: '/' });
+    if (noTenant && !startLeadsBackHere) void navigate({ to: '/' });
     else if (memberOnly) void navigate({ to: '/my' });
-  }, [unauthorized, noTenant, memberOnly, loginTarget, navigate]);
+  }, [unauthorized, noTenant, startLeadsBackHere, memberOnly, loginTarget, navigate]);
 
   const theme = useMemo(
     () => withAccentTokens(createThemeForMode('shadcn', tenant ? deterministicHue(tenant.slug) : 0, resolvedScheme, 'studio')),
     [tenant, resolvedScheme],
   );
 
+  if (noTenant && startLeadsBackHere) throw notFound();
   if (me.isPending || unauthorized || noTenant || memberOnly) {
     return (
       <ThemeProvider theme={theme}>

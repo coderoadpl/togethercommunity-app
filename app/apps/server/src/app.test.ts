@@ -16073,6 +16073,22 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     expect(crossOrigin.status).toBe(403);
   });
 
+  it('refuses a mint whose Origin is a sibling subdomain of another workspace', async () => {
+    const { studio, tokens } = setup();
+    const response = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...studioHeaders, origin: 'http://globex.localhost:48730' }, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect(response.status).toBe(403);
+    expect(tokens.rows()).toEqual([]);
+  });
+
+  it('mints for a verified bearer session without a cookie whatever Origin it sends, because the origin guard exempts verified bearers', async () => {
+    const { studio, tokens } = setup();
+    const bearerHeaders = { host: studioHeaders.host, 'content-type': 'application/json', authorization: 'Bearer cli-session' };
+    const withoutOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: bearerHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
+    const foreignOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...bearerHeaders, origin: 'https://another.example.test' }, body: JSON.stringify({ productId: 'acme-published' }) });
+    expect([withoutOrigin.status, foreignOrigin.status]).toEqual([200, 200]);
+    expect(tokens.rows()).toEqual([expect.objectContaining({ userId: 'user-1' }), expect.objectContaining({ userId: 'user-1' })]);
+  });
+
   it('refuses minting to a member without a staff role', async () => {
     const response = await scopedApp('member').request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: studioHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
     expect(response.status).toBe(403);

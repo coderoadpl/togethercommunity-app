@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { API_PATHS, envelopeSchema, surfaceAssignmentsOutputSchema } from '#core/contract/index.js';
+import { FURGONETKA_PATHS, FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
+import { API_PATHS, envelopeSchema, SHIPX_ROUTES, SHIPX_WEBHOOK_PREFIX, surfaceAssignmentsOutputSchema } from '#core/contract/index.js';
 import { resolveSurfaceOrigin } from '#core/server/surface-origin.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { buildApp } from './app.js';
@@ -22,7 +23,10 @@ let acmeOwner: string;
 let acmeAdmin: string;
 let studioOwner: string;
 
-const createSession = async (tenantId: string, name: string, role: 'owner' | 'admin', address: string): Promise<string> => {
+const createSession = async (tenantId: string, name: string, role: 'owner' | 'admin', address: string): Promise<string> =>
+  (await createBrowserSession(tenantId, name, role, address)).token;
+
+const createBrowserSession = async (tenantId: string, name: string, role: 'owner' | 'admin', address: string) => {
   const email = `${name}@example.net`;
   const password = 'synthetic-surface-session-password';
   const headers = { host: 'localhost:48730', origin: base, 'content-type': 'application/json', 'x-test-client-ip': address };
@@ -33,7 +37,8 @@ const createSession = async (tenantId: string, name: string, role: 'owner' | 'ad
   await database.db.insert(tenantAdmins).values({ id: `${name}-${role}`, tenantId, userId: id, role });
   const signin = await app.request(`${base}${BETTER_AUTH_PASSWORD_SIGN_IN_PATH}`, { method: 'POST', headers, body: JSON.stringify({ email, password }) });
   expect(signin.status).toBe(200);
-  return z.object({ token: z.string().min(1) }).parse(await signin.json()).token;
+  const cookie = signin.headers.getSetCookie().map((entry) => entry.split(';')[0] ?? '').join('; ');
+  return { token: z.object({ token: z.string().min(1) }).parse(await signin.json()).token, cookie };
 };
 
 const call = (path: string, bearer: string, origin = acmeOrigin, body?: unknown) => app.request(`${origin}${path}`, {
@@ -136,5 +141,76 @@ describe('surface assignment routes', () => {
     ]);
     expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe('https://alias.example.net');
     expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe('https://shop.example.net');
+  });
+});
+
+describe('provider addresses and owner checks of the composed server', () => {
+  const hosts = { main: 'example.org', studio: 'studio.example.org', member: 'learn.example.org', checkout: 'pay.example.org', spare: 'staff.example.org' };
+  const canonical = `https://${hosts.main}`;
+  let owner: { token: string; cookie: string };
+
+  const browserCall = (host: string, path: string, body?: unknown) => app.request(`https://${host}${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { host, origin: `https://${host}`, cookie: owner.cookie, 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+  const webhookUrl = async (response: Response): Promise<string> => {
+    expect(response.status).toBe(200);
+    return z.object({ ok: z.literal(true), data: z.object({ url: z.string() }) }).parse(await response.json()).data.url;
+  };
+
+  const startFurgonetkaOAuth = async (host: string) => {
+    const response = await browserCall(host, FURGONETKA_PATHS.start, { slot: 'production' });
+    expect(response.status).toBe(200);
+    const authorize = new URL(z.object({ ok: z.literal(true), data: z.object({ url: z.string() }) }).parse(await response.json()).data.url);
+    return { redirectUri: `${authorize.origin}${authorize.pathname}`, callback: `${authorize.pathname}${authorize.search}` };
+  };
+
+  beforeAll(async () => {
+    await database.db.insert(tenants).values({ id: 'akademia', slug: 'akademia', name: 'Third workspace', createdAt: fixedTime });
+    const domains = Object.entries(hosts).map(([role, host], index) =>
+      verified(`d-akademia-${role}`, 'akademia', host, `2026-0${String(index + 1)}-01T00:00:00.000Z`));
+    for (const row of domains) await deps.tenantDomains.insert(row.tenantId, row);
+    await deps.surfaceAssignments.replace('akademia', (['main', 'studio', 'member', 'checkout'] as const)
+      .map((role) => ({ role, domainId: `d-akademia-${role}` })), { id: 'seed-akademia', actorUserId: null, at: fixedTime });
+    owner = await createBrowserSession('akademia', 'akademia-owner', 'owner', '192.0.2.4');
+  });
+
+  it('keeps the ShipX tracking webhook on the canonical origin and accepts only a Studio browser', async () => {
+    const configured = await browserCall(hosts.studio, API_PATHS.shipxConfigure, { sandbox: { organizationId: '12345', token: 'synthetic-shipx-token' } });
+    expect(configured.status).toBe(200);
+
+    const url = await webhookUrl(await browserCall(hosts.studio, SHIPX_ROUTES.shipxWebhookRotate.path, { environment: 'sandbox' }));
+    expect(url.startsWith(`${canonical}${SHIPX_WEBHOOK_PREFIX}`)).toBe(true);
+    for (const host of [hosts.main, hosts.checkout]) {
+      expect((await browserCall(host, SHIPX_ROUTES.shipxWebhookRotate.path, { environment: 'sandbox' })).status).toBe(403);
+    }
+  });
+
+  it('keeps the Furgonetka tracking webhook on the canonical origin and accepts only a Studio browser', async () => {
+    const configured = await browserCall(hosts.studio, FURGONETKA_PATHS.configure, {
+      slot: 'production',
+      app: { clientId: 'synthetic-client-id', clientSecret: 'synthetic-client-secret' },
+    });
+    expect(configured.status).toBe(200);
+    const authorize = await startFurgonetkaOAuth(hosts.studio);
+    expect(authorize.redirectUri).toBe(`https://${hosts.studio}${FURGONETKA_PATHS.callback}`);
+    expect((await browserCall(hosts.studio, authorize.callback)).status).toBeLessThan(400);
+
+    const url = await webhookUrl(await browserCall(hosts.studio, FURGONETKA_PATHS.webhook, { slot: 'production' }));
+    expect(url.startsWith(`${canonical}${FURGONETKA_WEBHOOK_PREFIX}`)).toBe(true);
+    for (const host of [hosts.main, hosts.checkout]) {
+      expect((await browserCall(host, FURGONETKA_PATHS.webhook, { slot: 'production' })).status).toBe(403);
+    }
+  });
+
+  it('builds the Furgonetka redirect address on a new Studio domain right after the owner moves Studio', async () => {
+    expect((await startFurgonetkaOAuth(hosts.studio)).redirectUri).toBe(`https://${hosts.studio}${FURGONETKA_PATHS.callback}`);
+
+    await surfaces(await call(API_PATHS.surfaceAssignmentSet, owner.token, `https://${hosts.studio}`, { role: 'studio', domain: hosts.spare }));
+
+    expect((await startFurgonetkaOAuth(hosts.spare)).redirectUri).toBe(`https://${hosts.spare}${FURGONETKA_PATHS.callback}`);
+    expect((await browserCall(hosts.studio, FURGONETKA_PATHS.start, { slot: 'production' })).status).toBe(403);
   });
 });

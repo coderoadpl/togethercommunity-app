@@ -49,6 +49,11 @@ surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
 | `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
 | `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
 
+The CLI calls these routes with the signed-in session of the selected
+workspace: `tenant surfaces show`, `tenant surfaces set <role> <domain>` and
+`tenant surfaces clear <role>`; see [Surface assignments](cli.md#surface-assignments)
+in the CLI guide.
+
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
 validation error.
@@ -79,7 +84,8 @@ WHERE a.tenant_id = 'tenant-acme'
   AND (d.id IS NULL OR d.tenant_id <> a.tenant_id OR d.kind <> 'custom' OR NOT d.verified);
 ```
 
-When only one role is stale, clearing that role through the route repairs it.
+When only one role is stale, clearing that role through the route repairs it:
+`pnpm --silent run cli --tenant <slug> tenant surfaces clear <role>`.
 Otherwise this statement removes the stale rows of that workspace under the
 workspace lock and appends one event per removed role:
 
@@ -100,8 +106,9 @@ FROM stale;
 COMMIT;
 ```
 
-If the removed row was `main`, assign `main` again through the route. Running
-servers see the repair within 60 seconds.
+If the removed row was `main`, assign `main` again through the route with
+`tenant surfaces set main <domain>`, and check the result with
+`tenant surfaces show`. Running servers see the repair within 60 seconds.
 
 Enrollment, subscription, support, erasure, notification and marketing emails,
 including campaign unsubscribe and double opt-in fallbacks, use this origin.
@@ -546,7 +553,9 @@ SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, doma
 ```
 
 The statement applies the first-verification policy above. Running servers see
-the approval within 60 seconds.
+the approval within 60 seconds. Change any other assignment afterwards with
+`tenant surfaces set <role> <domain>` or `tenant surfaces clear <role>`, not in
+SQL, so the role checks, the events and the cache clearing apply.
 
 Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
 in manual mode. For unrelated custom hostnames, the bundled Caddy configuration

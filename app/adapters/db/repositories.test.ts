@@ -91,7 +91,7 @@ import {
   createTenantSecretScan,
   createUserDisplayReader,
 } from './repositories.js';
-import { providerCustomerOwners, tenantDomainEvents } from './schema.js';
+import { providerCustomerOwners, tenantDomainEvents, tenantDomains } from './schema.js';
 import { appendGrantMemberEvent, createMemberEventRepository } from './member-events.js';
 import { createImportAuditEventRepository } from './import-audit-events.js';
 import {
@@ -1901,6 +1901,34 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await sweep).toEqual({ value: null });
     expect(await repo.findAnyByDomain(claim.domain)).toMatchObject({ id: claim.id, verified: true });
     await repo.remove(ACME, claim.id);
+  });
+
+  it('refuses a verification whose wait for the row lock carried it past the deadline', async () => {
+    const repo = createTenantDomainRepository(db);
+    const late = expiredVercelClaim('lock-wait-late', 'lock-wait-late.example.net');
+    const inTime = expiredVercelClaim('lock-wait-in-time', 'lock-wait-in-time.example.net');
+    for (const row of [late, inTime]) await repo.insert(ACME, row);
+    const proofJustBeforeDeadline = { ...verificationBeforeDeadline, verifiedAt: '1970-02-07T23:59:59.800Z' };
+    const holdRowsThenRollBack = async (ids: string[]) => {
+      const locked = deferredSignal();
+      const holder = db.transaction(async (tx) => {
+        await tx.select({ id: tenantDomains.id }).from(tenantDomains).where(inArray(tenantDomains.id, ids)).for('update');
+        locked.resolve();
+        await new Promise((resolve) => { setTimeout(resolve, 500); });
+        throw new Error('expiry rolled back');
+      });
+      await locked.promise;
+      return { holder };
+    };
+    const { holder } = await holdRowsThenRollBack([late.id, inTime.id]);
+    const lateVerification = repo.markVerified(ACME, late.id, proofJustBeforeDeadline, { id: 'lock-wait-late-check', actorUserId: null });
+    const inTimeVerification = repo.markVerified(ACME, inTime.id, verificationBeforeDeadline, { id: 'lock-wait-in-time-check', actorUserId: null });
+    await expect(holder).rejects.toThrow('expiry rolled back');
+    expect(await lateVerification).toBeNull();
+    expect(await inTimeVerification).toMatchObject({ id: inTime.id, verified: true });
+    expect(await repo.findAnyByDomain(late.domain)).toMatchObject({ id: late.id, verified: false });
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, late.domain))).toEqual([]);
+    for (const row of [late, inTime]) await repo.remove(ACME, row.id);
   });
 
   const recordingProvisioner = (calls: string[]): DomainProvisioner => {

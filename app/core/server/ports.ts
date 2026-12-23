@@ -2643,7 +2643,10 @@ export interface TenantDomainRepository {
   ): Promise<TenantDomain | null>;
   /**
    * Flips an unverified row and returns it, or `null` when another check won the
-   * race, so exactly one verification lands in the audit trail and the inbox.
+   * race, so exactly one verification lands in the audit trail and the inbox. It also
+   * returns `null` for a claim past its deadline at `verifiedAt` plus the time the call
+   * waited for the row lock, so a check queued behind an expiry that rolled back does not
+   * activate the claim that expired meanwhile.
    */
   markVerified(
     tenantId: string,

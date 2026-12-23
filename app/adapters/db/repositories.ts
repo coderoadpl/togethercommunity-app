@@ -4702,14 +4702,19 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
   },
   markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
+    const ownRow = and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id));
+    const [locked] = await tx.select({ id: tenantDomains.id }).from(tenantDomains).where(ownRow).for('update');
+    if (locked === undefined) return null;
+    const createdAfter = new Date(Date.parse(patch.verifiedAt) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString();
+    // A blocker that rolled back leaves the update's earlier qualification standing, so only a
+    // statement started after the row lock sees how long the wait for it pushed the proof back.
     const rows = await tx
       .update(tenantDomains)
       .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
       .where(and(
-        eq(tenantDomains.tenantId, tenantId),
-        eq(tenantDomains.id, id),
+        ownRow,
         eq(tenantDomains.verified, false),
-        sql`${tenantDomains.createdAt} > ${new Date(Date.parse(patch.verifiedAt) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString()}::timestamptz`,
+        sql`${tenantDomains.createdAt} > ${createdAfter}::timestamptz + (statement_timestamp() - transaction_timestamp())`,
         domainWriteCondition(expected),
       ))
       .returning();

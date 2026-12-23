@@ -385,11 +385,20 @@ const courseStructureLessonSchema = z.object({
 
 export type CourseStructureLesson = z.infer<typeof courseStructureLessonSchema>;
 
+const lessonCountSchema = z.number().int().nonnegative();
+
+export const previewLessonCounts = (lessons: readonly Pick<CourseStructureLesson, 'lessonId' | 'isPreview'>[]) => ({
+  lessonCount: lessons.length,
+  previewLessonCount: lessons.filter((lesson) => lesson.isPreview === true).length,
+});
+
 const courseStructureChapterSchema = z.object({
   id: z.string(),
   name: z.string(),
   accessStatus: accessStatusSchema,
   completionStatus: completionStatusSchema,
+  lessonCount: lessonCountSchema,
+  previewLessonCount: lessonCountSchema,
   lessons: z.array(courseStructureLessonSchema),
 });
 
@@ -400,6 +409,8 @@ const courseStructureModuleSchema = z.object({
   name: z.string(),
   accessStatus: accessStatusSchema,
   completionStatus: completionStatusSchema,
+  lessonCount: lessonCountSchema,
+  previewLessonCount: lessonCountSchema,
   chapters: z.array(courseStructureChapterSchema),
 });
 

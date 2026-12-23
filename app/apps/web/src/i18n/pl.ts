@@ -4005,6 +4005,7 @@ export const pl: Messages = {
     salesCta: 'Zobacz ofertę',
     contactCreator: 'Napisz do twórcy',
     previewChip: 'Lekcja próbna',
+    previewLessonsOf: ({ preview, total }) => format('{preview} z {total} za darmo', { preview, total }),
     monthlyPrice: (params: { price: string }) => `${params.price} / miesiąc`,
     yearlyPrice: (params: { price: string }) => `${params.price} / rok`,
     eyebrow: 'Podgląd dla gości',

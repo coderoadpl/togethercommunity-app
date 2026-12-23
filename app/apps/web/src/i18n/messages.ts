@@ -3299,6 +3299,7 @@ export interface Messages {
     salesCta: string;
     contactCreator: string;
     previewChip: string;
+    previewLessonsOf: (params: { preview: number; total: number }) => string;
     monthlyPrice: (params: { price: string }) => string;
     yearlyPrice: (params: { price: string }) => string;
     eyebrow: string;

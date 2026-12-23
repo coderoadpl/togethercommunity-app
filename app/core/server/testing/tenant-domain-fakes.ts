@@ -74,10 +74,13 @@ export const createInMemoryTenantDomainRepository = (
       rows
         .filter((row) => row.tenantId === tenantId)
         .toSorted((left, right) => left.domain.localeCompare(right.domain)),
-    insert: async (tenantId, domain) => {
+    insert: async (tenantId, domain, replacedClaimTrace) => {
       const expired = rows.filter((row) => row.domain === domain.domain &&
         row.kind === 'custom' && pendingDomainExpired(row, domain.createdAt));
-      events.push(...expired.map((row) => expiredEvent(row, domain.createdAt)));
+      events.push(...expired.map((row) => ({
+        ...expiredEvent(row, domain.createdAt),
+        detail: replacedClaimTrace?.providers.includes(row.provider) ? replacedClaimTrace.detail : null,
+      })));
       for (const row of expired) rows.splice(rows.indexOf(row), 1);
       if (rows.some((row) => row.domain === domain.domain)) return null;
       const row = { ...domain, tenantId };

@@ -2621,7 +2621,11 @@ export interface TenantDomainRepository {
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
   listByTenant(tenantId: string): Promise<TenantDomain[]>;
-  insert(tenantId: string, domain: TenantDomain): Promise<TenantDomain | null>;
+  insert(
+    tenantId: string,
+    domain: TenantDomain,
+    replacedClaimTrace?: { providers: TenantDomainProvider[]; detail: string },
+  ): Promise<TenantDomain | null>;
   patch(
     tenantId: string,
     id: string,
@@ -2684,7 +2688,7 @@ export interface TenantDomainRepository {
     rotationSeed: string,
   ): Promise<TenantDomain[]>;
   /**
-   * Row-locks the claim until the enclosing host lock ends, or returns `null` when it is no
+   * Row-locks the claim until the enclosing transaction ends, or returns `null` when it is no
    * longer an expired claim, so a verification commits before the read or after the lock.
    */
   lockExpiredClaim(tenantId: string, id: string, createdBefore: string): Promise<TenantDomain | null>;

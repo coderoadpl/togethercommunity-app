@@ -288,8 +288,9 @@ workspace keeps pending can ask the platform operator to release it. After
 confirming that the requesting workspace controls the name, the operator
 first, in Vercel mode, removes the name from the project's domains in the
 hosting provider (its dashboard or the project-domain `DELETE` of its API).
-While the pending row still exists no other workspace can attach the name, so
-no add lands between that step and the next. The operator then removes the
+Until the row's seven-day deadline passes, no other workspace can attach the
+name, so no add lands between that step and the next; once it has passed, an
+add may take the name over in between (see below). The operator then removes the
 pending row of the holding workspace and records the removal in the same
 statement:
 
@@ -361,13 +362,17 @@ of that share left waits for a later run.
 
 A Vercel-mode host is detached at the provider when its row is removed, when
 an add's transaction fails after the host was attached, and when the scheduled
-job expires its row. In Vercel and manual mode an add, a removal and the
+job expires its row. The detach of a removal has twelve seconds
+(`TENANT_DOMAIN_REFRESH_BUDGET_MS`); when the provider does not answer in time
+the removal fails and keeps the row. In Vercel and manual mode an add, a removal and the
 expiry detach of one name hold a database lock on that name from the row read
 through the provider call to the row change. The expiry also locks the expired
 row itself before the detach: a verification of that row that committed first
-makes the job skip the name, and one that arrives later waits until the job
-has deleted the row and then finds nothing to verify (**Check now** answers
-that the domain is no longer connected). Among servers of this release whose
+makes the job skip the name, and one that arrives later waits for the job.
+When the detach succeeded, the job has deleted the row and the verification
+finds nothing to verify (**Check now** answers that the domain is no longer
+connected). When the detach failed, the job keeps the row, and the waiting
+verification proceeds and verifies it with the host still attached. Among servers of this release whose
 transaction stays alive, a detach therefore finishes before another workspace
 can attach the same name, and never runs for a name a newer row already holds.
 Two cases fall outside that guarantee: a transaction lost while its provider
@@ -431,7 +436,9 @@ project's domains in the hosting provider.
 Rows created in Vercel mode that expire or are removed after the switch are
 deleted with the detail `provider attachment not removed` on their
 `domain_expired` or `domain_removed` event, and the server logs
-`[tenant-domain] attachment-left domain=<name> provider=vercel`. The names
+`[tenant-domain] attachment-left domain=<name> provider=vercel`. An expired
+Vercel-mode row that an add in DNS or manual mode replaces gets the same detail
+on its `domain_expired` event, without the log line. The names
 still to clear at the provider are listed by:
 
 ```sql

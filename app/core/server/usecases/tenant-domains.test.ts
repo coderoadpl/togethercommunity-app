@@ -1934,6 +1934,51 @@ describe('pending domain claims', () => {
     expect(warnings).toEqual([`[tenant-domain] attachment-left domain=${domain} provider=vercel`]);
   });
 
+  it.each([
+    ['DNS', () => provisioner(), 'provider attachment not removed'],
+    ['manual', () => new FakeProvisioner({ provider: 'manual' }), 'provider attachment not removed'],
+    ['hosting-provider', () => new FakeProvisioner(), null],
+  ])('traces the expired hosting-provider claim a new add replaces in %s mode', async (_mode, current, detail) => {
+    const { deps, rows, events } = harness({ now, provisioner: current(), rows: [legacyClaim('t-other')] });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toMatchObject([{ tenantId: 't-acme', domain }]);
+    expect(events.map((event) => [event.kind, event.tenantId])).toEqual([['domain_expired', 't-other'], ['domain_added', 't-acme']]);
+    expect(events[0]?.detail).toBe(detail);
+  });
+
+  it('checks a fresh claim in the same tick after an expiry detach ignored its deadline', async () => {
+    let clockMs = Date.parse(now);
+    const clock = { nowIso: () => new Date(clockMs).toISOString() };
+    const attachments = new AttachmentProvisioner();
+    const detach = attachments.remove.bind(attachments);
+    attachments.remove = async (host: string) => {
+      clockMs += 15_000;
+      return detach(host);
+    };
+    const expired = legacyClaim('t-stale', '2026-08-01T00:00:00.000Z', 'stale.example.org');
+    const fresh = legacyClaim('t-fresh', '2026-09-07T12:00:00.000Z', 'fresh.example.org');
+    const { deps } = harness({ now, clock, provisioner: attachments, rows: [expired, fresh] });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1 } });
+    expect(attachments.calls).toContain('remove:stale.example.org');
+    expect(attachments.calls).toContain('status:fresh.example.org');
+  });
+
+  it('adds and removes a DNS-mode claim without taking the host lock', async () => {
+    const rows: TenantDomain[] = [];
+    const locked: string[] = [];
+    const tenantDomains = tenantDomainRepositoryStub({
+      withHostLock: async (host) => {
+        locked.push(host);
+        return null;
+      },
+    }, createInMemoryTenantDomainRepository(rows));
+    const { deps } = harness({ now, provisioner: provisioner(), rows, tenantDomains });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(await removeTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toEqual([]);
+    expect(locked).toEqual([]);
+  });
+
   it('leaves the provider alone when an expired DNS-mode claim is swept', async () => {
     const dns = provisioner();
     const { deps, rows } = harness({ now, provisioner: dns, rows: [pending('t-acme', '2026-09-01T00:00:00.000Z')] });

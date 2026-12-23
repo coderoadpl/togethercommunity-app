@@ -4676,14 +4676,16 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .from(tenantDomains)
       .where(eq(tenantDomains.tenantId, tenantId))
       .orderBy(tenantDomains.domain)).map(toTenantDomain),
-  insert: async (tenantId, domain) => db.transaction(async (tx) => {
+  insert: async (tenantId, domain, replacedClaimTrace) => db.transaction(async (tx) => {
     const expired = await tx.delete(tenantDomains).where(and(
       eq(tenantDomains.domain, domain.domain), eq(tenantDomains.kind, 'custom'), eq(tenantDomains.verified, false),
       sql`${tenantDomains.createdAt} <= ${new Date(Date.parse(domain.createdAt) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString()}::timestamptz`,
     )).returning();
     if (expired.length > 0) await tx.insert(tenantDomainEvents).values(expired.map((row) => ({
       id: sql`gen_random_uuid()::text`, tenantId: row.tenantId, domain: row.domain,
-      kind: 'domain_expired' as const, actorUserId: null, detail: null, at: domain.createdAt,
+      kind: 'domain_expired' as const, actorUserId: null,
+      detail: replacedClaimTrace?.providers.includes(row.provider) ? replacedClaimTrace.detail : null,
+      at: domain.createdAt,
     })));
     const rows = await tx.insert(tenantDomains).values({ ...domain, tenantId }).onConflictDoNothing().returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);

@@ -1705,6 +1705,25 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     await repo.remove(ACME, holder.id);
   });
 
+  it('records the given detail only for replaced claims of the given providers', async () => {
+    const repo = createTenantDomainRepository(db);
+    const old = '1990-03-01T00:00:00.000Z';
+    const later = '1990-03-09T00:00:00.000Z';
+    const trace = { providers: ['vercel' as const], detail: 'provider attachment not removed' };
+    const hosted = tenantDomainFixture({ id: 'takeover-hosted', tenantId: ACME, domain: 'hosted-takeover.example.net', provider: 'vercel', createdAt: old });
+    const manual = tenantDomainFixture({ id: 'takeover-manual', tenantId: ACME, domain: 'manual-takeover.example.net', provider: 'manual', createdAt: old });
+    for (const row of [hosted, manual]) await repo.insert(row.tenantId, row);
+    const claimants = [hosted, manual].map((row) => tenantDomainFixture({
+      id: `${row.id}-claimant`, tenantId: GLOBEX, domain: row.domain, provider: 'manual', createdAt: later,
+    }));
+    for (const claimant of claimants) expect(await repo.insert(GLOBEX, claimant, trace)).toMatchObject({ id: claimant.id });
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, hosted.domain)))
+      .toMatchObject([{ kind: 'domain_expired', tenantId: ACME, detail: 'provider attachment not removed' }]);
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, manual.domain)))
+      .toMatchObject([{ kind: 'domain_expired', tenantId: ACME, detail: null }]);
+    for (const claimant of claimants) await repo.remove(GLOBEX, claimant.id);
+  });
+
   it('expires only old pending custom rows in bounded batches with transactional audit', async () => {
     const repo = createTenantDomainRepository(db);
     const old = '1990-01-01T00:00:00.000Z';

@@ -374,7 +374,7 @@ const claimDomain = async (
     verifiedAt: null,
     lastCheckedAt: null,
     lastError: null,
-  });
+  }, deps.provisioner.provider === 'vercel' ? undefined : { providers: ['vercel'], detail: ATTACHMENT_LEFT });
   return inserted === null ? err(appError('conflict', DOMAIN_UNAVAILABLE)) : ok(inserted);
 };
 

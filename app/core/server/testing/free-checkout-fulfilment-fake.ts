@@ -9,7 +9,7 @@ export const createFreeCheckoutFulfilmentFake = () => {
     intent.status === 'pending' && intent.nextAttemptAt !== null && intent.nextAttemptAt <= now;
   const repository: FreeCheckoutFulfilmentRepository = {
     open: async (tenantId, { event, now, leaseMs }) => {
-      if (intents.some((intent) => intent.eventId === event.id)) return null;
+      if (intents.some((intent) => intent.tenantId === tenantId && intent.eventId === event.id)) return null;
       const intent: FreeCheckoutFulfilment = {
         tenantId,
         eventId: event.id,

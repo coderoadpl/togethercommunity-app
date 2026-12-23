@@ -1,6 +1,6 @@
 {
-  "hash": "3fcf459211947f7e3766626e614a188c92a84dcdc6fc40d5f4c936e02f9ff6c7",
-  "shortId": "3fcf45921194",
+  "hash": "51198a8906ceebe0e8b21dba5bfd7fea566ebca890ddec24e5544f07418f5932",
+  "shortId": "51198a8906ce",
   "schema": {
     "constraints": [
       {
@@ -2569,11 +2569,6 @@
         "table": "dev_magic_links"
       },
       {
-        "definition": "PRIMARY KEY (event_id)",
-        "name": "free_checkout_fulfilments_pkey",
-        "table": "free_checkout_fulfilments"
-      },
-      {
         "definition": "PRIMARY KEY (hostname)",
         "name": "sign_in_client_host_reservations_pkey",
         "table": "sign_in_client_host_reservations"
@@ -3242,6 +3237,11 @@
         "definition": "PRIMARY KEY (tenant_id, config_group)",
         "name": "tenant_config_sources_pkey",
         "table": "tenant_config_sources"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, event_id)",
+        "name": "free_checkout_fulfilments_tenant_id_event_id_pk",
+        "table": "free_checkout_fulfilments"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, event_id)",

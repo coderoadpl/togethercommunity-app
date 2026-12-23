@@ -63,6 +63,20 @@ describe('free checkout fulfilments', () => {
     expect(await repository.claimDue({ now: later, leaseMs })).toMatchObject({ intent: { attempts: 2 }, lease: { lockedAt: later } });
   });
 
+  it('keeps one tenant\'s intent from blocking another tenant\'s intent with the same event id', async () => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    const first = await repository.open('tenant-a', { event: freeEvent('tenant-a', 'capture-shared'), now, leaseMs });
+    const second = await repository.open('tenant-b', { event: freeEvent('tenant-b', 'capture-shared'), now, leaseMs });
+    expect(first).toMatchObject({ intent: { tenantId: 'tenant-a', eventId: 'event_free_capture-shared' } });
+    expect(second).toMatchObject({ intent: { tenantId: 'tenant-b', eventId: 'event_free_capture-shared' } });
+    if (second === null) throw new Error('intent not opened');
+    expect(await repository.settle('tenant-b', 'event_free_capture-shared', second.lease, {
+      status: 'completed', nextAttemptAt: null, lastError: null, now,
+    })).toBe(true);
+    expect(await repository.lockStatus('tenant-a', 'event_free_capture-shared')).toBe('pending');
+    expect(await repository.lockStatus('tenant-b', 'event_free_capture-shared')).toBe('completed');
+  });
+
   it('lets two concurrent dispatchers claim distinct intents and never the same one twice', async () => {
     const repository = createFreeCheckoutFulfilmentRepository(database.db);
     await repository.open('tenant-a', { event: freeEvent('tenant-a', 'capture-a'), now, leaseMs });

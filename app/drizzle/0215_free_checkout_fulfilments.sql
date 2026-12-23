@@ -1,5 +1,5 @@
 CREATE TABLE "free_checkout_fulfilments" (
-  "event_id" text PRIMARY KEY NOT NULL,
+  "event_id" text NOT NULL,
   "tenant_id" text NOT NULL REFERENCES "tenants"("id") ON DELETE CASCADE,
   "checkout_snapshot_id" text,
   "event" jsonb NOT NULL,
@@ -9,7 +9,8 @@ CREATE TABLE "free_checkout_fulfilments" (
   "locked_at" timestamp with time zone,
   "last_error" text,
   "created_at" timestamp with time zone NOT NULL,
-  "updated_at" timestamp with time zone NOT NULL
+  "updated_at" timestamp with time zone NOT NULL,
+  CONSTRAINT "free_checkout_fulfilments_tenant_id_event_id_pk" PRIMARY KEY ("tenant_id", "event_id")
 );
 --> statement-breakpoint
 CREATE INDEX "free_checkout_fulfilments_due_idx" ON "free_checkout_fulfilments" ("status", "next_attempt_at");

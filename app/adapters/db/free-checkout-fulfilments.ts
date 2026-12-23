@@ -36,7 +36,7 @@ export const createFreeCheckoutFulfilmentRepository = (db: Db): FreeCheckoutFulf
         createdAt: now,
         updatedAt: now,
       })
-      .onConflictDoNothing()
+      .onConflictDoNothing({ target: [freeCheckoutFulfilments.tenantId, freeCheckoutFulfilments.eventId] })
       .returning();
     return row === undefined ? null : { intent: toIntent(row), lease: { lockedAt: now } };
   },

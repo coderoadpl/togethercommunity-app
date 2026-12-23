@@ -473,7 +473,7 @@ An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
 terms acceptance from the page. Before it records the order, the checkout stores
 its synthetic completion event in `free_checkout_fulfilments`, keyed by the
-event id. A failure that may pass (a server error, a thrown error, or the same
+workspace and the event id. A failure that may pass (a server error, a thrown error, or the same
 event still being processed) keeps the stock hold and the row pending, and the
 buyer gets the normal success answer. The e-mail dispatch tick and the node
 ticker redeliver due rows with the same event id, so the order is recorded at

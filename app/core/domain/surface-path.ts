@@ -1,8 +1,17 @@
+import type { StorefrontSetting } from './storefront-setting.js';
 import { surfaceHostClass, type SurfaceKey } from './surface-domain.js';
 
 export type SurfacePathOwner = SurfaceKey | 'account' | 'root' | 'offer' | 'api' | 'shared' | 'unknown' | 'unresolvable';
 
-export type StorefrontMode = 'off' | 'builtin' | 'external';
+export type EffectiveStorefrontMode = 'off' | 'builtin' | 'external';
+
+export type BuiltinStorefrontSwitch = 'enabled' | 'disabled';
+
+// The guard's external branch does not redirect to the stored external address yet, so an external workspace keeps the answers of a deployment without the storefront.
+export const effectiveStorefrontMode = (
+  deployment: BuiltinStorefrontSwitch,
+  setting: StorefrontSetting | undefined,
+): EffectiveStorefrontMode => deployment === 'enabled' && (setting?.mode ?? 'builtin') === 'builtin' ? 'builtin' : 'off';
 
 const memberRoots = ['start', 'search', 'my', 'account', 'notifications', 'messages', 'community', 'survey', 'register', 'confirm-email-change'];
 const sharedRoots = ['assets', 'legal', 'marketing', 'u', 'link', 'courses', '.well-known'];
@@ -75,7 +84,13 @@ const classifiedOwner = (pathname: string | null): SurfacePathOwner => {
 export const surfacePathOwner = (path: string, storedRedirect = false): SurfacePathOwner =>
   storedRedirect ? 'shared' : classifiedOwner(surfaceClassificationPath(splitPath(path).pathname));
 
-export type StorefrontDocument = 'catalogue' | 'storefront' | 'offer_page';
+export const storefrontModeDecides = (path: string): boolean =>
+  ['root', 'storefront', 'offer'].includes(surfacePathOwner(path));
+
+export const storefrontCataloguePath = (surfaces: readonly SurfaceKey[]): '/' | '/shop' =>
+  surfaces.includes('member') ? '/shop' : '/';
+
+export type StorefrontDocument = 'catalogue' | 'storefront' | 'offer_page' | 'stylesheet';
 
 export type SurfacePathDecision =
   | { kind: 'serve' | 'home' | 'api' | 'not_found' }
@@ -88,7 +103,7 @@ const storefront = (document: StorefrontDocument): SurfacePathDecision => ({ kin
 export const decideSurfacePath = (input: {
   path: string;
   surfaces: readonly SurfaceKey[];
-  storefrontMode: StorefrontMode;
+  storefrontMode: EffectiveStorefrontMode;
   storedRedirect?: boolean;
 }): SurfacePathDecision => {
   const { path, surfaces, storefrontMode } = input;
@@ -113,6 +128,7 @@ export const decideSurfacePath = (input: {
   if (!surfaces.includes(surface)) return redirect(surface, path);
   if (owner === 'offer') return surface === 'storefront' ? storefront('offer_page') : { kind: 'serve' };
   if (surface !== 'storefront') return { kind: 'serve' };
+  if (pathname === '/brand.css') return storefront('stylesheet');
   if (pathname !== '/shop') return storefront('storefront');
   return surfaces.includes('member') ? storefront('catalogue') : redirect('storefront', `/${query}`);
 };

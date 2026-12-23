@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from './surface-domain.js';
-import { decideSurfacePath, surfacePathOwner, type StorefrontMode, type SurfacePathOwner } from './surface-path.js';
+import type { StorefrontSetting } from './storefront-setting.js';
+import { decideSurfacePath, effectiveStorefrontMode, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
 
 const all = surfaceKeySchema.options;
-const builtinMode: StorefrontMode = 'builtin';
-const offMode: StorefrontMode = 'off';
-const externalMode: StorefrontMode = 'external';
+const builtinMode: EffectiveStorefrontMode = 'builtin';
+const offMode: EffectiveStorefrontMode = 'off';
+const externalMode: EffectiveStorefrontMode = 'external';
 
 describe('path ownership (PRD 4.4)', () => {
   it.each<{ owner: SurfacePathOwner; paths: string[] }>([
@@ -31,7 +32,7 @@ describe('path ownership (PRD 4.4)', () => {
     expect(decideSurfacePath({ path: '/p/old', surfaces, storefrontMode: 'off', storedRedirect: true })).toEqual({ kind: 'serve' });
   });
 
-  it.each<{ surfaces: SurfaceKey[]; mode: StorefrontMode; expected: object }>([
+  it.each<{ surfaces: SurfaceKey[]; mode: EffectiveStorefrontMode; expected: object }>([
     { surfaces: all, mode: 'builtin', expected: { kind: 'home' } },
     { surfaces: ['member'], mode: 'off', expected: { kind: 'home' } },
     { surfaces: ['storefront', 'checkout'], mode: 'builtin', expected: { kind: 'storefront', document: 'catalogue' } },
@@ -63,14 +64,31 @@ describe('path ownership (PRD 4.4)', () => {
     expect(decideSurfacePath({ path: '/shop?campaign=one', surfaces: ['storefront'], storefrontMode: 'builtin' })).toEqual({ kind: 'redirect', status: 302, surface: 'storefront', path: '/?campaign=one' });
     expect(decideSurfacePath({ path: '/shop/', surfaces: ['storefront', 'checkout'], storefrontMode: 'builtin' })).toEqual({ kind: 'redirect', status: 302, surface: 'storefront', path: '/' });
     expect(decideSurfacePath({ path: '/shop', surfaces: all, storefrontMode: 'builtin' })).toEqual({ kind: 'storefront', document: 'catalogue' });
-    for (const path of ['/p/one', '/cart', '/brand.css', '/shop/extra']) {
+    for (const path of ['/p/one', '/cart', '/shop/extra']) {
       expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'storefront' });
+    }
+    for (const path of ['/brand.css', '/BRAND.CSS?v=2']) {
+      expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'stylesheet' });
     }
   });
 });
 
+describe('effective storefront mode', () => {
+  it.each<[BuiltinStorefrontSwitch, StorefrontSetting | undefined, EffectiveStorefrontMode]>([
+    ['disabled', undefined, 'off'],
+    ['disabled', { mode: 'builtin', externalOrigin: null }, 'off'],
+    ['disabled', { mode: 'external', externalOrigin: 'https://shop.example.com' }, 'off'],
+    ['enabled', undefined, 'builtin'],
+    ['enabled', { mode: 'builtin', externalOrigin: null }, 'builtin'],
+    ['enabled', { mode: 'external', externalOrigin: 'https://shop.example.com' }, 'off'],
+    ['enabled', { mode: 'external', externalOrigin: null }, 'off'],
+  ])('combines the deployment switch %s with the workspace setting %j into %s', (deployment, setting, expected) => {
+    expect(effectiveStorefrontMode(deployment, setting)).toBe(expected);
+  });
+});
+
 describe('wrong-host answers (PRD 4.5)', () => {
-  it.each<{ path: string; surfaces: SurfaceKey[]; mode: StorefrontMode; expected: object }>([
+  it.each<{ path: string; surfaces: SurfaceKey[]; mode: EffectiveStorefrontMode; expected: object }>([
     { path: '/panel/sales', surfaces: ['storefront', 'checkout'], mode: builtinMode, expected: { kind: 'not_found' } },
     { path: '/panel/sales', surfaces: ['member'], mode: builtinMode, expected: { kind: 'redirect', status: 302, surface: 'studio', path: '/panel/sales?q=one' } },
     ...['/my/courses/one', '/survey/one', '/register', '/login', '/forgot-password', '/reset-password'].map((path) => ({ path, surfaces: surfaceKeySchema.array().parse(['checkout']), mode: builtinMode, expected: { kind: 'redirect', status: 302, surface: 'member', path: `${path}?q=one` } })),

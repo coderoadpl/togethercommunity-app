@@ -62,6 +62,18 @@ describe('storefront pages', () => {
     expect(html).toContain('<style nonce="&quot;&gt;&lt;script&gt;">');
   });
 
+  it('escapes the document language attribute', () => {
+    const html = renderStorefrontPage({
+      shell: Object.assign(shell(), { language: 'en"><script>' }),
+      page: { kind: 'catalogue' },
+      cataloguePath: '/',
+      nonce: 'n',
+    });
+
+    expect(html).not.toMatch(/<script/iu);
+    expect(html).toContain('<html lang="en&quot;&gt;&lt;script&gt;">');
+  });
+
   it.each([
     ['en', storefrontCopyEn],
     ['pl', storefrontCopyPl],

@@ -114,7 +114,7 @@ export const renderStorefrontPage = (input: {
   const copy = storefrontCopy(shell.language);
   const content = pageContent(page, copy, cataloguePath);
   const favicon = shell.faviconPath === null ? '' : `<link rel="icon" href="${escapeHtml(shell.faviconPath)}">`;
-  return `<!doctype html><html lang="${shell.language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${
+  return `<!doctype html><html lang="${escapeHtml(shell.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${
     escapeHtml(`${content.title} · ${shell.name}`)
   }</title>${favicon}<style nonce="${escapeHtml(input.nonce)}">${SHELL_STYLES}</style><link rel="stylesheet" href="/brand.css"></head><body><a class="skip-link" href="#main">${
     escapeHtml(copy.skipToContent)

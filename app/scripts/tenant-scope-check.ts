@@ -170,6 +170,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   ChangeProposalOperationDefinition: 'Registry entry of one proposable operation; its snapshot reads and live run go through the tenant-scoped repositories of the transaction it is handed.',
   ChangeProposalOperationEntry: 'Registry entry that parses a proposal input; no persistence access of its own.',
   FakeChangeProposalStore: 'In-memory test double whose seeding helper writes no persistent data.',
+  SurfaceScenario: 'Test fixture naming the host each surface is expected on, with no persistence access.',
   FakeObjectStorage: 'In-memory object storage test double; its fault switch and key listing read no persistent data.',
   InputParser: 'Schema parsing boundary with no persistence access.',
   PreparedChangeProposalOperation: 'One parsed proposal operation; its snapshot reads and live run go through the tenant-scoped repositories of the transaction it is handed.',

@@ -13,6 +13,7 @@ import {
   invalidateSurfaceOrigins,
   resolveSurfaceOrigin,
   surfacesServedBy,
+  surfaceStateKnowsHost,
 } from './surface-origin.js';
 import { tenantDomainFixture } from './testing/tenant-domain-fakes.js';
 
@@ -186,6 +187,22 @@ describe('host surface sets', () => {
     const { resolver } = fixture([assignment('studio', 'account.example.net'), assignment('member', 'account.example.net')], [domain('account.example.net')]);
     expect(await resolver.surfacesServedBy(tenant, 'account.example.net')).toEqual(['studio', 'member']);
     expect(await resolver.surfacesServedBy(tenant, platform)).toEqual(['storefront', 'checkout']);
+  });
+
+  it('tells a known host that serves no surface apart from a host the state does not know', async () => {
+    const overridden = [
+      assignment('main', 'example.net'), assignment('studio', 'studio.example.net'), assignment('member', 'member.example.net'),
+      assignment('storefront', 'shop.example.net'), assignment('checkout', 'pay.example.net'),
+    ];
+    const { deps } = fixture(overridden, [...['example.net', 'alias.example.net', 'studio.example.net', 'member.example.net', 'shop.example.net', 'pay.example.net']
+      .map((host) => domain(host)), domain('pending.example.net', { verified: false })]);
+    for (const host of ['example.net', 'alias.example.net', platform]) {
+      expect(await surfacesServedBy(tenant, host, deps), host).toEqual([]);
+      expect(await surfaceStateKnowsHost(tenant, host, deps), host).toBe(true);
+    }
+    for (const host of ['unknown.example.net', 'pending.example.net', 'studio.togethercommunity.app', 'not a host']) {
+      expect(await surfaceStateKnowsHost(tenant, host, deps), host).toBe(false);
+    }
   });
 });
 

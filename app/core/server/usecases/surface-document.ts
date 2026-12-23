@@ -1,6 +1,6 @@
 import { decideSurfacePath, type StorefrontDocument, type StorefrontMode } from '#core/domain/surface-path.js';
 
-import { resolveSurfaceOrigin, surfacesServedBy, type SurfaceOriginDeps } from '../surface-origin.js';
+import { resolveSurfaceOrigin, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantUrl } from '../tenant-url.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
 
@@ -22,9 +22,9 @@ export const answerSurfaceDocument = async (
   pathAndQuery: string,
   deps: SurfaceDocumentDeps,
 ): Promise<SurfaceDocumentAnswer> => {
-  const surfaces = await surfacesServedBy(resolved.tenant, requestedSurfaceHost(resolved, deps.surfaceOrigins), deps.surfaceOrigins);
-  // A host verified within the cache lifetime is not in the cached state yet; it keeps today's answer until the state refreshes.
-  if (surfaces.length === 0) return { kind: 'serve' };
+  const host = requestedSurfaceHost(resolved, deps.surfaceOrigins);
+  if (!(await surfaceStateKnowsHost(resolved.tenant, host, deps.surfaceOrigins))) return { kind: 'serve' };
+  const surfaces = await surfacesServedBy(resolved.tenant, host, deps.surfaceOrigins);
   const decision = decideSurfacePath({ path: pathAndQuery, surfaces, storefrontMode: deps.storefrontMode });
   switch (decision.kind) {
     case 'serve':

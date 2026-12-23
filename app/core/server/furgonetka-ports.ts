@@ -30,6 +30,7 @@ export interface FurgonetkaConnection {
   refreshVersion: number;
   refreshClaimUntil: number | null;
   reconnectRequired: boolean;
+  redirectUri: string | null;
   map: FurgonetkaMap | null;
 }
 
@@ -43,7 +44,7 @@ export interface FurgonetkaState {
   expiresAt: number;
 }
 
-export type OrganizationFurgonetkaConnection = Omit<FurgonetkaConnection, 'map'>;
+export type OrganizationFurgonetkaConnection = Omit<FurgonetkaConnection, 'map' | 'redirectUri'>;
 
 export type FurgonetkaWorkspaceSource =
   | { source: 'workspace' }

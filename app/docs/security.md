@@ -78,10 +78,15 @@ the Member area, answers `/panel` and paths below it, including encoded and
 mixed-case forms, with `404` and no `Location` header, so the answer does not
 reveal or link to the Studio address. On legacy Vercel deployments only the
 paths that `app/vercel.json` forwards reach the server; for other paths, `/panel`
-among them, the web app answers there instead of this rule. A path in which a
-decoded `%2F` or `%5C` produces a `..` segment answers `404` on every host. A
-document on a host that does not
-serve it is redirected only to an origin resolved from the workspace's own
+among them, the web app answers there instead of this rule. Dot segments that
+the URL itself resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved
+first. The path is then percent-decoded up to three times, with `\` read as `/`;
+a path that still holds a `..` segment, for example through an encoded
+separator (`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot
+segment (`/panel/%252E%252E/x`), answers `404` on every host. A run of escapes
+that is not valid UTF-8, such as `%FF`, keeps its escapes above `%7F` as written
+while the rest of the path is still decoded, so `/%70anel/%FF` belongs to
+Studio. A document on a host that does not serve it is redirected only to an origin resolved from the workspace's own
 surface assignments, with the request path appended to that origin. These
 redirects and `404` answers carry `Cache-Control: no-store`. API routes are
 outside this rule.

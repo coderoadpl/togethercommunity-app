@@ -49,6 +49,11 @@ surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
 | `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
 | `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
 
+The CLI calls these routes with the signed-in session of the selected
+workspace: `tenant surfaces show`, `tenant surfaces set <role> <domain>` and
+`tenant surfaces clear <role>`; see [Surface assignments](cli.md#surface-assignments)
+in the CLI guide.
+
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
 validation error.
@@ -79,7 +84,8 @@ WHERE a.tenant_id = 'tenant-acme'
   AND (d.id IS NULL OR d.tenant_id <> a.tenant_id OR d.kind <> 'custom' OR NOT d.verified);
 ```
 
-When only one role is stale, clearing that role through the route repairs it.
+When only one role is stale, clearing that role through the route repairs it:
+`pnpm --silent run cli --tenant <slug> tenant surfaces clear <role>`.
 Otherwise this statement removes the stale rows of that workspace under the
 workspace lock and appends one event per removed role:
 
@@ -100,8 +106,9 @@ FROM stale;
 COMMIT;
 ```
 
-If the removed row was `main`, assign `main` again through the route. Running
-servers see the repair within 60 seconds.
+If the removed row was `main`, assign `main` again through the route with
+`tenant surfaces set main <domain>`, and check the result with
+`tenant surfaces show`. Running servers see the repair within 60 seconds.
 
 Enrollment, subscription, support, erasure, notification and marketing emails,
 including campaign unsubscribe and double opt-in fallbacks, use this origin.
@@ -273,8 +280,8 @@ verified domain without an assignment (an alias) and the platform subdomain
 serve every surface that has no override host. A workspace without assignments
 serves every surface on each of its hosts, so its current web and server
 document routes keep their previous answers, with three exceptions: `/shop`,
-`/p/*`, `/cart` and `/brand.css` answer `404`; a path in which a decoded `%2F`
-or `%5C` produces a `..` segment answers `404`; and when reading the surface
+`/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
+segment after percent-decoding answers `404`; and when reading the surface
 assignments fails, the documents that reach this rule answer `500`, as described
 below.
 
@@ -293,15 +300,22 @@ and the surfaces the request host serves:
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
 | `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
 | `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+| `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
 the path and query string unchanged. The target origin comes from the
 workspace's surface assignments only: the path is appended to that origin, so a
 request path that starts with `//`, a backslash or an encoded form of either
-still redirects to the surface origin. A path in which a decoded `%2F` or `%5C`
-produces a `..` segment, such as `/panel/..%2Flegal`, answers `404` without a
-redirect on every host, because the web app routes it by its first segment while
-the decoded path names another surface. The redirects and `404` answers of this
+still redirects to the surface origin. Dot segments that the URL itself
+resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path
+is then percent-decoded up to three times, with `\` read as `/`; a path that
+still holds a `..` segment, for example through an encoded separator
+(`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot segment
+(`/panel/%252E%252E/x`), answers `404` without a redirect on every host, because
+the web app routes it by its first segment while the decoded path names another
+surface. A run of escapes that is not valid UTF-8, such as `%FF`, keeps its
+escapes above `%7F` as written while the rest of the path is still decoded, so
+`/%70anel/%FF` belongs to Studio. The redirects and `404` answers of this
 rule carry `Cache-Control: no-store` and no `Vary` header, so caches are told
 not to keep an answer that a later assignment change replaces.
 
@@ -318,11 +332,13 @@ When reading the surface assignments fails, the server answers `500` for every
 request that reaches this rule, also on a workspace without assignments: `/`,
 the surface paths in the table, `/courses/*` and paths that belong to no
 surface. Files under `/assets/`, files at the root that belong to no surface
-(such as `/favicon.ico`, `/robots.txt`, `/sitemap.xml` and
-`/manifest.webmanifest`), `/legal/*`, `/marketing/*`, `/u/*`, `/link/*` and
-`/.well-known/*` keep their answers, because the server answers them without
-this rule. This is deliberate: answering a document without knowing the
-assignments could serve Studio on a public host.
+(such as `/favicon.ico` and `/manifest.webmanifest`), `/legal/*`,
+`/marketing/*`, `/u/*`, `/link/*` and `/.well-known/*` keep their answers,
+because the server answers them without this rule. This is deliberate:
+answering a document without knowing the assignments could serve Studio on a
+public host. `/robots.txt` and `/sitemap.xml` answer `500` as well, because
+they name the Member area origin, which the server reads from the same
+assignments.
 
 The checkout documents carry the content security policy that `app/CLAUDE.md`
 decides for them, on a separate Checkout host and on a shared host alike.
@@ -565,7 +581,9 @@ SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, doma
 ```
 
 The statement applies the first-verification policy above. Running servers see
-the approval within 60 seconds.
+the approval within 60 seconds. Change any other assignment afterwards with
+`tenant surfaces set <role> <domain>` or `tenant surfaces clear <role>`, not in
+SQL, so the role checks, the events and the cache clearing apply.
 
 Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
 in manual mode. For unrelated custom hostnames, the bundled Caddy configuration

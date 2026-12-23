@@ -346,7 +346,11 @@ On a public host:
   host whose surface set contains Checkout.
 
 A `checkout` route answers the same `404` on a verified custom domain whose
-surface set does not contain Checkout.
+surface set does not contain Checkout. On a verified custom domain whose surface
+set contains Studio or the member area but not Checkout, only the test-purchase
+marker is removed, from the request's `Cookie` header and, as its own
+`Set-Cookie`, from the response, and every other credential is kept in both
+directions.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
 and never reaches its handler. An `any` or `platform` route that needs the

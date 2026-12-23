@@ -234,6 +234,41 @@ describe('host class guard', () => {
     expect((await send('shop.example.net', API_ROUTES.checkoutTestTokenRedeem.path, { method: 'POST', headers: { cookie } })).status).toBe(404);
   });
 
+  it('drops only the checkout test-mode marker from the request on an account host that does not serve Checkout', async () => {
+    const { send, seen } = harness(fixture().deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed; together_checkout_test=dev`;
+    for (const path of ['/api/me', API_ROUTES.health.path]) {
+      seen.mockClear();
+      expect((await send('studio.example.net', path, { headers: { ...browserCredentials, cookie } })).status).toBe(200);
+      expect(seen).toHaveBeenCalledWith({ ...browserCredentials, apiKey: null });
+    }
+  });
+
+  it('drops only the checkout test-mode marker from the response on an account host that does not serve Checkout', async () => {
+    const { send } = harness(fixture().deps);
+    for (const init of [{ path: '/api/me', headers: browserCredentials }, { path: API_ROUTES.health.path, headers: browserCredentials }, { path: API_ROUTES.health.path, headers: {} }]) {
+      const response = await send('studio.example.net', `${init.path}?marker=1`, { headers: init.headers });
+      expect(response.headers.getSetCookie()).toEqual(['session=refreshed; Path=/; HttpOnly']);
+      expect(response.headers.get('set-auth-token')).toBe('refreshed');
+    }
+  });
+
+  it('keeps the checkout test-mode marker in both directions on an account host that also serves Checkout', async () => {
+    const { deps } = fixture({ assigned: [{ role: 'main', domainId: 'd-main' }, { role: 'storefront', domainId: 'd-shop' }] });
+    expect(await hostAudience('example.net', null, deps)).toEqual({ account: true, checkout: true });
+    const { send, seen } = harness(deps);
+    const cookie = `${browserCredentials.cookie}; __Host-together_checkout_test=sealed`;
+    for (const path of ['/api/me', API_ROUTES.health.path]) {
+      seen.mockClear();
+      const response = await send('example.net', `${path}?marker=1`, { headers: { ...browserCredentials, cookie } });
+      expect(seen).toHaveBeenCalledWith({ ...browserCredentials, cookie, apiKey: null });
+      expect(response.headers.getSetCookie()).toEqual([
+        'session=refreshed; Path=/; HttpOnly',
+        '__Host-together_checkout_test=sealed; Path=/; HttpOnly; Secure; SameSite=Strict',
+      ]);
+    }
+  });
+
   it('answers checkout routes only on hosts that serve Checkout', async () => {
     const { send } = harness(fixture().deps);
     const path = API_ROUTES.directSalesLinkCheckout.path.replace(':slug', 'offer');

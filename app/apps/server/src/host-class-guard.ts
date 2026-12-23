@@ -35,6 +35,13 @@ const checkoutTestMarkerCookies = (header: string | null): string | null => {
   return kept.length === 0 ? null : kept.join('; ');
 };
 
+const replaceResponseHeaders = (c: Context<AppVars>, headers: Headers): void => {
+  const response = c.res;
+  // Assigning over an existing response merges its Set-Cookie headers back in.
+  c.res = undefined;
+  c.res = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+};
+
 const withoutCredentialHeaders = (c: Context<AppVars>, keepCheckoutTestMarker: boolean): void => {
   const response = c.res;
   if (!hasCredentialResponseHeaders(response)) return;
@@ -42,9 +49,24 @@ const withoutCredentialHeaders = (c: Context<AppVars>, keepCheckoutTestMarker: b
   const markers = keepCheckoutTestMarker ? response.headers.getSetCookie().filter(isCheckoutTestMarker) : [];
   for (const name of CREDENTIAL_RESPONSE_HEADERS) headers.delete(name);
   for (const marker of markers) headers.append('set-cookie', marker);
-  // Assigning over an existing response merges its Set-Cookie headers back in.
-  c.res = undefined;
-  c.res = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  replaceResponseHeaders(c, headers);
+};
+
+const withoutCheckoutTestMarkerCookie = (headers: Headers): void => {
+  const parts = (headers.get('cookie') ?? '').split(';');
+  if (!parts.some(isCheckoutTestMarker)) return;
+  const kept = parts.map((part) => part.trim()).filter((part) => part !== '' && !isCheckoutTestMarker(part));
+  if (kept.length === 0) headers.delete('cookie');
+  else headers.set('cookie', kept.join('; '));
+};
+
+const withoutCheckoutTestMarkerSetCookie = (c: Context<AppVars>): void => {
+  const cookies = c.res.headers.getSetCookie();
+  if (!cookies.some(isCheckoutTestMarker)) return;
+  const headers = new Headers(c.res.headers);
+  headers.delete('set-cookie');
+  for (const cookie of cookies.filter((value) => !isCheckoutTestMarker(value))) headers.append('set-cookie', cookie);
+  replaceResponseHeaders(c, headers);
 };
 
 const strippedRequestHeaders = (hostClass: RouteHostClass): string[] =>
@@ -63,11 +85,17 @@ export const hostClassGuard = (
     await next();
     withoutCredentialHeaders(c, audience.checkout);
   };
+  const serveAccount = async (audience: HostAudience) => {
+    if (audience.checkout) return next();
+    withoutCheckoutTestMarkerCookie(c.req.raw.headers);
+    await next();
+    withoutCheckoutTestMarkerSetCookie(c);
+  };
 
   if (hostClass === 'account' || hostClass === 'checkout') {
     const audience = await audienceOfHost();
     if (hostClass === 'checkout' && !audience.checkout) return notFound(c);
-    if (audience.account) return next();
+    if (audience.account) return serveAccount(audience);
     if (hostClass === 'account') return notFound(c);
     return serveWithoutCredentials(audience);
   }
@@ -75,11 +103,12 @@ export const hostClassGuard = (
   const audienceOrPublic = () => audienceOfHost().catch((): HostAudience => NO_SURFACE);
   if (strippedRequestHeaders(hostClass).some((name) => c.req.raw.headers.has(name))) {
     const audience = await audienceOrPublic();
-    if (audience.account) return next();
+    if (audience.account) return serveAccount(audience);
     return serveWithoutCredentials(audience);
   }
   await next();
   if (!hasCredentialResponseHeaders(c.res)) return;
   const audience = await audienceOrPublic();
   if (!audience.account) withoutCredentialHeaders(c, audience.checkout);
+  else if (!audience.checkout) withoutCheckoutTestMarkerSetCookie(c);
 };

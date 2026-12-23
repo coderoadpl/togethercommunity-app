@@ -4134,6 +4134,16 @@ export interface Messages {
     actions: string;
     rowActions: (input: { email: string }) => string;
   };
+  storefrontSetting: {
+    heading: string;
+    intro: string;
+    builtin: string;
+    external: string;
+    addressLabel: string;
+    addressHint: string;
+    invalid: string;
+    save: string;
+  };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
     heading: string;

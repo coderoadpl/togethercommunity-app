@@ -18,6 +18,7 @@ import type { Clock, CouponRedemptionRepository, CouponRepository, PaymentProvid
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { StockRepository } from '../stock-ports.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { validateSelectionCoupon } from './checkout-coupon.js';
 import { resolveCartPrices, resolveCheckoutReturnAddresses, selectionLineQuantity, withCheckoutShipping, type ShippingCouponDeps, type CheckoutSelection } from './checkout-selection.js';
 import { ensureProductsInStock } from './stock.js';
@@ -29,6 +30,7 @@ interface CartSelectionDeps extends ShippingCouponDeps {
   stock?: StockRepository | undefined;
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
   pickupPoints?: PickupPointDirectory | undefined;
+  surfaceOrigins?: SurfaceOriginDeps | undefined;
 }
 
 const selectCartProducts = async (

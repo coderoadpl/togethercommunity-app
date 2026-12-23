@@ -1489,7 +1489,14 @@
     {
       "idx": 212,
       "version": "7",
-      "when": 1797937610452,
+      "when": 1798018209876,
+      "tag": "0212_tenant_storefront_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1798018209877,
       "tag": "0211_checkout_test_tokens",
       "breakpoints": true
     }

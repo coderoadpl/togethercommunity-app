@@ -1,4 +1,5 @@
 import { CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, type SupportedCurrency, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { workspaceReturnOrigins } from '../checkout-return-origins.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
 import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
@@ -75,6 +76,7 @@ export const createDirectSalesLinkCheckout = async (
   if (checkoutSnapshots === undefined || deps.ids === undefined || clock === undefined) {
     return err(validation('Sales link checkout is not configured'));
   }
+  const workspaceOrigins = input.returnUrl === undefined ? [] : await workspaceReturnOrigins(tenant.id, settings, deps);
   const mode = 'live';
   const configured = await getPaymentConfig(tenant.id, deps, mode);
   if (!configured.ok) return configured;
@@ -91,7 +93,7 @@ export const createDirectSalesLinkCheckout = async (
     query.set('checkout', 'together');
     if (elements) query.set(CHECKOUT_TERMS_PARAM, CHECKOUT_TERMS_ON_PAGE);
     if (input.couponCode !== undefined) query.set('code', normalizeCouponCode(input.couponCode));
-    const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl);
+    const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl, workspaceOrigins);
     if (returnUrl !== undefined && returnUrl !== null) query.set('return', returnUrl);
     return ok({ url: `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}?${query}` });
   }
@@ -119,7 +121,7 @@ export const createDirectSalesLinkCheckout = async (
   const checkoutPath = `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}`;
   const checkoutQuery = `&salesLinkId=${encodeURIComponent(link.id)}${input.currency === undefined ? '' : `&currency=${encodeURIComponent(input.currency)}`}`;
   const couponQuery = coupon.value.kind === 'applied' ? `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode ?? ''))}` : '';
-  let cancelUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl) ?? `${checkoutPath}?status=cancelled${checkoutQuery}${couponQuery}`;
+  let cancelUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl, workspaceOrigins) ?? `${checkoutPath}?status=cancelled${checkoutQuery}${couponQuery}`;
   if (fields !== undefined) {
     const attributedUrl = new URL(cancelUrl);
     attributionToSearchParams(fields).forEach((value, key) => attributedUrl.searchParams.set(key, value));

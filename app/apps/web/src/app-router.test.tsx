@@ -23,9 +23,9 @@ const documentPath = (fullPath: string): string =>
 const routedPaths = (surfaces: HostSurfaces): string[] =>
   [...new Set(Object.values(createAppRouter(surfaces).routesByPath).map((route) => documentPath(route.fullPath)))].sort();
 
-const tableServes = (surfaces: readonly SurfaceKey[], path: string, storefrontMode: StorefrontMode): boolean => {
-  const { kind } = decideSurfacePath({ path, surfaces, storefrontMode });
-  return kind === 'serve' || kind === 'home';
+const tableKeepsOnHost = (surfaces: readonly SurfaceKey[], path: string, storefrontMode: StorefrontMode): boolean => {
+  const decision = decideSurfacePath({ path, surfaces, storefrontMode });
+  return decision.kind === 'serve' || decision.kind === 'home' || (decision.kind === 'redirect' && surfaces.includes(decision.surface));
 };
 
 const renderAt = (surfaces: HostSurfaces, path: string) => {
@@ -47,12 +47,12 @@ describe('createAppRouter', () => {
   });
 
   it.each(SURFACE_SETS.map((surfaces) => [surfaces.join('+'), surfaces]))(
-    'keeps exactly the routes the shared path table serves on a %s host',
+    'keeps exactly the routes the shared path table keeps on a %s host',
     (_label, surfaces) => {
-      const expected = everyPath.filter((path) => tableServes(surfaces, path, 'off'));
+      const expected = everyPath.filter((path) => tableKeepsOnHost(surfaces, path, 'off'));
 
       expect(routedPaths(surfaces)).toEqual(expected);
-      expect(everyPath.filter((path) => tableServes(surfaces, path, 'builtin'))).toEqual(expected);
+      expect(everyPath.filter((path) => tableKeepsOnHost(surfaces, path, 'builtin'))).toEqual(expected);
     },
   );
 
@@ -84,6 +84,15 @@ describe('createAppRouter', () => {
     expect(router.state.location.pathname).toBe('/checkout/course');
     expect(await screen.findByTestId('route-not-found')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: en.errors.backToStart })).toHaveAttribute('href', '/panel');
+  });
+
+  it('takes the start of a Studio host without the member surface to the panel', async () => {
+    const router = renderAt(['studio'], '/');
+
+    await act(() => router.load());
+
+    expect(router.state.location.pathname).toBe('/panel');
+    expect(screen.queryByTestId('route-not-found')).not.toBeInTheDocument();
   });
 
   it('points the way out of the not-found screen to the start of a member host', async () => {

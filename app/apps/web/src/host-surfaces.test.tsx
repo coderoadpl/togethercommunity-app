@@ -2,7 +2,7 @@ import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import { EVERY_SURFACE, hostServesPath, HostSurfacesContext, isAccountHost, useHostSession, type HostSurfaces } from './host-surfaces.js';
+import { EVERY_SURFACE, hostRootRedirect, hostServesPath, HostSurfacesContext, isAccountHost, useHostSession, type HostSurfaces } from './host-surfaces.js';
 import { renderWithProviders } from './test/render.js';
 import { server } from './test/server.js';
 
@@ -39,6 +39,14 @@ describe('host surfaces', () => {
     expect(isAccountHost(['checkout'])).toBe(false);
     expect(hostServesPath(['checkout'], '/legal/terms')).toBe(true);
     expect(hostServesPath(['checkout'], '/login')).toBe(false);
+  });
+
+  it('sends the start of a host to the panel only when the host serves Studio and not the Member area', () => {
+    expect(hostRootRedirect(['studio'])).toBe('/panel');
+    expect(hostRootRedirect(['studio', 'checkout'])).toBe('/panel');
+    expect(hostRootRedirect(EVERY_SURFACE)).toBeNull();
+    expect(hostRootRedirect(['checkout'])).toBeNull();
+    expect(hostRootRedirect([])).toBeNull();
   });
 
   it('asks for no session on a host that serves neither Studio nor the Member area', async () => {

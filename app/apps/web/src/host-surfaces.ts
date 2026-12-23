@@ -16,6 +16,11 @@ export const hostServesPath = (surfaces: HostSurfaces, path: string): boolean =>
   return kind === 'serve' || kind === 'home';
 };
 
+export const hostRootRedirect = (surfaces: HostSurfaces): string | null => {
+  const decision = decideSurfacePath({ path: '/', surfaces, storefrontMode: 'off' });
+  return decision.kind === 'redirect' && surfaces.includes(decision.surface) ? decision.path : null;
+};
+
 const declaredPath = ({ options }: { options: object }): string =>
   'path' in options && typeof options.path === 'string' ? options.path : '';
 

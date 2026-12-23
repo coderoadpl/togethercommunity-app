@@ -4,6 +4,7 @@ import {
   createRouter,
   lazyRouteComponent,
   Outlet,
+  redirect,
   type RouterHistory,
 } from '@tanstack/react-router';
 import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
@@ -14,7 +15,7 @@ import { LanguageSwitcher } from './components/ui/LanguageSwitcher.js';
 import { validateOrdersSearch } from './features/home/sales/order-filters.js';
 import { validateContactImportSearch, validateSendDetailSearch, validateSendsSearch } from './features/home/marketing/marketing-search.js';
 import { validateLessonSearch } from './features/member/lesson-search.js';
-import { servedRoutes, type HostSurfaces } from './host-surfaces.js';
+import { hostRootRedirect, servedRoutes, type HostSurfaces } from './host-surfaces.js';
 import { useTranslations } from './i18n/index.js';
 import { OAUTH2_CONSENT_PATH, OAUTH2_ERROR_PATH, PLATFORM_SIGN_IN_CLIENTS_PATH, validateLoginSearch } from './lib/auth-return.js';
 import { RouteErrorFallback } from './RouteErrorFallback.js';
@@ -53,6 +54,14 @@ export const createAppRouter = (surfaces: HostSurfaces, options: { history?: Rou
     getParentRoute: () => rootRoute,
     path: '/',
     component: lazyRouteComponent(home, 'HomeRoute'),
+  });
+  const rootRedirect = hostRootRedirect(surfaces);
+  const rootRedirectRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/',
+    beforeLoad: () => {
+      if (rootRedirect !== null) throw redirect({ href: rootRedirect, replace: true });
+    },
   });
   const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -534,6 +543,7 @@ export const createAppRouter = (surfaces: HostSurfaces, options: { history?: Rou
     defaultErrorComponent: RouteErrorFallback,
     defaultNotFoundComponent: RouteNotFound,
     routeTree: rootRoute.addChildren([
+      ...(rootRedirect === null ? [] : [rootRedirectRoute]),
       ...served('', [
         indexRoute,
         publicSurveyRoute,

@@ -12,9 +12,9 @@ export const EU_MEMBER_STATES = [
 
 const euMemberStates: ReadonlySet<string> = new Set(EU_MEMBER_STATES);
 
-export type BuyerRegion = 'PL' | 'EU' | 'NON_EU';
+type BuyerRegion = 'PL' | 'EU' | 'NON_EU';
 
-export const buyerRegion = (country: string): BuyerRegion => {
+const buyerRegion = (country: string): BuyerRegion => {
   if (country === 'PL') return 'PL';
   return euMemberStates.has(country) ? 'EU' : 'NON_EU';
 };
@@ -36,11 +36,10 @@ export const supplyKindOf = (
   return 'electronic_service';
 };
 
-export const VIES_STATUSES = ['not_given', 'valid', 'invalid', 'unavailable', 'requester_error', 'country_mismatch'] as const;
-export const viesStatusSchema = z.enum(VIES_STATUSES);
-export type ViesStatus = z.infer<typeof viesStatusSchema>;
+const VIES_STATUSES = ['not_given', 'valid', 'invalid', 'unavailable', 'requester_error', 'country_mismatch'] as const;
+const viesStatusSchema = z.enum(VIES_STATUSES);
 
-export const lineVatTreatmentSchema = z.discriminatedUnion('kind', [
+const lineVatTreatmentSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('domestic'), vat: invoiceVatTreatmentSchema, procedure: z.literal('WSTO_EE').nullable() }),
   z.object({ kind: z.literal('oss'), country: z.string().length(2), basisPoints: z.number().int().min(0).max(10_000) }),
   z.object({ kind: z.literal('reverse_charge') }),
@@ -50,14 +49,14 @@ export const lineVatTreatmentSchema = z.discriminatedUnion('kind', [
 ]);
 export type LineVatTreatment = z.infer<typeof lineVatTreatmentSchema>;
 
-export const DECISION_ROWS = ['D1', 'E1', 'E2', 'E3', 'E4', 'E5', 'B1', 'B2', 'B3', 'B4', 'N1', 'N2'] as const;
+const DECISION_ROWS = ['D1', 'E1', 'E2', 'E3', 'E4', 'E5', 'B1', 'B2', 'B3', 'B4', 'N1', 'N2'] as const;
 export type DecisionRow = (typeof DECISION_ROWS)[number];
 
-export const CROSS_BORDER_FLAGS = ['export_evidence_required'] as const;
-export const crossBorderFlagSchema = z.enum(CROSS_BORDER_FLAGS);
-export type CrossBorderFlag = z.infer<typeof crossBorderFlagSchema>;
+const CROSS_BORDER_FLAGS = ['export_evidence_required'] as const;
+const crossBorderFlagSchema = z.enum(CROSS_BORDER_FLAGS);
+type CrossBorderFlag = z.infer<typeof crossBorderFlagSchema>;
 
-export const MANUAL_HANDLING_REASONS = [
+const MANUAL_HANDLING_REASONS = [
   'order_lines_missing',
   'billing_country_missing',
   'delivery_country_missing',
@@ -76,19 +75,18 @@ export const MANUAL_HANDLING_REASONS = [
   'product_vat_rate_missing',
   'vies_request_date_mismatch',
 ] as const;
-export const manualHandlingReasonSchema = z.object({
+const manualHandlingReasonSchema = z.object({
   reason: z.enum(MANUAL_HANDLING_REASONS),
   lineIndex: z.number().int().min(0).nullable(),
   country: z.string().regex(/^[A-Z]{2}$/u).nullable(),
 });
 export type ManualHandlingReason = z.infer<typeof manualHandlingReasonSchema>;
-export type ManualHandlingReasonCode = ManualHandlingReason['reason'];
+type ManualHandlingReasonCode = ManualHandlingReason['reason'];
 
-export const ORDER_VAT_DECISION_STATUSES = ['decided', 'manual', 'pending'] as const;
-export type OrderVatDecisionStatus = (typeof ORDER_VAT_DECISION_STATUSES)[number];
+const ORDER_VAT_DECISION_STATUSES = ['decided', 'manual', 'pending'] as const;
 
-export const PENDING_DECISION_REASONS = ['exchange_rate_unavailable', 'earlier_sale_pending'] as const;
-export const pendingDecisionReasonSchema = z.enum(PENDING_DECISION_REASONS);
+const PENDING_DECISION_REASONS = ['exchange_rate_unavailable', 'earlier_sale_pending'] as const;
+const pendingDecisionReasonSchema = z.enum(PENDING_DECISION_REASONS);
 export type PendingDecisionReason = z.infer<typeof pendingDecisionReasonSchema>;
 
 export interface LineDecisionInput {
@@ -156,8 +154,8 @@ export const splitGrossByTreatment = (grossCents: number, treatment: LineVatTrea
   return { netCents: grossCents, vatCents: 0 };
 };
 
-export const LOCATION_EVIDENCE_KINDS = ['billing_address', 'payment_card', 'delivery_address'] as const;
-export const locationEvidenceSchema = z.object({
+const LOCATION_EVIDENCE_KINDS = ['billing_address', 'payment_card', 'delivery_address'] as const;
+const locationEvidenceSchema = z.object({
   kind: z.enum(LOCATION_EVIDENCE_KINDS),
   country: z.string().regex(/^[A-Z]{2}$/u),
 });
@@ -175,7 +173,7 @@ export const evaluateLocationEvidence = (input: {
   return { evidence, manual: input.paymentCountry === input.billingCountry ? null : 'location_evidence_conflict' };
 };
 
-export const viesConsultationSchema = z.object({
+const viesConsultationSchema = z.object({
   status: viesStatusSchema,
   countryCode: z.string().length(2).nullable(),
   vatNumber: z.string().max(14).nullable(),
@@ -206,7 +204,7 @@ const confirmedOnConsultationDay = ({ requestDate, checkedAt }: Pick<ViesConsult
 
 type ViesOutcome = { business: boolean; invalidVatNumber: boolean; manual: ManualHandlingReasonCode | null };
 
-export const viesOutcome = (vies: ViesConsultation, buyerName: string | null): ViesOutcome => {
+const viesOutcome = (vies: ViesConsultation, buyerName: string | null): ViesOutcome => {
   const consumer = { business: false, invalidVatNumber: false, manual: null };
   switch (vies.status) {
     case 'not_given': return consumer;
@@ -222,7 +220,7 @@ export const viesOutcome = (vies: ViesConsultation, buyerName: string | null): V
   }
 };
 
-export const orderVatDecisionLineSchema = z.object({
+const orderVatDecisionLineSchema = z.object({
   index: z.number().int().min(0),
   row: z.enum(DECISION_ROWS),
   supplyKind: z.enum(['electronic_service', 'virtual_education', 'goods']),
@@ -232,7 +230,7 @@ export const orderVatDecisionLineSchema = z.object({
   grossCents: z.number().int(),
   countsTowardThreshold: z.boolean(),
 });
-export type OrderVatDecisionLine = z.infer<typeof orderVatDecisionLineSchema>;
+type OrderVatDecisionLine = z.infer<typeof orderVatDecisionLineSchema>;
 
 export const orderVatDecisionSchema = z.object({
   orderId: z.string().min(1),
@@ -346,7 +344,7 @@ const countsTowardThreshold = (line: OrderDecisionLineInput, facts: ThresholdFac
 const thresholdNetCents = (line: OrderDecisionLineInput): number =>
   line.productVat === null ? line.grossCents : splitGrossByTreatment(line.grossCents, domestic(line.productVat)).netCents;
 
-export const orderThresholdBaseCents = (facts: ThresholdFacts): number =>
+const orderThresholdBaseCents = (facts: ThresholdFacts): number =>
   facts.lines
     .filter((line) => countsTowardThreshold(line, facts))
     .reduce((sum, line) => sum + thresholdNetCents(line), 0);

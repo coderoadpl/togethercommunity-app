@@ -7,7 +7,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -182,7 +182,7 @@ import { unlinkedWorkspaceShippingSources } from '#core/server/testing/shipx-fak
 import { unconfiguredOrganizationStorage, unlinkedWorkspaceStorageSources } from '#core/server/testing/storage-source-fake.js';
 import type { AppError, PublicDmMessage, Result } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
-import type { StorefrontMode } from '#core/domain/surface-path.js';
+import { surfacePathOwner, type StorefrontMode } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
 import type * as coreServer from '#core/server/index.js';
@@ -15735,16 +15735,21 @@ describe('surface document guard', () => {
     permanent: false, locked: false, hitCount: 0, lastHitAt: null, origin: 'import', createdBy: null, createdAt: '1998-07-12T00:00:00.000Z',
   });
 
+  const withoutSalesLinks: SalesLinkRepository = {
+    list: async () => [], findById: async () => null, findBySlug: async () => null, save: async (_, next) => ok(next), delete: async () => ok(undefined),
+  };
   const guardedApp = (input: {
     assignments?: Array<SurfaceAssignment & { tenantId: string }>;
     storefrontMode?: StorefrontMode;
     storefrontDocuments?: StorefrontDocumentRenderer;
     rows?: TenantRedirect[];
     singleTenantMode?: boolean;
+    domains?: TenantDomain[];
+    failingAssignments?: boolean;
   } = {}, build: typeof buildApp = buildApp) => {
     const base = deps({
       ...(input.singleTenantMode === true ? { tenants: [acme], singleTenantMode: true } : {}),
-      domains: surfaceDomains,
+      domains: input.domains ?? surfaceDomains,
       surfaceAssignments: input.assignments ?? assigned,
     });
     const rows = input.rows ?? [];
@@ -15752,11 +15757,18 @@ describe('surface document guard', () => {
     const surfaceOrigins: AppDeps['surfaceOrigins'] = {
       ...base.surfaceOrigins,
       tenantDomains: { listByTenant: async (tenantId) => { surfaceReads.domains += 1; return base.surfaceOrigins.tenantDomains.listByTenant(tenantId); } },
-      surfaceAssignments: { listByTenant: async (tenantId) => { surfaceReads.assignments += 1; return base.surfaceOrigins.surfaceAssignments.listByTenant(tenantId); } },
+      surfaceAssignments: {
+        listByTenant: async (tenantId) => {
+          surfaceReads.assignments += 1;
+          if (input.failingAssignments === true) throw new Error('Assignment lookup failed');
+          return base.surfaceOrigins.surfaceAssignments.listByTenant(tenantId);
+        },
+      },
     };
     const app = build({
       ...base,
       surfaceOrigins,
+      salesLinkManagement: { salesLinks: withoutSalesLinks, products: base.products, prices: base.prices, tenants: base.tenants, clock: base.clock, ids: base.ids },
       storefrontMode: input.storefrontMode ?? base.storefrontMode,
       ...(input.storefrontDocuments === undefined ? {} : { storefrontDocuments: input.storefrontDocuments }),
       redirects: {
@@ -15827,7 +15839,7 @@ describe('surface document guard', () => {
       .map((path): [string, Record<HostKind, Expected>] => [path, everyHost(404)]),
     ...['/checkout/product-1?status=cancelled', `${HOSTED_CART_PATH}?utm_source=mail`, '/offer/bundle?status=success', '/offer/bundle?checkout=together&status=cancelled']
       .map((path): [string, Record<HostKind, Expected>] => [path, checkoutPath(path)]),
-    ['/offer/bundle?utm_source=mail', { ...everyHost(`${checkoutOrigin}/offer/bundle?utm_source=mail`), pay: 500 }],
+    ['/offer/bundle?utm_source=mail', { ...checkoutPath('/offer/bundle?utm_source=mail'), pay: 404 }],
     ...everyHostAnswers.map(([path, expected]): [string, Record<HostKind, Expected>] => [path, everyHost(expected)]),
   ];
 
@@ -16013,7 +16025,7 @@ describe('surface document guard', () => {
     expect((await get(withoutSeam, hosts.shop, '/p/one')).status).toBe(404);
   });
 
-  const webDocumentPaths = (): string[] => {
+  const webRoutePaths = (): string[] => {
     const source = readWebRouteSource();
     const constants = new Map<string, string>([
       ['HOSTED_CART_PATH', HOSTED_CART_PATH],
@@ -16037,12 +16049,32 @@ describe('surface document guard', () => {
       const segment = route.path.replaceAll(/^\/|\/$/gu, '');
       return segment === '' ? prefix : `${prefix}/${segment}`;
     };
-    return [...new Set([...routes.keys()].map((name) => fullPath(name) || '/'))]
-      .map((path) => path.replaceAll(/\$\w+/gu, 'sample'));
+    return [...new Set([...routes.keys()].map((name) => fullPath(name) || '/'))];
   };
-  const serverDocumentPaths = (): string[] => collectRuntimeRoutes()
+  const serverRoutePaths = (): string[] => collectRuntimeRoutes()
     .filter((route) => route.method === 'GET' && !route.path.startsWith('/api/') && !route.path.includes('*'))
-    .map((route) => route.path.replaceAll(/:[^/]+/gu, 'sample'));
+    .map((route) => route.path);
+  const withSampleParameters = (path: string) => path.replaceAll(/[$:]\w+/gu, 'sample');
+  const webDocumentPaths = (): string[] => webRoutePaths().map(withSampleParameters);
+  const serverDocumentPaths = (): string[] => serverRoutePaths().map(withSampleParameters);
+  const TABLE_PATHS_WITHOUT_ROUTE = ['/shop', '/p/one', '/cart', '/brand.css', '/assets/app.js', '/favicon.ico', '/color-scheme.js',
+    '/link/guide', '/courses/javascript', '/unknown/page'];
+  const routePattern = (path: string) => new RegExp(`^${path.split('/')
+    .map((segment) => /^[$:]/u.test(segment) ? '[^/]+' : segment.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
+    .join('/')}$`, 'iu');
+
+  it('gives every web and server document route a surface owner', () => {
+    const paths = [...webDocumentPaths(), ...serverDocumentPaths()];
+
+    expect(paths.filter((path) => surfacePathOwner(path) === 'unknown')).toEqual([]);
+  });
+
+  it('names in the path table only paths a router has, apart from the listed paths without a route', () => {
+    const patterns = [...webRoutePaths(), ...serverRoutePaths()].map(routePattern);
+    const tablePaths = [...new Set(pathTable.map(([path]) => new URL(path, 'http://localhost').pathname))];
+
+    expect(tablePaths.filter((path) => !patterns.some((pattern) => pattern.test(path)))).toEqual(TABLE_PATHS_WITHOUT_ROUTE);
+  });
 
   it.each([
     ['multi-workspace mode', false, Object.values(hosts)],
@@ -16062,6 +16094,73 @@ describe('surface document guard', () => {
         }
       }
     }
+  });
+
+  it('marks the redirects and 404s of the surface rule as not storable', async () => {
+    const { app } = guardedApp();
+    const reference = guardedApp({}, buildUnguardedApp).app;
+    const answers = [[hosts.main, '/panel', 302], [hosts.pay, '/my/products', 302], [hosts.shop, '/panel', 404], [hosts.main, '/shop', 404],
+      [hosts.shop, '/panel/..%2Flegal', 404]] as const;
+    for (const [host, path, status] of answers) {
+      const response = await get(app, host, path);
+
+      expect(response.status, `${host} ${path}`).toBe(status);
+      expect(response.headers.get('cache-control'), `${host} ${path}`).toBe('no-store');
+      expect(response.headers.get('vary'), `${host} ${path}`).toBeNull();
+    }
+    expect((await answerOf(await get(app, hosts.studio, '/panel')))).toEqual(await answerOf(await get(reference, hosts.studio, '/panel')));
+  });
+
+  it('answers 500 for the documents that reach the surface rule when reading the assignments fails, also without assignments', async () => {
+    const failing = guardedApp({ assignments: [], failingAssignments: true }).app;
+    const reference = guardedApp({ assignments: [] }, buildUnguardedApp).app;
+    const failed: string[] = [];
+    for (const [path] of pathTable) {
+      const answer = await answerOf(await get(failing, hosts.main, path));
+      if (answer.status === 500) failed.push(path);
+      else expect(answer, path).toEqual(await answerOf(await get(reference, hosts.main, path)));
+    }
+
+    expect(pathTable.map(([path]) => path).filter((path) => !failed.includes(path))).toEqual(['/assets/app.js', '/favicon.ico',
+      '/color-scheme.js', '/legal/terms', '/legal/terms/v/1', '/marketing/forms/newsletter', '/marketing/confirm/token', '/u/token',
+      '/link/guide', '/robots.txt', '/sitemap.xml', '/manifest.webmanifest', '/.well-known/together-domain-check']);
+  });
+
+  it('derives the surfaces and redirect targets of a host from the workspace that owns it only', async () => {
+    const otherDomains = [
+      tenantDomainFixture({ id: 'd-other-main', tenantId: globex.id, domain: 'example.com', verified: true }),
+      tenantDomainFixture({ id: 'd-other-pay', tenantId: globex.id, domain: 'pay.example.com', verified: true }),
+    ];
+    const domains = [...surfaceDomains, ...otherDomains];
+    const paths = ['/', '/panel', '/my/products', '/login', '/checkout/product-1', '/offer/bundle?status=success'];
+    const withoutOwnAssignments = guardedApp({ domains }).app;
+    for (const host of ['example.com', 'pay.example.com']) {
+      for (const path of paths) {
+        const response = await get(withoutOwnAssignments, host, path);
+
+        expect(response.status, `${host} ${path}`).toBe(200);
+        expect(response.headers.get('location'), `${host} ${path}`).toBeNull();
+      }
+    }
+    const withOwnAssignments = guardedApp({ domains, assignments: [...assigned,
+      { tenantId: globex.id, role: 'main', domainId: 'd-other-main' }, { tenantId: globex.id, role: 'checkout', domainId: 'd-other-pay' }] }).app;
+    const answers = await Promise.all([
+      ['example.com', '/panel'], ['example.com', '/checkout/product-1'], ['pay.example.com', '/'], ['pay.example.com', '/panel'],
+      ['pay.example.com', '/my/products'], [hosts.main, '/checkout/product-1'], [hosts.pay, '/my/products'],
+    ].map(async ([host = '', path = '']) => {
+      const response = await get(withOwnAssignments, host, path);
+      return [host, path, response.status, response.headers.get('location')];
+    }));
+
+    expect(answers).toEqual([
+      ['example.com', '/panel', 200, null],
+      ['example.com', '/checkout/product-1', 302, 'https://pay.example.com/checkout/product-1'],
+      ['pay.example.com', '/', 302, 'https://example.com/'],
+      ['pay.example.com', '/panel', 404, null],
+      ['pay.example.com', '/my/products', 302, 'https://example.com/my/products'],
+      [hosts.main, '/checkout/product-1', 302, `${checkoutOrigin}/checkout/product-1`],
+      [hosts.pay, '/my/products', 302, `${memberOrigin}/my/products`],
+    ]);
   });
 
   it('reads the surface assignments once per workspace and resolves the workspace once per document request', async () => {

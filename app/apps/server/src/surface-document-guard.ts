@@ -15,16 +15,10 @@ export const surfaceDocumentResponse = async (
 ): Promise<Response | null> => {
   const url = new URL(c.req.url);
   const answer = await answerSurfaceDocument(resolved, `${url.pathname}${url.search}`, deps);
-  switch (answer.kind) {
-    case 'serve':
-      return null;
-    case 'not_found':
-      return c.notFound();
-    case 'redirect':
-      return c.redirect(answer.location, answer.status);
-    case 'storefront':
-      return deps.storefrontDocuments === undefined
-        ? c.notFound()
-        : deps.storefrontDocuments({ tenant: resolved.tenant, document: answer.document, url });
+  if (answer.kind === 'serve') return null;
+  if (answer.kind === 'storefront' && deps.storefrontDocuments !== undefined) {
+    return deps.storefrontDocuments({ tenant: resolved.tenant, document: answer.document, url });
   }
+  c.header('cache-control', 'no-store');
+  return answer.kind === 'redirect' ? c.redirect(answer.location, answer.status) : c.notFound();
 };

@@ -37,9 +37,7 @@ export const answerSurfaceDocument = async (
       return decision;
     case 'redirect': {
       const origin = await resolveSurfaceOrigin(resolved.tenant, decision.surface, deps.surfaceOrigins);
-      const location = `${origin}${decision.path}`;
-      if (!decision.path.startsWith('/') || new URL(location).origin !== origin) return { kind: 'not_found' };
-      return { kind: 'redirect', status: decision.status, location };
+      return { kind: 'redirect', status: decision.status, location: `${origin}${decision.path}` };
     }
   }
 };

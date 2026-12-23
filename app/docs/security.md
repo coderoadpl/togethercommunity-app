@@ -72,14 +72,19 @@ Deleting them from another address is tracked in
 [backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
 
 A custom domain serves only the surfaces assigned to it, as listed in
-[Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). A public
-host, one that serves neither Studio nor the Member area, answers `/panel` and
-every path below it with `404` and no `Location` header, so a shop address
-never reveals or links to the Studio address. A document on a host that does
-not serve it is redirected only to an origin resolved from the workspace's own
-surface assignments, with the request path appended; the path never chooses the
-redirect host. This covers documents only: API routes answer as before on every
-host of the workspace.
+[Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). When the
+request reaches the server, a public host, one that serves neither Studio nor
+the Member area, answers `/panel` and paths below it, including encoded and
+mixed-case forms, with `404` and no `Location` header, so the answer does not
+reveal or link to the Studio address. On legacy Vercel deployments only the
+paths that `app/vercel.json` forwards reach the server; for other paths, `/panel`
+among them, the web app answers there instead of this rule. A path in which a
+decoded `%2F` or `%5C` produces a `..` segment answers `404` on every host. A
+document on a host that does not
+serve it is redirected only to an origin resolved from the workspace's own
+surface assignments, with the request path appended to that origin. These
+redirects and `404` answers carry `Cache-Control: no-store`. API routes are
+outside this rule.
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link

@@ -274,8 +274,9 @@ serve every surface that has no override host. A workspace without assignments
 serves every surface on each of its hosts, so its current web and server
 document routes keep their previous answers, with three exceptions: `/shop`,
 `/p/*`, `/cart` and `/brand.css` answer `404`; a path in which a decoded `%2F`
-or `%5C` produces a `..` segment answers `404`; and a document request answers
-`500` when reading the surface assignments fails.
+or `%5C` produces a `..` segment answers `404`; and when reading the surface
+assignments fails, the documents that reach this rule answer `500`, as described
+below.
 
 The server answers each document request (`/api/*` excluded) by the path owner
 and the surfaces the request host serves:
@@ -295,26 +296,45 @@ and the surfaces the request host serves:
 
 Redirects are temporary (`302`) because assignments can change, and they keep
 the path and query string unchanged. The target origin comes from the
-workspace's surface assignments only: the path is appended to that origin and
-never chooses the host, so a request path that starts with `//`, a backslash or
-an encoded form of either still redirects to the surface origin.
+workspace's surface assignments only: the path is appended to that origin, so a
+request path that starts with `//`, a backslash or an encoded form of either
+still redirects to the surface origin. A path in which a decoded `%2F` or `%5C`
+produces a `..` segment, such as `/panel/..%2Flegal`, answers `404` without a
+redirect on every host, because the web app routes it by its first segment while
+the decoded path names another surface. The redirects and `404` answers of this
+rule carry `Cache-Control: no-store` and no `Vary` header, so caches are told
+not to keep an answer that a later assignment change replaces.
 
 Static files, `/assets/*`, `/legal/*`, `/marketing/*`, `/u/*`, `/link/*`,
 `/courses/*`, `/robots.txt`, `/sitemap.xml`, `/manifest.webmanifest`,
 `/.well-known/*` and paths that belong to no surface answer on every host as
-before. A file path under a surface prefix, such as `/panel/app.js` or
-`/p/photo.png`, follows the row of its surface. Stored redirect rows (see below) answer first, on every host, including
-rows whose source path lies under a surface prefix such as `/panel/`, `/my/`,
-`/shop`, `/p/` or `/cart`.
+an app without this rule answers them while the assignment lookup works. A file
+path under a surface prefix, such as `/panel/app.js` or `/p/photo.png`, follows
+the row of its surface. Stored redirect rows (see below) answer first, on every
+host, including rows whose source path lies under a surface prefix such as
+`/panel/`, `/my/`, `/shop`, `/p/` or `/cart`.
+
+When reading the surface assignments fails, the server answers `500` for every
+request that reaches this rule, also on a workspace without assignments: `/`,
+the surface paths in the table, `/courses/*` and paths that belong to no
+surface. Files under `/assets/`, files at the root that belong to no surface
+(such as `/favicon.ico`, `/robots.txt`, `/sitemap.xml` and
+`/manifest.webmanifest`), `/legal/*`, `/marketing/*`, `/u/*`, `/link/*` and
+`/.well-known/*` keep their answers, because the server answers them without
+this rule. This is deliberate: answering a document without knowing the
+assignments could serve Studio on a public host.
 
 The checkout documents carry the content security policy that `app/CLAUDE.md`
 decides for them, on a separate Checkout host and on a shared host alike.
 
 The server reads the surface assignments through the per-process resolver cache,
 which holds a workspace's assignments and verified domains for up to 60 seconds,
-so a change becomes visible within that time. A domain verified within that
-window keeps its previous answers until the cache refreshes. With the built-in
-storefront on, the catalogue, product, cart and storefront offer documents are
+so a change becomes visible within that time. The process that writes a change
+drops its own cache entry; every other server process can keep answering from
+the previous assignments for up to 60 seconds, so during that window two
+processes can redirect the same path in opposite directions. A domain verified
+within that window keeps its previous answers until the cache refreshes. With
+the built-in storefront on, the catalogue, product, cart and storefront offer documents are
 rendered by the storefront document seam of the server composition; the
 composition keeps the storefront off for now.
 

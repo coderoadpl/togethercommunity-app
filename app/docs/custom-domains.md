@@ -167,6 +167,22 @@ workspace without surface assignments has no public host. Host classes follow
 the 60-second surface cache above. [API host classes](security.md#api-host-classes)
 describes the classes, the credentials and the failure behaviour.
 
+## Origins on account hosts
+
+An account host is a verified custom domain that serves Studio or the Member
+area. A signed-in request is accepted only from the platform origins, the
+workspace's platform subdomain and the workspace's account hosts. The origin of
+a public host of the same workspace, such as the Storefront or Checkout
+address, is refused, also when the two are sibling subdomains of one domain
+that the browser treats as the same site. Sign-in and passkeys on a custom
+domain follow the same rule: only an account host trusts its own origin and
+gets its own passkey relying party. Session cookies stay host-only on every
+custom domain. A workspace without surface assignments treats every verified
+domain as an account host. After an assignment change, another server process
+can keep the previous answer for up to 60 seconds.
+[Account host origins](security.md#account-host-origins) gives the exact rule
+and its limits.
+
 ## DNS mode on a self-hosted edge
 
 1. In **Settings → Addresses**, add your hostname, for example
@@ -274,8 +290,8 @@ A custom domain is a separate credential world:
   other address the browser finds no passkey and the sign-in page says that a
   passkey added on a workspace's own domain works only there. Passkeys added before
   this rule recorded their relying party stay usable and are bound at their
-  next sign-in. A domain that is pending, failing or belongs to an inactive
-  workspace offers no passkey ceremony at all;
+  next sign-in. A domain that is pending, failing, a public host or belongs
+  to an inactive workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.

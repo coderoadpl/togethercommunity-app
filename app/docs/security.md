@@ -21,15 +21,18 @@ The relying party of a passkey request comes from the host of the request
 being served, never from a client value. The platform host and hosts one label
 under the base domain get the shared base-domain relying party by the
 base-domain rule. Any other host gets a relying party only when the workspace
-domain lookup resolves it to a verified custom domain of an active workspace;
-that domain is then its own relying party. The server caches the lookup result
-per host for up to five seconds, so removing a domain or suspending its
-workspace reaches passkey requests within that window. A ceremony on a custom
-domain also needs that domain's own origin in the trusted-origin list, which
-the server caches separately for up to 60 seconds, so a newly verified domain
-can stay unavailable for passkeys for up to a minute. Any
-other host — a pending or failing domain, a domain of an inactive workspace, a
-deeper subdomain or an unrelated host — gets no relying party: the passkey
+domain lookup resolves it to a verified custom domain of an active workspace
+and that domain is an account host, one that serves Studio or the Member area
+(see [Surface assignments](custom-domains.md#surface-assignments)); that domain
+is then its own relying party. The domain lookup runs on each passkey request,
+so removing a domain or suspending its workspace reaches passkey requests at
+once. Whether the domain serves an account surface comes from the per-process
+surface cache described under [Account host origins](#account-host-origins).
+A ceremony on a custom domain also needs that domain's own origin in the
+trusted-origin list, which reads the same cache. Any
+other host — a pending or failing domain, a public host, a domain of an
+inactive workspace, a deeper subdomain or an unrelated host — gets no relying
+party: the passkey
 registration and sign-in ceremonies and the passkey list answer `403` with
 `PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
 a relying party; they act on one of the signed-in member's own passkeys by its
@@ -190,10 +193,9 @@ exemption and no exemption based on a credential-shaped header alone.
 
 For cookie-authorized operations, `Origin` must be an exact HTTP(S) origin from
 the request target's trust set: the configured application/platform origin,
-the target tenant's generated subdomain, and all its currently verified custom
-domains, including canonical and noncanonical aliases. Scheme and effective port
-matter. Domain verification is read on each decision, without a stale allowlist
-cache. Host routing takes precedence over `X-Tenant`; an unknown host cannot
+the target tenant's generated subdomain, and its verified custom domains that
+are account hosts (see [Account host origins](#account-host-origins)). Scheme
+and effective port matter. Host routing takes precedence over `X-Tenant`; an unknown host cannot
 become trusted by supplying that header. Account/authentication endpoints on the
 platform host do not expand their trust set using a tenant header. A configured
 application, platform or deployment authentication host that does not resolve to
@@ -232,9 +234,10 @@ Better Auth browser mutations, including sign-in, password recovery, passkeys an
 two-factor challenges, remain protected even when a bearer header is supplied.
 CLI authentication POSTs already send their canonical API Origin, including
 provisional two-factor cookie requests. Better Auth's own CSRF and callback
-validation remain enabled; its broad trusted-origins list is not the tenant trust
-set. Safe OAuth/magic-link GET callbacks retain their protocol validation. A new
-POST callback needs an individually reviewed protocol exception, not a wildcard.
+validation remain enabled; its trusted-origins list, which keeps the configured
+base-domain wildcards, is not the tenant trust set. Safe OAuth/magic-link GET
+callbacks retain their protocol validation. A new POST callback needs an
+individually reviewed protocol exception, not a wildcard.
 
 Guest checkout and survey submissions that carry no credentials, or credentials
 that resolve to no signed-in user, pass the guard from any origin, including a
@@ -258,6 +261,52 @@ act with the cookie while the page is open, but apart from the remaining gaps
 listed in [Session tokens and browsers](#session-tokens-and-browsers) it cannot
 read the session token from auth responses or take a stored Google ID token to
 mint a new session.
+
+### Account host origins
+
+An **account host** of a workspace is a verified custom domain whose surface set
+contains Studio or the Member area; a public host (see
+[API host classes](#api-host-classes)) is not one. In a workspace without
+surface assignments every verified custom domain is an account host, as before
+surface assignments existed. A pending domain, a domain of another workspace and
+an unregistered sibling subdomain are never account hosts, even when the
+browser treats them as the same site.
+
+The request origin check above, the sign-in library's trusted origins and the
+passkey host check all read the account hosts from the one per-process surface
+cache that the host-class guard uses:
+
+- The trust set of the request origin check contains the platform origins, the
+  workspace's generated subdomain and its account hosts. It refuses the origin
+  of a public host of the same workspace, including a checkout return origin,
+  of a sibling subdomain that is not an account host, of another workspace's
+  domain and of a pending domain. The same trust set applies to every
+  origin-checked route class (`account`, `checkout` and `any`): a public host
+  is never in it, so a request that needs an allowed origin and targets a public
+  host is refused. On a public host the host-class guard has already removed
+  the cookie, so guest checkout passes as a request without credentials.
+- The trusted origins of the sign-in library are computed for each request from
+  the request host: the configured origins and the account hosts of the
+  workspace that host resolves to; a host that resolves to no workspace gets
+  the configured origins only, and `X-Tenant` does not change the result.
+  Without a request (server-side calls) the list is the configured origins.
+- A custom domain gets a passkey relying party only when it is an account host.
+
+When the surface lookup fails, each of the three refuses: the request ends in
+`500` through the error seam, no origin is added, and the next request reads
+again. Session cookies stay host-only on every custom domain (no `Domain`
+attribute); that decision reads only whether the host is a verified custom
+domain, through a five-second per-host lookup cache, and does not depend on
+surface assignments.
+
+Stated limits: the surface cache keeps a workspace's verified domains and
+assignments for up to 60 seconds per process. The process that commits a
+verification, a removal or an assignment change clears its entry at once;
+another process keeps accepting the origin of a removed domain, or of a host
+that has just become public, on the workspace's other hosts for up to 60
+seconds, and treats a domain verified in another process as no account host
+for up to 60 seconds. A direct database change outside the application has the
+same window in every process.
 
 ## API host classes
 

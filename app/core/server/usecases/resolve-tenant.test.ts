@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Tenant, TenantDomain } from '#core/domain/index.js';
+import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 
 import type { TenantRepository } from '../ports.js';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture, tenantDomainRepositoryStub } from '../testing/tenant-domain-fakes.js';
@@ -438,20 +439,43 @@ describe('authLinkBaseUrl', () => {
 describe('servesCustomAccountHost', () => {
   const domains = [
     tenantDomainFixture({ id: 'domain-verified', tenantId: acme.id, domain: 'learn.example.com', verified: true }),
+    tenantDomainFixture({ id: 'domain-other', tenantId: acme.id, domain: 'studio.example.com', verified: true }),
     tenantDomainFixture({ id: 'domain-pending', tenantId: acme.id, domain: 'pending.example.com' }),
     tenantDomainFixture({ id: 'domain-suspended', tenantId: 't-suspended', domain: 'paused.example.com', verified: true }),
     tenantDomainFixture({ id: 'domain-subdomain', tenantId: acme.id, domain: 'acme.localhost', kind: 'subdomain', verified: true }),
   ];
-  const deps = {
-    tenantDomains: createInMemoryTenantDomainRepository(domains),
+  const tenantDomains = createInMemoryTenantDomainRepository(domains);
+  const routing = { appBaseUrl: 'http://localhost:48730', baseDomain: 'localhost', singleTenantMode: false };
+  const withAssignments = (assignments: SurfaceAssignment[]) => ({
+    tenantDomains,
     tenants: fakeTenants([acme, { ...globex, id: 't-suspended', slug: 'paused', status: 'suspended' }]),
     baseDomain: 'localhost',
     platformHost: 'start.localhost',
     singleTenantMode: false,
-  };
+    surfaceOrigins: { ...routing, tenantDomains, surfaceAssignments: { listByTenant: async () => assignments } },
+  });
+  const deps = withAssignments([]);
 
   it.each([
-    ['a verified custom domain of an active workspace', 'learn.example.com', true],
+    ['an account override', [{ role: 'studio', domainId: 'domain-verified' }], true],
+    ['a public override', [{ role: 'storefront', domainId: 'domain-verified' }], false],
+    ['a main domain whose account surfaces are overridden elsewhere', [
+      { role: 'main', domainId: 'domain-verified' },
+      { role: 'studio', domainId: 'domain-other' },
+      { role: 'member', domainId: 'domain-other' },
+    ], false],
+  ] satisfies [string, SurfaceAssignment[], boolean][])('answers a verified custom domain that is %s with %s', async (_case, assignments, expected) => {
+    await expect(servesCustomAccountHost('learn.example.com', withAssignments(assignments))).resolves.toBe(expected);
+  });
+
+  it('rejects when the assignment lookup fails', async () => {
+    const failing = withAssignments([]);
+    failing.surfaceOrigins = { ...failing.surfaceOrigins, surfaceAssignments: { listByTenant: async () => { throw new Error('assignment lookup failed'); } } };
+    await expect(servesCustomAccountHost('learn.example.com', failing)).rejects.toThrow('assignment lookup failed');
+  });
+
+  it.each([
+    ['a verified custom domain of an active workspace without assignments', 'learn.example.com', true],
     ['a pending custom domain', 'pending.example.com', false],
     ['a verified custom domain of a suspended workspace', 'paused.example.com', false],
     ['a verified subdomain record', 'acme.localhost', false],

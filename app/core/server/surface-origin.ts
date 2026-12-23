@@ -1,5 +1,6 @@
 import type { TenantDomain } from '#core/domain/index.js';
 import {
+  surfaceHostClass,
   surfaceKeySchema,
   type SurfaceAssignment,
   type SurfaceKey,
@@ -115,6 +116,15 @@ const hostname = (host: string): string | null => {
   }
 };
 
+const servedSurfaces = (state: SurfaceState, platformHost: string, hostName: string): SurfaceKey[] => {
+  if (hostName !== platformHost && !state.domains.has(hostName)) return [];
+  const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
+  const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
+  return inherits
+    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
+    : overrides;
+};
+
 export const surfacesServedBy = async (
   tenant: SurfaceTenant,
   host: string,
@@ -123,13 +133,13 @@ export const surfacesServedBy = async (
   const hostName = hostname(host);
   if (hostName === null) return [];
   const state = await cachedSurfaceState(tenant.id, deps);
+  return servedSurfaces(state, new URL(platformOrigin(tenant, deps)).hostname, hostName);
+};
+
+export const accountCustomHostsOf = async (tenant: SurfaceTenant, deps: SurfaceOriginDeps): Promise<string[]> => {
+  const state = await cachedSurfaceState(tenant.id, deps);
   const platformHost = new URL(platformOrigin(tenant, deps)).hostname;
-  if (hostName !== platformHost && !state.domains.has(hostName)) return [];
-  const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
-  const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
-  return inherits
-    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
-    : overrides;
+  return [...state.domains].filter((domain) => surfaceHostClass(servedSurfaces(state, platformHost, domain)) === 'account');
 };
 
 export const createSurfaceOriginResolver = (deps: SurfaceOriginDeps) => ({

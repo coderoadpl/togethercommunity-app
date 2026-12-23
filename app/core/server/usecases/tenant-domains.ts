@@ -378,6 +378,8 @@ const claimDomain = async (
   return inserted === null ? err(appError('conflict', DOMAIN_UNAVAILABLE)) : ok(inserted);
 };
 
+const errorText = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
+
 /**
  * A lost or failed commit can leave the host attached with no row, and the lock it held is
  * gone with the transaction, so only a fresh lock and a fresh read may decide the detach.
@@ -388,7 +390,7 @@ const detachUnclaimedHost = async (deps: TenantDomainDeps, domain: string): Prom
       ? deps.provisioner.remove(domain, { signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS) })
       : ok(undefined),
   ).catch((cause: unknown) => ({
-    value: err(appError('internal', cause instanceof Error ? cause.message : String(cause))),
+    value: err(appError('internal', errorText(cause))),
   }));
   const failure = reconciled === null ? 'the host stayed locked'
     : reconciled.value.ok ? null : reconciled.value.error.message;
@@ -665,6 +667,7 @@ const detachAndRemove = async (
   domains: TenantDomainRepository,
   deps: TenantDomainDeps,
   row: TenantDomain,
+  onDetached: () => void,
 ): Promise<Result<DomainRemoval, AppError>> => {
   if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return ok('no-longer-connected');
   if (attachesAtProvider(row, deps)) {
@@ -672,8 +675,21 @@ const detachAndRemove = async (
       signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
     });
     if (!removed.ok) return removed;
+    onDetached();
   }
   return ok(await domains.remove(row.tenantId, row.id) ? 'removed' : 'no-longer-connected');
+};
+
+const removeUnderHostLock = async (deps: TenantDomainDeps, row: TenantDomain) => {
+  let detached = false;
+  try {
+    return await withHostLockForAttachment(
+      deps, row.domain, (domains) => detachAndRemove(domains, deps, row, () => { detached = true; }),
+    );
+  } catch (cause) {
+    if (detached) deps.logger?.warn(`[tenant-domain] unremoved-after-detach domain=${row.domain} error=${errorText(cause)}`);
+    throw cause;
+  }
 };
 
 export interface TenantDomainRemoval {
@@ -691,9 +707,7 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound(DOMAIN_NOT_CONNECTED));
-  const removal = await withHostLockForAttachment(
-    deps, row.domain, (domains) => detachAndRemove(domains, deps, row),
-  );
+  const removal = await removeUnderHostLock(deps, row);
   if (removal === null) return err(appError('conflict', DOMAIN_BUSY));
   if (!removal.value.ok) return removal.value;
   if (removal.value.value === 'no-longer-connected') return err(notFound(DOMAIN_NOT_CONNECTED));

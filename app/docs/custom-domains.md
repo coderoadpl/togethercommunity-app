@@ -395,10 +395,26 @@ succeeded:
   `SELECT tenant_id, verified FROM tenant_domains WHERE domain = '<name>'`;
   when it returns nothing, the operator removes the name from the project's
   domains in the hosting provider, and otherwise leaves the attachment.
-- **Removal:** the host is detached but the row stays, possibly verified.
-  Studio still lists it; a pending row shows the provider's error on its next
-  check, and a verified row, which is never checked again, no longer routes
-  through the provider. Removing it again finishes the removal.
+- **Removal:** the host is detached but the row stays, possibly verified, and
+  no `domain_removed` event is written. The server logs
+  `[tenant-domain] unremoved-after-detach domain=<name> error=<reason>`; a
+  removal whose detach failed or that made no provider call logs no such line.
+  Studio still lists the row; a pending row shows the provider's error on its
+  next check, and a verified row, which is never checked again, no longer
+  routes through the provider but stays a trusted sign-in origin of its
+  workspace until the row is removed. For each such name the operator checks
+  what is left:
+
+  ```sql
+  SELECT tenant_id, kind, verified, provider, created_at FROM tenant_domains WHERE domain = '<name>';
+  SELECT at, tenant_id, kind, detail FROM tenant_domain_events WHERE domain = '<name>' ORDER BY at DESC;
+  ```
+
+  When a row is still there, the workspace removes the domain again in Studio,
+  which finishes the removal, or the operator deletes the row with the release
+  statement above, dropping its `verified = false` condition for a verified row
+  and recording the detail `operator removal after detach` on its
+  `domain_removed` event.
 - **Expiry:** the row stays expired with its host already detached. The next
   run detaches again, which the provider accepts for a missing name, and
   deletes the row.

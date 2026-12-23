@@ -1092,6 +1092,66 @@ describe('removeTenantDomain', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'integration_unavailable' } });
     expect(rows).toHaveLength(1);
   });
+
+  const committingThenFailing = (rows: TenantDomain[]) => {
+    const base = createInMemoryTenantDomainRepository(rows);
+    return tenantDomainRepositoryStub({
+      withHostLock: async (host, waitMs, work) => {
+        await base.withHostLock(host, waitMs, work);
+        throw new Error('commit failed');
+      },
+    }, base);
+  };
+
+  it('logs a detached host whose row could not be deleted and rethrows the failure', async () => {
+    const provisioner = new FakeProvisioner();
+    const rows = [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true })];
+    const tenantDomains = tenantDomainRepositoryStub({
+      remove: async () => { throw new Error('connection lost'); },
+    }, createInMemoryTenantDomainRepository(rows));
+    const { deps, events, warnings } = harness({ rows, provisioner, tenantDomains });
+
+    await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('connection lost');
+
+    expect(provisioner.calls).toEqual(['remove:course.acme.example']);
+    expect(warnings).toEqual(['[tenant-domain] unremoved-after-detach domain=course.acme.example error=connection lost']);
+    expect(events.filter((event) => event.kind === 'domain_removed')).toEqual([]);
+  });
+
+  it('logs a detached host whose removal commit failed', async () => {
+    const rows = [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true })];
+    const { deps, events, warnings } = harness({ rows, tenantDomains: committingThenFailing(rows) });
+
+    await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('commit failed');
+
+    expect(warnings).toEqual(['[tenant-domain] unremoved-after-detach domain=course.acme.example error=commit failed']);
+    expect(events.filter((event) => event.kind === 'domain_removed')).toEqual([]);
+  });
+
+  it('logs no removal marker when the detach failed before the commit failed', async () => {
+    const rows = [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example' })];
+    const { deps, warnings } = harness({
+      rows, tenantDomains: committingThenFailing(rows), provisioner: new FakeProvisioner({ failure: 'domain is locked' }),
+    });
+
+    await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('commit failed');
+
+    expect(warnings).toEqual([]);
+  });
+
+  it('logs no removal marker when no detach was attempted', async () => {
+    const provisioner = new FakeProvisioner({ provider: 'dns' });
+    const rows = [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', provider: 'dns' })];
+    const tenantDomains = tenantDomainRepositoryStub({
+      remove: async () => { throw new Error('connection lost'); },
+    }, createInMemoryTenantDomainRepository(rows));
+    const { deps, warnings } = harness({ rows, provisioner, tenantDomains });
+
+    await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('connection lost');
+
+    expect(provisioner.calls).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
 });
 
 describe('runTenantDomainChecks', () => {

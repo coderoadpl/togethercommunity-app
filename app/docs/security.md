@@ -696,9 +696,11 @@ confirmation that waited for it still updates the source member.
 
 Both actions take an optional staff reason of at most 500 characters, which
 may not contain an address. Each writes one team activity entry
-(`member.email_changed` or `member.access_transferred`) that references member
-ids only, never an address; the labels shown in the log are read from the
-members at display time. After the commit both addresses receive a notice
+(`member.email_changed` or `member.access_transferred`) that references the
+affected members by member id, never by address; the labels shown in the log
+are read from the members at display time. Like every other team activity
+entry, it also records the account id and e-mail address of the acting staff
+member. After the commit both addresses receive a notice
 through the transactional outbox: the old address sees the new one only
 masked, the new address sees no old one, and neither notice carries a link.
 Unlike the self-service flow, the notices are not part of the commit: when the

@@ -1,4 +1,5 @@
-import { attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, type SupportedCurrency, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { CHECKOUT_TERMS_ON_PAGE, CHECKOUT_TERMS_PARAM, attributionSchema, attributionToSearchParams, COUPON_CODE_MAX_LENGTH, type Attribution, type AppError, type CouponCheckoutBreakdown, type Result, type SupportedCurrency, err, normalizeCouponCode, notFound, ok, requiresWorkspaceCheckout, resolveCancelReturnUrl, resolveCheckoutBranding, validation, type Tenant } from '#core/domain/index.js';
+import { workspaceReturnOrigins } from '../checkout-return-origins.js';
 import { checkoutSessionExpiry, ensureCheckoutCouponPromotion, evaluateSelectionCoupon, prepareCouponCheckoutCapture, type CheckoutCouponDiscount } from './checkout-coupon.js';
 import { buildCheckoutLines, withCheckoutLineDiscounts } from './checkout-lines.js';
 import type { ValidatedCheckoutCoupon } from './coupon-checkout.js';
@@ -75,6 +76,7 @@ export const createDirectSalesLinkCheckout = async (
   if (checkoutSnapshots === undefined || deps.ids === undefined || clock === undefined) {
     return err(validation('Sales link checkout is not configured'));
   }
+  const workspaceOrigins = input.returnUrl === undefined ? [] : await workspaceReturnOrigins(tenant.id, settings, deps);
   const mode = 'live';
   const configured = await getPaymentConfig(tenant.id, deps, mode);
   if (!configured.ok) return configured;
@@ -83,12 +85,15 @@ export const createDirectSalesLinkCheckout = async (
   if (!built.ok) return built;
   const coupon = await resolveSelectionCoupon(tenant.id, input.couponCode, selection.value, built.value, deps);
   if (!coupon.ok) return coupon;
-  if (coupon.value.kind === 'together') {
+  const elements = configured.value.stripePublishableKey !== undefined && link.cancelReturnUrl == null && input.returnUrl === undefined &&
+    (selection.value.products ?? [selection.value.product]).every((item) => item.type !== 'physical' && item.deliveryMethod !== 'shipping');
+  if (coupon.value.kind === 'together' || elements) {
     const query = attributionToSearchParams(input.attribution);
     if (input.currency !== undefined) query.set('currency', input.currency);
     query.set('checkout', 'together');
-    query.set('code', normalizeCouponCode(input.couponCode ?? ''));
-    const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl);
+    if (elements) query.set(CHECKOUT_TERMS_PARAM, CHECKOUT_TERMS_ON_PAGE);
+    if (input.couponCode !== undefined) query.set('code', normalizeCouponCode(input.couponCode));
+    const returnUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl, workspaceOrigins);
     if (returnUrl !== undefined && returnUrl !== null) query.set('return', returnUrl);
     return ok({ url: `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}?${query}` });
   }
@@ -116,7 +121,7 @@ export const createDirectSalesLinkCheckout = async (
   const checkoutPath = `${tenantBaseUrl}/offer/${encodeURIComponent(input.slug)}`;
   const checkoutQuery = `&salesLinkId=${encodeURIComponent(link.id)}${input.currency === undefined ? '' : `&currency=${encodeURIComponent(input.currency)}`}`;
   const couponQuery = coupon.value.kind === 'applied' ? `&code=${encodeURIComponent(normalizeCouponCode(input.couponCode ?? ''))}` : '';
-  let cancelUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl) ?? `${checkoutPath}?status=cancelled${checkoutQuery}${couponQuery}`;
+  let cancelUrl = resolveCancelReturnUrl(link.cancelReturnUrl, input.returnUrl, workspaceOrigins) ?? `${checkoutPath}?status=cancelled${checkoutQuery}${couponQuery}`;
   if (fields !== undefined) {
     const attributedUrl = new URL(cancelUrl);
     attributionToSearchParams(fields).forEach((value, key) => attributedUrl.searchParams.set(key, value));
@@ -164,25 +169,30 @@ export const createDirectSalesLinkCheckout = async (
     });
   });
   if (!created.ok) return created;
+  const { sessionId, url } = created.value;
+  const abandonCreatedSession = async () => {
+    let expired = false;
+    try {
+      const outcome = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
+      if (!outcome.ok) deps.logger.error(`[direct-checkout] Could not expire session=${sessionId} error=${outcome.error.code}`);
+      expired = outcome.ok;
+    } catch {
+      deps.logger.error(`[direct-checkout] Could not expire session=${sessionId}`);
+    }
+    if (expired) await cleanUpFailedCheckout([() => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps)], deps.logger);
+  };
+  if (url === undefined) {
+    await abandonCreatedSession();
+    return err(validation('Hosted checkout URL is missing'));
+  }
   try {
     if (applied !== undefined && deps.couponCheckoutSessions !== undefined) {
-      await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, created.value.sessionId);
+      await deps.couponCheckoutSessions.attachProviderSession(tenant.id, applied.couponCheckoutSessionId, sessionId);
     }
-    await checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, created.value.sessionId);
+    await checkoutSnapshots.attachProviderSession(tenant.id, checkoutSnapshotId, sessionId);
   } catch (cause) {
-    await cleanUpFailedCheckout([
-      async () => {
-        const sessionId = created.value.sessionId;
-        try {
-          const expired = await deps.payment.expireCheckoutSession({ tenantId: tenant.id, sessionId, mode });
-          if (!expired.ok) deps.logger.error(`[direct-checkout] Could not expire session=${sessionId} error=${expired.error.code}`);
-        } catch {
-          deps.logger.error(`[direct-checkout] Could not expire session=${sessionId}`);
-        }
-      },
-      () => releaseCheckoutStock(tenant.id, hold.value, 'checkout_failed', deps),
-    ], deps.logger);
+    await abandonCreatedSession();
     throw cause;
   }
-  return ok({ url: created.value.url });
+  return ok({ url });
 };

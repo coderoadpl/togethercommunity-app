@@ -855,6 +855,43 @@ same product more than once, the purchase date, the status and the destination
 all come from the newest order. A line of that order above one unit is named
 "<units> × <title>"; one unit keeps the plain title.
 
+### Paid-order push notifications
+
+An iOS staff app can opt in to a push notification for every new paid order.
+The device registers on the workspace host with `POST /api/push/devices`
+(`token`, `platform: "ios"`, `environment: "sandbox"` or `"production"`,
+`bundleId` and an optional `tenantId` that must equal the resolved workspace).
+Only an owner or admin of that workspace, in their own session or with a bearer
+session token, can register; machine keys and impersonation are refused. The
+token is the key: when the same person registers it in another workspace,
+the device moves there, and when the token belongs to another person the
+registration answers `conflict` and changes nothing until that person removes
+it. Each person keeps at most 20 devices per workspace, and
+registering another one drops the least recently seen. `POST
+/api/push/devices/remove` with `{ token }` removes the device only when it
+belongs to the signed-in person, and answers the same when nothing matched.
+
+When a checkout order is paid, the server sends the notification to every
+registered device of a person who is still an owner or admin of the workspace,
+after the payment is recorded. Delivery never delays or rolls back the order:
+a timeout or an Apple error is logged and dropped, with no retry. Apple's
+answer that a token is no longer valid (410, or 400 `BadDeviceToken`) deletes
+that device. The title follows the staff member's language and the body is
+the buyer name (or e-mail) and the order total; the `together` object carries
+`kind: "order_paid"`, `tenantId` and `orderId`. A checkout paid in test mode
+notifies like a live one. Only the event that records the order notifies, so a
+later event about the same checkout sends nothing again. Subscription renewals
+and orders cancelled for lack of stock send nothing. Why a token never moves
+between people and what reaches Apple is in
+[Staff push devices](security.md#staff-push-devices).
+
+The sender uses Apple's token authentication and is off until
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_KEY_P8` (the `.p8` key as PEM or
+base64-encoded PEM) are all set; setting only some of them, or a key that is
+not a P-256 key, stops the server from starting. `APNS_BUNDLE_ID` is optional:
+when set, registration accepts only that bundle and every notification uses
+it as the topic. Erasing a member deletes their devices in that workspace.
+
 ## InPost ShipX
 
 Staff create the InPost shipment, pay for it and store the tracking number from
@@ -976,7 +1013,9 @@ creation fails; the sender has to be corrected for label creation to succeed
 Each connected environment can have a rotated capability URL for
 `POST /api/webhooks/shipx/:capability`. The URL is bearer-like and must be kept
 private. `GET` and `POST /api/integrations/shipx/webhook` expose or rotate it
-only to a verified owner browser on the canonical workspace origin. Official
+only to a verified owner browser on the workspace's Studio origin. The URL
+itself stays on the canonical workspace origin, whatever the surface
+assignments are, so a registered address keeps working. Official
 InPost ShipX notifications use the documented nested payload and capability
 authentication. Leave the signing secret unset for direct, unsigned ShipX
 notifications. The URL verification GET does not test POST signatures.
@@ -1531,8 +1570,11 @@ delivery option available for live orders.
 1. Open **Studio → Integrations → Carriers → Furgonetka** on the verified
    workspace address, as a workspace owner with a verified email. Copy the
    **OAuth redirect URI for both apps** exactly; it ends in
-   `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
-   not an alias or an address built from a preview URL.
+   `/api/integrations/furgonetka/oauth/callback` on the workspace's Studio
+   origin. Use the URI Studio displays, not an alias or an address built from a
+   preview URL. Together stores the redirect URI with each grant; when a
+   surface assignment moves Studio to another address, the slot shows that the
+   connection needs the new URI registered and connected again.
 2. Register separate OAuth apps in the Furgonetka sandbox and production
    accounts. Enter the copied redirect URI in each registration. Save each
    app's client ID and secret in its own slot in Studio, and use **Connect to
@@ -1546,8 +1588,10 @@ delivery option available for live orders.
    for the verified HTTPS checkout origin, or paste an existing key registered
    for that exact origin. If key creation returns a recovery state, find the
    client in Furgonetka and paste its key rather than creating more clients.
-   If the checkout domain changes, register the new origin explicitly. A
-   saved map key does not enable the currently gated buyer map.
+   If the Checkout origin changes, the slot reports the map as needing a key
+   for the new address and the map stays off until one is saved; typed
+   pickup-point codes stay available. A saved map key does not enable the
+   currently gated buyer map.
 
 ### Delivery options and parcel defaults
 
@@ -1578,9 +1622,10 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
 
 1. After connecting the account, setting parcel defaults and adding delivery
    rates, open **Studio → Integrations → Carriers → Furgonetka → Tracking
-   notifications** on the verified workspace address. Select the matching
+   notifications** on the workspace's Studio address. Select the matching
    slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
-   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
+   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`
+   on the canonical workspace origin, which surface assignments do not move.
    Treat it as a secret. Do not put it in tickets, chats, or screenshots.
 2. In the matching Furgonetka account, open **Settings → Notifications**.
    Under **Webhook**, paste the URL, select **JSON**, choose the status groups
@@ -2199,7 +2244,9 @@ correction does not replace it.
 `--inpost-geowidget-token` clears the token. `--checkout-return-origins` replaces
 the list of shop origins that checkout return and cancel addresses may use
 (see [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses));
-an empty string clears it. `--pickup-point` needs
+an empty string clears it. `--storefront-mode` and
+`--storefront-external-origin` set the [storefront](settings.md#storefront).
+`--pickup-point` needs
 `--shipping-rate`. Every InPost rate also requires `--shipping-phone` (a Polish
 mobile number, for example `+48 500 000 000`). `checkout session --line <product-id>:<quantity>` posts a
 cart; repeat it once per product and leave out `--product` and `--sales-link`

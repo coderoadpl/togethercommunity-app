@@ -239,6 +239,76 @@ describe('TenantGate', () => {
     expect(await screen.findByText('APP')).toBeInTheDocument();
   });
 
+  const renderGateWhilePolishLoads = async (settlePolish: () => Promise<void>) => {
+    let sessionAnswered = false;
+    vi.resetModules();
+    vi.doMock('../../i18n/pl.js', async () => {
+      await settlePolish();
+      return { pl };
+    });
+    const [{ TenantGate: FreshGate }, { LanguageProvider, useTranslations }] = await Promise.all([
+      import('./TenantNotFoundPage.js'),
+      import('../../i18n/index.js'),
+    ]);
+    const TranslatedApp = () => <p data-testid="translated-app">{useTranslations().common.retry}</p>;
+    server.use(
+      http.get('/api/public/offer', () =>
+        HttpResponse.json({
+          ok: true,
+          data: { tenant: { slug: 'acme', name: 'Acme', defaultLanguage: 'pl' }, contentVersion: 1, products: [] },
+        })),
+      http.get('/api/me', () => {
+        sessionAnswered = true;
+        return HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 });
+      }),
+      emptyNavigation(),
+    );
+    renderWithProviders(
+      <LanguageProvider>
+        <FreshGate hostname="acme.localhost" pathname="/">
+          <TranslatedApp />
+        </FreshGate>
+      </LanguageProvider>,
+    );
+    await waitFor(() => expect(sessionAnswered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+
+  it('keeps the splash until the workspace language dictionary arrives', async () => {
+    const dictionaryHeld = deferred();
+    try {
+      await renderGateWhilePolishLoads(() => dictionaryHeld.gate);
+      expect(screen.getByTestId('tenant-gate-pending')).toBeInTheDocument();
+      expect(screen.queryByTestId('translated-app')).not.toBeInTheDocument();
+
+      dictionaryHeld.release();
+      expect(await screen.findByTestId('translated-app')).toHaveTextContent(pl.common.retry);
+      expect(document.documentElement.lang).toBe('pl');
+    } finally {
+      vi.doUnmock('../../i18n/pl.js');
+      vi.resetModules();
+    }
+  });
+
+  it('leaves the splash for English when the workspace language dictionary fails to load', async () => {
+    const dictionaryHeld = deferred();
+    try {
+      await renderGateWhilePolishLoads(async () => {
+        await dictionaryHeld.gate;
+        throw new Error('chunk unavailable');
+      });
+      expect(screen.getByTestId('tenant-gate-pending')).toBeInTheDocument();
+
+      dictionaryHeld.release();
+      expect(await screen.findByTestId('translated-app')).toHaveTextContent(en.common.retry);
+      expect(screen.queryByTestId('tenant-gate-pending')).not.toBeInTheDocument();
+      expect(document.documentElement.lang).toBe('en');
+    } finally {
+      vi.doUnmock('../../i18n/pl.js');
+      vi.resetModules();
+    }
+  });
+
   it('lets session observers on other routes reuse the anonymous answer without a second request', async () => {
     const me = vi.fn(() =>
       HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));

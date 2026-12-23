@@ -36,6 +36,14 @@ const harness = vi.hoisted(() => {
     close: vi.fn(async () => undefined),
     tenantDomains: { marker: 'tenant-domains' },
     tenants: { marker: 'tenants' },
+    clock: { nowIso: () => '2026-09-10T00:00:00.000Z' },
+    rateLimitBuckets: { marker: 'rate-limit-buckets' },
+    certificateAdmission: {
+      domains: { marker: 'admission-domains' },
+      tenants: { marker: 'admission-tenants' },
+      buckets: { marker: 'admission-buckets' },
+      directory: { marker: 'admission-directory' },
+    },
     appBaseUrl: 'http://localhost:47100',
     baseDomain: 'localhost',
     singleTenantMode: true,
@@ -67,7 +75,7 @@ const harness = vi.hoisted(() => {
       return deps;
     }),
     dispatchKsef: vi.fn(async () => undefined),
-    loadEnv: vi.fn(() => env),
+    loadEnv: vi.fn<() => Promise<EntryEnv>>().mockResolvedValue(env),
     serve: vi.fn((options: { port: number; fetch(request: Request): unknown }) => ({
       port: options.port,
       keepAliveTimeout: 5_000,
@@ -410,6 +418,12 @@ describe('entry.node composition', () => {
 
     await importEntry();
 
+    expect(harness.buildCaddyDomainCheckApp).toHaveBeenCalledWith(harness.deps.certificateAdmission.domains, harness.deps.certificateAdmission.tenants, {
+      appBaseUrl: harness.deps.appBaseUrl, baseDomain: harness.deps.baseDomain, singleTenantMode: harness.deps.singleTenantMode,
+    }, {
+      clock: harness.deps.clock, buckets: harness.deps.certificateAdmission.buckets,
+      directory: harness.deps.certificateAdmission.directory, logger: harness.deps.logger,
+    });
     expect([...signalHandlers.keys()]).toEqual(['SIGTERM', 'SIGINT']);
     expect(once).not.toHaveBeenCalled();
     signalHandlers.get('SIGTERM')?.('SIGTERM');

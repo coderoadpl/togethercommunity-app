@@ -1,4 +1,5 @@
 import type { OrderRefundAlert } from './order-refund-job.js';
+import type { MemberEmailReassignmentMode } from './member-email-reassignment.js';
 import type { StaffRefundReason } from './order-staff-refund.js';
 
 interface TransactionalEmailMessageContent {
@@ -90,6 +91,39 @@ export interface TransactionalEmailMessages {
   verifyEmail: {
     actionLabel: string;
     render: (input: { actionUrl: string; actionLink: string }) => TransactionalEmailMessageContent;
+  };
+  emailChangeConfirmation: {
+    actionLabel: string;
+    render: (input: {
+      tenantName: string;
+      tenantNameHtml: string;
+      actionUrl: string;
+      actionLink: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  emailChangedNotice: {
+    render: (input: {
+      tenantName: string;
+      tenantNameHtml: string;
+      maskedEmail: string;
+      maskedEmailHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  memberMovedNotice: {
+    render: (input: {
+      mode: MemberEmailReassignmentMode;
+      tenantName: string;
+      tenantNameHtml: string;
+      maskedEmail: string;
+      maskedEmailHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  memberReceivedNotice: {
+    render: (input: {
+      mode: MemberEmailReassignmentMode;
+      tenantName: string;
+      tenantNameHtml: string;
+    }) => TransactionalEmailMessageContent;
   };
   threadReply: {
     actionLabel: string;

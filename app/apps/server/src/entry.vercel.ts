@@ -21,12 +21,12 @@ export const keepAlive = (task: Promise<unknown>): void => {
 };
 
 const flush = startServerObservability();
-const env = loadEnv();
-const deps = createDeps({
-  ...env, PERSONALISATION_MAX_BYTES: vercelPersonalisationMaxBytes(env.PERSONALISATION_MAX_BYTES),
-}, { keepAlive, trackBackgroundWork: keepAlive });
-const app = buildApp(deps);
-const handler = getRequestListener(app.fetch);
+const runtime = loadEnv().then((env) => {
+  const deps = createDeps({
+    ...env, PERSONALISATION_MAX_BYTES: vercelPersonalisationMaxBytes(env.PERSONALISATION_MAX_BYTES),
+  }, { keepAlive, trackBackgroundWork: keepAlive });
+  return { handler: getRequestListener(buildApp(deps).fetch), auth: deps.auth };
+});
 
 const AUTH_EMAIL_DRAIN_CEILING_MS = 25_000;
 const OBSERVABILITY_FLUSH_BUDGET_MS = 2_000;
@@ -38,11 +38,11 @@ const authEmailDrainCeilingMs = (): number => {
   return Math.max(0, Math.min(AUTH_EMAIL_DRAIN_CEILING_MS, remaining));
 };
 
-const flushAuthEmails = async (): Promise<void> => {
+const flushAuthEmails = async (flushEmails: () => Promise<void>): Promise<void> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      deps.auth.flushAuthEmails(),
+      flushEmails(),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, authEmailDrainCeilingMs());
       }),
@@ -56,10 +56,11 @@ export default async function vercelHandler(
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
+  const { handler, auth } = await runtime;
   try {
     await handler(request, response);
   } finally {
-    await flushAuthEmails();
+    await flushAuthEmails(() => auth.flushAuthEmails());
     if (flush !== undefined) await flush();
   }
 }

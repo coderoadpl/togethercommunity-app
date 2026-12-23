@@ -64,9 +64,19 @@ at all.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
-- Domain verification: `TenantDomainRepository.markVerified` commits the
-  compare-and-set verification update and the winner's `domain_verified` event
-  in one transaction.
+- Domain verification: `TenantDomainRepository.markVerified` takes the
+  workspace surface lock, then commits the compare-and-set verification
+  update, the winner's `domain_verified` event and, when the domain is the
+  workspace's first verified custom domain and no `main` assignment exists,
+  the `main` assignment with its event in one transaction.
+- Surface assignments: `SurfaceAssignmentRepository.replace` and
+  `SurfaceAssignmentRepository.assign` read the current assignments, validate
+  the result and commit its projection changes and append-only events under
+  the workspace row's `FOR NO KEY UPDATE` lock. `TenantDomainRepository.remove`
+  takes the same lock and commits domain deletion, assignment removal, the
+  move of `main` to the next canonical alias and the assignment events
+  together. The lock serializes these methods with verification while allowing
+  concurrent foreign-key checks to take `FOR KEY SHARE` on the workspace row.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in
   one transaction. It takes the same tenant advisory lock as enrollment and
@@ -85,7 +95,14 @@ at all.
   projection write, automatic invoice job enqueue, and webhook finalization in
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
-  one commit.
+  one commit. On every full refund or chargeback of a product,
+  `PaymentRefundRepository.revokeTransferredAccess` runs inside the same
+  payment transaction: it locks, in grant id order, every unexpired grant of
+  that product and mode that another member holds and that records the buyer's
+  member as the member it was first moved away from, revokes those beyond the
+  number the buyer's remaining payments still fund, and re-reads until no more remain, failing
+  instead of retrying when a revoked grant is still found, so the revocation
+  commits or rolls back with the refund.
 - Source refusals and their resolution take the same transaction-scoped advisory
   lock keyed by workspace and exact event id before reading or writing rejection
   state. The single lock order is mode lock, workspace claim row, event lock,
@@ -211,6 +228,23 @@ at all.
   `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent.
+- Account e-mail change: `AccountEmailChangeRepository.apply` takes the
+  tenant erasure lock of the confirming workspace first, then consumes the
+  request, locks the account's member rows in every workspace in
+  `tenant_id, id` order and then the account row, writes the new address, rotates the sign-in incarnation, updates
+  live memberships, deletes sessions, sign-in tokens and other pending
+  requests, and queues the notice to the old address in one transaction. A
+  failed enqueue rolls everything back, including the consumed request, so the
+  link stays usable until it expires.
+- Staff e-mail change and access transfer:
+  `MemberEmailReassignmentTransaction.run` takes the tenant erasure lock of
+  the workspace first, then locks the member rows it changes (the member, or
+  the source and then the receiving member) and only after them share-locks
+  an account it found by address. It commits the found or created account,
+  the re-pointed or created membership, the moved and revoked grants with
+  their provenance and member events, and the team activity entry in one
+  transaction; a refused step rolls back every write. The notices to both
+  addresses are queued after the commit and are not part of it.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only
@@ -372,6 +406,20 @@ These transactions take it:
 
 - Member erasure: `MemberErasurePort.pseudonymize`, `repairErasedEmailEvents`,
   and the erased-address backfill pages and suppression-key scrubs.
+- Account e-mail change: `AccountEmailChangeRepository.apply`, before it
+  deletes the request row. It then locks the account's member rows in every
+  workspace in `tenant_id, id` order and only then the account row. The
+  workspace lock serializes it with erasure in that workspace. Member rows of
+  other workspaces are written under their row locks, not under those
+  workspaces' erasure locks; erasure there locks its member row before the
+  account row, and this matching member-then-account order is what prevents a
+  deadlock between the two.
+- Staff e-mail change and access transfer:
+  `MemberEmailReassignmentTransaction.run`, before it reads or locks a
+  member. It locks member rows before any account row it share-locks, the
+  same member-then-account order, so it serializes with erasure and the
+  account e-mail change in this workspace and cannot deadlock with a
+  confirmation from another workspace.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
@@ -389,16 +437,28 @@ Each of these transactions takes the lock before any other lock. `markSent` and
 lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
 seed `3` on an import batch, each set taken in sorted key order), then row locks
-such as `SELECT ... FOR UPDATE` on the member row. Because every holder starts
-with the same tenant key, two of these transactions cannot wait on each other
-in opposite orders.
+such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
+holder starts with the same tenant key, so two of these transactions of that
+tenant run one after the other and cannot wait on each other in opposite
+orders.
+
+The key is per tenant, so it does not order transactions of different tenants.
+They can still wait on the same row lock: the account e-mail change
+confirmation writes the account's member rows in every workspace and the
+account row, and member erasure in another workspace locks its member row and
+then the account row. The confirmation locks all of those member rows in
+`tenant_id, id` order before the account row, the same member-row-then-account-row
+order erasure uses, so the two can wait on a row lock but never in opposite
+orders.
 
 The trade-off is serialization: within one tenant, these transactions run one
 at a time, so a long campaign batch, payment or erasure delays the others for
-that tenant. Different tenants hash to different keys and do not wait on each
-other, apart from hash collisions. In exchange, a send, a payment notice or a
-feedback event that starts before an erasure either commits first and is then
-scrubbed, or starts after the erasure commits and observes the erased state.
+that tenant. Different tenants hash to different keys, so the tenant lock never
+makes one tenant wait for another, apart from hash collisions; row locks on
+shared rows, such as an account's member rows and account row, still can. In
+exchange, a send, a payment notice or a feedback event that starts before an
+erasure either commits first and is then scrubbed, or starts after the erasure
+commits and observes the erased state.
 
 ## Stock reservations
 

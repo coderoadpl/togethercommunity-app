@@ -23,6 +23,7 @@ import {
 } from '#core/domain/index.js';
 
 import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
@@ -40,7 +41,8 @@ import type {
   StorageProvider,
   TenantSecretResolver,
 } from '../ports.js';
-import { canonicalTenantDomain, customDomainOrigin, tenantOriginUrl, tenantUrl, type TenantUrlDeps } from '../tenant-url.js';
+import { invalidateSurfaceOrigins, type SurfaceOriginDeps } from '../surface-origin.js';
+import { customDomainOrigin, tenantOriginUrl, tenantUrl, type TenantUrlDeps } from '../tenant-url.js';
 import { resolveStorageConfiguration } from './storage-assets.js';
 
 export interface TenantRoutingDeps {
@@ -62,6 +64,7 @@ export interface TenantDomainDeps extends TenantRoutingDeps {
   clock: Clock;
   storage: StorageProvider;
   secretResolver: TenantSecretResolver;
+  surfaceOrigins: SurfaceOriginDeps;
   logger?: { warn(message: string): void } | undefined;
   resubscribeSesWebhookAfterDomainRemoval?: ((
     tenantId: string,
@@ -398,6 +401,7 @@ export const addTenantDomain = async (
 };
 
 const afterDomainVerified = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
+  invalidateSurfaceOrigins(row.tenantId, deps.surfaceOrigins);
   await notifyOwners(deps, {
     tenantId: row.tenantId,
     domainId: row.id,
@@ -615,7 +619,10 @@ export const removeTenantDomain = async (
     const removed = await deps.provisioner.remove(row.domain);
     if (!removed.ok) return removed;
   }
-  await deps.tenantDomains.remove(tenant.value, row.id);
+  await deps.tenantDomains.remove(tenant.value, row.id, {
+    id: deps.ids.nextId(), actorUserId: ctx.identity.userId, at: deps.clock.nowIso(),
+  });
+  invalidateSurfaceOrigins(tenant.value, deps.surfaceOrigins);
   await appendEvent(deps, {
     tenantId: tenant.value,
     domain: row.domain,

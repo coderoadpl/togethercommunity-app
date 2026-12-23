@@ -23,12 +23,16 @@ const structure: CourseStructureWithAccess = {
       name: '01 - Start',
       accessStatus: 'fully-accessible',
       completionStatus: 'not-completed',
+      lessonCount: 2,
+      previewLessonCount: 0,
       chapters: [
         {
           id: 'ch1',
           name: 'Chapter',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           lessons: [
             {
               contentId: 'ct1',

@@ -611,6 +611,90 @@ describe('getPublicCourseStructure', () => {
     expect(result.value.offer).not.toHaveProperty('supportEmail');
   });
 
+  describe('preview lesson counts', () => {
+    const moduleWithChapters = (id: string, chapters: Record<string, string[]>): CourseModule => ({
+      ...courseModule(open.id, []),
+      id,
+      name: `Module ${id}`,
+      title: `Module ${id}`,
+      chapters: Object.entries(chapters).map(([chapterId, lessonIds]) => ({
+        id: chapterId,
+        name: `Chapter ${chapterId}`,
+        contents: lessonIds.map((lessonId) => ({ id: `content-${chapterId}-${lessonId}`, name: `Lesson ${lessonId}`, lessonId })),
+      })),
+    });
+    const countsOf = async (modules: CourseModule[], lessons: CourseLesson[]) => {
+      const result = await getPublicCourseStructure(tenant, open.id, structureDeps({
+        courses: [{ ...open, moduleOrder: modules.map((module) => module.id) }],
+        modules,
+        lessons,
+        products: [],
+      }));
+      if (!result.ok) throw new Error('Expected public course structure');
+      return result.value.modules.map((module) => ({
+        id: module.id,
+        lessonCount: module.lessonCount,
+        previewLessonCount: module.previewLessonCount,
+        chapters: module.chapters.map((chapter) => [chapter.id, chapter.previewLessonCount, chapter.lessonCount]),
+      }));
+    };
+
+    it('counts a module across all of its chapters and each chapter on its own lessons', async () => {
+      expect(await countsOf(
+        [moduleWithChapters('m1', { c1: ['free-a', 'paid-a', 'paid-b'], c2: ['paid-c', 'free-b'], c3: ['paid-d'] })],
+        [lesson('free-a', true), lesson('free-b', true), lesson('paid-a', false), lesson('paid-b', false), lesson('paid-c', false), lesson('paid-d', false)],
+      )).toEqual([{
+        id: 'm1',
+        lessonCount: 6,
+        previewLessonCount: 2,
+        chapters: [['c1', 1, 3], ['c2', 1, 2], ['c3', 0, 1]],
+      }]);
+    });
+
+    it('counts lessons placed directly under a single-chapter module', async () => {
+      expect(await countsOf(
+        [moduleWithChapters('m1', { c1: ['free-a', 'paid-a'] })],
+        [lesson('free-a', true), lesson('paid-a', false)],
+      )).toEqual([{ id: 'm1', lessonCount: 2, previewLessonCount: 1, chapters: [['c1', 1, 2]] }]);
+    });
+
+    it('reports zero previews, all previews and an empty module', async () => {
+      expect(await countsOf(
+        [
+          moduleWithChapters('none', { c1: ['paid-a', 'paid-b'] }),
+          moduleWithChapters('all', { c2: ['free-a'], c3: ['free-b'] }),
+          moduleWithChapters('empty', {}),
+          moduleWithChapters('empty-chapter', { c4: [] }),
+        ],
+        [lesson('free-a', true), lesson('free-b', true), lesson('paid-a', false), lesson('paid-b', false)],
+      )).toEqual([
+        { id: 'none', lessonCount: 2, previewLessonCount: 0, chapters: [['c1', 0, 2]] },
+        { id: 'all', lessonCount: 2, previewLessonCount: 2, chapters: [['c2', 1, 1], ['c3', 1, 1]] },
+        { id: 'empty', lessonCount: 0, previewLessonCount: 0, chapters: [] },
+        { id: 'empty-chapter', lessonCount: 0, previewLessonCount: 0, chapters: [['c4', 0, 0]] },
+      ]);
+    });
+
+    it('derives the counts only from the preview flags the structure already carries', async () => {
+      const result = await getPublicCourseStructure(tenant, open.id, structureDeps({
+        courses: [{ ...open, moduleOrder: ['m1'] }],
+        modules: [moduleWithChapters('m1', { c1: ['free-a', 'paid-a'], c2: ['paid-b'] })],
+        lessons: [lesson('free-a', true), lesson('paid-a', false), lesson('paid-b', false)],
+        products: [],
+      }));
+      if (!result.ok) throw new Error('Expected public course structure');
+      for (const module of result.value.modules) {
+        const lessons = module.chapters.flatMap((chapter) => chapter.lessons);
+        expect(module.lessonCount).toBe(lessons.length);
+        expect(module.previewLessonCount).toBe(lessons.filter((entry) => entry.isPreview === true).length);
+        for (const chapter of module.chapters) {
+          expect(chapter.lessonCount).toBe(chapter.lessons.length);
+          expect(chapter.previewLessonCount).toBe(chapter.lessons.filter((entry) => entry.isPreview === true).length);
+        }
+      }
+    });
+  });
+
   it('answers not_found for missing and non-public courses alike', async () => {
     const deps = structureDeps({ courses: [hidden], modules: [], lessons: [] });
 

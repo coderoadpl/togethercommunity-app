@@ -203,6 +203,7 @@
                   "accessStatus": "fully-accessible",
                   "completionStatus": "not-completed",
                   "id": "chapter-acme-1",
+                  "lessonCount": 1,
                   "lessons": [
                     {
                       "accessStatus": "fully-accessible",
@@ -214,12 +215,15 @@
                       "name": "Introductory lesson"
                     }
                   ],
-                  "name": "Introduction"
+                  "name": "Introduction",
+                  "previewLessonCount": 0
                 }
               ],
               "completionStatus": "not-completed",
               "id": "module-acme-1",
-              "name": "Part 1 - Introductory module"
+              "lessonCount": 1,
+              "name": "Part 1 - Introductory module",
+              "previewLessonCount": 0
             }
           ],
           "name": "Acme Course"

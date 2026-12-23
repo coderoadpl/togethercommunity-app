@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { createFakeShipxClient, fakeShipxShipmentId, fakeShipxTrackingNumber } from '#adapters/shipx/fake.js';
 import { ok, orderListItemSchema, shipxOrderViewSchema, shipxSettingsViewSchema, type Identity, type OrderListItem, type Tenant } from '#core/domain/index.js';
 import type { OrderFulfilmentRepository, ShipmentTrackingRepository } from '#core/server/index.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { createShipxSettingsRepositoryFake, createShipxShipmentRepositoryFake, shipmentRecord, workspaceShipxConfig } from '#core/server/testing/shipx-fakes.js';
@@ -40,7 +41,7 @@ const secretCrypto = {
 
 const workspace: Tenant = { id: 'workspace', slug: 'workspace', name: 'Workspace', status: 'active', plan: 'hosted', contentVersion: 1 };
 
-const originGuard = () => requestOriginGuard({
+const originGuard = (tenantDomains = createInMemoryTenantDomainRepository()) => requestOriginGuard({
   appBaseUrl: 'https://app.together.test',
   deploymentAuthOrigins: [],
   baseDomain: 'together.test',
@@ -55,7 +56,14 @@ const originGuard = () => requestOriginGuard({
     createTenantWithOwnerGrant: async () => null,
     hasAny: async () => true,
   },
-  tenantDomains: createInMemoryTenantDomainRepository(),
+  tenantDomains,
+  surfaceOrigins: {
+    appBaseUrl: 'https://app.together.test',
+    baseDomain: 'together.test',
+    singleTenantMode: false,
+    tenantDomains,
+    surfaceAssignments: { listByTenant: async () => [] },
+  },
   authPort: { getAuthenticatedUser: async (headers) => (headers.get('cookie')?.includes('session=valid') === true ? { sessionId: 'session', userId: 'staff', email: 'staff@example.org', name: 'Staff', emailVerified: true, image: null } : null) },
 });
 
@@ -99,7 +107,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   const webhook = {
     shipx: { real: real.client, fake: fake.client }, shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings),
     shipxShipments: shipments.repository, secretCrypto, tracking, dispatchCarrier, clock,
-    orderDetails: { findById: async () => stored }, origin: async () => 'https://workspace.example.org',
+    orderDetails: { findById: async () => stored }, studioOrigin: async () => 'https://workspace.example.org', webhookOrigin: async () => 'https://workspace.example.org',
     signer: { fingerprint: () => 'a'.repeat(64) }, hashCapability: () => 'hash', randomState: () => 'nonce',
     limiter: { clock, buckets: { claim: vi.fn(async () => true), purgeExpired: async () => 0 } }, verifySignature: () => false,
   };
@@ -139,13 +147,10 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
     },
     members: { findById: async () => null },
     tenants: { findSettings: async () => null },
-    tenantDomains: createInMemoryTenantDomainRepository(),
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
     ids: { nextId: () => `id-${String(Math.random()).slice(2)}` },
     clock: { nowIso: () => '2026-11-08T10:00:00.000Z' },
     dispatchEmail: vi.fn(),
-    appBaseUrl: 'https://app.together.test',
-    baseDomain: 'together.test',
-    singleTenantMode: false,
   });
   const seed = () => shipments.rows.set(shipments.key('workspace', 'order-1'), shipmentRecord({ shipxShipmentId: '1001', status: 'offer_selected', environment: 'sandbox', organizationId: '5678' }));
   const events = async () => shipments.repository.listEvents('workspace', 'order-1');

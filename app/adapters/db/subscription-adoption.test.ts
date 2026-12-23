@@ -468,3 +468,17 @@ it('removes the owner rows of an erased member so a later adoption of its custom
     .toMatchObject({ ok: true, value: { subscriptionCreated: true } });
   expect(await ownerRowOf('cus_forgotten')).toEqual([{ tenantId: 't2', memberId: 'forgotten' }]);
 });
+
+it('clears the transfer provenance of a grant an adopted subscription already covers', async () => {
+  const email = await addMembers('receiver', {});
+  await database.db.insert(productGrants).values({
+    id: 'grant-receiver-moved', tenantId: 't1', memberId: 'receiver-t1', productId: 'product-1', source: 'manual', mode: 'live',
+    startsAt: now, expiresAt: null, transferredFromMemberId: 'member-1', createdAt: now,
+  });
+
+  expect(await adopt('t1', 'receiver-t1', snapshot('sub_receiverOwn', 'cus_receiver_own', email)))
+    .toMatchObject({ ok: true, value: { grantCreated: false, grantExtended: false } });
+
+  expect(await database.db.select({ expiresAt: productGrants.expiresAt, origin: productGrants.transferredFromMemberId })
+    .from(productGrants).where(eq(productGrants.id, 'grant-receiver-moved'))).toEqual([{ expiresAt: null, origin: null }]);
+});

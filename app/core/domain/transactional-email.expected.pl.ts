@@ -46,6 +46,36 @@ export const expectedTransactionalEmailPl: Record<string, EmailMessage> = {
     html: '<p>Cześć!</p><p>Kliknij poniższy link, aby zresetować hasło:</p><p><a href="https://acme.localhost/reset?token=abc">Zresetuj hasło</a></p><p>Link do zresetowania hasła jest ważny przez godzinę.</p>',
     text: 'Cześć!\n\nOtwórz poniższy link, aby zresetować hasło:\nhttps://acme.localhost/reset?token=abc\n\nLink do zresetowania hasła jest ważny przez godzinę.',
   },
+  emailChangeConfirmation: {
+    subject: 'Potwierdź nowy adres e-mail — Acme Courses',
+    html: '<p>Cześć!</p><p>Na platformie Acme Courses poproszono o zmianę adresu logowania Twojego konta na ten adres. Otwórz link i potwierdź zmianę:</p><p><a href="https://acme.localhost/confirm-email-change#token=abc">Potwierdź nowy adres</a></p><p>Nowy adres obowiązuje na wszystkich platformach, na których używasz tego konta, a potem trzeba zalogować się ponownie wszędzie. Link jest ważny przez 30 minut i działa jeden raz.</p><p>Jeśli to nie Ty, zignoruj tę wiadomość. Twój adres się nie zmieni.</p>',
+    text: 'Cześć!\n\nNa platformie Acme Courses poproszono o zmianę adresu logowania Twojego konta na ten adres. Otwórz link i potwierdź zmianę:\nhttps://acme.localhost/confirm-email-change#token=abc\n\nNowy adres obowiązuje na wszystkich platformach, na których używasz tego konta, a potem trzeba zalogować się ponownie wszędzie. Link jest ważny przez 30 minut i działa jeden raz.\n\nJeśli to nie Ty, zignoruj tę wiadomość. Twój adres się nie zmieni.',
+  },
+  emailChangedNotice: {
+    subject: 'Adres e-mail do logowania został zmieniony — Acme Courses',
+    html: '<p>Cześć!</p><p>Na platformie Acme Courses adres logowania Twojego konta zmieniono na n***@e***.com. Wszystkie sesje konta zostały wylogowane.</p><p>Ten adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy Acme Courses.</p>',
+    text: 'Cześć!\n\nNa platformie Acme Courses adres logowania Twojego konta zmieniono na n***@e***.com. Wszystkie sesje konta zostały wylogowane.\n\nTen adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy Acme Courses.',
+  },
+  memberMovedNoticeChange: {
+    subject: 'Twoje członkostwo przeniesiono na inny adres — Acme Courses',
+    html: '<p>Cześć!</p><p>Obsługa platformy Acme Courses przeniosła Twoje członkostwo, razem z dostępami, zamówieniami i historią, na adres n***@e***.com.</p><p>Ten adres nie daje już dostępu do platformy Acme Courses. Twoje konto i inne platformy, z których korzystasz, pozostają bez zmian. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy Acme Courses.</p>',
+    text: 'Cześć!\n\nObsługa platformy Acme Courses przeniosła Twoje członkostwo, razem z dostępami, zamówieniami i historią, na adres n***@e***.com.\n\nTen adres nie daje już dostępu do platformy Acme Courses. Twoje konto i inne platformy, z których korzystasz, pozostają bez zmian. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy Acme Courses.',
+  },
+  memberMovedNoticeTransfer: {
+    subject: 'Twoje dostępy przeniesiono na inny adres — Acme Courses',
+    html: '<p>Cześć!</p><p>Obsługa platformy Acme Courses przeniosła Twoje aktualne dostępy do produktów na adres n***@e***.com.</p><p>Ten adres pozostaje członkiem platformy Acme Courses, ale bez tych dostępów. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy Acme Courses.</p>',
+    text: 'Cześć!\n\nObsługa platformy Acme Courses przeniosła Twoje aktualne dostępy do produktów na adres n***@e***.com.\n\nTen adres pozostaje członkiem platformy Acme Courses, ale bez tych dostępów. Jeśli to nie była Twoja prośba, skontaktuj się z obsługą platformy Acme Courses.',
+  },
+  memberReceivedNoticeChange: {
+    subject: 'Na ten adres przeniesiono członkostwo — Acme Courses',
+    html: '<p>Cześć!</p><p>Obsługa platformy Acme Courses przeniosła na ten adres członkostwo, razem z dostępami, zamówieniami i historią.</p><p>Zaloguj się na platformie Acme Courses tym adresem, aby z niego korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy Acme Courses.</p>',
+    text: 'Cześć!\n\nObsługa platformy Acme Courses przeniosła na ten adres członkostwo, razem z dostępami, zamówieniami i historią.\n\nZaloguj się na platformie Acme Courses tym adresem, aby z niego korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy Acme Courses.',
+  },
+  memberReceivedNoticeTransfer: {
+    subject: 'Na ten adres przeniesiono dostępy do produktów — Acme Courses',
+    html: '<p>Cześć!</p><p>Obsługa platformy Acme Courses przeniosła na ten adres dostępy do produktów.</p><p>Zaloguj się na platformie Acme Courses tym adresem, aby z nich korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy Acme Courses.</p>',
+    text: 'Cześć!\n\nObsługa platformy Acme Courses przeniosła na ten adres dostępy do produktów.\n\nZaloguj się na platformie Acme Courses tym adresem, aby z nich korzystać. Jeśli nie wiesz, skąd ta wiadomość, skontaktuj się z obsługą platformy Acme Courses.',
+  },
   magicLink: {
     subject: 'Zaloguj się do Acme Courses',
     html: '<p>Cześć!</p><p>Użyj tego linku, aby zalogować się do Acme Courses:</p><p><a href="https://acme.localhost/magic?token=abc">Zaloguj się</a></p><p>Jeśli to nie Ty próbujesz się zalogować, zignoruj tę wiadomość.</p>',

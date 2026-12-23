@@ -9,8 +9,10 @@ import {
   BETTER_AUTH_TWO_FACTOR_TOTP_PATH,
 } from '#adapters/auth/create-auth.js';
 import { API_ROUTES } from '#core/contract/index.js';
-import type { Tenant } from '#core/domain/index.js';
-import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
+import type { Tenant, TenantDomain } from '#core/domain/index.js';
+import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
+import type { TenantDomainRepository } from '#core/server/index.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
 
 import type { AppVars } from './app-vars.js';
 import { PUBLIC_ROUTE_MANIFEST } from './public-route-manifest.js';
@@ -26,35 +28,48 @@ const domains = [
   tenantDomainFixture({ id: 'canonical', tenantId: acme.id, domain: 'community.example.test', verified: true }),
   tenantDomainFixture({ id: 'alias', tenantId: acme.id, domain: 'alias.example.test', verified: true }),
   tenantDomainFixture({ id: 'pending', tenantId: acme.id, domain: 'pending.example.test', verified: false }),
+  tenantDomainFixture({ id: 'shop', tenantId: acme.id, domain: 'shop.example.test', verified: true }),
   tenantDomainFixture({ id: 'sibling', tenantId: studio.id, domain: 'studio.example.test', verified: true }),
 ];
 
-const deps = (overrides: Partial<Deps> = {}): Deps => ({
-  appBaseUrl: 'https://start.together.test',
-  deploymentAuthOrigins: [],
-  baseDomain: 'together.test',
-  platformHost: 'start.together.test',
-  singleTenantMode: false,
-  tenants: {
-    findById: async (id) => [acme, studio].find((tenant) => tenant.id === id) ?? null,
-    findBySlug: async (slug) => [acme, studio].find((tenant) => tenant.slug === slug) ?? null,
-    findSole: async () => acme,
-    findSettings: async () => null,
-    changeSettings: async () => null,
-    createTenantWithOwnerGrant: async () => null,
-    hasAny: async () => true,
-  },
-  tenantDomains: tenantDomainRepositoryStub({
-    findByDomain: async (host) => domains.find((domain) => domain.domain === host) ?? null,
-    findAnyByDomain: async (host) => domains.find((domain) => domain.domain === host) ?? null,
-    listByTenant: async (tenantId) => domains.filter((domain) => domain.tenantId === tenantId),
-  }),
-  authPort: {
-    getAuthenticatedUser: async (headers) => headers.get('authorization') === 'Bearer valid'
-      || headers.get('cookie')?.includes('session=valid') === true ? user : null,
-  },
-  ...overrides,
-});
+const deps = (overrides: Partial<Deps> = {}, assignments: readonly SurfaceAssignment[] = []): Deps => {
+  const config: Omit<Deps, 'surfaceOrigins'> = {
+    appBaseUrl: 'https://start.together.test',
+    deploymentAuthOrigins: [],
+    baseDomain: 'together.test',
+    platformHost: 'start.together.test',
+    singleTenantMode: false,
+    tenants: {
+      findById: async (id) => [acme, studio].find((tenant) => tenant.id === id) ?? null,
+      findBySlug: async (slug) => [acme, studio].find((tenant) => tenant.slug === slug) ?? null,
+      findSole: async () => acme,
+      findSettings: async () => null,
+      changeSettings: async () => null,
+      createTenantWithOwnerGrant: async () => null,
+      hasAny: async () => true,
+    },
+    tenantDomains: tenantDomainRepositoryStub({
+      findByDomain: async (host) => domains.find((domain) => domain.domain === host) ?? null,
+      findAnyByDomain: async (host) => domains.find((domain) => domain.domain === host) ?? null,
+      listByTenant: async (tenantId) => domains.filter((domain) => domain.tenantId === tenantId),
+    }),
+    authPort: {
+      getAuthenticatedUser: async (headers) => headers.get('authorization') === 'Bearer valid'
+        || headers.get('cookie')?.includes('session=valid') === true ? user : null,
+    },
+    ...overrides,
+  };
+  return {
+    surfaceOrigins: {
+      appBaseUrl: config.appBaseUrl,
+      baseDomain: config.baseDomain,
+      singleTenantMode: config.singleTenantMode,
+      tenantDomains: config.tenantDomains,
+      surfaceAssignments: { listByTenant: async (tenantId) => tenantId === acme.id ? [...assignments] : [] },
+    },
+    ...config,
+  };
+};
 
 const request = (headers: Record<string, string> = {}, url = 'https://acme.together.test/api/products'): Request =>
   new Request(url, { method: 'POST', headers });
@@ -200,6 +215,100 @@ describe('exact tenant request origins', () => {
     expect(await allowed({ origin: 'http://acme.localhost:9876' }, config, 'http://acme.localhost:48730/api/products')).toBe(false);
     expect(await allowed({ origin: 'http://acme.localhost:48731' }, deps({ ...config, developmentWebOrigin: 'http://localhost:9876' }), 'http://acme.localhost:48730/api/products')).toBe(false);
     expect(await allowed({ origin: 'https://acme.together.test:48731' }, deps({ developmentWebOrigin: 'http://localhost:48731' }))).toBe(false);
+  });
+});
+
+type DomainStore = { rows: TenantDomain[]; repository: TenantDomainRepository };
+
+describe('surface-aware request origins', () => {
+  const split: SurfaceAssignment[] = [
+    { role: 'main', domainId: 'canonical' },
+    { role: 'studio', domainId: 'alias' },
+    { role: 'member', domainId: 'alias' },
+    { role: 'storefront', domainId: 'shop' },
+    { role: 'checkout', domainId: 'shop' },
+  ];
+  const onAccountHost = 'https://alias.example.test/api/products';
+
+  it('accepts the account host, the platform subdomain and the platform origin of the workspace', async () => {
+    const config = deps({}, split);
+    for (const origin of ['https://alias.example.test', 'https://acme.together.test', 'https://start.together.test']) {
+      expect(await allowed({ origin, 'sec-fetch-site': 'cross-site' }, config, onAccountHost)).toBe(true);
+    }
+    expect(await allowed({ 'sec-fetch-site': 'same-origin' }, config, onAccountHost)).toBe(true);
+  });
+
+  it.each([
+    ['a public host of the same workspace', 'https://shop.example.test'],
+    ['a main domain whose account surfaces moved to a sibling', 'https://community.example.test'],
+    ['an unregistered sibling subdomain', 'https://other.example.test'],
+    ['another workspace domain', 'https://studio.example.test'],
+    ['a pending domain', 'https://pending.example.test'],
+    ['a host that only shares a suffix with an account host', 'https://evilalias.example.test'],
+    ['a deeper subdomain of an account host', 'https://x.alias.example.test'],
+  ])('refuses %s', async (_case, origin) => {
+    const config = deps({}, split);
+    expect(await allowed({ origin, 'sec-fetch-site': 'same-site' }, config, onAccountHost)).toBe(false);
+    expect(await allowed({ origin, 'sec-fetch-site': 'same-site' }, config)).toBe(false);
+  });
+
+  it.each(['/api/products', '/api/public/checkout/session', BETTER_AUTH_PASSWORD_SIGN_IN_PATH])('refuses every origin when the request reaches a public host: %s', async (path) => {
+    const config = deps({}, split);
+    for (const origin of ['https://shop.example.test', 'https://alias.example.test']) {
+      expect(await allowed({ origin }, config, `https://shop.example.test${path}`)).toBe(false);
+    }
+    expect(await allowed({ 'sec-fetch-site': 'same-origin' }, config, `https://shop.example.test${path}`)).toBe(false);
+  });
+
+  it('accepts every verified domain of a workspace without assignments, as on the base', async () => {
+    for (const origin of ['https://community.example.test', 'https://alias.example.test', 'https://shop.example.test']) {
+      expect(await allowed({ origin }, deps(), onAccountHost)).toBe(true);
+    }
+  });
+
+  it('refuses the request when the assignment lookup fails and retries on the next request', async () => {
+    const config = deps({}, split);
+    const listByTenant = vi.fn<typeof config.surfaceOrigins.surfaceAssignments.listByTenant>()
+      .mockRejectedValueOnce(new Error('assignment lookup failed'))
+      .mockResolvedValue(split);
+    config.surfaceOrigins.surfaceAssignments.listByTenant = listByTenant;
+    await expect(allowed({ origin: 'https://alias.example.test' }, config, onAccountHost)).rejects.toThrow('assignment lookup failed');
+    const { send, mutation } = harness(config);
+    expect((await send('/api/products', { cookie: 'session=valid', origin: 'https://acme.together.test' })).status).toBe(204);
+    expect(mutation).toHaveBeenCalledOnce();
+    expect(listByTenant).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['removed', ({ repository }: DomainStore) => repository.remove(acme.id, 'alias')],
+    ['no longer verified', async ({ rows }: DomainStore) => {
+      for (const row of rows) if (row.id === 'alias') row.verified = false;
+    }],
+  ])('refuses the origin of a domain %s in the database on the next request while the surface cache is warm', async (_case, change) => {
+    const rows = domains.map((domain) => ({ ...domain }));
+    const repository = createInMemoryTenantDomainRepository(rows);
+    const config = deps({ tenantDomains: repository }, split);
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(true);
+    await change({ rows, repository });
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(false);
+  });
+
+  it('refuses the request when the domain lookup fails on a warm surface cache and retries on the next request', async () => {
+    const config = deps({}, split);
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(true);
+    const listByTenant = config.tenantDomains.listByTenant;
+    config.tenantDomains.listByTenant = vi.fn<typeof listByTenant>()
+      .mockRejectedValueOnce(new Error('domain lookup failed'))
+      .mockImplementation(listByTenant);
+    await expect(allowed({ origin: 'https://alias.example.test' }, config)).rejects.toThrow('domain lookup failed');
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(true);
+  });
+
+  it('refuses before mutation in the guard for a public sibling origin', async () => {
+    const { send, mutation } = harness(deps({}, split));
+    const response = await send('/api/products', { cookie: 'session=valid', origin: 'https://shop.example.test', 'sec-fetch-site': 'same-site' });
+    expect(response.status).toBe(403);
+    expect(mutation).not.toHaveBeenCalled();
   });
 });
 

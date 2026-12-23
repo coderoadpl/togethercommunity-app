@@ -24,7 +24,7 @@ const publicServerImports = publicApp
   .sort();
 
 const APPROVED_PUBLIC_SERVER_IMPORTS = [
-  'authLinkBaseUrl',
+  'acceptedCheckoutReturnOrigins',
   'buildCheckoutConsentCapture',
   'checkoutPaymentSource',
   'describeInstance',
@@ -44,16 +44,20 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'getPublicSpaceEvents',
   'getPublicSpaceFeed',
   'getPublicSpaceThread',
+  'getPublicSurfaceMap',
   'getPublicSurvey',
   'hasStripeTestSession',
   'listLessonEditions',
   'listPublicSalesLinks',
   'lookupCheckoutBilling',
+  'marketingConfirmationBaseUrl',
   'resolveCheckoutInvoiceRequest',
   'resolveIdentity',
   'resolveSignInMethods',
+  'resolveSurfaceOrigin',
   'resolveTenant',
   'routeWorkspaceStripeWebhook',
+  'signInLinkOrigin',
   'startCheckoutSession',
   'submitSurvey',
   'testCheckoutRejection',
@@ -113,8 +117,8 @@ describe('public route manifest fail-closed probe', () => {
     const callbackRows = read('docs', 'route-table.md').split('\n')
       .filter((line) => line.includes('/furgonetka/oauth/callback`'));
     expect(callbackRows).toEqual([
-      '| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | mutating | furgonetka oauth callback |',
-      '| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | mutating | organization furgonetka oauth callback |',
+      '| `GET /api/integrations/furgonetka/oauth/callback` | authenticated | account | mutating | furgonetka oauth callback |',
+      '| `GET /api/organizations/:organizationId/furgonetka/oauth/callback` | authenticated | account | mutating | organization furgonetka oauth callback |',
     ]);
   });
 });

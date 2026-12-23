@@ -91,7 +91,9 @@ describe('checkout test purchase token', () => {
   it.each([
     ['no checkout domain is assigned', { assigned: false }, 'acme.together.test'],
     ['Studio runs on the assigned checkout domain', {}, 'PAY.example.net'],
-  ])('refuses to mint when Studio and Checkout share a host because %s', async (_label, input, studioHost) => {
+    ['the request names no host', {}, ''],
+    ['the request names a blank host', {}, '  '],
+  ])('refuses to mint with the shared-host answer and stores nothing because %s', async (_label, input, studioHost) => {
     const { deps, tokens } = setup(input);
     expect(await mintCheckoutTestToken(ctx, { ...mintInput, studioHost }, deps))
       .toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: CHECKOUT_TEST_TOKEN_SHARED_HOST }) });

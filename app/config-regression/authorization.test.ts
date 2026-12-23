@@ -342,7 +342,7 @@ it('documents the single-use test purchase token for a separate Checkout host', 
   expect(security).toContain('A request body is acceptable for the same reason as a password form');
   expect(security).toContain('so of two concurrent exchanges exactly one succeeds');
   expect(security).toContain('The marker and the staff test-mode cookie are both cleared when a redirect test checkout session is created; for an inline payment form it stays until the test payment is confirmed as paid, and otherwise it lapses after its hour.');
-  expect(security).toContain('only where the Checkout host the workspace resolves differs from the Studio host the request arrived on; on a shared host it refuses with a `validation` error');
+  expect(security).toContain('only where the Checkout host the workspace resolves differs from the Studio host the request arrived on; on a shared host, and for a request whose `Host` is missing or unreadable, it refuses with a `validation` error');
   expect(security).toContain('turning the switch off clears the marker too, so selecting live runs live.');
   expect(security).toContain('a server that resolves another mode refuses it with `Checkout mode changed` and creates no session, and the page reads the mode again.');
   expect(security).toContain('Without a valid marker a public host always runs live mode');

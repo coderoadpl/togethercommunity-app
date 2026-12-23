@@ -376,8 +376,9 @@ test purchase from the product editor instead. The `account` route
 `POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
 with `product:write`, refuses impersonation and every key, and mints a random
 256-bit token only where the Checkout host the workspace resolves differs from
-the Studio host the request arrived on; on a shared host it refuses with a
-`validation` error and the product editor offers no **Test purchase** button.
+the Studio host the request arrived on; on a shared host, and for a request
+whose `Host` is missing or unreadable, it refuses with a `validation` error,
+and on a shared host the product editor offers no **Test purchase** button.
 The token is bound to the workspace, to the name of the Checkout host the
 workspace resolves at that moment and to the minting account. Like any
 same-origin session write, the request must come from the Studio page's own

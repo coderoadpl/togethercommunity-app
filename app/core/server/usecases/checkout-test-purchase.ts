@@ -50,7 +50,8 @@ export const mintCheckoutTestToken = async (
   if (product === null) return err(notFound('Product not found'));
   const origin = await resolveSurfaceOrigin({ id: tenantId.value, slug: ctx.identity.tenantSlug }, 'checkout', deps.surfaceOrigins);
   const checkoutHost = normalizeHost(new URL(origin).hostname);
-  if (checkoutHost === normalizeHost(input.studioHost)) return err(validation(CHECKOUT_TEST_TOKEN_SHARED_HOST));
+  const studioHost = normalizeHost(input.studioHost);
+  if (studioHost === '' || checkoutHost === studioHost) return err(validation(CHECKOUT_TEST_TOKEN_SHARED_HOST));
   const now = Date.parse(deps.clock.nowIso());
   const expiresAt = new Date(now + CHECKOUT_TEST_TOKEN_TTL_MS).toISOString();
   const { token, tokenHash } = deps.checkoutTestTokenCodec.issue();

@@ -85,7 +85,12 @@ at all.
   projection write, automatic invoice job enqueue, and webhook finalization in
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
-  one commit.
+  one commit. When a refund or chargeback revokes the buyer's grant for a
+  product, `PaymentRefundRepository.revokeTransferredAccess` runs inside the
+  same payment transaction: it locks every unexpired grant of that product and
+  mode transferred away from the buyer's member in grant id order, revokes
+  each, and re-reads until none remains, so the revocation commits or rolls
+  back with the refund.
 - Source refusals and their resolution take the same transaction-scoped advisory
   lock keyed by workspace and exact event id before reading or writing rejection
   state. The single lock order is mode lock, workspace claim row, event lock,
@@ -219,6 +224,15 @@ at all.
   requests, and queues the notice to the old address in one transaction. A
   failed enqueue rolls everything back, including the consumed request, so the
   link stays usable until it expires.
+- Staff e-mail change and access transfer:
+  `MemberEmailReassignmentTransaction.run` takes the tenant erasure lock of
+  the workspace first, then locks the member rows it changes (the member, or
+  the source and then the receiving member) and only after them share-locks
+  an account it found by address. It commits the found or created account,
+  the re-pointed or created membership, the moved and revoked grants with
+  their provenance and member events, and the team activity entry in one
+  transaction; a refused step rolls back every write. The notices to both
+  addresses are queued after the commit and are not part of it.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only
@@ -388,6 +402,12 @@ These transactions take it:
   workspaces' erasure locks; erasure there locks its member row before the
   account row, and this matching member-then-account order is what prevents a
   deadlock between the two.
+- Staff e-mail change and access transfer:
+  `MemberEmailReassignmentTransaction.run`, before it reads or locks a
+  member. It locks member rows before any account row it share-locks, the
+  same member-then-account order, so it serializes with erasure and the
+  account e-mail change in this workspace and cannot deadlock with a
+  confirmation from another workspace.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.

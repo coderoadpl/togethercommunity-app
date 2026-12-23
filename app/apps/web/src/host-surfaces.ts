@@ -37,5 +37,5 @@ export const useHostSurfaces = (): HostSurfaces => useContext(HostSurfacesContex
 export const useHostSession = ({ enabled }: { enabled: boolean }) => {
   const accountHost = isAccountHost(useHostSurfaces());
   const session = useQuery({ ...actions.me, enabled: enabled && accountHost });
-  return { data: accountHost ? session.data : undefined, pending: accountHost && session.isPending, checked: accountHost };
+  return { data: accountHost ? session.data : undefined, pending: accountHost && session.isPending };
 };

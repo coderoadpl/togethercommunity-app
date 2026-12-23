@@ -443,9 +443,10 @@ fails, the app shows the boot error card with a retry button and renders no
 route; an unknown host shows the workspace not-found page. A host that serves
 neither Studio nor the Member area (a public host) makes no session or sign-in
 request: it reads neither `/api/me` nor the sign-in configuration. On such a
-host the checkout treats the buyer as signed out and withholds the Furgonetka
-points map, whose staff check needs the session; the server-side checks for
-the InPost map are unaffected.
+host the checkout treats the buyer as signed out and offers the Furgonetka
+points map whenever the payment configuration carries it, because the server
+already leaves it out for staff, impersonation and test-mode sessions; the
+server-side checks for the InPost map are unaffected.
 
 ## Redirects for links minted elsewhere
 

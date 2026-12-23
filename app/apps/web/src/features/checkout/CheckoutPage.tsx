@@ -1056,7 +1056,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && me.checked && !me.pending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.pending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
           layout="cards"
         />

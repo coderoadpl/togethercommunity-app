@@ -681,7 +681,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && mapIdentity.checked && !mapIdentity.pending
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.pending
             && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
         />

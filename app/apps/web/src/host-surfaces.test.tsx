@@ -10,7 +10,7 @@ const signedIn = { ok: true, data: { email: 'buyer@example.com' } };
 
 const SessionProbe = () => {
   const session = useHostSession({ enabled: true });
-  return <div data-testid="session">{`${String(session.checked)}:${String(session.pending)}`}</div>;
+  return <div data-testid="session">{String(session.pending)}</div>;
 };
 
 const renderOn = (surfaces: HostSurfaces) =>
@@ -55,7 +55,7 @@ describe('host surfaces', () => {
 
     renderOn(['checkout', 'storefront']);
 
-    expect(screen.getByTestId('session')).toHaveTextContent('false:false');
+    expect(screen.getByTestId('session')).toHaveTextContent('false');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(me).not.toHaveBeenCalled();
   });
@@ -66,7 +66,7 @@ describe('host surfaces', () => {
 
     renderOn([]);
 
-    expect(screen.getByTestId('session')).toHaveTextContent('false:false');
+    expect(screen.getByTestId('session')).toHaveTextContent('false');
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(me).not.toHaveBeenCalled();
   });
@@ -77,7 +77,7 @@ describe('host surfaces', () => {
 
     renderOn(['member', 'checkout']);
 
-    expect(screen.getByTestId('session')).toHaveTextContent('true:true');
+    expect(screen.getByTestId('session')).toHaveTextContent('true');
     await vi.waitFor(() => expect(me).toHaveBeenCalledOnce());
   });
 });

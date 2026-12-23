@@ -65,6 +65,7 @@ import { renderRootErrorFallback } from './RootErrorFallback.js';
 import { RouteErrorFallback } from './RouteErrorFallback.js';
 import { validateAccountSearch } from './routes/member-search.js';
 import { TenantGate } from './features/tenant-not-found/TenantNotFoundPage.js';
+import { OAUTH2_CONSENT_PATH, OAUTH2_ERROR_PATH, PLATFORM_SIGN_IN_CLIENTS_PATH } from './lib/auth-return.js';
 import { sessionFlag, ThemeModeProvider } from './theme-mode.js';
 
 /** Dev-only, lazy so the devtools chunk never reaches the production bundle. */
@@ -111,6 +112,9 @@ const loginRoute = createRoute({
   validateSearch: validateLoginSearch,
   component: lazyRouteComponent(login, 'LoginRoute'),
 });
+const oauthConsentRoute = createRoute({ getParentRoute: () => rootRoute, path: OAUTH2_CONSENT_PATH, component: lazyRouteComponent(() => import('./routes/oauth.consent.js'), 'OAuthConsentRoute') });
+const oauthErrorRoute = createRoute({ getParentRoute: () => rootRoute, path: OAUTH2_ERROR_PATH, component: lazyRouteComponent(() => import('./routes/oauth.error.js'), 'OAuthErrorRoute') });
+const platformSignInClientsRoute = createRoute({ getParentRoute: () => rootRoute, path: PLATFORM_SIGN_IN_CLIENTS_PATH, component: lazyRouteComponent(() => import('./routes/platform.sign-in-clients.js'), 'PlatformSignInClients') });
 const salesLinkOfferRoute = createRoute({ getParentRoute: () => rootRoute, path: '/offer/$slug', component: lazyRouteComponent(checkout, 'SalesLinkOfferRoute') });
 const cartCheckoutRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -507,6 +511,9 @@ const router = createRouter({
     indexRoute,
     publicSurveyRoute,
     loginRoute,
+    oauthConsentRoute,
+    oauthErrorRoute,
+    platformSignInClientsRoute,
     cartCheckoutRoute,
     checkoutRoute,
     salesLinkOfferRoute,

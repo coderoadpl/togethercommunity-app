@@ -340,7 +340,9 @@ with `product:write`, refuses impersonation and every key, and mints a random
 256-bit token bound to the workspace, to the name of the Checkout host the
 workspace resolves at that moment and to the minting account. Like any
 same-origin session write, the request must come from the Studio page's own
-origin. The token is valid for 10
+origin: a request whose `Origin` is not the host it arrived on is refused with
+the origin guard's `403`, whatever its credential. A verified bearer session
+without an `Origin` still mints. The token is valid for 10
 minutes and can be redeemed once. The database stores only its SHA-256 digest;
 the plain value appears in no log line, telemetry attribute or error text.
 

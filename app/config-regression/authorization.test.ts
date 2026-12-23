@@ -335,6 +335,7 @@ it('documents linked-workspace webhook admission and the limits of payment accou
 it('documents the single-use test purchase token for a separate Checkout host', () => {
   const doc = (name: string) => readFileSync(join(appRoot, 'docs', name), 'utf8').replace(/\s+/g, ' ');
   const security = doc('security.md');
+  expect(security).toContain('a request whose `Origin` is not the host it arrived on is refused with the origin guard\'s `403`, whatever its credential. A verified bearer session without an `Origin` still mints.');
   expect(security).toContain('The token is valid for 10 minutes and can be redeemed once.');
   expect(security).toContain('The database stores only its SHA-256 digest; the plain value appears in no log line, telemetry attribute or error text.');
   expect(security).toContain('The token travels in the URL fragment of the Checkout link');

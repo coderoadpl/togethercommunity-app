@@ -24,14 +24,17 @@ const requestHost = (c: Context<AppVars>): string => {
   }
 };
 
-const sameOriginRequest = (c: Context<AppVars>): boolean => {
-  const origin = c.req.header('origin');
-  if (origin === undefined) return false;
+export const isRequestHostOrigin = (c: Context<AppVars>, origin: string): boolean => {
   try {
     return new URL(origin).host.toLowerCase() === requestHostHeader(c);
   } catch {
     return false;
   }
+};
+
+const sameOriginRequest = (c: Context<AppVars>): boolean => {
+  const origin = c.req.header('origin');
+  return origin !== undefined && isRequestHostOrigin(c, origin);
 };
 
 export const checkoutTestMarkerBuyer = async (

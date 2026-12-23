@@ -16080,13 +16080,27 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     expect(tokens.rows()).toEqual([]);
   });
 
-  it('mints for a verified bearer session without a cookie whatever Origin it sends, because the origin guard exempts verified bearers', async () => {
+  it('refuses a mint whose Origin is another verified domain of the same workspace with the guard refusal and stores no token', async () => {
+    const { studio, tokens, mint } = setup();
+    const mintFrom = (origin: string) => studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...studioHeaders, origin }, body: JSON.stringify({ productId: 'acme-published' }) });
+    const guardRefusal = await mintFrom('http://globex.localhost:48730');
+    const answers = [guardRefusal, await mintFrom('https://example.net'), await mintFrom('https://pay.example.net')];
+    const bodies = await Promise.all(answers.map(async (response) => ({ status: response.status, body: await response.text() })));
+    expect(bodies[0]?.status).toBe(403);
+    expect(new Set(bodies.map((entry) => JSON.stringify(entry))).size).toBe(1);
+    expect(tokens.rows()).toEqual([]);
+    expect((await mint()).response.status).toBe(200);
+    expect(tokens.rows()).toHaveLength(1);
+  });
+
+  it('mints for a verified bearer session without a cookie or Origin and refuses it with a foreign Origin', async () => {
     const { studio, tokens } = setup();
     const bearerHeaders = { host: studioHeaders.host, 'content-type': 'application/json', authorization: 'Bearer cli-session' };
     const withoutOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: bearerHeaders, body: JSON.stringify({ productId: 'acme-published' }) });
     const foreignOrigin = await studio.request(API_PATHS.checkoutTestTokenMint, { method: 'POST', headers: { ...bearerHeaders, origin: 'https://another.example.test' }, body: JSON.stringify({ productId: 'acme-published' }) });
-    expect([withoutOrigin.status, foreignOrigin.status]).toEqual([200, 200]);
-    expect(tokens.rows()).toEqual([expect.objectContaining({ userId: 'user-1' }), expect.objectContaining({ userId: 'user-1' })]);
+    expect([withoutOrigin.status, foreignOrigin.status]).toEqual([200, 403]);
+    expect(await foreignOrigin.json()).toEqual({ ok: false, error: { code: 'forbidden', message: 'Request origin is not allowed' } });
+    expect(tokens.rows()).toEqual([expect.objectContaining({ userId: 'user-1' })]);
   });
 
   it('refuses minting to a member without a staff role', async () => {

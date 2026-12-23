@@ -79,7 +79,7 @@ const MISCONFIGURED_ALERT_AFTER_MS = 24 * HOUR_MS;
 const HOST_LOCK_WAIT_MS = 5_000;
 /** The worker keeps the row and retries on a later tick, so it never waits out a user's add. */
 const SWEEP_HOST_LOCK_WAIT_MS = 1_000;
-/** Capped so the verification phase of the same tick always keeps room for a full refresh. */
+/** Leaves the verification phase of the same tick room for a full refresh. */
 const EXPIRY_PHASE_BUDGET_MS = 7_000;
 const MIN_SWEEP_DETACH_MS = 1_500;
 /** Only the Vercel provisioner reaches a Vercel attachment; the other modes' removal is a no-op there. */
@@ -768,19 +768,23 @@ export interface TenantDomainCheckResult {
 interface ExpiryPass {
   cutoff: string;
   now: string;
-  startedAt: number;
+  deadline: number;
 }
+
+const expiryTimeLeft = (deps: TenantDomainDeps, pass: ExpiryPass): number =>
+  pass.deadline - Date.parse(deps.clock.nowIso());
 
 const detachExpiredDomain = async (
   domains: TenantDomainRepository,
   deps: TenantDomainDeps,
   listed: TenantDomain,
   pass: ExpiryPass,
-  deadline: AbortSignal,
 ): Promise<void> => {
   const row = await domains.lockExpiredClaim(listed.tenantId, listed.id, pass.cutoff);
   if (row === null) return;
-  const removed = await deps.provisioner.remove(row.domain, { signal: deadline });
+  const detachBudget = expiryTimeLeft(deps, pass);
+  if (detachBudget < MIN_SWEEP_DETACH_MS) return;
+  const removed = await deps.provisioner.remove(row.domain, { signal: AbortSignal.timeout(detachBudget) });
   if (!removed.ok) {
     deps.logger?.warn(`[tenant-domain] expired domain detach failed domain=${row.domain} error=${removed.error.message}`);
     return;
@@ -806,12 +810,9 @@ const expirePendingDomains = async (deps: TenantDomainDeps, pass: ExpiryPass): P
     pass.cutoff, TENANT_DOMAIN_CHECK_BATCH, ['manual', 'vercel'], pass.now,
   );
   for (const row of expired) {
-    const elapsed = Date.parse(deps.clock.nowIso()) - pass.startedAt;
-    const detachBudget = EXPIRY_PHASE_BUDGET_MS - elapsed - SWEEP_HOST_LOCK_WAIT_MS;
-    if (detachBudget < MIN_SWEEP_DETACH_MS) return;
+    if (expiryTimeLeft(deps, pass) - SWEEP_HOST_LOCK_WAIT_MS < MIN_SWEEP_DETACH_MS) return;
     await deps.tenantDomains.withHostLock(
-      row.domain, SWEEP_HOST_LOCK_WAIT_MS,
-      (domains) => detachExpiredDomain(domains, deps, row, pass, AbortSignal.timeout(detachBudget)),
+      row.domain, SWEEP_HOST_LOCK_WAIT_MS, (domains) => detachExpiredDomain(domains, deps, row, pass),
     );
   }
 };
@@ -823,10 +824,9 @@ export const runTenantDomainChecks = async (
   const now = deps.clock.nowIso();
   const expiryCutoff = new Date(Date.parse(now) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString();
   const startedAt = Date.parse(now);
-  await expirePendingDomains(deps, { cutoff: expiryCutoff, now, startedAt });
+  await expirePendingDomains(deps, { cutoff: expiryCutoff, now, deadline: startedAt + EXPIRY_PHASE_BUDGET_MS });
   const verificationStartedAt = Date.parse(deps.clock.nowIso());
-  const verificationBudget = TENANT_DOMAIN_CHECK_TIME_BUDGET_MS -
-    Math.min(verificationStartedAt - startedAt, EXPIRY_PHASE_BUDGET_MS);
+  const verificationBudget = TENANT_DOMAIN_CHECK_TIME_BUDGET_MS - (verificationStartedAt - startedAt);
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);

@@ -2688,8 +2688,9 @@ export interface TenantDomainRepository {
     rotationSeed: string,
   ): Promise<TenantDomain[]>;
   /**
-   * Row-locks the claim until the enclosing transaction ends, or returns `null` when it is no
-   * longer an expired claim, so a verification commits before the read or after the lock.
+   * Row-locks the claim until the enclosing transaction ends, or returns `null` without waiting
+   * when another transaction holds that row or it is no longer an expired claim, so a
+   * verification commits before the read or after the lock.
    */
   lockExpiredClaim(tenantId: string, id: string, createdBefore: string): Promise<TenantDomain | null>;
   /** Deletes the row with its `domain_expired` event, or returns `false` when it is no longer an expired claim. */

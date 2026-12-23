@@ -4751,7 +4751,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
   lockExpiredClaim: async (tenantId, id, createdBefore) => {
     const [row] = await db.select().from(tenantDomains)
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), expiredClaim(createdBefore)))
-      .for('update');
+      .for('update', { skipLocked: true });
     return row === undefined ? null : toTenantDomain(row);
   },
   expire: async (tenantId, id, createdBefore, at) => db.transaction(async (tx) => {

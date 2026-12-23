@@ -39,6 +39,9 @@ import type {
 } from '#core/domain/index.js';
 
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
+import { createObjectStorageFake, fakeStorageSecrets } from '#core/server/testing/object-storage-fake.js';
+import type { DomainProvisioner } from '#core/server/ports.js';
+import { runTenantDomainChecks, type TenantDomainDeps } from '#core/server/usecases/tenant-domains.js';
 import type { Db } from './client.js';
 import {
   createAccountAvatarRepository,
@@ -1899,6 +1902,74 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.findAnyByDomain(claim.domain)).toMatchObject({ id: claim.id, verified: true });
     await repo.remove(ACME, claim.id);
   });
+
+  const recordingProvisioner = (calls: string[]): DomainProvisioner => {
+    const state = async (domain: string, call: string) => {
+      calls.push(`${call}:${domain}`);
+      return ok({ records: [], verification: [], verified: false, misconfigured: true });
+    };
+    return {
+      provider: 'vercel',
+      add: async (domain) => state(domain, 'add'),
+      status: async (domain) => state(domain, 'status'),
+      verify: async (domain) => state(domain, 'verify'),
+      remove: async (domain) => {
+        calls.push(`remove:${domain}`);
+        return ok(undefined);
+      },
+    };
+  };
+  const domainCheckDeps = (provisioner: DomainProvisioner, clock: { nowIso: () => string }): TenantDomainDeps => ({
+    tenantDomains: createTenantDomainRepository(db),
+    domainEvents: createTenantDomainEventRepository(db),
+    provisioner,
+    rateLimit: createPublicRateLimitRepository(db),
+    notifications: createNotificationRepository(db),
+    tenantAccess: createTenantAccessReader(db),
+    realtimeBus: { publish: () => undefined, subscribe: () => () => undefined },
+    ids: { nextId: () => crypto.randomUUID() },
+    clock,
+    storage: createObjectStorageFake().storage,
+    secretResolver: fakeStorageSecrets,
+    routing: { appBaseUrl: 'https://start.together.example', baseDomain: 'together.example', singleTenantMode: false },
+    customDomainTarget: 'cname.vercel-dns.com',
+  });
+
+  it('leaves an expired claim whose row another transaction holds to a later run, inside the expiry share', async () => {
+    const repo = createTenantDomainRepository(db);
+    const claim = expiredVercelClaim('sweep-row-held', 'sweep-row-held.example.net');
+    const fresh = tenantDomainFixture({
+      id: 'sweep-row-fresh', tenantId: GLOBEX, domain: 'sweep-row-fresh.example.net', provider: 'vercel',
+      createdAt: '1970-03-07T23:00:00.000Z',
+    });
+    for (const row of [claim, fresh]) await repo.insert(row.tenantId, row);
+    const startedMs = Date.now();
+    const clock = { nowIso: () => new Date(Date.parse('1970-03-08T00:00:00.000Z') + Date.now() - startedMs).toISOString() };
+    const calls: string[] = [];
+    const locked = deferredSignal();
+    const release = deferredSignal();
+    const releaseLater = setTimeout(release.resolve, 9_000);
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select id from tenant_domains where id = ${claim.id} for update`);
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const jobStartedMs = Date.now();
+    const checked = await runTenantDomainChecks(domainCheckDeps(recordingProvisioner(calls), clock));
+    const jobMs = Date.now() - jobStartedMs;
+    release.resolve();
+    clearTimeout(releaseLater);
+    await holder;
+    expect(checked).toMatchObject({ ok: true });
+    expect(jobMs).toBeLessThan(7_000);
+    expect(calls).not.toContain(`remove:${claim.domain}`);
+    expect(calls).toContain(`status:${fresh.domain}`);
+    expect(await repo.findAnyByDomain(claim.domain)).toMatchObject({ id: claim.id, verified: false });
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, claim.domain))).toEqual([]);
+    await repo.remove(ACME, claim.id);
+    await repo.remove(GLOBEX, fresh.id);
+  }, 20_000);
 
   it('leaves an old unverified subdomain row of the same name in place when another workspace adds it', async () => {
     const repo = createTenantDomainRepository(db);

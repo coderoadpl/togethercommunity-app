@@ -1391,6 +1391,10 @@ export interface PublicRateLimitRepository {
   purgeExpired(before: string): Promise<number>;
 }
 
+export interface PublicRateLimitReader {
+  hasCapacity(input: Omit<Parameters<PublicRateLimitRepository['claim']>[0], 'expiresAt'>): Promise<boolean>;
+}
+
 export interface TenantSecretRepository {
   listByTenant(tenantId: string): Promise<TenantSecret[]>;
   findByKey(tenantId: string, key: TenantSecretKey): Promise<TenantSecret | null>;
@@ -2316,6 +2320,10 @@ export interface PaymentRefundRepository {
   ): Promise<Order[]>;
   markOrderRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
+  revokeTransferredAccess(
+    tenantId: string,
+    input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },
+  ): Promise<number>;
 }
 
 export interface MemberSubscriptionRepository {

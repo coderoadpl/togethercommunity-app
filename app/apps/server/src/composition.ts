@@ -1,3 +1,5 @@
+import { OAUTH2_ISSUER_PATH } from '#core/contract/oauth2.js';
+import { createOAuth2Repository, removeCopiedSignInState } from '#adapters/db/oauth2.js';
 import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
 import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
 import type { PurchaseSmokeRepository, PurchaseSmokeTransaction } from '#core/server/purchase-smoke-ports.js';
@@ -99,6 +101,8 @@ import type { TelemetryTenantDirectory } from '#core/server/telemetry/ports.js';
 import type { TelemetryStoreDeps } from '#core/server/usecases/telemetry-store.js';
 import { createTelemetryEgressProbe } from './telemetry-egress.js';
 import { createTrustedOrigins } from './trusted-origins.js';
+import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
+import type { StorefrontMode } from '#core/domain/surface-path.js';
 import { createDownloadCopyRepository, createDownloadCopyOrderReader } from '#adapters/db/download-copies.js';
 import { createDownloadCopyCrypto } from '#adapters/crypto/download-copy.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -160,6 +164,7 @@ import { notifyStaffOfPaidOrder, type PushDeviceRepository, type PushSenderPort 
 import { createRefundJobQueue } from '#adapters/db/refund-job-queue.js';
 import { createOrderStaffRefundRepository } from '#adapters/db/order-staff-refunds.js';
 import { createMemberCreationTransaction } from '#adapters/db/member-creation.js';
+import { createMemberEmailReassignmentTransaction } from '#adapters/db/member-email-reassignment.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from '#adapters/db/email-outbox.js';
 import { createEmailEventRepository } from '#adapters/db/email-events.js';
 import { createPaymentTransactionPort } from '#adapters/db/payment-transaction.js';
@@ -279,10 +284,13 @@ import {
   createThreadSubscriptionRepository,
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
-import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createAccountEmailChangeAuthPort, createAuth, createSessionAuthenticationReader, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
 import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
 import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createHostControlDns } from '#adapters/auth/host-control-dns.js';
+import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
+import type { SessionAuthenticationReader } from '#core/server/session-authentication.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -378,6 +386,7 @@ import type {
   ConsentDefinitionRepository,
   EnrollmentTransactionPort,
   MemberCreationTransaction,
+  MemberEmailReassignmentTransaction,
   PaymentTransactionPort,
   StripeWebhookSourcePort,
   DevMagicLinkReader,
@@ -399,6 +408,7 @@ import type {
   EntitlementSubjectReader,
   ShopManagementKeyRepository,
   SignInClientDeps,
+  PlatformSignInClientDeps,
   ImportRedirectRepository,
   ImportContentRepository,
   ImportUsersReader,
@@ -495,7 +505,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, type ResolveTenantDeps, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -529,6 +539,7 @@ import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
 import { CERTIFICATE_ADMISSION_POOL } from './node-server-limits.js';
 import { createRealtimeTransport } from './realtime-transport.js';
 import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
+import type { OAuth2RouteDeps } from './oauth2-routes.js';
 import { APP_VERSION } from './version.js';
 
 interface DevEndpoints {
@@ -601,6 +612,9 @@ interface AccountEmailChangeAppDeps {
 }
 
 export interface AppDeps extends SignInClientDeps {
+  signInClientActivation: PlatformSignInClientDeps;
+  oauth2?: OAuth2RouteDeps;
+  sessionAuthentication: SessionAuthenticationReader;
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
   metaCapi?: MetaCapiDispatchDeps;
@@ -785,6 +799,7 @@ export interface AppDeps extends SignInClientDeps {
   emailOutbox: EmailOutboxRepository;
   enrollmentTransaction: EnrollmentTransactionPort;
   memberCreation: MemberCreationTransaction;
+  memberEmailReassignment: MemberEmailReassignmentTransaction;
   subscriptionAdoptionTransaction: SubscriptionAdoptionTransaction;
   paymentTransaction: PaymentTransactionPort;
   dispatchEmails(trigger: 'cron' | 'dev' | 'manual'): Promise<Result<DispatchEmailBatchResult, AppError>>;
@@ -859,6 +874,8 @@ export interface AppDeps extends SignInClientDeps {
   marketingContacts?: MarketingContactDeps;
   surveys?: SurveyDeps;
   salesLinkManagement?: SalesLinkDeps;
+  storefrontMode: StorefrontMode;
+  storefrontDocuments?: StorefrontDocumentRenderer;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
   checkoutInlineAttempts?: CheckoutInlineAttemptRepository;
@@ -1142,36 +1159,37 @@ const VERIFIED_CUSTOM_HOST_MAX_ENTRIES = 512;
 /**
  * Every authenticated API call dispatches through Better Auth, which re-checks the
  * request host, so an uncached check doubles the `tenant_domains` lookups a custom
- * domain pays per request. The window stays short enough that verifying or
- * unverifying a domain still takes effect without a deploy.
+ * domain pays per request. The window stays short enough that unverifying a domain
+ * still takes effect without a deploy. A negative answer is never kept, so no sign-in
+ * on a freshly verified domain gets a base-domain cookie.
  */
-export const memoizeHostCheck = <T>(
-  check: (host: string) => Promise<T>,
+export const memoizeHostCheck = (
+  check: (host: string) => Promise<boolean>,
   options: { ttlMs?: number; now?: () => number } = {},
-): ((host: string) => Promise<T>) => {
+): ((host: string) => Promise<boolean>) => {
   const ttlMs = options.ttlMs ?? VERIFIED_CUSTOM_HOST_TTL_MS;
   const now = options.now ?? Date.now;
-  const entries = new Map<string, { answer: T; expiresAt: number }>();
+  const verifiedUntil = new Map<string, number>();
   return async (host) => {
     const at = now();
-    const cached = entries.get(host);
-    if (cached !== undefined && cached.expiresAt > at) return cached.answer;
-    const answer = await check(host);
-    entries.delete(host);
-    while (entries.size >= VERIFIED_CUSTOM_HOST_MAX_ENTRIES) {
-      const oldest = entries.keys().next();
+    if ((verifiedUntil.get(host) ?? 0) > at) return true;
+    verifiedUntil.delete(host);
+    if (!(await check(host))) return false;
+    while (verifiedUntil.size >= VERIFIED_CUSTOM_HOST_MAX_ENTRIES) {
+      const oldest = verifiedUntil.keys().next();
       if (oldest.done) break;
-      entries.delete(oldest.value);
+      verifiedUntil.delete(oldest.value);
     }
-    entries.set(host, { answer, expiresAt: at + ttlMs });
-    return answer;
+    verifiedUntil.set(host, at + ttlMs);
+    return true;
   };
 };
 
-export const customAccountDomainCheck = (
-  deps: ResolveTenantDeps,
-  options: { ttlMs?: number; now?: () => number } = {},
-): ((host: string) => Promise<string | null>) => memoizeHostCheck((host) => customAccountDomainAddedAt(host, deps), options);
+export const verifiedCustomHostCheck = (
+  tenantDomains: Pick<TenantDomainRepository, 'findByDomain'>,
+  options: { now?: () => number } = {},
+): ((host: string) => Promise<boolean>) =>
+  memoizeHostCheck(async (host) => (await tenantDomains.findByDomain(host))?.kind === 'custom', options);
 
 export const selectDeploymentIdentity = (
   env: Pick<Env, 'NODE_ENV' | 'APP_ENV' | 'APP_COMMIT_SHA' | 'DATABASE_URL'>,
@@ -1438,6 +1456,7 @@ export const createDeps = (
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
     sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+    removeCopiedSignInState: () => removeCopiedSignInState(db),
 
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),
@@ -1772,6 +1791,7 @@ export const createDeps = (
     );
     return resolved.ok ? resolved.value?.tenant.id ?? null : null;
   };
+  const oidcSigning = env.OIDC_PROVIDER === 'enabled' ? env.oidcSigning : undefined;
   const authSettings = {
     secret: env.BETTER_AUTH_SECRET,
     baseUrl: env.APP_BASE_URL,
@@ -1779,6 +1799,7 @@ export const createDeps = (
     singleTenantMode,
     secureCookies: env.SECURE_COOKIES,
     exposeMagicLinks: devEndpoints.exposeMagicLinks,
+    trackRecentAuthentication: oidcSigning !== undefined,
     emailOutbox,
     emailSender: transactionalEmail,
     authSendLog: createPlatformAuthSendLog(db),
@@ -1818,9 +1839,8 @@ export const createDeps = (
         { avatars: accountAvatars, avatarImages, ids, secretResolver, storage, logger },
       )));
     },
-    isVerifiedCustomHost: memoizeHostCheck(async (host) =>
-      (await tenantDomains.findByDomain(host))?.kind === 'custom'),
-    customAccountDomainAddedAt: customAccountDomainCheck({ tenantDomains, tenants, baseDomain, platformHost, singleTenantMode }),
+    isVerifiedCustomHost: verifiedCustomHostCheck(tenantDomains),
+    customAccountDomainAddedAt: (host) => customAccountDomainAddedAt(host, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins }),
     validateSignUpConsent: async ({ request, accepted }) => {
       const resolved = await resolveTenant(
         request.headers.get('host') ?? new URL(request.url).host,
@@ -1856,17 +1876,14 @@ export const createDeps = (
         }),
         ...deploymentAuthOrigins,
       ],
-      loadCustomOrigins: async () => {
-        const domains = await tenantDomains.listVerifiedDomains();
-        return selectTrustedAuthOrigins({
-          appBaseUrl: env.APP_BASE_URL,
-          baseDomain,
-          port: env.PORT,
-          singleTenantMode,
-          customDomains: domains.map((domain) => domain.domain),
-        });
-      },
-      logger,
+      customDomainOrigins: (customDomains) => selectTrustedAuthOrigins({
+        appBaseUrl: env.APP_BASE_URL,
+        baseDomain,
+        port: env.PORT,
+        singleTenantMode,
+        customDomains,
+      }),
+      hosts: { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins },
     }),
   } satisfies Parameters<typeof createAuth>[1];
   const auth = createAuth(db, authSettings);
@@ -1887,7 +1904,18 @@ export const createDeps = (
     },
   };
 
+  const signInClients = createSignInClientRepository(db, baseDomain, [
+    new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
+  ]);
+  const oidcOrigin = platformHost === null ? new URL(env.APP_BASE_URL).origin : `https://${platformHost}`;
+  const oauth2: OAuth2RouteDeps | undefined = oidcSigning === undefined ? undefined : {
+    issuer: `${oidcOrigin}${OAUTH2_ISSUER_PATH}`,
+    repository: createOAuth2Repository(db, clock, createTenantAccessReader),
+    allowedHosts: env.SIGN_IN_CLIENT_HOSTS,
+    clock, crypto: createOAuth2Crypto(), signing: oidcSigning, rateLimitReader: publicRateLimitBuckets,
+  };
   const deps: AppDeps = {
+    ...(oauth2 === undefined ? {} : { oauth2 }),
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
     telemetryTenantDirectory: createTelemetryTenantDirectory(db),
@@ -2047,9 +2075,20 @@ export const createDeps = (
     importAuditEvents: createImportAuditEventRepository(db),
     shopManagementKeyEvents: createShopManagementKeyEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
-    signInClients: createSignInClientRepository(db, baseDomain, [
-      new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
-    ]),
+    signInClients,
+    signInClientActivation: {
+      providerEnabled: oauth2 !== undefined,
+      signInClientActivation: signInClients,
+      signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
+      hostControlResolver: createHostControlDns(),
+      hostChallengeCrypto: createOAuth2Crypto(),
+      clock, ids,
+      ownerEmails: parsePlatformOwnerEmails(env.PLATFORM_OWNER_EMAILS),
+      environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
+      attestationEnabled: env.OIDC_HOST_ATTESTATION === 'enabled',
+      selfApprovalClientIds: env.OIDC_SELF_APPROVAL_CLIENT_IDS,
+    },
+    sessionAuthentication: createSessionAuthenticationReader(auth, clock),
     signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
     signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),
@@ -2126,6 +2165,9 @@ export const createDeps = (
     emailOutbox,
     enrollmentTransaction: createEnrollmentTransactionPort(db),
     memberCreation: createMemberCreationTransaction(db, (tx) => ({
+      ensureUser: (email) => createAuthPort(createAuth(tx, authSettings), (create) => tx.transaction(() => create())).ensureUser(email),
+    })),
+    memberEmailReassignment: createMemberEmailReassignmentTransaction(db, (tx) => ({
       ensureUser: (email) => createAuthPort(createAuth(tx, authSettings), (create) => tx.transaction(() => create())).ensureUser(email),
     })),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
@@ -2212,6 +2254,7 @@ export const createDeps = (
     authTrustedProxyHeader: selectAuthTrustedProxyHeader(env),
     marketingContacts,
     surveys: { surveys: createSurveyRepository(db), clock, ids, tokens },
+    storefrontMode: 'off',
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),

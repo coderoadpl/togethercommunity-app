@@ -256,6 +256,13 @@ replaces the whole list; `[]` removes every origin. The CLI form is
 and an empty string clears the list. Studio shows it under Settings → Sales and invoicing,
 "Return to your shop".
 
+A shop whose site is the workspace's external storefront does not need to list
+that site: the owner's `storefront` setting with `mode: "external"` and its
+`externalOrigin`, and the workspace's own Storefront and Checkout addresses, are
+accepted as return origins without being listed (see
+[Storefront](settings.md#storefront)). Shop management keys cannot write
+`storefront`.
+
 ## 4. Create a draft physical product, its cover and its gallery
 
 Use a staff bearer session. All JSON examples below are relative to the workspace
@@ -883,9 +890,10 @@ Each address is accepted only when all of these hold; otherwise the answer is a
 - it is an absolute `https:` URL of at most 2000 characters;
 - it has no user name or password part;
 - its origin (scheme, host and port, as a URL parser normalizes them) is exactly
-  one of the workspace's `checkoutReturnOrigins` (section 3). The same host on
+  one of the workspace's `checkoutReturnOrigins` (section 3), its own Storefront
+  or Checkout address, or its external storefront address. The same host on
   another port, a subdomain or an `http:` address is a different origin. A
-  workspace without origins refuses every address.
+  workspace without any of these refuses every address.
 
 A fragment (`#...`) is removed before the address is used or stored. The error
 message names the field (`returnUrl` or `cancelUrl`) but never repeats the
@@ -894,13 +902,16 @@ refused address. A request without either field behaves exactly as before.
 | Situation | `error.code` (HTTP) |
 | --- | --- |
 | not an absolute `https:` URL (`http:`, `javascript:`, `data:`, a relative path), longer than 2000 characters, or with a user name or password | `validation` (400), `details.fieldErrors.returnUrl` or `details.fieldErrors.cancelUrl` |
-| an origin that is not in the workspace's `checkoutReturnOrigins` | `validation` (400) |
+| an origin that is not one of the workspace's accepted return origins | `validation` (400) |
 
 A storefront using the hosted cart page can append the URL-encoded address as
 `return`, for example
 `/checkout/cart/pay?lines=<product-id>.2&return=https%3A%2F%2Fshop.example.test%2Fcart`.
 The standard single-product page (`/checkout/<product-id>` or `/checkout/<slug>`)
-accepts the same parameter; `/offer/<slug>` does not. The hosted forms ignore
+accepts the same parameter. `/offer/<slug>` accepts `return` too, on the origin
+of the sales link's cancel return address and on the workspace's Storefront,
+Checkout and external storefront addresses, but not on the listed
+`checkoutReturnOrigins` (see [Sales links](sales-links.md)). The hosted forms ignore
 invalid or disallowed addresses without an error. An accepted address becomes
 the checkout request's `returnUrl`; the forms do not send a `cancelUrl`.
 
@@ -1089,7 +1100,7 @@ payment it opens that address without adding any checkout result parameters.
 When the checkout carried a `returnUrl`, the session-status answer of that paid
 session also holds `returnUrl` and `checkoutRef` (the checkout snapshot id). The
 address is returned only for its own session and workspace, and only while its
-origin is still one of the workspace's `checkoutReturnOrigins`: an origin
+origin is still one of the workspace's accepted return origins: an origin
 removed after the checkout hides the address. A pending session never returns
 it.
 
@@ -1379,7 +1390,9 @@ or certify a live provider/KSeF submission.
   shipping-rate schema. Manual rates have no carrier tracking link.
 - **Hosted confirmation.** Payment success returns to the workspace confirmation
   document, not an arbitrary storefront URL. Only the cancel address may point at
-  the shop, and only on an origin in `checkoutReturnOrigins` (at most five).
+  the shop, and only on an accepted return origin (the listed
+  `checkoutReturnOrigins`, at most five, or the workspace's own storefront
+  addresses).
 - **Buyer account.** Physical checkout creates or reuses an account/member; it is
   not a guest-only flow.
 - **Polling instead of push.** Plan this integration around protected order

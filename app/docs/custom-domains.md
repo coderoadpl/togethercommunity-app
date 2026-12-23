@@ -1,7 +1,7 @@
 # Custom domains
 
 A workspace is always reachable at `<slug>.<APP_BASE_DOMAIN>`. A creator can
-additionally connect up to three of their own domains from
+additionally connect up to six of their own domains from
 **Panel → Settings → Addresses**. Only the workspace owner sees the controls;
 administrators can read the section but cannot change it.
 
@@ -155,6 +155,56 @@ built on the same resolver, whose in-process cache keeps a workspace's
 assignments for up to 60 seconds. Read it from the command line with
 `pnpm --silent run cli public surfaces` (`--json` prints the envelope).
 
+## API on a public host
+
+A verified custom domain whose surface set contains neither Studio nor the
+Member area is a public host. The platform subdomain and every host that is not
+a verified custom domain answer every API route whatever the surface map lists
+for them. On a public host the API has no sign-in and no session:
+
+- every path under `/api/auth/` and every account route answer `404` with the
+  same body as a path that matches no route;
+- every other route runs without the request's cookies, and every route other
+  than provider webhooks and operator, scheduler and development routes also
+  without its `Authorization` header, so a signed-in browser is anonymous there;
+- no response sets a cookie or a `set-auth-token` header.
+
+The public checkout routes, public reads, machine-key routes, provider webhooks
+and scheduler routes answer on every host. On a verified custom domain, direct
+sales-link checkout and the analytics consent decision answer only when its
+surface set contains Checkout. A
+workspace without surface assignments has no public host. Host classes follow
+the 60-second surface cache above. [API host classes](security.md#api-host-classes)
+describes the classes, the credentials and the failure behaviour.
+
+## Origins on account hosts
+
+An account host is a verified custom domain that serves Studio or the Member
+area. A signed-in request is accepted only from the platform origins, the
+workspace's platform subdomain and the workspace's account hosts. The origin of
+a public host of the same workspace, such as the Storefront or Checkout
+address, is refused, also when the two are sibling subdomains of one domain
+that the browser treats as the same site. Sign-in and passkeys on a custom
+domain follow the same rule: only an account host trusts its own origin and
+gets its own passkey relying party. Session cookies stay host-only on every
+verified custom domain. Right after a verification, the server process that
+recorded it offers passkeys and sign-in on the domain at once when the domain is
+an account host, and answers `404` for every sign-in path on it otherwise.
+Another server process whose cached surfaces for the workspace predate the
+verification answers `404` for every sign-in path on the domain, and sets no
+session cookie there, for as long as that cache entry lives, up to 60 seconds; a
+server process without a cache entry for the workspace behaves like the one that
+recorded the verification. A workspace without surface assignments treats every verified
+domain as an account host. A signed-in request reads whether a domain is
+verified on each request, so the origin of a removed domain is refused at once.
+Which verified domain is an account host follows the 60-second surface cache:
+after an assignment change, another server process can keep the previous
+answer for up to 60 seconds. Sign-in also takes the verified domains from that
+cache, so another process can keep trusting a removed domain's origin for sign-in
+for up to 60 seconds.
+[Account host origins](security.md#account-host-origins) gives the exact rule
+and its limits.
+
 ## DNS mode on a self-hosted edge
 
 1. In **Settings → Addresses**, add your hostname, for example
@@ -262,14 +312,101 @@ A custom domain is a separate credential world:
   other address the browser finds no passkey and the sign-in page says that a
   passkey added on a workspace's own domain works only there. Passkeys added before
   this rule recorded their relying party stay usable and are bound at their
-  next sign-in. A domain that is pending, failing or belongs to an inactive
-  workspace offers no passkey ceremony at all;
+  next sign-in. A domain that is pending, failing, a public host or belongs
+  to an inactive workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.
 
 Passwords, magic links and TOTP secrets are unaffected. The workspace
 subdomain keeps working, so the switch can be gradual.
+
+## Surfaces a host serves
+
+A workspace can assign its surfaces (Studio, Member area, Storefront and
+Checkout) to its verified custom domains. A host with its own assignment (an
+override host) serves exactly its assigned surfaces. The main domain, any other
+verified domain without an assignment (an alias) and the platform subdomain
+serve every surface that has no override host. A workspace without assignments
+serves every surface on each of its hosts, so its current web and server
+document routes keep their previous answers, with three exceptions: `/shop`,
+`/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
+segment after percent-decoding answers `404`; and when reading the surface
+assignments fails, the documents that reach this rule answer `500`, as described
+below.
+
+The server answers each document request (`/api/*` excluded) by the path owner
+and the surfaces the request host serves:
+
+| Request | Answer |
+|---|---|
+| `/panel` or `/panel/*` on a host without Studio and without the Member area or sign-in pages (a public host) | `404` with no `Location`; the Studio address appears nowhere in the answer |
+| `/panel` or `/panel/*` on another host without Studio | `302` to the same path and query on the Studio origin |
+| a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
+| `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
+| `/checkout/*` or `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` | `404` on every host while the built-in storefront is off |
+| `/` on a host with the Member area | the home page as before |
+| `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
+| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
+| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+| `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
+
+Redirects are temporary (`302`) because assignments can change, and they keep
+the path and query string unchanged. The target origin comes from the
+workspace's surface assignments only: the path is appended to that origin, so a
+request path that starts with `//`, a backslash or an encoded form of either
+still redirects to the surface origin. Dot segments that the URL itself
+resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path
+is then percent-decoded up to three times, with `\` read as `/`; a path that
+still holds a `..` segment, for example through an encoded separator
+(`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot segment
+(`/panel/%252E%252E/x`), answers `404` without a redirect on every host, because
+the web app routes it by its first segment while the decoded path names another
+surface. A run of escapes that is not valid UTF-8, such as `%FF`, keeps its
+escapes above `%7F` as written while the rest of the path is still decoded, so
+`/%70anel/%FF` belongs to Studio. The redirects and `404` answers of this
+rule carry `Cache-Control: no-store` and no `Vary` header, so caches are told
+not to keep an answer that a later assignment change replaces.
+
+Static files, `/assets/*`, `/legal/*`, `/marketing/*`, `/u/*`, `/link/*`,
+`/courses/*`, `/robots.txt`, `/sitemap.xml`, `/manifest.webmanifest`,
+`/.well-known/*` and paths that belong to no surface answer on every host as
+an app without this rule answers them while the assignment lookup works. A file
+path under a surface prefix, such as `/panel/app.js` or `/p/photo.png`, follows
+the row of its surface. Stored redirect rows (see below) answer first, on every
+host, including rows whose source path lies under a surface prefix such as
+`/panel/`, `/my/`, `/shop`, `/p/` or `/cart`.
+
+When reading the surface assignments fails, the server answers `500` for every
+request that reaches this rule, also on a workspace without assignments: `/`,
+the surface paths in the table, `/courses/*` and paths that belong to no
+surface. Files under `/assets/`, files at the root that belong to no surface
+(such as `/favicon.ico` and `/manifest.webmanifest`), `/legal/*`,
+`/marketing/*`, `/u/*`, `/link/*` and `/.well-known/*` keep their answers,
+because the server answers them without this rule. This is deliberate:
+answering a document without knowing the assignments could serve Studio on a
+public host. `/robots.txt` and `/sitemap.xml` answer `500` as well, because
+they name the Member area origin, which the server reads from the same
+assignments.
+
+The checkout documents carry the content security policy that `app/CLAUDE.md`
+decides for them, on a separate Checkout host and on a shared host alike.
+
+The server reads the surface assignments through the per-process resolver cache,
+which holds a workspace's assignments and verified domains for up to 60 seconds,
+so a change becomes visible within that time. The process that writes a change
+drops its own cache entry; every other server process can keep answering from
+the previous assignments for up to 60 seconds, so during that window two
+processes can redirect the same path in opposite directions. A domain verified
+within that window keeps its previous answers until the cache refreshes. With
+the built-in storefront on, the catalogue, product, cart and storefront offer documents are
+rendered by the storefront document seam of the server composition; the
+composition keeps the storefront off for now.
+
+On legacy Vercel deployments the edge serves the web app for most paths without
+asking the server, so there only the forwarded prefixes from `app/vercel.json`
+reach these answers; on Kubernetes deployments every non-API path does.
 
 ## Redirects for links minted elsewhere
 
@@ -281,7 +418,8 @@ keep landing on the right page instead of a not-found screen.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the
-server (for redirects, the ones that matter are `/courses/` and `/link/`): a
+server (for redirects, the ones that matter are `/courses/` and `/link/`, and
+`/shop`, `/p` and `/cart` for rows stored before those roots were reserved): a
 stored redirect outside a forwarded prefix never answers an ordinary browser
 request there (the web app shows its not-found screen), while requests from the
 social and search crawlers listed in `app/vercel.json` are forwarded on every
@@ -308,7 +446,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
-| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under `/courses/` or `/link/` the server answers `404`, elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
+| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected by an entry; under a surface prefix or at `/brand.css` it first follows [Surfaces a host serves](#surfaces-a-host-serves); where it is served, under a forwarded prefix or at `/brand.css` the server answers it, with `404` unless one of its routes serves that path, and elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
 
 An unknown short link, or a stored redirect whose course or lesson target resolves to an archived or missing course, counts no hit. See [course management](courses.md) for archive and restore rules.
 
@@ -357,7 +495,16 @@ normalises back to its own source. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,
-`/forgot-password` and `/reset-password`, each with everything below it.
+`/forgot-password`, `/reset-password`, `/shop`, `/p` and `/cart`, each with
+everything below it.
+
+The same reservation applies to imports and import validation. An existing
+imported row can be repeated or retargeted with the same import identity and
+normalized source path; a new identity or a move to a reserved source is refused.
+Existing rows under reserved roots keep answering until removed and appear in
+Studio with a reserved-path conflict badge. They can still be retargeted,
+unlocked and deleted; import requires the row to be unlocked. Once deleted, a
+reserved source cannot be recreated manually or by import.
 
 Editing retargets the existing row in place. Its identifier, source path,
 creation time, and hit history do not change. A lesson destination may include a
@@ -384,11 +531,11 @@ record. Deleting an unlocked manual row hands the path back to the import.
 Retargeting an unlocked imported row in the studio preserves its `import`
 origin. The next import overwrites the studio edit when its payload differs.
 Deleting an imported row is safe — the next import carrying its `importKey`
-writes it again.
+writes it again only if its source is not reserved.
 
 ## Limits
 
-- three custom domains per workspace;
+- six custom domains per workspace;
 - ten add attempts and sixty checks per workspace per hour;
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;

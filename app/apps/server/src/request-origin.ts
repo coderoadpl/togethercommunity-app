@@ -4,16 +4,17 @@ import { z } from 'zod';
 import { BETTER_AUTH_API_PATH_PATTERN } from '#adapters/auth/create-auth.js';
 import { TENANT_HEADER } from '#core/contract/index.js';
 import { err, forbidden } from '#core/domain/index.js';
-import { customDomainOrigin, resolveTenant, tenantUrl } from '#core/server/index.js';
+import { accountHostsAmong, customDomainOrigin, resolveTenant, tenantUrl } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
-import { isSafeMethod, requestOriginPolicy } from './request-origin-policy.js';
+import { isOAuth2ConsentDecision, isSafeMethod, requestOriginPolicy } from './request-origin-policy.js';
 import { respond } from './respond.js';
 
 type OriginDeps = Pick<AppDeps,
   'appBaseUrl' | 'baseDomain' | 'platformHost' | 'singleTenantMode' |
-  'tenantDomains' | 'tenants' | 'deploymentAuthOrigins' | 'developmentWebOrigin' | 'developmentCustomDomainPort'> & {
+  'tenantDomains' | 'tenants' | 'surfaceOrigins' | 'oauth2' | 'deploymentAuthOrigins' | 'developmentWebOrigin' |
+  'developmentCustomDomainPort'> & {
     authPort: Pick<AppDeps['authPort'], 'getAuthenticatedUser'>;
   };
 
@@ -78,11 +79,10 @@ const allowedRequestOrigins = async (request: Request, deps: OriginDeps): Promis
     const tenant = resolved.value.tenant;
     tenantOrigins.add(new URL(tenantUrl(tenant.slug, '/', deps)).origin);
     const domains = await deps.tenantDomains.listByTenant(tenant.id);
-    for (const domain of domains) {
-      if (domain.kind !== 'custom' || !domain.verified) continue;
-      tenantOrigins.add(customDomainOrigin(domain.domain, deps));
+    for (const domain of await accountHostsAmong(tenant, domains, deps.surfaceOrigins)) {
+      tenantOrigins.add(customDomainOrigin(domain, deps));
       if (deps.developmentCustomDomainPort !== undefined) {
-        tenantOrigins.add(new URL(`http://${domain.domain}:${deps.developmentCustomDomainPort}`).origin);
+        tenantOrigins.add(new URL(`http://${domain}:${deps.developmentCustomDomainPort}`).origin);
       }
     }
     for (const origin of tenantOrigins) allowed.add(origin);
@@ -116,10 +116,23 @@ const useVerifiedBearer = async (request: Request, deps: OriginDeps): Promise<bo
   return true;
 };
 
+const isOAuth2ConsentOrigin = (request: Request, issuer: string): boolean => {
+  const site = request.headers.get('sec-fetch-site');
+  if (site !== null && site !== 'same-origin') return false;
+  const rawOrigin = request.headers.get('origin');
+  if (rawOrigin === null) return site === 'same-origin';
+  const origin = originSchema.safeParse(rawOrigin);
+  return origin.success && origin.data === new URL(issuer).origin;
+};
+
 export const requestOriginGuard = (deps: OriginDeps): MiddlewareHandler<AppVars> => async (c, next) => {
   if (isSafeMethod(c.req.method)) return next();
   const policy = requestOriginPolicy(c.req.method, c.req.path);
   if (['api-key', 'signature', 'secret', 'token', 'public'].includes(policy)) return next();
+  if (policy === 'session' && deps.oauth2 !== undefined && isOAuth2ConsentDecision(c.req.path)) {
+    if (!isOAuth2ConsentOrigin(c.req.raw, deps.oauth2.issuer)) return respond(err(forbidden('Request origin is not allowed')));
+    return next();
+  }
   if (policy !== 'auth' && await useVerifiedBearer(c.req.raw, deps)) return next();
   const hasMetadata = c.req.header('origin') !== undefined || c.req.header('sec-fetch-site') !== undefined;
   if (!hasMetadata && policy === 'development') return next();

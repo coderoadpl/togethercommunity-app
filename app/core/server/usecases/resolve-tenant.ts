@@ -8,8 +8,10 @@ import {
   type Tenant,
   type TenantDomain,
 } from '#core/domain/index.js';
+import { surfaceHostClass } from '#core/domain/surface-domain.js';
 
 import type { TenantDomainRepository, TenantRepository } from '../ports.js';
+import { surfacesServedBy, type SurfaceOriginDeps } from '../surface-origin.js';
 
 export interface ResolveTenantDeps {
   tenantDomains: TenantDomainRepository;
@@ -73,9 +75,13 @@ export const resolveTenant = async (
   return resolvedIfActive(tenant, subdomain ? 'subdomain' : 'tenant-header');
 };
 
-export const customAccountDomainAddedAt = async (host: string, deps: ResolveTenantDeps): Promise<string | null> => {
+export const customAccountDomainAddedAt = async (
+  host: string,
+  deps: ResolveTenantDeps & { surfaceOrigins: SurfaceOriginDeps },
+): Promise<string | null> => {
   const resolved = await resolveTenant(host, null, deps);
   if (!resolved.ok || resolved.value?.source !== 'custom-domain' || resolved.value.domain?.kind !== 'custom') return null;
+  if (surfaceHostClass(await surfacesServedBy(resolved.value.tenant, host, deps.surfaceOrigins)) !== 'account') return null;
   return resolved.value.domain.createdAt;
 };
 

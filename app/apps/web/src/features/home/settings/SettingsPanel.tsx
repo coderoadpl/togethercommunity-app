@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type SyntheticEvent } from 'react';
+import { lazy, Suspense, useState, type FormEvent, type SyntheticEvent } from 'react';
 import {
   Alert,
   Box,
@@ -53,6 +53,8 @@ import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
+const StorefrontSettingsCard = lazy(async () => ({ default: (await import('./StorefrontSettingsCard.js')).StorefrontSettingsCard }));
+
 type SettingsSection = 'platform' | 'brand' | 'sales-invoicing' | 'shipping' | 'legal' | 'analytics' | 'addresses' | 'security' | 'diagnostics';
 
 const settingsSectionFromHash = (hash: string): SettingsSection => {
@@ -79,6 +81,7 @@ const settingsSectionFromHash = (hash: string): SettingsSection => {
       return 'sales-invoicing';
     case 'addresses':
     case 'domains':
+    case 'storefront':
       return 'addresses';
     case 'platform':
     case 'company':
@@ -611,8 +614,15 @@ const EmailVerificationPanel = () => {
   );
 };
 
+const LazySignInClientsPanel = lazy(async () => ({ default: (await import('./SignInClientsPanel.js')).SignInClientsPanel }));
+
+const ProviderSignInClients = ({ tenantId }: { tenantId: string }) => {
+  const tenants = useQuery(actions.tenants);
+  return tenants.data?.oidcProviderEnabled === true ? <Suspense fallback={null}><LazySignInClientsPanel tenantId={tenantId} /></Suspense> : null;
+};
+
 const SecuritySection = ({ hash }: { hash: string }) => {
-  const { tenant } = usePanelContext();
+  const { tenant, emailVerified, impersonating } = usePanelContext();
   const t = useTranslations();
   const navigate = useNavigate();
   const canManageTeam = tenant.staffRole === 'owner';
@@ -644,6 +654,7 @@ const SecuritySection = ({ hash }: { hash: string }) => {
               <EmailVerificationPanel />
             </Box>
             <SecurityPanel />
+            {canManageTeam && emailVerified && !impersonating ? <ProviderSignInClients tenantId={tenant.id} /> : null}
           </>
         ) : null}
         {tab === 'activity' ? <TenantAuditLogSection /> : null}
@@ -733,6 +744,11 @@ export const SettingsPanel = () => {
         <Stack id="settings-panel-addresses" role="tabpanel" aria-labelledby="settings-tab-addresses" spacing={3}>
           <Box id="domains" sx={{ scrollMarginTop: '1rem' }}>
             <TenantDomainsPanel canEdit={canEdit} />
+          </Box>
+          <Box id="storefront" sx={{ scrollMarginTop: '1rem' }}>
+            <Suspense fallback={null}>
+              <StorefrontSettingsCard canEdit={canEdit} />
+            </Suspense>
           </Box>
         </Stack>
       ) : null}

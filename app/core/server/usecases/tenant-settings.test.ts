@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
 
 import type { SpaceRepository } from '../ports.js';
+import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
 
 import { getMemberSettings, getTenantSettings, updateTenantSettings, type TenantSettingsDeps } from './tenant-settings.js';
@@ -464,5 +465,59 @@ describe('analytics settings permissions', () => {
         analyticsTagId: null, analyticsMetaPixelId: null, analyticsConsentCookieName: 'consent',
         analyticsConsentCookieValue: 'analytics:true', analyticsLoadWithoutConsent: true,
       } });
+  });
+});
+
+describe('storefront setting', () => {
+  const admin = { identity: identity('admin'), capabilities: ['tenant:settings:write' as const] };
+  const registered = tenantDomainFixture({ id: 'domain-other', tenantId: 'tenant-2', domain: 'shop.other.example.org' });
+  const own = tenantDomainFixture({ id: 'domain-own', tenantId: 'tenant-1', domain: 'shop.alpha.example.org' });
+  const platform = {
+    appBaseUrl: 'https://app.example.net',
+    baseDomain: 'togethercommunity.app',
+    tenantDomains: { findAnyByDomain: async (host: string) => [registered, own].find((entry) => entry.domain === host) ?? null },
+  };
+  const external = (externalOrigin: string | null) => ({ storefront: { mode: 'external' as const, externalOrigin } });
+
+  it('stores the external address and clears it with the built-in storefront', async () => {
+    let stored = settings;
+    const stateful = { ...deps, ...platform, tenants: { ...deps.tenants, findSettings: async () => stored, changeSettings: inMemoryChangeSettings(() => stored, (next) => { stored = next; }) } };
+    expect(await updateTenantSettings(admin, external('https://Site.Alpha.example.org/'), stateful))
+      .toMatchObject({ ok: true, value: { storefront: { mode: 'external', externalOrigin: 'https://site.alpha.example.org' } } });
+    expect(await updateTenantSettings(admin, { storefront: { mode: 'builtin' } }, stateful))
+      .toMatchObject({ ok: true, value: { storefront: { mode: 'builtin', externalOrigin: null } } });
+  });
+
+  it.each([
+    ['the platform domain', 'https://togethercommunity.app'],
+    ['a workspace subdomain of the platform', 'https://beta.togethercommunity.app'],
+    ['the application host', 'https://app.example.net'],
+    ['a domain registered to another workspace', 'https://shop.other.example.org'],
+    ['a path', 'https://site.alpha.example.org/shop'],
+    ['credentials', 'https://owner@site.alpha.example.org'],
+    ['an IPv4 address', 'https://192.0.2.10'],
+    ['the default port written out', 'https://site.alpha.example.org:443'],
+    ['the default port written out with a slash', 'https://site.alpha.example.org:443/'],
+    ['the default port written out with an upper-case scheme', 'HTTPS://site.alpha.example.org:443'],
+  ])('refuses %s before anything is written', async (_name, origin) => {
+    const changeSettings = vi.fn(inMemoryChangeSettings(() => settings));
+    const result = await updateTenantSettings(admin, external(origin), { ...deps, ...platform, tenants: { ...deps.tenants, changeSettings } });
+    expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(changeSettings).not.toHaveBeenCalled();
+  });
+
+  it('accepts a domain the workspace registered itself', async () => {
+    expect(await updateTenantSettings(admin, external('https://shop.alpha.example.org'), { ...deps, ...platform }))
+      .toMatchObject({ ok: true });
+  });
+
+  it('refuses an external address when the platform settings are not wired', async () => {
+    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await updateTenantSettings(admin, external(null), deps)).toMatchObject({ ok: true });
+  });
+
+  it('is refused for a member', async () => {
+    expect(await updateTenantSettings({ identity: identity(null) }, external('https://site.alpha.example.org'), { ...deps, ...platform }))
+      .toMatchObject({ ok: false, error: { code: 'forbidden' } });
   });
 });

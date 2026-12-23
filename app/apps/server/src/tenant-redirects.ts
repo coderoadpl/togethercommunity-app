@@ -2,10 +2,12 @@ import type { Hono } from 'hono';
 
 import { TENANT_HEADER } from '#core/contract/index.js';
 import { coursePath, normalizeRedirectPath, type TenantRedirect } from '#core/domain/index.js';
+import { surfacePathOwner } from '#core/domain/surface-path.js';
 import { claimRateLimitWindow, resolveTenant } from '#core/server/index.js';
 
 import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
+import { surfaceDocumentResponse } from './surface-document-guard.js';
 
 const platformShortLinkPrefix = '/link';
 const isPlatformShortLinkPath = (path: string): boolean =>
@@ -61,7 +63,8 @@ export const registerTenantRedirects = (app: Hono<AppVars>, deps: AppDeps): void
     }
   });
   app.get('*', async (c, next) => {
-    if (isAssetRequest(c.req.path)) {
+    const asset = isAssetRequest(c.req.path);
+    if (asset && surfacePathOwner(c.req.path) === 'shared') {
       await next();
       return;
     }
@@ -75,12 +78,14 @@ export const registerTenantRedirects = (app: Hono<AppVars>, deps: AppDeps): void
       return;
     }
     const requestPath = normalizeRedirectPath(c.req.path);
-    const redirect = await deps.redirects.findByFromPath(
+    const redirect = asset ? null : await deps.redirects.findByFromPath(
       tenant.value.tenant.id,
       requestPath,
     );
     if (redirect === null || !await hasAvailableCourseTarget(tenant.value.tenant.id, redirect, deps)) {
       if (isPlatformShortLinkPath(requestPath)) return c.redirect('/', 302);
+      const answer = await surfaceDocumentResponse(c, tenant.value, deps);
+      if (answer !== null) return answer;
       await next();
       return;
     }

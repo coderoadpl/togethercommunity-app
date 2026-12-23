@@ -126,6 +126,10 @@
             "text": ""
           },
           "socialLinks": [],
+          "storefront": {
+            "externalOrigin": null,
+            "mode": "builtin"
+          },
           "supportConfigured": false,
           "supportEmail": null,
           "supportUrl": null,

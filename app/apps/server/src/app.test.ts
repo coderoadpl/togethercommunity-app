@@ -72,6 +72,7 @@ import {
 } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
+  BETTER_AUTH_DELETE_PASSKEY_PATH,
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
   BETTER_AUTH_MAGIC_LINK_PATH,
   BETTER_AUTH_PASSWORD_SIGN_IN_PATH,
@@ -79,6 +80,7 @@ import {
   BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
+  BETTER_AUTH_VERIFY_PASSWORD_PATH,
 } from '#adapters/auth/create-auth.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
@@ -4654,6 +4656,37 @@ describe('public rate limiting', () => {
       'public-write:ip:unattributed',
       expect.stringMatching(/^auth-link:email:[a-f0-9]{64}$/u),
     ]);
+  });
+
+  it('refuses a passkey deletion on a removed custom domain at the origin check before the auth handler', async () => {
+    const customDomain = tenantDomainFixture({
+      id: 'domain-acme', tenantId: acme.id, domain: 'learn.acme.example', kind: 'custom', verified: true,
+    });
+    const deletePasskey = async (domains: TenantDomain[]) => {
+      const configured = deps({ domains });
+      const handler = vi.fn(async () => new Response(null, { status: 200 }));
+      configured.auth = { ...configured.auth, handler };
+      const response = await buildApp(configured).request(BETTER_AUTH_DELETE_PASSKEY_PATH, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', host: 'learn.acme.example', origin: 'https://learn.acme.example',
+          cookie: 'better-auth.session_token=member-session',
+        },
+        body: JSON.stringify({ id: 'former-domain-passkey' }),
+      });
+      return { response, handler };
+    };
+
+    const served = await deletePasskey([customDomain]);
+    expect(served.response.status).toBe(200);
+    expect(served.handler).toHaveBeenCalledOnce();
+
+    const removed = await deletePasskey([]);
+    expect(removed.response.status).toBe(403);
+    expect(await removed.response.json()).toMatchObject({
+      ok: false, error: { code: 'forbidden', message: 'Request origin is not allowed' },
+    });
+    expect(removed.handler).not.toHaveBeenCalled();
   });
 
   it('leaves public reads and unthrottled writes alone', async () => {
@@ -12087,6 +12120,25 @@ describe('impersonation HTTP surface', () => {
       expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
     }
     expect(findById).not.toHaveBeenCalled();
+  });
+
+  it('refuses to prove a password or delete a passkey of the impersonated member', async () => {
+    const handler = vi.fn(async () => new Response(null, { status: 200 }));
+    const { app } = impersonatingApp({ auth: { ...deps().auth, handler } });
+    const started = await app.request(API_PATHS.impersonationStart, {
+      method: 'POST', headers, body: JSON.stringify({ memberId: 'member-1' }),
+    });
+    expect(started.status).toBe(200);
+    const impersonated = { ...headers, cookie: cookieOf(started) };
+    for (const [path, body] of [
+      [BETTER_AUTH_VERIFY_PASSWORD_PATH, { password: 'member-password' }],
+      [BETTER_AUTH_DELETE_PASSKEY_PATH, { id: 'former-domain-passkey' }],
+    ] as const) {
+      const response = await app.request(path, { method: 'POST', headers: impersonated, body: JSON.stringify(body) });
+      expect(response.status, path).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+    }
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('returns only member settings while impersonating, never the staff projection', async () => {

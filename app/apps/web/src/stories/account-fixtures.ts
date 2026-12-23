@@ -9,9 +9,10 @@ export const accountSessions = [
   { id: 'unknown', current: false, userAgent: 'A very long unrecognized device label with additional browser details for wrapping', createdAt: '2026-06-25T12:00:00.000Z', lastActiveAt: '2026-06-30T12:00:00.000Z' },
 ];
 export const accountPasskeys = [
-  { id: 'laptop', name: 'Personal laptop with a long descriptive passkey name', createdAt: '2026-06-15T12:00:00.000Z' },
-  { id: 'key', name: '', createdAt: '2026-06-20T12:00:00.000Z' },
+  { id: 'laptop', name: 'Personal laptop with a long descriptive passkey name', createdAt: '2026-06-15T12:00:00.000Z', usable: true },
+  { id: 'key', name: '', createdAt: '2026-06-20T12:00:00.000Z', usable: true },
 ];
+export const formerDomainPasskey = { id: 'former-domain', name: 'Course site passkey', createdAt: '2026-05-02T12:00:00.000Z', usable: false };
 const ok = (value: unknown) => ({ ok: true, value });
 const erasure = (status: 'open' | 'completed' | 'cancelled') => ({ id: 'erasure-demo', tenantId: 'tenant-studio', memberId: me.tenant.memberId, requestedAt: '2026-06-20T12:00:00.000Z', createdAt: '2026-06-20T12:00:00.000Z', dueAt: '2026-07-20T12:00:00.000Z', status, resolvedAt: status === 'open' ? null : '2026-06-30T12:00:00.000Z', resolutionNote: null, reason: null, resolvedByUserId: null });
 

@@ -2497,6 +2497,8 @@ export interface Messages {
     noPasskeys: string;
     unnamedPasskey: string;
     passkeyAddedAt: (params: { date: string }) => string;
+    passkeyUnusable: string;
+    passkeyUnusableHint: string;
     addingPasskey: string;
     addPasskey: string;
     passkeyAdded: string;

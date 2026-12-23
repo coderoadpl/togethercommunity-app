@@ -78,7 +78,7 @@ The phase-ordered task list is in
 | Checkout return | `core/domain/checkout-return.ts`, workspace setting `checkoutReturnOrigins` | Up to 5 exact `https` origins a buyer may be sent back to; `?return=` on `/checkout/cart/pay` and `/checkout/<product>`; `returnUrl` and `cancelUrl` on the checkout session route. |
 | Checkout test mode | `apps/server/src/internal-app.ts` sets the `together_stripe_test` cookie; `public-app.ts` (`checkoutIdentity`) and `stripe-test-checkout-identity.ts` read it | A staff member starts a test-mode purchase through their staff session on the same host. |
 | Web routes | `apps/web/src/main.tsx` | One route tree for every host: `/` (signed-in home or anonymous home with an offer section), sign-in pages, `/offer/$slug`, `/checkout/cart/pay`, `/checkout/$productRef`, the member shell, `/panel` and its children, `/survey/$slug`. |
-| Server-owned paths | `apps/server/src/forwarded-paths.ts`, `tenant-redirects.ts`, `core/domain/tenant-redirect.ts` | Forwarded prefixes `/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/`, `/offer/`. The per-workspace redirect table answers on every tenant host. Reserved redirect roots protect application paths. |
+| Server-owned paths | `apps/server/src/forwarded-paths.ts`, `tenant-redirects.ts`, `core/domain/tenant-redirect.ts` | Forwarded prefixes `/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/`, `/offer/`, and since T-20 `/shop/`, `/p/` and `/cart/` with the exact paths `/shop`, `/p`, `/cart` and `/brand.css` (`SERVER_FORWARDED_PREFIXES` and `SERVER_FORWARDED_PATHS`). The per-workspace redirect table answers on every tenant host. Reserved redirect roots protect application paths. |
 | Server-rendered pages | `apps/server/src/direct-sales-link-page.ts`, `public-marketing-pages.ts`, `social-preview.ts` | The server already renders complete HTML documents with English and Polish copy. |
 | External storefronts | [Storefront integration](../docs/shop-integration.md), section 6 | Applications outside this repository that read the public offer and hand the buyer to the hosted checkout or cart from another origin. Together defines no address layout for them. Because of the resource policy above, a page on another origin cannot embed images from the public asset route today. |
 
@@ -147,7 +147,7 @@ an **account host**.
 | `/panel`, `/panel/*` | Studio |
 | Member shell routes (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages`, `/community` and the other member routes), `/survey/*`, `/register` | Member area |
 | `/login`, `/forgot-password`, `/reset-password` | Studio and Member area (served on any account host) |
-| `/shop`, `/p/*`, `/cart`, `/brand.css` | Storefront |
+| `/shop`, `/shop/*`, `/p`, `/p/*`, `/cart`, `/cart/*`, `/brand.css` | Storefront |
 | `/checkout/*` | Checkout |
 | `/offer/<slug>` | Checkout on a host that serves Checkout; otherwise Storefront (see FR-24) |
 | `/` | See the table below |
@@ -610,6 +610,13 @@ without a moment when it does not answer.
   5-entry limit applies to listed origins only. `/offer/<slug>` honours a `return`
   address today only on the origin of the link's own cancel return address; it must
   also honour one on the workspace's Storefront origin.
+  Implemented by T-19 in `core/server/checkout-return-origins.ts`: the accepted origins
+  are the listed ones plus the workspace's Storefront and Checkout origins and, only in
+  `external` storefront mode, its saved external address; only `https` origins are
+  kept, and the external address is dropped once another workspace registers its host.
+  Every workspace gets them without a separate opt-in, and the public payment
+  configuration publishes them. `/offer/<slug>` honours `return` on these workspace
+  origins and on its own cancel return address's origin, not on the listed origins.
 
 ### Routing isolation
 
@@ -619,9 +626,10 @@ without a moment when it does not answer.
 - FR-15: `shop`, `p` and `cart` must become reserved redirect roots. An existing row
   under one of them keeps answering until removed, and Studio lists it as a conflict.
   No new row can be added or imported under these roots.
-- FR-16: The server paths `/shop`, `/p/` and `/cart` and the file `/brand.css` must be
-  added to the forwarded prefix list and to the hosting rewrites, with the Caddy rules
-  regenerated (needs the dated owner decision named in section 15).
+- FR-16: The server paths `/shop`, `/p` and `/cart`, each with its subtree, and the
+  exact file `/brand.css` must be added to the forwarded prefix list and to the hosting
+  rewrites, with the Caddy rules regenerated (needs the dated owner decision named in
+  section 15).
 
 ### Sessions and request origins
 
@@ -1016,8 +1024,11 @@ and completion checks is in
 
 Open, needs the owner (nothing else waits on it):
 
-- A dated owner decision in `CLAUDE.md` for the new forwarded paths `/shop`, `/p/`,
-  `/cart` and `/brand.css` (FR-16); the text ships in the phase 4 pull request and is
-  approved there. The same record states that FR-11 widens the accepted checkout return
-  origins to the workspace's own Storefront and Checkout origins and its stored external
-  storefront address, all of which only the workspace owner controls.
+- A dated owner decision in `CLAUDE.md` for the new forwarded paths `/shop`, `/p` and
+  `/cart` (each with its subtree) and the exact file `/brand.css` (FR-16); the text
+  ships as a [proposal](../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+  and approval is asked for on the promotion pull request to `main`. The same proposal
+  covers FR-11, already implemented by T-19: every workspace publishes and accepts its
+  own Storefront and Checkout origins, and in `external` mode its saved external
+  storefront address, as checkout return origins without a separate opt-in; only the
+  workspace owner saves that address.

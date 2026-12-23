@@ -1,10 +1,10 @@
-import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, isNotNull, or, sql } from 'drizzle-orm';
 
 import { orderSchema, PLATFORM_REFUNDED_STATUSES, SALES_LINK_TIME_ZONE } from '#core/domain/index.js';
 import type { ConsumerSalesRefund, ConsumerSalesRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
-import { invoices, orders } from './schema.js';
+import { invoices, orderVatDecisions, orders } from './schema.js';
 import { normalizeOrderDates, orderSoldAtSql } from './order-dates.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { orderStaffRefunds } from './order-staff-refund-schema.js';
@@ -13,6 +13,11 @@ const refundStatusFilter = (table: typeof orderStaffRefunds | typeof orderRefund
   inArray(table.status, [...PLATFORM_REFUNDED_STATUSES]),
   isNotNull(table.providerRefundId),
 );
+
+const storedCrossBorderDecision = sql<boolean>`EXISTS (SELECT 1 FROM ${orderVatDecisions}
+  WHERE ${orderVatDecisions.tenantId} = ${orders.tenantId}
+    AND ${orderVatDecisions.orderId} = ${orders.id}
+    AND (NOT ${orderVatDecisions.domestic} OR ${orderVatDecisions.businessBuyer}))`;
 
 const dayInRange = (value: ReturnType<typeof sql>, query: { from: string; to: string }) => sql`(${value} AT TIME ZONE ${SALES_LINK_TIME_ZONE})::date BETWEEN ${query.from}::date AND ${query.to}::date`;
 
@@ -32,7 +37,7 @@ export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository =
           AND refund_job.provider_refund_id IS NOT NULL
           AND ${dayInRange(sql`refund_job.created_at::timestamptz`, query)})`,
     );
-    const rows = await db.select().from(orders).where(and(
+    const rows = await db.select({ order: getTableColumns(orders), crossBorderVatDecision: storedCrossBorderDecision }).from(orders).where(and(
       eq(orders.tenantId, tenantId),
       inArray(orders.status, ['paid', 'partially_refunded', 'refunded']),
       eq(orders.mode, 'live'),
@@ -53,7 +58,7 @@ export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository =
         refundInRange,
       ),
     )).orderBy(asc(orderSoldAtSql), asc(orders.id));
-    const orderIds = rows.map((row) => row.id);
+    const orderIds = rows.map((row) => row.order.id);
     if (orderIds.length === 0) return [];
     const [staffRefunds, soldOutRefunds] = await Promise.all([
       db.select({ id: orderStaffRefunds.id, orderId: orderStaffRefunds.orderId, amountCents: orderStaffRefunds.amountCents, currency: orderStaffRefunds.currency, recordedAt: orderStaffRefunds.createdAt })
@@ -70,8 +75,8 @@ export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository =
       refunds.set(refund.orderId, list);
     }
     return rows.map((row) => {
-      const order = orderSchema.parse(normalizeOrderDates(row));
-      return { ...order, refunds: refunds.get(order.id) ?? [] };
+      const order = orderSchema.parse(normalizeOrderDates(row.order));
+      return { ...order, refunds: refunds.get(order.id) ?? [], crossBorderVatDecision: row.crossBorderVatDecision };
     });
   },
 });

@@ -1,12 +1,17 @@
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { ksefInvoiceDataSchema, orderLineSchema, orderSchema, type Identity } from '#core/domain/index.js';
-import { consumerSalesToCsv, summarizeUninvoicedConsumerSales } from '#core/server/index.js';
+import { CROSS_BORDER_VAT_DISABLED, ksefInvoiceDataSchema, ok, orderLineSchema, orderSchema, type Identity } from '#core/domain/index.js';
+import { orderVatDecisionSchema } from '#core/domain/cross-border-vat.js';
+import { consumerSalesToCsv, decideStoredOrderVat, summarizeUninvoicedConsumerSales } from '#core/server/index.js';
 
 import { createConsumerSalesRepository } from './consumer-sales.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { orderStaffRefunds } from './order-staff-refund-schema.js';
-import { coupons, invoiceEvents, invoices, members, orders, products, tenants, user } from './schema.js';
+import * as dbSchema from './schema.js';
+import { coupons, invoiceEvents, invoices, members, orders, orderVatDecisions, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -21,6 +26,12 @@ const acceptedKsef = ksefInvoiceDataSchema.parse({
 });
 const excludedInvoiceStates = ['requested', 'queued', 'submitting', 'processing', 'conflict'] as const;
 const order = (id: string, overrides: object = {}) => orderSchema.parse({ id, tenantId: 'workspace', memberId: 'member', productId: 'product', priceId: null, kind: 'one_time', status: 'paid', amountCents: 105, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, lines: [line], createdAt: now, ...overrides });
+const orderVatDecisionFor = (orderId: string, decidedAt: string) => orderVatDecisionSchema.parse({
+  orderId, mode: 'live', status: 'manual', decidedAt, taxYear: 2026, taxPointDate: decidedAt.slice(0, 10), buyerCountry: 'DE', deliveryCountry: null, currency: 'PLN', exchangeRate: null,
+  lines: [], thresholdNetPlnCents: 100, thresholdExceeded: false, destinationTaxation: false, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, sellerVatExempt: false, pendingReason: null,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
+  evidence: [], flags: [], manualReasons: [{ reason: 'location_evidence_incomplete', lineIndex: null, country: null }], legalBasis: [],
+});
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 beforeAll(async () => {
@@ -169,5 +180,81 @@ describe('consumer sales selection through the use case and local database', () 
     const result = await summarize();
     if (!result.ok) throw new Error('Summary failed');
     expect(result.value.orderIds).not.toContain('absent');
+  });
+});
+
+describe('stored cross-border VAT decisions in the consumer sales selection', () => {
+  it('reports orders with a non-domestic or manual stored decision separately instead of as domestic consumer sales', async () => {
+    const july = '2026-07-10T12:00:00.000Z';
+    await database.db.insert(orders).values([order('domestic-decision', { createdAt: july }), order('oss-decision', { currency: 'EUR', createdAt: july }), order('manual-decision', { createdAt: july }), order('undecided', { createdAt: july })]);
+    await database.db.insert(orderVatDecisions).values([
+      { orderId: 'domestic-decision', domestic: true, status: 'decided' as const },
+      { orderId: 'oss-decision', domestic: false, status: 'decided' as const },
+      { orderId: 'manual-decision', domestic: false, status: 'manual' as const },
+    ].map((row) => ({ ...row, tenantId: 'workspace', mode: 'live' as const, taxYear: 2026, decidedAt: july, thresholdNetPlnCents: 100, thresholdExceeded: false, businessBuyer: false, decision: {} })));
+    const summary = await summarize('2026-07-01', '2026-07-31');
+    expect(summary).toMatchObject({ ok: true, value: { orderIds: ['domestic-decision', 'undecided'], crossBorderOrders: [expect.objectContaining({ orderId: 'manual-decision', currency: 'PLN', grossCents: 105 }), expect.objectContaining({ orderId: 'oss-decision', currency: 'EUR', grossCents: 105 })], totals: { orderCount: 2, grossCents: 210 } } });
+  });
+
+  it('keeps a refunded cross-border order in its own section in the sale period and in a period holding only the refund', async () => {
+    const paidAt = '2026-03-10T12:00:00.000Z';
+    const refundedAt = '2026-04-05T12:00:00.000Z';
+    await database.db.insert(orders).values(order('abroad-refunded', { status: 'refunded', currency: 'EUR', createdAt: paidAt, paidAt }));
+    await database.db.insert(orderStaffRefunds).values({ id: 'abroad-refund', tenantId: 'workspace', orderId: 'abroad-refunded', paymentIntentId: 'payment-abroad', amountCents: 105, currency: 'EUR', kind: 'amount', requestKey: 'abroad-refund', idempotencyKey: 'abroad-refund', status: 'succeeded', providerRefundId: 'provider-abroad', requestedByUserId: 'staff', requestedByEmail: 'staff@example.org', createdAt: refundedAt, updatedAt: refundedAt });
+    await database.db.insert(orderVatDecisions).values({ orderId: 'abroad-refunded', tenantId: 'workspace', mode: 'live', status: 'decided', taxYear: 2026, decidedAt: paidAt, thresholdNetPlnCents: 100, thresholdExceeded: false, domestic: false, businessBuyer: false, decision: {} });
+    const emptyElsewhere = { orderIds: [], details: [], foreignOrders: [], ordersNeedingManualHandling: [], refundsToReconcile: [], totals: { grossCents: 0 } };
+    expect(await summarize('2026-03-01', '2026-03-31')).toMatchObject({ ok: true, value: { ...emptyElsewhere, crossBorderOrders: [{ orderId: 'abroad-refunded', paidDate: '2026-03-10', status: 'refunded', currency: 'EUR', grossCents: 105 }] } });
+    expect(await summarize('2026-04-01', '2026-04-30')).toMatchObject({ ok: true, value: { ...emptyElsewhere, crossBorderOrders: [{ orderId: 'abroad-refunded', paidDate: '2026-03-10', status: 'refunded', currency: 'EUR', grossCents: -105 }] } });
+  });
+});
+
+describe('consumer sales selection with decisions made by the decision code', () => {
+  it('lists a sale to a business confirmed in VIES as excluded although its goods are taxed in Poland', async () => {
+    const paidAt = '2026-06-10T12:00:00.000Z';
+    const euBusiness = order('eu-business', {
+      createdAt: paidAt, paidAt, providerObjectIds: { paymentIntent: 'pi_eu_business' },
+      billing: { nip: null, companyName: 'Example GmbH', euVatId: 'DE123456789', address: 'Beispielstrasse 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
+      lines: [{ ...line, productType: 'physical', grossCents: 105 }],
+      shipping: { rateId: 'courier', label: 'Courier', amountCents: 0, vatRatePercent: 5, carrier: 'other', pickupPoint: null, phone: null, address: { name: 'Example GmbH', line1: 'Beispielstrasse 1', line2: null, postalCode: '10115', city: 'Berlin', country: 'DE' } },
+    });
+    await database.db.insert(orders).values(euBusiness);
+    const decided = await decideStoredOrderVat({
+      tenantId: 'workspace', order: euBusiness, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, workspaceVat: { kind: 'rate', percent: 5 }, sellerVatExempt: false, requesterNip: '5555555555',
+    }, {
+      decisions: createOrderVatDecisionRepository(database.db),
+      exchangeRates: { midRateBefore: async () => { throw new Error('No exchange rate expected'); } },
+      vies: { checkVatNumber: async ({ prefix, number }) => ({ status: 'valid', countryCode: prefix, vatNumber: number, name: 'Example GmbH', requestIdentifier: 'WAPI1', requestDate: paidAt, checkedAt: paidAt }) },
+      paymentCountry: { cardCountry: async () => 'DE' },
+      clock: { nowIso: () => paidAt },
+    });
+    expect(decided).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'B3', treatment: { kind: 'domestic' } }] } });
+
+    expect(await summarize('2026-06-01', '2026-06-30')).toMatchObject({ ok: true, value: { orderIds: [], crossBorderOrders: [expect.objectContaining({ orderId: 'eu-business', status: 'paid', grossCents: 105 })] } });
+  });
+
+  it('reads the domestic and the excluded sales from one snapshot while a decision is stored in between', async () => {
+    const august = '2026-08-12T12:00:00.000Z';
+    await database.db.insert(orders).values(order('raced', { createdAt: august }));
+    const pool = new pg.Pool({ connectionString: database.url });
+    const query = pool.query.bind(pool);
+    let reads = 0;
+    Object.assign(pool, {
+      query: async (...args: unknown[]) => {
+        const result: unknown = await Reflect.apply(query, pool, args);
+        reads += 1;
+        if (reads === 1) {
+          await createOrderVatDecisionRepository(database.db).decide('workspace', { orderId: 'raced', mode: 'live', taxYear: 2026, taxPointDate: '2026-08-12' }, () => ok(orderVatDecisionFor('raced', august)));
+        }
+        return result;
+      },
+    });
+    try {
+      const racing = drizzle(pool, { schema: dbSchema });
+      const result = await summarizeUninvoicedConsumerSales({ identity }, { from: '2026-08-12', to: '2026-08-12' }, { consumerSales: createConsumerSalesRepository(racing) });
+      if (!result.ok) throw new Error('Summary failed');
+      expect([...result.value.orderIds, ...result.value.crossBorderOrders.map((item) => item.orderId)]).toEqual(['raced']);
+    } finally {
+      await pool.end();
+    }
   });
 });

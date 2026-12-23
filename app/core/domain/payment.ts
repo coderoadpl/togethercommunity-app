@@ -4,7 +4,7 @@ import { attributionSchema } from './attribution.js';
 import { storableText } from './storable-text.js';
 
 import { languageSchema } from './language.js';
-import { billingDataSchema, clientReferenceSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
+import { billingDataSchema, clientReferenceSchema, euVatIdSchema, nipSchema, orderBillingDataSchema, type BillingData } from './commerce.js';
 import { COUPON_CODE_MAX_LENGTH } from './coupon.js';
 import { checkoutShippingInputSchema, type CollectedShipping } from './shipping.js';
 import { cartLinesSchema } from './checkout-cart.js';
@@ -181,6 +181,16 @@ const checkoutNip = (taxIds: readonly unknown[]): string | null => {
   return null;
 };
 
+const checkoutEuVatId = (taxIds: readonly unknown[]): string | null => {
+  for (const candidate of taxIds) {
+    const parsed = stripeCheckoutTaxIdSchema.safeParse(candidate);
+    if (!parsed.success || parsed.data.type !== 'eu_vat') continue;
+    const vatId = euVatIdSchema.safeParse(parsed.data.value.replace(/[\s.-]/gu, '').toUpperCase());
+    if (vatId.success) return vatId.data;
+  }
+  return null;
+};
+
 const orderBillingField = (schema: z.ZodType<string, z.ZodTypeDef, string>, value: string | undefined): string => {
   const parsed = schema.safeParse(value);
   return parsed.success ? parsed.data : '';
@@ -201,7 +211,8 @@ export const checkoutBillingFromStripe = (details: unknown): OrderBillingData | 
   const country = orderBillingField(shape.country, providerAddress?.country) || (nip === null ? '' : 'PL');
   const hasAddress = [address, postalCode, city].some((field) => field !== '');
   if (country === '' || (!hasAddress && nip === null)) return null;
-  const billing = orderBillingDataSchema.safeParse({ companyName, address, postalCode, city, country, nip });
+  const euVatId = nip === null ? checkoutEuVatId(customer.tax_ids) : null;
+  const billing = orderBillingDataSchema.safeParse({ companyName, address, postalCode, city, country, nip, ...(euVatId === null ? {} : { euVatId }) });
   return billing.success ? billing.data : null;
 };
 

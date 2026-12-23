@@ -367,6 +367,8 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/platform/sign-in-clients/:id/reject` | authenticated | account | mutating | platform sign in client reject |
 | `GET /api/orders/changes` | authenticated | account | read | order changes |
 | `POST /api/me/email-change` | authenticated | account | mutating | account email change request |
+| `GET /api/sales/oss-threshold` | authenticated | account | read | oss threshold counter |
+| `GET /api/orders/:orderId/vat-decision` | authenticated | account | read | order vat decision |
 | `GET /api/orders/:orderId/timeline` | authenticated | account | read | Staff session: buyer timeline (order:read) |
 | `GET /api/marketing/contacts/:contactId/timeline` | authenticated | account | read | Staff session: buyer timeline (order:read and marketing:contact:read) |
 | `POST /api/orders/:orderId/timeline/notes` | authenticated | account | mutating | Staff session: add internal note (order:write) |

@@ -37,6 +37,8 @@ A domestic order whose allocated line amounts do not add up to the amount paid (
 
 Orders in a currency other than PLN, or with a stored billing country other than `PL`, are listed under **Orders in a foreign currency or billed outside Poland** with their gross amount net of refunds recorded in the period. They do not contribute to PLN totals and are not converted. The billing country is the one stored with the order; the export does not determine the VAT treatment. JSON `currency` is always `PLN`: foreign-currency orders appear only in that section.
 
+Orders with a stored cross-border VAT decision that is not domestic (an OSS sale, or a decision that needs manual handling or is pending) or that records a business buyer confirmed in VIES are listed under **Orders with a cross-border VAT decision**, before any other check, with their status and their gross paid in the period less refunds recorded in it. They need their own record, never contribute to PLN totals, and never reach the line, refund or reconciliation checks. Each selected order is in the totals or in exactly one of the separate lists: cross-border decisions, foreign currency or billing outside Poland, or orders needing manual handling. Refunds needing manual allocation and refunds to reconcile belong to orders counted in the totals or, for reconciliation, in the foreign list.
+
 The whole period fails validation instead of guessing when an eligible order has missing lines or a missing stored VAT rate (`missing_lines_or_rates`), has refund records with a non-positive amount, another currency or a total above the payment (`invalid_refund_records`), or has a positive payment and no stored line amount (`no_line_gross`). The error carries the reason and the IDs of the affected orders, and Studio shows both in the user's language.
 
 ## Refund rules
@@ -59,17 +61,19 @@ JSON contains:
 - line-level sale and refund details;
 - refunds requiring manual allocation;
 - orders in a foreign currency or billed outside Poland;
+- orders with a cross-border VAT decision;
 - refunds to reconcile with the payment provider; and
 - orders needing manual handling.
 
-CSV contains six labelled sections in this order:
+CSV contains seven labelled sections in this order:
 
 1. `summary`: rows per VAT rate and a `TOTAL` row with order IDs;
 2. `details`: rows per sale or refund line;
 3. `refunds_needing_manual_allocation`;
 4. `foreign_currency_or_billing_outside_poland`;
-5. `refunds_to_reconcile_with_payment_provider`, with `unknown` where the unrecorded amount is unknown; and
-6. `orders_needing_manual_handling`.
+5. `cross_border_vat_decision`;
+6. `refunds_to_reconcile_with_payment_provider`, with `unknown` where the unrecorded amount is unknown; and
+7. `orders_needing_manual_handling`.
 
 Text cells starting with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with `'` so spreadsheets do not run them as formulas; numeric cells, including negative amounts, are not prefixed.
 

@@ -26,6 +26,7 @@ const summary = (from: string, to: string, overrides: Record<string, unknown> = 
   details: [],
   refundsNeedingManualAllocation: { count: 1, grossCents: 25, rows: [{ orderId: 'order-2', refundDate: from, refundedGrossCents: 25, rates: [5, 23] }] },
   foreignOrders: [{ orderId: 'order-3', paidDate: from, paidDateSource: 'paidAt', currency: 'EUR', grossCents: 500, reasons: ['foreign_currency'] }],
+  crossBorderOrders: [],
   refundsToReconcile: [],
   ordersNeedingManualHandling: [],
   ...overrides,
@@ -179,7 +180,7 @@ describe('ConsumerSalesCard', () => {
     expect(screen.queryByRole('heading', { name: en.sales.consumerSalesForeignTitle })).not.toBeInTheDocument();
   });
 
-  it('lists manual-allocation refunds, refunds to reconcile, orders needing manual handling and foreign orders', async () => {
+  it('lists manual-allocation refunds, refunds to reconcile, orders needing manual handling, foreign and cross-border orders', async () => {
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       const params = new URL(request.url).searchParams;
       return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', {
@@ -189,6 +190,7 @@ describe('ConsumerSalesCard', () => {
           { orderId: 'order-5', paidDate: '2026-09-06', paidDateSource: 'paidAt', status: 'refunded', currency: 'PLN', paidGrossCents: 3000, recordedRefundCents: 0, unrecordedRefundCents: 3000, reason: 'full_refund_not_recorded' },
         ],
         ordersNeedingManualHandling: [{ orderId: 'order-6', paidDate: '2026-09-07', paidDateSource: 'paidAt', paidGrossCents: 1000, lineGrossCents: 1500, refundedInPeriodCents: 300, reason: 'line_total_differs_from_payment' }],
+        crossBorderOrders: [{ orderId: 'order-7', paidDate: '2026-09-08', paidDateSource: 'paidAt', status: 'partially_refunded', currency: 'EUR', grossCents: 700 }],
       }) });
     }));
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -206,6 +208,20 @@ describe('ConsumerSalesCard', () => {
     expect(within(foreign).getByRole('columnheader', { name: en.sales.consumerSalesPaidDate })).toBeInTheDocument();
     expect(within(foreign).queryByRole('columnheader', { name: en.sales.consumerSalesFrom })).not.toBeInTheDocument();
     expect(within(foreign).getByRole('link', { name: 'order-3' }).closest('tr')).toHaveTextContent(en.sales.consumerSalesForeignReasons.billing_country_outside_poland);
+    const crossBorder = screen.getByRole('table', { name: en.sales.consumerSalesCrossBorderTitle });
+    expect(within(crossBorder).getByRole('link', { name: 'order-7' }).closest('tr')).toHaveTextContent(`2026-09-08${en.sales.partially_refunded}€7.00`);
+    expect(screen.getByText(en.sales.consumerSalesCrossBorderHint)).toBeInTheDocument();
+    expect(screen.queryByText(en.sales.consumerSalesEmpty)).not.toBeInTheDocument();
+  });
+
+  it('keeps the cross-border section visible when it is the only listed content', async () => {
+    server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [{ orderId: 'order-8', paidDate: '2026-08-08', paidDateSource: 'createdAt', status: 'refunded', currency: 'PLN', grossCents: -500 }] }) });
+    }));
+    renderWithProviders(<ConsumerSalesCard />);
+    await loadPreset(userEvent.setup(), en.sales.consumerSalesPreviousMonth);
+    expect(await screen.findByRole('table', { name: en.sales.consumerSalesCrossBorderTitle })).toBeInTheDocument();
     expect(screen.queryByText(en.sales.consumerSalesEmpty)).not.toBeInTheDocument();
   });
 });

@@ -1632,13 +1632,18 @@ describe('pending domain claims', () => {
     const active = { ...pending('t-active', '2026-01-01T00:00:00.000Z'), domain: 'active.example.org', verified: true };
     const fresh = { ...pending('t-fresh', '2026-09-01T00:00:00.001Z'), domain: 'fresh.example.org' };
     const manual = new FakeProvisioner({ provider: 'manual' });
-    const { deps, events } = harness({ now, rows: [...rows, active, fresh], provisioner: manual });
+    const { deps, events, warnings } = harness({ now, rows: [...rows, active, fresh], provisioner: manual });
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 0 } });
     expect(await deps.tenantDomains.listVerifiedDomains()).toEqual([active]);
     for (const row of rows) expect(await deps.tenantDomains.listByTenant(row.tenantId)).toEqual([]);
     expect(await deps.tenantDomains.listByTenant('t-fresh')).toEqual([fresh]);
-    expect(events.map((event) => event.kind)).toEqual(['domain_expired', 'domain_expired', 'domain_expired']);
-    expect(manual.calls).toEqual(['remove:manual.example.org', 'remove:vercel.example.org']);
+    expect(events.map((event) => [event.kind, event.detail]).sort()).toEqual([
+      ['domain_expired', null],
+      ['domain_expired', null],
+      ['domain_expired', 'provider attachment not removed'],
+    ]);
+    expect(manual.calls).toEqual([]);
+    expect(warnings).toEqual(['[tenant-domain] attachment-left domain=vercel.example.org provider=vercel']);
     await runTenantDomainChecks(deps);
     expect(events).toHaveLength(3);
   });
@@ -1688,7 +1693,7 @@ describe('pending domain claims', () => {
     const expired = legacyClaim('t-other');
     const { deps, rows, events, warnings } = harness({ now, provisioner: attachments, rows: [expired] });
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
-    expect(rows).toEqual([{ ...expired, lastCheckedAt: now }]);
+    expect(rows).toEqual([expired]);
     expect(events).toEqual([]);
     expect(warnings).toEqual([`[tenant-domain] expired domain detach failed domain=${domain} error=Vercel is unreachable`]);
     expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
@@ -1718,10 +1723,155 @@ describe('pending domain claims', () => {
     await runTenantDomainChecks(deps);
     expect(rows.map((row) => row.domain)).toEqual(['first.example.org']);
     expect([...attachments.attached]).toEqual(['first.example.org']);
-    expect(events.map((event) => event.domain)).toEqual(['second.example.org', 'third.example.org']);
+    expect(events.map((event) => event.domain).toSorted()).toEqual(['second.example.org', 'third.example.org']);
     await runTenantDomainChecks(deps);
     expect(rows).toEqual([]);
-    expect(attachments.attachmentCalls()).toEqual([...hosts.map((host) => `remove:${host}`), 'remove:first.example.org']);
+    expect(attachments.attachmentCalls().slice(0, 3).toSorted()).toEqual(hosts.map((host) => `remove:${host}`));
+    expect(attachments.attachmentCalls().slice(3)).toEqual(['remove:first.example.org']);
+  });
+
+  const verifiedBeforeDeadline = {
+    verification: [], records: [], providerVerified: true, verifiedAt: '2026-09-07T23:59:00.000Z',
+    lastCheckedAt: '2026-09-07T23:59:00.000Z', lastError: null,
+  };
+
+  it('keeps the host of a claim verified after the expiry listing and before the host lock', async () => {
+    const attachments = new AttachmentProvisioner();
+    attachments.attached.add(domain);
+    const claim = legacyClaim('t-other');
+    const rows = [claim];
+    const base = createInMemoryTenantDomainRepository(rows);
+    const tenantDomains = tenantDomainRepositoryStub({
+      listExpiredPending: async (...listing) => {
+        const listed = await base.listExpiredPending(...listing);
+        await base.markVerified(claim.tenantId, claim.id, verifiedBeforeDeadline, { id: 'check', actorUserId: null });
+        return listed;
+      },
+    }, base);
+    const { deps, events, warnings } = harness({ now, provisioner: attachments, rows, tenantDomains });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
+    expect(attachments.attachmentCalls()).toEqual([]);
+    expect(attachments.attached.has(domain)).toBe(true);
+    expect(rows).toMatchObject([{ id: claim.id, verified: true }]);
+    expect(events).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('warns about the detached host of a claim verified after the locked read', async () => {
+    const attachments = new AttachmentProvisioner();
+    attachments.attached.add(domain);
+    const claim = legacyClaim('t-other');
+    const rows = [claim];
+    const tenantDomains = createInMemoryTenantDomainRepository(rows);
+    const detach = attachments.remove.bind(attachments);
+    attachments.remove = async (host: string) => {
+      await tenantDomains.markVerified(claim.tenantId, claim.id, verifiedBeforeDeadline, { id: 'check', actorUserId: null });
+      return detach(host);
+    };
+    const { deps, events, warnings } = harness({ now, provisioner: attachments, rows, tenantDomains });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
+    expect(rows).toMatchObject([{ id: claim.id, verified: true }]);
+    expect(events).toEqual([]);
+    expect(warnings).toEqual([`[tenant-domain] detached domain was no longer an expired claim domain=${domain}`]);
+  });
+
+  it('checks a fresh claim in every tick while slow detaches of expired hosts keep failing', async () => {
+    let clockMs = Date.parse(now);
+    const clock = { nowIso: () => new Date(clockMs).toISOString() };
+    const attachments = new AttachmentProvisioner();
+    const hosts = ['first.example.org', 'second.example.org'];
+    for (const host of hosts) {
+      attachments.attached.add(host);
+      attachments.failingDetaches.set(host, 3);
+    }
+    const detach = attachments.remove.bind(attachments);
+    attachments.remove = async (host: string) => {
+      clockMs += 4_900;
+      return detach(host);
+    };
+    const fresh = legacyClaim('t-fresh', '2026-09-07T12:00:00.000Z', 'fresh.example.org');
+    const expired = hosts.map((host) => legacyClaim(`t-${host.split('.')[0] ?? host}`, '2026-08-01T00:00:00.000Z', host));
+    const { deps } = harness({ now, clock, provisioner: attachments, rows: [...expired, fresh] });
+    for (let tick = 0; tick < 3; tick += 1) {
+      expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true, value: { checked: 1 } });
+      clockMs += 60_000;
+    }
+    expect(attachments.calls.filter((call) => call === 'status:fresh.example.org')).toHaveLength(3);
+    expect(new Set(attachments.calls.filter((call) => call.startsWith('remove:')))).toEqual(new Set(hosts.map((host) => `remove:${host}`)));
+  });
+
+  const losingFirstCommit = (rows: TenantDomain[], beforeLoss: () => void = () => undefined) => {
+    const base = createInMemoryTenantDomainRepository(rows);
+    let lost = false;
+    return tenantDomainRepositoryStub({
+      withHostLock: async (host, waitMs, work) => {
+        if (lost) return base.withHostLock(host, waitMs, work);
+        lost = true;
+        await work(createInMemoryTenantDomainRepository(structuredClone(rows)));
+        beforeLoss();
+        throw new Error('commit failed');
+      },
+    }, base);
+  };
+
+  it('detaches the host attached by an add whose commit was lost when no row holds it', async () => {
+    const attachments = new AttachmentProvisioner();
+    const rows: TenantDomain[] = [];
+    const { deps, warnings } = harness({ now, provisioner: attachments, rows, tenantDomains: losingFirstCommit(rows) });
+    await expect(addTenantDomain(ctx, { domain }, deps)).rejects.toThrow('commit failed');
+    expect(rows).toEqual([]);
+    expect(attachments.attachmentCalls()).toEqual([`add:${domain}`, `remove:${domain}`]);
+    expect(attachments.attached.has(domain)).toBe(false);
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps the host attached when another workspace claimed it before the lost add was reconciled', async () => {
+    const attachments = new AttachmentProvisioner();
+    const rows: TenantDomain[] = [];
+    const holder = legacyClaim('t-other', '2026-09-07T23:00:00.000Z');
+    const tenantDomains = losingFirstCommit(rows, () => { rows.push(holder); });
+    const { deps } = harness({ now, provisioner: attachments, rows, tenantDomains });
+    await expect(addTenantDomain(ctx, { domain }, deps)).rejects.toThrow('commit failed');
+    expect(rows).toEqual([holder]);
+    expect(attachments.attachmentCalls()).toEqual([`add:${domain}`]);
+    expect(attachments.attached.has(domain)).toBe(true);
+  });
+
+  it('logs the host left attached when the detach after a lost add fails', async () => {
+    const attachments = new AttachmentProvisioner();
+    attachments.failingDetaches.set(domain, 1);
+    const rows: TenantDomain[] = [];
+    const { deps, warnings } = harness({ now, provisioner: attachments, rows, tenantDomains: losingFirstCommit(rows) });
+    await expect(addTenantDomain(ctx, { domain }, deps)).rejects.toThrow('commit failed');
+    expect(attachments.attached.has(domain)).toBe(true);
+    expect(warnings).toEqual([`[tenant-domain] unreconciled-attachment domain=${domain} error=Vercel is unreachable`]);
+  });
+
+  it.each([
+    ['DNS', () => provisioner()],
+    ['manual', () => new FakeProvisioner({ provider: 'manual' })],
+  ])('traces the attachment an expired hosting-provider claim leaves behind in %s mode', async (_mode, current) => {
+    const mode = current();
+    const removals = vi.spyOn(mode, 'remove');
+    const { deps, rows, events, warnings } = harness({ now, provisioner: mode, rows: [legacyClaim('t-other')] });
+    expect(await runTenantDomainChecks(deps)).toMatchObject({ ok: true });
+    expect(rows).toEqual([]);
+    expect(removals).not.toHaveBeenCalled();
+    expect(events.map((event) => [event.kind, event.tenantId, event.detail])).toEqual([
+      ['domain_expired', 't-other', 'provider attachment not removed'],
+    ]);
+    expect(warnings).toEqual([`[tenant-domain] attachment-left domain=${domain} provider=vercel`]);
+  });
+
+  it('traces the attachment a removed hosting-provider row leaves behind in DNS mode', async () => {
+    const dns = provisioner();
+    const row = { ...legacyClaim('t-acme', '2026-09-07T12:00:00.000Z'), verified: true };
+    const { deps, rows, events, warnings } = harness({ now, provisioner: dns, rows: [row] });
+    expect(await removeTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(rows).toEqual([]);
+    expect(dns.remove).not.toHaveBeenCalled();
+    expect(events.map((event) => [event.kind, event.detail])).toEqual([['domain_removed', 'provider attachment not removed']]);
+    expect(warnings).toEqual([`[tenant-domain] attachment-left domain=${domain} provider=vercel`]);
   });
 
   it('leaves the provider alone when an expired DNS-mode claim is swept', async () => {

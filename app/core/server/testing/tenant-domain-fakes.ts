@@ -32,6 +32,12 @@ const expiredEvent = (row: TenantDomain, at: string): TenantDomainEventInput => 
   id: `expired:${row.id}`, tenantId: row.tenantId, domain: row.domain, kind: 'domain_expired', actorUserId: null, detail: null, at,
 });
 
+const rotationKey = (id: string, seed: string): number => {
+  let hash = 0x811c9dc5;
+  for (const char of `${id}${seed}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+  return hash;
+};
+
 const hostLocks = () => {
   const held = new Map<string, Promise<void>>();
   return async <T>(domain: string, waitMs: number, work: () => Promise<T>): Promise<{ value: T } | null> => {
@@ -103,19 +109,21 @@ export const createInMemoryTenantDomainRepository = (
       rows.splice(index, 1);
       return true;
     },
-    expirePending: async (createdBefore, at, limit, providers) => {
-      const expired = rows.filter((row) => expiredClaim(row, createdBefore) && (providers === undefined || providers.includes(row.provider)))
+    expirePending: async (createdBefore, at, limit, providers, eventDetail) => {
+      const expired = rows.filter((row) => expiredClaim(row, createdBefore) && providers.includes(row.provider))
         .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
         .slice(0, limit);
-      events.push(...expired.map((row) => expiredEvent(row, at)));
+      events.push(...expired.map((row) => ({ ...expiredEvent(row, at), detail: eventDetail ?? null })));
       for (const row of expired) rows.splice(rows.indexOf(row), 1);
       return expired;
     },
-    listExpiredPending: async (createdBefore, limit, providers) => rows
+    listExpiredPending: async (createdBefore, limit, providers, rotationSeed) => rows
       .filter((row) => expiredClaim(row, createdBefore) && providers.includes(row.provider))
-      .toSorted((left, right) => (left.lastCheckedAt ?? '').localeCompare(right.lastCheckedAt ?? '') ||
-        left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id))
+      .toSorted((left, right) => rotationKey(left.id, rotationSeed) - rotationKey(right.id, rotationSeed) ||
+        left.id.localeCompare(right.id))
       .slice(0, limit),
+    lockExpiredClaim: async (tenantId, id, createdBefore) => rows.find((row) =>
+      row.tenantId === tenantId && row.id === id && expiredClaim(row, createdBefore)) ?? null,
     expire: async (tenantId, id, createdBefore, at) => {
       const row = rows.find((candidate) => candidate.tenantId === tenantId && candidate.id === id && expiredClaim(candidate, createdBefore));
       if (row === undefined) return false;
@@ -140,7 +148,6 @@ export const createInMemoryTenantDomainRepository = (
   return repository;
 };
 
-/** Work under the host lock sees the overrides too, as it would see the same tables. */
 export const tenantDomainRepositoryStub = (
   overrides: Partial<TenantDomainRepository>,
   base: TenantDomainRepository = createInMemoryTenantDomainRepository(),

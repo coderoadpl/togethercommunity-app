@@ -2660,8 +2660,10 @@ export interface TenantDomainRepository {
   remove(tenantId: string, id: string): Promise<boolean>;
   /**
    * Serializes every caller that attaches or detaches one host at the provider, so a
-   * detach can never land after another workspace attached the same name. `work` gets a
-   * repository whose writes commit when it returns; `null` when the host stayed held.
+   * detach cannot land after another workspace attached the same name while the
+   * transaction holding the lock lives; a lost transaction releases it with a provider call
+   * still in flight. `work` gets a repository whose writes commit when it returns; `null`
+   * when the host stayed held.
    */
   withHostLock<T>(
     domain: string,
@@ -2672,10 +2674,20 @@ export interface TenantDomainRepository {
     createdBefore: string,
     at: string,
     limit: number,
-    providers?: TenantDomainProvider[],
+    providers: TenantDomainProvider[],
+    eventDetail?: string,
   ): Promise<TenantDomain[]>;
-  /** Least recently attempted first, so a host whose detach keeps failing cannot starve the rest. */
-  listExpiredPending(createdBefore: string, limit: number, providers: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  listExpiredPending(
+    createdBefore: string,
+    limit: number,
+    providers: TenantDomainProvider[],
+    rotationSeed: string,
+  ): Promise<TenantDomain[]>;
+  /**
+   * Row-locks the claim until the enclosing host lock ends, or returns `null` when it is no
+   * longer an expired claim, so a verification commits before the read or after the lock.
+   */
+  lockExpiredClaim(tenantId: string, id: string, createdBefore: string): Promise<TenantDomain | null>;
   /** Deletes the row with its `domain_expired` event, or returns `false` when it is no longer an expired claim. */
   expire(tenantId: string, id: string, createdBefore: string, at: string): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */

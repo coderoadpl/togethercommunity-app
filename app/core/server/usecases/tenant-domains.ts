@@ -21,7 +21,6 @@ import {
   type Result,
   type TenantDomain,
   type TenantDomainEventKind,
-  type TenantDomainProvider,
   type TenantRouting,
 } from '#core/domain/index.js';
 
@@ -80,6 +79,11 @@ const MISCONFIGURED_ALERT_AFTER_MS = 24 * HOUR_MS;
 const HOST_LOCK_WAIT_MS = 5_000;
 /** The worker keeps the row and retries on a later tick, so it never waits out a user's add. */
 const SWEEP_HOST_LOCK_WAIT_MS = 1_000;
+/** Capped so the verification phase of the same tick always keeps room for a full refresh. */
+const EXPIRY_PHASE_BUDGET_MS = 7_000;
+const MIN_SWEEP_DETACH_MS = 1_500;
+/** Only the Vercel provisioner reaches a Vercel attachment; the other modes' removal is a no-op there. */
+const ATTACHMENT_LEFT = 'provider attachment not removed';
 const TENANT_DOMAIN_CHECK_BATCH = 25;
 /**
  * A refresh spends up to five provider calls, so only one deadline for the whole
@@ -305,23 +309,25 @@ const claimHourlyBudget = async (
 const attachesAtProvider = (row: Pick<TenantDomain, 'provider'>, deps: TenantDomainDeps): boolean =>
   row.provider !== 'dns' && deps.provisioner.provider !== 'dns';
 
-/**
- * The host is attached at the provider before any row references it, so a failing
- * insert would leave it attached forever. The caller holds the host lock, so no other
- * row can have attached the same host meanwhile and the detach is safe.
- */
-const insertOrDetach = async (
-  domains: TenantDomainRepository,
-  deps: TenantDomainDeps,
-  row: TenantDomain,
-): Promise<TenantDomain | null> => {
-  try {
-    return await domains.insert(row.tenantId, row);
-  } catch (cause) {
-    if (row.provider !== 'dns') await deps.provisioner.remove(row.domain);
-    throw cause;
-  }
+const leavesAttachment = (row: Pick<TenantDomain, 'provider'>, deps: TenantDomainDeps): boolean =>
+  row.provider === 'vercel' && deps.provisioner.provider !== 'vercel';
+
+const warnAttachmentLeft = (deps: TenantDomainDeps, row: Pick<TenantDomain, 'domain' | 'provider'>): void => {
+  deps.logger?.warn(`[tenant-domain] attachment-left domain=${row.domain} provider=${row.provider}`);
 };
+
+/**
+ * Only a provider attachment needs one caller per host. DNS mode attaches nothing, and the
+ * unique index settles its races, so its lookups of a caller-chosen name hold no lock and no
+ * pooled connection.
+ */
+const withHostLockForAttachment = async <T>(
+  deps: TenantDomainDeps,
+  domain: string,
+  work: (domains: TenantDomainRepository) => Promise<T>,
+): Promise<{ value: T } | null> => deps.provisioner.provider === 'dns'
+  ? { value: await work(deps.tenantDomains) }
+  : deps.tenantDomains.withHostLock(domain, HOST_LOCK_WAIT_MS, work);
 
 const claimDomain = async (
   domains: TenantDomainRepository,
@@ -346,7 +352,7 @@ const claimDomain = async (
   // A provider reports `verified` as soon as the platform account owns the name, which
   // says nothing about where its DNS points. Only a check that also sees `misconfigured`
   // false may flip a row, because a verified row is a trusted auth origin.
-  const inserted = await insertOrDetach(domains, deps, {
+  const inserted = await domains.insert(tenantId, {
     id: deps.ids.nextId(),
     tenantId,
     domain,
@@ -370,6 +376,36 @@ const claimDomain = async (
     lastError: null,
   });
   return inserted === null ? err(appError('conflict', DOMAIN_UNAVAILABLE)) : ok(inserted);
+};
+
+/**
+ * A lost or failed commit can leave the host attached with no row, and the lock it held is
+ * gone with the transaction, so only a fresh lock and a fresh read may decide the detach.
+ */
+const detachUnclaimedHost = async (deps: TenantDomainDeps, domain: string): Promise<void> => {
+  const reconciled = await deps.tenantDomains.withHostLock(domain, HOST_LOCK_WAIT_MS, async (domains) =>
+    (await domains.findAnyByDomain(domain)) === null
+      ? deps.provisioner.remove(domain, { signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS) })
+      : ok(undefined),
+  ).catch((cause: unknown) => ({
+    value: err(appError('internal', cause instanceof Error ? cause.message : String(cause))),
+  }));
+  const failure = reconciled === null ? 'the host stayed locked'
+    : reconciled.value.ok ? null : reconciled.value.error.message;
+  if (failure !== null) deps.logger?.warn(`[tenant-domain] unreconciled-attachment domain=${domain} error=${failure}`);
+};
+
+const claimOrReconcile = async (
+  deps: TenantDomainDeps,
+  tenantId: string,
+  domain: string,
+): Promise<{ value: Result<TenantDomain, AppError> } | null> => {
+  try {
+    return await withHostLockForAttachment(deps, domain, (domains) => claimDomain(domains, deps, tenantId, domain));
+  } catch (cause) {
+    if (deps.provisioner.provider === 'vercel') await detachUnclaimedHost(deps, domain);
+    throw cause;
+  }
 };
 
 export const addTenantDomain = async (
@@ -407,9 +443,7 @@ export const addTenantDomain = async (
   if (!budget) {
     return err(rateLimited('Too many domains added in the last hour. Try again later.'));
   }
-  const claimed = await deps.tenantDomains.withHostLock(
-    domain, HOST_LOCK_WAIT_MS, (domains) => claimDomain(domains, deps, tenant.value, domain),
-  );
+  const claimed = await claimOrReconcile(deps, tenant.value, domain);
   // A held host answers like a taken one, so the wait reveals nothing about other workspaces.
   if (claimed === null) return err(appError('conflict', DOMAIN_UNAVAILABLE));
   if (!claimed.value.ok) return claimed.value;
@@ -625,18 +659,21 @@ export const checkTenantDomainStorageCors = async (
 
 const DOMAIN_NOT_CONNECTED = 'This domain is not connected to your workspace';
 
-/** `false` when the row went away, or another workspace took the name over, before the lock. */
+type DomainRemoval = 'removed' | 'no-longer-connected';
+
 const detachAndRemove = async (
   domains: TenantDomainRepository,
   deps: TenantDomainDeps,
   row: TenantDomain,
-): Promise<Result<boolean, AppError>> => {
-  if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return ok(false);
+): Promise<Result<DomainRemoval, AppError>> => {
+  if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return ok('no-longer-connected');
   if (attachesAtProvider(row, deps)) {
-    const removed = await deps.provisioner.remove(row.domain);
+    const removed = await deps.provisioner.remove(row.domain, {
+      signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+    });
     if (!removed.ok) return removed;
   }
-  return ok(await domains.remove(row.tenantId, row.id));
+  return ok(await domains.remove(row.tenantId, row.id) ? 'removed' : 'no-longer-connected');
 };
 
 export interface TenantDomainRemoval {
@@ -654,18 +691,20 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound(DOMAIN_NOT_CONNECTED));
-  const removal = await deps.tenantDomains.withHostLock(
-    row.domain, HOST_LOCK_WAIT_MS, (domains) => detachAndRemove(domains, deps, row),
+  const removal = await withHostLockForAttachment(
+    deps, row.domain, (domains) => detachAndRemove(domains, deps, row),
   );
   if (removal === null) return err(appError('conflict', DOMAIN_BUSY));
   if (!removal.value.ok) return removal.value;
-  if (!removal.value.value) return err(notFound(DOMAIN_NOT_CONNECTED));
+  if (removal.value.value === 'no-longer-connected') return err(notFound(DOMAIN_NOT_CONNECTED));
+  const attachmentLeft = leavesAttachment(row, deps);
+  if (attachmentLeft) warnAttachmentLeft(deps, row);
   await appendEvent(deps, {
     tenantId: tenant.value,
     domain: row.domain,
     kind: 'domain_removed',
     actorUserId: ctx.identity.userId,
-    detail: null,
+    detail: attachmentLeft ? ATTACHMENT_LEFT : null,
   });
   const resubscribed = await deps.resubscribeSesWebhookAfterDomainRemoval?.(
     tenant.value,
@@ -714,39 +753,47 @@ interface ExpiryPass {
   startedAt: number;
 }
 
-/**
- * The row is deleted only after its host is detached, so a failed detach stays on record
- * and is retried by a later tick. A row another workspace took over meanwhile is gone,
- * and its host now belongs to the new row.
- */
 const detachExpiredDomain = async (
   domains: TenantDomainRepository,
   deps: TenantDomainDeps,
-  row: TenantDomain,
+  listed: TenantDomain,
   pass: ExpiryPass,
+  deadline: AbortSignal,
 ): Promise<void> => {
-  if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return;
-  const removed = await deps.provisioner.remove(row.domain, {
-    signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
-  });
-  if (removed.ok) {
-    await domains.expire(row.tenantId, row.id, pass.cutoff, pass.now);
+  const row = await domains.lockExpiredClaim(listed.tenantId, listed.id, pass.cutoff);
+  if (row === null) return;
+  const removed = await deps.provisioner.remove(row.domain, { signal: deadline });
+  if (!removed.ok) {
+    deps.logger?.warn(`[tenant-domain] expired domain detach failed domain=${row.domain} error=${removed.error.message}`);
     return;
   }
-  await domains.patch(row.tenantId, row.id, { lastCheckedAt: pass.now });
-  deps.logger?.warn(`[tenant-domain] expired domain detach failed domain=${row.domain} error=${removed.error.message}`);
+  if (!await domains.expire(row.tenantId, row.id, pass.cutoff, pass.now)) {
+    deps.logger?.warn(`[tenant-domain] detached domain was no longer an expired claim domain=${row.domain}`);
+  }
 };
 
 const expirePendingDomains = async (deps: TenantDomainDeps, pass: ExpiryPass): Promise<void> => {
-  const detached: TenantDomainProvider[] = deps.provisioner.provider === 'dns' ? [] : ['manual', 'vercel'];
+  const vercel = deps.provisioner.provider === 'vercel';
   await deps.tenantDomains.expirePending(
-    pass.cutoff, pass.now, TENANT_DOMAIN_CHECK_BATCH, detached.length === 0 ? undefined : ['dns'],
+    pass.cutoff, pass.now, TENANT_DOMAIN_CHECK_BATCH, vercel ? ['dns'] : ['dns', 'manual'],
   );
-  if (detached.length === 0) return;
-  for (const row of await deps.tenantDomains.listExpiredPending(pass.cutoff, TENANT_DOMAIN_CHECK_BATCH, detached)) {
-    if (Date.parse(deps.clock.nowIso()) - pass.startedAt + TENANT_DOMAIN_REFRESH_BUDGET_MS > TENANT_DOMAIN_CHECK_TIME_BUDGET_MS) return;
+  if (!vercel) {
+    const left = await deps.tenantDomains.expirePending(
+      pass.cutoff, pass.now, TENANT_DOMAIN_CHECK_BATCH, ['vercel'], ATTACHMENT_LEFT,
+    );
+    for (const row of left) warnAttachmentLeft(deps, row);
+    return;
+  }
+  const expired = await deps.tenantDomains.listExpiredPending(
+    pass.cutoff, TENANT_DOMAIN_CHECK_BATCH, ['manual', 'vercel'], pass.now,
+  );
+  for (const row of expired) {
+    const elapsed = Date.parse(deps.clock.nowIso()) - pass.startedAt;
+    const detachBudget = EXPIRY_PHASE_BUDGET_MS - elapsed - SWEEP_HOST_LOCK_WAIT_MS;
+    if (detachBudget < MIN_SWEEP_DETACH_MS) return;
     await deps.tenantDomains.withHostLock(
-      row.domain, SWEEP_HOST_LOCK_WAIT_MS, (domains) => detachExpiredDomain(domains, deps, row, pass),
+      row.domain, SWEEP_HOST_LOCK_WAIT_MS,
+      (domains) => detachExpiredDomain(domains, deps, row, pass, AbortSignal.timeout(detachBudget)),
     );
   }
 };
@@ -759,6 +806,9 @@ export const runTenantDomainChecks = async (
   const expiryCutoff = new Date(Date.parse(now) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString();
   const startedAt = Date.parse(now);
   await expirePendingDomains(deps, { cutoff: expiryCutoff, now, startedAt });
+  const verificationStartedAt = Date.parse(deps.clock.nowIso());
+  const verificationBudget = TENANT_DOMAIN_CHECK_TIME_BUDGET_MS -
+    Math.min(verificationStartedAt - startedAt, EXPIRY_PHASE_BUDGET_MS);
   // Manual mode reports no verification at all, so a tick could only learn nothing and
   // then blame correct DNS for the operator flip that is actually missing.
   if (deps.provisioner.provider === 'manual') return ok(result);
@@ -769,8 +819,8 @@ export const runTenantDomainChecks = async (
     // A row only starts when its own refresh deadline still fits the tick, and a row that
     // deadline did cut short is left for the next tick rather than counted as a provider
     // failure it never had. Progress is per row, so deferring costs nothing.
-    const elapsed = Date.parse(deps.clock.nowIso()) - startedAt;
-    if (elapsed + TENANT_DOMAIN_REFRESH_BUDGET_MS > TENANT_DOMAIN_CHECK_TIME_BUDGET_MS) break;
+    const elapsed = Date.parse(deps.clock.nowIso()) - verificationStartedAt;
+    if (elapsed + TENANT_DOMAIN_REFRESH_BUDGET_MS > verificationBudget) break;
     const deadline = AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS);
     const refreshed = await refreshTenantDomain(row, deps, null, deadline);
     if (!refreshed.ok && deadline.aborted) break;

@@ -1716,12 +1716,26 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       tenantDomainFixture({ id: 'expiry-subdomain', tenantId: GLOBEX, domain: 'subdomain-expiry.example.net', createdAt: old, kind: 'subdomain' }),
     ];
     for (const row of entries) await repo.insert(row.tenantId, row);
-    expect(await repo.expirePending(old, at, 1)).toMatchObject([{ id: 'expiry-old', tenantId: ACME }]);
+    expect(await repo.expirePending(old, at, 1, ['manual', 'vercel', 'dns'])).toMatchObject([{ id: 'expiry-old', tenantId: ACME }]);
     expect(await repo.findAnyByDomain(entries[0]?.domain ?? '')).toBeNull();
     for (const row of entries.slice(1)) expect(await repo.findAnyByDomain(row.domain)).not.toBeNull();
     expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, 'old-expiry.example.net')))
       .toMatchObject([{ kind: 'domain_expired', tenantId: ACME, actorUserId: null, detail: null }]);
     for (const row of entries) await repo.remove(row.tenantId, row.id);
+  });
+
+  it('expires only rows of the given providers and records the given event detail', async () => {
+    const repo = createTenantDomainRepository(db);
+    const old = '1990-02-01T00:00:00.000Z';
+    const at = '1990-02-08T00:00:00.000Z';
+    const hosted = tenantDomainFixture({ id: 'expiry-hosted', tenantId: ACME, domain: 'hosted-expiry.example.net', provider: 'vercel', createdAt: old });
+    const manual = tenantDomainFixture({ id: 'expiry-manual', tenantId: ACME, domain: 'manual-expiry.example.net', provider: 'manual', createdAt: old });
+    for (const row of [hosted, manual]) await repo.insert(row.tenantId, row);
+    expect(await repo.expirePending(old, at, 25, ['vercel'], 'provider attachment not removed')).toMatchObject([{ id: hosted.id }]);
+    expect(await repo.findAnyByDomain(manual.domain)).not.toBeNull();
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, hosted.domain)))
+      .toMatchObject([{ kind: 'domain_expired', tenantId: ACME, detail: 'provider attachment not removed' }]);
+    await repo.remove(ACME, manual.id);
   });
 
   it('never selects an expired row for verification, even when expired rows fill a cleanup batch', async () => {
@@ -1733,11 +1747,11 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     }));
     const fresh = tenantDomainFixture({ id: 'crowd-fresh', tenantId: ACME, domain: 'crowd-fresh.example.net', createdAt: '1980-02-01T00:00:00.000Z' });
     for (const row of [...expired, fresh]) await repo.insert(row.tenantId, row);
-    expect(await repo.expirePending(cutoff, '1980-02-02T00:00:00.000Z', 25)).toHaveLength(25);
+    expect(await repo.expirePending(cutoff, '1980-02-02T00:00:00.000Z', 25, ['manual', 'vercel', 'dns'])).toHaveLength(25);
     const ids = new Set([...expired, fresh].map((row) => row.id));
     expect((await repo.listOldestPendingPerTenant(25, cutoff)).filter((row) => ids.has(row.id)).map((row) => row.id))
       .toEqual([fresh.id]);
-    expect(await repo.expirePending(cutoff, '1980-02-02T00:00:00.000Z', 25)).toMatchObject([{ id: 'crowd-expired-25' }]);
+    expect(await repo.expirePending(cutoff, '1980-02-02T00:00:00.000Z', 25, ['manual', 'vercel', 'dns'])).toMatchObject([{ id: 'crowd-expired-25' }]);
     await repo.remove(ACME, fresh.id);
   });
 
@@ -1772,7 +1786,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.findAnyByDomain(domain)).toBeNull();
   });
 
-  it('lists expired claims of the given providers least recently attempted first and expires each one once', async () => {
+  it('lists expired claims of the given providers in an order that rotates per pass and expires each one once', async () => {
     const repo = createTenantDomainRepository(db);
     const createdAt = '1970-02-01T00:00:00.000Z';
     const cutoff = '1970-03-01T00:00:00.000Z';
@@ -1788,7 +1802,10 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     const ids = new Set(rows.map((row) => row.id));
     const mine = (found: TenantDomain[]) => found.filter((row) => ids.has(row.id)).map((row) => row.id);
 
-    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel']))).toEqual(['retry-untried', 'retry-tried']);
+    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel'], '1970-03-08T00:00:00.000Z')))
+      .toEqual(['retry-untried', 'retry-tried']);
+    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel'], '1970-03-10T00:00:00.000Z')))
+      .toEqual(['retry-tried', 'retry-untried']);
     expect(mine(await repo.expirePending(cutoff, at, 50, ['dns']))).toEqual(['retry-dns']);
     expect(await repo.expire(ACME, 'retry-untried', cutoff, at)).toBe(false);
     expect(await repo.expire(GLOBEX, 'retry-untried', cutoff, at)).toBe(true);
@@ -1796,7 +1813,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await repo.expire(ACME, 'retry-verified', cutoff, at)).toBe(false);
     expect(await repo.expire(ACME, 'retry-fresh', cutoff, at)).toBe(false);
 
-    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel']))).toEqual(['retry-tried']);
+    expect(mine(await repo.listExpiredPending(cutoff, 50, ['manual', 'vercel'], at))).toEqual(['retry-tried']);
     expect(await db.select().from(tenantDomainEvents).where(inArray(tenantDomainEvents.domain, rows.map((row) => row.domain))))
       .toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: 'domain_expired', tenantId: GLOBEX, domain: 'retry-untried.example.net' }),
@@ -1805,6 +1822,63 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     expect(await db.select().from(tenantDomainEvents).where(inArray(tenantDomainEvents.domain, rows.map((row) => row.domain))))
       .toHaveLength(2);
     for (const row of rows) await repo.remove(row.tenantId, row.id);
+  });
+
+  const expiredVercelClaim = (id: string, domain: string) => tenantDomainFixture({
+    id, tenantId: ACME, domain, provider: 'vercel', createdAt: '1970-02-01T00:00:00.000Z',
+  });
+  const verificationBeforeDeadline = {
+    verification: [], records: [], providerVerified: true, verifiedAt: '1970-02-07T23:59:00.000Z',
+    lastCheckedAt: '1970-02-07T23:59:00.000Z', lastError: null,
+  };
+  const settledWithin = async (promise: Promise<unknown>, ms: number) => Promise.race([
+    promise.then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), ms); }),
+  ]);
+
+  it('makes a verification on another connection wait for the sweep that row-locked an expired claim', async () => {
+    const repo = createTenantDomainRepository(db);
+    const claim = expiredVercelClaim('sweep-locked', 'sweep-locked.example.net');
+    const cutoff = '1970-03-01T00:00:00.000Z';
+    await repo.insert(ACME, claim);
+    const locked = deferredSignal();
+    const release = deferredSignal();
+    const sweep = repo.withHostLock(claim.domain, 1000, async (domains) => {
+      const row = await domains.lockExpiredClaim(ACME, claim.id, cutoff);
+      locked.resolve();
+      await release.promise;
+      return row !== null && await domains.expire(ACME, claim.id, cutoff, '1970-03-08T00:00:00.000Z');
+    });
+    await locked.promise;
+    const verification = repo.markVerified(ACME, claim.id, verificationBeforeDeadline, { id: 'sweep-locked-check', actorUserId: null });
+    expect(await settledWithin(verification, 300)).toBe(false);
+    release.resolve();
+    expect(await sweep).toEqual({ value: true });
+    expect(await verification).toBeNull();
+    expect(await repo.findAnyByDomain(claim.domain)).toBeNull();
+    expect((await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, claim.domain))).map((event) => event.kind))
+      .toEqual(['domain_expired']);
+  });
+
+  it('skips a claim verified on another connection while the sweep waited for its host', async () => {
+    const repo = createTenantDomainRepository(db);
+    const claim = expiredVercelClaim('sweep-waited', 'sweep-waited.example.net');
+    const cutoff = '1970-03-01T00:00:00.000Z';
+    await repo.insert(ACME, claim);
+    const held = deferredSignal();
+    const release = deferredSignal();
+    const holder = repo.withHostLock(claim.domain, 1000, async () => {
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    const sweep = repo.withHostLock(claim.domain, 5000, async (domains) => domains.lockExpiredClaim(ACME, claim.id, cutoff));
+    expect(await repo.markVerified(ACME, claim.id, verificationBeforeDeadline, { id: 'sweep-waited-check', actorUserId: null }))
+      .toMatchObject({ id: claim.id, verified: true });
+    release.resolve();
+    await holder;
+    expect(await sweep).toEqual({ value: null });
+    expect(await repo.findAnyByDomain(claim.domain)).toMatchObject({ id: claim.id, verified: true });
+    await repo.remove(ACME, claim.id);
   });
 
   it('leaves an old unverified subdomain row of the same name in place when another workspace adds it', async () => {

@@ -4729,24 +4729,29 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     if (!await boundedAdvisoryLock(tx, `tenant-domain-host:${domain}`, { lockWaitMs: lockWaitMs(waitMs), lockWaitAfterMs: null })) return null;
     return { value: await work(createTenantDomainRepository(tx)) };
   }),
-  expirePending: async (createdBefore, at, limit, providers) => db.transaction(async (tx) => {
+  expirePending: async (createdBefore, at, limit, providers, eventDetail) => db.transaction(async (tx) => {
     const candidates = await tx.select({ id: tenantDomains.id }).from(tenantDomains).where(and(
-      expiredClaim(createdBefore),
-      providers === undefined ? undefined : inArray(tenantDomains.provider, providers),
+      expiredClaim(createdBefore), inArray(tenantDomains.provider, providers),
     )).orderBy(tenantDomains.createdAt, tenantDomains.id).limit(limit).for('update', { skipLocked: true });
     if (candidates.length === 0) return [];
     const expired = await tx.delete(tenantDomains).where(inArray(tenantDomains.id, candidates.map((row) => row.id))).returning();
     await tx.insert(tenantDomainEvents).values(expired.map((row) => ({
       id: sql`gen_random_uuid()::text`, tenantId: row.tenantId, domain: row.domain,
-      kind: 'domain_expired' as const, actorUserId: null, detail: null, at,
+      kind: 'domain_expired' as const, actorUserId: null, detail: eventDetail ?? null, at,
     })));
     return expired.map(toTenantDomain);
   }),
-  listExpiredPending: async (createdBefore, limit, providers) =>
+  listExpiredPending: async (createdBefore, limit, providers, rotationSeed) =>
     (await db.select().from(tenantDomains)
       .where(and(expiredClaim(createdBefore), inArray(tenantDomains.provider, providers)))
-      .orderBy(sql`${tenantDomains.lastCheckedAt} asc nulls first`, tenantDomains.createdAt, tenantDomains.id)
+      .orderBy(sql`md5(${tenantDomains.id} || ${rotationSeed})`, tenantDomains.id)
       .limit(limit)).map(toTenantDomain),
+  lockExpiredClaim: async (tenantId, id, createdBefore) => {
+    const [row] = await db.select().from(tenantDomains)
+      .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), expiredClaim(createdBefore)))
+      .for('update');
+    return row === undefined ? null : toTenantDomain(row);
+  },
   expire: async (tenantId, id, createdBefore, at) => db.transaction(async (tx) => {
     const [row] = await tx.delete(tenantDomains)
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), expiredClaim(createdBefore)))

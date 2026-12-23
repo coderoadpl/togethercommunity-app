@@ -2308,7 +2308,7 @@ describe('host-scoped credentials', () => {
         await expectPasskeyNotOffered(await authenticatePasskey(auth, customHost, customHost, credential));
       });
 
-      it.each(['another workspace', 'the same workspace'])('keeps an earlier passkey unusable after %s adds and verifies the domain again', async () => {
+      it('keeps a passkey unusable once the domain record serving its host was created after it, and accepts a new one there', async () => {
         const built = buildDomainAuth();
         const { auth, accountDomains } = built;
         const earlier = await registerPasskey(auth, customHost, customHost);

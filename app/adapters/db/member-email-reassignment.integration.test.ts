@@ -404,7 +404,7 @@ describe('refund follow-through for transferred access', () => {
     expect(await transferMemberAccess(ctxFor(TENANT), { memberId: uma.memberId, email: val.email }, depsOf())).toMatchObject({ ok: true });
     const refunds = createPaymentRefundRepository(database.db);
 
-    const revoked = await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON });
+    const revoked = await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON, keep: 0 });
 
     expect(revoked).toBe(1);
     expect(await grantsOf(val.memberId)).toEqual([
@@ -413,14 +413,14 @@ describe('refund follow-through for transferred access', () => {
       { productId: 'guide', mode: 'live', startsAt: PAST, expiresAt: null },
     ]);
     expect(await grantsOf(wes.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
-    expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'test', at: SOON })).toBe(0);
-    expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON })).toBe(0);
+    expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'test', at: SOON, keep: 0 })).toBe(0);
+    expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON, keep: 0 })).toBe(0);
   });
 });
 
 describe('own acquisition after a transfer', () => {
   const refundOf = (originMemberId: string) => createPaymentRefundRepository(database.db)
-    .revokeTransferredAccess(TENANT, { originMemberId, productId: 'course', mode: 'live', at: SOON });
+    .revokeTransferredAccess(TENANT, { originMemberId, productId: 'course', mode: 'live', at: SOON, keep: 0 });
 
   const buy = (memberId: string, expiresAt: string | null) => createOrRenewGrant(
     TENANT,

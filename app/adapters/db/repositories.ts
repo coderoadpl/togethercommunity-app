@@ -4032,7 +4032,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at }) => {
+  revokeTransferredAccess: async (tenantId, { originMemberId, productId, mode, at, keep }) => {
     const grants = createProductGrantRepository(db);
     let revoked = 0;
     for (;;) {
@@ -4048,10 +4048,14 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         ))
         .orderBy(productGrants.id)
         .for('update');
-      if (rows.length === 0) return revoked;
-      for (const { id } of rows) {
-        if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
+      const excess = rows.slice(keep);
+      if (excess.length === 0) return revoked;
+      let revokedNow = 0;
+      for (const { id } of excess) {
+        if (await grants.revokeGrant(tenantId, id, at)) revokedNow += 1;
       }
+      if (revokedNow === 0) return revoked;
+      revoked += revokedNow;
     }
   },
 });

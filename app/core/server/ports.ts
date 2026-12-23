@@ -2300,7 +2300,7 @@ export interface PaymentRefundRepository {
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   revokeTransferredAccess(
     tenantId: string,
-    input: { originMemberId: string; productId: string; mode: StripeMode; at: string },
+    input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },
   ): Promise<number>;
 }
 

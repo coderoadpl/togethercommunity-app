@@ -2685,6 +2685,7 @@ describe('fulfillStripeWebhook', () => {
       productId: h.orders[0]?.productId,
       mode: h.orders[0]?.mode,
       at: now,
+      keep: 0,
     }]);
   });
 
@@ -2994,7 +2995,14 @@ describe('fulfillStripeWebhook', () => {
     expect(result).toEqual({ ok: true, value: { processed: true } });
     expect(h.orders.map((order) => order.status)).toEqual(['refunded', 'paid']);
     expect(Array.from(h.grants.values())[0]?.expiresAt).toBeNull();
-    expect(h.transferredRevocations).toEqual([]);
+    expect(h.transferredRevocations).toEqual([{
+      tenantId: tenantA.id,
+      originMemberId: h.orders[0]?.memberId,
+      productId: h.orders[0]?.productId,
+      mode: h.orders[0]?.mode,
+      at: now,
+      keep: 0,
+    }]);
   });
 
   it('keeps the grant and the subscription when only part of the charge is refunded', async () => {

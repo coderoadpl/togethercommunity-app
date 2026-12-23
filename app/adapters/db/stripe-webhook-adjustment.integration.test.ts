@@ -226,3 +226,70 @@ it('ends access moved to a member when that member is refunded for the same prod
   expect(await db.select({ expiresAt: productGrants.expiresAt }).from(productGrants)
     .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, 'grant-second-holder-course')))).toEqual([{ expiresAt: legacyNow }]);
 });
+
+const seedHolders = async (...ids: string[]) => {
+  const { db } = database;
+  await db.insert(user).values(ids.map((id) => ({ id, email: `${id}@example.test`, name: id })));
+  await db.insert(members).values(ids.map((id) => ({ id, tenantId, userId: id, email: `${id}@example.test`, createdAt: legacyNow })));
+};
+
+const paidOrder = (id: string, memberId: string) => createOrderRepository(database.db).create(tenantId, orderSchema.parse({
+  id, tenantId, memberId, productId: 'course', priceId: null, kind: 'one_time', status: 'paid',
+  mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: `pi_${id}` },
+  couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
+}));
+
+const courseGrant = (id: string, memberId: string, transferredFromMemberId: string | null) => database.db.insert(productGrants).values({
+  id, tenantId, mode: 'live', memberId, productId: 'course', source: transferredFromMemberId === null ? 'stripe' : 'manual',
+  startsAt: legacyNow, expiresAt: null, transferredFromMemberId, createdAt: legacyNow,
+});
+
+const refundOrder = (orderId: string) => {
+  const { db } = database;
+  const { webhookDeps } = createLegacyCheckoutHarness();
+  return fulfillStripeWebhook(legacyTenant, {
+    id: `evt_refund_${orderId}`, type: 'charge.refunded', objectId: `ch_${orderId}`, mode: 'live', livemode: true, checkoutSession: null,
+    adjustment: { invoiceId: null, chargeId: `ch_${orderId}`, paymentIntentId: `pi_${orderId}`, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+  }, {
+    ...webhookDeps,
+    grants: createProductGrantRepository(db),
+    paymentRefunds: createPaymentRefundRepository(db),
+    paymentTransaction: createPaymentTransactionPort(db),
+    processedPaymentEvents: createProcessedPaymentEventRepository(db),
+  });
+};
+
+const expiriesOf = async (...grantIds: string[]) => Object.fromEntries((await database.db
+  .select({ id: productGrants.id, expiresAt: productGrants.expiresAt })
+  .from(productGrants)
+  .where(and(eq(productGrants.tenantId, tenantId), sql`${productGrants.id} in ${grantIds}`)))
+  .map(({ id, expiresAt }) => [id, expiresAt]));
+
+it.each([['first', 'second'], ['second', 'first']] as const)('ends the moved access first when the %s of two orders is refunded', async (refundedFirst, refundedLast) => {
+  const origin = `two-orders-${refundedFirst}`;
+  const receiver = `two-orders-${refundedFirst}-receiver`;
+  await seedHolders(origin, receiver);
+  await paidOrder(`${origin}-first`, origin);
+  await paidOrder(`${origin}-second`, origin);
+  await courseGrant(`grant-${origin}`, origin, null);
+  await courseGrant(`grant-${receiver}`, receiver, origin);
+
+  expect(await refundOrder(`${origin}-${refundedFirst}`)).toEqual(ok({ processed: true }));
+  expect(await expiriesOf(`grant-${origin}`, `grant-${receiver}`)).toEqual({ [`grant-${origin}`]: null, [`grant-${receiver}`]: legacyNow });
+
+  expect(await refundOrder(`${origin}-${refundedLast}`)).toEqual(ok({ processed: true }));
+  expect(await expiriesOf(`grant-${origin}`, `grant-${receiver}`)).toEqual({ [`grant-${origin}`]: legacyNow, [`grant-${receiver}`]: legacyNow });
+});
+
+it('keeps moved access a remaining order pays for when the buyer holds no access of their own', async () => {
+  await seedHolders('moved-away', 'moved-to');
+  await paidOrder('moved-away-first', 'moved-away');
+  await paidOrder('moved-away-second', 'moved-away');
+  await courseGrant('grant-moved-to', 'moved-to', 'moved-away');
+
+  expect(await refundOrder('moved-away-first')).toEqual(ok({ processed: true }));
+  expect(await expiriesOf('grant-moved-to')).toEqual({ 'grant-moved-to': null });
+
+  expect(await refundOrder('moved-away-second')).toEqual(ok({ processed: true }));
+  expect(await expiriesOf('grant-moved-to')).toEqual({ 'grant-moved-to': legacyNow });
+});

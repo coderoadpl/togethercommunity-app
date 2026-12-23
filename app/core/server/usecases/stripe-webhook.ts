@@ -918,6 +918,34 @@ const applyInvoiceEvent = async (
   return ok({ processed: true });
 };
 
+const subscriptionRetainsAccess = async (
+  tenant: Tenant,
+  order: Order,
+  productId: string,
+  remainingOrders: readonly Order[],
+  deps: StripeWebhookDeps,
+): Promise<boolean> => {
+  const providerSubscriptionIds = new Set(
+    remainingOrders
+      .filter((candidate) => candidate.mode === order.mode)
+      .map((candidate) => candidate.providerObjectIds['subscription'])
+      .filter((id): id is string => id !== undefined),
+  );
+  for (const providerSubscriptionId of providerSubscriptionIds) {
+    const [latest, subscription] = await Promise.all([
+      deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
+      deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
+    ]);
+    if (
+      latest !== null && latest.mode === order.mode && subscription?.mode === order.mode &&
+      ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
+      subscription?.productId === productId &&
+      subscription.currentPeriodEnd >= deps.clock.nowIso()
+    ) return true;
+  }
+  return false;
+};
+
 const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWebhookDeps): Promise<void> => {
   const refundedProductIds = order.lines === undefined ? [order.productId] : productLines(order.lines).filter((line) => line.productType !== 'physical').map((line) => line.productId);
   for (const productId of refundedProductIds) {
@@ -926,36 +954,19 @@ const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWe
       order.memberId,
       productId,
     );
-    let remainingAccess = remainingOrders.some((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time');
-    if (!remainingAccess) {
-      const providerSubscriptionIds = new Set(
-        remainingOrders
-          .filter((candidate) => candidate.mode === order.mode)
-          .map((candidate) => candidate.providerObjectIds['subscription'])
-          .filter((id): id is string => id !== undefined),
-      );
-      for (const providerSubscriptionId of providerSubscriptionIds) {
-        const [latest, subscription] = await Promise.all([
-          deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
-          deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
-        ]);
-        if (
-          latest !== null && latest.mode === order.mode && subscription?.mode === order.mode &&
-          ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
-          subscription?.productId === productId &&
-          subscription.currentPeriodEnd >= deps.clock.nowIso()
-        ) {
-          remainingAccess = true;
-          break;
-        }
-      }
-    }
-    if (!remainingAccess) {
-      const at = deps.clock.nowIso();
-      const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
-      if (grant) await deps.grants.revokeGrant(tenant.id, grant.id, at);
-      await deps.paymentRefunds.revokeTransferredAccess(tenant.id, { originMemberId: order.memberId, productId, mode: order.mode, at });
-    }
+    const paidOnce = remainingOrders.filter((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time').length;
+    const funded = paidOnce + (await subscriptionRetainsAccess(tenant, order, productId, remainingOrders, deps) ? 1 : 0);
+    const at = deps.clock.nowIso();
+    const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
+    const ownAccess = grant !== null && (grant.expiresAt === null || grant.expiresAt > at) ? 1 : 0;
+    if (funded === 0 && grant !== null) await deps.grants.revokeGrant(tenant.id, grant.id, at);
+    await deps.paymentRefunds.revokeTransferredAccess(tenant.id, {
+      originMemberId: order.memberId,
+      productId,
+      mode: order.mode,
+      at,
+      keep: Math.max(0, funded - ownAccess),
+    });
   }
 };
 

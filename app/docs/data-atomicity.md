@@ -85,12 +85,13 @@ at all.
   projection write, automatic invoice job enqueue, and webhook finalization in
   one commit. `SubscriptionAdoptionTransaction.run` keeps the imported price,
   subscription projection, product grant, and append-only member event writes in
-  one commit. When a refund or chargeback revokes the buyer's grant for a
-  product, `PaymentRefundRepository.revokeTransferredAccess` runs inside the
-  same payment transaction: it locks every unexpired grant of that product and
-  mode transferred away from the buyer's member in grant id order, revokes
-  each, and re-reads until none remains, so the revocation commits or rolls
-  back with the refund.
+  one commit. On every refund or chargeback of a product,
+  `PaymentRefundRepository.revokeTransferredAccess` runs inside the same
+  payment transaction: it locks every unexpired grant of that product and mode
+  transferred away from the buyer's member in grant id order, revokes those
+  beyond the number the buyer's remaining payments still fund, and re-reads
+  until no more remain, so the revocation commits or rolls back with the
+  refund.
 - Source refusals and their resolution take the same transaction-scoped advisory
   lock keyed by workspace and exact event id before reading or writing rejection
   state. The single lock order is mode lock, workspace claim row, event lock,

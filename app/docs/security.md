@@ -603,16 +603,24 @@ and A stays a member. Access paid by a subscription of A that is active, past
 due or cancelled with the paid period still running is refused, because the
 subscription stays bound to A and would renew or revoke the wrong member.
 Orders stay with A, and a refund or chargeback of A's order follows the
-moved access: when the refund revokes A's grant for a product (no other paid
-order or running subscription of A keeps it), it also revokes every
-unexpired grant of that product and mode that was transferred away from A,
-at whichever member holds it now, in the same payment transaction. Grants of
-other products and grants that were never transferred away from A are not
-touched. Transfers within a workspace are serialized by a workspace lock and
-lock the moved grant rows; a refund that runs first leaves nothing to move,
-and a refund that runs after a transfer finds the moved row by its
-provenance, re-reading until no unexpired transferred row remains, so neither
-order leaves access at both members or at a member whose order was refunded.
+moved access. For each product and mode the refund covers, A's remaining
+payments are counted: every other paid or partially refunded one-time order
+of A counts once, and a subscription of A counts once while its latest order
+keeps access and its paid period is still running. The access those payments
+fund is A's own unexpired grant plus every unexpired grant of that product
+and mode that was transferred away from A, at whichever member holds it now.
+In the same payment transaction the refund revokes as many of them as exceed
+the remaining payments: moved grants before A's own grant, keeping the moved
+grants that come first in grant id order, and A's own grant only when no
+payment remains. So A keeps the access a remaining
+order pays for, and when A holds no grant of their own, a moved grant covered
+by a remaining order stays where it is. Grants of other products and grants
+that were never transferred away from A are not counted or touched.
+Transfers within a workspace are serialized by a workspace lock and lock the
+moved grant rows; a refund that runs first leaves less to move, and a refund
+that runs after a transfer finds the moved rows by their provenance and
+re-reads them until no more than the funded number remains, so in either
+order the access left behind never outnumbers A's remaining payments.
 
 Access a member obtains on their own is never revoked by a refund of another
 member's order. Only the transfer records the member a grant came from; every
@@ -625,7 +633,12 @@ acquires the product on their own, a refund of A's order no longer removes the
 rest of the access moved from A; a users import that repeats an unchanged grant
 writes nothing and keeps the provenance; a refund of B's own order for the
 product, or the end of B's subscription for it, also ends the access moved to
-B, as it would end B's own.
+B, as it would end B's own. A transfer gives every moved grant the `manual`
+source and records only the member it came from, not how that member got it,
+so a refund counts a moved grant as access A's payments fund even when it was
+a manual grant or an import of A before the transfer: when A later buys the
+product and that order is refunded with no other payment left, the moved
+grant is revoked as well.
 
 Both actions share the lock order of the self-service address change: the
 workspace lock, then member rows, then an account row, and neither locks a

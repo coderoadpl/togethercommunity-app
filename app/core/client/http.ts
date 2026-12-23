@@ -22,6 +22,7 @@ import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvit
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
 import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
+import { memberAccessTransferredSchema, memberEmailChangedSchema, type MemberEmailReassignmentInput } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import type { SurfaceAssignmentClearInput, SurfaceAssignmentSetInput } from '#core/domain/surface-domain.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -2214,6 +2215,10 @@ export const createApiClient = (options: ApiClientOptions) => ({
       input,
       signal,
     ),
+  changeMemberEmail: (input: MemberEmailReassignmentInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.memberEmailChange.method, API_ROUTES.memberEmailChange.path, memberEmailChangedSchema, input, signal),
+  transferMemberAccess: (input: MemberEmailReassignmentInput, signal?: AbortSignal) =>
+    request(options, API_ROUTES.memberAccessTransfer.method, API_ROUTES.memberAccessTransfer.path, memberAccessTransferredSchema, input, signal),
   exportMembers: (format: MemberExportFormat, signal?: AbortSignal) =>
     request(
       options,

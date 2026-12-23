@@ -185,6 +185,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.memberCreate,
     API_ROUTES.memberRemove,
     API_ROUTES.memberBan,
+    API_ROUTES.memberEmailChange,
+    API_ROUTES.memberAccessTransfer,
     API_ROUTES.impersonationStart,
     API_ROUTES.impersonationStop,
     API_ROUTES.grantsCreate,

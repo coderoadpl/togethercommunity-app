@@ -481,6 +481,7 @@ const deps = (input: {
       listAccessRetainingOrdersForMemberProduct: async () => [],
       markOrderRefunded: async () => null,
       markOrderPartiallyRefunded: async () => null,
+      revokeTransferredAccess: async () => 0,
     },
     subscriptions: {
       findById: async () => null,
@@ -571,6 +572,7 @@ const deps = (input: {
       result: async () => null,
     },
     purchaseSmokeTransaction: { run: async () => { throw new Error('No route in this suite starts a purchase smoke checkout'); } },
+    memberEmailReassignment: { run: async () => { throw new Error('No route in this suite reassigns a member email'); } },
     ...changeProposalOwnerViewFakes(emptyCatalogState()),
     ...unusedKeyDownloadRepositories(),
     shopCourseCatalog: {
@@ -10616,6 +10618,7 @@ describe('checkout consent ordering', () => {
         listAccessRetainingOrdersForMemberProduct: async () => [],
         markOrderRefunded: async () => null,
         markOrderPartiallyRefunded: async () => null,
+        revokeTransferredAccess: async () => 0,
       },
     });
     let invoiceRequests = 0;
@@ -11982,7 +11985,7 @@ describe('impersonation HTTP surface', () => {
       },
       auditEvents: {
         list: async () => ({
-          events: [...audit].reverse().map((event) => ({ ...event, subjectLabel: 'User' })),
+          events: [...audit].reverse().map((event) => ({ ...event, subjectLabel: 'User', relatedMemberId: event.relatedMemberId ?? null, relatedLabel: null })),
           nextCursor: null,
         }),
         record: async () => undefined,

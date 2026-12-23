@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { FreeCheckoutEvent } from '#core/domain/index.js';
@@ -9,6 +10,7 @@ import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2026-12-22T10:00:00.000Z';
+const retryAt = '2026-12-22T10:01:00.000Z';
 const later = '2026-12-22T10:10:00.000Z';
 const leaseMs = 5 * 60_000;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -69,7 +71,18 @@ describe('free checkout fulfilments', () => {
     const second = await repository.open('tenant-b', { event: freeEvent('tenant-b', 'capture-shared'), now, leaseMs });
     expect(first).toMatchObject({ intent: { tenantId: 'tenant-a', eventId: 'event_free_capture-shared' } });
     expect(second).toMatchObject({ intent: { tenantId: 'tenant-b', eventId: 'event_free_capture-shared' } });
-    if (second === null) throw new Error('intent not opened');
+    if (first === null || second === null) throw new Error('intent not opened');
+    expect(await repository.settle('tenant-a', 'event_free_capture-shared', first.lease, {
+      status: 'pending', nextAttemptAt: retryAt, lastError: 'internal', now,
+    })).toBe(true);
+    expect(await repository.claimDue({ now: retryAt, leaseMs })).toMatchObject({
+      intent: { tenantId: 'tenant-a', eventId: 'event_free_capture-shared', attempts: 2 },
+      lease: { lockedAt: retryAt },
+    });
+    const [otherWorkspaceRow] = await database.db.select({ attempts: freeCheckoutFulfilments.attempts })
+      .from(freeCheckoutFulfilments)
+      .where(eq(freeCheckoutFulfilments.tenantId, 'tenant-b'));
+    expect(otherWorkspaceRow).toEqual({ attempts: 1 });
     expect(await repository.settle('tenant-b', 'event_free_capture-shared', second.lease, {
       status: 'completed', nextAttemptAt: null, lastError: null, now,
     })).toBe(true);

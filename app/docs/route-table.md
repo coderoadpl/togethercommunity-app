@@ -540,6 +540,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/tenant/domains/check` | authenticated | mutating | tenant domain check |
 | `POST /api/tenant/domains/storage-cors/check` | authenticated | mutating | tenant domain storage cors check |
 | `POST /api/tenant/domains/remove` | authenticated | mutating | tenant domain remove |
+| `GET /api/tenant/surfaces` | authenticated | read | surface assignments |
+| `POST /api/tenant/surfaces` | authenticated | mutating | surface assignment set |
+| `POST /api/tenant/surfaces/clear` | authenticated | mutating | surface assignment clear |
 | `POST /api/tenant/settings` | authenticated | mutating | tenant settings update |
 | `GET /api/onboarding` | authenticated | read | onboarding |
 | `POST /api/onboarding/dismiss` | authenticated | mutating | onboarding dismiss |

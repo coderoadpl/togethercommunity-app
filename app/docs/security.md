@@ -1842,7 +1842,8 @@ scopes on every shop key.
   not name. `POST /api/m2m/shop/settings` names exactly the fields present in
   its body, and its strict body schema is derived from that same allow-list.
   Every other use-case that needs `tenant:settings:write` (team,
-  domains, redirects, Meta Conversions API settings, telemetry store) refuses
+  domains, surface assignments, redirects, Meta Conversions API settings,
+  telemetry store) refuses
   a key ctx; owner and admin sessions are unchanged.
 
 Whoever holds a key can change that workspace's shop within its scopes and,

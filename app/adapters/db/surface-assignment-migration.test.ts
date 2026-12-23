@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 
-import { canonicalTenantDomain, customDomainOrigin, resolveTenantOrigin, tenantOriginUrl } from '#core/server/tenant-url.js';
+import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
+import { surfaceOriginsOf } from '#core/server/surface-origin.js';
+import { customDomainOrigin, resolveTenantOrigin, tenantOriginUrl } from '#core/server/tenant-url.js';
 
 import { createTenantDomainRepository } from './repositories.js';
 import { createSurfaceAssignmentRepository, lockSurfaceWorkspace } from './surface-assignment-repository.js';
@@ -12,6 +14,7 @@ import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const migration = readFileSync(new URL('../../drizzle/0206_surface_assignments.sql', import.meta.url), 'utf8');
+const mainMigration = readFileSync(new URL('../../drizzle/0209_surface_main_first_verified.sql', import.meta.url), 'utf8');
 const at = '2026-12-22T00:00:00.000Z';
 const primaryTenant = 'example-com';
 const secondaryTenant = 'example-org';
@@ -48,9 +51,14 @@ const domain = (
   verifiedAt: values.verifiedAt === undefined ? (verified ? at : null) : values.verifiedAt,
 });
 
-const applyMigration = async (db: Awaited<ReturnType<typeof createTestDatabase>>['db']) => {
-  for (const statement of migration.split('--> statement-breakpoint')) await db.execute(sql.raw(statement));
+const applyMigration = async (db: Awaited<ReturnType<typeof createTestDatabase>>['db'], source = migration) => {
+  for (const statement of source.split('--> statement-breakpoint')) await db.execute(sql.raw(statement));
 };
+
+const verify = (id: string, verifiedAt: string, actorUserId: string | null = 'fixture-user') => ({
+  patch: { verifiedAt, lastCheckedAt: verifiedAt, lastError: null, verification: [], records: [], providerVerified: true },
+  event: { id, actorUserId },
+});
 
 describe('surface assignment migration', () => {
   it('only creates new tables, indexes and rows', () => {
@@ -251,5 +259,165 @@ describe('surface assignment repository', () => {
         { previousDomainId: null, newDomainId: 'main' },
         { previousDomainId: 'main', newDomainId: null },
       ] : []);
+  }));
+});
+
+describe('surface main-domain policy', () => {
+  it('only inserts rows in the first-verification backfill', () => {
+    expect(mainMigration).not.toMatch(/\b(?:ALTER\s+TABLE|DROP\s+TABLE|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE)\b/u);
+    expect(mainMigration).not.toMatch(/\b(?:email_outbox|notification_fanout_jobs|pg_notify)\b/u);
+  });
+
+  it('keeps every surface of every workspace on its previous canonical origin when the backfill replaces the fallback', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([
+      domain('precision-early', primaryTenant, true, { domain: 'z-precision.example.net', verifiedAt: '2026-12-21T00:00:00.000100Z' }),
+      domain('precision-late', primaryTenant, true, { domain: '0-precision.example.net', verifiedAt: '2026-12-21 02:00:00.000900+02' }),
+      { ...domain('legacy', secondaryTenant), verifiedAt: null, createdAt: '2026-01-01T00:00:00.000Z' },
+      domain('newer', secondaryTenant, true, { verifiedAt: '2026-01-02T00:00:00.000Z' }),
+      domain('pending', emptyTenant, false),
+      { ...domain('platform', emptyTenant), kind: 'subdomain' },
+    ]);
+    const ties = [
+      ['case', 'a.case.example.net', 'A.case.example.net'],
+      ['digits', 'a2.digits.example.net', 'a10.digits.example.net'],
+      ['hyphen', 'a.b.hyphen.example.net', 'a-b.hyphen.example.net'],
+      ['dot', 'a0.dot.example.net', 'a.dot.example.net'],
+      ['prefix', 'a.prefix.example.net.a.example.net', 'a.prefix.example.net'],
+      ['punycode', 'z.punycode.example.net', 'xn--bcher-kva.punycode.example.net'],
+      ['unicode', '\u00e9.unicode.example.net', 'z.unicode.example.net'],
+      ['codepoints', '\u{10000}.codepoints.example.net', '\ue000.codepoints.example.net'],
+    ] as const;
+    for (const [name, ...hosts] of ties) {
+      await db.insert(tenants).values({ id: `fixture-${name}`, slug: `fixture-${name}`, name: `Example ${name}`, createdAt: at });
+      await db.insert(tenantDomains).values(hosts.map((host, index) => domain(`${name}-${String(index)}`, `fixture-${name}`, true, { domain: host })));
+    }
+    await db.insert(tenants).values({ id: 'fixture-assigned', slug: 'fixture-assigned', name: 'Example assigned', createdAt: at });
+    await db.insert(tenantDomains).values([
+      domain('assigned-early', 'fixture-assigned', true, { verifiedAt: '2026-01-01T00:00:00.000Z' }),
+      domain('assigned-main', 'fixture-assigned', true, { verifiedAt: '2026-02-01T00:00:00.000Z' }),
+    ]);
+    const repository = createSurfaceAssignmentRepository(db);
+    await repository.replace('fixture-assigned', [{ role: 'main', domainId: 'assigned-main' }], change('assigned'));
+    const domains = createTenantDomainRepository(db);
+    const workspaces = (await db.select().from(tenants).orderBy(tenants.id)).filter((tenant) => tenant.id !== 'fixture-assigned');
+    const previousCanonical = await Promise.all(workspaces.map(async (tenant) => canonicalTenantDomain(await domains.listByTenant(tenant.id))));
+    const routable = workspaces.filter((_, index) => {
+      const canonical = previousCanonical[index] ?? null;
+      return canonical === null || URL.canParse(`https://${canonical.domain}`);
+    });
+    const previous = await Promise.all(routable.map((tenant) => resolveTenantOrigin(tenant, { ...routing, tenantDomains: domains })));
+    const assignedEvents = await repository.listEvents('fixture-assigned');
+    const originsAfter = async () => Promise.all(routable.map(async (tenant) =>
+      surfaceOriginsOf(tenant, await domains.listByTenant(tenant.id), await repository.listByTenant(tenant.id), routing)));
+    await applyMigration(db, mainMigration);
+    for (const [index, tenant] of workspaces.entries()) {
+      const main = (await repository.listByTenant(tenant.id)).find((assignment) => assignment.role === 'main');
+      expect(main?.domainId ?? null).toBe(previousCanonical[index]?.id ?? null);
+    }
+    const after = await originsAfter();
+    expect(routable.length).toBeGreaterThan(3);
+    for (const [index, origins] of after.entries()) {
+      expect(origins.map(({ origin }) => origin)).toEqual(Array.from({ length: 4 }, () => previous[index]));
+    }
+    expect(await repository.listByTenant(primaryTenant)).toEqual([{ role: 'main', domainId: 'precision-late' }]);
+    expect(await repository.listByTenant(secondaryTenant)).toEqual([{ role: 'main', domainId: 'legacy' }]);
+    expect(await repository.listByTenant(emptyTenant)).toEqual([]);
+    expect(await repository.listEvents(primaryTenant)).toEqual([expect.objectContaining({
+      id: `surface-main-first-verified:${primaryTenant}`, role: 'main', previousDomainId: null, newDomainId: 'precision-late', actorUserId: null,
+    })]);
+    expect(await repository.listByTenant('fixture-assigned')).toEqual([{ role: 'main', domainId: 'assigned-main' }]);
+    expect(await repository.listEvents('fixture-assigned')).toEqual(assignedEvents);
+    const projected = await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.tenantId);
+    const events = await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence);
+    await applyMigration(db, mainMigration);
+    expect(await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.tenantId)).toEqual(projected);
+    expect(await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence)).toEqual(events);
+    expect(await originsAfter()).toEqual(after);
+  }));
+
+  it('leaves a workspace that already has assignment rows but no main unchanged', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([
+      domain('guard-alias', primaryTenant, true, { verifiedAt: '2026-01-01T00:00:00.000Z' }),
+      domain('guard-shop', primaryTenant, true, { verifiedAt: '2026-02-01T00:00:00.000Z' }),
+    ]);
+    const repository = createSurfaceAssignmentRepository(db);
+    await repository.replace(primaryTenant, [{ role: 'checkout', domainId: 'guard-shop' }], change('guard'));
+    const projected = await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.role);
+    const events = await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence);
+
+    await applyMigration(db, mainMigration);
+
+    expect(projected).toEqual([expect.objectContaining({ tenantId: primaryTenant, role: 'checkout', domainId: 'guard-shop' })]);
+    expect(await db.select().from(surfaceAssignments).orderBy(surfaceAssignments.role)).toEqual(projected);
+    expect(await db.select().from(surfaceAssignmentEvents).orderBy(surfaceAssignmentEvents.sequence)).toEqual(events);
+  }));
+
+  it('makes the first verified custom domain main in the verification transaction and leaves later verifications alone', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([
+      domain('first', primaryTenant, false), domain('second', primaryTenant, false), domain('foreign', secondaryTenant),
+    ]);
+    const domains = createTenantDomainRepository(db);
+    const repository = createSurfaceAssignmentRepository(db);
+    const first = verify('first-verified', '2026-12-22T01:00:00.000Z', null);
+    expect(await domains.markVerified(primaryTenant, 'first', first.patch, first.event)).toMatchObject({ verified: true });
+    expect(await repository.listByTenant(primaryTenant)).toEqual([{ role: 'main', domainId: 'first' }]);
+    expect(await repository.listEvents(primaryTenant)).toEqual([expect.objectContaining({
+      id: 'first-verified:main', role: 'main', previousDomainId: null, newDomainId: 'first', actorUserId: null,
+    })]);
+    const second = verify('second-verified', '2026-12-22T02:00:00.000Z');
+    expect(await domains.markVerified(primaryTenant, 'second', second.patch, second.event)).toMatchObject({ verified: true });
+    expect(await repository.listByTenant(primaryTenant)).toEqual([{ role: 'main', domainId: 'first' }]);
+    expect(await repository.listEvents(primaryTenant)).toHaveLength(1);
+    expect(await repository.listByTenant(secondaryTenant)).toEqual([]);
+  }));
+
+  it('does not assign main when the workspace already serves through other verified domains', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([domain('shop'), domain('alias'), domain('late', primaryTenant, false)]);
+    const domains = createTenantDomainRepository(db);
+    const repository = createSurfaceAssignmentRepository(db);
+    await repository.replace(primaryTenant, [{ role: 'checkout', domainId: 'shop' }], change('override'));
+    const late = verify('late-verified', '2026-12-22T03:00:00.000Z');
+    expect(await domains.markVerified(primaryTenant, 'late', late.patch, late.event)).toMatchObject({ verified: true });
+    expect(await repository.listByTenant(primaryTenant)).toEqual([{ role: 'checkout', domainId: 'shop' }]);
+  }));
+
+  it.each([
+    {
+      name: 'an alias remains',
+      overrides: [] as const,
+      expected: [{ role: 'main', domainId: 'alias' }],
+    },
+    {
+      name: 'only override hosts remain',
+      overrides: [{ role: 'checkout', domainId: 'alias' }] as const,
+      expected: [{ role: 'checkout', domainId: 'alias' }],
+    },
+  ])('moves main on removal when $name and keeps overrides', async ({ overrides, expected }) => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([
+      domain('main', primaryTenant, true, { verifiedAt: '2026-01-01T00:00:00.000Z' }),
+      domain('alias', primaryTenant, true, { verifiedAt: '2026-02-01T00:00:00.000Z' }),
+    ]);
+    const domains = createTenantDomainRepository(db);
+    const repository = createSurfaceAssignmentRepository(db);
+    await repository.replace(primaryTenant, [{ role: 'main', domainId: 'main' }, ...overrides], change('initial'));
+    expect(await domains.remove(primaryTenant, 'main', change('removed'))).toBe(true);
+    expect(await repository.listByTenant(primaryTenant)).toEqual(expected);
+    expect((await repository.listEvents(primaryTenant)).at(-1)).toEqual(expect.objectContaining({
+      id: 'removed:main', role: 'main', previousDomainId: 'main', newDomainId: expected[0]?.role === 'main' ? 'alias' : null,
+    }));
+  }));
+
+  it('assigns one role atomically and rejects invalid targets without writes', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values([domain('main'), domain('shop'), domain('pending', primaryTenant, false), domain('other', secondaryTenant)]);
+    const repository = createSurfaceAssignmentRepository(db);
+    expect(await repository.assign(primaryTenant, 'main', 'main', change('main'))).toEqual({ ok: true, value: undefined });
+    expect(await repository.assign(primaryTenant, 'storefront', 'shop', change('storefront'))).toEqual({ ok: true, value: undefined });
+    for (const [role, domainId] of [['studio', 'shop'], ['checkout', 'pending'], ['checkout', 'other'], ['checkout', 'missing']] as const) {
+      expect(await repository.assign(primaryTenant, role, domainId, change(`invalid-${role}-${domainId}`))).toMatchObject({ ok: false, error: { code: 'validation' } });
+    }
+    expect(await repository.assign(primaryTenant, 'storefront', null, change('clear'))).toEqual({ ok: true, value: undefined });
+    expect(await repository.listByTenant(primaryTenant)).toEqual([{ role: 'main', domainId: 'main' }]);
+    expect((await repository.listEvents(primaryTenant)).map((event) => event.id)).toEqual(['main:main', 'storefront:storefront', 'clear:storefront']);
+    expect(await repository.assign('absent', 'main', null, change('absent'))).toMatchObject({ ok: false, error: { code: 'not_found' } });
   }));
 });

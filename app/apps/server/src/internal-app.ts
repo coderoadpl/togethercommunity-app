@@ -186,6 +186,8 @@ import {
   tenantSecretDeleteInputSchema,
   tenantSecretSetInputSchema,
   tenantDomainInputSchema,
+  surfaceAssignmentClearSchema,
+  surfaceAssignmentSetSchema,
   tenantRedirectsQuerySchema,
   tenantRedirectCreateSchema,
   tenantRedirectDeleteSchema,
@@ -342,6 +344,9 @@ import {
   checkTenantDomainStorageCors,
   getTenantRouting,
   removeTenantDomain,
+  getSurfaceAssignments,
+  setSurfaceAssignment,
+  clearSurfaceAssignment,
   resubscribeSesWebhookAfterDomainRemoval,
   getTenantSecretsMasked,
   getTenantSesMarketingSettings,
@@ -2731,6 +2736,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     clock: deps.clock,
     storage: deps.storage,
     secretResolver: deps.secretResolver,
+    surfaceOrigins: deps.surfaceOrigins,
     logger: deps.logger,
     ...(marketing === undefined || sesOnboarding === undefined ? {} : {
       resubscribeSesWebhookAfterDomainRemoval: (tenantId: string, domain: string) =>
@@ -2861,6 +2867,36 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       tenantDomainDeps,
     );
     return respond(result.ok ? ok(result.value) : result);
+  });
+
+  const surfaceAssignmentDeps = {
+    surfaceAssignments: deps.surfaceAssignments,
+    tenantDomains: deps.tenantDomains,
+    surfaceOrigins: deps.surfaceOrigins,
+    routing: tenantRoutingDeps.routing,
+    ids: deps.ids,
+    clock: deps.clock,
+  };
+
+  app.get(API_PATHS.surfaceAssignments, async (c) => {
+    const result = await getSurfaceAssignments(ctxOf(c), surfaceAssignmentDeps);
+    return respond(result.ok ? ok({ surfaces: result.value }) : result);
+  });
+
+  app.post(API_PATHS.surfaceAssignmentSet, async (c) => {
+    const body: unknown = await readJson(c.req.raw);
+    const parsed = surfaceAssignmentSetSchema.safeParse(body);
+    if (!parsed.success) return respond(err(validation('Invalid surface assignment payload', parsed.error.flatten())));
+    const result = await setSurfaceAssignment(ctxOf(c), parsed.data, surfaceAssignmentDeps);
+    return respond(result.ok ? ok({ surfaces: result.value }) : result);
+  });
+
+  app.post(API_PATHS.surfaceAssignmentClear, async (c) => {
+    const body: unknown = await readJson(c.req.raw);
+    const parsed = surfaceAssignmentClearSchema.safeParse(body);
+    if (!parsed.success) return respond(err(validation('Invalid surface assignment payload', parsed.error.flatten())));
+    const result = await clearSurfaceAssignment(ctxOf(c), parsed.data, surfaceAssignmentDeps);
+    return respond(result.ok ? ok({ surfaces: result.value }) : result);
   });
 
   app.post(API_PATHS.tenantSettingsUpdate, async (c) => {

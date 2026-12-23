@@ -74,6 +74,7 @@ import {
 } from '#adapters/auth/create-auth.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
+import { createInMemorySurfaceAssignmentRepository } from '#core/server/testing/surface-assignment-fakes.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
@@ -303,6 +304,16 @@ const deps = (input: {
   const checkoutConsentCaptures = new Map<string, Parameters<AppDeps['checkoutConsentCaptures']['create']>[1]>();
   let nextId = 0;
   const changeProposalStore = createChangeProposalStoreFake();
+  const tenantDomains = tenantDomainRepositoryStub({
+    findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
+    findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
+    listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
+    listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
+  });
+  const surfaceAssignments = createInMemorySurfaceAssignmentRepository(domains, new Map(tenants.map((tenant) => [
+    tenant.id,
+    (input.surfaceAssignments ?? []).filter((entry) => entry.tenantId === tenant.id).map(({ role, domainId }) => ({ role, domainId })),
+  ])));
   const appDeps: AppDeps = {
     paymentSource: workspaceOnlyPaymentSource,
     workspacePaymentSources: unlinkedWorkspacePaymentSources,
@@ -1126,23 +1137,9 @@ const deps = (input: {
       spaceUrl: async ({ spaceId, rootPostId }) =>
         `http://localhost/community/${spaceId}${rootPostId === undefined ? '' : `/posts/${rootPostId}`}`,
     },
-    surfaceOrigins: {
-      tenantDomains: { listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId) },
-      surfaceAssignments: {
-        listByTenant: async (tenantId) => (input.surfaceAssignments ?? [])
-          .filter((entry) => entry.tenantId === tenantId)
-          .map(({ role, domainId }) => ({ role, domainId })),
-      },
-      appBaseUrl: 'http://localhost:48730',
-      baseDomain: 'localhost',
-      singleTenantMode: input.singleTenantMode ?? false,
-    },
-    tenantDomains: tenantDomainRepositoryStub({
-      findByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain && candidate.verified) ?? null,
-      findAnyByDomain: async (domain) => domains.find((candidate) => candidate.domain === domain) ?? null,
-      listVerifiedDomains: async () => domains.filter((candidate) => candidate.verified),
-      listByTenant: async (tenantId) => domains.filter((candidate) => candidate.tenantId === tenantId),
-    }),
+    tenantDomains,
+    surfaceAssignments,
+    surfaceOrigins: { appBaseUrl: 'http://localhost:48730', baseDomain: 'localhost', singleTenantMode: input.singleTenantMode ?? false, tenantDomains, surfaceAssignments },
     tenants: {
       findById: async (tenantId) => tenants.find((tenant) => tenant.id === tenantId) ?? null,
       findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null,

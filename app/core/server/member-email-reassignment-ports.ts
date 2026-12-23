@@ -13,7 +13,7 @@ export interface MemberEmailReassignmentStore {
   hasOpenSubscription(tenantId: string, memberId: string, now: string, productIds?: readonly string[]): Promise<boolean>;
   listUnexpiredGrants(tenantId: string, memberId: string, now: string): Promise<TransferableGrant[]>;
   lockGrantsForProducts(tenantId: string, memberId: string, productIds: readonly string[]): Promise<ProductGrant[]>;
-  markTransferred(tenantId: string, grantId: string, originMemberId: string): Promise<boolean>;
+  markTransferred(tenantId: string, grantId: string, originMemberId: string | null): Promise<boolean>;
 }
 
 export type MemberEmailReassignmentRepositories = {

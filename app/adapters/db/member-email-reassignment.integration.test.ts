@@ -540,6 +540,26 @@ describe('own acquisition after a transfer', () => {
     expect(await grantsOf(kai.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON }]);
   });
 
+  it('records no origin on a grant that returns to the member it came from', async () => {
+    const rex = await seedMember('rex');
+    const sol = await seedMember('sol');
+    const ted = await seedMember('ted');
+    const una = await seedMember('una');
+    const vic = await seedMember('vic');
+    await grant(rex.memberId, 'course', {});
+    await grant(ted.memberId, 'course', {});
+    await transferred(rex.memberId, sol.email);
+    await transferred(sol.memberId, rex.email);
+    await transferred(ted.memberId, una.email);
+    await transferred(una.memberId, vic.email);
+    await transferred(vic.memberId, ted.email);
+
+    expect(await originsOf(rex.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: null }]);
+    expect(await originsOf(ted.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: null }]);
+    expect(await grantsOf(rex.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+    expect(await grantsOf(ted.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
   it('follows a chain from the last own acquisition', async () => {
     const lea = await seedMember('lea');
     const mia = await seedMember('mia');

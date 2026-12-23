@@ -209,7 +209,8 @@ const placeMovedGrant = async (
   previous: ProductGrant | null,
   { grants, store, now, nextId }: { grants: ProductGrantRepository; store: MemberEmailReassignmentStore; now: string; nextId: () => string },
 ): Promise<Result<void, AppError>> => {
-  const originMemberId = grant.transferredFromMemberId ?? grant.memberId;
+  const firstHolder = grant.transferredFromMemberId ?? grant.memberId;
+  const originMemberId = firstHolder === targetMemberId ? null : firstHolder;
   if (previous !== null && previous.mode === grant.mode) {
     const window = { startsAt: grant.startsAt, expiresAt: grant.expiresAt, occurredAt: now };
     if (await grants.setGrantWindow(tenantId, previous.id, window) === null) return receivingGrantChanged();

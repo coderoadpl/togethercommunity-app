@@ -1960,6 +1960,15 @@ describe('pending domain claims', () => {
     expect(events[0]?.detail).toBe(detail);
   });
 
+  it('leaves the detail off a replaced claim that no hosting provider attached', async () => {
+    const manualClaim = { ...pending('t-other', '2026-09-01T00:00:00.000Z'), provider: 'manual' as const, ownershipToken: null };
+    const { deps, events } = harness({ now, provisioner: provisioner(), rows: [manualClaim] });
+    expect(await addTenantDomain(ctx, { domain }, deps)).toMatchObject({ ok: true });
+    expect(events.map((event) => [event.kind, event.tenantId, event.detail])).toEqual([
+      ['domain_expired', 't-other', null], ['domain_added', 't-acme', 'dns'],
+    ]);
+  });
+
   it('checks a fresh claim in the same tick after an expiry detach ignored its deadline', async () => {
     let clockMs = Date.parse(now);
     const clock = { nowIso: () => new Date(clockMs).toISOString() };

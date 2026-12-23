@@ -364,15 +364,20 @@ A Vercel-mode host is detached at the provider when its row is removed, when
 an add's transaction fails after the host was attached, and when the scheduled
 job expires its row. The detach of a removal has twelve seconds
 (`TENANT_DOMAIN_REFRESH_BUDGET_MS`); when the provider does not answer in time
-the removal fails and keeps the row. In Vercel and manual mode an add, a removal and the
+the removal fails and keeps the row. A detach that timed out answers an error
+although the call may have reached the provider, so the host may already be
+detached while the row stays, and no `unremoved-after-detach` line is logged;
+removing the domain again repairs it. In Vercel and manual mode an add, a removal and the
 expiry detach of one name hold a database lock on that name from the row read
 through the provider call to the row change. The expiry also locks the expired
 row itself before the detach: a verification of that row that committed first
 makes the job skip the name, and one that arrives later waits for the job.
 When the detach succeeded, the job has deleted the row and the verification
 finds nothing to verify (**Check now** answers that the domain is no longer
-connected). When the detach failed, the job keeps the row, and the waiting
-verification proceeds and verifies it with the host still attached. Among servers of this release whose
+connected). When the detach failed, the job keeps the row and the waiting
+verification proceeds; it verifies the row only when its own proof passes. The
+host is usually still attached then, but a detach that timed out may have
+detached it. Among servers of this release whose
 transaction stays alive, a detach therefore finishes before another workspace
 can attach the same name, and never runs for a name a newer row already holds.
 Two cases fall outside that guarantee: a transaction lost while its provider
@@ -400,8 +405,10 @@ succeeded:
   `SELECT tenant_id, verified FROM tenant_domains WHERE domain = '<name>'`;
   when it returns nothing, the operator removes the name from the project's
   domains in the hosting provider, and otherwise leaves the attachment.
-- **Removal:** the host is detached but the row stays, possibly verified, and
-  no `domain_removed` event is written. The server logs
+- **Removal:** the host is detached and no `domain_removed` event is written.
+  The row usually stays, possibly verified; after a commit whose outcome is
+  unknown it may be gone, and the lookup below then finds nothing. The server
+  logs
   `[tenant-domain] unremoved-after-detach tenant=<workspace> domain=<name> error=<reason>`
   only after the hosting provider confirmed the detach; a removal whose detach
   failed, or that made no hosting-provider call (DNS and manual mode), logs no
@@ -454,11 +461,21 @@ deleted with the detail `provider attachment not removed` on their
 `[tenant-domain] attachment-left domain=<name> provider=vercel`. An expired
 Vercel-mode row that an add in DNS or manual mode replaces gets the same detail
 on its `domain_expired` event, without the log line. The names
-still to clear at the provider are listed by:
+that may still need clearing at the provider are listed by the query below. It
+leaves out a name that a later add in Vercel mode attached again, whose
+`domain_added` event carries the detail `vercel`, but it cannot see a name
+someone already removed at the provider, so the operator checks each listed
+name in the project's domains first and removes only those still attached:
 
 ```sql
-SELECT at, tenant_id, domain, kind FROM tenant_domain_events
-WHERE detail = 'provider attachment not removed' ORDER BY at DESC;
+SELECT e.at, e.tenant_id, e.domain, e.kind FROM tenant_domain_events e
+WHERE e.detail = 'provider attachment not removed'
+  AND NOT EXISTS (
+    SELECT 1 FROM tenant_domain_events later
+    WHERE later.domain = e.domain AND later.kind = 'domain_added'
+      AND later.detail = 'vercel' AND later.at > e.at
+  )
+ORDER BY e.at DESC;
 ```
 
 ### Migration and rollout

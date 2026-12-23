@@ -287,6 +287,14 @@ every route (`resolveTenant`). A verified custom domain resolves from `Host`
 alone, so `x-tenant` cannot change its class. The guard never reads
 `X-Forwarded-Host` or `Forwarded`.
 
+The guard resolves the host for every `account` and `checkout` route (a route
+without a declared class counts as `account`). For an `any` or `platform` route
+it resolves the host only when the request carries a header it would remove on
+a public host (`Cookie`, and for an `any` route also `Authorization`), or, after
+the handler, when the response sets `Set-Cookie` or `set-auth-token`. Every
+other request, such as a liveness probe of `GET /api/health/live`, passes the
+guard without a lookup and never waits on the database.
+
 A **public host** is a verified custom domain whose surface set (see
 [Surface assignments](custom-domains.md#surface-assignments)) contains neither
 Studio nor the Member area. Every other host serves every API class: the
@@ -316,8 +324,9 @@ A `checkout` route answers the same `404` on a host whose surface set does not
 contain Checkout.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
-and never reaches its handler. An `any` or `platform` route is then handled as
-on a public host, so health checks and webhooks keep answering.
+and never reaches its handler. An `any` or `platform` route that needs the
+lookup is then handled as on a public host, so health checks and webhooks keep
+answering.
 
 The guard reads the same per-process surface cache as the surface map
 ([Surface assignments](custom-domains.md#surface-assignments)). After an

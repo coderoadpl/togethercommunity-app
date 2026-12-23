@@ -8648,6 +8648,22 @@ describe('API host classes across the hosts of a workspace', () => {
       }
     }
   });
+
+  it('answers the liveness probe without waiting on a domain lookup that an account route still waits on', async () => {
+    const base = deps({ domains: hostDomains, surfaceAssignments: overrides, authenticated: true });
+    const findAnyByDomain = vi.fn(() => new Promise<TenantDomain | null>(() => {}));
+    const app = buildApp({ ...base, tenantDomains: { ...base.tenantDomains, findAnyByDomain } });
+    const pending = Symbol('pending');
+    const settled = <T>(promise: Promise<T>) =>
+      Promise.race([promise, new Promise<typeof pending>((resolve) => { setTimeout(() => resolve(pending), 200); })]);
+
+    const live = await settled(app.request(API_PATHS.healthLive, { headers: { host: hosts.storefront } }));
+    expect(live === pending ? pending : live.status).toBe(200);
+    expect(findAnyByDomain).not.toHaveBeenCalled();
+
+    expect(await settled(app.request(API_PATHS.me, { headers: { host: hosts.studio, cookie: sessionCookie } }))).toBe(pending);
+    expect(findAnyByDomain).toHaveBeenCalledWith(hosts.studio);
+  });
 });
 
 describe('single-tenant mode', () => {

@@ -2096,6 +2096,14 @@ describe('host-scoped credentials', () => {
         await expectOk(await authenticatePasskey(auth, customHost, customHost, credential));
       });
 
+      it('refuses a passkey without a stored creation time on the current domain record', async () => {
+        const { auth } = buildDomainAuth();
+        const { credential } = await registerPasskey(auth, customHost, customHost);
+        await database.db.update(passkey).set({ createdAt: null }).where(eq(passkey.credentialID, credential.id));
+
+        await expectPasskeyNotOffered(await authenticatePasskey(auth, customHost, customHost, credential));
+      });
+
       it.each(['another workspace', 'the same workspace'])('keeps an earlier passkey unusable after %s adds and verifies the domain again', async () => {
         const built = buildDomainAuth();
         const { auth, accountDomains } = built;

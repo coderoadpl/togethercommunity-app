@@ -571,7 +571,7 @@ const recordedRelyingParty = (row: unknown): { id: string; rpId: string | null }
   return parsed.success ? { id: parsed.data.id, rpId: parsed.data.rpId ?? null } : null;
 };
 
-const passkeyRegistrationSchema = z.object({ createdAt: z.coerce.date() });
+const passkeyRegistrationSchema = z.object({ createdAt: z.union([z.date(), z.string()]).pipe(z.coerce.date()) });
 
 const registeredAt = (row: unknown): number | null => {
   const parsed = passkeyRegistrationSchema.safeParse(row);

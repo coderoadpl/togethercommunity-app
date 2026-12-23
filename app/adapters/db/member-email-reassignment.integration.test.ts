@@ -1,11 +1,12 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { emailChangedNotice, maskEmailAddress, prerenderedTransactionalPayload } from '#core/domain/index.js';
+import { emailChangedNotice, maskEmailAddress, ok, orderSchema, prerenderedTransactionalPayload } from '#core/domain/index.js';
 
 import {
   changeMemberEmail,
   createOrRenewGrant,
+  fulfillStripeWebhook,
   grantProductToMember,
   transferMemberAccess,
   type Ctx,
@@ -13,14 +14,18 @@ import {
   type ImportUsersMutation,
   type MemberEmailReassignmentDeps,
 } from '#core/server/index.js';
+import { createLegacyCheckoutHarness, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
 import { createAccountEmailChangeRepository } from './account-email-change.js';
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
+import { createPaymentTransactionPort } from './payment-transaction.js';
 import {
   createMemberRepository,
+  createOrderRepository,
   createPaymentRefundRepository,
+  createProcessedPaymentEventRepository,
   createProductGrantRepository,
   createProductRepository,
   createTenantRepository,
@@ -417,6 +422,18 @@ describe('refund follow-through for transferred access', () => {
     expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON, keep: 0 })).toBe(0);
   });
 
+  it('leaves a grant held by the origin member untouched even when it names that member as its origin', async () => {
+    const yul = await seedMember('yul');
+    await database.db.insert(dbSchema.productGrants).values({
+      id: 'grant-yul-own', tenantId: TENANT, memberId: yul.memberId, productId: 'course', mode: 'live', source: 'manual',
+      startsAt: PAST, expiresAt: null, transferredFromMemberId: yul.memberId, createdAt: PAST,
+    });
+
+    expect(await createPaymentRefundRepository(database.db)
+      .revokeTransferredAccess(TENANT, { originMemberId: yul.memberId, productId: 'course', mode: 'live', at: SOON, keep: 0 })).toBe(0);
+    expect(await grantsOf(yul.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
   it('leaves grants of another workspace with the same origin member and product untouched', async () => {
     const yara = await seedMember('yara');
     await seedMember('yara', { tenantId: NEIGHBOUR });
@@ -558,6 +575,43 @@ describe('own acquisition after a transfer', () => {
     expect(await originsOf(ted.memberId)).toEqual([{ productId: 'course', source: 'manual', origin: null }]);
     expect(await grantsOf(rex.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
     expect(await grantsOf(ted.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+  });
+
+  it('keeps access that returned to the buyer while one of their paid orders remains', async () => {
+    const wyn = await seedMember('wyn');
+    const xan = await seedMember('xan');
+    const orders = createOrderRepository(database.db);
+    for (const id of ['order-wyn-first', 'order-wyn-second']) {
+      await orders.create(TENANT, orderSchema.parse({
+        id, tenantId: TENANT, memberId: wyn.memberId, productId: 'course', priceId: null, kind: 'one_time', status: 'paid',
+        mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: `pi_${id}` },
+        couponId: null, discountCents: 0, createdAt: PAST, paidAt: PAST,
+      }));
+    }
+    await grant(wyn.memberId, 'course', {});
+    await transferred(wyn.memberId, xan.email);
+    await transferred(xan.memberId, wyn.email);
+    const refund = (orderId: string) => {
+      const { webhookDeps, setNow } = createLegacyCheckoutHarness();
+      setNow(SOON);
+      return fulfillStripeWebhook({ ...legacyTenant, id: TENANT, slug: TENANT }, {
+        id: `evt_refund_${orderId}`, type: 'charge.refunded', objectId: `ch_${orderId}`, mode: 'live', livemode: true, checkoutSession: null,
+        adjustment: { invoiceId: null, chargeId: `ch_${orderId}`, paymentIntentId: `pi_${orderId}`, refund: { full: true, amountRefundedCents: 2900, amountCents: 2900 } },
+      }, {
+        ...webhookDeps,
+        grants: createProductGrantRepository(database.db),
+        paymentRefunds: createPaymentRefundRepository(database.db),
+        paymentTransaction: createPaymentTransactionPort(database.db),
+        processedPaymentEvents: createProcessedPaymentEventRepository(database.db),
+      });
+    };
+
+    expect(await refund('order-wyn-first')).toEqual(ok({ processed: true }));
+    expect(await grantsOf(wyn.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: null }]);
+
+    expect(await refund('order-wyn-second')).toEqual(ok({ processed: true }));
+    expect(await grantsOf(wyn.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: SOON }]);
+    expect(await grantsOf(xan.memberId)).toEqual([{ productId: 'course', mode: 'live', startsAt: PAST, expiresAt: NOW }]);
   });
 
   it('follows a chain from the last own acquisition', async () => {

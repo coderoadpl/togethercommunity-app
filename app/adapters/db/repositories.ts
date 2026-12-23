@@ -4042,6 +4042,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         .where(and(
           eq(productGrants.tenantId, tenantId),
           eq(productGrants.transferredFromMemberId, originMemberId),
+          ne(productGrants.memberId, originMemberId),
           eq(productGrants.productId, productId),
           eq(productGrants.mode, mode),
           or(isNull(productGrants.expiresAt), gt(productGrants.expiresAt, at)),

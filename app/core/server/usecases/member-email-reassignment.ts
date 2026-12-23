@@ -120,10 +120,10 @@ const parseInput = (
 
 type NoticeTarget = 'old-address' | 'new-address';
 
-interface PendingNotice {
+interface NoticeDelivery {
   target: NoticeTarget;
   recipient: Notice['movedFrom'];
-  payload: () => EmailOutboxEnqueueInput['payload'];
+  now: string;
 }
 
 const settledValue = <T>(settled: PromiseSettledResult<T>): T | null => (settled.status === 'fulfilled' ? settled.value : null);
@@ -132,8 +132,8 @@ const failureName = (cause: unknown): string => (cause instanceof Error ? cause.
 
 const queueNotice = async (
   tenantId: string,
-  { target, recipient, payload }: PendingNotice,
-  now: string,
+  { target, recipient, now }: NoticeDelivery,
+  render: () => EmailOutboxEnqueueInput['payload'],
   deps: MemberEmailReassignmentDeps,
 ): Promise<boolean> => {
   try {
@@ -142,7 +142,7 @@ const queueNotice = async (
       tenantId,
       owner: { memberId: recipient.memberId, contactId: null },
       to: recipient.email,
-      payload: payload(),
+      payload: render(),
       tenantTransportRequired: false,
       now,
     });
@@ -163,30 +163,20 @@ const sendNotices = async (tenantId: string, notice: Notice, deps: MemberEmailRe
   const tenantName = settledValue(tenant)?.name ?? '';
   const defaultLanguage = settledValue(settings)?.defaultLanguage;
   const now = deps.clock.nowIso();
-  const notices: PendingNotice[] = [
-    {
-      target: 'old-address',
-      recipient: notice.movedFrom,
-      payload: () => prerenderedTransactionalPayload(memberMovedNotice(resolveEmailLanguage(notice.movedFrom.language, defaultLanguage), {
-        mode: notice.mode,
-        tenantName,
-        maskedEmail: maskEmailAddress(notice.movedTo.email),
-      })),
-    },
-    {
-      target: 'new-address',
-      recipient: notice.movedTo,
-      payload: () => prerenderedTransactionalPayload(memberReceivedNotice(resolveEmailLanguage(notice.movedTo.language, defaultLanguage), {
-        mode: notice.mode,
-        tenantName,
-      })),
-    },
-  ];
-  let queuedAny = false;
-  for (const pending of notices) {
-    queuedAny = (await queueNotice(tenantId, pending, now, deps)) || queuedAny;
-  }
-  if (queuedAny) deps.dispatchEmail();
+  const movedNotice = () =>
+    prerenderedTransactionalPayload(memberMovedNotice(resolveEmailLanguage(notice.movedFrom.language, defaultLanguage), {
+      mode: notice.mode,
+      tenantName,
+      maskedEmail: maskEmailAddress(notice.movedTo.email),
+    }));
+  const receivedNotice = () =>
+    prerenderedTransactionalPayload(memberReceivedNotice(resolveEmailLanguage(notice.movedTo.language, defaultLanguage), {
+      mode: notice.mode,
+      tenantName,
+    }));
+  const queuedOld = await queueNotice(tenantId, { target: 'old-address', recipient: notice.movedFrom, now }, movedNotice, deps);
+  const queuedNew = await queueNotice(tenantId, { target: 'new-address', recipient: notice.movedTo, now }, receivedNotice, deps);
+  if (queuedOld || queuedNew) deps.dispatchEmail();
 };
 
 export const changeMemberEmail = async (

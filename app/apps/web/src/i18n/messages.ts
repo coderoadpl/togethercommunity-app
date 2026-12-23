@@ -4221,6 +4221,7 @@ export interface Messages {
   checkout: {
     stripeTestMode: string;
     testPurchaseLinkActive: string;
+    modeChanged: string;
     testPurchaseLinkRefused: string;
     testPurchase: string;
     testPurchaseBody: string;

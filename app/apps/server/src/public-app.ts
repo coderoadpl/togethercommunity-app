@@ -5,7 +5,7 @@ import { registerShipxWebhookReceiver } from './shipx-webhook-routes.js';
 import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
-import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
+import { CHECKOUT_MODE_CHANGED_MESSAGE, isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
 import { getCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
 import { registerAccountEmailChangeConfirmRoute } from './account-email-change-routes.js';
@@ -909,7 +909,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testBuyerEmail = staffTestMode && identity !== null ? identity.email : markerBuyer?.email ?? null;
     const mode = testMode ? 'test' : 'live';
     const { expectedMode } = request.value.input;
-    if (expectedMode !== undefined && expectedMode !== mode) return respondPublic(err(validation('Checkout mode changed')));
+    if (expectedMode !== undefined && expectedMode !== mode) return respondPublic(err(validation(CHECKOUT_MODE_CHANGED_MESSAGE)));
     const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, mode, deps);
     if (!paymentSource.ok) return respondPublic(paymentSource);
     const cart = isCheckoutCartRequest(body);

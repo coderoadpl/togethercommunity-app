@@ -1,6 +1,6 @@
 import { MetaCapiConsent } from './MetaCapiConsent.js';
 import { CheckoutAnalytics } from './CheckoutAnalytics.js';
-import { checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutModeChanged, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { DeliveryStep } from './DeliveryStep.js';
@@ -334,6 +334,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     },
     onError: (error) => {
       resetCouponOnRefusal(error);
+      if (checkoutModeChanged(error)) void paymentConfig.refetch();
       if (!stripeTermsRefused(error) || termsOnPageFallback) return;
       setTermsOnPageFallback(true);
       setTermsFallbackLed(true);
@@ -443,6 +444,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       inlineSessionRequestKey.current = purchaseRequestKey;
       checkoutSession.mutate({
         ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+        expectedMode,
         ...inline.attemptFields(inlineAvailable, expectedMode),
         attribution: attributionFromSearchParams(search),
         ...(returnUrl === null ? {} : { returnUrl }),

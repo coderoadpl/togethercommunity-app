@@ -4903,6 +4903,7 @@ export const en: Messages = {
   checkout: {
     stripeTestMode: 'Stripe test mode',
     testPurchaseLinkActive: 'Test purchase from Studio: this checkout uses the Stripe sandbox and your staff account. Pay with a Stripe test card.',
+    modeChanged: 'The payment mode of this checkout has changed, so no payment was started. Check the mode shown on the page and pay again.',
     testPurchaseLinkRefused: 'This test purchase link is no longer valid. Open a new one from Studio. This checkout runs in live mode.',
     testPurchase: 'Test purchase',
     testPurchaseBody: 'This purchase used the Stripe sandbox. No member email was sent.',

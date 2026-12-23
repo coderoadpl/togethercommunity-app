@@ -4962,6 +4962,7 @@ export const pl: Messages = {
   checkout: {
     stripeTestMode: 'Tryb testowy Stripe',
     testPurchaseLinkActive: 'Zakup testowy ze Studio: ta płatność korzysta ze środowiska testowego Stripe i Twojego konta pracownika. Zapłać testową kartą Stripe.',
+    modeChanged: 'Tryb płatności w tym zamówieniu się zmienił, więc płatność nie została rozpoczęta. Sprawdź tryb widoczny na stronie i zapłać ponownie.',
     testPurchaseLinkRefused: 'Ten link do zakupu testowego jest już nieważny. Otwórz nowy w Studio. Ta płatność działa w trybie produkcyjnym.',
     testPurchase: 'Zakup testowy',
     testPurchaseBody: 'Ten zakup odbył się w środowisku testowym Stripe. Nie wysłaliśmy wiadomości do uczestnika.',

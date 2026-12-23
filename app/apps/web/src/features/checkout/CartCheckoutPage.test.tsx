@@ -254,7 +254,7 @@ describe('inline payment attempt', () => {
     { kind: 'single', viewer: 'a staff session in live mode', staff: { canTest: true, testConfigured: true, testEnabled: false } },
     { kind: 'cart', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
     { kind: 'single', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
-  ] as const)('sends the previous hosted $kind request for $viewer from a page that never held an inline session', async ({ kind, staff }) => {
+  ] as const)('sends a hosted $kind request the previous release accepts for $viewer from a page that never held an inline session', async ({ kind, staff }) => {
     const bodies: unknown[] = [];
     serve();
     server.use(anonymousMe(),
@@ -267,10 +267,11 @@ describe('inline payment attempt', () => {
     await openInlineCheckout(kind);
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).not.toHaveProperty('inlineAttemptId');
-    expect(bodies[0]).not.toHaveProperty('expectedMode');
+    const { expectedMode, ...previousShape } = z.record(z.string(), z.unknown()).parse(bodies[0]);
+    expect(expectedMode).toBe(kind === 'cart' ? undefined : 'testEnabled' in staff && staff.testEnabled ? 'test' : 'live');
     const previous = previousRequestParsers[kind].safeParse(bodies[0]);
     expect(previous.success).toBe(true);
-    expect(previous.data).toMatchObject(z.record(z.string(), z.unknown()).parse(bodies[0]));
+    expect(previous.data).toMatchObject(previousShape);
   });
 
   it.each(['cart', 'single'] as const)('freezes the order while a payment is confirming and retires the replaced session afterwards: %s', async (kind) => {

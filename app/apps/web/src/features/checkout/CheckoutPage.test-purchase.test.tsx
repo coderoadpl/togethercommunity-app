@@ -1,9 +1,10 @@
 import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { CHECKOUT_TEST_TOKEN_FRAGMENT } from '#core/domain/index.js';
+import { CHECKOUT_MODE_CHANGED_MESSAGE, CHECKOUT_TEST_TOKEN_FRAGMENT } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
@@ -101,5 +102,37 @@ describe('test purchase link on a separate Checkout host', () => {
     expect(redeemed).toEqual([]);
     expect(screen.queryByTestId('checkout-test-purchase-link')).toBeNull();
     expect(screen.queryByTestId('checkout-test-purchase-refused')).toBeNull();
+  });
+
+  it('starts no payment and reads the mode again when the server resolves another mode than the page shows', async () => {
+    const sessions: unknown[] = [];
+    let configRequests = 0;
+    server.use(
+      anonymousMe(),
+      http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: offer })),
+      http.get('/api/public/payment-config', () => {
+        configRequests += 1;
+        return HttpResponse.json({ ok: true, data: sessions.length === 0 ? testConfig : liveConfig });
+      }),
+      http.post('/api/public/checkout/session', async ({ request }) => {
+        sessions.push(await request.json());
+        return HttpResponse.json({ ok: false, error: { code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE } }, { status: 400 });
+      }),
+    );
+    const assign = vi.fn();
+    const current = window.location;
+    vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...current, assign }));
+    openLink('');
+    expect(await screen.findByTestId('checkout-test-purchase-link')).toBeVisible();
+    const requestsBeforePay = configRequests;
+
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    expect(await screen.findByText(en.checkout.modeChanged)).toBeVisible();
+    expect(sessions).toEqual([expect.objectContaining({ expectedMode: 'test' })]);
+    expect(sessions[0]).not.toHaveProperty('inlineAttemptId');
+    await waitFor(() => expect(configRequests).toBeGreaterThan(requestsBeforePay));
+    await waitFor(() => expect(screen.queryByTestId('checkout-test-purchase-link')).toBeNull());
+    expect(assign).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 });

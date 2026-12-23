@@ -18,7 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 
-import { CART_CURRENCY_MISMATCH_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, lookupNipSchema, type BillingData, type PublicShippingRate, type CouponCheckoutBreakdown } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, CHECKOUT_MODE_CHANGED_MESSAGE, FREE_ORDER_DELIVERY_UNAVAILABLE, PICKUP_POINT_REJECTION_MESSAGES, PICKUP_POINT_REJECTION_REASONS, pickupPointRejectionReason, lookupNipSchema, type BillingData, type PublicShippingRate, type CouponCheckoutBreakdown } from '#core/domain/index.js';
 import { ApiError } from '#core/client/index.js';
 
 import type { BillingLookupOutput } from '#core/contract/index.js';
@@ -69,10 +69,15 @@ export const checkoutRefusal = (message: string, t: Translations): string | null
       return t.shipping.freeOrderUnavailable;
     case CART_CURRENCY_MISMATCH_MESSAGE:
       return t.checkout.cartCurrencyMismatch;
+    case CHECKOUT_MODE_CHANGED_MESSAGE:
+      return t.checkout.modeChanged;
     default:
       return null;
   }
 };
+
+export const checkoutModeChanged = (error: unknown): boolean =>
+  error instanceof ApiError && error.appError.message === CHECKOUT_MODE_CHANGED_MESSAGE;
 
 export const lockerRefusalError = (error: unknown): boolean =>
   error instanceof ApiError && (error.appError.code === 'locker_phone_invalid' || pickupPointRejectionReason(error.appError.details) !== null);

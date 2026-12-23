@@ -274,11 +274,16 @@ export const createBetterAuthClientAdapter = (baseUrl: string, headers?: Record<
   });
 
   const verifyPassword = async (password: string) => {
-    const response = await client.$fetch('/verify-password', {
-      method: 'POST',
-      body: { password },
-    });
-    return toResult(undefined, response.error);
+    try {
+      const response = await client.$fetch('/verify-password', {
+        method: 'POST',
+        body: { password },
+        redirect: 'error',
+      });
+      return toResult(undefined, response.error);
+    } catch (cause) {
+      return err(appError('internal', `Network error verifying password: ${String(cause)}`));
+    }
   };
 
   return {

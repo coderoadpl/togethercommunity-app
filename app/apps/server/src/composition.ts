@@ -495,7 +495,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, type ResolveTenantDeps, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, servesCustomAccountHost, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, type ResolveTenantDeps, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -1145,33 +1145,33 @@ const VERIFIED_CUSTOM_HOST_MAX_ENTRIES = 512;
  * domain pays per request. The window stays short enough that verifying or
  * unverifying a domain still takes effect without a deploy.
  */
-export const memoizeHostCheck = (
-  check: (host: string) => Promise<boolean>,
+export const memoizeHostCheck = <T>(
+  check: (host: string) => Promise<T>,
   options: { ttlMs?: number; now?: () => number } = {},
-): ((host: string) => Promise<boolean>) => {
+): ((host: string) => Promise<T>) => {
   const ttlMs = options.ttlMs ?? VERIFIED_CUSTOM_HOST_TTL_MS;
   const now = options.now ?? Date.now;
-  const entries = new Map<string, { verified: boolean; expiresAt: number }>();
+  const entries = new Map<string, { answer: T; expiresAt: number }>();
   return async (host) => {
     const at = now();
     const cached = entries.get(host);
-    if (cached !== undefined && cached.expiresAt > at) return cached.verified;
-    const verified = await check(host);
+    if (cached !== undefined && cached.expiresAt > at) return cached.answer;
+    const answer = await check(host);
     entries.delete(host);
     while (entries.size >= VERIFIED_CUSTOM_HOST_MAX_ENTRIES) {
       const oldest = entries.keys().next();
       if (oldest.done) break;
       entries.delete(oldest.value);
     }
-    entries.set(host, { verified, expiresAt: at + ttlMs });
-    return verified;
+    entries.set(host, { answer, expiresAt: at + ttlMs });
+    return answer;
   };
 };
 
-export const customAccountHostCheck = (
+export const customAccountDomainCheck = (
   deps: ResolveTenantDeps,
   options: { ttlMs?: number; now?: () => number } = {},
-): ((host: string) => Promise<boolean>) => memoizeHostCheck((host) => servesCustomAccountHost(host, deps), options);
+): ((host: string) => Promise<string | null>) => memoizeHostCheck((host) => customAccountDomainAddedAt(host, deps), options);
 
 export const selectDeploymentIdentity = (
   env: Pick<Env, 'NODE_ENV' | 'APP_ENV' | 'APP_COMMIT_SHA' | 'DATABASE_URL'>,
@@ -1820,7 +1820,7 @@ export const createDeps = (
     },
     isVerifiedCustomHost: memoizeHostCheck(async (host) =>
       (await tenantDomains.findByDomain(host))?.kind === 'custom'),
-    isCustomAccountHost: customAccountHostCheck({ tenantDomains, tenants, baseDomain, platformHost, singleTenantMode }),
+    customAccountDomainAddedAt: customAccountDomainCheck({ tenantDomains, tenants, baseDomain, platformHost, singleTenantMode }),
     validateSignUpConsent: async ({ request, accepted }) => {
       const resolved = await resolveTenant(
         request.headers.get('host') ?? new URL(request.url).host,

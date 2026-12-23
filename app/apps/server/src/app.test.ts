@@ -65,12 +65,14 @@ import {
   TENANT_HEADER,
 } from '#core/contract/index.js';
 import {
+  BETTER_AUTH_DELETE_PASSKEY_PATH,
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
   BETTER_AUTH_MAGIC_LINK_PATH,
   BETTER_AUTH_PASSWORD_SIGN_IN_PATH,
   BETTER_AUTH_PASSWORD_RESET_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
+  BETTER_AUTH_VERIFY_PASSWORD_PATH,
 } from '#adapters/auth/create-auth.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
@@ -11740,6 +11742,25 @@ describe('impersonation HTTP surface', () => {
       expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
     }
     expect(findById).not.toHaveBeenCalled();
+  });
+
+  it('refuses to prove a password or delete a passkey of the impersonated member', async () => {
+    const handler = vi.fn(async () => new Response(null, { status: 200 }));
+    const { app } = impersonatingApp({ auth: { ...deps().auth, handler } });
+    const started = await app.request(API_PATHS.impersonationStart, {
+      method: 'POST', headers, body: JSON.stringify({ memberId: 'member-1' }),
+    });
+    expect(started.status).toBe(200);
+    const impersonated = { ...headers, cookie: cookieOf(started) };
+    for (const [path, body] of [
+      [BETTER_AUTH_VERIFY_PASSWORD_PATH, { password: 'member-password' }],
+      [BETTER_AUTH_DELETE_PASSKEY_PATH, { id: 'former-domain-passkey' }],
+    ] as const) {
+      const response = await app.request(path, { method: 'POST', headers: impersonated, body: JSON.stringify(body) });
+      expect(response.status, path).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+    }
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('returns only member settings while impersonating, never the staff projection', async () => {

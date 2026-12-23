@@ -2898,6 +2898,8 @@ export const en: Messages = {
     noPasskeys: 'No passkeys registered yet.',
     unnamedPasskey: 'Unnamed passkey',
     passkeyAddedAt: ({ date }) => format('Added {date}', { date }),
+    passkeyUnusable: 'No longer works',
+    passkeyUnusableHint: 'It was added on an address that no longer signs anyone in, so it cannot sign you in again. You can only remove it.',
     addingPasskey: 'Adding passkey…',
     addPasskey: 'Add passkey',
     passkeyAdded: 'Passkey added.',

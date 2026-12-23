@@ -73,9 +73,10 @@ export const resolveTenant = async (
   return resolvedIfActive(tenant, subdomain ? 'subdomain' : 'tenant-header');
 };
 
-export const servesCustomAccountHost = async (host: string, deps: ResolveTenantDeps): Promise<boolean> => {
+export const customAccountDomainAddedAt = async (host: string, deps: ResolveTenantDeps): Promise<string | null> => {
   const resolved = await resolveTenant(host, null, deps);
-  return resolved.ok && resolved.value?.source === 'custom-domain' && resolved.value.domain?.kind === 'custom';
+  if (!resolved.ok || resolved.value?.source !== 'custom-domain' || resolved.value.domain?.kind !== 'custom') return null;
+  return resolved.value.domain.createdAt;
 };
 
 const subdomainOf = (host: string, baseDomain: string): string | null => {

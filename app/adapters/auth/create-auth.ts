@@ -231,7 +231,7 @@ export interface AuthSettings {
   logger?: { warn(message: string): void };
   /** Resolves whether a request host is a tenant's verified custom domain. */
   isVerifiedCustomHost?(host: string): Promise<boolean>;
-  isCustomAccountHost?(host: string): Promise<boolean>;
+  customAccountDomainAddedAt?(host: string): Promise<string | null>;
   validateSignUpConsent?(input: {
     request: Request;
     accepted: boolean | undefined;
@@ -263,6 +263,10 @@ export const BETTER_AUTH_SIGN_UP_PATH = '/api/auth/sign-up/email';
 export const BETTER_AUTH_PASSWORD_RESET_PATH = '/api/auth/request-password-reset';
 
 export const BETTER_AUTH_EMAIL_VERIFICATION_PATH = '/api/auth/send-verification-email';
+
+export const BETTER_AUTH_VERIFY_PASSWORD_PATH = '/api/auth/verify-password';
+
+export const BETTER_AUTH_DELETE_PASSKEY_PATH = '/api/auth/passkey/delete-passkey';
 
 export const PASSWORD_RESET_TOKEN_EXPIRES_IN_SECONDS = 60 * 60;
 
@@ -486,10 +490,16 @@ const verifiedCustomHost = async (settings: AuthSettings, host: string | null): 
   return (await settings.isVerifiedCustomHost(host)) ? host : null;
 };
 
-const customAccountHost = async (settings: AuthSettings, host: string | null): Promise<string | null> => {
+interface CustomAccountDomain {
+  host: string;
+  addedAt: number;
+}
+
+const customAccountDomain = async (settings: AuthSettings, host: string | null): Promise<CustomAccountDomain | null> => {
   const customHost = await verifiedCustomHost(settings, host);
-  if (customHost === null || settings.isCustomAccountHost === undefined) return null;
-  return (await settings.isCustomAccountHost(customHost)) ? customHost : null;
+  if (customHost === null || settings.customAccountDomainAddedAt === undefined) return null;
+  const addedAt = await settings.customAccountDomainAddedAt(customHost);
+  return addedAt === null ? null : { host: customHost, addedAt: Date.parse(addedAt) };
 };
 
 const exactOrigin = (entry: string): URL | null => {
@@ -561,9 +571,38 @@ const recordedRelyingParty = (row: unknown): { id: string; rpId: string | null }
   return parsed.success ? { id: parsed.data.id, rpId: parsed.data.rpId ?? null } : null;
 };
 
-const usableUnder = (row: unknown, rpId: string): boolean => {
+const passkeyRegistrationSchema = z.object({ createdAt: z.coerce.date() });
+
+const registeredAt = (row: unknown): number | null => {
+  const parsed = passkeyRegistrationSchema.safeParse(row);
+  return parsed.success ? parsed.data.createdAt.getTime() : null;
+};
+
+interface RelyingPartyScope {
+  rpId: string;
+  registeredSince: number | null;
+}
+
+const relyingPartyScope = (rpId: string, domain: CustomAccountDomain | null): RelyingPartyScope => ({
+  rpId,
+  registeredSince: domain?.host === rpId ? domain.addedAt : null,
+});
+
+// A removed domain can be added again by any workspace, so a custom relying party accepts only
+// passkeys registered while the current domain record existed.
+const usableUnder = (row: unknown, scope: RelyingPartyScope): boolean => {
   const recorded = recordedRelyingParty(row)?.rpId ?? null;
-  return recorded === null || recorded === rpId;
+  if (recorded !== null && recorded !== scope.rpId) return false;
+  if (scope.registeredSince === null) return true;
+  const registered = registeredAt(row);
+  return registered !== null && registered >= scope.registeredSince;
+};
+
+const usableOnSomeHost = async (settings: AuthSettings, routing: HostRouting, row: unknown): Promise<boolean> => {
+  const recorded = recordedRelyingParty(row)?.rpId ?? null;
+  if (recorded === null || recorded === baseRelyingPartyId(routing)) return true;
+  const domain = await customAccountDomain(settings, recorded);
+  return domain !== null && usableUnder(row, relyingPartyScope(recorded, domain));
 };
 
 const passkeyIdOf = (where: readonly { field: string; value: unknown }[]): string | null => {
@@ -571,19 +610,40 @@ const passkeyIdOf = (where: readonly { field: string; value: unknown }[]): strin
   return where.length === 1 && condition?.field === 'id' && typeof condition.value === 'string' ? condition.value : null;
 };
 
-const scopePasskeysToRelyingParty = (context: Pick<AuthContext, 'adapter'>, rpId: string): void => {
+const markedUsable = <T>(row: T, usable: boolean): T => ({ ...row, usable });
+
+const listedPasskeys = async <T>(
+  rows: T[],
+  scope: RelyingPartyScope,
+  usableElsewhere: (row: T) => Promise<boolean>,
+): Promise<T[]> => {
+  const listed = await Promise.all(rows.map(async (row) => {
+    if (usableUnder(row, scope)) return [markedUsable(row, true)];
+    return (await usableElsewhere(row)) ? [] : [markedUsable(row, false)];
+  }));
+  return listed.flat();
+};
+
+const scopePasskeysToRelyingParty = (
+  context: Pick<AuthContext, 'adapter'>,
+  scope: RelyingPartyScope,
+  usableElsewhere: ((row: unknown) => Promise<boolean>) | null,
+): void => {
   const adapter = context.adapter;
   const unrecorded = new Set<string>();
+  const { rpId } = scope;
   context.adapter = {
     ...adapter,
     findMany: async <T>(input: Parameters<typeof adapter.findMany>[0]): Promise<T[]> => {
       const rows = await adapter.findMany<T>(input);
-      return input.model === 'passkey' ? rows.filter((row) => usableUnder(row, rpId)) : rows;
+      if (input.model !== 'passkey') return rows;
+      if (usableElsewhere === null) return rows.filter((row) => usableUnder(row, scope));
+      return listedPasskeys(rows, scope, usableElsewhere);
     },
     findOne: async <T>(input: Parameters<typeof adapter.findOne>[0]): Promise<T | null> => {
       const row = await adapter.findOne<T>(input);
       if (input.model !== 'passkey' || row === null) return row;
-      if (!usableUnder(row, rpId)) return null;
+      if (!usableUnder(row, scope)) return null;
       const recorded = recordedRelyingParty(row);
       if (recorded !== null && recorded.rpId === null) unrecorded.add(recorded.id);
       return row;
@@ -648,14 +708,19 @@ const hostScopedCredentials = (settings: AuthSettings, bindRequestToRelyingParty
           const customHost = await verifiedCustomHost(settings, host);
           if (customHost !== null) ctx.context.options = withoutSharedCookieDomain(ctx.context.options);
           if (relyingPartyScopedPaths.has(ctx.path ?? '')) {
+            const accountDomain = await customAccountDomain(settings, host);
             const relyingParty = passkeyRelyingParty({
               routing,
               host,
-              customAccountHost: await customAccountHost(settings, host),
+              customAccountHost: accountDomain?.host ?? null,
               trustedOrigins: ctx.context.trustedOrigins,
             });
             if (relyingParty === null) throw passkeyHostRefused();
-            scopePasskeysToRelyingParty(ctx.context, relyingParty.rpId);
+            scopePasskeysToRelyingParty(
+              ctx.context,
+              relyingPartyScope(relyingParty.rpId, accountDomain),
+              ctx.path === passkeyListPath ? (row) => usableOnSomeHost(settings, routing, row) : null,
+            );
             bindRequestToRelyingParty(relyingParty.rpId);
             if (isPasskeyCeremonyPath(ctx.path)) {
               ctx.context.trustedOrigins = relyingParty.trustedOrigins;

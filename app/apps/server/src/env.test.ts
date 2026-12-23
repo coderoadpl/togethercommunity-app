@@ -6,7 +6,7 @@ import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '#core
 
 import {
   createMultipleTenantsReporter,
-  customAccountHostCheck,
+  customAccountDomainCheck,
   memoizeHostCheck,
   selectAuthTrustedProxyHeader,
   selectApnsCredentials,
@@ -470,15 +470,15 @@ describe('tenant routing mode', () => {
   });
 });
 
-describe('custom account host check', () => {
+describe('custom account domain check', () => {
   it('serves a verified custom domain of an active workspace and notices a suspension after the cache window', async () => {
     const workspace: Tenant = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
     let status: Tenant['status'] = 'active';
     let clock = 1_000;
     const findById = vi.fn(async (tenantId: string) => tenantId === workspace.id ? { ...workspace, status } : null);
-    const check = customAccountHostCheck({
+    const check = customAccountDomainCheck({
       tenantDomains: createInMemoryTenantDomainRepository([
-        tenantDomainFixture({ id: 'domain-acme', tenantId: workspace.id, domain: 'learn.acme.example', verified: true }),
+        tenantDomainFixture({ id: 'domain-acme', tenantId: workspace.id, domain: 'learn.acme.example', verified: true, createdAt: '2026-10-02T08:30:00.000Z' }),
       ]),
       tenants: { findById, findBySlug: async () => null, findSole: async () => null },
       baseDomain: 'together.example',
@@ -486,13 +486,13 @@ describe('custom account host check', () => {
       singleTenantMode: false,
     }, { now: () => clock });
 
-    expect(await check('learn.acme.example')).toBe(true);
-    expect(await check('pending.acme.example')).toBe(false);
+    expect(await check('learn.acme.example')).toBe('2026-10-02T08:30:00.000Z');
+    expect(await check('pending.acme.example')).toBeNull();
     status = 'suspended';
     clock += 4_999;
-    expect(await check('learn.acme.example')).toBe(true);
+    expect(await check('learn.acme.example')).toBe('2026-10-02T08:30:00.000Z');
     clock += 1;
-    expect(await check('learn.acme.example')).toBe(false);
+    expect(await check('learn.acme.example')).toBeNull();
     expect(findById).toHaveBeenCalledTimes(2);
   });
 });

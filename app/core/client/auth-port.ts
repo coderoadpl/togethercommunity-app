@@ -14,6 +14,7 @@ export interface PasskeyInfo {
   id: string;
   name: string;
   createdAt: string;
+  usable: boolean;
 }
 
 /** @public */

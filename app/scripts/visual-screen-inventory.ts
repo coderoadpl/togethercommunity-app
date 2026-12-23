@@ -777,6 +777,17 @@ export const SCREENS: readonly ScreenSpec[] = [
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),
   },
   {
+    name: 'panel-settings-security-unusable-passkey',
+    auth: 'creator',
+    path: '/panel/settings#security',
+    fixtureName: 'panel-settings-security',
+    ready: async (page) => {
+      await page.getByTestId('passkey-unusable-former-domain').waitFor(visible);
+      await scrollSettingsSectionIntoView(page, 'passkey-laptop');
+    },
+    settled: (page) => scrollSettingsSectionIntoView(page, 'passkey-laptop'),
+  },
+  {
     name: 'panel-settings-redirects',
     auth: 'creator',
     path: '/panel/settings/redirects',

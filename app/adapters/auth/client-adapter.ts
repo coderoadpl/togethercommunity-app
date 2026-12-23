@@ -33,6 +33,8 @@ const twoFactorEnrollmentSchema = z.object({
 
 const backupCodesSchema = z.object({ backupCodes: z.array(z.string()) });
 
+const passkeyUsabilitySchema = z.object({ usable: z.boolean().catch(true) });
+
 const authSessionSchema = z.object({
   token: z.string().nullable().optional(),
   twoFactorRedirect: z.boolean().optional(),
@@ -338,6 +340,7 @@ export const createBetterAuthClientAdapter = (baseUrl: string, headers?: Record<
         id: row.id,
         name: row.name ?? '',
         createdAt: new Date(row.createdAt).toISOString(),
+        usable: passkeyUsabilitySchema.parse(row).usable,
       })));
     },
     removePasskey: async ({ id, password }) => {

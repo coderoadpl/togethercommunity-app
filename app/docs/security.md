@@ -33,7 +33,9 @@ deeper subdomain or an unrelated host — gets no relying party: the passkey
 registration and sign-in ceremonies and the passkey list answer `403` with
 `PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
 a relying party; they act on one of the signed-in member's own passkeys by its
-ID on any host.
+ID on any host. Deleting, like registering, also needs a signed proof cookie
+that the password check sets for five minutes, and every passkey change is
+refused in an impersonated view.
 
 Passkey registration and sign-in check the origin together with the relying
 party. On the shared relying party they accept the configured platform origin
@@ -49,27 +51,35 @@ origins a passkey ceremony expects in the credential; the general origin check
 of auth requests uses the unchanged trusted-origin list on every route.
 
 Each passkey records the relying party it was registered under (`rp_id`).
-Registration excludes, and sign-in and the passkey list offer, only passkeys
-of the current relying party, and a sign-in that presents a passkey of another
-relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
-Passkeys registered before the column existed have no recorded relying party;
-WebAuthn still binds each of them to the relying party it was created for, and
-its first successful sign-in records that relying party. No existing passkey
-is invalidated. A new passkey is stored with its relying party in the same
-insert that creates it; a registration whose request has no relying party
-stores nothing.
+Registration excludes, and sign-in offers, only passkeys of the current
+relying party, and a sign-in that presents a passkey of another relying party
+answers `401` with `PASSKEY_NOT_FOUND` before any verification. Passkeys
+registered before the column existed have no recorded relying party; WebAuthn
+still binds each of them to the relying party it was created for, and its
+first successful sign-in records that relying party. A new passkey is stored
+with its relying party in the same insert that creates it; a registration
+whose request has no relying party stores nothing.
+
+A custom domain's relying party also accepts only passkeys registered while
+its current domain record existed: a passkey whose creation time is earlier
+than the creation time of the verified domain record serving the host, or
+unknown, is treated like a passkey of another relying party. Removing a domain
+deletes its record, and adding the domain again, by the same workspace or by
+another one, creates a new record, so a passkey registered under the earlier
+record never signs in again, and never signs in to a workspace that verifies
+the domain after another workspace removed it. Members register a new passkey
+on that host instead.
 
 When a custom domain is removed, stops being verified or its workspace becomes
-inactive, the passkeys registered under it keep that relying party. They no
-longer appear in any Security panel, because the list shows only passkeys of
-the relying party being served, so a member cannot delete them in the
-interface. They cannot sign anyone in while no host has that relying party, and
-they work again if the same domain becomes a verified account host again.
-That can happen under a different workspace, because a removed domain can be
-added and verified by another workspace: the passkeys bound to it then sign in
-the accounts that hold them on that workspace's host again.
-Deleting them from another address is tracked in
-[backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
+inactive, the passkeys registered under it keep that relying party and cannot
+sign anyone in, because no host serves that relying party. A passkey that no
+host can use any more stays in its holder's passkey list on every host that
+serves the list, marked as no longer working; deleting it is the only action
+the Security panel offers for it. The list shows a passkey of a relying party
+that another host can still use only on that host. If the same domain record
+becomes a verified domain of an active workspace again, its passkeys work
+again; a domain that was removed and added again keeps its earlier passkeys
+unusable, as described above.
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link

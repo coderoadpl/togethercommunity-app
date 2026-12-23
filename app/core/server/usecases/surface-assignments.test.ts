@@ -111,6 +111,32 @@ describe('surface assignment use-cases', () => {
     ]);
   });
 
+  it.each([
+    ['set', [{ role: 'main', domainId: 'd-main' }], 'https://shop.example.net',
+      (deps: SurfaceAssignmentDeps) => setSurfaceAssignment(owner, { role: 'checkout', domain: 'shop.example.net' }, deps)],
+    ['clear', [{ role: 'main', domainId: 'd-main' }, { role: 'checkout', domainId: 'd-shop' }], 'https://example.net',
+      (deps: SurfaceAssignmentDeps) => clearSurfaceAssignment(owner, { role: 'checkout' }, deps)],
+  ] satisfies [string, SurfaceAssignment[], string, (deps: SurfaceAssignmentDeps) => Promise<unknown>][])(
+    '%s invalidates the shared resolver only after the assignment is committed',
+    async (_action, initial, expected, change) => {
+      const { deps } = harness({ 't-acme': initial });
+      const committed = deps.surfaceAssignments;
+      const readDuringTransaction: SurfaceAssignmentDeps = {
+        ...deps,
+        surfaceAssignments: {
+          ...committed,
+          assign: async (tenantId, role, domainId, record) => {
+            await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins);
+            return committed.assign(tenantId, role, domainId, record);
+          },
+        },
+      };
+
+      expect(await change(readDuringTransaction)).toMatchObject({ ok: true });
+      expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe(expected);
+    },
+  );
+
   it('clearing an unassigned role changes nothing and appends no event', async () => {
     const { deps, events } = harness();
     expect(await clearSurfaceAssignment(owner, { role: 'storefront' }, deps)).toMatchObject({ ok: true });

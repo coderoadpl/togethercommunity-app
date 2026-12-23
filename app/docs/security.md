@@ -2032,9 +2032,11 @@ evidence that the current session's account authenticated recently: a signed
 `recent_authentication` cookie naming the session, the factor and the time.
 The time of session creation never counts. The cookie is written by a
 successful password, magic-link or social sign-in that creates the session, and
-by a step-up with the account password, a passkey or a TOTP code. A sign-up, an
-email verification or a session refresh writes none. For an account with 2FA,
-only a passkey or TOTP counts. The factor list is
+by a step-up with the account password, a passkey or a TOTP code. The web
+client's password check refuses a redirected response, and registering or
+removing a passkey reuses that check for its password step, so it refuses a
+redirect too. A sign-up, an email verification or a session refresh writes
+none. For an account with 2FA, only a passkey or TOTP counts. The factor list is
 `SESSION_AUTHENTICATION_FACTORS` in `core/server/session-authentication.ts`; the
 sign-in paths that write it are `primarySignInFactor` in
 `adapters/auth/create-auth.ts`. Evidence for another session, from before the

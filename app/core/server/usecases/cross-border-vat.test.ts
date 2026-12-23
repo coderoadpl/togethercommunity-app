@@ -7,6 +7,7 @@ import {
   ok,
   type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
+  type InvoiceVatTreatment,
   type OrderLine,
   type ViesConsultation,
 } from '#core/domain/index.js';
@@ -17,6 +18,7 @@ import {
   decideStoredOrderVat,
   getOrderVatDecision,
   getOssThresholdCounter,
+  needsVatDecision,
   previewOrderVat,
   type CrossBorderOrder,
 } from './cross-border-vat.js';
@@ -28,6 +30,8 @@ const enabled: CrossBorderVatSettings = {
   courseSupplyClassification: 'electronic_service',
   vatUeRegistered: true,
 };
+
+const standardVat: InvoiceVatTreatment = { kind: 'rate', percent: 23 };
 
 const eurRate = (taxPointDate: string): ExchangeRateSnapshot => ({
   source: 'NBP_A', currency: 'EUR', tableNumber: '001/A/NBP/2027', effectiveDate: '2026-12-31', rate: '4.0000', rateScaled: 40_000, taxPointDate, fetchedAt: '2027-01-02T08:00:00.000Z',
@@ -60,7 +64,7 @@ const order = (overrides: Partial<CrossBorderOrder> = {}): CrossBorderOrder => (
 });
 
 const viesAnswer = (status: ViesConsultation['status'], name: string | null = 'Example GmbH'): ViesPort => ({
-  checkVatNumber: async ({ prefix, number }) => ({ status, countryCode: prefix, vatNumber: number, name, requestIdentifier: 'WAPI1', checkedAt: '2026-12-21T10:01:00.000Z' }),
+  checkVatNumber: async ({ prefix, number }) => ({ status, countryCode: prefix, vatNumber: number, name, requestIdentifier: 'WAPI1', requestDate: '2026-12-21+01:00', checkedAt: '2026-12-21T10:01:00.000Z' }),
 });
 
 const harness = (options: {
@@ -69,14 +73,16 @@ const harness = (options: {
   vies?: ViesPort;
   cardCountry?: string | null;
   lockedOrder?: CrossBorderOrder;
+  fallbackVat?: InvoiceVatTreatment | null;
 } = {}) => {
   const rateLookups: string[] = [];
   const viesCalls: (string | null)[] = [];
   const decideCalls: { mode: string; taxYear: number }[] = [];
   const totalsCalls: { mode: string; taxYear: number; excludeOrderId: string | null }[] = [];
-  let rate = options.rate ?? 'ok';
+  let rateAvailable: (taxPointDate: string) => boolean = () => options.rate !== 'down';
+  const known = new Map<string, CrossBorderOrder>();
   const fake = createOrderVatDecisionsFake({
-    findOrder: async () => options.lockedOrder ?? current,
+    findOrder: async (orderId) => options.lockedOrder ?? known.get(orderId) ?? current,
     ...(options.totals === undefined ? {} : { totals: options.totals }),
   });
   let current = order();
@@ -96,7 +102,7 @@ const harness = (options: {
   const exchangeRates: InvoiceExchangeRatePort = {
     midRateBefore: async (_currency, taxPointDate) => {
       rateLookups.push(taxPointDate);
-      return rate === 'down' ? err(exchangeRateUnavailable('NBP is unavailable')) : ok(eurRate(taxPointDate));
+      return rateAvailable(taxPointDate) ? ok(eurRate(taxPointDate)) : err(exchangeRateUnavailable('NBP is unavailable'));
     },
   };
   const vies = options.vies ?? viesAnswer('valid');
@@ -113,9 +119,10 @@ const harness = (options: {
     clock: { nowIso: () => '2026-12-21T10:01:00.000Z' },
   };
   const input = (target: CrossBorderOrder, settings: CrossBorderVatSettings, sellerVatExempt: boolean) =>
-    ({ tenantId: 'tenant-1', order: target, settings, fallbackVat: { kind: 'rate' as const, percent: 23 as const }, sellerVatExempt, requesterNip: '5555555555' });
+    ({ tenantId: 'tenant-1', order: target, settings, fallbackVat: options.fallbackVat === undefined ? standardVat : options.fallbackVat, sellerVatExempt, requesterNip: '5555555555' });
   const run = (target: CrossBorderOrder = order(), settings: CrossBorderVatSettings = enabled, sellerVatExempt = false) => {
     current = target;
+    known.set(target.id, target);
     return decideStoredOrderVat(input(target, settings, sellerVatExempt), deps);
   };
   const preview = (target: CrossBorderOrder = order()) => {
@@ -124,7 +131,8 @@ const harness = (options: {
   };
   return {
     run, preview, fake, rateLookups, viesCalls, decideCalls, totalsCalls,
-    setRate: (next: 'ok' | 'down') => { rate = next; },
+    setRate: (next: 'ok' | 'down') => { rateAvailable = () => next === 'ok'; },
+    setRateOnlyFor: (taxPointDate: string) => { rateAvailable = (date) => date === taxPointDate; },
   };
 };
 
@@ -240,11 +248,110 @@ describe('decideStoredOrderVat', () => {
     expect(h.fake.writes.map((decision) => decision.status)).toEqual(['pending', 'decided']);
   });
 
-  it('refuses to decide a counting sale while an earlier sale of an unsettled year waits for its rate', async () => {
+  it('records a counting sale as pending while an earlier sale waits for its rate', async () => {
     const h = harness({ totals: { pendingOrders: 1 } });
 
     expect(await h.run()).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
-    expect(h.fake.writes).toEqual([]);
+    expect(h.fake.writes).toEqual([expect.objectContaining({ status: 'pending', pendingReason: 'earlier_sale_pending', thresholdNetPlnCents: null })]);
+  });
+
+  it('resolves two pending counting sales and the sale they hold in either retry order, with sequential totals', async () => {
+    const saleA = order({ id: 'sale-a' });
+    const saleB = order({ id: 'sale-b' });
+    const saleC = order({ id: 'sale-c', currency: 'PLN' });
+    for (const retryOrder of [[saleA, saleB, saleC], [saleC, saleB, saleA]]) {
+      const h = harness({ rate: 'down', totals: { currentYearNetPlnCents: 4_150_000 } });
+      for (const sale of [saleA, saleB, saleC]) expect(await h.run(sale)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+      expect([...h.fake.stored.values()].map((stored) => stored.pendingReason)).toEqual(['exchange_rate_unavailable', 'exchange_rate_unavailable', 'earlier_sale_pending']);
+
+      h.setRate('ok');
+      for (let pass = 0; pass < retryOrder.length; pass += 1) for (const sale of retryOrder) await h.run(sale);
+
+      expect([...h.fake.stored.values()]).toMatchObject([
+        { orderId: 'sale-a', status: 'decided', thresholdNetPlnCents: 32_520, thresholdExceeded: false, lines: [{ row: 'E1' }] },
+        { orderId: 'sale-b', status: 'decided', thresholdNetPlnCents: 32_520, thresholdExceeded: true, lines: [{ row: 'E2' }] },
+        { orderId: 'sale-c', status: 'decided', thresholdNetPlnCents: 8_130, thresholdExceeded: true, lines: [{ row: 'E2' }] },
+      ]);
+      expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2026, null)).toMatchObject({ currentYearNetPlnCents: 4_150_000 + 73_170, pendingOrders: 0 });
+    }
+  });
+
+  it('decides a sale that precedes a pending sale while the later one still has no rate', async () => {
+    const h = harness({ rate: 'down' });
+    const earlier = order({ id: 'earlier', paidAt: '2026-12-20T10:00:00.000Z', createdAt: '2026-12-20T09:59:00.000Z' });
+    const later = order({ id: 'later' });
+    await h.run(earlier);
+    await h.run(later);
+    h.setRateOnlyFor('2026-12-20');
+
+    expect(await h.run(later)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(await h.run(earlier)).toMatchObject({ ok: true, value: { status: 'decided', taxPointDate: '2026-12-20', thresholdNetPlnCents: 32_520 } });
+    expect(h.fake.stored.get('later')).toMatchObject({ status: 'pending', pendingReason: 'exchange_rate_unavailable' });
+  });
+
+  it('finalizes a pending sale under the election recorded when it became pending', async () => {
+    const h = harness({ rate: 'down' });
+    await h.run(order(), enabled, false);
+    h.setRate('ok');
+
+    expect(await h.run(order(), { ...enabled, destinationTaxationChosen: true, ossRegistered: false }, true)).toMatchObject({
+      ok: true,
+      value: { status: 'decided', destinationTaxation: false, settings: enabled, sellerVatExempt: false, lines: [{ row: 'E1' }] },
+    });
+  });
+
+  it('sends a VAT number from an EU country to manual handling when the billing address is outside the EU', async () => {
+    const h = harness({ cardCountry: 'US' });
+
+    expect(await h.run(order({ currency: 'PLN', billing: { ...businessBilling, country: 'US' } }))).toMatchObject({
+      ok: true, value: { status: 'manual', vies: { status: 'country_mismatch' }, manualReasons: [{ reason: 'vat_number_country_mismatch', country: 'DE' }] },
+    });
+    expect(h.viesCalls).toEqual([]);
+  });
+
+  it('takes a decision for a Polish billing address with a VAT number from another EU country and sends it to manual handling', async () => {
+    const h = harness({ cardCountry: 'PL' });
+    const polishAddress = order({ currency: 'PLN', billing: { ...businessBilling, country: 'PL' } });
+
+    expect(needsVatDecision(polishAddress)).toBe(true);
+    expect(needsVatDecision(order({ currency: 'PLN', billing: { ...consumerBilling, country: 'PL' } }))).toBe(false);
+    expect(await h.run(polishAddress)).toMatchObject({
+      ok: true, value: { status: 'manual', vies: { status: 'country_mismatch' }, manualReasons: [{ reason: 'vat_number_country_mismatch', country: 'DE' }] },
+    });
+    expect(h.viesCalls).toEqual([]);
+  });
+
+  it('stores a sale whose product VAT rate cannot be resolved as a manual decision that still counts', async () => {
+    const h = harness({ fallbackVat: null });
+
+    expect(await h.run(order({ lines: [line('course', 10_000, null)] }))).toMatchObject({
+      ok: true, value: { status: 'manual', manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 0 }], thresholdNetPlnCents: 40_000 },
+    });
+    expect(h.fake.writes).toHaveLength(1);
+    expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2026, null)).toMatchObject({ currentYearNetPlnCents: 40_000, manualOrders: 1 });
+  });
+
+  it.each([
+    ['PL', null, { status: 'decided', buyerCountry: null, lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }] }],
+    ['PL', 'PL', { status: 'decided', lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }, { kind: 'delivery_address', country: 'PL' }] }],
+    ['PL', 'DE', { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['DE', null, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    [null, null, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+  ] as const)('decides an order without a billing country from card %s and delivery %s', async (cardCountry, deliveryCountry, expected) => {
+    const unknownBuyer = order({ currency: 'PLN', billing: null, lines: [line(deliveryCountry === null ? 'course' : 'physical', 10_000)], ...(deliveryCountry === null ? {} : { shipping: shippingTo(deliveryCountry) }) });
+
+    expect(await harness({ cardCountry }).run(unknownBuyer)).toMatchObject({ ok: true, value: expected });
+  });
+
+  it.each([
+    ['2026-12-20+01:00'],
+    [null],
+  ])('sends a VIES confirmation dated %s instead of the consultation day to manual handling', async (requestDate) => {
+    const h = harness({ vies: { checkVatNumber: async ({ prefix, number }) => ({ status: 'valid', countryCode: prefix, vatNumber: number, name: 'Example GmbH', requestIdentifier: 'WAPI1', requestDate, checkedAt: '2026-12-21T10:01:00.000Z' }) } });
+
+    expect(await h.run(order({ billing: businessBilling }))).toMatchObject({
+      ok: true, value: { status: 'manual', vies: { status: 'valid', requestDate }, manualReasons: [{ reason: 'vies_request_date_mismatch' }] },
+    });
   });
 
   it.each([

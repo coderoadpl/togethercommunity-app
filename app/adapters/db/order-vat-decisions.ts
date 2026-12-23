@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, lt, ne, sql } from 'drizzle-orm';
 
 import {
   billingDataSchema,
@@ -6,6 +6,7 @@ import {
   orderShippingSchema,
   orderVatDecisionIsDomestic,
   orderVatDecisionSchema,
+  viesBuyerVatId,
   type OrderVatDecision,
 } from '#core/domain/index.js';
 import type { OrderVatDecisionRepository, OssThresholdTotals } from '#core/server/index.js';
@@ -13,17 +14,22 @@ import type { OrderVatDecisionRepository, OssThresholdTotals } from '#core/serve
 import type { Db } from './client.js';
 import { orders, orderVatDecisions } from './app-schema.js';
 
+type YearTotals = { net: number; exceeded: boolean; pending: number; manual: number };
+
+const ownSequence = (orderId: string) =>
+  sql`coalesce((select ${orderVatDecisions.sequence} from ${orderVatDecisions} where ${orderVatDecisions.orderId} = ${orderId}), 9223372036854775807)`;
+
 const yearTotals = async (
   db: Db,
   tenantId: string,
   mode: 'live' | 'test',
   taxYear: number,
-  excludeOrderId: string | null,
-): Promise<{ net: number; exceeded: boolean; pending: number; manual: number }> => {
+  precedingOrderId: string | null,
+): Promise<YearTotals> => {
   const rows = await db
     .select({
       net: sql<string>`coalesce(sum(${orderVatDecisions.thresholdNetPlnCents}), 0)`,
-      exceeded: sql<boolean>`coalesce(bool_or(${orderVatDecisions.thresholdExceeded}), false)`,
+      exceeded: sql<boolean>`coalesce(bool_or(${orderVatDecisions.thresholdExceeded}) filter (where ${orderVatDecisions.thresholdNetPlnCents} > 0), false)`,
       pending: count(sql`case when ${orderVatDecisions.status} = 'pending' then 1 end`),
       manual: count(sql`case when ${orderVatDecisions.status} = 'manual' then 1 end`),
     })
@@ -32,7 +38,8 @@ const yearTotals = async (
       eq(orderVatDecisions.tenantId, tenantId),
       eq(orderVatDecisions.mode, mode),
       eq(orderVatDecisions.taxYear, taxYear),
-      excludeOrderId === null ? undefined : ne(orderVatDecisions.orderId, excludeOrderId),
+      precedingOrderId === null ? undefined : ne(orderVatDecisions.orderId, precedingOrderId),
+      precedingOrderId === null ? undefined : lt(orderVatDecisions.sequence, ownSequence(precedingOrderId)),
     ));
   const row = rows[0];
   return { net: Number(row?.net ?? 0), exceeded: row?.exceeded === true, pending: row?.pending ?? 0, manual: row?.manual ?? 0 };
@@ -43,10 +50,10 @@ const thresholdTotals = async (
   tenantId: string,
   mode: 'live' | 'test',
   taxYear: number,
-  excludeOrderId: string | null,
+  orderId: string | null,
 ): Promise<OssThresholdTotals> => {
-  const current = await yearTotals(db, tenantId, mode, taxYear, excludeOrderId);
-  const previous = await yearTotals(db, tenantId, mode, taxYear - 1, excludeOrderId);
+  const current = await yearTotals(db, tenantId, mode, taxYear, orderId);
+  const previous = await yearTotals(db, tenantId, mode, taxYear - 1, null);
   return {
     currentYearNetPlnCents: current.net,
     previousYearNetPlnCents: previous.net,
@@ -75,7 +82,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .limit(1);
     return row === undefined ? null : orderVatDecisionSchema.parse(row.decision);
   },
-  thresholdTotals: async (tenantId, mode, taxYear, excludeOrderId) => thresholdTotals(db, tenantId, mode, taxYear, excludeOrderId),
+  thresholdTotals: async (tenantId, mode, taxYear, orderId) => thresholdTotals(db, tenantId, mode, taxYear, orderId),
   firstDestinationChoiceSaleDate: async (tenantId) => {
     const [row] = await db
       .select({ first: sql<string | null>`min(${orderVatDecisions.decision}->>'taxPointDate')` })
@@ -83,9 +90,9 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .where(and(
         eq(orderVatDecisions.tenantId, tenantId),
         eq(orderVatDecisions.mode, 'live'),
-        inArray(orderVatDecisions.status, ['decided']),
-        sql`${orderVatDecisions.decision} @> '{"destinationTaxationChosen": true}'::jsonb`,
-        sql`jsonb_path_exists(${orderVatDecisions.decision}, '$.lines[*] ? (@.treatment.kind == "oss")')`,
+        inArray(orderVatDecisions.status, ['decided', 'manual']),
+        gt(orderVatDecisions.thresholdNetPlnCents, 0),
+        sql`${orderVatDecisions.decision} @> '{"settings": {"destinationTaxationChosen": true}}'::jsonb`,
       ));
     return row?.first ?? null;
   },
@@ -132,6 +139,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       thresholdNetPlnCents: decision.status === 'pending' ? null : decision.thresholdNetPlnCents ?? 0,
       thresholdExceeded: decision.thresholdExceeded,
       domestic: orderVatDecisionIsDomestic(decision),
+      businessBuyer: viesBuyerVatId(decision) !== null,
       decision,
     };
     await tx

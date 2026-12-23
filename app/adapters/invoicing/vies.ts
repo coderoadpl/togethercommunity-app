@@ -36,8 +36,17 @@ const readJson = async (response: Response): Promise<unknown> => {
 
 export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = () => new Date()): ViesPort => ({
   async checkVatNumber({ prefix, number, requesterNip }) {
-    const consultation = (status: ViesConsultation['status'], requestIdentifier: string | null = null, name: string | null = null): ViesConsultation => ({
-      status, countryCode: prefix, vatNumber: number, name, requestIdentifier, checkedAt: clock().toISOString(),
+    const consultation = (
+      status: ViesConsultation['status'],
+      registry: { requestIdentifier?: string | null | undefined; requestDate?: string | null | undefined; name?: string | null } = {},
+    ): ViesConsultation => ({
+      status,
+      countryCode: prefix,
+      vatNumber: number,
+      name: registry.name ?? null,
+      requestIdentifier: registry.requestIdentifier ?? null,
+      requestDate: registry.requestDate?.slice(0, 40) ?? null,
+      checkedAt: clock().toISOString(),
     });
     if (!/^[A-Z]{2}$/u.test(prefix) || !/^[0-9A-Z+*]{2,12}$/u.test(number)) return consultation('invalid');
     try {
@@ -60,9 +69,10 @@ export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = 
       }
       const answer = answerSchema.safeParse(body);
       if (!answer.success) return consultation('unavailable');
+      const { requestIdentifier, requestDate } = answer.data;
       return answer.data.valid
-        ? consultation('valid', answer.data.requestIdentifier ?? null, registeredName(answer.data.name))
-        : consultation('invalid', answer.data.requestIdentifier ?? null);
+        ? consultation('valid', { requestIdentifier, requestDate, name: registeredName(answer.data.name) })
+        : consultation('invalid', { requestIdentifier, requestDate });
     } catch {
       return consultation('unavailable');
     }
@@ -72,7 +82,7 @@ export const createVies = (fetchImpl: typeof fetch = fetch, clock: () => Date = 
 export const createFakeVies = (options: { valid: ReadonlyMap<string, string>; down?: boolean }, clock: () => Date = () => new Date()): ViesPort => ({
   checkVatNumber: async ({ prefix, number }) => {
     const checkedAt = clock().toISOString();
-    if (options.down === true) return { status: 'unavailable', countryCode: prefix, vatNumber: number, name: null, requestIdentifier: null, checkedAt };
+    if (options.down === true) return { status: 'unavailable', countryCode: prefix, vatNumber: number, name: null, requestIdentifier: null, requestDate: null, checkedAt };
     const name = options.valid.get(`${prefix}${number}`) ?? null;
     return {
       status: name === null ? 'invalid' : 'valid',
@@ -80,6 +90,7 @@ export const createFakeVies = (options: { valid: ReadonlyMap<string, string>; do
       vatNumber: number,
       name,
       requestIdentifier: name === null ? null : `FAKE${prefix}${number}`,
+      requestDate: checkedAt,
       checkedAt,
     };
   },

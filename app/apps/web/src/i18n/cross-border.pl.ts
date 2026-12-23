@@ -7,7 +7,7 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
   intro: 'Ustalaj VAT dla kupujących spoza Polski i wystawiaj ich faktury w walucie zamówienia przez bezpośredni KSeF.',
   enabled: 'Ustalaj VAT transgraniczny dla zamówień kupujących spoza Polski',
   destinationTaxationChosen: 'Opodatkowuj konsumentów z UE w ich kraju od pierwszej sprzedaży (wybór opodatkowania w kraju konsumpcji)',
-  destinationChoiceBinding: (date: string) => `Wybór obowiązuje do ${date}: nie można go wcześniej wycofać.`,
+  destinationChoiceBinding: (date: string) => `Wybór obowiązuje do ${date}: wcześniej nie można go wycofać ani wyłączyć rozliczania VAT transgranicznego.`,
   ossRegistered: 'Zarejestrowany w procedurze unijnej OSS',
   courseSupply: 'Kursy są sprzedawane jako',
   courseSupplyOptions: {
@@ -29,7 +29,11 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
   statuses: {
     decided: 'Ustalony automatycznie',
     manual: 'Wymaga ręcznej obsługi: faktura nie zostanie wystawiona automatycznie',
-    pending: 'Oczekuje na kurs NBP',
+    pending: 'Oczekuje, zanim będzie można ustalić VAT',
+  },
+  pendingReasons: {
+    exchange_rate_unavailable: 'Kurs NBP dla tej sprzedaży nie został jeszcze opublikowany.',
+    earlier_sale_pending: 'Wcześniejsza sprzedaż wliczana do limitu UE wciąż czeka na decyzję VAT.',
   },
   manualReasons: {
     order_lines_missing: 'Zamówienie nie ma pozycji do zakwalifikowania.',
@@ -47,6 +51,8 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
     vat_number_not_tied_to_buyer: 'Numer VAT jest prawidłowy, ale zarejestrowany na inną nazwę.',
     tax_point_unclear: 'Dane zamówienia nie pozwalają ustalić momentu powstania obowiązku podatkowego (np. wysyłka towaru przed zapłatą).',
     intra_community_supply: 'Wewnątrzwspólnotową dostawę towarów (WDT) fakturuje się ręcznie.',
+    product_vat_rate_missing: 'Nie można ustalić stawki VAT produktu ani z produktu, ani z ustawień fakturowania przestrzeni.',
+    vies_request_date_mismatch: 'VIES potwierdził numer VAT z datą inną niż dzień sprawdzenia.',
   },
   manualLine: (line: number) => `pozycja ${String(line)}`,
   buyerCountry: 'Kraj kupującego',
@@ -59,7 +65,7 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
   },
   viesReference: 'Numer konsultacji',
   evidence: 'Dowody miejsca zamieszkania',
-  evidenceKinds: { billing_address: 'Adres rozliczeniowy', ip_address: 'Adres IP', payment_card: 'Karta płatnicza' },
+  evidenceKinds: { billing_address: 'Adres rozliczeniowy', payment_card: 'Karta płatnicza', delivery_address: 'Adres dostawy' },
   rows: {
     D1: 'Krajowy VAT', E1: 'Polski VAT, konsument z UE poniżej limitu', E2: 'VAT kraju kupującego (OSS), usługa elektroniczna',
     E3: 'Polski VAT, sprzedaż towarów na odległość poniżej limitu', E4: 'VAT kraju kupującego (OSS), towary', E5: 'VAT kraju kupującego (OSS), edukacja wirtualna',

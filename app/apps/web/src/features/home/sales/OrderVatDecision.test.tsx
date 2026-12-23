@@ -13,14 +13,14 @@ const decided = {
   orderId: 'order-1', mode: 'live', status: 'decided', decidedAt: '2027-03-01T10:00:00.000Z', taxYear: 2027, taxPointDate: '2027-03-01',
   buyerCountry: 'DE', deliveryCountry: 'CH', currency: 'EUR', exchangeRate: null,
   lines: [{ index: 0, row: 'N2', supplyKind: 'goods', treatment: { kind: 'export', vat: { kind: 'rate', percent: 0 }, procedure: null }, netCents: 10_000, vatCents: 0, grossCents: 10_000, countsTowardThreshold: false }],
-  thresholdNetPlnCents: null, thresholdExceeded: false, destinationTaxation: false, destinationTaxationChosen: false,
-  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
+  thresholdNetPlnCents: null, thresholdExceeded: false, destinationTaxation: false, settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true }, sellerVatExempt: false, pendingReason: null,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
   evidence: [{ kind: 'billing_address', country: 'DE' }],
   flags: ['export_evidence_required'], manualReasons: [], legalBasis: [],
 };
 const manual = {
   ...decided, status: 'manual', lines: [], flags: [],
-  vies: { status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', name: null, requestIdentifier: null, checkedAt: '2027-03-01T10:00:00.000Z' },
+  vies: { status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', name: null, requestIdentifier: null, requestDate: null, checkedAt: '2027-03-01T10:00:00.000Z' },
   evidence: [{ kind: 'billing_address', country: 'DE' }, { kind: 'payment_card', country: 'AT' }],
   manualReasons: [
     { reason: 'vies_unavailable', lineIndex: null, country: 'DE' },
@@ -47,6 +47,13 @@ describe('order VAT decision summary', () => {
     expect(screen.getByTestId('vat-manual-location_evidence_conflict')).toHaveTextContent(copy.manualReasons.location_evidence_conflict);
     expect(screen.getByTestId('vat-manual-destination_rate_missing')).toHaveTextContent(`${copy.manualReasons.destination_rate_missing} · ${copy.manualLine(2)} · FR`);
     expect(screen.getByText(`${copy.evidenceKinds.payment_card} AT`, { exact: false })).toBeVisible();
+  });
+
+  it('shows why a pending decision is still waiting', async () => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...decided, status: 'pending', lines: [], flags: [], pendingReason: 'earlier_sale_pending' } })));
+    renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
+    expect(await screen.findByTestId('vat-decision-status')).toHaveTextContent(copy.statuses.pending);
+    expect(screen.getByTestId('vat-pending-earlier_sale_pending')).toHaveTextContent(copy.pendingReasons.earlier_sale_pending);
   });
 
   it('renders nothing for an order without a cross-border decision', async () => {

@@ -25,5 +25,5 @@ export const DESTINATION_CHOICE_BINDING_YEARS = 2;
 
 export const destinationChoiceBindingEnds = (firstCoveredSaleDate: string): string => {
   const [year = 0, month = 1, day = 1] = firstCoveredSaleDate.split('-').map(Number);
-  return `${String(year + DESTINATION_CHOICE_BINDING_YEARS)}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return new Date(Date.UTC(year + DESTINATION_CHOICE_BINDING_YEARS, month - 1, day)).toISOString().slice(0, 10);
 };

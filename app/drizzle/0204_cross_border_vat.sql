@@ -10,7 +10,9 @@ CREATE TABLE "order_vat_decisions" (
   "threshold_net_pln_cents" bigint,
   "threshold_exceeded" boolean NOT NULL DEFAULT false,
   "domestic" boolean NOT NULL,
+  "business_buyer" boolean NOT NULL,
   "decision" jsonb NOT NULL,
+  "sequence" bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   CONSTRAINT "order_vat_decisions_tenant_order_fk" FOREIGN KEY ("tenant_id", "order_id") REFERENCES "orders"("tenant_id", "id"),
   CONSTRAINT "order_vat_decisions_mode_check" CHECK ("mode" IN ('live', 'test')),
   CONSTRAINT "order_vat_decisions_status_check" CHECK ("status" IN ('decided', 'manual', 'pending')),
@@ -19,4 +21,4 @@ CREATE TABLE "order_vat_decisions" (
   CONSTRAINT "order_vat_decisions_pending_check" CHECK (("status" = 'pending') = ("threshold_net_pln_cents" IS NULL))
 );
 --> statement-breakpoint
-CREATE INDEX "order_vat_decisions_tenant_mode_year_idx" ON "order_vat_decisions" ("tenant_id", "mode", "tax_year");
+CREATE INDEX "order_vat_decisions_tenant_mode_year_idx" ON "order_vat_decisions" ("tenant_id", "mode", "tax_year", "sequence");

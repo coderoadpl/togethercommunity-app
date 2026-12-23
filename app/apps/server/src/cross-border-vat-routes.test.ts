@@ -21,8 +21,8 @@ const decision: OrderVatDecision = orderVatDecisionSchema.parse({
   orderId: 'order-eu', mode: 'live', status: 'decided', decidedAt: '2027-03-02T10:00:00.000Z', taxYear: 2027, taxPointDate: '2027-03-02',
   buyerCountry: 'DE', deliveryCountry: null, currency: 'EUR', exchangeRate: null,
   lines: [{ index: 0, row: 'E2', supplyKind: 'electronic_service', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 }, netCents: 8403, vatCents: 1597, grossCents: 10_000, countsTowardThreshold: true }],
-  thresholdNetPlnCents: 35_720, thresholdExceeded: true, destinationTaxation: true, destinationTaxationChosen: false,
-  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
+  thresholdNetPlnCents: 35_720, thresholdExceeded: true, destinationTaxation: true, settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true }, sellerVatExempt: false, pendingReason: null,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
   evidence: [{ kind: 'billing_address', country: 'DE' }, { kind: 'payment_card', country: 'DE' }],
   flags: [], manualReasons: [], legalBasis: ['art. 28k'],
 });
@@ -68,7 +68,7 @@ describe('cross-border VAT HTTP contracts', () => {
     expect(response.status).toBe(200);
     expect(z.object({ data: crossBorderVatContracts.ossThresholdCounter.output }).parse(await response.json()).data).toEqual({
       enabled: true, destinationTaxationChosen: true, ossRegistered: true, taxYear: 2027,
-      currentYearNetPlnCents: 4_100_000, previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true,
+      currentYearNetPlnCents: 4_135_720, previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true,
       pendingOrders: 1, manualOrders: 2, destinationChoiceBindingEnds: '2028-03-02',
     });
   });

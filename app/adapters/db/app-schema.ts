@@ -774,7 +774,9 @@ export const orderVatDecisions = pgTable(
     thresholdNetPlnCents: bigint('threshold_net_pln_cents', { mode: 'number' }),
     thresholdExceeded: boolean('threshold_exceeded').notNull().default(false),
     domestic: boolean('domestic').notNull(),
+    businessBuyer: boolean('business_buyer').notNull(),
     decision: jsonb('decision').notNull(),
+    sequence: bigint('sequence', { mode: 'number' }).generatedAlwaysAsIdentity().notNull(),
   },
   (table) => [
     foreignKey({
@@ -782,7 +784,7 @@ export const orderVatDecisions = pgTable(
       columns: [table.tenantId, table.orderId],
       foreignColumns: [orders.tenantId, orders.id],
     }),
-    index('order_vat_decisions_tenant_mode_year_idx').on(table.tenantId, table.mode, table.taxYear),
+    index('order_vat_decisions_tenant_mode_year_idx').on(table.tenantId, table.mode, table.taxYear, table.sequence),
     check('order_vat_decisions_mode_check', sql`${table.mode} IN ('live', 'test')`),
     check('order_vat_decisions_status_check', sql`${table.status} IN ('decided', 'manual', 'pending')`),
     check('order_vat_decisions_decision_object_check', sql`jsonb_typeof(${table.decision}) = 'object'`),

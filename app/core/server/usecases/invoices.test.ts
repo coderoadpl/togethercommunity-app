@@ -1713,7 +1713,7 @@ describe('cross-border KSeF invoices', () => {
       },
       vies: {
         checkVatNumber: async ({ prefix, number }) => ({
-          status: 'valid', countryCode: prefix, vatNumber: number, name: options.viesName ?? 'Example GmbH', requestIdentifier: 'WAPI1', checkedAt: now,
+          status: 'valid', countryCode: prefix, vatNumber: number, name: options.viesName ?? 'Example GmbH', requestIdentifier: 'WAPI1', requestDate: now, checkedAt: now,
         }),
       },
       paymentCountry: { cardCountry: async () => options.cardCountry === undefined ? 'DE' : options.cardCountry },
@@ -1818,6 +1818,36 @@ describe('cross-border KSeF invoices', () => {
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder(), h.deps)).toEqual({ status: 'done' });
     expect(h.events).toMatchObject([{ type: 'skipped', meta: { reason: 'cross_border_manual_handling' } }]);
     expect(h.allocationCount()).toBe(0);
+  });
+
+  it('records a manual decision that still counts when no VAT rate of the product can be resolved', async () => {
+    const unrated = euroOrder({ lines: [{ ...courseLine, vatRate: null }] });
+    const h = crossBorderHarness({ order: unrated });
+    const findSettings = h.deps.tenants.findSettings;
+    h.deps.tenants.findSettings = async (tenantId) => {
+      const settings = await findSettings(tenantId);
+      return settings === null ? null : { ...settings, invoiceVatMode: null, invoiceVatRatePercent: null };
+    };
+
+    expect(await issueAutoInvoiceOnPayment('tenant-1', unrated, h.deps)).toEqual({ status: 'done' });
+    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 0 }], thresholdNetPlnCents: 42_512 }]);
+  });
+
+  it('records a domestic decision with its evidence for an order without a billing country paid with a Polish card', async () => {
+    const unknownBuyer = euroOrder({ currency: 'PLN', billing: null });
+    const h = crossBorderHarness({ order: unknownBuyer, cardCountry: 'PL' });
+
+    expect(await issueAutoInvoiceOnPayment('tenant-1', unknownBuyer, h.deps)).toEqual({ status: 'done' });
+    expect(h.fake.writes).toMatchObject([{ status: 'decided', buyerCountry: null, lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }] }]);
+  });
+
+  it('refuses an iFirma invoice for an order without a billing country when the evidence points abroad', async () => {
+    const unknownBuyer = euroOrder({ currency: 'PLN', billing: null });
+    const h = crossBorderHarness({ provider: 'ifirma', order: unknownBuyer, cardCountry: 'DE' });
+
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }]);
+    expect(h.calls()).toBe(0);
   });
 
   it('issues a reverse-charge invoice automatically under the business-only scope', async () => {

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { OSS_THRESHOLD_PLN_CENTS, ok, orderSchema, type OrderVatDecision } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, OSS_THRESHOLD_PLN_CENTS, ok, orderSchema, type OrderVatDecision } from '#core/domain/index.js';
 import type { OssThresholdTotals } from '#core/server/index.js';
 
 import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
@@ -10,7 +10,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
 const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
-const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', ...raceOrderIds];
+const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): OrderVatDecision => ({
@@ -28,8 +28,10 @@ const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): O
   thresholdNetPlnCents: 0,
   thresholdExceeded: false,
   destinationTaxation: false,
-  destinationTaxationChosen: false,
-  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
+  settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true },
+  sellerVatExempt: false,
+  pendingReason: null,
+  vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
   evidence: [],
   flags: [],
   manualReasons: [],
@@ -73,7 +75,7 @@ describe('order VAT decision repository', () => {
 
   it('replaces a pending entry once the decision is final', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
-    const pending = decision('pending', { status: 'pending', thresholdNetPlnCents: null });
+    const pending = decision('pending', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null });
     const final = decision('pending', { thresholdNetPlnCents: 1_000 });
 
     await repository.decide('workspace', input('pending'), () => ok(pending));
@@ -126,12 +128,23 @@ describe('order VAT decision repository', () => {
     expect(all.currentYearNetPlnCents - others.currentYearNetPlnCents).toBe(123);
   });
 
+  it('starts the binding period of taxation at destination with the first counting sale, manual ones included', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    expect(await repository.firstDestinationChoiceSaleDate('workspace')).toBeNull();
+    await repository.decide('workspace', input('chosen-manual'), () => ok(decision('chosen-manual', {
+      status: 'manual', taxPointDate: '2027-01-02', thresholdNetPlnCents: 500, settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true },
+    })));
+
+    expect(await repository.firstDestinationChoiceSaleDate('workspace')).toBe('2027-01-02');
+    expect(await repository.firstDestinationChoiceSaleDate('other')).toBeNull();
+  });
+
   it('ties every stored decision to an order of the same workspace', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
 
     await expect(database.db.insert(orderVatDecisions).values({
       orderId: 'other-order', tenantId: 'workspace', mode: 'live', status: 'decided', taxYear: 2027, decidedAt: now,
-      thresholdNetPlnCents: 0, thresholdExceeded: false, domestic: true, decision: decision('other-order'),
+      thresholdNetPlnCents: 0, thresholdExceeded: false, domestic: true, businessBuyer: false, decision: decision('other-order'),
     })).rejects.toThrow();
     await expect(repository.decide('other', input('first'), () => ok(decision('first')))).rejects.toThrow('another workspace');
     expect(await repository.decide('other', input('other-order'), (locked) => {

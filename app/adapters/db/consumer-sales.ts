@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, sql } from 'drizzle-orm';
 
 import { orderSchema, SALES_LINK_TIME_ZONE, type ConsumerSalesQuery } from '#core/domain/index.js';
 import type { ConsumerSalesRepository } from '#core/server/index.js';
@@ -24,20 +24,19 @@ const uninvoicedConsumerOrders = (tenantId: string, query: ConsumerSalesQuery) =
         OR ${invoices.ksef}->>'originalKsefNumber' IS NOT NULL))`,
 );
 
-const nonDomesticDecision = sql`EXISTS (SELECT 1 FROM ${orderVatDecisions}
+const outsideDomesticConsumerSales = sql<boolean>`EXISTS (SELECT 1 FROM ${orderVatDecisions}
   WHERE ${orderVatDecisions.tenantId} = ${orders.tenantId}
     AND ${orderVatDecisions.orderId} = ${orders.id}
-    AND NOT ${orderVatDecisions.domestic})`;
+    AND (NOT ${orderVatDecisions.domestic} OR ${orderVatDecisions.businessBuyer}))`;
 
 export const createConsumerSalesRepository = (db: Db): ConsumerSalesRepository => ({
-  listUninvoicedConsumers: async (tenantId, query) => (
-    await db.select().from(orders)
-      .where(and(uninvoicedConsumerOrders(tenantId, query), sql`NOT ${nonDomesticDecision}`))
-      .orderBy(asc(orders.createdAt), asc(orders.id))
-  ).map((row) => orderSchema.parse(normalizeOrderDates(row))),
-  listCrossBorderOrderIds: async (tenantId, query) => (
-    await db.select({ id: orders.id }).from(orders)
-      .where(and(uninvoicedConsumerOrders(tenantId, query), nonDomesticDecision))
-      .orderBy(asc(orders.createdAt), asc(orders.id))
-  ).map((row) => row.id),
+  listUninvoicedConsumerSales: async (tenantId, query) => {
+    const rows = await db.select({ order: getTableColumns(orders), excluded: outsideDomesticConsumerSales }).from(orders)
+      .where(uninvoicedConsumerOrders(tenantId, query))
+      .orderBy(asc(orders.createdAt), asc(orders.id));
+    return {
+      orders: rows.filter((row) => !row.excluded).map((row) => orderSchema.parse(normalizeOrderDates(row.order))),
+      crossBorderOrderIds: rows.filter((row) => row.excluded).map((row) => row.order.id),
+    };
+  },
 });

@@ -3,7 +3,7 @@ export const crossBorderEn = {
   intro: 'Decide VAT for buyers outside Poland and issue their invoices in the order currency through Direct KSeF.',
   enabled: 'Decide cross-border VAT for orders from buyers outside Poland',
   destinationTaxationChosen: 'Tax EU consumers in their own country from the first sale (taxation at destination chosen)',
-  destinationChoiceBinding: (date: string) => `The choice binds until ${date}: it cannot be withdrawn earlier.`,
+  destinationChoiceBinding: (date: string) => `The choice binds until ${date}: it cannot be withdrawn, and cross-border VAT cannot be switched off, earlier.`,
   ossRegistered: 'Registered for the EU One Stop Shop (OSS) scheme',
   courseSupply: 'Courses are sold as',
   courseSupplyOptions: {
@@ -25,7 +25,11 @@ export const crossBorderEn = {
   statuses: {
     decided: 'Decided automatically',
     manual: 'Needs manual handling: the invoice is not issued automatically',
-    pending: 'Waiting for the NBP exchange rate',
+    pending: 'Waiting before the VAT decision can be taken',
+  },
+  pendingReasons: {
+    exchange_rate_unavailable: 'The NBP exchange rate for this sale is not published yet.',
+    earlier_sale_pending: 'An earlier sale that counts toward the EU threshold is still waiting for its VAT decision.',
   },
   manualReasons: {
     order_lines_missing: 'The order has no line items to classify.',
@@ -43,6 +47,8 @@ export const crossBorderEn = {
     vat_number_not_tied_to_buyer: 'The VAT id is valid but registered to a different name.',
     tax_point_unclear: 'The order data does not establish the tax point (for example goods shipped before payment).',
     intra_community_supply: 'Intra-Community supply of goods (WDT) is invoiced manually.',
+    product_vat_rate_missing: 'The product VAT rate cannot be resolved from the product or the workspace invoicing settings.',
+    vies_request_date_mismatch: 'VIES confirmed the VAT id with a date other than the day of the check.',
   },
   manualLine: (line: number) => `line ${String(line)}`,
   buyerCountry: 'Buyer country',
@@ -55,7 +61,7 @@ export const crossBorderEn = {
   },
   viesReference: 'Consultation number',
   evidence: 'Location evidence',
-  evidenceKinds: { billing_address: 'Billing address', ip_address: 'IP address', payment_card: 'Payment card' },
+  evidenceKinds: { billing_address: 'Billing address', payment_card: 'Payment card', delivery_address: 'Delivery address' },
   rows: {
     D1: 'Domestic Polish VAT', E1: 'Polish VAT, EU consumer below the threshold', E2: 'Destination VAT (OSS), electronic service',
     E3: 'Polish VAT, EU distance sale of goods below the threshold', E4: 'Destination VAT (OSS), goods', E5: 'Destination VAT (OSS), virtual education',

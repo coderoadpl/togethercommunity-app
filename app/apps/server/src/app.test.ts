@@ -3741,8 +3741,8 @@ describe('KSeF invoice preview', () => {
     decisions.stored.set(euro.id, orderVatDecisionSchema.parse({
       orderId: euro.id, mode: 'test', status: 'manual', decidedAt: '2026-12-30T00:00:00.000Z', taxYear: 2026, taxPointDate: '2026-12-30',
       buyerCountry: 'DE', deliveryCountry: null, currency: 'EUR', exchangeRate: null, lines: [], thresholdNetPlnCents: null,
-      thresholdExceeded: false, destinationTaxation: false, destinationTaxationChosen: false,
-      vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null },
+      thresholdExceeded: false, destinationTaxation: false, settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true }, sellerVatExempt: false, pendingReason: null,
+      vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
       evidence: [], flags: [], manualReasons: [{ reason: 'tax_point_unclear', lineIndex: null, country: null }], legalBasis: [],
     }));
     const findByOrder = vi.fn(decisions.repository.findByOrder);

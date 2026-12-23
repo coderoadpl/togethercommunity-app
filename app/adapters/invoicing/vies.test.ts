@@ -16,7 +16,7 @@ describe('VIES consultation', () => {
     const vies = createVies(answering(200, { valid: true, requestDate: '2026-12-21T10:00:00Z', requestIdentifier: 'WAPIAAAAZ1x2y3', name: ' Example GmbH ' }, requests), clock);
 
     expect(await vies.checkVatNumber(query)).toStrictEqual({
-      status: 'valid', countryCode: 'DE', vatNumber: '123456789', name: 'Example GmbH', requestIdentifier: 'WAPIAAAAZ1x2y3', checkedAt: '2026-12-21T10:00:00.000Z',
+      status: 'valid', countryCode: 'DE', vatNumber: '123456789', name: 'Example GmbH', requestIdentifier: 'WAPIAAAAZ1x2y3', requestDate: '2026-12-21T10:00:00Z', checkedAt: '2026-12-21T10:00:00.000Z',
     });
     expect(requests[0]?.body).toBe('{"countryCode":"DE","vatNumber":"123456789","requesterMemberStateCode":"PL","requesterNumber":"5555555555"}');
   });
@@ -50,7 +50,7 @@ describe('VIES consultation', () => {
     ['no connection', async () => { throw new TypeError('fetch failed'); }],
   ] as const)('reports VIES as unavailable after %s', async (_name, fetchImpl) => {
     expect(await createVies(fetchImpl, clock).checkVatNumber(query)).toStrictEqual({
-      status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', name: null, requestIdentifier: null, checkedAt: '2026-12-21T10:00:00.000Z',
+      status: 'unavailable', countryCode: 'DE', vatNumber: '123456789', name: null, requestIdentifier: null, requestDate: null, checkedAt: '2026-12-21T10:00:00.000Z',
     });
   });
 

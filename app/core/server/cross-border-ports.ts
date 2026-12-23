@@ -38,7 +38,7 @@ export interface OrderVatDecisionLock {
 
 export interface OrderVatDecisionRepository {
   findByOrder(tenantId: string, orderId: string): Promise<OrderVatDecision | null>;
-  thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, excludeOrderId: string | null): Promise<OssThresholdTotals>;
+  thresholdTotals(tenantId: string, mode: 'live' | 'test', taxYear: number, orderId: string | null): Promise<OssThresholdTotals>;
   firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
   decide(
     tenantId: string,

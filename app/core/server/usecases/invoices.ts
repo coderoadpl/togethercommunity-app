@@ -41,6 +41,7 @@ import {
   type OrderListItem,
   type InvoicingSource,
   type Result,
+  viesBuyerVatId,
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
@@ -48,6 +49,7 @@ import {
   crossBorderSettingsOf,
   decideStoredOrderVat,
   isCrossBorderOrder,
+  needsVatDecision,
   previewOrderVat,
   storedDecisionGate,
   type CrossBorderVatDeps,
@@ -165,11 +167,6 @@ const crossBorderPositions = (order: OrderListItem, decision: OrderVatDecision, 
       treatment: line.treatment,
     };
   });
-
-const viesBuyerVatId = ({ status, vies }: OrderVatDecision) =>
-  status === 'decided' && vies.status === 'valid' && vies.countryCode !== null && vies.vatNumber !== null
-    ? { prefix: vies.countryCode, number: vies.vatNumber }
-    : null;
 
 const assembledPositions = (
   order: OrderListItem,
@@ -431,8 +428,15 @@ const crossBorderContext = async (
   tenantId: string,
   order: OrderListItem,
   crossBorder: InvoiceCrossBorderDeps | null,
+): Promise<CrossBorderContext | null> =>
+  isCrossBorderOrder(order) ? vatDecisionContext(tenantId, order, crossBorder) : null;
+
+const vatDecisionContext = async (
+  tenantId: string,
+  order: OrderListItem,
+  crossBorder: InvoiceCrossBorderDeps | null,
 ): Promise<CrossBorderContext | null> => {
-  if (crossBorder === null || !isCrossBorderOrder(order)) return null;
+  if (crossBorder === null || !needsVatDecision(order)) return null;
   const settings = crossBorderSettingsOf(await crossBorder.settings.findSettings(tenantId));
   if (settings.enabled) return { settings, deps: crossBorder };
   return await crossBorder.decisions.findByOrder(tenantId, order.id) === null ? null : { settings, deps: crossBorder };
@@ -644,13 +648,12 @@ const crossBorderDecisionInput = (
   effective: EffectiveInvoicing,
 ) => {
   const vat = resolveOrderVat(order, effective.settings);
-  if (!vat.ok) return null;
   const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
   return {
     tenantId,
     order,
     settings: context.settings,
-    fallbackVat: vat.treatment,
+    fallbackVat: vat.ok ? vat.treatment : null,
     sellerVatExempt: effective.settings?.invoiceVatMode === 'exempt',
     requesterNip: credentials.ok ? credentials.value.contextNip : null,
   };
@@ -662,10 +665,9 @@ export const recordCrossBorderDecision = async (
   deps: Pick<InvoiceDeps, 'crossBorder' | 'configSources' | 'secretCrypto' | 'clock'>,
   prefetched?: EffectiveInvoicing,
 ): Promise<Result<OrderVatDecision | null, AppError>> => {
-  const context = await crossBorderContext(tenantId, order, deps.crossBorder);
+  const context = await vatDecisionContext(tenantId, order, deps.crossBorder);
   if (context === null) return ok(null);
   const input = crossBorderDecisionInput(tenantId, order, context, deps, prefetched ?? await readEffectiveInvoicing(deps, tenantId));
-  if (input === null) return ok(null);
   return decideStoredOrderVat(input, { ...context.deps, clock: deps.clock });
 };
 
@@ -700,6 +702,8 @@ const issue = async (
     if (await crossBorderContext(tenantId, order, deps.crossBorder) !== null) {
       return err(validation('Cross-border and foreign-currency invoices are issued only through Direct KSeF'));
     }
+    const decided = await decidedForIssue(tenantId, order, deps, effective);
+    if (!decided.ok) return decided;
     return issueIfirma(tenantId, order, deps, effective);
   }
   const configuration = prepareKsefInvoice(tenantId, order, deps, effective);

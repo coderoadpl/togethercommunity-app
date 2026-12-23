@@ -1,18 +1,25 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Identity } from '#core/domain/index.js';
+import type { ConsumerSalesQuery, Identity, Order } from '#core/domain/index.js';
+import type { ConsumerSalesRepository } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import { registerConsumerSalesRoutes } from './consumer-sales-routes.js';
 
 const identity: Identity = { userId: 'staff', email: 'staff@example.org', name: 'Staff', emailVerified: true, image: null, tenantAccess: 'staff', tenantId: 'workspace', tenantSlug: 'workspace', tenantName: 'Workspace', staffRole: 'owner', memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false };
 const query = { from: '2026-09-01', to: '2026-09-30' };
+const consumerSalesOf = (
+  list: (tenantId: string, query: ConsumerSalesQuery) => Promise<Order[]>,
+  crossBorderOrderIds: string[] = [],
+): ConsumerSalesRepository => ({
+  listUninvoicedConsumerSales: async (tenantId, salesQuery) => ({ orders: await list(tenantId, salesQuery), crossBorderOrderIds }),
+});
 const harness = (actor = identity) => {
   const app = new Hono<AppVars>();
-  const listUninvoicedConsumers = vi.fn(async () => []);
+  const listUninvoicedConsumers = vi.fn(async (): Promise<Order[]> => []);
   app.use('*', async (c, next) => { c.set('identity', actor); await next(); });
-  registerConsumerSalesRoutes(app, { consumerSales: { listCrossBorderOrderIds: async () => [], listUninvoicedConsumers } });
+  registerConsumerSalesRoutes(app, { consumerSales: consumerSalesOf(listUninvoicedConsumers) });
   return { app, listUninvoicedConsumers };
 };
 

@@ -40,8 +40,7 @@ export const summarizeUninvoicedConsumerSales = async (
   if (!tenant.ok) return tenant;
   const parsed = consumerSalesQuerySchema.safeParse(query);
   if (!parsed.success) return err(validation('Invalid consumer sales date range', parsed.error.flatten()));
-  const selected = await deps.consumerSales.listUninvoicedConsumers(tenant.value, parsed.data);
-  const crossBorderOrderIds = await deps.consumerSales.listCrossBorderOrderIds(tenant.value, parsed.data);
+  const { orders: selected, crossBorderOrderIds } = await deps.consumerSales.listUninvoicedConsumerSales(tenant.value, parsed.data);
   const incomplete = selected.filter((order) => !order.lines?.length || order.lines.some((line) => line.vatRate === null));
   if (incomplete.length > 0) return err(validation('Orders have missing stored VAT rates or lines', { orderIds: incomplete.map((order) => order.id) }));
   const unallocatable = selected.filter((order) => order.amountCents > 0 && order.lines?.every((line) => line.grossCents === 0));

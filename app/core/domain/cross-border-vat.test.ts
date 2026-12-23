@@ -114,9 +114,9 @@ describe('destination rates', () => {
   });
 });
 
-const noVies: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, checkedAt: null };
+const noVies: ViesConsultation = { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null };
 const vies = (over: Partial<ViesConsultation>): ViesConsultation => ({
-  ...noVies, countryCode: 'DE', vatNumber: '123456789', requestIdentifier: 'WAPIAAAA', checkedAt: '2026-03-01T10:00:00.000Z', ...over,
+  ...noVies, countryCode: 'DE', vatNumber: '123456789', requestIdentifier: 'WAPIAAAA', requestDate: '2026-03-01+01:00', checkedAt: '2026-03-01T10:00:00.000Z', ...over,
 });
 
 const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
@@ -193,7 +193,7 @@ describe('OSS threshold', () => {
 
   it('waits for pending sales before deciding a sale that counts toward an open threshold', () => {
     expect(order({ threshold: threshold({ pendingOrders: 1 }) })).toEqual({ status: 'blocked' });
-    expect(order({ threshold: threshold({ pendingOrders: 1, previousYearExceeded: true }) })).toMatchObject({ status: 'decided' });
+    expect(order({ threshold: threshold({ pendingOrders: 1, previousYearExceeded: true }) })).toEqual({ status: 'blocked' });
     expect(order({ buyerCountry: 'US', cardCountry: 'US', threshold: threshold({ pendingOrders: 1 }) })).toMatchObject({ status: 'decided' });
   });
 
@@ -336,5 +336,6 @@ describe('location evidence', () => {
 describe('destination taxation choice', () => {
   it('binds for two years from the first covered sale', () => {
     expect(destinationChoiceBindingEnds('2026-03-15')).toBe('2028-03-15');
+    expect(destinationChoiceBindingEnds('2028-02-29')).toBe('2030-03-01');
   });
 });

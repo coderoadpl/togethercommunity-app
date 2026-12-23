@@ -1,6 +1,6 @@
 {
-  "hash": "ba5c3557d649d82ff1b02c8a292982bb91381370706264e697270281598a9233",
-  "shortId": "ba5c3557d649",
+  "hash": "0ac1273a94ee673cf5a6288766a5f7efcc60dbc11ec54055bb7a3ab9e4b15256",
+  "shortId": "0ac1273a94ee",
   "schema": {
     "constraints": [
       {
@@ -4013,7 +4013,7 @@
         "table": "order_staff_refunds"
       },
       {
-        "definition": "CREATE INDEX order_vat_decisions_tenant_mode_year_idx ON order_vat_decisions USING btree (tenant_id, mode, tax_year)",
+        "definition": "CREATE INDEX order_vat_decisions_tenant_mode_year_idx ON order_vat_decisions USING btree (tenant_id, mode, tax_year, sequence)",
         "name": "order_vat_decisions_tenant_mode_year_idx",
         "table": "order_vat_decisions"
       },
@@ -11328,6 +11328,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "business_buyer",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "decided_at",
             "notNull": true,
             "type": "timestamp with time zone"
@@ -11394,6 +11402,14 @@
             "identity": "",
             "name": "threshold_net_pln_cents",
             "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "a",
+            "name": "sequence",
+            "notNull": true,
             "type": "bigint"
           }
         ],

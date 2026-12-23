@@ -19,6 +19,9 @@ export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
     <Stack useFlexGap spacing="0.35rem" data-testid="order-vat-decision">
       <Typography variant="subtitle1" component="h3">{copy.decisionHeading}</Typography>
       <Alert severity={value.status === 'decided' ? 'info' : 'warning'} data-testid="vat-decision-status">{copy.statuses[value.status]}</Alert>
+      {value.pendingReason === null ? null : (
+        <Alert severity="warning" data-testid={`vat-pending-${value.pendingReason}`}>{copy.pendingReasons[value.pendingReason]}</Alert>
+      )}
       {value.manualReasons.map((item) => (
         <Alert key={`${item.reason}-${String(item.lineIndex)}`} severity="warning" data-testid={`vat-manual-${item.reason}`}>
           {copy.manualReasons[item.reason]}

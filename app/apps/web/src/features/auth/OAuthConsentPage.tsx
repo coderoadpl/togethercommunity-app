@@ -35,7 +35,8 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
   const oauth = useOAuthTranslations();
   const cache = useQueryClient();
   const request = useQuery({ ...actions.signInClients.consent(id), retry: false, gcTime: 0, refetchOnWindowFocus: false });
-  const [stepUp, setStepUp] = useState<OAuth2ConsentDecision | null>(null);
+  const [stepUp, setStepUp] = useState(false);
+  const [verified, setVerified] = useState(false);
   const [restart, setRestart] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const decide = useMutation({ ...actions.signInClients.decide, gcTime: 0 });
@@ -55,7 +56,7 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
         if (returnToClient && redirectTo !== null) leave(redirectTo);
         else if (requiresRecentAuthentication(error)) {
           if (retried || returnToClient) setRestart(true);
-          else setStepUp(decision);
+          else setStepUp(true);
         } else if (['not_found', 'unauthorized'].includes(errorCodeOf(error) ?? '')) {
           setRestart(true);
         }
@@ -102,16 +103,20 @@ const ConsentRequest = ({ id, navigate }: { id: string; navigate: (url: string) 
   if (redirectTo !== null) return <OAuthErrorView code="access_denied" redirectTo={redirectTo} />;
   return (
     <>
-      <OAuthConsentView request={request.data} busy={decide.isPending || signOut.isPending || leaving || stepUp !== null}
+      <OAuthConsentView request={request.data} busy={decide.isPending || signOut.isPending || leaving || stepUp}
         failed={decide.isError && !requiresRecentAuthentication(decide.error) || signOut.isError}
-        onDecision={submit} onSwitch={switchAccount} />
-      {stepUp === null ? null : <RecentAuthenticationDialog expectedEmail={request.data.email} onClose={() => setStepUp(null)}
-        onSignInAgain={() => { setStepUp(null); switchAccount(); }}
+        confirmed={verified && decide.isIdle}
+        onDecision={(decision) => submit(decision, { retried: verified })} onSwitch={switchAccount} />
+      {stepUp ? <RecentAuthenticationDialog expectedEmail={request.data.email} onClose={() => setStepUp(false)}
+        onSignInAgain={() => { setStepUp(false); switchAccount(); }}
         onVerified={(session) => {
-          setStepUp(null);
+          setStepUp(false);
           if (session === 'new-session') setRestart(true);
-          else submit(stepUp, { retried: true });
-        }} />}
+          else {
+            decide.reset();
+            setVerified(true);
+          }
+        }} /> : null}
     </>
   );
 };

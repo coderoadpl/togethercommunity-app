@@ -22,6 +22,7 @@ export const oauthEn: OAuthMessages = {
   restart: 'Restart sign-in',
   reauthTitle: 'Confirm it’s you',
   reauthDescription: 'For your security, confirm your identity before continuing.',
+  identityConfirmed: 'Your identity is confirmed. Choose Allow or Deny again to continue.',
   verify: 'Confirm identity',
   password: 'Current password',
   totp: 'Code from your authenticator app',

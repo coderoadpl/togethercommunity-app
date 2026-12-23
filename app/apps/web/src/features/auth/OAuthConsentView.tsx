@@ -8,10 +8,11 @@ import { CardTitle } from '../../theme.js';
 
 type ConsentDisplay = Pick<OAuth2ConsentRequest, 'clientName' | 'redirectHost' | 'workspaceName' | 'email' | 'scopes'>;
 
-export const OAuthConsentView = ({ request, busy = false, failed = false, onDecision, onSwitch }: {
+export const OAuthConsentView = ({ request, busy = false, failed = false, confirmed = false, onDecision, onSwitch }: {
   request: ConsentDisplay;
   busy?: boolean;
   failed?: boolean;
+  confirmed?: boolean;
   onDecision: (decision: OAuth2ConsentDecision) => void;
   onSwitch: () => void;
 }) => {
@@ -42,6 +43,7 @@ export const OAuthConsentView = ({ request, busy = false, failed = false, onDeci
           <Button disabled={busy} onClick={onSwitch} sx={{ mt: 0.5 }}>{oauth.switchAccount}</Button>
         </Box>
         {failed ? <Alert severity="error">{oauth.actionFailed}</Alert> : null}
+        {confirmed ? <Alert severity="info">{oauth.identityConfirmed}</Alert> : null}
         <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
           <Button disabled={busy} variant="outlined" onClick={() => onDecision('deny')}>{oauth.deny}</Button>
           <Button disabled={busy} variant="contained" onClick={() => onDecision('allow')}>{oauth.allow}</Button>

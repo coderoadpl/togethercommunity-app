@@ -62,7 +62,12 @@ it('omits profile and email disclosures not requested and only posts the choice'
   expect(choices).toEqual([{ decision: 'deny' }]);
 });
 
-it('retries the same choice after password proof for a non-MFA account', async () => {
+const verifyWithPassword = async () => {
+  await userEvent.type(await screen.findByLabelText(oauthEn.password), 'password-for-test');
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.verify }));
+};
+
+it('waits for a new click after password proof for a non-MFA account', async () => {
   serveConsent();
   serveAccount(false);
   const posts: unknown[] = [];
@@ -73,10 +78,34 @@ it('retries the same choice after password proof for a non-MFA account', async (
   }));
   renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
   await userEvent.click(await screen.findByRole('button', { name: oauthEn.allow }));
-  await userEvent.type(await screen.findByLabelText(oauthEn.password), 'password-for-test');
-  await userEvent.click(screen.getByRole('button', { name: oauthEn.verify }));
-  expect(await screen.findByText(oauthEn.actionFailed)).toBeVisible();
+  await verifyWithPassword();
+  expect(await screen.findByText(oauthEn.identityConfirmed)).toBeVisible();
   expect(verify).toHaveBeenCalledWith({ password: 'password-for-test' }, expect.anything());
+  expect(screen.queryByLabelText(oauthEn.password)).toBeNull();
+  expect(screen.getByRole('button', { name: oauthEn.allow })).toBeEnabled();
+  expect(screen.getByRole('button', { name: oauthEn.deny })).toBeEnabled();
+  expect(posts).toEqual([{ decision: 'allow' }]);
+
+  await userEvent.click(screen.getByRole('button', { name: oauthEn.deny }));
+  expect(await screen.findByText(oauthEn.actionFailed)).toBeVisible();
+  expect(posts).toEqual([{ decision: 'allow' }, { decision: 'deny' }]);
+});
+
+it('restarts when the click after password proof still needs recent authentication', async () => {
+  serveConsent();
+  serveAccount(false);
+  const posts: unknown[] = [];
+  vi.spyOn(actions.verifyPassword, 'mutationFn').mockResolvedValue(undefined);
+  server.use(http.post(`${endpoint}/decision`, async ({ request }) => {
+    posts.push(await request.json());
+    return needsStepUp();
+  }));
+  renderRoute(OAuthConsentPage, `${consent}?request=${id}`);
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.allow }));
+  await verifyWithPassword();
+  await userEvent.click(await screen.findByRole('button', { name: oauthEn.allow }));
+  expect(await screen.findByRole('link', { name: oauthEn.restart })).toHaveAttribute('href', restartTo);
+  expect(screen.queryByLabelText(oauthEn.password)).toBeNull();
   expect(posts).toEqual([{ decision: 'allow' }, { decision: 'allow' }]);
 });
 

@@ -83,6 +83,7 @@ export interface OAuthMessages {
   restart: string;
   reauthTitle: string;
   reauthDescription: string;
+  identityConfirmed: string;
   verify: string;
   password: string;
   totp: string;

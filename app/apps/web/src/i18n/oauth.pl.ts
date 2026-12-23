@@ -22,6 +22,7 @@ export const oauthPl: OAuthMessages = {
   restart: 'Rozpocznij logowanie od nowa',
   reauthTitle: 'Potwierdź swoją tożsamość',
   reauthDescription: 'Dla bezpieczeństwa potwierdź swoją tożsamość, zanim przejdziesz dalej.',
+  identityConfirmed: 'Twoja tożsamość została potwierdzona. Wybierz ponownie Zezwól albo Odmów, aby kontynuować.',
   verify: 'Potwierdź tożsamość',
   password: 'Aktualne hasło',
   totp: 'Kod z aplikacji uwierzytelniającej',

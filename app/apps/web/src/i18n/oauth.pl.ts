@@ -51,7 +51,7 @@ export const oauthPl: OAuthMessages = {
   attest: 'Poświadcz domenę',
   attestReason: 'Uzasadnienie poświadczenia',
   attestDescription: 'Poświadcz domenę tylko wtedy, gdy możesz potwierdzić kontrolę nad nią, a nie można dodać rekordu TXT. Wpisz identyfikator od właściciela obszaru roboczego. Zatwierdzenie to osobny krok.',
-  approveDescription: 'Aplikacja będzie mogła poprosić członków obszaru roboczego o logowanie i zgodę na udostępnienie danych.',
+  approveDescription: 'Aplikacja będzie mogła poprosić uczestników obszaru roboczego o logowanie i zgodę na udostępnienie danych.',
   rejectDescription: 'Dowód kontroli nad domeną zostanie usunięty. Aplikacja pozostanie nieaktywna, a właściciel musi ponownie potwierdzić domenę.',
   selfApprovalForbidden: 'Tę aplikację musi zatwierdzić operator platformy, który nie należy do tego obszaru roboczego.',
   attestationDisabled: 'Poświadczenie operatora jest wyłączone w tym środowisku. Skorzystaj z weryfikacji DNS.',

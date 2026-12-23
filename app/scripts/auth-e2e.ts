@@ -6,7 +6,7 @@ import { oauthEn } from '../apps/web/src/i18n/oauth.en.js';
 
 import { generate } from 'otplib';
 import pg from 'pg';
-import { chromium, type Browser, type BrowserContext, type Page, type Response, type Route } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Page, type Request, type Response, type Route } from 'playwright-core';
 import { z } from 'zod';
 
 import { AUTH_POLICY, BETTER_AUTH_SIGN_OUT_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
@@ -527,17 +527,33 @@ const expectRecentAuthentication = async (context: BrowserContext, origin: strin
   assert(cookie.expires > Date.now() / 1000 && cookie.expires <= Date.now() / 1000 + 901,
     'Recent authentication cookie lifetime exceeded 15 minutes');
 };
-const completePasswordStepUp = async (page: Page, decision: Promise<Response>, password: string): Promise<void> => {
+const NO_AUTOMATIC_DECISION_WINDOW_MS = 1500;
+const isConsentDecision = (request: Request, decisionPath: string): boolean =>
+  new URL(request.url()).pathname === decisionPath && request.method() === 'POST';
+const completePasswordStepUp = async (page: Page, decision: Promise<Response>, decisionPath: string, password: string): Promise<void> => {
   const refused = await decision;
   assert(refused.status() === 409 && z.object({ error: z.literal('reauthentication_required') }).safeParse(await refused.json()).success,
     'Consent without recent authentication was not refused with reauthentication_required');
   const dialog = page.getByRole('dialog', { name: oauthEn.reauthTitle });
   await dialog.waitFor({ state: 'visible', timeout: 15000 });
   await dialog.getByLabel(oauthEn.password).fill(password);
-  const verified = authResponse(page, '/verify-password');
-  await dialog.getByRole('button', { name: oauthEn.verify, exact: true }).click();
-  assert((await verified).status() === 200, 'Password step-up was not accepted');
-  await expectRecentAuthentication(page.context(), new URL(page.url()).origin);
+  const decisionsAfterProof: Request[] = [];
+  const recordDecision = (request: Request): void => {
+    if (isConsentDecision(request, decisionPath)) decisionsAfterProof.push(request);
+  };
+  page.on('request', recordDecision);
+  try {
+    const verified = authResponse(page, '/verify-password');
+    await dialog.getByRole('button', { name: oauthEn.verify, exact: true }).click();
+    assert((await verified).status() === 200, 'Password step-up was not accepted');
+    await expectRecentAuthentication(page.context(), new URL(page.url()).origin);
+    await page.waitForTimeout(NO_AUTOMATIC_DECISION_WINDOW_MS);
+  } finally {
+    page.off('request', recordDecision);
+  }
+  assert(new URL(page.url()).pathname === '/oauth/consent' && decisionsAfterProof.length === 0,
+    'Consent was sent after password proof without a new click');
+  await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
 };
 const completeOidcConsent = async (page: Page, authorizationUrl: string, stepUpPassword?: string): Promise<void> => {
   await page.context().route('https://client.example/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Example client</title>' }));
@@ -547,11 +563,9 @@ const completeOidcConsent = async (page: Page, authorizationUrl: string, stepUpP
   const stateResponse = await page.context().request.get(`${returnTarget.origin}/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}`);
   assert(stateResponse.ok(), 'Browser consent request was not readable');
   const decisionPath = `/api/oauth2/consent-requests/${returnTarget.searchParams.get('request')}/decision`;
-  const decision = page.waitForResponse(
-    (response) => new URL(response.url()).pathname === decisionPath && response.request().method() === 'POST', { timeout: 15000 },
-  );
+  const decision = page.waitForResponse((response) => isConsentDecision(response.request(), decisionPath), { timeout: 15000 });
   await page.getByRole('button', { name: oauthEn.allow, exact: true }).click();
-  if (stepUpPassword !== undefined) await completePasswordStepUp(page, decision, stepUpPassword);
+  if (stepUpPassword !== undefined) await completePasswordStepUp(page, decision, decisionPath, stepUpPassword);
   await page.waitForURL((url) => url.origin === 'https://client.example', { timeout: 15000 });
   const callback = new URL(page.url());
   assert(callback.pathname === '/callback' && /^tc_ac_[A-Za-z0-9_-]{43}$/u.test(callback.searchParams.get('code') ?? '')

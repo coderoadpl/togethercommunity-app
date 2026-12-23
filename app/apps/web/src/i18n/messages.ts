@@ -380,6 +380,7 @@ export interface Messages {
     };
     home: string;
     reload: string;
+    sectionLoadFailed: string;
     cancel: string;
     remove: string;
     save: string;

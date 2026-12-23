@@ -26,6 +26,7 @@ export const crossBorderPl: Copy<typeof crossBorderEn> = {
   manual: (count: number) => `Zamówienia wymagające ręcznej obsługi VAT: ${String(count)}. Ich kwoty są wliczane, gdy są znane.`,
   counterUnavailable: 'Nie udało się wczytać licznika limitu.',
   decisionHeading: 'VAT transgraniczny',
+  decisionUnavailable: 'Nie udało się wczytać decyzji VAT.',
   statuses: {
     decided: 'Ustalony automatycznie',
     manual: 'Wymaga ręcznej obsługi: faktura nie zostanie wystawiona automatycznie',

@@ -344,6 +344,7 @@ export const pl: Messages = {
     },
     home: 'Start',
     reload: 'Odśwież',
+    sectionLoadFailed: 'Nie udało się wczytać tej sekcji.',
     cancel: 'Anuluj',
     remove: 'Usuń',
     save: 'Zapisz',

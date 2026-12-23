@@ -338,6 +338,7 @@ export const en: Messages = {
     },
     home: 'Home',
     reload: 'Reload',
+    sectionLoadFailed: 'This section could not be loaded.',
     cancel: 'Cancel',
     remove: 'Remove',
     save: 'Save',

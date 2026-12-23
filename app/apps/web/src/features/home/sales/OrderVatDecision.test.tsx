@@ -30,6 +30,12 @@ const manual = {
 };
 
 describe('order VAT decision summary', () => {
+  it('shows an error in place of a decision that cannot be loaded', async () => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'Unavailable' } }, { status: 500 })));
+    renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
+    expect(await screen.findByTestId('vat-decision-unavailable')).toHaveTextContent(copy.decisionUnavailable);
+  });
+
   it('shows the decision row, VIES status and staff-visible flags of an automatic decision', async () => {
     server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: decided })));
     renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);

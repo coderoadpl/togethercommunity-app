@@ -12,6 +12,7 @@ export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
   const copy = useCrossBorderCopy();
   const { language } = useLanguage();
   const decision = useQuery(actions.orderVatDecision(orderId));
+  if (decision.isError) return <Alert severity="error" data-testid="vat-decision-unavailable">{copy.decisionUnavailable}</Alert>;
   if (decision.data == null) return null;
   const value = decision.data;
   const thresholdValue = value.thresholdNetPlnCents === null ? null : formatPrice(value.thresholdNetPlnCents, 'PLN', language);

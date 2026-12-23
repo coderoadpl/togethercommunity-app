@@ -22,6 +22,7 @@ export const crossBorderEn = {
   manual: (count: number) => `${String(count)} order(s) need manual VAT handling. Their amounts are counted where known.`,
   counterUnavailable: 'The threshold counter could not be loaded.',
   decisionHeading: 'Cross-border VAT',
+  decisionUnavailable: 'The VAT decision could not be loaded.',
   statuses: {
     decided: 'Decided automatically',
     manual: 'Needs manual handling: the invoice is not issued automatically',

@@ -416,6 +416,30 @@ describe('refund follow-through for transferred access', () => {
     expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'test', at: SOON, keep: 0 })).toBe(0);
     expect(await refunds.revokeTransferredAccess(TENANT, { originMemberId: tia.memberId, productId: 'course', mode: 'live', at: SOON, keep: 0 })).toBe(0);
   });
+
+  it('leaves grants of another workspace with the same origin member and product untouched', async () => {
+    const yara = await seedMember('yara');
+    await seedMember('yara', { tenantId: NEIGHBOUR });
+    const zed = await seedMember('zed');
+    const zoe = await seedMember('zoe', { tenantId: NEIGHBOUR });
+    const moved = (tenantId: string, memberId: string) => ({
+      id: 'grant-moved-from-yara', tenantId, memberId, productId: 'course', mode: 'live' as const, source: 'manual' as const,
+      startsAt: PAST, expiresAt: null, transferredFromMemberId: yara.memberId, createdAt: PAST,
+    });
+    await database.db.insert(dbSchema.productGrants).values([moved(TENANT, zed.memberId), moved(NEIGHBOUR, zoe.memberId)]);
+
+    expect(await createPaymentRefundRepository(database.db)
+      .revokeTransferredAccess(TENANT, { originMemberId: yara.memberId, productId: 'course', mode: 'live', at: SOON, keep: 0 })).toBe(1);
+
+    expect(await database.db
+      .select({ tenantId: dbSchema.productGrants.tenantId, expiresAt: dbSchema.productGrants.expiresAt, origin: dbSchema.productGrants.transferredFromMemberId })
+      .from(dbSchema.productGrants)
+      .where(eq(dbSchema.productGrants.id, 'grant-moved-from-yara'))
+      .orderBy(dbSchema.productGrants.tenantId)).toEqual([
+      { tenantId: TENANT, expiresAt: SOON, origin: yara.memberId },
+      { tenantId: NEIGHBOUR, expiresAt: null, origin: yara.memberId },
+    ]);
+  });
 });
 
 describe('own acquisition after a transfer', () => {

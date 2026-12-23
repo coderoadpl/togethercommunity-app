@@ -8,6 +8,8 @@ describe('storefront setting input', () => {
     ['https://shop.example.com', 'https://shop.example.com'],
     ['  https://Shop.Example.com/  ', 'https://shop.example.com'],
     ['https://xn--sklep-6ya.example.com', 'https://xn--sklep-6ya.example.com'],
+    ['https://shop123.example.com', 'https://shop123.example.com'],
+    ['https://123shop.example', 'https://123shop.example'],
   ])('accepts the external address %s as %s', (externalOrigin, expected) => {
     expect(storefrontSettingInputSchema.parse({ mode: 'external', externalOrigin })).toEqual({ mode: 'external', externalOrigin: expected });
   });
@@ -29,6 +31,11 @@ describe('storefront setting input', () => {
     ['a trailing dot', 'https://shop.example.com.'],
     ['an IPv4 address', 'https://203.0.113.10'],
     ['an IPv6 address', 'https://[2001:db8::1]'],
+    ['an IPv4 address in dotted form', 'https://1.2.3.4'],
+    ['an IPv4 address as one number', 'https://2130706433'],
+    ['an IPv4 address with a hexadecimal part', 'https://0x7f.1'],
+    ['the IPv6 loopback address', 'https://[::1]'],
+    ['a name whose last label is numeric', 'https://shop.example.123'],
     ['a single-label host', 'https://intranet'],
     ['localhost', 'https://localhost'],
     ['a localhost subdomain', 'https://acme.localhost'],

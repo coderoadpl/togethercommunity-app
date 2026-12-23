@@ -107,12 +107,14 @@ it leaves the stored value.
 The external address is an exact `https://host` origin. The request is a
 `validation` error (400) and nothing is written when the address has a path,
 query, fragment, user name, password, wildcard or any written port, `:443`
-included, when its host is an IP literal, a single label or a local name
-(`localhost`, `.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`),
-when it is the
-platform's base domain, one of its subdomains or the application host, or when
-the host is a custom domain of another workspace, verified or not. A trailing
-`/` is removed and the host is stored in lower case.
+included; when its host is an IP address, or a name whose last label is all
+digits (such as `shop.example.123`), which URL parsers read as an IP address
+and is refused with them; when its host is a single label or a local name
+(`localhost`, `.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`);
+when it is the platform's base domain, one of its subdomains or the
+application host; or when the host is a custom domain of another workspace,
+verified or not. A trailing `/` is removed and the host is stored in lower
+case.
 
 Implicit return origins: besides the listed `checkoutReturnOrigins`, a checkout
 `returnUrl` or `cancelUrl`, the hosted forms' `?return=` parameter and

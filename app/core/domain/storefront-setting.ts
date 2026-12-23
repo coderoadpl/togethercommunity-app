@@ -19,8 +19,10 @@ const LOCAL_SUFFIXES = ['localhost', 'local', 'localdomain', 'internal', 'lan', 
 const isLocalHostname = (hostname: string): boolean =>
   LOCAL_SUFFIXES.some((suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`));
 
-const isIpLiteral = (hostname: string): boolean =>
-  hostname.startsWith('[') || /^\d+$/u.test(hostname.slice(hostname.lastIndexOf('.') + 1));
+const lastLabelOf = (hostname: string): string => hostname.slice(hostname.lastIndexOf('.') + 1);
+
+const isHostReadAsIpAddress = (hostname: string): boolean =>
+  hostname.startsWith('[') || /^\d+$/u.test(lastLabelOf(hostname));
 
 const writtenAuthorityOf = (value: string): string =>
   /^[a-z][a-z\d+.-]*:[/\\]{2}([^/\\?#]*)/iu.exec(value.trim())?.[1] ?? '';
@@ -36,7 +38,7 @@ export const normalizeStorefrontExternalOrigin = (value: string): string | null 
   const origin = normalizeCheckoutReturnOrigin(value);
   if (origin === null) return null;
   const url = new URL(origin);
-  if (url.port !== '' || isIpLiteral(url.hostname) || isLocalHostname(url.hostname)) return null;
+  if (url.port !== '' || isHostReadAsIpAddress(url.hostname) || isLocalHostname(url.hostname)) return null;
   return url.hostname.includes('.') ? origin : null;
 };
 

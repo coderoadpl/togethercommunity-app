@@ -577,9 +577,11 @@ Changing the e-mail re-points the membership. In one transaction, under the
 workspace's member lock, it locks the member row, finds or creates the account
 of the new address and moves the member's `user_id` and address to it. Data
 keyed by the member moves with it to the account of the new address: orders,
-invoices and billing snapshots, grants, course progress and the member
+invoices and billing snapshots, grants, member subscriptions, coupon
+redemptions, member events, download copies, course progress and the member
 profile. Data keyed by the account stays with the old account: posts, direct
-messages, notifications, blocks and reports, and consents. Re-pointing
+messages, notifications, blocks and reports, and consents. Marketing consents
+are read by e-mail address and stay with the old address. Re-pointing
 `user_id` fires the membership trigger, which deletes the member's sign-in
 proofs and rotates the membership's sign-in incarnation. The old account's
 sessions, passkeys and second factor are unchanged, and it keeps its other
@@ -632,11 +634,14 @@ payment remains. So A keeps the access a remaining
 order pays for, and when A holds no grant of their own, a moved grant covered
 by a remaining order stays where it is. Grants of other products and grants
 that were never transferred away from A are not counted or touched.
-Transfers within a workspace are serialized by a workspace lock and lock the
-moved grant rows; a refund that runs first leaves less to move, and a refund
-that runs after a transfer finds the moved rows by their provenance and
-re-reads them until no more than the funded number remains, so in either
-order the access left behind never outnumbers A's remaining payments.
+A transfer never records its receiver as the origin: a grant that returns
+to the member it was first moved away from holds no origin again, and the
+refund never counts a grant held by A as moved away from A. Refunds and
+transfers in a workspace take the same per-workspace transaction lock, so they
+are fully serialized: each one sees every grant the other committed. A refund
+locks the moved rows it counts and re-reads them until no more than the
+funded number remains; a re-read that still finds a grant it already revoked
+fails the payment transaction instead of retrying.
 
 Access a member obtains on their own is never revoked by a refund of another
 member's order. Only the transfer records the member a grant came from; every
@@ -656,7 +661,10 @@ source and records only the member it came from, not how that member got it,
 so a refund counts a moved grant as access A's payments fund even when it was
 a manual grant or an import of A before the transfer: when A later buys the
 product and that order is refunded with no other payment left, the moved
-grant is revoked as well.
+grant is revoked as well. The other way round, a grant B received from A
+counts as B's own access in the refund rule for B's orders, because B holds
+it in their one row: when B moves it on to C and a refund of B's own order
+for the product leaves B no payment, the access moved on to C ends too.
 
 Both actions share the lock order of the self-service address change: the
 workspace lock, then member rows, then an account row, and neither locks a

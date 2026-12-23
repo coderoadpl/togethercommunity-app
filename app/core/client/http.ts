@@ -669,14 +669,14 @@ export const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean; unenveloped?: UnenvelopedJson<z.output<S>> },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean; refuseRedirect?: boolean; unenveloped?: UnenvelopedJson<z.output<S>> },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
   let redirectRefused = typeof options.refuseRedirects === 'object'
     ? `${options.refuseRedirects.label} request to ${path} refused a redirect`
     : options.refuseRedirects === true ? REDIRECT_REFUSED : null;
-  if (raw?.unenveloped !== undefined) redirectRefused = REDIRECT_REFUSED;
+  if (raw?.unenveloped !== undefined || raw?.refuseRedirect === true) redirectRefused = REDIRECT_REFUSED;
   let response: Response;
   try {
     const headers: Record<string, string> = {

@@ -10,7 +10,7 @@ import { ok, type AppError, type Result } from '#core/domain/index.js';
 
 import { ApiError, apiFailureSource, createApiClient, unwrap } from './http.js';
 import { publicParcelLockerQuery } from './queries.js';
-import { createSignInClientApi } from './sign-in-clients.js';
+import { createSignInClientApi, type SignInClientApi } from './sign-in-clients.js';
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -37,6 +37,32 @@ describe('createApiClient', () => {
     await expect(client.getOAuth2ConsentRequest(id)).resolves.toEqual(ok(request));
     await expect(client.decideOAuth2Consent({ id, decision: 'deny' })).resolves.toEqual(ok(decision));
   });
+
+  const signInClientCommands = [
+    ['requestSignInClientActivation', (client: SignInClientApi) => client.requestSignInClientActivation('client-1')],
+    ['checkSignInClientActivation', (client: SignInClientApi) => client.checkSignInClientActivation('client-1')],
+    ['approvePlatformSignInClient', (client: SignInClientApi) => client.approvePlatformSignInClient('client-1')],
+    ['rejectPlatformSignInClient', (client: SignInClientApi) => client.rejectPlatformSignInClient('client-1')],
+    ['attestPlatformSignInClientHost', (client: SignInClientApi) => client.attestPlatformSignInClientHost({ id: 'client-1', reason: 'Host attested' })],
+  ] as const;
+  const redirectAnswers = [
+    ['a followed redirect', () => Object.defineProperty(jsonResponse({ ok: true, data: {} }), 'redirected', { value: true })],
+    ['a 3xx status', () => new Response(null, { status: 307, headers: { location: 'https://other.example.test/api' } })],
+  ] as const;
+
+  it.each(signInClientCommands.flatMap(([name, call]) => redirectAnswers.map(([answer, respond]) => [name, answer, call, respond] as const)))(
+    'refuses a redirect for %s after %s without a second request',
+    async (_name, _answer, call, respond) => {
+      const redirects: Array<RequestRedirect | undefined> = [];
+      const fetchImpl: typeof fetch = async (_input, init) => {
+        redirects.push(init?.redirect);
+        return respond();
+      };
+      const result = await call(createSignInClientApi({ baseUrl: 'https://api.example.test', fetchImpl }));
+      expect(result).toEqual({ ok: false, error: { code: 'internal', message: 'Request refused a redirect' } });
+      expect(redirects).toEqual(['error']);
+    },
+  );
 
   it('preserves public coupon-unlocked shipping rates while stripping private ids from the SDK response', async () => {
     const breakdown = { couponId: 'coupon-1', code: 'EXAMPLE', originalCents: 100, discountCents: 1, finalCents: 99, lowestPriceLast30DaysCents: 100, currency: 'PLN' };

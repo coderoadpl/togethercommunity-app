@@ -18,6 +18,8 @@ import { request, type ApiClientOptions, type UnenvelopedJson } from './http.js'
 
 const withId = (path: string, id: string) => path.replace(':id', encodeURIComponent(id));
 
+const REFUSE_REDIRECT = { headers: {}, refuseRedirect: true };
+
 const requiresReauthentication = (payload: unknown) =>
   typeof payload === 'object' && payload !== null && 'error' in payload && payload.error === 'reauthentication_required';
 
@@ -62,11 +64,11 @@ export const createSignInClientApi = (options: ApiClientOptions) => ({
   },
   requestSignInClientActivation: (id: string) => {
     const route = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationRequest;
-    return request(options, route.method, withId(route.path, id), signInClientActivationRequestOutputSchema, {});
+    return request(options, route.method, withId(route.path, id), signInClientActivationRequestOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
   checkSignInClientActivation: (id: string) => {
     const route = SIGN_IN_CLIENT_ACTIVATION_ROUTES.signInClientActivationCheck;
-    return request(options, route.method, withId(route.path, id), signInClientActivationCheckOutputSchema, {});
+    return request(options, route.method, withId(route.path, id), signInClientActivationCheckOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
   listPendingPlatformSignInClients: (signal?: AbortSignal) => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientsPending;
@@ -74,15 +76,15 @@ export const createSignInClientApi = (options: ApiClientOptions) => ({
   },
   approvePlatformSignInClient: (id: string) => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientApprove;
-    return request(options, route.method, withId(route.path, id), platformSignInClientApproveOutputSchema, {});
+    return request(options, route.method, withId(route.path, id), platformSignInClientApproveOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
   rejectPlatformSignInClient: (id: string) => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientReject;
-    return request(options, route.method, withId(route.path, id), platformSignInClientRejectOutputSchema, {});
+    return request(options, route.method, withId(route.path, id), platformSignInClientRejectOutputSchema, {}, undefined, REFUSE_REDIRECT);
   },
   attestPlatformSignInClientHost: ({ id, reason }: { id: string; reason: string }) => {
     const route = PLATFORM_SIGN_IN_CLIENT_ROUTES.platformSignInClientAttestHost;
-    return request(options, route.method, withId(route.path, id), platformSignInClientAttestHostOutputSchema, { reason });
+    return request(options, route.method, withId(route.path, id), platformSignInClientAttestHostOutputSchema, { reason }, undefined, REFUSE_REDIRECT);
   },
 });
 

@@ -6,6 +6,7 @@ import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
 import { getCookie, deleteCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
+import { registerAccountEmailChangeConfirmRoute } from './account-email-change-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
 import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
 import { type Context, type Hono } from 'hono';
@@ -124,6 +125,7 @@ import { registerCrawlerFiles } from './crawler-files.js';
 import { stripeTestCheckoutIdentity } from './stripe-test-checkout-identity.js';
 import { registerDirectSalesLinkRoutes } from './direct-sales-link-routes.js';
 import { registerPublicParcelLockerRoutes } from './parcel-locker-routes.js';
+import { registerCheckoutInlineRetireRoute } from './checkout-inline-retire-route.js';
 import { directSalesLinkCopy } from './direct-sales-link-page.js';
 import { registerDeepHealthRoute } from './deep-health-route.js';
 import { registerDomainRoutingCheck } from './domain-routing-check-route.js';
@@ -323,6 +325,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   registerShipxWebhookReceiver(app, deps.shipxWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
+  registerAccountEmailChangeConfirmRoute(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };
 
   registerManifestRoute(app, deps);
@@ -700,7 +703,12 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
     const parsed = publicCheckoutSessionStatusInputSchema.safeParse(c.req.query());
     if (!parsed.success) return respondPublic(err(validation('Invalid checkout session id')));
-    return respondPublic(await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale));
+    const status = await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale);
+    c.res = respondPublic(status);
+    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test' && getCookie(c, 'together_stripe_test') !== undefined) {
+      deleteCookie(c, 'together_stripe_test', { path: '/' });
+    }
+    return c.res;
   });
 
   app.get(API_PATHS.publicPaymentConfig, async (c) => {
@@ -742,6 +750,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       config.ok
         ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
           testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
+          ...(testEnabled ? { stripePublishableKey: testConfig.ok ? testConfig.value.stripePublishableKey ?? null : null } : {}),
           checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
           shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
           inpostGeowidgetToken: geowidgetWithheld ? null : geowidgetToken, inpostGeowidgetWithheld: geowidgetWithheld })
@@ -751,6 +760,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   });
 
   registerPublicParcelLockerRoutes(app, deps);
+  registerCheckoutInlineRetireRoute(app, deps);
 
   const checkoutRequestSelection = async (tenantId: string, body: unknown) => {
     if (!isCheckoutCartRequest(body)) {
@@ -871,7 +881,10 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
     const testMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
-    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, testMode ? 'test' : 'live', deps);
+    const mode = testMode ? 'test' : 'live';
+    const { expectedMode } = request.value.input;
+    if (expectedMode !== undefined && expectedMode !== mode) return respondPublic(err(validation('Checkout mode changed')));
+    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, mode, deps);
     if (!paymentSource.ok) return respondPublic(paymentSource);
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
@@ -980,12 +993,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         await releaseHold();
         return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
       }
+      if (session.value.url === undefined) return respondPublic(err(internal()));
+      return respondPublic(ok({ ...session.value, url: `${session.value.url}&session_id=${encodeURIComponent(objectId)}` }));
     }
     if (!session.ok && stripeTerms !== undefined && isStripeTermsUrlMissing(session.error)) {
       deps.logger.warn(`[checkout] Stripe refused to collect the terms without a Dashboard terms URL; the page collects them instead tenant=${tenant.value.tenant.id} mode=${testMode ? 'test' : 'live'}`);
     }
     c.res = respondPublic(session);
-    if (session.ok && testMode) deleteCookie(c, 'together_stripe_test', { path: '/' });
+    if (session.ok && testMode && session.value.clientSecret === undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
     return c.res;
   });
 

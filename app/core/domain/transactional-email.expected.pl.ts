@@ -46,6 +46,16 @@ export const expectedTransactionalEmailPl: Record<string, EmailMessage> = {
     html: '<p>Cześć!</p><p>Kliknij poniższy link, aby zresetować hasło:</p><p><a href="https://acme.localhost/reset?token=abc">Zresetuj hasło</a></p><p>Link do zresetowania hasła jest ważny przez godzinę.</p>',
     text: 'Cześć!\n\nOtwórz poniższy link, aby zresetować hasło:\nhttps://acme.localhost/reset?token=abc\n\nLink do zresetowania hasła jest ważny przez godzinę.',
   },
+  emailChangeConfirmation: {
+    subject: 'Potwierdź nowy adres e-mail — Acme Courses',
+    html: '<p>Cześć!</p><p>Na platformie Acme Courses poproszono o zmianę adresu logowania Twojego konta na ten adres. Otwórz link i potwierdź zmianę:</p><p><a href="https://acme.localhost/confirm-email-change#token=abc">Potwierdź nowy adres</a></p><p>Nowy adres obowiązuje na wszystkich platformach, na których używasz tego konta, a potem trzeba zalogować się ponownie wszędzie. Link jest ważny przez 30 minut i działa jeden raz.</p><p>Jeśli to nie Ty, zignoruj tę wiadomość. Twój adres się nie zmieni.</p>',
+    text: 'Cześć!\n\nNa platformie Acme Courses poproszono o zmianę adresu logowania Twojego konta na ten adres. Otwórz link i potwierdź zmianę:\nhttps://acme.localhost/confirm-email-change#token=abc\n\nNowy adres obowiązuje na wszystkich platformach, na których używasz tego konta, a potem trzeba zalogować się ponownie wszędzie. Link jest ważny przez 30 minut i działa jeden raz.\n\nJeśli to nie Ty, zignoruj tę wiadomość. Twój adres się nie zmieni.',
+  },
+  emailChangedNotice: {
+    subject: 'Adres e-mail do logowania został zmieniony — Acme Courses',
+    html: '<p>Cześć!</p><p>Na platformie Acme Courses adres logowania Twojego konta zmieniono na n***@e***.com. Wszystkie sesje konta zostały wylogowane.</p><p>Ten adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy Acme Courses.</p>',
+    text: 'Cześć!\n\nNa platformie Acme Courses adres logowania Twojego konta zmieniono na n***@e***.com. Wszystkie sesje konta zostały wylogowane.\n\nTen adres nie loguje już do konta. Jeśli to nie Ty, natychmiast skontaktuj się z obsługą platformy Acme Courses.',
+  },
   magicLink: {
     subject: 'Zaloguj się do Acme Courses',
     html: '<p>Cześć!</p><p>Użyj tego linku, aby zalogować się do Acme Courses:</p><p><a href="https://acme.localhost/magic?token=abc">Zaloguj się</a></p><p>Jeśli to nie Ty próbujesz się zalogować, zignoruj tę wiadomość.</p>',

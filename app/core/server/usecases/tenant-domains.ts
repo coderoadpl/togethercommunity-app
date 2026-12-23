@@ -615,7 +615,9 @@ export const removeTenantDomain = async (
     const removed = await deps.provisioner.remove(row.domain);
     if (!removed.ok) return removed;
   }
-  await deps.tenantDomains.remove(tenant.value, row.id);
+  await deps.tenantDomains.remove(tenant.value, row.id, {
+    id: deps.ids.nextId(), actorUserId: ctx.identity.userId, at: deps.clock.nowIso(),
+  });
   await appendEvent(deps, {
     tenantId: tenant.value,
     domain: row.domain,

@@ -38,7 +38,7 @@ const appCliTestExternal = 'node_modules/vitest(/|$)';
 const appServerExternal =
   'node_modules/(@hono/node-server|@opentelemetry/(api|exporter-trace-otlp-http|resources|sdk-trace-base|sdk-trace-node|semantic-conventions)|@vercel/functions|hono|vitest|zod)(/|$)';
 const webExternal =
-  'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
+  'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@stripe/(react-stripe-js|stripe-js)|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
 const cliExternal = 'node_modules/(commander|zod)(/|$)';
 const scriptsExternal =
   'node_modules/(drizzle-orm|otplib|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';
@@ -337,8 +337,14 @@ module.exports = {
     {
       name: 'notification-qr-scheduler-no-builtins',
       severity: 'error',
-      from: { path: '^adapters/(notifications|qr|scheduler)/' },
+      from: { path: '^adapters/(notifications|qr|scheduler)/', pathNot: '^adapters/notifications/apns(\\.test)?\\.ts$' },
       to: { dependencyTypes: ['core'] },
+    },
+    {
+      name: 'adapter-notifications-apns-builtins',
+      severity: 'error',
+      from: { path: '^adapters/notifications/apns(\\.test)?\\.ts$' },
+      to: { dependencyTypes: ['core'], pathNot: '^(node:)?(crypto|http2)$' },
     },
     {
       name: 'adapter-notifications-external-allowlist',

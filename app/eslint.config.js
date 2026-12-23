@@ -947,6 +947,32 @@ export default tseslint.config(
     },
   },
   {
+    files: ['adapters/notifications/apns.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-notifications'], allow: ['node:crypto', 'node:http2'] }],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/notifications/apns.test.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-notifications'], allow: ['node:crypto', 'node:http2', 'vitest'] }],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/{marketing,shipx,furgonetka,currency-rates}/**/*.test.{ts,tsx}'],
     rules: {
       'boundaries/external': [
@@ -1159,6 +1185,24 @@ export default tseslint.config(
         ...QUERY_HOOK_BANS,
         NEW_QUERY_CLIENT_BAN,
         QUERY_KEY_BAN,
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/features/checkout/InlineStripePayment.tsx'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['web-features'],
+              allow: ['@mui/material', '@stripe/react-stripe-js', '@stripe/stripe-js', 'react'],
+            },
+          ],
+        },
       ],
     },
   },

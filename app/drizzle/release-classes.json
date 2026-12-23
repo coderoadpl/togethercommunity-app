@@ -2,6 +2,12 @@
   "0204_passkey_rp_id.sql": {
     "class": "additive-safe"
   },
+  "0205_account_email_change_requests.sql": {
+    "class": "alone"
+  },
+  "0204_push_devices.sql": {
+    "class": "alone"
+  },
   "0203_product_variant_position.sql": {
     "class": "unknown-needs-review"
   },
@@ -728,5 +734,11 @@
   },
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
+  },
+  "0206_surface_assignments.sql": {
+    "class": "unknown-needs-review"
+  },
+  "0207_checkout_inline_attempts.sql": {
+    "class": "unknown-needs-review"
   }
 }

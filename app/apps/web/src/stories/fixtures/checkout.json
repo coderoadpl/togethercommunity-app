@@ -391,6 +391,7 @@
         "shippingRates": [],
         "simulatedPaymentsEnabled": true,
         "stripeConfigured": false,
+        "stripePublishableKey": null,
         "testConfigured": false,
         "testEnabled": false
       }

@@ -2,6 +2,7 @@ import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
@@ -21,6 +22,7 @@ import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundView
 import { SALES_LINK_ROUTES } from './sales-links.js';
 import { SURVEY_ROUTES } from './surveys.js';
 import { LIST_LAYOUT_ROUTES } from './list-layouts.js';
+import { PUSH_DEVICE_ROUTES } from './push-devices.js';
 import { campaignWithoutStatisticsSchema } from '#core/domain/telemetry-report.js';
 import { telemetryConnectionSchema, telemetryStoreViewSchema } from '#core/domain/telemetry.js';
 import { adoptStripeSubscriptionInputSchema, adoptStripeSubscriptionOutputSchema, listStripeSubscriptionsOutputSchema } from '#core/domain/index.js';
@@ -43,6 +45,7 @@ import {
   checkoutCartInputSchema,
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
+  checkoutInlineRetireInputSchema,
   salesLinkVariantSelectionSchema,
   salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
@@ -393,6 +396,12 @@ export const accountSessionRevokeOutputSchema = z.object({
   revoked: z.number().int().nonnegative(),
 });
 
+export type AccountEmailChangeRequestInput = z.input<typeof emailChangeRequestInputSchema>;
+export const accountEmailChangeRequestOutputSchema = emailChangeRequestedSchema;
+
+export type AccountEmailChangeConfirmInput = z.input<typeof emailChangeConfirmInputSchema>;
+export const accountEmailChangeConfirmOutputSchema = emailChangeConfirmedSchema;
+
 export const memberBillingOrdersQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(100).default(25),
@@ -505,6 +514,8 @@ export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInput
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
   status: z.enum(['pending', 'paid', 'cancelled']),
+  mode: z.enum(['live', 'test']).optional(),
+  purchaseKind: z.enum(['one_time', 'subscription']).optional(),
   charged: z.boolean().optional(),
   clientReference: z.string().optional(),
   returnUrl: z.string().optional(),
@@ -521,6 +532,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   testConfigured: z.boolean().default(false),
   testEnabled: z.boolean().default(false),
   stripeConfigured: z.boolean(),
+  stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
@@ -541,10 +553,19 @@ export const isCheckoutCartRequest = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && Object.hasOwn(body, 'lines');
 
 export const checkoutSessionOutputSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().optional(),
+  clientSecret: z.string().min(1).optional(),
+  inlineGeneration: z.number().int().positive().optional(),
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
-});
+}).refine(({ url, clientSecret, inlineGeneration, free }) => (url === undefined) !== (clientSecret === undefined) &&
+  (inlineGeneration === undefined) === (clientSecret === undefined) && (!free || url !== undefined));
+
+export const checkoutInlineRetireRequestSchema = checkoutInlineRetireInputSchema;
+
+export type CheckoutInlineRetireRequest = z.input<typeof checkoutInlineRetireRequestSchema>;
+
+export const checkoutInlineRetireOutputSchema = z.object({ retired: z.boolean() }).strict();
 
 export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.pick({
   salesLinkId: true,
@@ -1634,6 +1655,7 @@ export const tenantSecretsListOutputSchema = z.object({
   secrets: z.array(tenantSecretMaskedSchema),
   stripeMode: stripeModeSchema.nullable(),
   stripeWebhookUrl: z.string().url(),
+  stripeElementsEnabled: z.boolean().optional(),
   stripeTestLastEventAt: z.string().datetime().nullable().default(null),
 });
 
@@ -2125,6 +2147,7 @@ export const API_ROUTES = {
   ...MARKETING_SIGNUP_ROUTES,
   ...SURVEY_ROUTES,
   ...LIST_LAYOUT_ROUTES,
+  ...PUSH_DEVICE_ROUTES,
   ...SALES_LINK_ROUTES,
   ...ORDER_VERIFICATION_ROUTES,
   ...ORDER_FULFILMENT_ROUTES,
@@ -2161,6 +2184,7 @@ export const API_ROUTES = {
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
   checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
+  checkoutInlineRetire: { method: 'POST', path: '/api/public/checkout/inline-retire' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
   authConfig: { method: 'GET', path: '/api/public/auth-config' },
@@ -2173,6 +2197,8 @@ export const API_ROUTES = {
   accountSessions: { method: 'GET', path: '/api/me/sessions' },
   accountSessionRevoke: { method: 'POST', path: '/api/me/sessions/revoke' },
   accountSessionsRevokeOthers: { method: 'POST', path: '/api/me/sessions/revoke-others' },
+  accountEmailChangeRequest: { method: 'POST', path: '/api/me/email-change' },
+  accountEmailChangeConfirm: { method: 'POST', path: '/api/public/account/email-change/confirm' },
   memberBillingOrders: { method: 'GET', path: '/api/me/billing-orders' },
   memberDataExport: { method: 'GET', path: '/api/me/data-export' },
   memberErasureRequest: { method: 'GET', path: '/api/me/erasure-request' },
@@ -2530,6 +2556,8 @@ export const API_PATHS = {
   getListLayout: API_ROUTES.getListLayout.path,
   saveListLayout: API_ROUTES.saveListLayout.path,
   resetListLayout: API_ROUTES.resetListLayout.path,
+  registerPushDevice: API_ROUTES.registerPushDevice.path,
+  removePushDevice: API_ROUTES.removePushDevice.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
   operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
@@ -2623,6 +2651,7 @@ export const API_PATHS = {
   stripeTestSession: API_ROUTES.stripeTestSession.path,
   checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
+  checkoutInlineRetire: API_ROUTES.checkoutInlineRetire.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
   authConfig: API_ROUTES.authConfig.path,
@@ -2635,6 +2664,8 @@ export const API_PATHS = {
   accountSessions: API_ROUTES.accountSessions.path,
   accountSessionRevoke: API_ROUTES.accountSessionRevoke.path,
   accountSessionsRevokeOthers: API_ROUTES.accountSessionsRevokeOthers.path,
+  accountEmailChangeRequest: API_ROUTES.accountEmailChangeRequest.path,
+  accountEmailChangeConfirm: API_ROUTES.accountEmailChangeConfirm.path,
   memberBillingOrders: API_ROUTES.memberBillingOrders.path,
   memberDataExport: API_ROUTES.memberDataExport.path,
   memberErasureRequest: API_ROUTES.memberErasureRequest.path,

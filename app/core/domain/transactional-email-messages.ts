@@ -91,6 +91,23 @@ export interface TransactionalEmailMessages {
     actionLabel: string;
     render: (input: { actionUrl: string; actionLink: string }) => TransactionalEmailMessageContent;
   };
+  emailChangeConfirmation: {
+    actionLabel: string;
+    render: (input: {
+      tenantName: string;
+      tenantNameHtml: string;
+      actionUrl: string;
+      actionLink: string;
+    }) => TransactionalEmailMessageContent;
+  };
+  emailChangedNotice: {
+    render: (input: {
+      tenantName: string;
+      tenantNameHtml: string;
+      maskedEmail: string;
+      maskedEmailHtml: string;
+    }) => TransactionalEmailMessageContent;
+  };
   threadReply: {
     actionLabel: string;
     render: (input: {

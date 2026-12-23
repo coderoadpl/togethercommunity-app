@@ -9,6 +9,7 @@ import {
   customAccountHostCheck,
   memoizeHostCheck,
   selectAuthTrustedProxyHeader,
+  selectApnsCredentials,
   selectDatabasePoolOptions,
   selectDeploymentAuthOrigins,
   selectDeploymentIdentity,
@@ -149,6 +150,38 @@ describe('database pool size configuration', () => {
 
   it.each(['0', '-1', '2.5', '101', 'many'])('rejects %s', (value) => {
     expect(envSchema.safeParse({ DATABASE_POOL_MAX: value }).success).toBe(false);
+  });
+});
+
+describe('APNs push configuration', () => {
+  const credentials = { APNS_KEY_ID: 'ABC123DEFG', APNS_TEAM_ID: 'TEAM123456', APNS_KEY_P8: 'key-material' };
+
+  it('stays disabled when no APNs setting is present', () => {
+    expect(selectApnsCredentials(envSchema.parse({}))).toBeUndefined();
+    expect(selectApnsCredentials(envSchema.parse({ APNS_KEY_ID: '', APNS_TEAM_ID: '', APNS_KEY_P8: '' }))).toBeUndefined();
+  });
+
+  it('selects the credentials when all three are set', () => {
+    expect(selectApnsCredentials(envSchema.parse(credentials)))
+      .toEqual({ keyId: 'ABC123DEFG', teamId: 'TEAM123456', privateKeyP8: 'key-material' });
+  });
+
+  it.each(['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8'] as const)('refuses a configuration without %s', (missing) => {
+    const result = envSchema.safeParse({ ...credentials, [missing]: undefined });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues.map((issue) => issue.path)).toEqual([[missing]]);
+  });
+
+  it.each([
+    ['a lowercase key id', { APNS_KEY_ID: 'abc123defg' }],
+    ['a short team id', { APNS_TEAM_ID: 'TEAM' }],
+    ['a malformed bundle id', { APNS_BUNDLE_ID: 'not a bundle' }],
+  ])('rejects %s', (_label, over) => {
+    expect(envSchema.safeParse({ ...credentials, ...over }).success).toBe(false);
+  });
+
+  it('accepts a reverse-DNS bundle id', () => {
+    expect(envSchema.parse({ ...credentials, APNS_BUNDLE_ID: 'app.example.staff' }).APNS_BUNDLE_ID).toBe('app.example.staff');
   });
 });
 
@@ -1033,6 +1066,32 @@ describe('visual clock policy', () => {
       expect(parsed.error.flatten().fieldErrors.TOGETHER_VISUAL_CLOCK).toContain(
         'TOGETHER_VISUAL_CLOCK cannot be enabled in production',
       );
+    }
+  });
+});
+
+describe('inline payment form flag', () => {
+  it('stays off unless set and may be enabled outside production', () => {
+    expect(envSchema.parse({}).STRIPE_ELEMENTS_ENABLED).toBe(false);
+    expect(envSchema.parse({ APP_ENV: 'staging', STRIPE_ELEMENTS_ENABLED: 'true' }).STRIPE_ELEMENTS_ENABLED).toBe(true);
+  });
+
+  it('refuses the flag in production', () => {
+    const parsed = envSchema.safeParse(productionEnvironment({ STRIPE_ELEMENTS_ENABLED: 'true' }));
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual(['STRIPE_ELEMENTS_ENABLED cannot be enabled in production']);
+    }
+    expect(envSchema.safeParse(productionEnvironment()).success).toBe(true);
+  });
+
+  it('refuses the flag on a production build that does not name its environment', () => {
+    const parsed = envSchema.safeParse(productionEnvironment({ APP_ENV: undefined, STRIPE_ELEMENTS_ENABLED: 'true' }));
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.STRIPE_ELEMENTS_ENABLED).toEqual(['STRIPE_ELEMENTS_ENABLED cannot be enabled in production']);
     }
   });
 });

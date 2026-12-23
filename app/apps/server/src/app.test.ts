@@ -1,3 +1,4 @@
+import { createCheckoutInlineAttemptFake } from '#core/server/testing/checkout-inline-attempt-fake.js';
 import { orderedEmailTransports } from '#core/server/testing/email-transport-fake.js';
 import { workspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { context, trace } from '@opentelemetry/api';
@@ -6,7 +7,7 @@ import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -202,6 +203,8 @@ const parseCsp = (response: Response): Map<string, Set<string>> => {
   return directives;
 };
 
+const stripeCspOrigins = ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://api.stripe.com', 'https://hooks.stripe.com'];
+
 const scriptNonce = (directives: Map<string, Set<string>>): string => {
   const nonces = [...(directives.get('script-src') ?? [])].filter((source) => /^'nonce-[^']+'$/u.test(source));
   expect(nonces).toHaveLength(1);
@@ -262,6 +265,8 @@ const deps = (input: {
   dispatchEmails?: AppDeps['dispatchEmails'];
   dispatchAutoInvoices?: AppDeps['dispatchAutoInvoices'];
   dispatchOrderRefundJobs?: AppDeps['dispatchOrderRefundJobs'];
+  pushDevices?: AppDeps['pushDevices'];
+  pushSender?: AppDeps['pushSender'];
   checkTenantDomains?: AppDeps['checkTenantDomains'];
   sanitizeStagingSecrets?: AppDeps['sanitizeStagingSecrets'];
   autoInvoiceJobs?: Parameters<Parameters<AppDeps['paymentTransaction']['run']>[0]>[0]['autoInvoiceJobs'];
@@ -673,6 +678,17 @@ const deps = (input: {
       put: async () => undefined,
       delete: async () => undefined,
     },
+    pushDevices: input.pushDevices ?? {
+      register: async () => 'registered' as const,
+      removeForUser: async () => undefined,
+      listForTenant: async () => [],
+      deleteStale: async () => undefined,
+    },
+    pushSender: input.pushSender ?? {
+      configured: false,
+      acceptsBundleId: () => true,
+      send: async () => 'failed',
+    },
     purchases: {
       createMemberGrant: async (purchase) => ({
         member: {
@@ -814,6 +830,7 @@ const deps = (input: {
     })),
     dispatchOrderRefundJobs: input.dispatchOrderRefundJobs ?? (async () => ok({ processedCount: 0, outcomes: {} })),
     dispatchOrderRefunds: () => undefined,
+    notifyOrderPaid: () => undefined,
     dispatchEmail: () => undefined,
     emailDispatchSecret: 'test-email-dispatch-secret',
     emailDispatchCronSecret: 'test-email-dispatch-cron-secret',
@@ -1132,6 +1149,12 @@ const deps = (input: {
     tenantDirectory: {
       listAll: async () => tenants,
     },
+    certificateAdmission: {
+      domains: { findByDomain: async () => null },
+      tenants: { findBySlug: async (slug) => tenants.find((tenant) => tenant.slug === slug) ?? null },
+      buckets: { claim: async () => true },
+      directory: { readSnapshot: async () => ({ workspaceSlugs: tenants.map((tenant) => tenant.slug), verifiedDomains: [] }) },
+    },
     consents: {
       record: async () => undefined,
       listByEmail: async () => [],
@@ -1152,6 +1175,11 @@ const deps = (input: {
       read: async () => input.accountSecurity ?? { hasPassword: false, twoFactorEnabled: false },
     },
     accountIdentities: { findById: async () => null },
+    accountEmailChange: {
+      auth: { verifyPassword: async () => 'invalid', sendEmailChangeLink: async () => undefined },
+      requests: { replacePending: async () => undefined, discardPending: async () => undefined, findPending: async () => null, apply: async () => ({ status: 'invalid' }), purgeExpiredBefore: async () => 0 },
+      tokens: { issue: () => ({ token: 'token', tokenHash: 'hash' }), digest: (value) => `digest:${value}` },
+    },
     ksefValidatorHealth: async () => 'ok',
     health: {
       pingDatabase: async () => input.databaseUp ?? true,
@@ -5701,13 +5729,18 @@ describe('server edge security baseline', () => {
     };
     for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
       const directives = await htmlDocument(path);
-      expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives), 'https://geowidget.inpost.pl']));
+      expect(directives.get('script-src'), path).toEqual(new Set([
+        "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com',
+      ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
       expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
       expect(directives.has('worker-src'), path).toBe(false);
       expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
-        ? ["'self'", 'https://*.sentry.io']
-        : ["'self'", 'https:']));
+        ? ["'self'", 'https://*.sentry.io', 'https://api.stripe.com']
+        : ["'self'", 'https:', 'https://api.stripe.com']));
+      expect(directives.get('frame-src'), path).toEqual(new Set([
+        'https:', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com',
+      ]));
     }
     for (const path of [
       '/checkout/product-1?status=success', '/checkout/product-1?status=success&session_id=cs_live_one',
@@ -5719,6 +5752,7 @@ describe('server edge security baseline', () => {
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
       expect(directives.get('connect-src'), path).toEqual(new Set(["'self'", 'https:']));
+      expect(directives.get('frame-src'), path).toEqual(new Set(['https:']));
       expect(directives.has('worker-src'), path).toBe(false);
     }
     for (const path of [
@@ -5728,11 +5762,15 @@ describe('server edge security baseline', () => {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set(["'self'", scriptNonce(directives)]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'"]));
+      expect(directives.get('frame-src'), path).toEqual(new Set(['https:']));
+      expect(['script-src', 'connect-src', 'frame-src'].flatMap((name) => [...directives.get(name) ?? []])
+        .filter((source) => stripeCspOrigins.includes(source)), path).toEqual([]);
       expect(directives.has('worker-src'), path).toBe(false);
     }
     const legal = await h.app.request('/legal/terms', { headers: { host: 'acme.localhost' } });
     expect(legal.headers.get('content-security-policy')).not.toContain('geowidget.inpost.pl');
     expect(legal.headers.get('content-security-policy')).not.toContain('furgonetka.pl');
+    expect((legal.headers.get('content-security-policy') ?? '').split(/[;\s]+/).filter((source) => stripeCspOrigins.includes(source))).toEqual([]);
   });
 
   it('gives the hosted cart documents and a "cart" product reference exactly the policy of the single-product checkout documents', async () => {
@@ -5751,7 +5789,7 @@ describe('server edge security baseline', () => {
       return directives;
     };
     const lines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const form = new Set(["'self'", 'https://geowidget.inpost.pl']);
+    const form = new Set(["'self'", 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com']);
     const success = new Set(["'self'", 'https://www.googletagmanager.com/gtag/', 'https://connect.facebook.net']);
     for (const [query, scriptSources] of [
       ['', form], ['status=cancelled', form], ['code=SPRING', form], ['checkout=together', form], ['status=successful', form],
@@ -5763,7 +5801,7 @@ describe('server edge security baseline', () => {
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
       expect(cart.has('worker-src'), query).toBe(false);
-      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
+      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:', ...(scriptSources === form ? ['https://api.stripe.com'] : [])]));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
     expect(await policy('/checkout/cart')).toEqual(await policy('/checkout/product-1'));
@@ -5788,11 +5826,12 @@ describe('server edge security baseline', () => {
       const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
+      const htmlFormDocument = formDocument && response.headers.get('content-type')?.startsWith('text/html') === true;
       expect(directives.get('connect-src')).toEqual(new Set([
-        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:',
+        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:', ...(htmlFormDocument ? ['https://api.stripe.com'] : []),
       ]));
       expect(directives.get('img-src')).toEqual(new Set(["'self'", 'data:', 'https:']));
     }
@@ -6978,6 +7017,86 @@ describe('new route authorization', () => {
     ).toBe(403);
   });
 
+  it('sends the address change link to the canonical workspace origin whatever the request headers say', async () => {
+    const sendEmailChangeLink = vi.fn<AppDeps['accountEmailChange']['auth']['sendEmailChangeLink']>(async () => undefined);
+    const replacePending = vi.fn<AppDeps['accountEmailChange']['requests']['replacePending']>(async () => undefined);
+    const base = deps();
+    const accountEmailChange: AppDeps['accountEmailChange'] = {
+      ...base.accountEmailChange,
+      auth: { verifyPassword: async () => 'verified', sendEmailChangeLink },
+      requests: { ...base.accountEmailChange.requests, replacePending },
+      tokens: { issue: () => ({ token: 'opaque-token', tokenHash: 'a'.repeat(64) }), digest: (value) => `digest:${value}` },
+    };
+    const app = scopedApp('member', { overrides: { accountEmailChange } });
+    const hostileHeaders = { ...headers, origin: 'https://attacker.example', 'x-forwarded-host': 'attacker.example', referer: 'https://attacker.example/' };
+
+    const redirected = await app.request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers: hostileHeaders,
+      body: JSON.stringify({ newEmail: 'next@example.test', password: 'secret', redirect: 'https://attacker.example' }),
+    });
+    expect(redirected.status).toBe(400);
+    expect(sendEmailChangeLink).not.toHaveBeenCalled();
+
+    const response = await app.request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers: { ...headers, 'x-forwarded-host': 'attacker.example' },
+      body: JSON.stringify({ newEmail: 'Next@Example.test', password: 'secret' }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ ok: true, data: { requested: true } });
+    expect(replacePending).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ userId: 'user-1', tenantId: acme.id, newEmail: 'next@example.test' }));
+    const link = sendEmailChangeLink.mock.calls[0]?.[0];
+    expect(link?.to).toBe('next@example.test');
+    expect(link?.message.html).toContain('http://acme.localhost:48730/confirm-email-change#token=opaque-token');
+    expect(JSON.stringify(link)).not.toContain('attacker.example');
+
+    expect((await scopedApp('none', { overrides: { accountEmailChange } }).request(API_PATHS.accountEmailChangeRequest, {
+      method: 'POST', headers, body: JSON.stringify({ newEmail: 'next@example.test', password: 'secret' }),
+    })).status).toBe(403);
+  });
+
+  it('confirms an address change only for the workspace that issued it and never redirects', async () => {
+    const notices: EmailOutboxEnqueueInput[] = [];
+    const apply = vi.fn<AppDeps['accountEmailChange']['requests']['apply']>(async ({ notice }) => {
+      const changed = {
+        status: 'changed', userId: 'user-1', tenantId: acme.id, memberId: 'member-1', previousEmail: 'user@acme.test', newEmail: 'next@example.test', language: 'en',
+      } as const;
+      notices.push(notice(changed));
+      return changed;
+    });
+    const dispatchEmail = vi.fn<AppDeps['dispatchEmail']>();
+    const base = deps();
+    const overrides: Partial<AppDeps> = {
+      accountEmailChange: {
+        ...base.accountEmailChange,
+        requests: {
+          ...base.accountEmailChange.requests,
+          findPending: async () => ({ userId: 'user-1', tenantId: acme.id, newEmail: 'next@example.test', expiresAt: '2999-01-01T00:00:00.000Z' }),
+          apply,
+        },
+      },
+      dispatchEmail,
+    };
+    const token = 'A'.repeat(43);
+    const confirm = (host: string, extra: Record<string, string> = {}) => buildApp({ ...base, ...overrides }).request(API_PATHS.accountEmailChangeConfirm, {
+      method: 'POST', headers: { host, 'content-type': 'application/json', ...extra }, body: JSON.stringify({ token }),
+    });
+
+    const elsewhere = await confirm('globex.localhost:48730');
+    expect(elsewhere.status).toBe(404);
+    expect(apply).not.toHaveBeenCalled();
+
+    const response = await confirm('acme.localhost:48730', { origin: 'http://acme.localhost:48730' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('location')).toBeNull();
+    expect(await response.json()).toEqual({ ok: true, data: { changed: true, signInRequired: true } });
+    expect(apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tokenHash: `digest:${token}`, tenantId: acme.id }));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.to).toBe('user@acme.test');
+    expect(JSON.stringify(notices[0]?.payload)).not.toContain('next@example.test');
+    expect(dispatchEmail).toHaveBeenCalledOnce();
+  });
+
   it('allows members and staff to export their own data', async () => {
     expect(
       (await scopedApp('member').request(API_PATHS.memberDataExport, { headers })).status,
@@ -7369,12 +7488,14 @@ describe('public route manifest', () => {
       'Capability-scoped InPost ShipX tracking signal',
       'Stripe payment webhook',
       'Checkout session start',
+      'Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired',
       'Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes',
       'Rate-limited direct sales-link checkout session creation',
       'Login, recovery, and magic-link authentication surface',
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
       'Tenant redirects increment a rate-limited aggregate hit counter; social previews remain read-only',
+      'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
     ]));
   });
 });
@@ -8294,7 +8415,7 @@ describe('public checkout session-status route', () => {
     const response = await app.request(path('cs_live_paid123'), { headers: { host: 'acme.localhost:48730' } });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid' } });
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: 'cs_live_paid123' }, 'live');
   });
 
@@ -8309,7 +8430,7 @@ describe('public checkout session-status route', () => {
     }] }], tagId, metaPixelId);
     const response = await app.request(path('cs_live_paid123'), { headers: { [TENANT_HEADER]: 'acme' } });
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', analytics: {
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: {
       transactionId: 'order-status', value: 99, currency: 'PLN', offerSlug: null, fbclid: null, attributionAt: null,
       items: [{ itemId: 'product-analytics', itemName: 'Analytics product', price: 99 }],
     } } });
@@ -8332,8 +8453,21 @@ describe('public checkout session-status route', () => {
       { ...order, mode: 'test', providerObjectIds: { checkoutSession: sessionId } },
     ]);
     const response = await app.request(path(sessionId), { headers: { [TENANT_HEADER]: 'acme' } });
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid' } });
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'test', purchaseKind: 'one_time' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: sessionId }, 'test');
+  });
+
+  it('ends the staff test session once a test payment is confirmed and leaves it while pending or live', async () => {
+    const testSession = 'cs_test_paid123';
+    const { app } = statusApp([
+      { ...order, mode: 'test', providerObjectIds: { checkoutSession: testSession } },
+      { ...order, id: 'order-pending', status: 'pending', mode: 'test', providerObjectIds: { checkoutSession: 'cs_test_pending1' } },
+    ]);
+    const request = (sessionId: string) => app.request(path(sessionId), { headers: { [TENANT_HEADER]: 'acme', cookie: 'together_stripe_test=flag' } });
+    expect((await request(testSession)).headers.get('set-cookie')).toMatch(/^together_stripe_test=; .*Max-Age=0/);
+    expect((await request('cs_test_pending1')).headers.get('set-cookie')).toBeNull();
+    expect((await request('cs_live_paid123')).headers.get('set-cookie')).toBeNull();
+    expect((await app.request(path(testSession), { headers: { [TENANT_HEADER]: 'acme' } })).headers.get('set-cookie')).toBeNull();
   });
 
   it.each([
@@ -11979,7 +12113,7 @@ describe('unlisted and free checkout', () => {
     const response = await start(true);
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, data: {
-      free: true, url: 'http://acme.localhost:48730/checkout/hidden?status=success&purchase_kind=one_time',
+      free: true, url: expect.stringContaining('http://acme.localhost:48730/checkout/hidden?status=success&purchase_kind=one_time&session_id=free_'),
     } });
     expect(createSession).not.toHaveBeenCalled();
     expect(createGrant).toHaveBeenCalledOnce();
@@ -12213,6 +12347,47 @@ describe('staff Stripe test mode routes', () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'live' }));
   });
 
+  it('retires the inline payment session of a checkout attempt and reveals nothing else', async () => {
+    const base = deps();
+    const attempts = createCheckoutInlineAttemptFake();
+    const attemptId = '7d1c2a40-5d43-4bd6-9a1e-3f0f4b8d2c11';
+    const now = '2026-12-22T12:00:00.000Z';
+    const claimed = await attempts.repository.claim(acme.id, attemptId, now);
+    const keyVersion = 'stripe.restrictedKey:2026-09-12T12:00:00.000Z';
+    await attempts.repository.settle(acme.id, attemptId, claimed.generation, { claimedAt: now, mode: 'live', keyVersion, sessionId: null }, now);
+    await attempts.repository.record(acme.id, attemptId, claimed.generation, 'cs_inline_open', now);
+    const expire = vi.fn(async () => ok({ expired: true as const }));
+    const sweep = vi.fn(async () => ok({ expired: 0 }));
+    const overrides: Partial<AppDeps> = {
+      stripeElementsEnabled: true,
+      clock: { nowIso: () => now },
+      secretCrypto: crypto,
+      checkoutInlineAttempts: attempts.repository,
+      payment: { ...base.payment, expireCheckoutSession: expire, expireOpenInlineSessions: sweep },
+      tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
+        id: key, tenantId: acme.id, key, ciphertext: 'rk_live_example', iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
+      }) },
+    };
+    const disabled = scopedApp('none', { overrides: { ...overrides, stripeElementsEnabled: false } });
+    const refused = await disabled.request(API_PATHS.checkoutInlineRetire, { method: 'POST', headers, body: JSON.stringify({ attemptId, generation: 1 }) });
+    expect(refused.status).toBe(400);
+    expect(expire).not.toHaveBeenCalled();
+    const app = scopedApp('none', { overrides });
+    const retire = (body: unknown) => app.request(API_PATHS.checkoutInlineRetire, { method: 'POST', headers, body: JSON.stringify(body) });
+
+    expect((await retire({ attemptId: 'not-a-uuid', generation: 1 })).status).toBe(400);
+    expect((await retire({ attemptId })).status).toBe(400);
+    const retired = await retire({ attemptId, generation: 1 });
+    expect(retired.headers.get('cache-control')).toBe('no-store');
+    expect(await retired.json()).toEqual({ ok: true, data: { retired: true } });
+    expect(expire).toHaveBeenCalledWith({ mode: 'live', tenantId: acme.id, sessionId: 'cs_inline_open' }, { restrictedKey: 'rk_live_example' });
+    expect(sweep).toHaveBeenCalledExactlyOnceWith({
+      mode: 'live', tenantId: acme.id, inlineAttemptId: attemptId, createdSince: '2026-12-22T11:45:00.000Z', beforeGeneration: 2,
+    }, { restrictedKey: 'rk_live_example' });
+    expect(await (await retire({ attemptId, generation: 2 })).json()).toEqual({ ok: true, data: { retired: false } });
+    expect(await (await retire({ attemptId: '0b8e7f52-4a3c-4d1e-9f6a-2c5d7e8f9a10', generation: 1 })).json()).toEqual({ ok: true, data: { retired: false } });
+  });
+
   const testSlotDeps = (base: AppDeps, overrides: Partial<AppDeps>): Partial<AppDeps> => ({
     secretCrypto: crypto,
     tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
@@ -12228,6 +12403,24 @@ describe('staff Stripe test mode routes', () => {
     if (cookie === undefined) throw new Error('Missing test session cookie');
     return cookie;
   };
+
+  it('never sends the live publishable key when a test slot has only a restricted key', async () => {
+    const base = deps();
+    const overrides = {
+      ...testSlotDeps(base, { tenantSecrets: { ...base.tenantSecrets, findByKey: async (tenantId, key) => {
+        if (key === 'stripe.testPublishableKey') return null;
+        const ciphertext = key === 'stripe.publishableKey' ? 'tag:pk_live_example' : key === 'stripe.testRestrictedKey' ? 'rk_test_example' : 'rk_live_example';
+        return { id: key, tenantId, key, ciphertext, iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z' };
+      } } }),
+      stripeElementsEnabled: true,
+    };
+    const app = scopedApp('staff', { overrides });
+    const live = await app.request(API_PATHS.publicPaymentConfig, { headers });
+    expect(await live.json()).toMatchObject({ data: { stripePublishableKey: 'pk_live_example' } });
+    const cookie = await enableTestSession(app);
+    const sandbox = await app.request(API_PATHS.publicPaymentConfig, { headers: { ...headers, cookie } });
+    expect(await sandbox.json()).toMatchObject({ data: { testEnabled: true, testConfigured: true, stripePublishableKey: null } });
+  });
 
   it('records no member, consent capture or Stripe session when a test checkout is rejected', async () => {
     const base = deps();
@@ -13622,7 +13815,7 @@ describe('cart checkout over the public checkout routes', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ ok: true, data: {
         free: true,
-        url: 'http://acme.localhost:48730/checkout/cart/pay?status=success&purchase_kind=one_time',
+        url: expect.stringContaining('http://acme.localhost:48730/checkout/cart/pay?status=success&purchase_kind=one_time&session_id=free_'),
         coupon: { originalCents: 8500, discountCents: 8500, finalCents: 0 },
       } });
       expect(h.createCheckoutSession).not.toHaveBeenCalled();

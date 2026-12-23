@@ -4,6 +4,10 @@ import { TreeItem, TreeItemContent } from '@mui/x-tree-view/TreeItem';
 
 import { COURSE_TREE_SCROLL_PADDING_REM } from './theme.js';
 
+const MODULE_HEADER_HEIGHT_PX = 46;
+
+const opaqueTint = (tint: string) => `linear-gradient(${tint}, ${tint})`;
+
 export const CourseTreeRoot = styled(SimpleTreeView)({
   paddingTop: `${COURSE_TREE_SCROLL_PADDING_REM}rem`,
 });
@@ -16,6 +20,7 @@ export const CourseTreeItemContent = styled(TreeItemContent)<{ to?: string | und
 export const CourseTreeItem = styled(TreeItem, {
   shouldForwardProp: (prop) => prop !== 'kind',
 })<{ kind: 'module' | 'chapter' | 'lesson' }>(({ theme, kind }) => ({
+  ...(kind === 'module' ? {} : { scrollMarginTop: MODULE_HEADER_HEIGHT_PX }),
   '& > .MuiTreeItem-content': {
     width: '100%',
     margin: 0,
@@ -25,10 +30,13 @@ export const CourseTreeItem = styled(TreeItem, {
     paddingLeft: 'calc(0.75rem + 0.65rem * var(--TreeView-itemDepth))',
     paddingTop: kind === 'module' ? '0.5rem' : kind === 'chapter' ? '0.45rem' : '0.4rem',
     paddingBottom: kind === 'module' ? '0.5rem' : kind === 'chapter' ? '0.45rem' : '0.4rem',
-    minHeight: kind === 'module' ? 46 : 44,
+    minHeight: kind === 'module' ? MODULE_HEADER_HEIGHT_PX : 44,
     gap: '0.4rem',
     '&[data-focused]': {
-      ...(kind === 'module' ? { backgroundColor: theme.palette.action.focus } : {}),
+      ...(kind === 'module' ? {
+        backgroundColor: theme.palette.background.paper,
+        backgroundImage: opaqueTint(theme.palette.action.focus),
+      } : {}),
       boxShadow: `inset 0 0 0 2px ${theme.focusRing ?? theme.palette.primary.main}`,
     },
     '&[data-selected]': {
@@ -45,13 +53,15 @@ export const CourseTreeItem = styled(TreeItem, {
     },
     ...(kind === 'module' ? {
       position: 'sticky',
-      top: `${COURSE_TREE_SCROLL_PADDING_REM}rem`,
+      top: 0,
       zIndex: 1,
       backgroundColor: theme.palette.background.paper,
-      '&:hover': { backgroundColor: theme.palette.action.hover },
+      '&:hover': {
+        backgroundColor: theme.palette.background.paper,
+        backgroundImage: opaqueTint(theme.palette.action.hover),
+      },
     } : {}),
     ...(kind === 'lesson' ? {
-      scrollMarginTop: `calc(46px + ${COURSE_TREE_SCROLL_PADDING_REM}rem)`,
       '& > .MuiTreeItem-iconContainer': { display: 'none' },
       '&[data-disabled]': { opacity: 0.6 },
     } : {}),

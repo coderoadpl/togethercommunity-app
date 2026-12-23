@@ -42,7 +42,7 @@ import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-che
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
-import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
+import { fulfillEnrollment, queueEnrollmentWelcome } from './fulfill-enrollment.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { simulateSubscriptionCycle, simulateSubscriptionFailure } from './subscription-simulate.js';
 
@@ -1626,6 +1626,37 @@ describe('fulfillStripeWebhook', () => {
     });
   });
 
+  it('notifies staff of a new paid checkout order once, after the payment is recorded', async () => {
+    const h = harness();
+    const notified: Array<{ tenantId: string; orderId: string; ordersAtCall: number }> = [];
+    h.deps.notifyOrderPaid = (tenantId, order) => {
+      notified.push({ tenantId, orderId: order.id, ordersAtCall: h.orders.length });
+    };
+
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: false }));
+
+    expect(notified).toEqual([{ tenantId: tenantA.id, orderId: h.orders[0]?.id, ordersAtCall: 1 }]);
+  });
+
+  it('does not notify staff again when another event reports an already recorded checkout order', async () => {
+    const h = harness();
+    const createOrder = h.deps.orders.create;
+    h.deps.orders.create = async (tenantId, order) => {
+      const recorded = h.orders.some((existing) => existing.tenantId === tenantId && existing.provider === order.provider
+        && existing.providerObjectIds['checkoutSession'] === order.providerObjectIds['checkoutSession']);
+      if (!recorded) await createOrder(tenantId, order);
+    };
+    const notify = vi.fn();
+    h.deps.notifyOrderPaid = notify;
+
+    expect(await fulfillStripeWebhook(tenantA, completedEvent(), h.deps)).toEqual(ok({ processed: true }));
+    await fulfillStripeWebhook(tenantA, completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded' }), h.deps);
+
+    expect(h.orders).toHaveLength(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
   it('queues the digital download welcome action for digital download purchases', async () => {
     const h = harness({ productType: 'digital_download' });
 
@@ -2083,6 +2114,8 @@ describe('fulfillStripeWebhook', () => {
     h.orders[0] = { ...initialOrder, billing, invoiceRequested: true };
     const paidAt = '1998-08-14T10:01:00.000Z';
     h.setNow(paidAt);
+    const notifyOrderPaid = vi.fn();
+    h.deps.notifyOrderPaid = notifyOrderPaid;
 
     const renewal = await fulfillStripeWebhook(
       tenantA,
@@ -2097,6 +2130,7 @@ describe('fulfillStripeWebhook', () => {
     );
 
     expect(renewal).toEqual({ ok: true, value: { processed: true } });
+    expect(notifyOrderPaid).not.toHaveBeenCalled();
     const subscription = h.subscriptions.get(h.subscription.id);
     expect(subscription).toMatchObject({
       status: 'active',
@@ -3290,10 +3324,13 @@ describe('checkout stock commit in the payment webhook', () => {
     h.deps.tenantAccess = { listStaffForTenant: async () => [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner', language: 'en' }] };
     const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
 
+    const notifyOrderPaid = vi.fn();
+    h.deps.notifyOrderPaid = notifyOrderPaid;
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
     expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: false }));
 
     expect(h.orders).toEqual([expect.objectContaining({ status: 'paid', cancelReason: 'out_of_stock', amountCents: 4900 })]);
+    expect(notifyOrderPaid).not.toHaveBeenCalled();
     expect(h.orders[0]).not.toHaveProperty('fulfilmentStatus');
     const orderId = h.orders[0]?.id ?? '';
     expect(h.refundJobs).toEqual([expect.objectContaining({ orderId, paymentIntentId: 'pi-async', amountCents: 4900, idempotencyKey: `oos-refund-${orderId}`, status: 'pending' })]);
@@ -3385,6 +3422,66 @@ describe('Stripe payment mode isolation', () => {
     expect(h.events.size).toBe(eventsBefore);
     expect(h.sent).toHaveLength(1);
     expect(h.warnings.some((message) => message.includes('ignored'))).toBe(true);
+  });
+
+  it.each([
+    ['without a recorded order', undefined],
+    ['against a staff test order', 'cs-test'],
+  ] as const)('never provisions an anonymous buyer from a test-mode checkout %s', async (_case, objectId) => {
+    const { h } = await testCheckout();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+    const event = completedEvent({ id: 'evt-anonymous-test', objectId: objectId ?? 'cs-anonymous-test', paymentIntentId: 'pi-anonymous-test', email: 'anonymous@example.com' });
+    if (event.checkoutSession === null) throw new Error('Missing checkout');
+
+    expect(await fulfillStripeWebhook(tenantA, {
+      ...event, mode: 'test', livemode: false,
+      checkoutSession: { ...event.checkoutSession, metadata: { ...event.checkoutSession.metadata, memberEmail: 'anonymous@example.com' } },
+    }, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to provision the buyer of a matching staff test order whose member row is gone at fulfilment', async () => {
+    const { h, event, liveOrder } = await testCheckout();
+    const staffMember = h.members.get(`${tenantA.id}:${liveOrder.memberId}`);
+    if (staffMember === undefined) throw new Error('Missing staff member fixture');
+    h.members.delete(`${tenantA.id}:${liveOrder.memberId}`);
+    const findById = vi.spyOn(h.deps.members, 'findById').mockResolvedValueOnce(staffMember);
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(findById).toHaveBeenCalledWith(tenantA.id, liveOrder.memberId);
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to create a member or account when test-mode fulfilment meets an unknown buyer', async () => {
+    const h = harness();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+
+    expect(await fulfillEnrollment(tenantA, {
+      mode: 'test', email: 'anonymous@example.com', productId: 'product-1', expiresAt: null,
+      language: null, source: 'stripe', sendEmail: true, allowUnpublished: true,
+    }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect(h.members.size).toBe(0);
+    expect(h.grants.size).toBe(0);
+    expect(h.queued).toEqual([]);
   });
 
   it('fulfills a recorded test checkout and queues one invoice job without email or consent', async () => {

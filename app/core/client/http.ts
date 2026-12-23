@@ -152,6 +152,7 @@ import {
   bunnyVideosOutputSchema,
   courseOutputSchema,
   checkoutSessionOutputSchema,
+  checkoutInlineRetireOutputSchema,
   couponCheckoutValidationOutputSchema,
   couponOutputSchema,
   couponOptionsOutputSchema,
@@ -243,6 +244,8 @@ import {
   memberUpcomingEventsOutputSchema,
   accountSessionsOutputSchema,
   accountSessionRevokeOutputSchema,
+  accountEmailChangeConfirmOutputSchema,
+  accountEmailChangeRequestOutputSchema,
   meOutputSchema,
   meProfileUpdateOutputSchema,
   messagesListOutputSchema,
@@ -360,6 +363,7 @@ import {
   type CourseCreateInput,
   type CheckoutCartSessionRequest,
   type CheckoutSessionRequest,
+  type CheckoutInlineRetireRequest,
   type CouponCartCheckoutValidationRequest,
   type CouponCheckoutValidationRequest,
   type CouponArchiveRequest,
@@ -412,6 +416,8 @@ import {
   type MemberUpcomingEventsInput,
   type PublicSpaceEventInput,
   type AccountSessionRevokeInput,
+  type AccountEmailChangeConfirmInput,
+  type AccountEmailChangeRequestInput,
   type MeProfileUpdateInput,
   type MessagesListInput,
   type MessagesBlockInput,
@@ -1611,6 +1617,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
       input,
       signal,
     ),
+  retireInlineCheckout: (input: CheckoutInlineRetireRequest, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutInlineRetire.method, API_ROUTES.checkoutInlineRetire.path, checkoutInlineRetireOutputSchema, input, signal),
   validateCouponForCheckout: (input: CouponCheckoutValidationRequest, signal?: AbortSignal) =>
     request(
       options,
@@ -1708,6 +1716,24 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.accountSessionsRevokeOthers.path,
       accountSessionRevokeOutputSchema,
       undefined,
+      signal,
+    ),
+  requestAccountEmailChange: (input: AccountEmailChangeRequestInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.accountEmailChangeRequest.method,
+      API_ROUTES.accountEmailChangeRequest.path,
+      accountEmailChangeRequestOutputSchema,
+      input,
+      signal,
+    ),
+  confirmAccountEmailChange: (input: AccountEmailChangeConfirmInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.accountEmailChangeConfirm.method,
+      API_ROUTES.accountEmailChangeConfirm.path,
+      accountEmailChangeConfirmOutputSchema,
+      input,
       signal,
     ),
   listMemberBillingOrders: (page = 1, pageSize = 25, signal?: AbortSignal) => {

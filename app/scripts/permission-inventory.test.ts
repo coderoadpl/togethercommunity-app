@@ -40,8 +40,8 @@ describe('course structure and coupon reads', () => {
 describe('permission inventory', () => {
   it('covers every runtime route and every exported Ctx use-case', () => {
     const inventory = collectPermissionInventory();
-    expect(inventory.routes).toHaveLength(689);
-    expect(inventory.useCases).toHaveLength(529);
+    expect(inventory.routes).toHaveLength(692);
+    expect(inventory.useCases).toHaveLength(532);
     expect(inventory.routes.find((entry) => entry.subject === 'GET /.well-known/together-domain-check'))
       .toMatchObject({ capability: 'health:read', before: ['public'], after: ['public'] });
     for (const row of [

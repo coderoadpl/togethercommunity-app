@@ -286,6 +286,8 @@ const REQUEST_ORIGIN_ROUTES: readonly Entry[] = [
     API_ROUTES.tenantDomainCheck,
     API_ROUTES.tenantDomainStorageCorsCheck,
     API_ROUTES.tenantDomainRemove,
+    API_ROUTES.surfaceAssignmentSet,
+    API_ROUTES.surfaceAssignmentClear,
     API_ROUTES.tenantSettingsUpdate,
     API_ROUTES.supportMessage,
     API_ROUTES.platformDataReset,

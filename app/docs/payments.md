@@ -743,11 +743,13 @@ The buyer fills in the form and submits it once; only then does the server
 create a custom-mode Checkout Session and the page load Stripe.js. Each page
 holds one purchase attempt. A request for the inline form names the attempt; a
 request for the hosted page names it only after the page has received an inline
-session for it (for example when the inline form then failed to start). The
-expected mode travels only with a request that is inline or names an attempt, so
-a page that never went inline, for a buyer or a staff session, sends the same
-hosted request as before this feature, and the server touches no attempt storage
-for it. The attempt id is chosen by the page: a caller in the same workspace who
+session for it (for example when the inline form then failed to start). Every
+single-product and sales-link request names the mode the page shows. A cart
+request names it only when it is inline or names an attempt, so a cart page that
+never went inline, for a buyer or a staff session, sends the hosted request a
+server running the release before this one accepts, although that server's cart
+request schema refuses unknown fields. The server touches no attempt storage
+for a request that names no attempt. The attempt id is chosen by the page: a caller in the same workspace who
 knows it can replace or retire that attempt, which exposes no secret, no session
 URL and nothing in another workspace.
 

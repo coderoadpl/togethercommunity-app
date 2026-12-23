@@ -101,7 +101,7 @@ const rateLimitBucketsFake = (): PublicRateLimitRepository => {
 
 const workspace: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 
-const originGuard = () => requestOriginGuard({
+const originGuard = (tenantDomains = createInMemoryTenantDomainRepository()) => requestOriginGuard({
   appBaseUrl: 'https://app.together.test',
   deploymentAuthOrigins: [],
   baseDomain: 'together.test',
@@ -116,7 +116,14 @@ const originGuard = () => requestOriginGuard({
     createTenantWithOwnerGrant: async () => null,
     hasAny: async () => true,
   },
-  tenantDomains: createInMemoryTenantDomainRepository(),
+  tenantDomains,
+  surfaceOrigins: {
+    appBaseUrl: 'https://app.together.test',
+    baseDomain: 'together.test',
+    singleTenantMode: false,
+    tenantDomains,
+    surfaceAssignments: { listByTenant: async () => [] },
+  },
   authPort: { getAuthenticatedUser: async (headers) => (headers.get('cookie')?.includes('session=valid') === true ? { sessionId: 'session', userId: 'owner-1', email: 'owner@acme.example.com', name: 'Owner', emailVerified: true, image: null } : null) },
 });
 

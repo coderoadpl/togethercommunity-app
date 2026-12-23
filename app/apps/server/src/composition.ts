@@ -503,7 +503,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, type ResolveTenantDeps, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, servesCustomAccountHost, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, servesCustomAccountHost, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -1155,8 +1155,9 @@ const VERIFIED_CUSTOM_HOST_MAX_ENTRIES = 512;
 /**
  * Every authenticated API call dispatches through Better Auth, which re-checks the
  * request host, so an uncached check doubles the `tenant_domains` lookups a custom
- * domain pays per request. The window stays short enough that verifying or
- * unverifying a domain still takes effect without a deploy.
+ * domain pays per request. The window stays short enough that unverifying a domain
+ * still takes effect without a deploy. A negative answer is never kept, so no sign-in
+ * on a freshly verified domain gets a base-domain cookie.
  */
 export const memoizeHostCheck = (
   check: (host: string) => Promise<boolean>,
@@ -1164,27 +1165,27 @@ export const memoizeHostCheck = (
 ): ((host: string) => Promise<boolean>) => {
   const ttlMs = options.ttlMs ?? VERIFIED_CUSTOM_HOST_TTL_MS;
   const now = options.now ?? Date.now;
-  const entries = new Map<string, { verified: boolean; expiresAt: number }>();
+  const verifiedUntil = new Map<string, number>();
   return async (host) => {
     const at = now();
-    const cached = entries.get(host);
-    if (cached !== undefined && cached.expiresAt > at) return cached.verified;
-    const verified = await check(host);
-    entries.delete(host);
-    while (entries.size >= VERIFIED_CUSTOM_HOST_MAX_ENTRIES) {
-      const oldest = entries.keys().next();
+    if ((verifiedUntil.get(host) ?? 0) > at) return true;
+    verifiedUntil.delete(host);
+    if (!(await check(host))) return false;
+    while (verifiedUntil.size >= VERIFIED_CUSTOM_HOST_MAX_ENTRIES) {
+      const oldest = verifiedUntil.keys().next();
       if (oldest.done) break;
-      entries.delete(oldest.value);
+      verifiedUntil.delete(oldest.value);
     }
-    entries.set(host, { verified, expiresAt: at + ttlMs });
-    return verified;
+    verifiedUntil.set(host, at + ttlMs);
+    return true;
   };
 };
 
-export const customAccountHostCheck = (
-  deps: ResolveTenantDeps,
-  options: { ttlMs?: number; now?: () => number } = {},
-): ((host: string) => Promise<boolean>) => memoizeHostCheck((host) => servesCustomAccountHost(host, deps), options);
+export const verifiedCustomHostCheck = (
+  tenantDomains: Pick<TenantDomainRepository, 'findByDomain'>,
+  options: { now?: () => number } = {},
+): ((host: string) => Promise<boolean>) =>
+  memoizeHostCheck(async (host) => (await tenantDomains.findByDomain(host))?.kind === 'custom', options);
 
 export const selectDeploymentIdentity = (
   env: Pick<Env, 'NODE_ENV' | 'APP_ENV' | 'APP_COMMIT_SHA' | 'DATABASE_URL'>,
@@ -1834,9 +1835,8 @@ export const createDeps = (
         { avatars: accountAvatars, avatarImages, ids, secretResolver, storage, logger },
       )));
     },
-    isVerifiedCustomHost: memoizeHostCheck(async (host) =>
-      (await tenantDomains.findByDomain(host))?.kind === 'custom'),
-    isCustomAccountHost: customAccountHostCheck({ tenantDomains, tenants, baseDomain, platformHost, singleTenantMode }),
+    isVerifiedCustomHost: verifiedCustomHostCheck(tenantDomains),
+    isCustomAccountHost: (host) => servesCustomAccountHost(host, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins }),
     validateSignUpConsent: async ({ request, accepted }) => {
       const resolved = await resolveTenant(
         request.headers.get('host') ?? new URL(request.url).host,
@@ -1872,17 +1872,14 @@ export const createDeps = (
         }),
         ...deploymentAuthOrigins,
       ],
-      loadCustomOrigins: async () => {
-        const domains = await tenantDomains.listVerifiedDomains();
-        return selectTrustedAuthOrigins({
-          appBaseUrl: env.APP_BASE_URL,
-          baseDomain,
-          port: env.PORT,
-          singleTenantMode,
-          customDomains: domains.map((domain) => domain.domain),
-        });
-      },
-      logger,
+      customDomainOrigins: (customDomains) => selectTrustedAuthOrigins({
+        appBaseUrl: env.APP_BASE_URL,
+        baseDomain,
+        port: env.PORT,
+        singleTenantMode,
+        customDomains,
+      }),
+      hosts: { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins },
     }),
   } satisfies Parameters<typeof createAuth>[1];
   const auth = createAuth(db, authSettings);

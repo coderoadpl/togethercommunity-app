@@ -85,6 +85,11 @@ const devMagicLinkSchema = z.object({
 
 const authErrorSchema = z.object({ code: z.string() });
 
+const originRefusalSchema = z.object({
+  ok: z.literal(false),
+  error: z.object({ code: z.literal('forbidden'), message: z.literal('Request origin is not allowed') }),
+});
+
 const devEmailSchema = z.object({
   ok: z.literal(true),
   data: z.object({ email: z.object({ text: z.string() }).nullable() }),
@@ -1098,6 +1103,18 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     assert(meSchema.parse(parseJson(me.body)).data.email === SMOKE_TENANT_CREATOR_EMAIL, 'the Studio host returned another account');
     console.log('custom-domain-e2e: sign-in and an account request on the Studio host OK');
 
+    const reassign = (origin: string) => page.request.post(`${studioBaseUrl}${API_PATHS.surfaceAssignmentSet}`, {
+      headers: { origin },
+      data: { role: 'studio', domain: SURFACE_HOSTS.studio },
+    });
+    const accepted = await reassign(studioBaseUrl);
+    assert(accepted.status() === 200, `the Studio host refused its own origin (HTTP ${accepted.status()}): ${await accepted.text()}`);
+    const rejected = await reassign(`http://${SURFACE_HOSTS.storefront}:${input.port}`);
+    const rejectedBody = await rejected.text();
+    assert(rejected.status() === 403, `the Studio host accepted the Storefront origin (HTTP ${rejected.status()}): ${rejectedBody}`);
+    assert(originRefusalSchema.safeParse(parseJson(rejectedBody)).success, `the Storefront origin was refused by something other than the request-origin check: ${rejectedBody}`);
+    console.log('custom-domain-e2e: a signed-in account request accepts the Studio origin and refuses the Storefront origin OK');
+
     const [cookie, ...others] = await sessionCookies(context);
     assert(cookie !== undefined && others.length === 0 && cookie.domain === SURFACE_HOSTS.studio, 'the Studio host session cookie was not host-only');
     const cookiePair = `${cookie.name}=${cookie.value}`;
@@ -1247,6 +1264,8 @@ try {
       SIMULATED_PAYMENTS: 'true',
     },
   });
+  // Runs before any other request warms the surface cache, because its domains are written straight to the database.
+  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl });
   await runCrossTenantVisitor(tenantBaseUrl);
   await runCustomHostSignIn(customBaseUrl, tenantBaseUrl);
   await runCustomHostPasskey(customBaseUrl);
@@ -1276,7 +1295,6 @@ try {
   await runStudioDomainStatus(tenantBaseUrl);
   await runSelfServeAdd({ tenantBaseUrl, connectUrl, databaseUrl: e2eDatabaseUrl });
   await runActiveDomainRemoval(customBaseUrl, tenantBaseUrl);
-  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl });
   await killServer(server);
   server = null;
   await runGoogleAccountLinking(e2eDatabaseUrl);

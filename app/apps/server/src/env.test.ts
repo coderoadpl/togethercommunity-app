@@ -2,12 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { generateOidcSigningKey } from '#adapters/auth/oauth2-signing.js';
 import { databaseHostFingerprint } from '#adapters/crypto/database-fingerprint.js';
-import { isProductionEnvironment, type Tenant } from '#core/domain/index.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
+import { isProductionEnvironment } from '#core/domain/index.js';
+import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
 import {
   createMultipleTenantsReporter,
-  customAccountHostCheck,
   memoizeHostCheck,
   selectAuthTrustedProxyHeader,
   selectApnsCredentials,
@@ -24,6 +23,7 @@ import {
   selectTenantCreationMode,
   selectTenantRouting,
   selectTrustedAuthOrigins,
+  verifiedCustomHostCheck,
 } from './composition.js';
 import { envSchema, isLocalDevelopmentEnvironment, loadEnv } from './env.js';
 
@@ -578,32 +578,33 @@ describe('tenant routing mode', () => {
     expect(await memoized('course.acme.example')).toBe(true);
     expect(check).toHaveBeenCalledTimes(3);
   });
-});
 
-describe('custom account host check', () => {
-  it('serves a verified custom domain of an active workspace and notices a suspension after the cache window', async () => {
-    const workspace: Tenant = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
-    let status: Tenant['status'] = 'active';
-    let clock = 1_000;
-    const findById = vi.fn(async (tenantId: string) => tenantId === workspace.id ? { ...workspace, status } : null);
-    const check = customAccountHostCheck({
-      tenantDomains: createInMemoryTenantDomainRepository([
-        tenantDomainFixture({ id: 'domain-acme', tenantId: workspace.id, domain: 'learn.acme.example', verified: true }),
-      ]),
-      tenants: { findById, findBySlug: async () => null, findSole: async () => null },
-      baseDomain: 'together.example',
-      platformHost: null,
-      singleTenantMode: false,
-    }, { now: () => clock });
+  it('keeps no negative answer, so a host verified a moment later passes at once', async () => {
+    let verified = false;
+    const check = vi.fn(async () => verified);
+    const memoized = memoizeHostCheck(check, { ttlMs: 100, now: () => 1_000 });
 
-    expect(await check('learn.acme.example')).toBe(true);
-    expect(await check('pending.acme.example')).toBe(false);
-    status = 'suspended';
-    clock += 4_999;
-    expect(await check('learn.acme.example')).toBe(true);
-    clock += 1;
-    expect(await check('learn.acme.example')).toBe(false);
-    expect(findById).toHaveBeenCalledTimes(2);
+    expect(await memoized('course.acme.example')).toBe(false);
+    verified = true;
+    expect(await memoized('course.acme.example')).toBe(true);
+    verified = false;
+    expect(await memoized('course.acme.example')).toBe(true);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it('serves a verified custom host from memory for five seconds by default', async () => {
+    let at = 10_000;
+    const row = tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain: 'course.acme.example', verified: true });
+    const findByDomain = vi.fn(async () => row);
+    const isVerifiedCustomHost = verifiedCustomHostCheck({ findByDomain }, { now: () => at });
+
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    at += 4_999;
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    expect(findByDomain).toHaveBeenCalledTimes(1);
+    at += 1;
+    expect(await isVerifiedCustomHost('course.acme.example')).toBe(true);
+    expect(findByDomain).toHaveBeenCalledTimes(2);
   });
 });
 

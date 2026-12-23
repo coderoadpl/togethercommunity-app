@@ -1,8 +1,6 @@
-import type { crossBorderEn } from './cross-border.en.js';
+import type { CrossBorderMessages } from './cross-border.en.js';
 
-type Copy<T> = { readonly [K in keyof T]: T[K] extends (...args: infer A) => string ? (...args: A) => string : T[K] extends string ? string : Copy<T[K]> };
-
-export const crossBorderPl: Copy<typeof crossBorderEn> = {
+export const crossBorderPl: CrossBorderMessages = {
   heading: 'Sprzedaż poza Polskę',
   intro: 'Ustalaj VAT dla kupujących spoza Polski i wystawiaj ich faktury w walucie zamówienia przez bezpośredni KSeF.',
   enabled: 'Ustalaj VAT transgraniczny dla zamówień kupujących spoza Polski',

@@ -5,14 +5,13 @@ import { CROSS_BORDER_VAT_DISABLED, type CrossBorderVatSettings } from '#core/do
 import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
 
 import { actions } from '../../../api.js';
-import { useCrossBorderCopy } from '../../../i18n/cross-border.js';
 import { localizeError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
 
 const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
 
 const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
-  const copy = useCrossBorderCopy();
+  const copy = useTranslations().crossBorder;
   const { language } = useLanguage();
   const pln = (cents: number) => formatPrice(cents, 'PLN', language);
   return (
@@ -31,7 +30,7 @@ const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
 
 export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: boolean; stored: CrossBorderVatSettings | null | undefined }) => {
   const t = useTranslations();
-  const copy = useCrossBorderCopy();
+  const copy = t.crossBorder;
   const queryClient = useQueryClient();
   const current = stored ?? CROSS_BORDER_VAT_DISABLED;
   const counter = useQuery({ ...actions.ossThresholdCounter, enabled: current.enabled });

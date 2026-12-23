@@ -4,12 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { SALES_LINK_TIME_ZONE } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { useCrossBorderCopy } from '../../../i18n/cross-border.js';
-import { useLanguage } from '../../../i18n/index.js';
+import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
 
 export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
-  const copy = useCrossBorderCopy();
+  const copy = useTranslations().crossBorder;
   const { language } = useLanguage();
   const decision = useQuery(actions.orderVatDecision(orderId));
   if (decision.isError) return <Alert severity="error" data-testid="vat-decision-unavailable">{copy.decisionUnavailable}</Alert>;

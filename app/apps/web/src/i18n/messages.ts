@@ -1,4 +1,5 @@
 import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import type { CrossBorderMessages } from './cross-border.en.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
 import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
@@ -1574,6 +1575,7 @@ export interface Messages {
   };
   furgonetka: typeof furgonetkaEn;
   oauth: OAuthMessages;
+  crossBorder: CrossBorderMessages;
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'

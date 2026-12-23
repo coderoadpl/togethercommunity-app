@@ -1,3 +1,4 @@
+import { crossBorderPl } from './cross-border.pl.js';
 import { furgonetkaPl } from './furgonetka.pl.js';
 import { oauthPl } from './oauth.pl.js';
 
@@ -1867,6 +1868,7 @@ export const pl: Messages = {
   },
   furgonetka: furgonetkaPl,
   oauth: oauthPl,
+  crossBorder: crossBorderPl,
   furgonetkaOrder: {
     invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
     name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',

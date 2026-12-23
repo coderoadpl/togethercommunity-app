@@ -76,3 +76,7 @@ export const crossBorderEn = {
     export_evidence_required: 'Keep proof that the goods left the EU (customs export confirmation) for the 0% export rate.',
   },
 } as const;
+
+type Copy<T> = { readonly [K in keyof T]: T[K] extends (...args: infer A) => string ? (...args: A) => string : T[K] extends string ? string : Copy<T[K]> };
+
+export type CrossBorderMessages = Copy<typeof crossBorderEn>;

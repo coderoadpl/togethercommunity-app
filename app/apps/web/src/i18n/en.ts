@@ -1,3 +1,4 @@
+import { crossBorderEn } from './cross-border.en.js';
 import { furgonetkaEn } from './furgonetka.en.js';
 import { oauthEn } from './oauth.en.js';
 
@@ -1825,6 +1826,7 @@ export const en: Messages = {
   },
   furgonetka: furgonetkaEn,
   oauth: oauthEn,
+  crossBorder: crossBorderEn,
   furgonetkaOrder: {
     invalid: 'Check the parcel dimensions and the recipient company.',
     name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',

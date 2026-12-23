@@ -30,7 +30,7 @@ import {
   productPrices,
   products,
 } from './app-schema.js';
-import { orderSoldAtSql } from './order-dates.js';
+import { orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
 
 const soldOnSql = sql`to_char(${orderSoldAtSql} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`;
 
@@ -185,7 +185,7 @@ export const createCouponRedemptionRepository = (db: Db): CouponRedemptionReposi
       }
       const insertedOrder = await tx
         .insert(orders)
-        .values({ ...input.order, tenantId })
+        .values({ ...input.order, tenantId, createdAt: await subscriptionOrderCreatedAt(tx, tenantId, input.order) })
         .onConflictDoNothing()
         .returning();
       const order = insertedOrder[0];

@@ -3,7 +3,7 @@ import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-era
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
-import { normalizeOrderDates, orderSoldAtSql } from './order-dates.js';
+import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
@@ -3694,7 +3694,7 @@ export const createOrderRepository = (
           fulfilmentStatus: order.fulfilmentStatus ?? null,
           cancelReason: order.cancelReason ?? null,
           ...(order.verificationToken === undefined ? {} : { verificationToken: order.verificationToken }),
-          createdAt: order.createdAt,
+          createdAt: await subscriptionOrderCreatedAt(tx, tenantId, order),
         })
         .onConflictDoNothing()
         .returning();
@@ -3886,7 +3886,7 @@ export const createOrderRepository = (
           and(
             eq(orders.tenantId, tenantId),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${sinceIso}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${sinceIso}::timestamptz`,
           ),
         );
       return rows[0]?.value ?? 0;

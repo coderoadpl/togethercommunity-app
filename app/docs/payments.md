@@ -756,16 +756,36 @@ amount, the billing snapshot and invoice request of the subscription's latest
 other order, and, for a renewal, the forever coupon and its discount.
 Its creation time is not changed: it stays the time of the earliest recorded
 failure of that invoice, because the first failure event creates the order and
-later failure events of the same invoice leave it as it is. The latest order of
-a subscription is its most recently created order, so settling an older failed
-invoice never makes it the latest order, and refunds, access revocation and
-the billing snapshot copied to the next order keep following the newer order.
+later failure events of the same invoice leave it as it is. That failure time is
+stored in the `created_at` column of the invoice's row in `orders`, taken from
+the application clock when the first failure event inserts the row. The order
+change log also gets a row in `order_changes` at that insert, whose `changed_at`
+is the database time of the insert, but it has no change kind and no rows for
+orders created before the log existed; Together never reads the failure time
+from it, so when that row is absent the order's `created_at` is still the
+failure time. The latest order of a subscription is its most recently created
+order, so settling an older failed invoice never makes it the latest order, and
+refunds, access revocation and the billing snapshot copied to the next order
+keep following the newer order. Order IDs are random, so creation times alone
+order the orders of one subscription: when an order of a subscription is
+recorded, its creation time is moved to one millisecond after the latest
+existing order of that subscription if it would not otherwise be later, under a
+lock held per subscription until the recording transaction ends. Every path
+that records an order goes through that step: the checkout completion with and
+without a coupon, the renewal with and without a forever coupon, the failed
+invoice and the paid non-renewing invoice, as well as simulated purchases,
+enrollments and test checkouts, because the database records every order in one
+of two ways and both apply it.
 A paid sale is dated by its payment time (`paid_at`), falling back to the
 creation time for an order paid before payment times were recorded. The
-uninvoiced consumer sales summary, the invoice sale date, the revenue total,
-the paid-without-grant reconciliation and the coupon statistics all use that
-sale time, so a payment made in a later month than the failure is reported once,
-in the month of payment.
+uninvoiced consumer sales summary, the invoice sale date, the revenue total and
+the order count of the 30-day sales summary, the paid-without-grant
+reconciliation and the coupon statistics all use that sale time, so a payment
+made in a later month than the failure is reported once, in the month of
+payment. The date column of the general orders CSV export and the date on the
+rows of the paid-without-grant reconciliation show the creation time, not the
+sale time. A report exported before sale times were used can differ from the same
+period computed now.
 A past-due subscription becomes active only when no other failed invoice for
 that subscription still requires past-due status. Paying a proration therefore
 does not clear an independent unpaid renewal. Neither recovery nor redelivery

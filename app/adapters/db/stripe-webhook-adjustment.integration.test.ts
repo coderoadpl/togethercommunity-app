@@ -8,6 +8,7 @@ import {
 } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
+import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createConsumerSalesRepository } from './consumer-sales.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createMemberSubscriptionRepository, createOrderRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
@@ -585,4 +586,41 @@ it.each(['earlier', 'later'] as const)('keeps the later invoice as the latest su
       ? { cancellations: 0, grantExpiresAt: expiryBeforeRefund, subscription: false }
       : { cancellations: 1, grantExpiresAt: settledAt, subscription: true });
   expect(await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: earlier }, 'live')).toMatchObject({ createdAt: failedAt });
+});
+
+it('returns the most recently created order of a subscription whose orders are created within one millisecond', async () => {
+  const { db } = database;
+  await db.insert(coupons).values({
+    id: 'same-instant-coupon', tenantId, code: 'SAMEINSTANT', kind: 'amount', value: 500, scope: { kind: 'all' }, appliesTo: 'recurring',
+    recurringDuration: 'forever', createdAt: legacyNow,
+  }).onConflictDoNothing();
+  const providerSubscriptionId = 'sub_same_instant';
+  const order = (id: string, providerObjectIds: Record<string, string>) => orderSchema.parse({
+    id, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid', mode: 'live',
+    amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds, couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
+  });
+  const ids = ['ffffffff-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '77777777-0000-4000-8000-000000000003'];
+  for (const [index, id] of ids.entries()) {
+    const created = order(id, { invoice: `in_same_instant_${index}`, subscription: providerSubscriptionId });
+    if (index === 1) {
+      expect(await createCouponRedemptionRepository(db).createOrderAndClaim(tenantId, {
+        order: { ...created, couponId: 'same-instant-coupon', discountCents: 500 },
+        redemption: { id: `redemption-${id}`, tenantId, couponId: 'same-instant-coupon', orderId: id, memberId: 'buyer', email: 'buyer@example.test', discountCents: 500, createdAt: legacyNow },
+        event: { id: `redemption-event-${id}`, tenantId, redemptionId: `redemption-${id}`, couponId: 'same-instant-coupon', orderId: id, type: 'redeemed', occurredAt: legacyNow },
+        maxRedemptions: null, maxRedemptionsPerMember: null,
+      })).toBe(true);
+    } else {
+      await createOrderRepository(db).create(tenantId, created);
+    }
+  }
+  await createOrderRepository(db).create(tenantId, order('same-instant-other', { invoice: 'in_same_instant_other' }));
+  const paymentRefunds = createPaymentRefundRepository(db);
+  const stored = await db.select({ id: orders.id, createdAt: orders.createdAt }).from(orders)
+    .where(sql`${orders.tenantId} = ${tenantId} and ${orders.id} in ${[...ids, 'same-instant-other']}`);
+  const createdAtOf = (id: string) => stored.find((row) => row.id === id)?.createdAt;
+
+  expect((await paymentRefunds.findLatestSubscriptionOrder(tenantId, providerSubscriptionId, 'live'))?.id).toBe(ids[2]);
+  expect((await paymentRefunds.findLatestSubscriptionOrder(tenantId, providerSubscriptionId, 'live', 'in_same_instant_2'))?.id).toBe(ids[1]);
+  expect(ids.map(createdAtOf)).toEqual([legacyNow, new Date(Date.parse(legacyNow) + 1).toISOString(), new Date(Date.parse(legacyNow) + 2).toISOString()]);
+  expect(createdAtOf('same-instant-other')).toBe(legacyNow);
 });

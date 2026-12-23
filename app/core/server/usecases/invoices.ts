@@ -861,18 +861,20 @@ const buildKsefPreview = async (tenantId: string, orderId: string, deps: KsefPre
   }
   const billing = effectiveInvoiceBilling(order);
   const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
-  const crossBorderOrder = await crossBorderContext(tenantId, order, deps.crossBorder);
-  const checked = checkKsefInvoice(order, billing, { settings, credentials }, crossBorderOrder !== null);
+  const decisionContext = await vatDecisionContext(tenantId, order, deps.crossBorder);
+  const crossBorderDocument = decisionContext !== null && isCrossBorderOrder(order);
+  const checked = checkKsefInvoice(order, billing, { settings, credentials }, crossBorderDocument);
   if (!checked.ok) return err(checked.error);
   const issueInstant = deps.clock.nowIso();
   const issueDate = warsawCalendarDate(issueInstant);
   const { seller, vat } = checked.value;
-  const input = crossBorderOrder === null ? null : crossBorderDecisionInput(tenantId, order, crossBorderOrder, deps, effective);
-  const decision = crossBorderOrder === null || input === null
+  const decision = decisionContext === null
     ? ok(null)
-    : await previewOrderVat(input, { ...crossBorderOrder.deps, clock: deps.clock });
+    : await previewOrderVat(crossBorderDecisionInput(tenantId, order, decisionContext, deps, effective), { ...decisionContext.deps, clock: deps.clock });
   if (!decision.ok) return decision;
-  const crossBorder = decision.value === null ? ok(null) : crossBorderInvoice(order, billing, decision.value, vat);
+  const gated = decision.value === null ? ok(null) : storedDecisionGate(decision.value, order);
+  if (!gated.ok) return gated;
+  const crossBorder = gated.value === null || !crossBorderDocument ? ok(null) : crossBorderInvoice(order, billing, gated.value, vat);
   if (!crossBorder.ok) return crossBorder;
   const placeholder = `PREVIEW/${issueDate.slice(0, 4)}/000000`;
   const assembled = assembleFa3Invoice(order, billing, seller, vat, placeholder, issueInstant, crossBorder.value);

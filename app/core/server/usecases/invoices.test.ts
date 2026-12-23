@@ -1896,6 +1896,18 @@ describe('cross-border KSeF invoices', () => {
     expect(h.fake.writes).toEqual([]);
   });
 
+  it.each([
+    ['DE', { ok: false, error: { code: 'cross_border_manual_handling' } }],
+    ['PL', { ok: true }],
+  ] as const)('previews an order without a billing country paid with a card from %s as issuing would treat it', async (cardCountry, expected) => {
+    const unknownBuyer = euroOrder({ currency: 'PLN', billing: null });
+    const h = crossBorderHarness({ order: unknownBuyer, cardCountry });
+
+    const preview = await previewKsefInvoice(ctx, 'order-1', { ...h.deps, invoices: { listInvoiceRecordsByOrder: async () => [] } });
+    expect(preview).toMatchObject(expected);
+    expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject(expected);
+  });
+
   it('refuses a billing correction once the VAT decision for the order was taken', async () => {
     const h = crossBorderHarness({ order: euroOrder({ billing }) });
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder({ billing }), h.deps)).toEqual({ status: 'done' });

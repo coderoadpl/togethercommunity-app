@@ -416,7 +416,10 @@ Each shape has a fixture validated by the packaged FA(3) validator in
   - An order that reaches the paid state without that webhook (imported or
     backfilled orders) gets a decision only when staff request its invoice,
     and until then it is neither decided nor in the threshold counter.
-  - The KSeF preview computes a decision in memory and stores nothing.
+  - The KSeF preview computes a decision in memory and stores nothing. It does
+    so for every order that issuing takes a decision for, a domestic PLN order
+    without a billing country or with a contradicting VAT number included, and
+    refuses a `manual` or `pending` result with the error issuing would return.
   - Staff see the decision status, reasons and pending cause on the order page.
     Under the business-only automatic scope, a reverse-charge order whose VAT
     number VIES tied to the buyer is issued although it has no Polish NIP.

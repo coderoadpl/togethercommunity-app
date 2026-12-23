@@ -261,10 +261,17 @@ mint a new session.
 
 ## API host classes
 
-Every `/api/*` route has a host class in `apps/server/src/route-host-class.ts`.
-Building the application throws when a registered `/api/*` route has none, in
-the same way as for an unsafe route without an origin policy. The
-[route table](route-table.md) lists the class of each route.
+Every `/api/*` registration with a concrete method has a declared host class
+in `apps/server/src/route-host-class.ts`. All-method registrations under
+`/api/` are limited to the mounts named there (`ALL_METHOD_API_MOUNTS`): the
+middleware mounts and the terminal fallback that serves the sign-in paths and
+the unknown-route answer. The fallback's sign-in paths, every path under
+`/api/auth/`, are classified by that prefix as `account`. Building the
+application throws, in the same way as for an unsafe route without an origin
+policy, when a registration with a concrete method has no class, when a class
+is declared for a route that is not registered, when an all-method registration
+under `/api/` is not a named mount and when a named mount is not registered.
+The [route table](route-table.md) lists the class of each route.
 
 | Class | Answers on | Routes |
 | --- | --- | --- |

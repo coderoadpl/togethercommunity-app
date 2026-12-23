@@ -93,7 +93,7 @@ import type { Env } from './env.js';
 import { directSalesLinkCopyEn } from './direct-sales-link-copy.en.js';
 import { directSalesLinkCopyPl } from './direct-sales-link-copy.pl.js';
 import { PUBLIC_ROUTE_MANIFEST, publicRouteManifestEntry } from './public-route-manifest.js';
-import { ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './route-host-class.js';
+import { ALL_METHOD_API_MOUNTS, ROUTES_REGISTERED_ONLY_WHEN_ENABLED } from './route-host-class.js';
 import { selectPublicRateLimitPolicies } from './public-rate-limit.js';
 import { selfAuthenticatingRouteManifestEntry } from './self-authenticating-route-manifest.js';
 import {
@@ -12195,6 +12195,13 @@ describe('impersonation HTTP surface', () => {
   it('registers every conditional route when its switch is on', () => {
     const { app } = impersonatingApp(everyOptionalRoute);
     expect(app.routes.map(routeLabel)).toEqual(expect.arrayContaining(ROUTES_REGISTERED_ONLY_WHEN_ENABLED.map(routeLabel)));
+  });
+
+  it('registers all-method API handlers only at the named mounts, with and without the conditional routes', () => {
+    for (const app of [buildApp(deps()), impersonatingApp(everyOptionalRoute).app]) {
+      const allMethodPaths = new Set(app.routes.filter((route) => route.method === 'ALL' && route.path.startsWith('/api/')).map((route) => route.path));
+      expect([...allMethodPaths].sort()).toEqual([...ALL_METHOD_API_MOUNTS].sort());
+    }
   });
 
   it('runs the shared guard before every mutating route that relies on it and hides dormant activation', async () => {

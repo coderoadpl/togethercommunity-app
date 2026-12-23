@@ -279,23 +279,37 @@ describe('host class guard', () => {
 describe('route host class coverage', () => {
   it('stops start-up when an API route has no host class', () => {
     const declared = [API_ROUTES.me, API_ROUTES.health];
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared)).not.toThrow();
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health, { method: 'GET', path: '/api/public/new-read' }], declared))
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], { declared, mounts: [] })).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health, { method: 'GET', path: '/api/public/new-read' }], { declared, mounts: [] }))
       .toThrow('API routes missing host class: GET /api/public/new-read');
   });
 
   it('stops start-up when a host class is declared for a route that is not registered', () => {
     const declared = [API_ROUTES.me, API_ROUTES.health, API_ROUTES.authConfig, { method: 'GET', path: '/api/public/removed-read' }];
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], declared))
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health], { declared, mounts: [] }))
       .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.authConfig.method} ${API_ROUTES.authConfig.path}, GET /api/public/removed-read`);
   });
 
   it('accepts a declared route that the composition registers only when it is enabled', () => {
     const declared = [API_ROUTES.me, API_ROUTES.devGrant];
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, [API_ROUTES.devGrant])).not.toThrow();
-    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], declared, []))
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], { declared, optional: [API_ROUTES.devGrant], mounts: [] })).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], { declared, optional: [], mounts: [] }))
       .toThrow(`Host classes declared for unregistered API routes: ${API_ROUTES.devGrant.method} ${API_ROUTES.devGrant.path}`);
     expect(() => assertRouteHostClassCoverage([API_ROUTES.me, API_ROUTES.health])).toThrow('Host classes declared for unregistered API routes: ');
+  });
+
+  it('stops start-up when an all-method API registration is not a named mount', () => {
+    const declared = [API_ROUTES.me];
+    const mount = { method: 'ALL', path: '/api/*' };
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, mount], { declared, mounts: ['/api/*'] })).not.toThrow();
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, mount, { method: 'ALL', path: '/api/public/new-endpoint' }], { declared, mounts: ['/api/*'] }))
+      .toThrow('All-method API registrations outside the named mounts: ALL /api/public/new-endpoint');
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me, { method: 'ALL', path: '/*' }], { declared, mounts: [] })).not.toThrow();
+  });
+
+  it('stops start-up when a named all-method mount is not registered', () => {
+    expect(() => assertRouteHostClassCoverage([API_ROUTES.me], { declared: [API_ROUTES.me], mounts: ['/api/*'] }))
+      .toThrow('Named all-method API mounts that are not registered: /api/*');
   });
 
   it('classifies an unregistered auth path as an account route', () => {

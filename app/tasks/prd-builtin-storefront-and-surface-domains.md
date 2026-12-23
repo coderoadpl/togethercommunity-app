@@ -914,8 +914,8 @@ that "Back to shop" and e-mail links use it, and may remove it from
   `core/server`; the public surfaces route in `core/contract`; storage in `adapters/db`;
   guards and pages in `apps/server`; the link helper and route filtering in `apps/web`.
 - **Caching.** Surface assignments are read on every request. Cache them in the process
-  for at most 60 seconds, the lifetime of the one process-wide trusted-origins cache
-  today (`CACHE_TTL_MS` in `trusted-origins.ts`), and invalidate on change in the same
+  for at most 60 seconds, the lifetime of the one process-wide surface state cache
+  today (`CACHE_TTL_MS` in `core/server/surface-origin.ts`), and invalidate on change in the same
   process.
 - **Inventories.** New routes change the public route manifest, the request origin
   policy table, the permission inventory and the route table doc. A new environment

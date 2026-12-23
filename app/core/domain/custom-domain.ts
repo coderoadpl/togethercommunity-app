@@ -4,7 +4,7 @@ import { DNS_DOMAIN_REASONS } from './dns-domain-reasons.js';
 import { err, ok, type Result } from './result.js';
 import { validation, type AppError } from './errors.js';
 
-export const MAX_CUSTOM_DOMAINS_PER_TENANT = 3;
+export const MAX_CUSTOM_DOMAINS_PER_TENANT = 6;
 export const CUSTOM_DOMAIN_ADDS_PER_HOUR = 10;
 export const CUSTOM_DOMAIN_CHECKS_PER_HOUR = 60;
 

@@ -1819,7 +1819,7 @@ export const pl: Messages = {
     geowidgetToken: 'Token mapy paczkomatów InPost',
     geowidgetTokenHint: 'Publiczny token z portalu InPost Geowidget. Z tokenem strona zakupu pokazuje mapę paczkomatów; bez niego kupujący wpisuje kod paczkomatu. Właściciele i administratorzy zamiast mapy widzą na swojej stronie zakupu pole na kod paczkomatu.',
     returnOriginsHeading: 'Powrót do Twojego sklepu',
-    returnOriginsIntro: 'Sklep na Twojej własnej stronie może kierować kupujących do zakupu z własnymi adresami anulowania i powrotu. Przyjmowane są tylko adresy z wymienionych tu źródeł; każdy inny adres jest odrzucany. Strona potwierdzenia płatności pozostaje w tym obszarze roboczym.',
+    returnOriginsIntro: 'Sklep na Twojej własnej stronie może kierować kupujących do zakupu z własnymi adresami anulowania i powrotu. Przyjmowane są adresy z wymienionych tu źródeł, z adresów Twojego sklepu i strony zakupu oraz z adresu Twojej własnej strony; każdy inny adres jest odrzucany. Strona potwierdzenia płatności pozostaje w tym obszarze roboczym.',
     returnOriginsLabel: 'Dozwolone źródła sklepu',
     returnOriginsHint: 'Jedno źródło w wierszu, najwyżej pięć, na przykład https://shop.example.test. Tylko https, bez ścieżki, zapytania i symboli wieloznacznych. Pozostaw puste, aby odrzucać wszystkie zewnętrzne adresy.',
     returnOriginsInvalid: 'Podaj najwyżej pięć różnych źródeł https, takich jak https://shop.example.test, bez ścieżki, zapytania, fragmentu, nazwy użytkownika i symboli wieloznacznych.',
@@ -4855,6 +4855,16 @@ export const pl: Messages = {
     active: 'Aktywny',
     actions: 'Akcje',
     rowActions: ({ email }) => `Akcje dla ${email}`,
+  },
+  storefrontSetting: {
+    heading: 'Sklep',
+    intro: 'Kupujący przeglądają wbudowany sklep albo Twoją własną stronę. Własna strona może kierować kupujących do zakupu i z powrotem bez dopisywania jej adresu do listy.',
+    builtin: 'Wbudowany sklep',
+    external: 'Własna strona',
+    addressLabel: 'Adres strony',
+    addressHint: 'Adres https, np. https://shop.example.com, bez ścieżki.',
+    invalid: 'Podaj publiczny adres https, np. https://shop.example.com, bez ścieżki, portu i nazwy użytkownika.',
+    save: 'Zapisz ustawienia sklepu',
   },
   tenantDomains: {
     dnsReasons: {

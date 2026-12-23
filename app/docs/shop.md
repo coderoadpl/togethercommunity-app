@@ -2244,7 +2244,9 @@ correction does not replace it.
 `--inpost-geowidget-token` clears the token. `--checkout-return-origins` replaces
 the list of shop origins that checkout return and cancel addresses may use
 (see [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses));
-an empty string clears it. `--pickup-point` needs
+an empty string clears it. `--storefront-mode` and
+`--storefront-external-origin` set the [storefront](settings.md#storefront).
+`--pickup-point` needs
 `--shipping-rate`. Every InPost rate also requires `--shipping-phone` (a Polish
 mobile number, for example `+48 500 000 000`). `checkout session --line <product-id>:<quantity>` posts a
 cart; repeat it once per product and leave out `--product` and `--sales-link`

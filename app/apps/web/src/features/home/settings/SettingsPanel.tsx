@@ -53,6 +53,8 @@ import { BrandingSettingsPanel } from './BrandingSettingsPanel.js';
 import { SecurityPanel } from './SecurityPanel.js';
 import { TenantDomainsPanel } from './TenantDomainsPanel.js';
 
+const StorefrontSettingsCard = lazy(async () => ({ default: (await import('./StorefrontSettingsCard.js')).StorefrontSettingsCard }));
+
 type SettingsSection = 'platform' | 'brand' | 'sales-invoicing' | 'shipping' | 'legal' | 'analytics' | 'addresses' | 'security' | 'diagnostics';
 
 const settingsSectionFromHash = (hash: string): SettingsSection => {
@@ -79,6 +81,7 @@ const settingsSectionFromHash = (hash: string): SettingsSection => {
       return 'sales-invoicing';
     case 'addresses':
     case 'domains':
+    case 'storefront':
       return 'addresses';
     case 'platform':
     case 'company':
@@ -741,6 +744,11 @@ export const SettingsPanel = () => {
         <Stack id="settings-panel-addresses" role="tabpanel" aria-labelledby="settings-tab-addresses" spacing={3}>
           <Box id="domains" sx={{ scrollMarginTop: '1rem' }}>
             <TenantDomainsPanel canEdit={canEdit} />
+          </Box>
+          <Box id="storefront" sx={{ scrollMarginTop: '1rem' }}>
+            <Suspense fallback={null}>
+              <StorefrontSettingsCard canEdit={canEdit} />
+            </Suspense>
           </Box>
         </Stack>
       ) : null}

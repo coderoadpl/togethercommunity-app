@@ -4207,6 +4207,8 @@ export interface Messages {
     originImport: string;
     originManual: string;
     locked: string;
+    sourceConflict: string;
+    sourceConflictHint: string;
     neverHit: string;
     lockedLabel: string;
     lockedHint: string;

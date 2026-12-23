@@ -906,15 +906,20 @@ that "Back to shop" and e-mail links use it, and may remove it from
 - **Edges.** On the Kubernetes edge every request reaches the server, so the tables in
   section 4 are enforced there. On an edge that serves the web app document statically
   and forwards only the prefix list (`vercel.json`), the web app enforces the surface
-  set (US-004) and the forwarded prefixes carry the storefront paths (FR-16). On that
-  edge, `/` on a host where the catalogue should be at `/` is handled by the web app
-  replacing the location with `/shop`.
+  set (US-004) and the forwarded prefixes carry the storefront paths (FR-16).
+  The static edge still answers `/` with the static web-app document because
+  the filesystem takes precedence over rewrites. A root rewrite alone does not
+  deliver the dedicated-host catalogue: T-22 must settle a different root
+  mechanism before implementing it. The web app must not replace `/` with
+  `/shop`, which would loop with FR-25. T-20 adds no root-routing mechanism;
+  its [proposed dated decision](../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+  remains pending the owner's approving review at promotion.
 - **Layering.** Surface types and rules belong in `core/domain`; resolution in
   `core/server`; the public surfaces route in `core/contract`; storage in `adapters/db`;
   guards and pages in `apps/server`; the link helper and route filtering in `apps/web`.
 - **Caching.** Surface assignments are read on every request. Cache them in the process
-  for at most 60 seconds, the lifetime of the one process-wide trusted-origins cache
-  today (`CACHE_TTL_MS` in `trusted-origins.ts`), and invalidate on change in the same
+  for at most 60 seconds, the lifetime of the one process-wide surface state cache
+  today (`CACHE_TTL_MS` in `core/server/surface-origin.ts`), and invalidate on change in the same
   process.
 - **Inventories.** New routes change the public route manifest, the request origin
   policy table, the permission inventory and the route table doc. A new environment

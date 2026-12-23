@@ -134,22 +134,20 @@ landed is observe-only, and the monitor arms itself on its next green run.
 - `[database-pool] Idle client removed: … total=… idle=… waiting=…` means
   the query pool discarded a broken idle connection. The counters describe the
   remaining total connections, idle connections and callers waiting for a client.
-- `[trusted-origins] Using cached origins after domain lookup failed: … cold=…`
-  is logged once per outage with a sanitized error chain. `cold=true` means no
-  domain lookup has succeeded and only configured origins are trusted;
-  `cold=false` means the last successfully loaded custom origins remain trusted.
-- `[trusted-origins] Domain lookup recovered after N failures` means a refresh
-  succeeded after the reported number of failed lookups. It replaces the cached
-  custom origins and starts the normal 60-second freshness window.
 
-The incident signature is an auth 403 `INVALID_CALLBACK_URL` on a custom domain
-next to a trusted-origins failure line in the same minute. Failed lookups impose
-a one-second backoff instead of renewing the 60-second success cache. Once the
-database answers again, custom-domain sign-in recovers on the next request after
-the backoff, with at most one second of backoff remaining; no background retry
-runs. A link rejected by origin validation remains usable after recovery.
-Unknown origins remain rejected. These diagnostics do not change alerts;
-owner-side monitors follow the observe-only doctrine above.
+A failed verified-domain lookup during sign-in or the request origin check
+ends that request in `500` with the error code `internal`. On a custom domain
+every `/api/auth/*` request fails at the host class guard, before the sign-in
+adapter runs. On the platform host and workspace subdomains the sign-in handler
+fails while it computes its trusted origins, and a signed-in request fails at
+the request origin check. These failures pass through the server error seam,
+which writes no log line and records the exception on the request's trace span.
+A lookup that fails inside the sign-in library's router (the passkey host check
+and the library's own origin check) gets the router's own `500` and the general
+`[Better Auth] error: …` line. A failed read is never cached and nothing retries
+in the background: sign-in recovers on the first request after the database
+answers again. These diagnostics do not change alerts; owner-side monitors
+follow the observe-only doctrine above.
 
 ## `GET /api/health` instance description
 

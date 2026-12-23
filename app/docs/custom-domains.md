@@ -177,6 +177,34 @@ workspace without surface assignments has no public host. Host classes follow
 the 60-second surface cache above. [API host classes](security.md#api-host-classes)
 describes the classes, the credentials and the failure behaviour.
 
+## Origins on account hosts
+
+An account host is a verified custom domain that serves Studio or the Member
+area. A signed-in request is accepted only from the platform origins, the
+workspace's platform subdomain and the workspace's account hosts. The origin of
+a public host of the same workspace, such as the Storefront or Checkout
+address, is refused, also when the two are sibling subdomains of one domain
+that the browser treats as the same site. Sign-in and passkeys on a custom
+domain follow the same rule: only an account host trusts its own origin and
+gets its own passkey relying party. Session cookies stay host-only on every
+verified custom domain. Right after a verification, the server process that
+recorded it offers passkeys and sign-in on the domain at once when the domain is
+an account host, and answers `404` for every sign-in path on it otherwise.
+Another server process whose cached surfaces for the workspace predate the
+verification answers `404` for every sign-in path on the domain, and sets no
+session cookie there, for as long as that cache entry lives, up to 60 seconds; a
+server process without a cache entry for the workspace behaves like the one that
+recorded the verification. A workspace without surface assignments treats every verified
+domain as an account host. A signed-in request reads whether a domain is
+verified on each request, so the origin of a removed domain is refused at once.
+Which verified domain is an account host follows the 60-second surface cache:
+after an assignment change, another server process can keep the previous
+answer for up to 60 seconds. Sign-in also takes the verified domains from that
+cache, so another process can keep trusting a removed domain's origin for sign-in
+for up to 60 seconds.
+[Account host origins](security.md#account-host-origins) gives the exact rule
+and its limits.
+
 ## DNS mode on a self-hosted edge
 
 1. In **Settings → Addresses**, add your hostname, for example
@@ -284,8 +312,8 @@ A custom domain is a separate credential world:
   other address the browser finds no passkey and the sign-in page says that a
   passkey added on a workspace's own domain works only there. Passkeys added before
   this rule recorded their relying party stay usable and are bound at their
-  next sign-in. A domain that is pending, failing or belongs to an inactive
-  workspace offers no passkey ceremony at all;
+  next sign-in. A domain that is pending, failing, a public host or belongs
+  to an inactive workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.
@@ -303,7 +331,8 @@ keep landing on the right page instead of a not-found screen.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the
-server (for redirects, the ones that matter are `/courses/` and `/link/`): a
+server (for redirects, the ones that matter are `/courses/` and `/link/`, and
+`/shop`, `/p` and `/cart` for rows stored before those roots were reserved): a
 stored redirect outside a forwarded prefix never answers an ordinary browser
 request there (the web app shows its not-found screen), while requests from the
 social and search crawlers listed in `app/vercel.json` are forwarded on every
@@ -330,7 +359,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
-| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under `/courses/` or `/link/` the server answers `404`, elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
+| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under a forwarded prefix or at `/brand.css` the server answers it, with `404` unless one of its routes serves that path, and elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
 
 An unknown short link, or a stored redirect whose course or lesson target resolves to an archived or missing course, counts no hit. See [course management](courses.md) for archive and restore rules.
 
@@ -379,7 +408,16 @@ normalises back to its own source. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,
-`/forgot-password` and `/reset-password`, each with everything below it.
+`/forgot-password`, `/reset-password`, `/shop`, `/p` and `/cart`, each with
+everything below it.
+
+The same reservation applies to imports and import validation. An existing
+imported row can be repeated or retargeted with the same import identity and
+normalized source path; a new identity or a move to a reserved source is refused.
+Existing rows under reserved roots keep answering until removed and appear in
+Studio with a reserved-path conflict badge. They can still be retargeted,
+unlocked and deleted; import requires the row to be unlocked. Once deleted, a
+reserved source cannot be recreated manually or by import.
 
 Editing retargets the existing row in place. Its identifier, source path,
 creation time, and hit history do not change. A lesson destination may include a
@@ -406,7 +444,7 @@ record. Deleting an unlocked manual row hands the path back to the import.
 Retargeting an unlocked imported row in the studio preserves its `import`
 origin. The next import overwrites the studio edit when its payload differs.
 Deleting an imported row is safe — the next import carrying its `importKey`
-writes it again.
+writes it again only if its source is not reserved.
 
 ## Limits
 

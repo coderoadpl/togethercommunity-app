@@ -1,7 +1,7 @@
 # Server route table
 
 Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.
-Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.
+Self-authenticating routes enforce their own session or credential before the shared tenant identity middleware.
 Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.
 The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.
 Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.
@@ -10,6 +10,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 |---|---|---|---|
 | `GET /.well-known/together-domain-check` | public | read | Bounded DNS domain routing challenge without tenant or session access |
 | `POST /api/webhooks/furgonetka/:capability` | public | mutating | Capability-scoped Furgonetka tracking signal |
+| `GET /api/oauth2/.well-known/openid-configuration` | public | read | OpenID Connect discovery |
+| `GET /api/oauth2/.well-known/jwks.json` | public | read | Public OIDC signing keys |
+| `GET /api/oauth2/authorize` | public | mutating | Rate-limited authorization request for a registered client |
+| `POST /api/oauth2/token` | self-authenticating | mutating | Confidential OAuth client exchanges a single-use authorization code |
+| `GET /api/oauth2/userinfo` | self-authenticating | read | Scope-limited identity claims with an OAuth access token |
+| `POST /api/oauth2/userinfo` | self-authenticating | read | Scope-limited identity claims with an OAuth access token |
 | `GET /api/webhooks/shipx/:capability` | public | read | Capability-scoped InPost ShipX URL verification |
 | `POST /api/webhooks/shipx/:capability` | public | mutating | Capability-scoped InPost ShipX tracking signal |
 | `GET /offer/:slug` | public | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
@@ -90,6 +96,8 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/public/marketing/forms/:slug/submit` | public | mutating | Rate-limited public signup recording contacts, consent evidence and confirmation mail requests |
 | `POST /api/webhooks/stripe-organization/:organizationId` | public | mutating | Stripe payment webhook |
 | `POST /api/webhooks/stripe/:tenantId` | public | mutating | Stripe payment webhook |
+| `GET /api/oauth2/consent-requests/:id` | self-authenticating | mutating | Bind a pending OAuth authorization request to the browser session |
+| `POST /api/oauth2/consent-requests/:id/decision` | self-authenticating | mutating | Record OAuth consent with recent authentication |
 | `POST /api/internal/tenants/provision` | self-authenticating | mutating | operator tenant provision |
 | `GET /api/internal/tenants/:slug/readiness` | self-authenticating | read | operator tenant readiness |
 | `POST /api/internal/erasure/backfill-addresses` | self-authenticating | mutating | operator erasure backfill |
@@ -349,6 +357,12 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/sign-in-clients` | authenticated | mutating | sign in client create |
 | `POST /api/sign-in-clients/:id/rotate-secret` | authenticated | mutating | sign in client rotate secret |
 | `POST /api/sign-in-clients/:id/disable` | authenticated | mutating | sign in client disable |
+| `POST /api/sign-in-clients/:id/activation-request` | authenticated | mutating | sign in client activation request |
+| `POST /api/sign-in-clients/:id/activation-check` | authenticated | mutating | sign in client activation check |
+| `GET /api/platform/sign-in-clients/pending` | authenticated | read | platform sign in clients pending |
+| `POST /api/platform/sign-in-clients/:id/attest-host` | authenticated | mutating | platform sign in client attest host |
+| `POST /api/platform/sign-in-clients/:id/approve` | authenticated | mutating | platform sign in client approve |
+| `POST /api/platform/sign-in-clients/:id/reject` | authenticated | mutating | platform sign in client reject |
 | `GET /api/orders/changes` | authenticated | read | order changes |
 | `POST /api/me/email-change` | authenticated | mutating | account email change request |
 | `GET /api/orders/:orderId/timeline` | authenticated | read | Staff session: buyer timeline (order:read) |
@@ -540,6 +554,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/tenant/domains/check` | authenticated | mutating | tenant domain check |
 | `POST /api/tenant/domains/storage-cors/check` | authenticated | mutating | tenant domain storage cors check |
 | `POST /api/tenant/domains/remove` | authenticated | mutating | tenant domain remove |
+| `GET /api/tenant/surfaces` | authenticated | read | surface assignments |
+| `POST /api/tenant/surfaces` | authenticated | mutating | surface assignment set |
+| `POST /api/tenant/surfaces/clear` | authenticated | mutating | surface assignment clear |
 | `POST /api/tenant/settings` | authenticated | mutating | tenant settings update |
 | `GET /api/onboarding` | authenticated | read | onboarding |
 | `POST /api/onboarding/dismiss` | authenticated | mutating | onboarding dismiss |

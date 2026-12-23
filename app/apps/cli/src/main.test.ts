@@ -98,6 +98,9 @@ interface Hoisted {
   deleteProductDraft: ReturnType<typeof vi.fn>;
   listProducts: ReturnType<typeof vi.fn>;
   getProductStock: ReturnType<typeof vi.fn>;
+  getSurfaceAssignments: ReturnType<typeof vi.fn>;
+  setSurfaceAssignment: ReturnType<typeof vi.fn>;
+  clearSurfaceAssignment: ReturnType<typeof vi.fn>;
   publicOffer: ReturnType<typeof vi.fn>;
   publicSurfaces: ReturnType<typeof vi.fn>;
   enableProductStock: ReturnType<typeof vi.fn>;
@@ -239,6 +242,9 @@ const h = vi.hoisted(
     deleteProductDraft: vi.fn(),
     listProducts: vi.fn(),
     getProductStock: vi.fn(),
+    getSurfaceAssignments: vi.fn(),
+    setSurfaceAssignment: vi.fn(),
+    clearSurfaceAssignment: vi.fn(),
     publicOffer: vi.fn(),
     publicSurfaces: vi.fn(),
     enableProductStock: vi.fn(),
@@ -415,6 +421,9 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     deleteProductDraft: h.deleteProductDraft,
     listProducts: h.listProducts,
     getProductStock: h.getProductStock,
+    getSurfaceAssignments: h.getSurfaceAssignments,
+    setSurfaceAssignment: h.setSurfaceAssignment,
+    clearSurfaceAssignment: h.clearSurfaceAssignment,
     publicOffer: h.publicOffer,
     publicSurfaces: h.publicSurfaces,
     enableProductStock: h.enableProductStock,
@@ -2610,6 +2619,122 @@ describe('product stock CLI', () => {
     const output = String(logSpy.mock.calls[0]?.[0]);
     expect(output).toContain('- Poster  4900 PLN  [published]  {2 available · 3 on hand · 1 reserved · low}  (poster)');
     expect(output).toContain('- Course  9900 PLN  [published]  (course)');
+  });
+});
+
+describe('tenant surfaces CLI', () => {
+  const platform = 'https://acme.example.org';
+  const view = (assigned: Partial<Record<'main' | 'studio' | 'member' | 'storefront' | 'checkout', string>>) => ({
+    surfaces: {
+      assignments: (['main', 'studio', 'member', 'storefront', 'checkout'] as const).map((role) => ({ role, domain: assigned[role] ?? null })),
+      origins: (['studio', 'member', 'storefront', 'checkout'] as const).map((surface) => {
+        const host = assigned[surface] ?? assigned.main;
+        return { surface, origin: host === undefined ? platform : `https://${host}` };
+      }),
+    },
+  });
+  const unavailableDomain = appError('validation', 'Surface assignments require a verified custom domain of this workspace');
+  const missingCapability = appError('forbidden', 'Missing capability');
+
+  beforeEach(() => {
+    h.getSurfaceAssignments.mockReset().mockResolvedValue(ok(view({})));
+    h.setSurfaceAssignment.mockReset().mockResolvedValue(ok(view({})));
+    h.clearSurfaceAssignment.mockReset().mockResolvedValue(ok(view({})));
+  });
+
+  it('shows every role and every resolved origin in one envelope', async () => {
+    h.getSurfaceAssignments.mockResolvedValueOnce(ok(view({ main: 'example.net', checkout: 'shop.example.net' })));
+    await run('--json', 'tenant', 'surfaces', 'show');
+    expect(h.getSurfaceAssignments).toHaveBeenCalledTimes(1);
+    expect(soleJson()).toEqual({ ok: true, data: view({ main: 'example.net', checkout: 'shop.example.net' }) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('prints one line per role and per surface without --json', async () => {
+    h.getSurfaceAssignments.mockResolvedValueOnce(ok(view({ main: 'example.net', checkout: 'shop.example.net' })));
+    await run('tenant', 'surfaces', 'show');
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith([
+      'main\texample.net', 'studio\t-', 'member\t-', 'storefront\t-', 'checkout\tshop.example.net',
+      'studio\thttps://example.net', 'member\thttps://example.net', 'storefront\thttps://example.net', 'checkout\thttps://shop.example.net',
+    ].join('\n'));
+  });
+
+  it.each([
+    ['a caller outside the workspace', appError('forbidden', 'Missing capability'), 'forbidden'],
+    ['a caller without a session', appError('unauthorized', 'Authentication required'), 'unauthorized'],
+  ] as const)('show returns the taxonomy exit code for %s', async (_case, error, code) => {
+    h.getSurfaceAssignments.mockResolvedValueOnce(err(error));
+    await run('--json', 'tenant', 'surfaces', 'show');
+    expect(soleJson()).toMatchObject({ ok: false, error: { code } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE[code]);
+  });
+
+  it('show refuses extra arguments before calling the server', async () => {
+    await run('--json', 'tenant', 'surfaces', 'show', 'main');
+    expect(h.getSurfaceAssignments).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
+  it('set sends the role and the domain and prints the new map', async () => {
+    h.setSurfaceAssignment.mockResolvedValueOnce(ok(view({ checkout: 'shop.example.net' })));
+    await run('--json', 'tenant', 'surfaces', 'set', 'checkout', 'shop.example.net');
+    expect(h.setSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'checkout', domain: 'shop.example.net' });
+    expect(soleJson()).toEqual({ ok: true, data: view({ checkout: 'shop.example.net' }) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it.each([
+    ['set', ['set', 'everything', 'shop.example.net']],
+    ['clear', ['clear', 'panel']],
+  ] as const)('%s returns exit 2 for an unknown role without calling the server', async (_command, args) => {
+    await run('--json', 'tenant', 'surfaces', ...args);
+    expect(h.setSurfaceAssignment).not.toHaveBeenCalled();
+    expect(h.clearSurfaceAssignment).not.toHaveBeenCalled();
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: expect.stringContaining('main, studio, member, storefront, checkout') } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
+  it.each([
+    ['a domain that is not a verified custom domain of the workspace', 'pending.example.net', unavailableDomain],
+    ['a domain of another workspace', 'other.example.org', unavailableDomain],
+    ['a caller without the capability', 'shop.example.net', missingCapability],
+  ] as const)('set returns the taxonomy exit code for %s', async (_case, domain, error) => {
+    h.setSurfaceAssignment.mockResolvedValueOnce(err(error));
+    await run('--json', 'tenant', 'surfaces', 'set', 'storefront', domain);
+    expect(h.setSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'storefront', domain });
+    expect(soleJson()).toEqual({ ok: false, error: { code: error.code, message: error.message } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE[error.code]);
+  });
+
+  it('set writes the refusal to stderr without --json', async () => {
+    h.setSurfaceAssignment.mockResolvedValueOnce(err(unavailableDomain));
+    await run('tenant', 'surfaces', 'set', 'storefront', 'pending.example.net');
+    expect(logSpy).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
+  it('clear sends the role and prints the map after the fallback', async () => {
+    h.clearSurfaceAssignment.mockResolvedValueOnce(ok(view({ main: 'example.net' })));
+    await run('--json', 'tenant', 'surfaces', 'clear', 'checkout');
+    expect(h.clearSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'checkout' });
+    expect(soleJson()).toEqual({ ok: true, data: view({ main: 'example.net' }) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('clear returns exit 0 and the unchanged map for a role that has no assignment', async () => {
+    await run('--json', 'tenant', 'surfaces', 'clear', 'studio');
+    expect(h.clearSurfaceAssignment).toHaveBeenCalledExactlyOnceWith({ role: 'studio' });
+    expect(soleJson()).toEqual({ ok: true, data: view({}) });
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('clear returns exit 4 for a caller without the capability', async () => {
+    h.clearSurfaceAssignment.mockResolvedValueOnce(err(missingCapability));
+    await run('--json', 'tenant', 'surfaces', 'clear', 'main');
+    expect(soleJson()).toEqual({ ok: false, error: { code: 'forbidden', message: 'Missing capability' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.forbidden);
   });
 });
 

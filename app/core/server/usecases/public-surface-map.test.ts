@@ -73,13 +73,12 @@ describe('getPublicSurfaceMap', () => {
   });
 
   it('serves every surface on every host of a workspace without assignments', async () => {
-    const deps = surfaceDeps({ domains: [domain(acme, 'example.net'), domain(acme, 'alias.example.net', { createdAt: '2026-10-01T00:00:00.000Z' })], assignments: {} });
+    const deps = surfaceDeps({ domains: [domain(acme, 'example.net'), domain(acme, 'alias.example.net')], assignments: {} });
     const platform = 'https://acme.togethercommunity.app';
-    const legacy = 'https://example.net';
 
     expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({
       surfaces: ['studio', 'member', 'storefront', 'checkout'],
-      origins: { studio: legacy, member: legacy, storefront: legacy, checkout: legacy },
+      origins: { studio: platform, member: platform, storefront: platform, checkout: platform },
     });
     expect((await getPublicSurfaceMap(viaDomain(acme, 'alias.example.net'), deps)).surfaces)
       .toEqual(['studio', 'member', 'storefront', 'checkout']);

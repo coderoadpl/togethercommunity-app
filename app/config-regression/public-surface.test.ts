@@ -25,7 +25,6 @@ const publicServerImports = publicApp
 
 const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'acceptedCheckoutReturnOrigins',
-  'authLinkBaseUrl',
   'buildCheckoutConsentCapture',
   'checkoutPaymentSource',
   'cleanUpFailedCheckout',
@@ -51,11 +50,14 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'listLessonEditions',
   'listPublicSalesLinks',
   'lookupCheckoutBilling',
+  'marketingConfirmationBaseUrl',
   'resolveCheckoutInvoiceRequest',
   'resolveIdentity',
   'resolveSignInMethods',
+  'resolveSurfaceOrigin',
   'resolveTenant',
   'routeWorkspaceStripeWebhook',
+  'signInLinkOrigin',
   'startCheckoutSession',
   'submitSurvey',
   'testCheckoutRejection',

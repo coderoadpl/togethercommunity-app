@@ -1,6 +1,6 @@
 import { configureStripe, probeStripePermissions } from '#core/server/index.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
-import { tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { err, hasConfirmedFullRefund, isStripeTermsUrlMissing, stripeTermsUrlMissing, validation, ok, tenantSettingsSchema } from '#core/domain/index.js';
 import { describe, expect, it, vi } from 'vitest';
 import Stripe from 'stripe';
@@ -1767,8 +1767,7 @@ const permissionProbeHarness = (failures: Record<string, { status: number; messa
       name: 'Studio', billingPortalUrl: null, bunnyStreamLibraryId: null, logoUrl: '/logo.png', accentColor: '#112233',
       checkoutAppearance: { displayName: 'Store', backgroundColor: '#ffffff' },
     }) },
-    appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false,
-    tenantDomains: tenantDomainRepositoryStub({}),
+    surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false }),
   });
   return { run, payment, requests, operations: () => requests.map((request) => `${request.method} ${new URL(request.url).pathname}`) };
 };

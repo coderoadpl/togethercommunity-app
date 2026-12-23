@@ -28,6 +28,7 @@ import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { FONT_MONO } from '../../../theme.js';
 import { en } from '../../../i18n/en.js';
+import { oauthEn } from '../../../i18n/oauth.en.js';
 import { LanguageProvider, type Language, type Messages } from '../../../i18n/index.js';
 import { pl } from '../../../i18n/pl.js';
 import { BUILD_VERSION } from '../../../lib/build-info.js';
@@ -912,6 +913,18 @@ describe('SettingsPanel build information', () => {
 });
 
 describe('SettingsPanel security', () => {
+  it.each([false, true])('shows sign-in client activation settings only when enabled (%s)', async (enabled) => {
+    const data = { tenants: [], canCreateTenant: false, ...(enabled ? { oidcProviderEnabled: true } : {}) };
+    server.use(http.get('/api/tenants', () => HttpResponse.json({ ok: true, data })));
+    const { queryClient } = renderPanel();
+    await openAccountSecurity();
+    if (enabled) expect(await screen.findByRole('button', { name: oauthEn.manageClients })).toBeVisible();
+    else {
+      await waitFor(() => expect(queryClient.getQueryData(actions.tenants.queryKey)).toMatchObject(data));
+      expect(screen.queryByRole('button', { name: oauthEn.manageClients })).toBeNull();
+    }
+  });
+
   it.each(['owner', 'admin', null] as const)('loads the audit log only for authorized staff role %s', async (staffRole) => {
     const readAudit = vi.fn(() => HttpResponse.json({ ok: true, data: { events: [], nextCursor: null } }));
     server.use(http.get('/api/tenant/audit-events', readAudit));

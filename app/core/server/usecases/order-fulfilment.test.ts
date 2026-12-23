@@ -9,6 +9,7 @@ import {
   orderListItemSchema,
   orderShipped,
   renderEmailOutboxPayload,
+  tenantSettingsSchema,
   type Capability,
   type Identity,
   type OrderLine,
@@ -18,7 +19,7 @@ import {
 
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '../order-fulfilment-ports.js';
 import type { OrderRepository } from '../ports.js';
-import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import { correctOrderPersonalization, exportPackingList, shipOrder, type ShipOrderDeps } from './order-fulfilment.js';
 
 const identity: Identity = {
@@ -52,7 +53,7 @@ const baseOrder = orderListItemSchema.parse({
 
 const orderWith = (change: Partial<OrderListItem>): OrderListItem => ({ ...baseOrder, ...change });
 
-const harness = (order: OrderListItem | null = baseOrder) => {
+const harness = (order: OrderListItem | null = baseOrder, surfaces: SurfaceScenario = NO_CUSTOM_DOMAIN) => {
   let id = 0;
   const ship = vi.fn<OrderFulfilmentRepository['ship']>(async (_tenantId, input) => ok({
     ...baseOrder, fulfilmentStatus: 'shipped', shipment: input.shipment,
@@ -60,10 +61,7 @@ const harness = (order: OrderListItem | null = baseOrder) => {
   const findById = vi.fn(async () => order);
   const dispatchEmail = vi.fn();
   const deps: ShipOrderDeps = {
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://app.together.test',
-    baseDomain: 'together.test',
-    singleTenantMode: false,
+    surfaceOrigins: surfaces.origins('workspace', { appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
     orderDetails: { findById },
     fulfilment: { ship },
     members: {
@@ -126,6 +124,13 @@ describe('ship order', () => {
     expect(emailOutboxPayloadSchema.safeParse(input?.email?.payload).success).toBe(true);
     expect(input?.eventId).toBe('id-2');
     expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(SURFACE_SCENARIOS)('brands the shipment e-mail from the member origin: $name', async (surfaces) => {
+    const h = harness(baseOrder, surfaces);
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Acme Shop', billingPortalUrl: null, bunnyStreamLibraryId: null, logoUrl: '/logo.png' });
+    await shipOrder(ctx(['order:write']), shipInput, h.deps);
+    expect(h.ship.mock.calls[0]?.[1].email?.payload).toMatchObject({ branding: { logoUrl: `https://${surfaces.host('member', 'acme.together.test')}/logo.png` } });
   });
 
   it('names the units of a line above one in the shipment e-mail', async () => {

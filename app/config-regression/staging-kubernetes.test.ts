@@ -11,7 +11,8 @@ import { envSchema } from '../apps/server/src/env.js';
 import type { Tenant } from '../core/domain/index.js';
 import type { TenantRepository } from '../core/server/ports.js';
 import { tenantDomainRepositoryStub } from '../core/server/testing/tenant-domain-fakes.js';
-import { authLinkBaseUrl, resolveTenant } from '../core/server/usecases/resolve-tenant.js';
+import { signInLinkOrigin } from '../core/server/surface-links.js';
+import { resolveTenant } from '../core/server/usecases/resolve-tenant.js';
 
 const repo = join(import.meta.dirname, '../..');
 const testRoot = mkdtempSync(join(tmpdir(), 'together-staging-'));
@@ -159,6 +160,7 @@ describe('offline staging-1 preparation', () => {
     expect(appSpec.template.spec.initContainers[0]?.image).toBe(image);
     expect(appSpec.template.spec.initContainers[0]?.env).toContainEqual({ name: 'DATABASE_URL', valueFrom: { secretKeyRef: { name: 'together-staging-app-env', key: 'DATABASE_URL' } } });
     expect(appContainer?.envFrom.every((entry) => entry.secretRef === undefined)).toBe(true);
+    expect(appContainer?.env.some((entry) => entry.name === 'OIDC_SIGNING_KEYS')).toBe(false);
     expect(appContainer?.env.filter((entry) => entry.valueFrom !== undefined).every((entry) => entry.valueFrom?.secretKeyRef.name === 'together-staging-app-env')).toBe(true);
     const migrate = workloadSchema.parse(find('Job', 'together-migrate').spec).template.spec.containers[0];
     expect(migrate?.image).toBe(image);
@@ -176,6 +178,8 @@ describe('offline staging-1 preparation', () => {
     };
     const result = envSchema.safeParse(environment);
     expect(result.success ? [] : result.error.issues).toEqual([]);
+    expect(result.data?.OIDC_PROVIDER).toBe('disabled');
+    expect(config).not.toHaveProperty('OIDC_SIGNING_KEYS');
     expect(config).toMatchObject({
       APP_ENV: 'staging', APP_BASE_DOMAIN: baseDomain,
       APP_BASE_URL: `https://${baseDomain}`, NODE_BACKGROUND_TICKERS_ENABLED: 'false',
@@ -213,7 +217,9 @@ describe('offline staging-1 preparation', () => {
     const result = await resolveTenant(`acme.${baseDomain}`, null, deps);
     expect(result).toMatchObject({ ok: true, value: { tenant: acme, source: 'subdomain' } });
     if (!result.ok) throw new Error('The seeded tenant must resolve on its own subdomain');
-    expect(await authLinkBaseUrl(result.value, { ...routing, appBaseUrl: `https://${baseDomain}`, tenantDomains: deps.tenantDomains }))
+    expect(await signInLinkOrigin(result.value, {
+      ...routing, appBaseUrl: `https://${baseDomain}`, tenantDomains: deps.tenantDomains, surfaceAssignments: { listByTenant: async () => [] },
+    }))
       .toBe(`https://acme.${baseDomain}`);
   });
 });

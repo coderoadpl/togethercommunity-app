@@ -10,6 +10,7 @@ import { ok, type AppError, type Result } from '#core/domain/index.js';
 
 import { ApiError, apiFailureSource, createApiClient, unwrap } from './http.js';
 import { publicParcelLockerQuery } from './queries.js';
+import { createSignInClientApi, type SignInClientApi } from './sign-in-clients.js';
 
 const jsonResponse = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -18,6 +19,51 @@ const jsonResponse = (body: unknown, status = 200): Response =>
   });
 
 describe('createApiClient', () => {
+  it('uses origin-only referrers and refuses redirects for OAuth consent calls', async () => {
+    const baseUrl = 'https://api.example.test';
+    const id = 'a'.repeat(43);
+    const endpoint = `${baseUrl}/api/oauth2/consent-requests/${id}`;
+    const request = {
+      clientName: 'Example client', redirectHost: 'client.example.test', workspaceName: 'Example workspace',
+      email: 'account@example.test', scopes: ['openid'], restartTo: '/api/oauth2/authorize?prompt=consent',
+    };
+    const decision = { redirectTo: 'https://client.example.test/callback?error=access_denied' };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      expect(init).toMatchObject({ credentials: 'include', redirect: 'error', referrerPolicy: 'origin', cache: 'no-store' });
+      expect(input).toBe(init?.method === 'GET' ? endpoint : `${endpoint}/decision`);
+      return jsonResponse(init?.method === 'GET' ? request : decision);
+    };
+    const client = createSignInClientApi({ baseUrl, fetchImpl });
+    await expect(client.getOAuth2ConsentRequest(id)).resolves.toEqual(ok(request));
+    await expect(client.decideOAuth2Consent({ id, decision: 'deny' })).resolves.toEqual(ok(decision));
+  });
+
+  const signInClientCommands = [
+    ['requestSignInClientActivation', (client: SignInClientApi) => client.requestSignInClientActivation('client-1')],
+    ['checkSignInClientActivation', (client: SignInClientApi) => client.checkSignInClientActivation('client-1')],
+    ['approvePlatformSignInClient', (client: SignInClientApi) => client.approvePlatformSignInClient('client-1')],
+    ['rejectPlatformSignInClient', (client: SignInClientApi) => client.rejectPlatformSignInClient('client-1')],
+    ['attestPlatformSignInClientHost', (client: SignInClientApi) => client.attestPlatformSignInClientHost({ id: 'client-1', reason: 'Host attested' })],
+  ] as const;
+  const redirectAnswers = [
+    ['a followed redirect', () => Object.defineProperty(jsonResponse({ ok: true, data: {} }), 'redirected', { value: true })],
+    ['a 3xx status', () => new Response(null, { status: 307, headers: { location: 'https://other.example.test/api' } })],
+  ] as const;
+
+  it.each(signInClientCommands.flatMap(([name, call]) => redirectAnswers.map(([answer, respond]) => [name, answer, call, respond] as const)))(
+    'refuses a redirect for %s after %s without a second request',
+    async (_name, _answer, call, respond) => {
+      const redirects: Array<RequestRedirect | undefined> = [];
+      const fetchImpl: typeof fetch = async (_input, init) => {
+        redirects.push(init?.redirect);
+        return respond();
+      };
+      const result = await call(createSignInClientApi({ baseUrl: 'https://api.example.test', fetchImpl }));
+      expect(result).toEqual({ ok: false, error: { code: 'internal', message: 'Request refused a redirect' } });
+      expect(redirects).toEqual(['error']);
+    },
+  );
+
   it('preserves public coupon-unlocked shipping rates while stripping private ids from the SDK response', async () => {
     const breakdown = { couponId: 'coupon-1', code: 'EXAMPLE', originalCents: 100, discountCents: 1, finalCents: 99, lowestPriceLast30DaysCents: 100, currency: 'PLN' };
     const rate = { id: 'invited', label: 'Invited collection', amountCents: 0, carrier: 'other', pickupPoint: 'none' };
@@ -135,6 +181,28 @@ describe('createApiClient', () => {
       ['https://api.example.test/api/products/stock/enable', 'POST', JSON.stringify({ productId: 'poster/1', onHand: 2, lowStockThreshold: 1 })],
       ['https://api.example.test/api/products/stock/threshold', 'POST', JSON.stringify({ productId: 'poster/1', lowStockThreshold: 1 })],
       ['https://api.example.test/api/products/stock/adjust', 'POST', JSON.stringify({ productId: 'poster/1', delta: -1, reason: 'damaged' })],
+    ]);
+  });
+
+  it('reads, sets and clears surface assignments through the typed contract and preserves a refusal', async () => {
+    const surfaces = {
+      assignments: [{ role: 'main', domain: null }, { role: 'studio', domain: null }, { role: 'member', domain: null }, { role: 'storefront', domain: null }, { role: 'checkout', domain: 'shop.example.net' }],
+      origins: [{ surface: 'studio', origin: 'https://acme.example.org' }, { surface: 'member', origin: 'https://acme.example.org' }, { surface: 'storefront', origin: 'https://acme.example.org' }, { surface: 'checkout', origin: 'https://shop.example.net' }],
+    };
+    const calls: Array<[string, string | undefined, unknown]> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push([String(input), init?.method, init?.body]);
+      if (String(input).endsWith('/clear')) return jsonResponse({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } }, 403);
+      return jsonResponse({ ok: true, data: { surfaces } });
+    };
+    const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+    await expect(client.getSurfaceAssignments()).resolves.toEqual(ok({ surfaces }));
+    await expect(client.setSurfaceAssignment({ role: 'checkout', domain: 'shop.example.net' })).resolves.toEqual(ok({ surfaces }));
+    await expect(client.clearSurfaceAssignment({ role: 'checkout' })).resolves.toEqual({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } });
+    expect(calls).toEqual([
+      ['https://api.example.test/api/tenant/surfaces', 'GET', null],
+      ['https://api.example.test/api/tenant/surfaces', 'POST', JSON.stringify({ role: 'checkout', domain: 'shop.example.net' })],
+      ['https://api.example.test/api/tenant/surfaces/clear', 'POST', JSON.stringify({ role: 'checkout' })],
     ]);
   });
 

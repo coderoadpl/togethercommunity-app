@@ -1,4 +1,4 @@
-import { clearDomainSurfaceAssignments, lockSurfaceWorkspace } from './surface-assignment-repository.js';
+import { lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
@@ -8,10 +8,12 @@ import { normalizeOrderDates } from './order-dates.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { assignmentsAfterRemoval, assignmentsAfterVerification } from '#core/domain/surface-domain.js';
 import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
+import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
@@ -178,6 +180,7 @@ import type {
   ThreadSubscriptionRepository,
   UserDisplayReader,
   ApiKeyRateLimitRepository,
+  PublicRateLimitReader,
   PublicRateLimitRepository,
 } from '#core/server/index.js';
 
@@ -3223,6 +3226,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           .where(and(eq(emailEvents.tenantId, tenantId), eq(emailEvents.id, event.id)));
       }
 
+      await eraseWorkspaceOAuth2(tx, tenantId, member.userId);
       const memberLinks = await tx
         .select({ value: sql<number>`count(*)::int` })
         .from(members)
@@ -4276,7 +4280,14 @@ export const createCertificateAdmissionDirectory = (db: Db): CertificateAdmissio
   },
 });
 
-export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository => ({
+export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
+  hasCapacity: async (input) => {
+    const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
+      eq(rateLimitBuckets.scope, input.scope), eq(rateLimitBuckets.key, input.key),
+      gte(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
+    ));
+    return (row?.count ?? 0) < input.limit;
+  },
   claim: async (input) => {
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
@@ -4710,6 +4721,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
   },
   markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return null;
     const rows = await tx
       .update(tenantDomains)
       .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
@@ -4725,13 +4737,22 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     await tx.insert(tenantDomainEvents).values({
       ...event, tenantId, domain: row.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt,
     });
+    await reconcileSurfaceAssignments(
+      tx,
+      tenantId,
+      (current, domains) => assignmentsAfterVerification(tenantId, current, domains, row.id),
+      { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt },
+    );
     return toTenantDomain(row);
   }),
   remove: async (tenantId, id, change) => db.transaction(async (tx) => {
     if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
-    await clearDomainSurfaceAssignments(tx, tenantId, id, change ?? {
-      id: crypto.randomUUID(), actorUserId: null, at: new Date().toISOString(),
-    });
+    await reconcileSurfaceAssignments(
+      tx,
+      tenantId,
+      (current, domains) => assignmentsAfterRemoval(tenantId, current, domains, id),
+      change ?? { id: crypto.randomUUID(), actorUserId: null, at: new Date().toISOString() },
+    );
     const rows = await tx
       .delete(tenantDomains)
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))

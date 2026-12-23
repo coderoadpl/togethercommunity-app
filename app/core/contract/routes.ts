@@ -5,10 +5,11 @@ import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopM
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, acceptedCheckoutReturnOriginsSchema } from '#core/domain/index.js';
 import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
+import { surfaceAssignmentClearInputSchema, surfaceAssignmentSetInputSchema, surfaceAssignmentsViewSchema } from '#core/domain/surface-domain.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
-import { SIGN_IN_CLIENT_ROUTES } from './sign-in-clients.js';
+import { PLATFORM_SIGN_IN_CLIENT_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES, SIGN_IN_CLIENT_ROUTES } from './sign-in-clients.js';
 import { metaCapiConfigSchema } from '#core/domain/meta-capi.js';
 import { ORDER_FULFILMENT_ROUTES } from './order-fulfilment.js';
 import { STAFF_REFUND_ROUTES } from './staff-refunds.js';
@@ -425,6 +426,8 @@ export const tenantListOutputSchema = z.object({
   canCreateTenant: z.boolean(),
   /** Non-null only for a platform owner on a disposable deployment. */
   dataResetEnvironment: z.string().min(1).nullable().default(null),
+  oidcProviderEnabled: z.literal(true).optional(),
+  canManageSignInClients: z.literal(true).optional(),
 });
 
 export const productsListOutputSchema = z.object({
@@ -1758,6 +1761,10 @@ export const tenantDomainRemovalOutputSchema = z.object({
   redirectTo: z.string().url().nullable(),
 });
 
+export const surfaceAssignmentsOutputSchema = z.object({ surfaces: surfaceAssignmentsViewSchema });
+export const surfaceAssignmentSetSchema = surfaceAssignmentSetInputSchema;
+export const surfaceAssignmentClearSchema = surfaceAssignmentClearInputSchema;
+
 export const tenantSettingsUpdateInputSchema = updateTenantSettingsInputSchema;
 
 export type TenantSettingsUpdateInput = z.input<typeof tenantSettingsUpdateInputSchema>;
@@ -2144,6 +2151,8 @@ export const API_ROUTES = {
   secretFingerprints: { method: 'GET', path: '/api/internal/secret-fingerprints' },
   ...ORGANIZATION_ROUTES,
   ...SIGN_IN_CLIENT_ROUTES,
+  ...SIGN_IN_CLIENT_ACTIVATION_ROUTES,
+  ...PLATFORM_SIGN_IN_CLIENT_ROUTES,
   activitySummary: { method: 'GET', path: '/api/reports/activity-summary' },
   memberActivity: { method: 'GET', path: '/api/reports/member-activity' },
   ...MARKETING_CONTACT_ROUTES,
@@ -2501,6 +2510,9 @@ export const API_ROUTES = {
   tenantDomainCheck: { method: 'POST', path: '/api/tenant/domains/check' },
   tenantDomainStorageCorsCheck: { method: 'POST', path: '/api/tenant/domains/storage-cors/check' },
   tenantDomainRemove: { method: 'POST', path: '/api/tenant/domains/remove' },
+  surfaceAssignments: { method: 'GET', path: '/api/tenant/surfaces' },
+  surfaceAssignmentSet: { method: 'POST', path: '/api/tenant/surfaces' },
+  surfaceAssignmentClear: { method: 'POST', path: '/api/tenant/surfaces/clear' },
   tenantSettingsUpdate: { method: 'POST', path: '/api/tenant/settings' },
   supportMessage: { method: 'POST', path: '/api/support/message' },
   platformDataReset: { method: 'POST', path: '/api/platform/data-reset' },
@@ -2945,6 +2957,9 @@ export const API_PATHS = {
   tenantDomainCheck: API_ROUTES.tenantDomainCheck.path,
   tenantDomainStorageCorsCheck: API_ROUTES.tenantDomainStorageCorsCheck.path,
   tenantDomainRemove: API_ROUTES.tenantDomainRemove.path,
+  surfaceAssignments: API_ROUTES.surfaceAssignments.path,
+  surfaceAssignmentSet: API_ROUTES.surfaceAssignmentSet.path,
+  surfaceAssignmentClear: API_ROUTES.surfaceAssignmentClear.path,
   tenantSettingsUpdate: API_ROUTES.tenantSettingsUpdate.path,
   supportMessage: API_ROUTES.supportMessage.path,
   platformDataReset: API_ROUTES.platformDataReset.path,

@@ -70,7 +70,7 @@ The phase-ordered task list is in
 | Custom domains | `core/domain/custom-domain.ts`, `core/server/usecases/tenant-domains.ts`, table `tenant_domains` and append-only `tenant_domain_events` | At most 3 custom domains per workspace (`MAX_CUSTOM_DOMAINS_PER_TENANT`); modes `manual`, `vercel`, `dns`; `TXT` at `_together.<domain>` proves ownership; in `dns` mode a signed HTTP challenge sent to the address the name resolves to proves routing, and the `CNAME` (or apex `A`) record is the setup instruction. A scheduled job checks pending domains only; a verified domain is never checked again and stays verified until it is removed. A domain row carries no role. See [Custom domains](../docs/custom-domains.md). |
 | Canonical origin | `core/server/tenant-url.ts`, `core/server/usecases/resolve-tenant.ts` | `canonicalTenantDomain` = earliest verified custom domain; `resolveTenantOrigin` returns it or the platform subdomain. `authLinkBaseUrl` returns the host the request arrived on (a verified custom domain or the platform subdomain), the application base URL when no workspace resolved or the custom domain is unverified, and the canonical origin otherwise. Neither knows a purpose. `tenantUrl` returns the platform subdomain, or the configured application origin in single-tenant mode, where a verified custom domain still wins in `resolveTenantOrigin`. `tenantUrl` is used for provider webhook addresses, for the workspace's own origin in the request origin check and in the storage and probe CORS lists, and in the custom-domain use case. |
 | Link call sites | `resolveTenantOrigin`, directly or through `createTenantOriginResolver` in `apps/server/src/composition.ts`: order fulfilment, enrolment and access e-mails (`fulfill-enrollment.ts`), refunds, stock alerts, team invites, erasure requests, support, Stripe webhook confirmation links, payment-event rejection alerts (`/panel/sales`), subscription payment-failed and access-ending e-mails (`stripe-webhook.ts`: `workspaceUrl`, `contactUrl`, `offerUrl`), the base address of the logo in branded e-mails (`emailBrandingFrom`), the order verification QR address (`public-order-qr.ts`, a `/panel/orders/verify/…` page for staff), provider diagnostics and the Stripe permissions probe, the Furgonetka OAuth redirect address and the origin its pickup-point map must be registered for (`furgonetka-settings.ts`), the Meta Conversions API event source address (`adapters/db/meta-capi.ts`), lesson, community, conversation and event notification links, the campaign unsubscribe base (`/u`) and campaign send links, the `/panel/marketing` staff link, crawler files and part of the marketing confirmation links. `authLinkBaseUrl`: the checkout session route (`checkoutPath` and the payment success and cancel addresses in `core/server/usecases/checkout.ts`), the sales-link pages, the pickup-point map offer in the public payment config (`public-app.ts`), magic links and the other marketing confirmation links | The first group uses the canonical origin, the second the request host. The list is the result of a search at the time of writing; US-003 repeats the search before moving anything. |
-| Certificate admission | `Caddyfile`, `apps/server/src/caddy-domain-check.ts` | Caddy issues certificates on demand and asks `/internal/domain-check`; the answer is yes for a configured host, an existing workspace subdomain, or a verified `tenant_domains` row. Nothing is cached ([known limit](../docs/kubernetes.md#known-limits)). |
+| Certificate admission | `Caddyfile`, `apps/server/src/caddy-domain-check.ts` | Caddy issues certificates on demand and asks `/internal/domain-check`; the answer is yes for a configured host, an existing workspace subdomain, or a verified `tenant_domains` row. Each replica refreshes a name-only admissibility snapshot independently of the shared unknown-name allowance, with absolute expiry and bounded point-lookup caches ([known limits](../docs/kubernetes.md#known-limits)). |
 | Sessions | `adapters/auth/create-auth.ts` | The session cookie is set for the base domain and shared by the platform host and every workspace subdomain. A verified custom domain is a separate credential world: host-only cookie and its own passkey relying party (`hostScopedCredentials`). |
 | Request origin check | `apps/server/src/request-origin.ts`, `request-origin-policy.ts`, `trusted-origins.ts` | Unsafe `/api/*` requests on `auth` routes, and on `session` and `optional-session` routes when the request carries a valid session, are accepted only from the platform origins, the workspace subdomain and every verified custom domain of the workspace. Routes classified `public`, `token`, `signature`, `api-key` or `secret` are not origin-checked. Outside `auth` routes, a request with a verified bearer credential skips the check and loses its cookie; a `development` route accepts a request that carries no origin metadata. The accepted set also holds the deployment's configured auth origins that match the request host and, in development, the local web origin. Every unsafe route is classified (`session`, `auth`, `optional-session`, `public`, `token`, …) and coverage is asserted at start-up. |
 | Cross-origin reads | `apps/server/src/public-app.ts` (`registerOpenCors`) | The public shop JSON routes, including `/api/public/offer`, payment config, sales links, coupon check, checkout session and its status, answer any origin without credentials. |
@@ -660,8 +660,40 @@ without a moment when it does not answer.
 
 ### Edge and certificates
 
-- FR-30: `/internal/domain-check` must approve any verified domain row, cache answers
-  (60 seconds positive, 30 seconds negative) and limit lookups for unknown names.
+- FR-30: `/internal/domain-check` must approve configured hosts, existing one-level
+  workspace subdomains and verified `tenant_domains` rows of either kind
+  independently of hostile unknown-name traffic. Each replica reads a
+  single-statement projection containing only workspace slugs and verified domain
+  names. Requests trigger a coalesced
+  refresh at most once per 30 seconds, independently of the unknown-name allowance;
+  the snapshot expires absolutely 60 seconds after its read starts. With healthy
+  database reads and continuing retries, a brand-new admissible name must pass
+  within 60 seconds even under exhausted allowance or a cached negative answer.
+  Between refreshes it may be refused if the allowance is exhausted. An idle
+  replica refreshes on its next request rather than running a background timer.
+  Snapshot memory is proportional to stored admissible names, not requested names.
+  Single-name answers have separate bounded positive (60 seconds) and negative
+  (30 seconds) caches, keyed by normalized hostname. Their absolute expiry starts
+  with the request and is never extended by hits; removal or unverification must
+  stop passing on every replica within 60 seconds without shared invalidation.
+  A single-name answer whose read the replica started before the newest
+  successful snapshot read, even within the same clock millisecond, cannot
+  admit or stay cached for a name that snapshot lacks.
+  Names absent from the snapshot share a PostgreSQL-backed allowance of 120
+  single-name lookups per fixed 60-second window across replicas. Older-window
+  claims consume spare allowance in the stored newer window without resetting it.
+  Each replica coalesces same-name misses, runs at most four distinct lookups,
+  queues at most 32 more, and limits total refresh/queue/lookup waiting to two
+  seconds. Overflow and deadlines reject; late results cannot approve or cache.
+  A timed-out request is reported once, and a denied, failed or timed-out claim
+  stops further claims on that replica for the rest of its window.
+  Runtime admission database work uses its own five-connection pool with bounded
+  connection, statement and driver-query times. Limiter failure rejects unknown
+  names for the remaining window; lookup failures reject without caching. Snapshot
+  failures retain only still-fresh names, never extend expiry, and retry no more
+  often than every 30 seconds. All failures are reported through the existing
+  logger without hostnames. Configured hosts and unexpired positive or snapshot
+  answers remain independent of these failures.
 - FR-31: Adding, assigning or removing a host must require no change to edge
   configuration.
 - FR-32: `strict_sni_host` and the HTTP challenge route at

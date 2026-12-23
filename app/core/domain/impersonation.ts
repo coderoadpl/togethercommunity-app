@@ -63,11 +63,15 @@ export const tenantAuditEventSchema = z.object({
     'organization.linked',
     'organization.unlinked',
     'config_source.changed',
+    'member.email_changed',
+    'member.access_transferred',
   ]),
   actorUserId: z.string().min(1),
   actorEmail: z.string().min(1),
   subjectMemberId: z.string().nullable(),
   subjectLabel: z.string().nullable(),
+  relatedMemberId: z.string().nullable().default(null),
+  relatedLabel: z.string().nullable().default(null),
   reason: z.string().nullable(),
   at: z.string().datetime(),
 });
@@ -80,7 +84,9 @@ export type TenantAuditEventKind = TenantAuditEvent['kind'];
  * The subject label is resolved from the member at read time, so the append-only
  * trail keeps no copy of a personal datum that erasure has to reach.
  */
-export type TenantAuditEventInput = Omit<TenantAuditEvent, 'subjectLabel'>;
+export type TenantAuditEventInput = Omit<TenantAuditEvent, 'subjectLabel' | 'relatedMemberId' | 'relatedLabel'> & {
+  relatedMemberId?: string | null;
+};
 
 const tenantAuditEventCursorSchema = z.string().min(1).superRefine((value, ctx) => {
   const parts = value.split('~');

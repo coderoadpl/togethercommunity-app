@@ -474,6 +474,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     ['/*', 'middleware:sign-in-timing'],
     ['/*', 'middleware:public-rate-limit'],
     ['/api/*', 'middleware:route-existence'],
+    ['/api/*', 'middleware:host-class'],
     [API_PATHS.memberProductDownload, 'middleware:member-download-navigation'],
     ['/api/*', 'middleware:request-origin'],
     [API_PATHS.operatorTenantProvision, 'middleware:operator-secret'],

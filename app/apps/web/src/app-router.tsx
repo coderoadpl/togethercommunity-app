@@ -16,7 +16,7 @@ import { validateContactImportSearch, validateSendDetailSearch, validateSendsSea
 import { validateLessonSearch } from './features/member/lesson-search.js';
 import { servedRoutes, type HostSurfaces } from './host-surfaces.js';
 import { useTranslations } from './i18n/index.js';
-import { validateLoginSearch } from './lib/auth-return.js';
+import { OAUTH2_CONSENT_PATH, OAUTH2_ERROR_PATH, PLATFORM_SIGN_IN_CLIENTS_PATH, validateLoginSearch } from './lib/auth-return.js';
 import { RouteErrorFallback } from './RouteErrorFallback.js';
 import { RouteNotFound } from './features/tenant-not-found/RouteNotFound.js';
 import { validateAccountSearch } from './routes/member-search.js';
@@ -60,6 +60,9 @@ export const createAppRouter = (surfaces: HostSurfaces, options: { history?: Rou
     validateSearch: validateLoginSearch,
     component: lazyRouteComponent(login, 'LoginRoute'),
   });
+  const oauthConsentRoute = createRoute({ getParentRoute: () => rootRoute, path: OAUTH2_CONSENT_PATH, component: lazyRouteComponent(() => import('./routes/oauth.consent.js'), 'OAuthConsentRoute') });
+  const oauthErrorRoute = createRoute({ getParentRoute: () => rootRoute, path: OAUTH2_ERROR_PATH, component: lazyRouteComponent(() => import('./routes/oauth.error.js'), 'OAuthErrorRoute') });
+  const platformSignInClientsRoute = createRoute({ getParentRoute: () => rootRoute, path: PLATFORM_SIGN_IN_CLIENTS_PATH, component: lazyRouteComponent(() => import('./routes/platform.sign-in-clients.js'), 'PlatformSignInClients') });
   const salesLinkOfferRoute = createRoute({ getParentRoute: () => rootRoute, path: '/offer/$slug', component: lazyRouteComponent(checkout, 'SalesLinkOfferRoute') });
   const cartCheckoutRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -535,6 +538,9 @@ export const createAppRouter = (surfaces: HostSurfaces, options: { history?: Rou
         indexRoute,
         publicSurveyRoute,
         loginRoute,
+        oauthConsentRoute,
+        oauthErrorRoute,
+        platformSignInClientsRoute,
         cartCheckoutRoute,
         checkoutRoute,
         salesLinkOfferRoute,

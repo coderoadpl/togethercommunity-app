@@ -36,6 +36,7 @@ const pageScreenNames = new Set([
   'panel-settings-security',
   'panel-settings-team',
   'panel-settings-domains',
+  'panel-settings-storefront',
   'panel-settings-redirects',
   'panel-settings-redirects-edit',
   'panel-storage-wizard',

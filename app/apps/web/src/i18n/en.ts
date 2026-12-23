@@ -1,4 +1,5 @@
 import { furgonetkaEn } from './furgonetka.en.js';
+import { oauthEn } from './oauth.en.js';
 
 import { format, type CourseReachAddressParams, type Messages } from './messages.js';
 
@@ -680,6 +681,7 @@ export const en: Messages = {
   tenant: {
     visitorNotice: ({ email }: { email: string }) => `You are signed in as ${email}, but you are not a member of this community`,
     visitorOwnCommunity: 'Your communities',
+    signInClientApprovals: 'Sign-in client approvals',
     choose: 'Choose a workspace',
     eachOwnDomain: 'Every workspace lives on its own domain',
     welcome: 'Welcome to Together. Open an existing workspace or create a new one.',
@@ -1776,7 +1778,7 @@ export const en: Messages = {
     geowidgetToken: 'InPost parcel locker map token',
     geowidgetTokenHint: 'Public token from the InPost Geowidget portal. With a token the checkout shows a map of parcel lockers; without it buyers type the locker code. Owners and admins see the typed locker code instead of the map on their own checkout.',
     returnOriginsHeading: 'Return to your shop',
-    returnOriginsIntro: 'A shop on your own site may send buyers to checkout with its own cancel and return addresses. Only addresses on the origins listed here are accepted; any other address is refused. The payment success page stays on this workspace.',
+    returnOriginsIntro: 'A shop on your own site may send buyers to checkout with its own cancel and return addresses. Addresses on the origins listed here, on your storefront and checkout addresses and on the address of your own site are accepted; any other address is refused. The payment success page stays on this workspace.',
     returnOriginsLabel: 'Allowed shop origins',
     returnOriginsHint: 'One origin per line, at most five, for example https://shop.example.test. Use https only, with no path, query or wildcard. Leave empty to refuse all external addresses.',
     returnOriginsInvalid: 'Enter at most five different https origins, such as https://shop.example.test, with no path, query, fragment, user name or wildcard.',
@@ -1817,6 +1819,7 @@ export const en: Messages = {
     memberBeingPrepared: 'Being prepared for shipping',
   },
   furgonetka: furgonetkaEn,
+  oauth: oauthEn,
   furgonetkaOrder: {
     invalid: 'Check the parcel dimensions and the recipient company.',
     name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',
@@ -3806,8 +3809,11 @@ export const en: Messages = {
       'organization.linked': 'Linked to an organization',
       'organization.unlinked': 'Unlinked from an organization',
       'config_source.changed': 'Configuration source changed',
+      'member.email_changed': 'Member email changed',
+      'member.access_transferred': 'Member access transferred',
     },
     auditLogEntry: ({ actor, subject }) => format('{actor} → {subject}', { actor, subject }),
+    auditLogTransferEntry: ({ actor, subject, related }) => format('{actor} → {subject} → {related}', { actor, subject, related }),
     erasureRequestsEmpty: 'No erasure requests.',
     erasureRequestStatus: {
       open: 'Open',
@@ -3947,6 +3953,39 @@ export const en: Messages = {
     unbanConfirm: ({ email }) => `Lift the community ban for ${email}?`,
     bannedSince: ({ date }) => `Banned on ${date}`,
     banVsRemoval: 'A ban is reversible and keeps the account. Removing a member erases their personal data permanently.',
+    reassignAction: 'Change email / transfer access to another address',
+    reassignModeLabel: 'What should happen',
+    reassignModeChange: 'Change this member’s email address',
+    reassignModeTransfer: 'Transfer this member’s access to another address',
+    reassignEmailLabel: 'New email address',
+    reassignReasonLabel: 'Reason (optional, visible to staff only)',
+    reassignReasonAddress: 'Leave email addresses out of the reason. The activity log stores no address of the affected members.',
+    reassignConsequencesHeading: 'What will happen',
+    reassignChangeMoves: ({ from, to }) => format('The membership of {from}, with its access, orders and history, moves to {to}.', { from, to }),
+    reassignChangeLocksOut: 'The current address can no longer sign in to this workspace; its sessions and sign-in links stop working here.',
+    reassignChangeKeepsAccount: 'The person’s account and other workspaces keep the current address; only this workspace changes.',
+    reassignTransferMoves: ({ from, to }) => format('Every current access of {from} moves to {to}, who is added as a member if needed. If {to} already has access to any of these products, nothing is transferred.', { from, to }),
+    reassignTransferKeepsMember: 'This member stays in the workspace without that access. Orders and history stay with this member.',
+    reassignTransferSubscriptions: 'Access paid by a subscription that is active, has a payment past due or still runs its paid period after cancellation cannot be transferred; cancel the subscription and wait for the period to end, or move the subscription first.',
+    reassignNotices: 'After the change is saved, an email about it is queued for the old and for the new address. Queueing or delivery of either email can fail; that does not undo the change or stop the other email.',
+    reassignAuditNote: 'The team activity log records the change, the reason, and the account id and email address of the staff member who made it, without the addresses of the affected members. The staff member’s account id and email address stay in the log after that person’s data is erased.',
+    reassignConfirmChange: 'Change email',
+    reassignConfirmTransfer: 'Transfer access',
+    reassignEmailTaken: 'This address already belongs to a member of this workspace. Transfer the access to that member instead.',
+    reassignOfferTransfer: 'Transfer access instead',
+    reassignRefusal: {
+      unchanged: 'The member already uses this address.',
+      self: 'You cannot move your own membership.',
+      staff: 'Team members change their address themselves.',
+      erased: 'This member was erased.',
+      subscription: 'This member has a subscription that is active, has a payment past due or still runs its paid period after cancellation. Its access cannot be transferred.',
+      nothing_to_transfer: 'This member has no current access to transfer.',
+      recipient_access: 'The member with this address already has access to a product being moved. Nothing was transferred.',
+      recipient_subscription: 'The member with this address has a subscription to a product being moved that is active, has a payment past due or still runs its paid period after cancellation. Nothing was transferred.',
+      recipient_live_record: 'The member with this address has an earlier live access record for a product being moved in test mode. Nothing was transferred.',
+    },
+    reassignChanged: ({ email }) => format('The member now uses {email}.', { email }),
+    reassignTransferred: ({ email }) => format('The access was transferred to {email}.', { email }),
   },
   shell: {
     navigationAria: 'Member navigation',
@@ -4760,6 +4799,16 @@ export const en: Messages = {
     actions: 'Actions',
     rowActions: ({ email }) => `Actions for ${email}`,
   },
+  storefrontSetting: {
+    heading: 'Storefront',
+    intro: 'Buyers browse the built-in storefront or your own site. Your own site can send buyers to checkout and back without listing its address.',
+    builtin: 'Built-in storefront',
+    external: 'Your own site',
+    addressLabel: 'Site address',
+    addressHint: 'An https origin such as https://shop.example.com, with no path.',
+    invalid: 'Enter a public https origin such as https://shop.example.com, with no path, port or user name.',
+    save: 'Save storefront',
+  },
   tenantDomains: {
     dnsReasons: {
       enterDomain: 'Enter a domain',
@@ -4851,6 +4900,8 @@ export const en: Messages = {
     originImport: 'Import',
     originManual: 'Manual',
     locked: 'Locked source',
+    sourceConflict: 'Reserved path conflict',
+    sourceConflictHint: 'This path now belongs to the platform. This redirect keeps answering until you delete it.',
     neverHit: 'Never',
     lockedLabel: 'Lock source path',
     lockedHint: 'A locked source path can be retargeted, but it cannot be deleted.',

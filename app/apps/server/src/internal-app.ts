@@ -480,6 +480,8 @@ import {
   searchPosts,
   sendSesSimulatorTest,
   setMemberBanned,
+  changeMemberEmail,
+  transferMemberAccess,
   setSpaceArchived,
   setPostPinned,
   sendSupportMessage,
@@ -552,7 +554,9 @@ import { shopProposalRoutes } from './shop-proposal-routes.js';
 import { shopCouponRoutes } from './shop-coupon-routes.js';
 import { shopCourseRoutes } from './shop-course-routes.js';
 import { registerChangeProposalRoutes } from './change-proposal-routes.js';
+import { registerConsentOAuth2Routes } from './oauth2-routes.js';
 import { registerSignInClientRoutes } from './sign-in-client-routes.js';
+import { registerPlatformSignInClientRoutes } from './platform-sign-in-client-routes.js';
 import { registerEntitlementCheckRoute, registerApplicationKeyRoutes } from './entitlement-routes.js';
 import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { registerShopMachineRoutes } from './shop-machine-auth.js';
@@ -569,6 +573,8 @@ import {
   assertSelfAuthenticatingRouteManifest,
   SELF_AUTHENTICATING_ROUTE_MANIFEST,
 } from './self-authenticating-route-manifest.js';
+
+const sanitizeStagingQuerySchema = z.object({ 'copied-sign-in-state': z.literal('remove').optional() }).strict();
 
 const impersonationOf = (
   principal: ImpersonationPrincipal | undefined,
@@ -955,6 +961,7 @@ export const registerMarketingUncertainRoutes = (app: Hono<AppVars>, deps: Marke
 
 export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   const selfAuthenticatingRouteStart = app.routes.length;
+  registerConsentOAuth2Routes(app, deps);
   registerOperatorTenantRoutes(app, deps);
   registerOperatorErasureRoutes(app, deps);
   registerOperatorOrganizationRoutes(app, deps);
@@ -1040,7 +1047,11 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!secretEquals(c.req.header(SCHEDULER_OPERATOR_SECRET_HEADER), deps.operatorSecret)) {
       return respond(err(unauthorized('Invalid operator secret')));
     }
-    return respond(await sanitizeStagingSecrets(deps.sanitizeStagingSecrets));
+    const mode = sanitizeStagingQuerySchema.safeParse(c.req.query());
+    if (!mode.success) return respond(err(validation('Invalid staging sanitation query', mode.error.flatten())));
+    return respond(await sanitizeStagingSecrets(deps.sanitizeStagingSecrets, {
+      removeCopiedSignInState: mode.data['copied-sign-in-state'] === 'remove',
+    }));
   });
   registerAuthSendLogLatestRoute(app, deps);
   registerSecretFingerprintsRoute(app, deps);
@@ -1570,6 +1581,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerStaffRefundRoutes(app, deps);
   registerChangeProposalRoutes(app, deps);
   registerSignInClientRoutes(app, deps);
+  registerPlatformSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
   registerAccountEmailChangeRequestRoute(app, deps);
   registerBuyerTimelineRoutes(app, deps);
@@ -2511,6 +2523,14 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     if (!parsed.success) return respond(err(validation('Invalid member ban payload', parsed.error.flatten())));
     const result = await setMemberBanned(ctxOf(c), parsed.data, deps);
     return respond(result.ok ? ok({ member: result.value }) : result);
+  });
+
+  app.post(API_PATHS.memberEmailChange, async (c) => {
+    return respond(await changeMemberEmail(ctxOf(c), await readJson(c.req.raw), deps));
+  });
+
+  app.post(API_PATHS.memberAccessTransfer, async (c) => {
+    return respond(await transferMemberAccess(ctxOf(c), await readJson(c.req.raw), deps));
   });
 
   app.get(API_PATHS.memberGrants, async (c) => {

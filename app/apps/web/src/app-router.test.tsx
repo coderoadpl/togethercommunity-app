@@ -15,6 +15,8 @@ const SURFACE_SETS: SurfaceKey[][] = surfaceKeySchema.options.reduce<SurfaceKey[
   [[]],
 );
 
+const WEB_ROUTES_WITHOUT_SURFACE_OWNER = ['/oauth/consent', '/oauth/error', '/platform/sign-in-clients'];
+
 const documentPath = (fullPath: string): string =>
   (fullPath.length > 1 ? fullPath.replace(/\/$/u, '') : fullPath).replaceAll(/\$\w+/gu, 'sample');
 
@@ -39,9 +41,9 @@ const renderAt = (surfaces: HostSurfaces, path: string) => {
 describe('createAppRouter', () => {
   const everyPath = routedPaths(EVERY_SURFACE);
 
-  it('gives every web route an owner in the shared path table', () => {
+  it('gives every web route an owner in the shared path table, apart from the listed routes without one', () => {
     expect(everyPath.length).toBeGreaterThan(50);
-    expect(everyPath.filter((path) => surfacePathOwner(path) === 'unknown')).toEqual([]);
+    expect(everyPath.filter((path) => surfacePathOwner(path) === 'unknown')).toEqual(WEB_ROUTES_WITHOUT_SURFACE_OWNER);
   });
 
   it.each(SURFACE_SETS.map((surfaces) => [surfaces.join('+'), surfaces]))(

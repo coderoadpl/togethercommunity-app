@@ -1,4 +1,5 @@
 import { furgonetkaPl } from './furgonetka.pl.js';
+import { oauthPl } from './oauth.pl.js';
 
 import { format, type CourseReachAddressParams, type Messages } from './messages.js';
 
@@ -687,6 +688,7 @@ export const pl: Messages = {
   tenant: {
     visitorNotice: ({ email }: { email: string }) => `Zalogowano jako ${email}, ale nie należysz do tej społeczności`,
     visitorOwnCommunity: 'Twoje społeczności',
+    signInClientApprovals: 'Zatwierdzanie aplikacji',
     choose: 'Wybierz platformę',
     eachOwnDomain: 'Każda platforma ma własną domenę',
     welcome: 'Witaj w Together. Otwórz istniejącą platformę albo utwórz nową.',
@@ -1818,7 +1820,7 @@ export const pl: Messages = {
     geowidgetToken: 'Token mapy paczkomatów InPost',
     geowidgetTokenHint: 'Publiczny token z portalu InPost Geowidget. Z tokenem strona zakupu pokazuje mapę paczkomatów; bez niego kupujący wpisuje kod paczkomatu. Właściciele i administratorzy zamiast mapy widzą na swojej stronie zakupu pole na kod paczkomatu.',
     returnOriginsHeading: 'Powrót do Twojego sklepu',
-    returnOriginsIntro: 'Sklep na Twojej własnej stronie może kierować kupujących do zakupu z własnymi adresami anulowania i powrotu. Przyjmowane są tylko adresy z wymienionych tu źródeł; każdy inny adres jest odrzucany. Strona potwierdzenia płatności pozostaje w tym obszarze roboczym.',
+    returnOriginsIntro: 'Sklep na Twojej własnej stronie może kierować kupujących do zakupu z własnymi adresami anulowania i powrotu. Przyjmowane są adresy z wymienionych tu źródeł, z adresów Twojego sklepu i strony zakupu oraz z adresu Twojej własnej strony; każdy inny adres jest odrzucany. Strona potwierdzenia płatności pozostaje w tym obszarze roboczym.',
     returnOriginsLabel: 'Dozwolone źródła sklepu',
     returnOriginsHint: 'Jedno źródło w wierszu, najwyżej pięć, na przykład https://shop.example.test. Tylko https, bez ścieżki, zapytania i symboli wieloznacznych. Pozostaw puste, aby odrzucać wszystkie zewnętrzne adresy.',
     returnOriginsInvalid: 'Podaj najwyżej pięć różnych źródeł https, takich jak https://shop.example.test, bez ścieżki, zapytania, fragmentu, nazwy użytkownika i symboli wieloznacznych.',
@@ -1859,6 +1861,7 @@ export const pl: Messages = {
     memberBeingPrepared: 'Przygotowujemy do wysyłki',
   },
   furgonetka: furgonetkaPl,
+  oauth: oauthPl,
   furgonetkaOrder: {
     invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
     name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',
@@ -3861,8 +3864,11 @@ export const pl: Messages = {
       'organization.linked': 'Powiązanie z organizacją',
       'organization.unlinked': 'Odłączenie od organizacji',
       'config_source.changed': 'Zmiana źródła konfiguracji',
+      'member.email_changed': 'Zmiana adresu e-mail uczestnika',
+      'member.access_transferred': 'Przeniesienie dostępów uczestnika',
     },
     auditLogEntry: ({ actor, subject }) => format('{actor} → {subject}', { actor, subject }),
+    auditLogTransferEntry: ({ actor, subject, related }) => format('{actor} → {subject} → {related}', { actor, subject, related }),
     erasureRequestsEmpty: 'Brak wniosków o usunięcie danych.',
     erasureRequestStatus: {
       open: 'Otwarty',
@@ -4003,6 +4009,39 @@ export const pl: Messages = {
     unbanConfirm: ({ email }) => `Zdjąć bana z ${email}?`,
     bannedSince: ({ date }) => `Zbanowany ${date}`,
     banVsRemoval: 'Ban jest odwracalny i zachowuje konto. Usunięcie uczestnika trwale usuwa jego dane osobowe.',
+    reassignAction: 'Zmień e-mail / przenieś dostęp na inny adres',
+    reassignModeLabel: 'Co ma się stać',
+    reassignModeChange: 'Zmień adres e-mail tego uczestnika',
+    reassignModeTransfer: 'Przenieś dostępy tego uczestnika na inny adres',
+    reassignEmailLabel: 'Nowy adres e-mail',
+    reassignReasonLabel: 'Powód (opcjonalny, widoczny tylko dla zespołu)',
+    reassignReasonAddress: 'Nie wpisuj adresów e-mail w powodzie. Dziennik aktywności nie przechowuje adresów uczestników, których dotyczy zmiana.',
+    reassignConsequencesHeading: 'Co się stanie',
+    reassignChangeMoves: ({ from, to }) => format('Członkostwo {from}, razem z dostępami, zamówieniami i historią, przejdzie na {to}.', { from, to }),
+    reassignChangeLocksOut: 'Obecny adres nie zaloguje się już do tej platformy; jego sesje i linki logowania przestaną tu działać.',
+    reassignChangeKeepsAccount: 'Konto tej osoby i inne platformy zachowują obecny adres; zmienia się tylko ta platforma.',
+    reassignTransferMoves: ({ from, to }) => format('Wszystkie aktualne dostępy {from} przejdą na {to}, a w razie potrzeby {to} zostanie dodany jako uczestnik. Jeśli {to} ma już dostęp do któregoś z tych produktów, nic nie zostanie przeniesione.', { from, to }),
+    reassignTransferKeepsMember: 'Ten uczestnik zostaje na platformie, ale bez tych dostępów. Zamówienia i historia zostają przy nim.',
+    reassignTransferSubscriptions: 'Dostępu opłacanego subskrypcją aktywną, z zaległą płatnością albo anulowaną, której opłacony okres jeszcze trwa, nie da się przenieść; anuluj subskrypcję i poczekaj na koniec okresu albo najpierw przenieś subskrypcję.',
+    reassignNotices: 'Po zapisaniu zmiany e-mail o niej trafi do kolejki dla starego i dla nowego adresu. Dodanie do kolejki lub doręczenie każdego z tych e-maili może się nie udać; nie cofa to zmiany i nie wstrzymuje drugiego e-maila.',
+    reassignAuditNote: 'Dziennik aktywności zespołu zapisze zmianę, powód oraz identyfikator konta i adres e-mail osoby z zespołu, która ją wprowadziła, bez adresów uczestników, których dotyczy. Identyfikator konta i adres e-mail tej osoby zostają w dzienniku także po usunięciu jej danych.',
+    reassignConfirmChange: 'Zmień e-mail',
+    reassignConfirmTransfer: 'Przenieś dostęp',
+    reassignEmailTaken: 'Ten adres należy już do uczestnika tej platformy. Zamiast tego przenieś dostęp na tego uczestnika.',
+    reassignOfferTransfer: 'Przenieś dostęp zamiast tego',
+    reassignRefusal: {
+      unchanged: 'Uczestnik już używa tego adresu.',
+      self: 'Nie możesz przenieść własnego członkostwa.',
+      staff: 'Członkowie zespołu zmieniają adres samodzielnie.',
+      erased: 'Ten uczestnik został usunięty.',
+      subscription: 'Ten uczestnik ma subskrypcję aktywną, z zaległą płatnością albo anulowaną, której opłacony okres jeszcze trwa. Jego dostępów nie da się przenieść.',
+      nothing_to_transfer: 'Ten uczestnik nie ma aktualnych dostępów do przeniesienia.',
+      recipient_access: 'Uczestnik z tym adresem ma już dostęp do przenoszonego produktu. Niczego nie przeniesiono.',
+      recipient_subscription: 'Uczestnik z tym adresem ma subskrypcję przenoszonego produktu: aktywną, z zaległą płatnością albo anulowaną, której opłacony okres jeszcze trwa. Niczego nie przeniesiono.',
+      recipient_live_record: 'Uczestnik z tym adresem ma wcześniejszy dostęp w trybie live do produktu przenoszonego w trybie testowym. Niczego nie przeniesiono.',
+    },
+    reassignChanged: ({ email }) => format('Uczestnik używa teraz adresu {email}.', { email }),
+    reassignTransferred: ({ email }) => format('Dostęp przeniesiono na {email}.', { email }),
   },
   shell: {
     navigationAria: 'Nawigacja uczestnika',
@@ -4818,6 +4857,16 @@ export const pl: Messages = {
     actions: 'Akcje',
     rowActions: ({ email }) => `Akcje dla ${email}`,
   },
+  storefrontSetting: {
+    heading: 'Sklep',
+    intro: 'Kupujący przeglądają wbudowany sklep albo Twoją własną stronę. Własna strona może kierować kupujących do zakupu i z powrotem bez dopisywania jej adresu do listy.',
+    builtin: 'Wbudowany sklep',
+    external: 'Własna strona',
+    addressLabel: 'Adres strony',
+    addressHint: 'Adres https, np. https://shop.example.com, bez ścieżki.',
+    invalid: 'Podaj publiczny adres https, np. https://shop.example.com, bez ścieżki, portu i nazwy użytkownika.',
+    save: 'Zapisz ustawienia sklepu',
+  },
   tenantDomains: {
     dnsReasons: {
       enterDomain: 'Wpisz domenę',
@@ -4910,6 +4959,8 @@ export const pl: Messages = {
     originImport: 'Import',
     originManual: 'Ręczne',
     locked: 'Zablokowane źródło',
+    sourceConflict: 'Konflikt z zarezerwowaną ścieżką',
+    sourceConflictHint: 'Ta ścieżka należy teraz do platformy. To przekierowanie działa, dopóki go nie usuniesz.',
     neverHit: 'Nigdy',
     lockedLabel: 'Zablokuj ścieżkę źródłową',
     lockedHint: 'Cel zablokowanej ścieżki źródłowej można zmieniać, ale samej ścieżki nie można usunąć.',

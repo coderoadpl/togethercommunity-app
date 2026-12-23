@@ -58,7 +58,11 @@ const RoleSelect = ({ role, draft, catalog, disabled, onChange }: {
       value={options.some((option) => option.domain === value) ? value : INHERIT}
       disabled={disabled}
       onChange={(event) => onChange(event.target.value === INHERIT ? null : event.target.value)}
-      slotProps={{ htmlInput: { 'data-testid': `surface-select-${role}` } }}
+      slotProps={{
+        htmlInput: { 'data-testid': `surface-select-${role}` },
+        select: { displayEmpty: true },
+        inputLabel: { shrink: true },
+      }}
     >
       <MenuItem value={INHERIT}>{inheritLabel}</MenuItem>
       {options.map((option) => {

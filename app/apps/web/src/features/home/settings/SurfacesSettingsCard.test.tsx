@@ -99,6 +99,16 @@ describe('SurfacesSettingsCard', () => {
     expect(await screen.findByTestId('surface-select-main')).toBeInTheDocument();
   });
 
+  it('names the inherited address in a closed selector', async () => {
+    installBackend(TWO_DOMAINS);
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    expect(screen.getByRole('combobox', { name: s.selectLabel({ role: s.roles.main }) }))
+      .toHaveTextContent(s.workspaceAddress({ origin: window.location.origin }));
+    expect(screen.getByRole('combobox', { name: s.selectLabel({ role: s.roles.studio }) }))
+      .toHaveTextContent(s.inherit({ origin: window.location.origin }));
+  });
+
   it('explains that every part uses the workspace address when no domain is verified', async () => {
     installBackend([domain('new.example.org', 'pending-dns')]);
     renderCard();

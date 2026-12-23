@@ -355,6 +355,29 @@ describe('decideStoredOrderVat', () => {
     expect(await harness({ cardCountry }).run(unknownBuyer, { ...enabled, destinationTaxationChosen })).toMatchObject({ ok: true, value: expected });
   });
 
+  it.each<[string, Partial<CrossBorderOrder>, string | null, Record<string, unknown>]>([
+    ['a course paid with a Polish card', { lines: [line('course', 10_000)] }, 'PL', { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['a course with goods shipped to Poland', { lines: [line('course', 10_000), line('physical', 5_000)], shipping: shippingTo('PL') }, null, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['a course shipped to Poland', { lines: [line('course', 10_000)], shipping: shippingTo('PL') }, null, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['goods shipped to Poland', { lines: [line('physical', 10_000)], shipping: shippingTo('PL') }, null, { status: 'decided', lines: [{ row: 'D1' }], evidence: [{ kind: 'delivery_address', country: 'PL' }] }],
+  ])('decides %s without a billing country below the threshold when courses are virtual education', async (_label, overrides, cardCountry, expected) => {
+    const unknownBuyer = order({ currency: 'PLN', billing: null, ...overrides });
+    const virtualEducation: CrossBorderVatSettings = { ...enabled, courseSupplyClassification: 'virtual_education' };
+
+    expect(await harness({ cardCountry }).run(unknownBuyer, virtualEducation)).toMatchObject({ ok: true, value: expected });
+  });
+
+  it.each<[string, Partial<OssThresholdTotals>, Record<string, unknown>]>([
+    ['exceeded earlier this year', { currentYearExceeded: true }, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['above it this year', { currentYearNetPlnCents: 4_200_001 }, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['exceeded last year', { previousYearExceeded: true }, { status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }],
+    ['reached but not passed this year', { currentYearNetPlnCents: 4_200_000 }, { status: 'decided', thresholdNetPlnCents: 0, lines: [{ row: 'D1' }] }],
+  ])('decides an electronic service without a billing country and without the destination choice when the threshold is %s', async (_label, totals, expected) => {
+    const unknownBuyer = order({ currency: 'PLN', billing: null, lines: [line('course', 10_000)] });
+
+    expect(await harness({ totals, cardCountry: 'PL' }).run(unknownBuyer)).toMatchObject({ ok: true, value: expected });
+  });
+
   it.each([
     ['2026-12-20+01:00'],
     [null],

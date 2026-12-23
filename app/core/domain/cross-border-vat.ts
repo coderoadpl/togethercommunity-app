@@ -107,8 +107,11 @@ export type LineDecision =
 const domestic = (vat: InvoiceVatTreatment, procedure: 'WSTO_EE' | null = null): LineVatTreatment =>
   ({ kind: 'domestic', vat, procedure });
 
+const taxedAtDestination = (supplyKind: SupplyKind, destinationTaxation: boolean): boolean =>
+  supplyKind === 'virtual_education' || destinationTaxation;
+
 const consumerInEu = (input: LineDecisionInput): LineDecision => {
-  const destination = input.supplyKind === 'virtual_education' || input.destinationTaxation;
+  const destination = taxedAtDestination(input.supplyKind, input.destinationTaxation);
   const belowRow: DecisionRow = input.invalidVatNumber ? 'B4' : input.supplyKind === 'goods' ? 'E3' : 'E1';
   if (!destination) return { ok: true, row: belowRow, treatment: domestic(input.productVat, 'WSTO_EE'), flags: [] };
   if (!input.ossRegistered) return { ok: false, reason: 'oss_registration_missing', country: input.placeCountry };
@@ -382,9 +385,11 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   };
   if (!input.linesKnown) manual('order_lines_missing');
   const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
+  const destinationTaxedConsumerService = !vies.business
+    && input.lines.some((line) => line.supplyKind !== 'goods' && taxedAtDestination(line.supplyKind, destinationTaxation));
   const buyerEvidence = input.buyerCountry === null ? unknownBuyerEvidence(input) : [];
   const evidencedPolishBuyer = input.buyerCountry === null
-    && !(consumerServices && destinationTaxation)
+    && !destinationTaxedConsumerService
     && domesticByEvidence(buyerEvidence);
   const buyerCountry = evidencedPolishBuyer ? 'PL' : input.buyerCountry;
   if (buyerCountry === null) manual('billing_country_missing');

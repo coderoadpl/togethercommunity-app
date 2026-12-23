@@ -432,7 +432,8 @@ These transactions take it:
   marketing-consent batches of the consent evidence purge, and the send
   ownership backfill in apply mode.
 
-Each of these transactions takes the lock before any other lock. `markSent` and
+Each of these transactions takes the lock before any other lock it takes
+itself, except `PaymentTransactionPort.run`. `markSent` and
 `markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
 lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
@@ -441,6 +442,27 @@ such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
 holder starts with the same tenant key, so two of these transactions of that
 tenant run one after the other and cannot wait on each other in opposite
 orders.
+
+`PaymentTransactionPort.run` in `adapters/db/payment-transaction.ts`, when the
+caller passes a tenant, first takes the workspace payment settlement lock,
+`pg_advisory_xact_lock(hashtextextended('payment-settlement:' || tenantId, 0))`,
+and only then this tenant lock. A Stripe webhook delivery runs it inside an outer
+transaction that has already taken the shared workspace payment-mode lock and,
+for an organization endpoint, a share lock on the workspace row. Inside the
+payment transaction, recording an order of a subscription
+(`subscriptionOrderCreatedAt` in `adapters/db/order-dates.ts`, called by
+`orders.create` and `createOrderAndClaim`) takes the per-subscription lock
+`pg_advisory_xact_lock(hashtextextended('subscription-orders:' || tenantId || ':' || subscriptionId, 0))`,
+after the `sales-links:` workspace lock of an order from a sales link and the
+coupon row lock of a coupon order. The order is therefore settlement lock,
+tenant lock, sales-link lock, coupon row, subscription lock, each taken only
+when it applies. Only `PaymentTransactionPort.run` takes the
+settlement lock, and no transaction takes it after the tenant lock. At runtime,
+only orders recorded by Stripe invoice and checkout events carry a subscription ID, and
+those events run in the payment transaction, so every holder of a subscription
+lock already holds the settlement and tenant locks of that workspace. Orders
+recorded elsewhere, such as test checkouts, simulated purchases and
+enrollments, carry no subscription ID and take no subscription lock.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

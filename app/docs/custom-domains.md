@@ -1,7 +1,7 @@
 # Custom domains
 
 A workspace is always reachable at `<slug>.<APP_BASE_DOMAIN>`. A creator can
-additionally connect up to three of their own domains from
+additionally connect up to six of their own domains from
 **Panel → Settings → Addresses**. Only the workspace owner sees the controls;
 administrators can read the section but cannot change it.
 
@@ -407,7 +407,7 @@ writes it again.
 
 ## Limits
 
-- three custom domains per workspace;
+- six custom domains per workspace;
 - ten add attempts and sixty checks per workspace per hour;
 - domains must have at least two labels and no label longer than 63 characters;
   the total is limited to 253 characters, including the `_together.` prefix in DNS mode;

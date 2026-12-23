@@ -1,3 +1,5 @@
+import { OAUTH2_ISSUER_PATH } from '#core/contract/oauth2.js';
+import { createOAuth2Repository, removeCopiedSignInState } from '#adapters/db/oauth2.js';
 import { createPurchaseSmokeRepository } from '#adapters/db/purchase-smoke.js';
 import { createPurchaseSmokeTransaction } from '#adapters/db/purchase-smoke-transaction.js';
 import type { PurchaseSmokeRepository, PurchaseSmokeTransaction } from '#core/server/purchase-smoke-ports.js';
@@ -279,10 +281,13 @@ import {
   createThreadSubscriptionRepository,
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
-import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createAccountEmailChangeAuthPort, createAuth, createSessionAuthenticationReader, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
 import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
 import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
+import { createHostControlDns } from '#adapters/auth/host-control-dns.js';
+import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
+import type { SessionAuthenticationReader } from '#core/server/session-authentication.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -399,6 +404,7 @@ import type {
   EntitlementSubjectReader,
   ShopManagementKeyRepository,
   SignInClientDeps,
+  PlatformSignInClientDeps,
   ImportRedirectRepository,
   ImportContentRepository,
   ImportUsersReader,
@@ -529,6 +535,7 @@ import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
 import { CERTIFICATE_ADMISSION_POOL } from './node-server-limits.js';
 import { createRealtimeTransport } from './realtime-transport.js';
 import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
+import type { OAuth2RouteDeps } from './oauth2-routes.js';
 import { APP_VERSION } from './version.js';
 
 interface DevEndpoints {
@@ -601,6 +608,9 @@ interface AccountEmailChangeAppDeps {
 }
 
 export interface AppDeps extends SignInClientDeps {
+  signInClientActivation: PlatformSignInClientDeps;
+  oauth2?: OAuth2RouteDeps;
+  sessionAuthentication: SessionAuthenticationReader;
   purchaseSmoke: PurchaseSmokeRepository;
   purchaseSmokeTransaction: PurchaseSmokeTransaction;
   metaCapi?: MetaCapiDispatchDeps;
@@ -1438,6 +1448,7 @@ export const createDeps = (
     ...reseedMarkers(env),
     secrets: createTenantSecretScan(db),
     sanitizeFurgonetka: () => sanitizeFurgonetkaConnections(db, secretCrypto, ids),
+    removeCopiedSignInState: () => removeCopiedSignInState(db),
 
     secretCrypto,
     platformAudit: createPlatformAuditRepository(db),
@@ -1772,6 +1783,7 @@ export const createDeps = (
     );
     return resolved.ok ? resolved.value?.tenant.id ?? null : null;
   };
+  const oidcSigning = env.OIDC_PROVIDER === 'enabled' ? env.oidcSigning : undefined;
   const authSettings = {
     secret: env.BETTER_AUTH_SECRET,
     baseUrl: env.APP_BASE_URL,
@@ -1779,6 +1791,7 @@ export const createDeps = (
     singleTenantMode,
     secureCookies: env.SECURE_COOKIES,
     exposeMagicLinks: devEndpoints.exposeMagicLinks,
+    trackRecentAuthentication: oidcSigning !== undefined,
     emailOutbox,
     emailSender: transactionalEmail,
     authSendLog: createPlatformAuthSendLog(db),
@@ -1887,7 +1900,18 @@ export const createDeps = (
     },
   };
 
+  const signInClients = createSignInClientRepository(db, baseDomain, [
+    new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
+  ]);
+  const oidcOrigin = platformHost === null ? new URL(env.APP_BASE_URL).origin : `https://${platformHost}`;
+  const oauth2: OAuth2RouteDeps | undefined = oidcSigning === undefined ? undefined : {
+    issuer: `${oidcOrigin}${OAUTH2_ISSUER_PATH}`,
+    repository: createOAuth2Repository(db, clock, createTenantAccessReader),
+    allowedHosts: env.SIGN_IN_CLIENT_HOSTS,
+    clock, crypto: createOAuth2Crypto(), signing: oidcSigning, rateLimitReader: publicRateLimitBuckets,
+  };
   const deps: AppDeps = {
+    ...(oauth2 === undefined ? {} : { oauth2 }),
     ...(options.trackBackgroundWork === undefined ? {} : { trackBackgroundWork: options.trackBackgroundWork }),
     renderQrPng,
     telemetryTenantDirectory: createTelemetryTenantDirectory(db),
@@ -2047,9 +2071,20 @@ export const createDeps = (
     importAuditEvents: createImportAuditEventRepository(db),
     shopManagementKeyEvents: createShopManagementKeyEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
-    signInClients: createSignInClientRepository(db, baseDomain, [
-      new URL(env.APP_BASE_URL).hostname, env.APP_CUSTOM_DOMAIN_TARGET,
-    ]),
+    signInClients,
+    signInClientActivation: {
+      providerEnabled: oauth2 !== undefined,
+      signInClientActivation: signInClients,
+      signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
+      hostControlResolver: createHostControlDns(),
+      hostChallengeCrypto: createOAuth2Crypto(),
+      clock, ids,
+      ownerEmails: parsePlatformOwnerEmails(env.PLATFORM_OWNER_EMAILS),
+      environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
+      attestationEnabled: env.OIDC_HOST_ATTESTATION === 'enabled',
+      selfApprovalClientIds: env.OIDC_SELF_APPROVAL_CLIENT_IDS,
+    },
+    sessionAuthentication: createSessionAuthenticationReader(auth, clock),
     signInClientHosts: env.SIGN_IN_CLIENT_HOSTS,
     signInClientCrypto: createSignInClientCrypto(),
     purchaseSmoke: createPurchaseSmokeRepository(db),

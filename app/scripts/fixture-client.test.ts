@@ -1,11 +1,12 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { memberSettingsOutputSchema, myProductsOutputSchema, publicOfferOutputSchema, publicPaymentConfigOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
+import { memberSettingsOutputSchema, myProductsOutputSchema, publicOfferOutputSchema, publicPaymentConfigOutputSchema, tenantListOutputSchema, tenantSettingsOutputSchema } from '#core/contract/index.js';
 import { tenantSettingsSchema } from '#core/domain/index.js';
 import { z } from 'zod';
 import bootSplash from '../apps/web/src/stories/fixtures/boot-splash.json';
 import login from '../apps/web/src/stories/fixtures/login.json';
-import { fixtureClient, fixtureErrors, fixtureExpectationErrors, fixturePendingCalls, fixtureQueriesReady, selectFixture } from '../apps/web/src/stories/fixture-client.js';
+import panelSettingsSecurity from '../apps/web/src/stories/fixtures/panel-settings-security.json';
+import { fixtureCalls, fixtureClient, fixtureErrors, fixtureExpectationErrors, fixturePendingCalls, fixtureQueriesReady, fixtureSignInClientApi, selectFixture } from '../apps/web/src/stories/fixture-client.js';
 
 const fixturesDirectory = new URL('../apps/web/src/stories/fixtures/', import.meta.url);
 
@@ -67,6 +68,17 @@ describe('page fixture client', () => {
     expect([...fixtureErrors]).toEqual([]);
   });
 
+  it('provides the tenant list with the OIDC provider disabled for settings stories', async () => {
+    selectFixture(panelSettingsSecurity);
+    const response = await fixtureClient.listTenants();
+    expect(response.ok).toBe(true);
+    if (!response.ok) return;
+    const tenants = tenantListOutputSchema.parse(response.value);
+    expect(response.value).toEqual(tenants);
+    expect(tenants).not.toHaveProperty('oidcProviderEnabled');
+    expect([...fixtureErrors]).toEqual([]);
+  });
+
   it('clears pending state on selection and reports unrecorded calls', async () => {
     selectFixture(bootSplash);
     void fixtureClient.me();
@@ -106,5 +118,16 @@ describe('page fixture client', () => {
     expect(fixtureQueriesReady([])).toBe(true);
     expect(fixtureQueriesReady([['publicOffer']])).toBe(false);
     expect(fixtureExpectationErrors()).toEqual([]);
+  });
+});
+
+describe('fixture sign-in client', () => {
+  it('resolves without being treated as a thenable fixture call', async () => {
+    fixtureCalls.clear();
+    fixtureErrors.clear();
+    const client = await fixtureSignInClientApi();
+    expect(Reflect.get(client, 'then')).toBeUndefined();
+    expect(typeof client.getOAuth2ConsentRequest).toBe('function');
+    expect([...fixtureCalls, ...fixtureErrors]).toEqual([]);
   });
 });

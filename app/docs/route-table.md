@@ -1,7 +1,7 @@
 # Server route table
 
 Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.
-Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.
+Self-authenticating routes enforce their own session or credential before the shared tenant identity middleware.
 Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.
 The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.
 Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.

@@ -1,5 +1,5 @@
 import { DownloadCopies } from '../downloads/DownloadCopies.js';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import {
   Alert,
   Box,
@@ -51,10 +51,11 @@ import { MutationError } from '../courses/feedback.js';
 import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
 import { ViewAsMemberButton } from './ViewAsMemberButton.js';
-import { MemberEmailReassignmentDialog } from './MemberEmailReassignmentDialog.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { GrantAccessDrawer, useGrantSearch } from './GrantAccessDrawer.js';
 import { MemberAvatar, MemberStatusPill } from './MemberIdentity.js';
+
+const LazyMemberEmailReassignmentDialog = lazy(async () => ({ default: (await import('./MemberEmailReassignmentDialog.js')).MemberEmailReassignmentDialog }));
 
 const toIsoOrNull = (localValue: string): string | null =>
   localValue.trim() === '' ? null : new Date(localValue).toISOString();
@@ -533,6 +534,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
   const [banReason, setBanReason] = useState('');
   const [confirmingBan, setConfirmingBan] = useState(false);
   const [reassigning, setReassigning] = useState(false);
+  const [reassignRequested, setReassignRequested] = useState(false);
   const [reassigned, setReassigned] = useState<string | null>(null);
 
   const refresh = async () => {
@@ -577,7 +579,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
       <Menu anchorEl={menuAnchor} open={menuAnchor !== null} onClose={() => setMenuAnchor(null)}>
         <MenuItem onClick={() => { setMenuAnchor(null); setConfirmingBan(true); }}>{member.bannedAt === null ? t.members.ban : t.members.unban}</MenuItem>
         {member.deletedAt === null ? (
-          <MenuItem onClick={() => { setMenuAnchor(null); setReassigned(null); setReassigning(true); }}>{t.members.reassignAction}</MenuItem>
+          <MenuItem onClick={() => { setMenuAnchor(null); setReassigned(null); setReassignRequested(true); setReassigning(true); }}>{t.members.reassignAction}</MenuItem>
         ) : null}
       </Menu>
       {reassigned === null ? null : <Alert severity="success" onClose={() => setReassigned(null)}>{reassigned}</Alert>}
@@ -773,16 +775,18 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
               ...(member.bannedAt === null && banReason.trim() !== '' ? { reason: banReason } : {}),
             })}
           />
-          {member.deletedAt === null ? (
-            <MemberEmailReassignmentDialog
-              member={member}
-              open={reassigning}
-              onClose={() => setReassigning(false)}
-              onDone={(message) => {
-                setReassigning(false);
-                setReassigned(message);
-              }}
-            />
+          {member.deletedAt === null && reassignRequested ? (
+            <Suspense fallback={null}>
+              <LazyMemberEmailReassignmentDialog
+                member={member}
+                open={reassigning}
+                onClose={() => setReassigning(false)}
+                onDone={(message) => {
+                  setReassigning(false);
+                  setReassigned(message);
+                }}
+              />
+            </Suspense>
           ) : null}
     </PanelPage>
   );

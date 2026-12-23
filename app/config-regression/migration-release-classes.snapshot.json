@@ -208,5 +208,5 @@
   "0206_surface_assignments.sql": "unknown-needs-review",
   "0207_checkout_inline_attempts.sql": "unknown-needs-review",
   "0208_passkey_rp_id.sql": "additive-safe",
-  "0207_oidc_provider.sql": "unknown-needs-review"
+  "0210_oidc_provider.sql": "unknown-needs-review"
 }

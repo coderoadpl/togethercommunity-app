@@ -82,7 +82,7 @@ not authorize executing the migration before its predecessors are committed.
    approve (or explicitly waived client IDs), disclosures, workspace-scoped
    subjects and the 90-day client secret with no-overlap rotation. Provision
    a separate signing key set for each environment.
-2. Apply migration `0207` with the provider disabled. Configure the canonical
+2. Apply migration `0210` with the provider disabled. Configure the canonical
    HTTPS platform origin, secure cookies in production and the exact
    [`SIGN_IN_CLIENT_HOSTS`](deployment-environments.md#runtime-and-build-configuration)
    pairs as `workspace-id=host`, using the immutable ID rather than the slug.
@@ -210,7 +210,7 @@ exchange codes or use UserInfo, respectively. Neither switch changes stored
 client state. To terminate a client permanently, use the current release's
 retirement operation; do not retire a client simply to suspend it.
 
-The release before this change can run its reseed against migration `0207`;
+The release before this change can run its reseed against migration `0210`;
 OAuth rows cascade when a workspace is wiped. It can create, list, rotate and
 retire pending clients, including those with verified hosts. That release
 ignores the new pending-proof columns, which are tolerated on retired rows.

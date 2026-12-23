@@ -2,7 +2,7 @@
 
 ## Reviewed artifact
 
-The reviewed SQL is `0207_oidc_provider.sql`, SHA-256
+The reviewed SQL is `0210_oidc_provider.sql`, SHA-256
 `c4bb188292dd85a324068a9736881258ceb70790a23442959bf884ff31cdc4f7`.
 A renumber in the merge queue may change the filename and journal position,
 never the SQL bytes. The review resolves the migration's scheduling uncertainty
@@ -16,7 +16,8 @@ constraints alone already requires a window. Do not weaken the detector or class
 
 Run this migration alone in a planned quiet window on any serving database,
 with the provider disabled. Commit all predecessor migrations first. Number
-`0207` follows the current integration base through `0206` and is provisional;
+`0210` follows the current integration base through `0208`, with `0209`
+reserved for a migration ahead of it in the queue, and is provisional;
 assign the final contiguous number in the serialized merge queue. Keep the
 filename, journal index and tag, release-class snapshot and schema fingerprint
 consistent after a renumber. Do not add placeholders or bypass migration lint.

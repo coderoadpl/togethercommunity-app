@@ -741,7 +741,7 @@
   "0207_checkout_inline_attempts.sql": {
     "class": "unknown-needs-review"
   },
-  "0207_oidc_provider.sql": {
+  "0210_oidc_provider.sql": {
     "class": "unknown-needs-review"
   }
 }

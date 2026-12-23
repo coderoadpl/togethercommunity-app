@@ -322,9 +322,9 @@ Session cookies stay host-only on every verified custom domain (no `Domain`
 attribute). That decision reads only whether the host is a verified custom
 domain and does not depend on surface assignments. The base domain and its
 workspace subdomains never reach this lookup. Any other host that is not a verified custom domain is
-looked up again on every request, because a negative answer is never kept, so a
-domain gets host-only cookies from the first request after its verification in
-every process. A positive answer is kept per process for up to five seconds:
+looked up again on every request, because a negative answer is never kept, so
+every sign-in request that reaches the sign-in adapter on a domain after its
+verification gets a host-only cookie. A positive answer is kept per process for up to five seconds:
 after a removal or an unverification the cookie decision can stay host-only for
 up to five seconds, while the passkey host check that follows it reads the
 domain again and refuses at once.
@@ -341,20 +341,23 @@ refusing the origin of a host that has just become an account host. The sign-in
 library's trusted origins also take the verified domains from the cache, so
 another process keeps trusting the origin of a removed domain on the
 workspace's other hosts for up to 60 seconds. The passkey host check refuses a
-removed domain at once but, like the trusted origins, treats a domain verified
-in another process as no account host and a host that has just become public as
-an account host for up to 60 seconds. A direct database change outside the
+removed domain at once. A request to a domain verified in another process does
+not reach it: that process's surface cache has no row for the domain, so the
+host class guard answers `404` for every `/api/auth/*` path there for up to 60
+seconds. A host that has just become public stays an account host for the host
+class guard and the passkey host check for up to 60 seconds. A direct database change outside the
 application has the same windows in every process.
 
-In the first moments after a verification, every process gives the domain
-host-only session cookies on its next request, and the request origin check
-accepts the domain's origin on that request when the assignments in the
-process's surface cache make it an account host. The process that commits the
-verification also offers passkeys on the domain and trusts its origin for
-sign-in on the next request. Another process does both only once its surface
-cache entry for the workspace expires, up to 60 seconds later; until then the
-passkey ceremonies on the domain answer `403` with
-`PASSKEY_UNAVAILABLE_ON_HOST`.
+In the first moments after a verification, the process that commits it serves
+the domain on the next request: sign-in and passkeys work there, its origin is
+trusted for sign-in and every session cookie it sets there is host-only. Another
+process answers `404` at the application boundary for every `/api/auth/*` path
+on the domain, passkey ceremonies and sign-in included, until its surface cache
+entry for the workspace expires, up to 60 seconds later, and issues no session
+cookie there in that time; after that it behaves like the committing process.
+In every process, the request origin check accepts the domain's origin on a
+request to another account host of the workspace as soon as the assignments in
+the process's surface cache make the domain an account host.
 
 ## API host classes
 

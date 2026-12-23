@@ -184,10 +184,10 @@ address, is refused, also when the two are sibling subdomains of one domain
 that the browser treats as the same site. Sign-in and passkeys on a custom
 domain follow the same rule: only an account host trusts its own origin and
 gets its own passkey relying party. Session cookies stay host-only on every
-verified custom domain, from the first request after its verification. Right
-after a verification, the server process that recorded it offers passkeys and
-sign-in on the domain at once; another server process can take up to 60
-seconds. A workspace without surface assignments treats every verified
+verified custom domain. Right after a verification, the server process that
+recorded it offers passkeys and sign-in on the domain at once; another server
+process answers `404` for every sign-in path on the domain, and sets no session
+cookie there, for up to 60 seconds. A workspace without surface assignments treats every verified
 domain as an account host. A signed-in request reads whether a domain is
 verified on each request, so the origin of a removed domain is refused at once.
 Which verified domain is an account host follows the 60-second surface cache:

@@ -283,6 +283,27 @@ describe('host class guard', () => {
     },
   );
 
+  it('leaves a request cookie header and a response without a marker untouched on an account host that does not serve Checkout', async () => {
+    const app = new Hono<AppVars>();
+    const seen = vi.fn<(cookie: string | null) => void>();
+    const answers: Response[] = [];
+    app.use('/api/*', hostClassGuard(fixture().deps, (c) => c.json({ ok: false }, 404)));
+    app.all('/api/*', (c) => {
+      seen(c.req.header('cookie') ?? null);
+      const answer = new Response('{}', { headers: { 'set-cookie': 'session=refreshed; Path=/; HttpOnly', 'set-auth-token': 'refreshed' } });
+      answers.push(answer);
+      return answer;
+    });
+    for (const cookie of ['a=1;b=2', 'a=1; b=2;', 'a=1 ;\tb=2']) {
+      for (const path of ['/api/me', API_ROUTES.health.path]) {
+        seen.mockClear();
+        const response = await app.request(`https://studio.example.net${path}`, { headers: { host: 'studio.example.net', cookie } });
+        expect(seen).toHaveBeenCalledWith(cookie);
+        expect(response).toBe(answers.at(-1));
+      }
+    }
+  });
+
   it('keeps the checkout test-mode marker in both directions on an account host that also serves Checkout', async () => {
     const { deps } = fixture({ assigned: [{ role: 'main', domainId: 'd-main' }, { role: 'storefront', domainId: 'd-shop' }] });
     expect(await hostAudience('example.net', null, deps)).toEqual({ account: true, checkout: true });

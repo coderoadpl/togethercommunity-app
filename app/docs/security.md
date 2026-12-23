@@ -362,8 +362,16 @@ entry is a public host until the entry expires.
 
 ### Test purchases on a separate Checkout host
 
-When Studio and Checkout are on different hosts, the staff session and the
-staff test-mode cookie never reach the Checkout host. A staff member starts a
+When Studio and Checkout are on different hosts, the staff test-mode cookie,
+which belongs only to the host where it was set, never reaches the Checkout
+host. The staff session reaches it only where it is valid there: a session
+signed in on a platform host of a multi-tenant installation is scoped to the
+platform's base domain and also
+reaches a Checkout host that is the workspace's platform subdomain, a session
+signed in on a verified custom domain is host-only, and a custom domain that
+serves Checkout without Studio or the member area receives no cookie but the
+test-purchase marker. Where the staff session reaches the Checkout host, a
+staff test-mode cookie set on that host decides the mode before the marker. A staff member starts a
 test purchase from the product editor instead. The `account` route
 `POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
 with `product:write`, refuses impersonation and every key, and mints a random

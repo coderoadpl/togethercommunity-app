@@ -10,15 +10,98 @@ administrators can read the section but cannot change it.
 Server-built email and notification links use the workspace's canonical origin.
 The canonical address is the earliest verified active custom domain, ordered by
 `verifiedAt`, with `createdAt` used for older verified rows without a verification
-timestamp. Equal timestamps are ordered by domain name. Pending and unverified
-domains are excluded. In this schema, `verified` is the active routing state.
+timestamp. Timestamps are compared as UTC milliseconds. Equal timestamps are
+ordered by the domain's UTF-8 bytes, matching PostgreSQL `C` byte ordering.
+Pending and unverified domains are excluded. In this schema, `verified` is the
+active routing state.
 Without a verified custom domain, links use the platform subdomain (or the
 configured application origin in single-tenant mode).
 
+The surface-assignment backfill uses this same millisecond and UTF-8 ordering.
+The ordering is deliberately independent of the runtime's default locale and ICU
+version. Current write paths normalize hostnames to lowercase ASCII, including
+punycode, and write timestamps at millisecond precision. Legacy database text is
+not constrained to that hostname format: uppercase, Unicode and punctuation are
+compared as stored, without rewriting the domain rows. Such legacy ties can choose
+a different domain than the previous locale-sensitive comparator. Timestamp offsets
+represent the same instant, and sub-millisecond differences become domain-name ties,
+as they already do when the database adapter converts timestamps to ISO strings.
+The adapter requires timestamps representable by JavaScript `Date`; PostgreSQL
+infinities and out-of-range dates do not produce an application canonical origin.
+
 Settings → Addresses displays this derived address read-only as **Canonical address**
-in the English UI. There is no primary flag or manual selection. Removing the canonical
-domain makes the next eligible domain canonical; removing the last one restores
-the platform address.
+in the English UI. Removing the canonical domain makes the next eligible domain
+canonical; removing the last one restores the platform address. Server-built
+links do not read the surface assignments below yet.
+
+## Surface assignments
+
+A workspace can assign a verified custom domain as its `main` domain and as the
+override of the `studio`, `member`, `storefront` and `checkout` surfaces. A
+surface resolves to its override, then to `main`, then to the platform
+subdomain. A verified domain without an assignment is an alias and serves every
+surface without an override. One override host cannot serve both an account
+surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
+
+| Route | Who |
+| --- | --- |
+| `GET /api/tenant/surfaces` | Owner and administrators: each role's host and each surface's origin. |
+| `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
+| `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
+
+Every change appends one event per changed role in the same transaction.
+An unknown, foreign, pending or platform host is refused with the same
+validation error.
+
+- **First verification.** When a domain becomes verified and the workspace has
+  no `main` and no other verified custom domain, the domain becomes `main` in
+  the verification transaction.
+- **Removal.** Removing a domain clears its assignments. If it was `main`,
+  `main` moves to the canonical remaining alias (the ordering above, skipping
+  override hosts); without an alias, the surfaces without an override fall back
+  to the platform subdomain. Other overrides are kept.
+
+The server caches each workspace's surface origins for 60 seconds per process.
+The process that commits an assignment change, a verification or a removal
+clears its own cache entry after commit; other processes see the change within
+60 seconds.
+
+**Stale assignment row.** Every change checks the workspace's whole set of
+assignments, so a row whose domain is no longer a verified custom domain of the
+workspace, for example after an operator unverified it in SQL, refuses every set
+and every clear of another role with the validation error above. The query
+below lists such rows for one workspace:
+
+```sql
+SELECT a.role, a.domain_id, d.domain, d.verified
+FROM surface_assignments a LEFT JOIN tenant_domains d ON d.id = a.domain_id
+WHERE a.tenant_id = 'tenant-acme'
+  AND (d.id IS NULL OR d.tenant_id <> a.tenant_id OR d.kind <> 'custom' OR NOT d.verified);
+```
+
+When only one role is stale, clearing that role through the route repairs it.
+Otherwise this statement removes the stale rows of that workspace under the
+workspace lock and appends one event per removed role:
+
+```sql
+BEGIN;
+SELECT 1 FROM tenants WHERE id = 'tenant-acme' FOR NO KEY UPDATE;
+WITH stale AS (
+  DELETE FROM surface_assignments a
+  WHERE a.tenant_id = 'tenant-acme' AND NOT EXISTS (
+    SELECT 1 FROM tenant_domains d
+    WHERE d.id = a.domain_id AND d.tenant_id = a.tenant_id AND d.kind = 'custom' AND d.verified
+  )
+  RETURNING a.tenant_id, a.role, a.domain_id
+)
+INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+SELECT 'operator-repair:' || gen_random_uuid() || ':' || role, tenant_id, role, domain_id, NULL, NULL, date_trunc('milliseconds', now())
+FROM stale;
+COMMIT;
+```
+
+If the removed row was `main`, assign `main` again through the route. Running
+servers see the repair within 60 seconds.
 
 Enrollment, subscription, support, erasure, notification and marketing emails,
 including campaign unsubscribe and double opt-in fallbacks, use this origin.
@@ -28,6 +111,42 @@ and always point at the platform host. Auth and consent links that already
 carry a resolved request origin retain it; tenant-header and single-tenant auth
 fallbacks use the canonical origin.
 Existing queued messages and registered SES subscriptions are not rewritten.
+
+## Surface map of a host
+
+`GET /api/public/surfaces` answers anonymously, for the workspace of the
+request host, which surfaces that host serves and the resolved origin of each
+surface:
+
+```json
+{
+  "ok": true,
+  "data": {
+    "surfaces": ["storefront", "checkout"],
+    "origins": {
+      "member": "https://example.net",
+      "storefront": "https://shop.example.net",
+      "checkout": "https://shop.example.net"
+    }
+  }
+}
+```
+
+A host with a surface override serves its assigned surfaces; the main domain,
+an alias and the platform subdomain serve every surface without an override.
+A request resolved through the tenant header or in single-tenant mode is
+answered as the platform address. Origins follow the resolution order override,
+main domain, platform address. When the host serves no account surface, the
+answer leaves out the Studio origin, so a public shop address never names the
+Studio address. The answer never contains domain ids, verification state,
+pending domains or another workspace's data. An unknown host gets the same
+uncached `tenant_not_found` envelope as other public routes.
+
+The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
+`Vary: Host, x-tenant`), the same shared-cache lifetime as storefront pages
+built on the same resolver, whose in-process cache keeps a workspace's
+assignments for up to 60 seconds. Read it from the command line with
+`pnpm --silent run cli public surfaces` (`--json` prints the envelope).
 
 ## DNS mode on a self-hosted edge
 
@@ -131,7 +250,13 @@ A custom domain is a separate credential world:
 - members are signed out once and sign in again on the new address;
 - passkeys are bound to a relying party: the platform host and workspace
   subdomains share one, but the verified custom domain has its own. Members
-  register a separate passkey there;
+  add a separate passkey there. Each passkey is offered, accepted and listed
+  in the Security panel only on the addresses of its own relying party; on the
+  other address the browser finds no passkey and the sign-in page says that a
+  passkey added on a workspace's own domain works only there. Passkeys added before
+  this rule recorded their relying party stay usable and are bound at their
+  next sign-in. A domain that is pending, failing or belongs to an inactive
+  workspace offers no passkey ceremony at all;
 - **Google sign-in is unavailable on a custom domain** — the OAuth callback is
   registered for a single origin. Members who signed up with Google use a magic
   link with the same e-mail address, or set a password.
@@ -318,9 +443,26 @@ installation. After confirming control of the name and that it points to this
 installation, an operator can approve a manual row:
 
 ```sql
-UPDATE tenant_domains SET verified = true, verified_at = now()
-WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false;
+WITH approved AS (
+  UPDATE tenant_domains SET verified = true, verified_at = date_trunc('milliseconds', now())
+  WHERE domain = 'shop.example.net' AND kind = 'custom' AND provider = 'manual' AND verified = false
+  RETURNING id, tenant_id, verified_at
+), assigned AS (
+  INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
+  SELECT tenant_id, 'main', id, verified_at FROM approved
+  WHERE NOT EXISTS (
+    SELECT 1 FROM tenant_domains other
+    WHERE other.tenant_id = approved.tenant_id AND other.kind = 'custom' AND other.verified AND other.id <> approved.id
+  )
+  ON CONFLICT (tenant_id, role) DO NOTHING
+  RETURNING tenant_id, domain_id, updated_at
+)
+INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, domain_id, NULL, updated_at FROM assigned;
 ```
+
+The statement applies the first-verification policy above. Running servers see
+the approval within 60 seconds.
 
 Do not use SQL to approve a DNS-mode attachment. Scheduled checks do no work
 in manual mode. For unrelated custom hostnames, the bundled Caddy configuration

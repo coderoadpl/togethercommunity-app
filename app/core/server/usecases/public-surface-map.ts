@@ -1,0 +1,31 @@
+import { surfaceHostClass, type PublicSurfaceMap, type SurfaceKey } from '#core/domain/surface-domain.js';
+
+import { resolveSurfaceOrigin, surfacesServedBy, type SurfaceOriginDeps } from '../surface-origin.js';
+import { tenantUrl } from '../tenant-url.js';
+import type { ResolvedTenant } from './resolve-tenant.js';
+
+const requestedSurfaceHost = (resolved: ResolvedTenant, deps: SurfaceOriginDeps): string =>
+  resolved.domain?.kind === 'custom'
+    ? resolved.domain.domain
+    : new URL(tenantUrl(resolved.tenant.slug, '/', deps)).hostname;
+
+export const getPublicSurfaceMap = async (
+  resolved: ResolvedTenant,
+  deps: SurfaceOriginDeps,
+): Promise<PublicSurfaceMap> => {
+  const { tenant } = resolved;
+  const origin = (surface: SurfaceKey) => resolveSurfaceOrigin(tenant, surface, deps);
+  const [surfaces, studio, member, storefront, checkout] = await Promise.all([
+    surfacesServedBy(tenant, requestedSurfaceHost(resolved, deps), deps),
+    origin('studio'),
+    origin('member'),
+    origin('storefront'),
+    origin('checkout'),
+  ]);
+  return {
+    surfaces,
+    origins: surfaceHostClass(surfaces) === 'public'
+      ? { member, storefront, checkout }
+      : { studio, member, storefront, checkout },
+  };
+};

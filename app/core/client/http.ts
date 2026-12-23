@@ -153,6 +153,7 @@ import {
   bunnyVideosOutputSchema,
   courseOutputSchema,
   checkoutSessionOutputSchema,
+  checkoutInlineRetireOutputSchema,
   couponCheckoutValidationOutputSchema,
   couponOutputSchema,
   couponOptionsOutputSchema,
@@ -320,6 +321,7 @@ import {
   productsAccessIssuesOutputSchema,
   progressOutputSchema,
   publicNavigationOutputSchema,
+  publicSurfacesOutputSchema,
   publicOfferOutputSchema,
   publicPaymentConfigOutputSchema,
   publicParcelLockerOutputSchema,
@@ -363,6 +365,7 @@ import {
   type CourseCreateInput,
   type CheckoutCartSessionRequest,
   type CheckoutSessionRequest,
+  type CheckoutInlineRetireRequest,
   type CouponCartCheckoutValidationRequest,
   type CouponCheckoutValidationRequest,
   type CouponArchiveRequest,
@@ -1510,6 +1513,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  publicSurfaces: (signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.publicSurfaces.method,
+      API_ROUTES.publicSurfaces.path,
+      publicSurfacesOutputSchema,
+      undefined,
+      signal,
+    ),
   publicCourseStructure: (courseId: string, signal?: AbortSignal) =>
     request(
       options,
@@ -1616,6 +1628,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
       input,
       signal,
     ),
+  retireInlineCheckout: (input: CheckoutInlineRetireRequest, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutInlineRetire.method, API_ROUTES.checkoutInlineRetire.path, checkoutInlineRetireOutputSchema, input, signal),
   validateCouponForCheckout: (input: CouponCheckoutValidationRequest, signal?: AbortSignal) =>
     request(
       options,

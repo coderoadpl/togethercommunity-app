@@ -76,6 +76,7 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
   'MarketingJobRepository.listRunnableCampaigns': 'A platform worker discovers runnable campaigns with their tenant IDs.',
   'MarketingJobRepository.listSesIdentityRefreshTenantIds': 'A platform worker discovers tenants due for identity refresh.',
   'MarketingJobRepository.listSesTenantIds': 'A platform worker discovers tenants due for SES polling.',
+  'CertificateAdmissionDirectory.readSnapshot': 'The private certificate admission service reads only workspace slugs and verified domain names in one platform-wide statement before a tenant is known; it exposes no workspace records.',
   'PublicRateLimitRepository.claim': 'Public routes are throttled before a tenant is known; the bucket key carries the tenant when one is resolved.',
   'PublicRateLimitRepository.purgeExpired': 'A platform worker removes expired rate-limit windows across all tenants.',
   'SchedulerRunRepository.failStale': 'A platform worker closes stale runs across all tenants.',
@@ -149,6 +150,7 @@ export const TENANT_SCOPE_EXCEPTIONS: Readonly<Record<string, string>> = {
 
 export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   AuthenticationMethodsProps: 'UI component callbacks with no persistence access.',
+  InlineConfirmLock: 'Checkout page confirmation lock shared by UI components, with no persistence access.',
   ApiClientOptions: 'HTTP client callback configuration with no persistence access.',
   ShopManagementClientOptions: 'Shop management HTTP client configuration with no persistence access.',
   ApiKeyCrypto: 'Cryptographic primitive with no persistence access.',
@@ -228,6 +230,7 @@ export const NON_DATA_PORTS: Readonly<Record<string, string>> = {
   PaymentEventRejectionDeps: 'Use-case email dispatch callback and operator logger.',
   PaymentProvider: 'External payment-provider boundary.',
   PendingWork: 'In-process handle on work the shutdown drain waits for, with no persistence access.',
+  CertificateAdmissionLookupTask: 'In-memory certificate-admission queue state; resolve only settles a boolean promise and never accesses persistence.',
   PersonalisationSlots: 'Instance-local memory reservations with no persistence or tenant data access.',
   PgRealtimeBus: 'Ephemeral event-delivery boundary with no persistence access.',
   PgRealtimeBusOptions: 'Realtime transport connection settings and error callback.',

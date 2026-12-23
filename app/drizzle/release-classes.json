@@ -732,7 +732,7 @@
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
   },
-  "0206_cross_border_vat.sql": {
+  "0207_cross_border_vat.sql": {
     "class": "alone"
   },
   "0206_surface_assignments.sql": {

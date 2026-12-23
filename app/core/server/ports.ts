@@ -2657,7 +2657,11 @@ export interface TenantDomainRepository {
     event: Pick<TenantDomainEventInput, 'id' | 'actorUserId'>,
     expected?: DnsPendingDomain,
   ): Promise<TenantDomain | null>;
-  remove(tenantId: string, id: string): Promise<boolean>;
+  remove(
+    tenantId: string,
+    id: string,
+    change?: { id: string; actorUserId: string | null; at: string },
+  ): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
   listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
 }

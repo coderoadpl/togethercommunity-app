@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { normalizeCustomDomain, normalizeDnsCustomDomain } from '#core/domain/custom-domain.js';
+
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from './testing/tenant-domain-fakes.js';
-import { resolveTenantOrigin } from './tenant-url.js';
+import { canonicalTenantDomain, resolveTenantOrigin } from './tenant-url.js';
 
 const tenant = { id: 'tenant-1', slug: 'acme' };
 const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
@@ -24,6 +26,44 @@ describe('resolveTenantOrigin', () => {
     { name: 'another tenant domain', domains: [{ ...older, tenantId: 'tenant-2' }], origin: 'https://acme.example.org' },
   ])('$name', async ({ domains, origin }) => {
     expect(await resolveTenantOrigin(tenant, { ...routing, tenantDomains: createInMemoryTenantDomainRepository(domains) })).toBe(origin);
+  });
+
+  it('preserves the previous canonical choice for every pair of accepted hostname fixtures', () => {
+    const hosts = [
+      'a10.example.net', 'a2.example.net', 'a-1.example.net', 'a.1.example.net',
+      'a.example.net', 'a.example.net.a.example.net', 'xn--bcher-kva.example.net',
+      ...Array.from('0123456789abcdefghijklmnopqrstuvwxyz', (character) => `${character}.example.net`),
+    ];
+    for (const host of hosts) {
+      expect(normalizeCustomDomain(host, routing.baseDomain)).toEqual({ ok: true, value: host });
+      expect(normalizeDnsCustomDomain(host, routing.baseDomain)).toEqual({ ok: true, value: host });
+    }
+    const domains = hosts.map((host, index) => domain(`accepted-${String(index)}`, host, '2026-09-01T00:00:00.000Z'));
+    for (const left of domains) {
+      for (const right of domains) {
+        const pair = [left, right];
+        const previous = pair.toSorted((first, second) => first.domain.localeCompare(second.domain))[0];
+        expect(canonicalTenantDomain(pair)).toEqual(previous);
+      }
+    }
+  });
+
+  it.each([
+    ['a.case.example.net', 'A.case.example.net', 'A.case.example.net'],
+    ['\u00e9.unicode.example.net', 'z.unicode.example.net', 'z.unicode.example.net'],
+    ['\u{10000}.codepoints.example.net', '\ue000.codepoints.example.net', '\ue000.codepoints.example.net'],
+  ])('orders legacy domain bytes independently of input order: %s, %s', (left, right, expected) => {
+    const domains = [domain('left', left, older.verifiedAt), domain('right', right, older.verifiedAt)];
+    expect(canonicalTenantDomain(domains)?.domain).toBe(expected);
+    expect(canonicalTenantDomain(domains.toReversed())?.domain).toBe(expected);
+  });
+
+  it('compares timestamp instants rather than offset spellings', () => {
+    const domains = [
+      domain('later', 'a.offset.example.net', '2026-09-01T00:30:00.000Z'),
+      domain('earlier', 'z.offset.example.net', '2026-09-01T02:00:00.000+02:00'),
+    ];
+    expect(canonicalTenantDomain(domains)?.id).toBe('earlier');
   });
 
   it('uses the configured origin in single-tenant mode without an active custom domain', async () => {

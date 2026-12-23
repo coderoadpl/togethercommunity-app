@@ -1,3 +1,4 @@
+import { clearDomainSurfaceAssignments, lockSurfaceWorkspace } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
@@ -4705,13 +4706,17 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
     });
     return toTenantDomain(row);
   }),
-  remove: async (tenantId, id) => {
-    const rows = await db
+  remove: async (tenantId, id, change) => db.transaction(async (tx) => {
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
+    await clearDomainSurfaceAssignments(tx, tenantId, id, change ?? {
+      id: crypto.randomUUID(), actorUserId: null, at: new Date().toISOString(),
+    });
+    const rows = await tx
       .delete(tenantDomains)
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
-  },
+  }),
   listOldestPendingPerTenant: async (limit, providers) => {
     const ranked = db
       .select({

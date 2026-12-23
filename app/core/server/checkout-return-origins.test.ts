@@ -102,6 +102,15 @@ describe('accepted checkout return origins', () => {
     expect(await workspaceReturnOrigins('acme', builtin, {})).toEqual([]);
   });
 
+  it('neither accepts nor lists an address still stored on a workspace on the built-in storefront', async () => {
+    const stale: ReturnSettings = { storefront: { mode: 'builtin', externalOrigin: 'https://site.acme.example.com' }, checkoutReturnOrigins: ['https://listed.acme.example.com'] };
+    const accepted = await acceptedCheckoutReturnOrigins('acme', stale, deps());
+    expect(accepted).toEqual(['https://listed.acme.example.com', 'https://shop.acme.example.com', 'https://pay.acme.example.com']);
+    expect(resolveCheckoutReturnUrl('https://site.acme.example.com/thanks', accepted)).toBeNull();
+    expect(resolveCancelReturnUrl('https://acme.togethercommunity.app/offer/cancelled', 'https://site.acme.example.com/basket', await workspaceReturnOrigins('acme', stale, deps())))
+      .toBe('https://acme.togethercommunity.app/offer/cancelled');
+  });
+
   it('resolves no surface origin when the tenant lookup returns another workspace', async () => {
     const mismatched = { tenants: { findById: async () => tenant('studio') }, surfaceOrigins: surfaceOrigins() };
     expect(await workspaceReturnOrigins('acme', null, mismatched)).toEqual([]);

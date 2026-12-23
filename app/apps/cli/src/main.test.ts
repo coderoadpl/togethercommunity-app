@@ -3239,6 +3239,13 @@ describe('shipping CLI', () => {
     expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'builtin', externalOrigin: null } });
   });
 
+  it('switches to the external storefront when only its address is passed', async () => {
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
+    await run('tenant', 'settings-set', '--storefront-external-origin', 'https://shop.example.test');
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } });
+    expect(h.getTenantSettings).not.toHaveBeenCalled();
+  });
+
   it('refuses an external storefront address with the built-in mode or an unknown mode before calling the server', async () => {
     await run('--json', 'tenant', 'settings-set', '--storefront-mode', 'builtin', '--storefront-external-origin', 'https://shop.example.test');
     expect(process.exitCode).toBe(2);

@@ -8758,6 +8758,19 @@ describe('public payment-config route', () => {
     expect(await response.json()).toMatchObject({ ok: true, data: { checkoutReturnOrigins: ['https://shop.example.test', 'https://site.example.test'] } });
   });
 
+  it('publishes no external address still stored on a workspace on the built-in storefront', async () => {
+    const base = deps();
+    const app = buildApp({ ...base, tenants: { ...base.tenants, findSettings: async (tenantId) => {
+      const settings = await base.tenants.findSettings(tenantId);
+      return settings === null ? null : {
+        ...settings, checkoutReturnOrigins: ['https://shop.example.test'], storefront: { mode: 'builtin', externalOrigin: 'https://site.example.test' },
+      };
+    } } });
+    const response = await app.request(API_PATHS.publicPaymentConfig, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { checkoutReturnOrigins: ['https://shop.example.test'] } });
+  });
+
   it.each([
     ['GA4', 'G-ABC123', null],
     ['Meta', null, '12345678'],

@@ -13,6 +13,10 @@ const { join } = process.getBuiltinModule('node:path');
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const migration = readFileSync(join(process.cwd(), 'drizzle/0212_tenant_storefront_mode.sql'), 'utf8');
 const at = '2026-12-23T00:00:00.000Z';
+const constraintNamesOf = (result: unknown): unknown[] => {
+  if (typeof result !== 'object' || result === null || !('rows' in result) || !Array.isArray(result.rows)) throw new Error('Missing constraint rows');
+  return result.rows.map((row: unknown) => (typeof row === 'object' && row !== null && 'conname' in row ? row.conname : undefined));
+};
 
 const withDatabase = async (test: (db: Awaited<ReturnType<typeof createTestDatabase>>['db']) => Promise<void>) => {
   const database = await createTestDatabase('together_storefront_mode', databaseUrl);
@@ -35,7 +39,8 @@ const modeOf = async (db: Awaited<ReturnType<typeof createTestDatabase>>['db'], 
 
 describe('tenant storefront mode migration', () => {
   it('only adds columns and constraints to tenants and sets external where return origins exist', () => {
-    expect(migration).not.toMatch(/\b(?:DROP|DELETE\s+FROM|TRUNCATE|CREATE\s+TABLE)\b/u);
+    const withoutConstraintGuards = migration.replaceAll(/\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\s+"tenants_storefront_\w+_check"/gu, '');
+    expect(withoutConstraintGuards).not.toMatch(/\b(?:DROP|DELETE\s+FROM|TRUNCATE|CREATE\s+TABLE)\b/u);
     expect(migration.match(/\bUPDATE\s+"(\w+)"/gu)).toEqual(['UPDATE "tenants"']);
   });
 
@@ -59,6 +64,20 @@ describe('tenant storefront mode migration', () => {
     const repository = createTenantRepository(db);
     expect((await repository.findSettings('tenant-studio'))?.storefront).toEqual({ mode: 'builtin', externalOrigin: null });
     expect((await repository.findSettings('tenant-acme'))?.storefront).toEqual({ mode: 'external', externalOrigin: null });
+  }));
+
+  it('runs a second time without failing and keeps both constraints', async () => withDatabase(async (db) => {
+    await db.insert(tenants).values({ id: 'tenant-acme', slug: 'acme', name: 'Acme', createdAt: at });
+
+    await applyMigration(db);
+
+    const constraints = constraintNamesOf(await db.execute(sql`
+      SELECT conname FROM pg_constraint
+      WHERE conrelid = 'tenants'::regclass AND conname LIKE 'tenants_storefront_%_check'
+      ORDER BY conname
+    `));
+    expect(constraints).toEqual(['tenants_storefront_external_origin_check', 'tenants_storefront_mode_check']);
+    await expect(db.execute(sql`UPDATE tenants SET storefront_mode = 'hosted' WHERE id = 'tenant-acme'`)).rejects.toThrow();
   }));
 
   it('refuses an unknown mode and an external address on a builtin workspace', async () => withDatabase(async (db) => {

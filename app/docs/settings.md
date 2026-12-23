@@ -134,4 +134,6 @@ The owner edits it in **Studio → Settings → Addresses → Storefront** (the
 `tenant settings-set --storefront-mode builtin|external` with
 `--storefront-external-origin <origin>` (an empty string clears the address;
 `--storefront-mode external` alone keeps the stored one) or through the shop
-manifest's `storefront`. Shop management keys cannot change it.
+manifest's `storefront`. `--storefront-external-origin <origin>` given alone,
+without `--storefront-mode`, switches the mode to `external`. Shop management
+keys cannot change it.

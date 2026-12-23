@@ -22,6 +22,8 @@ import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' wi
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  crossBorderVatSettingsSchema,
+  type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
   SUBSCRIPTION_GRACE_DAYS,
   computeCourseModuleName,
@@ -4838,6 +4840,11 @@ const tenantColumnsWithoutOrganization = (): Omit<typeof tenants._.columns, 'org
   return columns;
 };
 
+const storedCrossBorderVat = (value: unknown): CrossBorderVatSettings | null => {
+  const parsed = crossBorderVatSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+
 const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   name: changes.name,
   defaultLanguage: changes.defaultLanguage,
@@ -4889,6 +4896,7 @@ const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   invoicingProvider: changes.invoicingProvider,
   invoiceSellerName: changes.invoiceSellerName,
   invoiceSellerAddress: changes.invoiceSellerAddress,
+  crossBorderVat: changes.crossBorderVat,
 });
 
 export const createTenantRepository = (
@@ -4961,6 +4969,7 @@ export const createTenantRepository = (
         invoicingProvider: tenants.invoicingProvider,
         invoiceSellerName: tenants.invoiceSellerName,
         invoiceSellerAddress: tenants.invoiceSellerAddress,
+        crossBorderVat: tenants.crossBorderVat,
       })
       .from(tenants)
       .where(eq(tenants.id, tenantId))
@@ -5032,6 +5041,7 @@ export const createTenantRepository = (
           invoicingProvider: row.invoicingProvider,
           invoiceSellerName: row.invoiceSellerName,
           invoiceSellerAddress: row.invoiceSellerAddress,
+          crossBorderVat: storedCrossBorderVat(row.crossBorderVat),
         }
       : null;
   },

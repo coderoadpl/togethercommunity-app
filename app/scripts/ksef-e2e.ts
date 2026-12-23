@@ -471,6 +471,7 @@ const executeAdapterE2e = async (
       configSources: createEffectiveTenantConfigReader(db),
       ids,
       clock,
+      crossBorder: null,
       ksef,
     },
   );

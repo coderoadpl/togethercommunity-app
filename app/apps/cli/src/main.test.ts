@@ -3257,6 +3257,15 @@ describe('shipping CLI', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('checkout return origins: (none)'));
   });
 
+  it('reports the refusal to enable cross-border VAT for a VAT-exempt seller with the taxonomy exit code', async () => {
+    const crossBorderVat = { enabled: true, destinationTaxationChosen: false, ossRegistered: false, courseSupplyClassification: 'electronic_service', vatUeRegistered: true };
+    h.updateTenantSettings.mockResolvedValue(err(appError('validation', 'Cross-border VAT cannot be enabled for a VAT-exempt seller')));
+    await run('--json', 'tenant', 'settings-set', '--cross-border-vat', JSON.stringify(crossBorderVat));
+    expect(h.updateTenantSettings).toHaveBeenCalledExactlyOnceWith({ crossBorderVat });
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation', message: 'Cross-border VAT cannot be enabled for a VAT-exempt seller' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
+  });
+
   it('sets the external storefront with its address and switches back to built-in', async () => {
     h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
     await run('tenant', 'settings-set', '--storefront-mode', 'external', '--storefront-external-origin', ' https://shop.example.test ');

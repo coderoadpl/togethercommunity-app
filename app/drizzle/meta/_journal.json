@@ -1501,6 +1501,13 @@
       "breakpoints": true
     },
     {
+      "idx": 214,
+      "version": "7",
+      "when": 1798018209878,
+      "tag": "0214_cross_border_vat",
+      "breakpoints": true
+    },
+    {
       "idx": 215,
       "version": "7",
       "when": 1798056657783,

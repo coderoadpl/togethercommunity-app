@@ -80,6 +80,10 @@ import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
 import { createFakeVatRegister } from '#adapters/invoicing/vat-register-fake.js';
+import { createFakeVies, createVies } from '#adapters/invoicing/vies.js';
+import { createFakeNbpInvoiceRates, createNbpInvoiceRates } from '#adapters/currency-rates/nbp-invoice-rate.js';
+import { createOrderVatDecisionRepository } from '#adapters/db/order-vat-decisions.js';
+import { createStripePaymentCountryReader } from '#adapters/payment/stripe-payment-country.js';
 import { createVatRegister } from '#adapters/invoicing/vat-register.js';
 import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
@@ -452,6 +456,7 @@ import type {
   OrderDetailRepository,
   OrderRefundJobRepository,
   FreeCheckoutFulfilmentRepository,
+  InvoiceCrossBorderDeps,
   ListLayoutRepository,
   PaymentEventRejectionRepository,
   OrderStaffRefundRepository,
@@ -788,6 +793,7 @@ export interface AppDeps extends SignInClientDeps {
   invoices: InvoiceRepository;
   invoicing: InvoicingPort;
   ksef?: KsefAppDeps;
+  crossBorder?: InvoiceCrossBorderDeps;
   coupons?: CouponManagementRepository;
   couponRedemptions?: CouponRedemptionRepository;
   couponCheckoutSessions?: CouponCheckoutSessionRepository;
@@ -1308,6 +1314,14 @@ export const createDeps = (
   const ksefNumbers = createKsefNumberRepository(db);
   const fiscalArtifacts = createFiscalArtifactRepository(db);
   const ksefJobs = createKsefSubmissionJobRepository(db);
+  const liveTaxAuthorities = !isLocalDevelopmentEnvironment(env) && env.NODE_ENV !== 'test' && env.PAYMENT_PROVIDER !== 'fake';
+  const crossBorder: InvoiceCrossBorderDeps = {
+    settings: tenants,
+    decisions: createOrderVatDecisionRepository(db),
+    exchangeRates: liveTaxAuthorities ? createNbpInvoiceRates() : createFakeNbpInvoiceRates(),
+    vies: liveTaxAuthorities ? createVies() : createFakeVies({ valid: new Map([['DE123456789', 'Example GmbH']]) }),
+    paymentCountry: createStripePaymentCountryReader({ resolver: paymentSecretResolvers.effective }),
+  };
   const contentHash = createContentHash();
   const importUsers = createImportUsersRepository(db);
   const importUsersReader: ImportUsersReader = {
@@ -1496,6 +1510,7 @@ export const createDeps = (
       pdf: ksefPdf,
       client: ksefClient,
     },
+    crossBorder,
   });
   const emailTransport = deliveryRepos.emailTransport;
   const tenantMarketingCredentials = createMarketingSesCredentialResolver(emailTransport);
@@ -2160,6 +2175,7 @@ export const createDeps = (
       dispatchSecret: env.CRON_SECRET ?? env.MARKETING_TICK_SECRET,
       dispatch: dispatchKsef,
     },
+    crossBorder,
     coupons: createCouponRepository(db),
     couponRedemptions: createCouponRedemptionRepository(db),
     couponCheckoutSessions: createCouponCheckoutSessionRepository(db),

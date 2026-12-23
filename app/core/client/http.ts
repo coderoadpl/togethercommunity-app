@@ -903,6 +903,14 @@ export const createApiClient = (options: ApiClientOptions) => ({
     if (result.ok || result.error.code !== 'feed_cursor_reset' || orderChangeContracts.orderChanges.resetDetails.safeParse(result.error.details).success) return result;
     return err(internal(`Response from ${API_ROUTES.orderChanges.path} does not match the contract`));
   },
+  ossThresholdCounter: async (signal?: AbortSignal) => {
+    const { crossBorderVatContracts } = await import('#core/contract/cross-border-vat.js');
+    return request(options, API_ROUTES.ossThresholdCounter.method, API_ROUTES.ossThresholdCounter.path, crossBorderVatContracts.ossThresholdCounter.output, undefined, signal);
+  },
+  orderVatDecision: async (orderId: string, signal?: AbortSignal) => {
+    const { crossBorderVatContracts } = await import('#core/contract/cross-border-vat.js');
+    return request(options, API_ROUTES.orderVatDecision.method, API_ROUTES.orderVatDecision.path.replace(':orderId', encodeURIComponent(orderId)), crossBorderVatContracts.orderVatDecision.output, undefined, signal);
+  },
   issueOrderLine: (input: z.input<typeof orderVerificationContracts.issueOrderLine.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.issueOrderLine.path.replace(':orderId', encodeURIComponent(input.orderId)).replace(':productId', encodeURIComponent(input.productId)), orderVerificationContracts.issueOrderLine.output, input, signal),
   operatorErasureBackfillChunk: (input: ErasureBackfillInput, secret: string) =>
     request(options, API_ROUTES.operatorErasureBackfill.method, API_ROUTES.operatorErasureBackfill.path,

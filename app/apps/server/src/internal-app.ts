@@ -11,6 +11,7 @@ import { registerStaffRefundRoutes } from './staff-refund-routes.js';
 import { registerBuyerTimelineRoutes } from './buyer-timeline-routes.js';
 import { registerOrderChangeRoutes } from './order-change-routes.js';
 import { registerAccountEmailChangeRequestRoute } from './account-email-change-routes.js';
+import { registerCrossBorderVatRoutes } from './cross-border-vat-routes.js';
 import { dispatchFurgonetkaTracking } from '#core/server/usecases/furgonetka-webhook.js';
 import { dispatchQueuedShipxTracking } from '#core/server/usecases/shipx.js';
 import { registerFurgonetkaWebhookSettings } from './furgonetka-webhook-routes.js';
@@ -542,6 +543,7 @@ import { ctxOf } from './ctx-of.js';
 import type { AppVars } from './app-vars.js';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { readJson } from './read-json.js';
+import { invoiceDepsOf } from './invoice-deps.js';
 import { impersonationDeps } from './impersonation-guard.js';
 import { checkoutConsentEvidence } from './auth-network.js';
 import { clearCheckoutTestMarker, isRequestHostOrigin, requestHost } from './checkout-test-purchase-routes.js';
@@ -1400,17 +1402,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
           ? null
           : await orderDetails.findById(tenant.value.tenant.id, result.value.orderId);
         if (paidOrder !== null && orderDetails !== undefined) {
-          await autoIssueOnPayment(tenant.value.tenant.id, paidOrder, {
-            invoices: deps.invoices,
-            invoicing: deps.invoicing,
-            orderDetails,
-            tenants: deps.tenants,
-            tenantSecrets: deps.tenantSecrets,
-            secretCrypto: deps.secretCrypto,
-            configSources: deps.configSources,
-            ids: deps.ids,
-            clock: deps.clock,
-          });
+          await autoIssueOnPayment(tenant.value.tenant.id, paidOrder, invoiceDepsOf(deps, orderDetails));
         }
       }
 
@@ -1609,6 +1601,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   registerPlatformSignInClientRoutes(app, deps);
   registerOrderChangeRoutes(app, deps);
   registerAccountEmailChangeRequestRoute(app, deps);
+  registerCrossBorderVatRoutes(app, deps);
   registerBuyerTimelineRoutes(app, deps);
   registerShipxRoutes(app, deps);
   registerShipxWebhookSettings(app, deps.shipxWebhook);
@@ -3319,7 +3312,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   app.post(API_PATHS.orderBillingCorrection, async (c) => {
     const parsed = orderBillingCorrectionInputSchema.safeParse(await readJson(c.req.raw));
     if (!parsed.success) return respond(err(validation('Invalid billing details', parsed.error.flatten())));
-    return respond(await correctInvoiceBilling(ctxOf(c), c.req.param('orderId'), parsed.data, deps));
+    return respond(await correctInvoiceBilling(ctxOf(c), c.req.param('orderId'), parsed.data, { ...deps, crossBorder: deps.crossBorder ?? null }));
   });
 
   app.post(API_PATHS.invoiceIssue, async (c) => {
@@ -3327,18 +3320,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await requestInvoice(
       ctxOf(c),
       c.req.param('orderId'),
-      {
-        invoices: deps.invoices,
-        invoicing: deps.invoicing,
-        orderDetails: deps.orderDetails,
-        tenants: deps.tenants,
-        tenantSecrets: deps.tenantSecrets,
-        secretCrypto: deps.secretCrypto,
-        configSources: deps.configSources,
-        ids: deps.ids,
-        clock: deps.clock,
-        ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
-      },
+      invoiceDepsOf(deps, deps.orderDetails),
     );
     if (result.ok && result.value.provider === 'ksef' && result.value.ksef?.state === 'queued' && deps.ksef !== undefined) {
       dispatchKsefInBackground(deps.ksef, deps.logger, 'invoice issue', deps.trackBackgroundWork);
@@ -3351,18 +3333,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await sendInvoice(
       ctxOf(c),
       c.req.param('orderId'),
-      {
-        invoices: deps.invoices,
-        invoicing: deps.invoicing,
-        orderDetails: deps.orderDetails,
-        tenants: deps.tenants,
-        tenantSecrets: deps.tenantSecrets,
-        secretCrypto: deps.secretCrypto,
-        configSources: deps.configSources,
-        ids: deps.ids,
-        clock: deps.clock,
-        ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
-      },
+      invoiceDepsOf(deps, deps.orderDetails),
     );
     if (result.ok && result.value.provider === 'ksef' && result.value.ksef?.state === 'queued' && deps.ksef !== undefined) {
       dispatchKsefInBackground(deps.ksef, deps.logger, 'invoice send', deps.trackBackgroundWork);
@@ -3382,7 +3353,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const orderId = previewOrderId.safeParse(c.req.param('orderId'));
     if (!orderId.success) return previewOrderNotFound();
     if (deps.orderDetails === undefined) return privateInvoicePreviewResponse(respond(err(internal('Order details are unavailable'))));
-    const result = await previewKsefInvoice(ctxOf(c), orderId.data, { ...deps, orderDetails: deps.orderDetails });
+    const result = await previewKsefInvoice(ctxOf(c), orderId.data, invoiceDepsOf(deps, deps.orderDetails));
     return privateInvoicePreviewResponse(respond(result));
   });
 
@@ -3390,7 +3361,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const orderId = previewOrderId.safeParse(c.req.param('orderId'));
     if (!orderId.success) return previewOrderNotFound();
     if (deps.orderDetails === undefined) return privateInvoicePreviewResponse(respond(err(internal('Order details are unavailable'))));
-    const result = await downloadKsefInvoicePreview(ctxOf(c), orderId.data, { ...deps, orderDetails: deps.orderDetails });
+    const result = await downloadKsefInvoicePreview(ctxOf(c), orderId.data, invoiceDepsOf(deps, deps.orderDetails));
     if (!result.ok) return privateInvoicePreviewResponse(respond(result));
     return privateInvoicePreviewResponse(new Response(Uint8Array.from(result.value.content).buffer, {
       headers: {
@@ -3405,18 +3376,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await refreshInvoiceStatus(
       ctxOf(c),
       c.req.param('invoiceId'),
-      {
-        invoices: deps.invoices,
-        invoicing: deps.invoicing,
-        orderDetails: deps.orderDetails,
-        tenants: deps.tenants,
-        tenantSecrets: deps.tenantSecrets,
-        secretCrypto: deps.secretCrypto,
-        configSources: deps.configSources,
-        ids: deps.ids,
-        clock: deps.clock,
-        ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
-      },
+      invoiceDepsOf(deps, deps.orderDetails),
     );
     return respond(result.ok ? ok({ invoice: result.value }) : result);
   });
@@ -3426,18 +3386,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await downloadInvoice(
       ctxOf(c),
       c.req.param('invoiceId'),
-      {
-        invoices: deps.invoices,
-        invoicing: deps.invoicing,
-        orderDetails: deps.orderDetails,
-        tenants: deps.tenants,
-        tenantSecrets: deps.tenantSecrets,
-        secretCrypto: deps.secretCrypto,
-        configSources: deps.configSources,
-        ids: deps.ids,
-        clock: deps.clock,
-        ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
-      },
+      invoiceDepsOf(deps, deps.orderDetails),
     );
     if (!result.ok) return respond(result);
     const content = Uint8Array.from(result.value.content);
@@ -3475,18 +3424,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const result = await downloadMemberInvoice(
       ctxOf(c),
       c.req.param('invoiceId'),
-      {
-        invoices: deps.invoices,
-        invoicing: deps.invoicing,
-        orderDetails: deps.orderDetails,
-        tenants: deps.tenants,
-        tenantSecrets: deps.tenantSecrets,
-        secretCrypto: deps.secretCrypto,
-        configSources: deps.configSources,
-        ids: deps.ids,
-        clock: deps.clock,
-        ...(deps.ksef === undefined ? {} : { ksef: deps.ksef }),
-      },
+      invoiceDepsOf(deps, deps.orderDetails),
     );
     if (!result.ok) return respond(result);
     const content = Uint8Array.from(result.value.content);

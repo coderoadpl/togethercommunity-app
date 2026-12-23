@@ -1,6 +1,6 @@
 {
-  "hash": "51198a8906ceebe0e8b21dba5bfd7fea566ebca890ddec24e5544f07418f5932",
-  "shortId": "51198a8906ce",
+  "hash": "bb1f18e3fc0a2418dfcda58d29c423ca4415d61eeded69255801e805ba719e25",
+  "shortId": "bb1f18e3fc0a",
   "schema": {
     "constraints": [
       {
@@ -304,6 +304,11 @@
         "table": "change_proposals"
       },
       {
+        "definition": "CHECK (((status = 'pending'::text) = (threshold_net_pln_cents IS NULL)))",
+        "name": "order_vat_decisions_pending_check",
+        "table": "order_vat_decisions"
+      },
+      {
         "definition": "CHECK (((storefront_mode = 'external'::text) OR (storefront_external_origin IS NULL)))",
         "name": "tenants_storefront_external_origin_check",
         "table": "tenants"
@@ -327,6 +332,11 @@
         "definition": "CHECK (((sweep_attempted_at IS NULL) OR (sweep_attempted_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text)))",
         "name": "change_proposal_download_uploads_sweep_attempted_at_check",
         "table": "change_proposal_download_uploads"
+      },
+      {
+        "definition": "CHECK (((threshold_net_pln_cents IS NULL) OR (threshold_net_pln_cents >= 0)))",
+        "name": "order_vat_decisions_threshold_check",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK (((valid_from IS NULL) OR (valid_to IS NULL) OR (valid_from < valid_to)))",
@@ -599,6 +609,11 @@
         "table": "organizations"
       },
       {
+        "definition": "CHECK ((jsonb_typeof(decision) = 'object'::text))",
+        "name": "order_vat_decisions_decision_object_check",
+        "table": "order_vat_decisions"
+      },
+      {
         "definition": "CHECK ((jsonb_typeof(effect) = 'object'::text))",
         "name": "change_proposals_effect_check",
         "table": "change_proposals"
@@ -702,6 +717,11 @@
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
         "name": "member_subscriptions_mode_check",
         "table": "member_subscriptions"
+      },
+      {
+        "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
+        "name": "order_vat_decisions_mode_check",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK ((mode = ANY (ARRAY['live'::text, 'test'::text])))",
@@ -937,6 +957,11 @@
         "definition": "CHECK ((status = ANY (ARRAY['active'::text, 'suspended'::text])))",
         "name": "tenants_status_check",
         "table": "tenants"
+      },
+      {
+        "definition": "CHECK ((status = ANY (ARRAY['decided'::text, 'manual'::text, 'pending'::text])))",
+        "name": "order_vat_decisions_status_check",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'applied'::text, 'rejected'::text, 'stale'::text, 'withdrawn'::text, 'failed'::text])))",
@@ -1850,6 +1875,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "order_vat_decisions_tenant_id_fkey",
+        "table": "order_vat_decisions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "orders_tenant_id_tenants_id_fk",
         "table": "orders"
       },
@@ -2352,6 +2382,11 @@
         "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
         "name": "order_refund_jobs_tenant_order_fk",
         "table": "order_refund_jobs"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)",
+        "name": "order_vat_decisions_tenant_order_fk",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "FOREIGN KEY (tenant_id, owner_contact_id) REFERENCES marketing_contacts(tenant_id, id) ON DELETE CASCADE",
@@ -3122,6 +3157,11 @@
         "definition": "PRIMARY KEY (order_id)",
         "name": "meta_capi_outbox_pkey",
         "table": "meta_capi_outbox"
+      },
+      {
+        "definition": "PRIMARY KEY (order_id)",
+        "name": "order_vat_decisions_pkey",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "PRIMARY KEY (organization_id, mode)",
@@ -4311,6 +4351,11 @@
         "definition": "CREATE INDEX order_staff_refunds_tenant_order_idx ON order_staff_refunds USING btree (tenant_id, order_id, created_at)",
         "name": "order_staff_refunds_tenant_order_idx",
         "table": "order_staff_refunds"
+      },
+      {
+        "definition": "CREATE INDEX order_vat_decisions_tenant_mode_year_idx ON order_vat_decisions USING btree (tenant_id, mode, tax_year, sequence)",
+        "name": "order_vat_decisions_tenant_mode_year_idx",
+        "table": "order_vat_decisions"
       },
       {
         "definition": "CREATE INDEX orders_tenant_coupon_created_idx ON orders USING btree (tenant_id, coupon_id, created_at DESC NULLS LAST)",
@@ -6124,6 +6169,14 @@
             "name": "created_at",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "cross_border_vat",
+            "notNull": false,
+            "type": "jsonb"
           },
           {
             "default": null,
@@ -11756,6 +11809,107 @@
           }
         ],
         "name": "scheduler_runs"
+      },
+      {
+        "columns": [
+          {
+            "default": "false",
+            "generated": "",
+            "identity": "",
+            "name": "threshold_exceeded",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "business_buyer",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "decided_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "decision",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "domestic",
+            "notNull": true,
+            "type": "boolean"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "mode",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "order_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tax_year",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "threshold_net_pln_cents",
+            "notNull": false,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "a",
+            "name": "sequence",
+            "notNull": true,
+            "type": "bigint"
+          }
+        ],
+        "name": "order_vat_decisions"
       },
       {
         "columns": [

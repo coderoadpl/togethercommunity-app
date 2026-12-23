@@ -418,7 +418,7 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
     await createOrderRepository(db).create(tenantId, orderSchema.parse({
       id: `${name}-previous`, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid', mode: 'live',
       amountCents: 1900, currency: 'PLN', provider: 'stripe', providerObjectIds: { invoice: `in_${name}_previous`, subscription: f.providerSubscriptionId },
-      couponId: 'forever-coupon', discountCents: 1000, billing, invoiceRequested: true, createdAt: '2026-10-15T10:00:00.000Z', paidAt: '2026-10-15T10:00:00.000Z',
+      couponId: 'forever-coupon', discountCents: 1000, billing, invoiceRequested: false, createdAt: '2026-10-15T10:00:00.000Z', paidAt: '2026-10-15T10:00:00.000Z',
     }));
     const invoiceId = `in_${name}`;
     const invoiceOrder = sql`${orders.tenantId} = ${tenantId} and ${orders.providerObjectIds}->>'invoice' = ${invoiceId}`;
@@ -426,7 +426,7 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
       f.h.setNow(failedAt);
       expect(await f.deliver(f.event(`evt_${name}_failed`, 'invoice.payment_failed', invoiceId, { amountCents: 2900, currency: 'eur', paymentIntentId: 'pi_failed' })))
         .toEqual(ok({ processed: true }));
-      await db.update(orders).set({ billing: null, invoiceRequested: false }).where(invoiceOrder);
+      await db.update(orders).set({ billing: null, invoiceRequested: true }).where(invoiceOrder);
     }
     f.h.setNow(paidAt);
     const paid = (eventId: string) => f.event(eventId, 'invoice.paid', invoiceId, {
@@ -460,7 +460,7 @@ it.each([{ renewal: true }, { renewal: false }])('records the same order for a f
   const { settled: direct, createdAt: directCreatedAt } = await settle('direct');
   expect(directCreatedAt).toBe(paidAt);
   expect(direct).toMatchObject({
-    status: 'paid', paidAt, consumerSales: { november: false, december: true }, amountCents: 1500, currency: 'PLN', billing, invoiceRequested: true,
+    status: 'paid', paidAt, consumerSales: { november: false, december: true }, amountCents: 1500, currency: 'PLN', billing, invoiceRequested: false,
     couponId: renewal ? 'forever-coupon' : null, discountCents: renewal ? 1000 : 0,
     lines: [expect.objectContaining({ grossCents: renewal ? 2500 : 1500 })],
     currentPeriodEnd: renewal ? NEXT_PERIOD_END : PERIOD_END,
@@ -634,23 +634,25 @@ it('returns the most recently created order of a subscription whose orders are c
 it('revokes access moved away from the refunded buyer and nothing the buyer never held', async () => {
   const { db } = database;
   await db.insert(user).values([
+    { id: 'refunded-buyer', email: 'refunded-buyer@example.test', name: 'Refunded buyer' },
     { id: 'receiver', email: 'receiver@example.test', name: 'Receiver' },
     { id: 'bystander', email: 'bystander@example.test', name: 'Bystander' },
   ]);
   await db.insert(members).values([
+    { id: 'refunded-buyer', tenantId, userId: 'refunded-buyer', email: 'refunded-buyer@example.test', createdAt: legacyNow },
     { id: 'receiver', tenantId, userId: 'receiver', email: 'receiver@example.test', createdAt: legacyNow },
     { id: 'bystander', tenantId, userId: 'bystander', email: 'bystander@example.test', createdAt: legacyNow },
   ]);
   await db.insert(products).values({ id: 'guide', tenantId, type: 'course', slug: 'guide', title: 'Guide', description: '', priceCents: 900, currency: 'PLN', createdAt: legacyNow });
   const window = { tenantId, mode: 'live', startsAt: legacyNow, createdAt: legacyNow } as const;
   await db.insert(productGrants).values([
-    { ...window, id: 'grant-buyer-course', memberId: 'buyer', productId: 'course', source: 'stripe', expiresAt: legacyNow },
-    { ...window, id: 'grant-receiver-course', memberId: 'receiver', productId: 'course', source: 'manual', expiresAt: null, transferredFromMemberId: 'buyer' },
-    { ...window, id: 'grant-receiver-guide', memberId: 'receiver', productId: 'guide', source: 'manual', expiresAt: null, transferredFromMemberId: 'buyer' },
+    { ...window, id: 'grant-buyer-course', memberId: 'refunded-buyer', productId: 'course', source: 'stripe', expiresAt: legacyNow },
+    { ...window, id: 'grant-receiver-course', memberId: 'receiver', productId: 'course', source: 'manual', expiresAt: null, transferredFromMemberId: 'refunded-buyer' },
+    { ...window, id: 'grant-receiver-guide', memberId: 'receiver', productId: 'guide', source: 'manual', expiresAt: null, transferredFromMemberId: 'refunded-buyer' },
     { ...window, id: 'grant-bystander-course', memberId: 'bystander', productId: 'course', source: 'stripe', expiresAt: null },
   ]);
   await createOrderRepository(db).create(tenantId, orderSchema.parse({
-    id: 'order-transferred', tenantId, memberId: 'buyer', productId: 'course', priceId: null, kind: 'one_time', status: 'paid',
+    id: 'order-transferred', tenantId, memberId: 'refunded-buyer', productId: 'course', priceId: null, kind: 'one_time', status: 'paid',
     mode: 'live', amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: { paymentIntent: 'pi_transferred' },
     couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
   }));

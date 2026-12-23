@@ -1680,6 +1680,24 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
     await repo.remove(GLOBEX, takeover.id);
   });
 
+  it('never takes over a verified name, however old the row is', async () => {
+    const repo = createTenantDomainRepository(db);
+    const domain = 'verified-holder.example.net';
+    const holder = tenantDomainFixture({
+      id: 'verified-holder', tenantId: ACME, domain, providerVerified: true,
+      createdAt: '2026-08-01T00:00:00.000Z', verified: true, verifiedAt: '2026-08-02T00:00:00.000Z',
+    });
+    const stored = await repo.insert(ACME, holder);
+    const claimant = tenantDomainFixture({
+      id: 'verified-claimant', tenantId: GLOBEX, domain, provider: 'dns', ownershipToken: 'claimant-token',
+      createdAt: '2026-08-09T00:00:00.000Z',
+    });
+    expect(await repo.insert(GLOBEX, claimant)).toBeNull();
+    expect(await repo.findAnyByDomain(domain)).toEqual(stored);
+    expect(await db.select().from(tenantDomainEvents).where(eq(tenantDomainEvents.domain, domain))).toEqual([]);
+    await repo.remove(ACME, holder.id);
+  });
+
   it('expires only old pending custom rows in bounded batches with transactional audit', async () => {
     const repo = createTenantDomainRepository(db);
     const old = '1990-01-01T00:00:00.000Z';

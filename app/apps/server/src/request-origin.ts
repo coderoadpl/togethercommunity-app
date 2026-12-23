@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { BETTER_AUTH_API_PATH_PATTERN } from '#adapters/auth/create-auth.js';
 import { TENANT_HEADER } from '#core/contract/index.js';
 import { err, forbidden } from '#core/domain/index.js';
-import { accountCustomHostsOf, customDomainOrigin, resolveTenant, tenantUrl } from '#core/server/index.js';
+import { accountHostsAmong, customDomainOrigin, resolveTenant, tenantUrl } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
@@ -77,7 +77,8 @@ const allowedRequestOrigins = async (request: Request, deps: OriginDeps): Promis
   if (resolved.ok && resolved.value !== null) {
     const tenant = resolved.value.tenant;
     tenantOrigins.add(new URL(tenantUrl(tenant.slug, '/', deps)).origin);
-    for (const domain of await accountCustomHostsOf(tenant, deps.surfaceOrigins)) {
+    const domains = await deps.tenantDomains.listByTenant(tenant.id);
+    for (const domain of await accountHostsAmong(tenant, domains, deps.surfaceOrigins)) {
       tenantOrigins.add(customDomainOrigin(domain, deps));
       if (deps.developmentCustomDomainPort !== undefined) {
         tenantOrigins.add(new URL(`http://${domain}:${deps.developmentCustomDomainPort}`).origin);

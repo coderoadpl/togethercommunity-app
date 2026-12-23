@@ -10,6 +10,7 @@ import type { TenantDomain } from '#core/domain/tenant.js';
 
 import {
   accountCustomHostsOf,
+  accountHostsAmong,
   createSurfaceOriginResolver,
   invalidateSurfaceOrigins,
   resolveSurfaceOrigin,
@@ -218,6 +219,27 @@ describe('account custom hosts', () => {
     deps.surfaceAssignments.listByTenant.mockRejectedValueOnce(new Error('assignment lookup failed'));
     await expect(accountCustomHostsOf(tenant, deps)).rejects.toThrow('assignment lookup failed');
     expect(await accountCustomHostsOf(tenant, deps)).toEqual(['example.net']);
+  });
+});
+
+describe('account hosts among freshly read domains', () => {
+  it('applies the cached assignments to the domain rows it is given', async () => {
+    const split = [assignment('main', 'example.net'), assignment('studio', 'studio.example.net'), assignment('member', 'studio.example.net')];
+    const { state, deps } = fixture(split, [domain('example.net'), domain('studio.example.net')]);
+    expect(await accountHostsAmong(tenant, state.domains, deps)).toEqual(['studio.example.net']);
+    state.assignments = [];
+    const added = [domain('example.net'), domain('studio.example.net'), domain('new.example.net'), domain('foreign.example.net', { tenantId: 'other' })];
+    expect(await accountHostsAmong(tenant, added, deps)).toEqual(['studio.example.net']);
+    const unverified = [domain('example.net'), domain('studio.example.net', { verified: false }), domain('new.example.net')];
+    expect(await accountHostsAmong(tenant, unverified, deps)).toEqual(['example.net', 'new.example.net']);
+    expect(deps.tenantDomains.listByTenant).toHaveBeenCalledOnce();
+    expect(deps.surfaceAssignments.listByTenant).toHaveBeenCalledOnce();
+  });
+
+  it('rejects when the assignment lookup fails', async () => {
+    const { deps } = fixture([], [domain('example.net')]);
+    deps.surfaceAssignments.listByTenant.mockRejectedValueOnce(new Error('assignment lookup failed'));
+    await expect(accountHostsAmong(tenant, [domain('example.net')], deps)).rejects.toThrow('assignment lookup failed');
   });
 });
 

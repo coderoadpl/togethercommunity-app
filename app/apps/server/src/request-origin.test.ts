@@ -9,10 +9,10 @@ import {
   BETTER_AUTH_TWO_FACTOR_TOTP_PATH,
 } from '#adapters/auth/create-auth.js';
 import { API_ROUTES } from '#core/contract/index.js';
-import type { Tenant } from '#core/domain/index.js';
+import type { Tenant, TenantDomain } from '#core/domain/index.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
-import { invalidateSurfaceOrigins } from '#core/server/index.js';
-import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
+import type { TenantDomainRepository } from '#core/server/index.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
 
 import type { AppVars } from './app-vars.js';
 import { PUBLIC_ROUTE_MANIFEST } from './public-route-manifest.js';
@@ -150,11 +150,10 @@ describe('exact tenant request origins', () => {
     }
   });
 
-  it('supports custom-domain targets and drops a removed domain once the surface cache is invalidated', async () => {
+  it('supports custom-domain targets and checks current verification on each request', async () => {
     const config = deps();
     expect(await allowed({ origin: 'https://acme.together.test' }, config, 'https://alias.example.test/api/products')).toBe(true);
     config.tenantDomains.listByTenant = async () => domains.filter((domain) => domain.id !== 'alias');
-    invalidateSurfaceOrigins(acme.id, config.surfaceOrigins);
     expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(false);
     expect(await allowed({ origin: 'https://start.together.test' }, config, 'https://alias.example.test/api/products')).toBe(false);
   });
@@ -177,7 +176,6 @@ describe('exact tenant request origins', () => {
     delete withoutDevelopment.developmentCustomDomainPort;
     expect(await allowed({ origin }, withoutDevelopment, url)).toBe(false);
     config.tenantDomains.listByTenant = async () => domains.filter((domain) => domain.id !== 'alias');
-    invalidateSurfaceOrigins(acme.id, config.surfaceOrigins);
     expect(await allowed({ origin }, config, url)).toBe(false);
   });
 
@@ -219,6 +217,8 @@ describe('exact tenant request origins', () => {
     expect(await allowed({ origin: 'https://acme.together.test:48731' }, deps({ developmentWebOrigin: 'http://localhost:48731' }))).toBe(false);
   });
 });
+
+type DomainStore = { rows: TenantDomain[]; repository: TenantDomainRepository };
 
 describe('surface-aware request origins', () => {
   const split: SurfaceAssignment[] = [
@@ -275,6 +275,31 @@ describe('surface-aware request origins', () => {
     expect((await send('/api/products', { cookie: 'session=valid', origin: 'https://acme.together.test' })).status).toBe(204);
     expect(mutation).toHaveBeenCalledOnce();
     expect(listByTenant).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['removed', ({ repository }: DomainStore) => repository.remove(acme.id, 'alias')],
+    ['no longer verified', async ({ rows }: DomainStore) => {
+      for (const row of rows) if (row.id === 'alias') row.verified = false;
+    }],
+  ])('refuses the origin of a domain %s in the database on the next request while the surface cache is warm', async (_case, change) => {
+    const rows = domains.map((domain) => ({ ...domain }));
+    const repository = createInMemoryTenantDomainRepository(rows);
+    const config = deps({ tenantDomains: repository }, split);
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(true);
+    await change({ rows, repository });
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(false);
+  });
+
+  it('refuses the request when the domain lookup fails on a warm surface cache and retries on the next request', async () => {
+    const config = deps({}, split);
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(true);
+    const listByTenant = config.tenantDomains.listByTenant;
+    config.tenantDomains.listByTenant = vi.fn<typeof listByTenant>()
+      .mockRejectedValueOnce(new Error('domain lookup failed'))
+      .mockImplementation(listByTenant);
+    await expect(allowed({ origin: 'https://alias.example.test' }, config)).rejects.toThrow('domain lookup failed');
+    expect(await allowed({ origin: 'https://alias.example.test' }, config)).toBe(true);
   });
 
   it('refuses before mutation in the guard for a public sibling origin', async () => {

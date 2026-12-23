@@ -195,7 +195,9 @@ For cookie-authorized operations, `Origin` must be an exact HTTP(S) origin from
 the request target's trust set: the configured application/platform origin,
 the target tenant's generated subdomain, and its verified custom domains that
 are account hosts (see [Account host origins](#account-host-origins)). Scheme
-and effective port matter. Host routing takes precedence over `X-Tenant`; an unknown host cannot
+and effective port matter. Domain verification is read on each decision,
+without a stale allowlist cache; only which verified domain is an account host
+comes from the surface cache. Host routing takes precedence over `X-Tenant`; an unknown host cannot
 become trusted by supplying that header. Account/authentication endpoints on the
 platform host do not expand their trust set using a tenant header. A configured
 application, platform or deployment authentication host that does not resolve to
@@ -273,11 +275,15 @@ an unregistered sibling subdomain are never account hosts, even when the
 browser treats them as the same site.
 
 The request origin check above, the sign-in library's trusted origins and the
-passkey host check all read the account hosts from the one per-process surface
-cache that the host-class guard uses:
+passkey host check all take the surface assignments from the one per-process
+surface cache that the host-class guard uses. They differ in where the verified
+domains come from:
 
 - The trust set of the request origin check contains the platform origins, the
-  workspace's generated subdomain and its account hosts. It refuses the origin
+  workspace's generated subdomain and its account hosts. The check reads the
+  workspace's verified custom domains from the database on each decision and
+  uses the cached assignments only to decide which of them are account hosts.
+  It refuses the origin
   of a public host of the same workspace, including a checkout return origin,
   of a sibling subdomain that is not an account host, of another workspace's
   domain and of a pending domain. The same trust set applies to every
@@ -290,7 +296,11 @@ cache that the host-class guard uses:
   workspace that host resolves to; a host that resolves to no workspace gets
   the configured origins only, and `X-Tenant` does not change the result.
   Without a request (server-side calls) the list is the configured origins.
+  The account hosts in the list come from the surface cache, verified domains
+  included.
 - A custom domain gets a passkey relying party only when it is an account host.
+  The domain lookup runs on each request; whether the domain serves an account
+  surface comes from the surface cache.
 
 When the surface lookup fails, each of the three refuses: the request ends in
 `500` through the error seam, no origin is added, and the next request reads
@@ -301,12 +311,20 @@ surface assignments.
 
 Stated limits: the surface cache keeps a workspace's verified domains and
 assignments for up to 60 seconds per process. The process that commits a
-verification, a removal or an assignment change clears its entry at once;
-another process keeps accepting the origin of a removed domain, or of a host
-that has just become public, on the workspace's other hosts for up to 60
-seconds, and treats a domain verified in another process as no account host
-for up to 60 seconds. A direct database change outside the application has the
-same window in every process.
+verification, a removal or an assignment change clears its entry at once.
+For the request origin check, whether a domain is verified is never cached: in
+every process, the origin of a removed or no longer verified domain is refused
+on the next request. What another process can keep for up to 60 seconds is
+which verified domain is an account host: after an assignment change it can
+keep accepting the origin of a host that has just become public, and keep
+refusing the origin of a host that has just become an account host. The sign-in
+library's trusted origins also take the verified domains from the cache, so
+another process keeps trusting the origin of a removed domain on the
+workspace's other hosts for up to 60 seconds. The passkey host check refuses a
+removed domain at once but, like the trusted origins, treats a domain verified
+in another process as no account host and a host that has just become public as
+an account host for up to 60 seconds. A direct database change outside the
+application has the same windows in every process.
 
 ## API host classes
 

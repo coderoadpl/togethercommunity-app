@@ -21,6 +21,7 @@ type SurfaceTenant = { id: string; slug: string | null };
 type SurfaceState = {
   domains: Set<string>;
   roles: Map<SurfaceRole, string>;
+  assignments: readonly SurfaceAssignment[];
 };
 type CachedSurfaceState = { expiresAt: number; state: Promise<SurfaceState> };
 
@@ -42,6 +43,7 @@ const surfaceState = (
   return {
     domains: new Set(verified.map((domain) => domain.domain)),
     roles,
+    assignments,
   };
 };
 
@@ -136,10 +138,21 @@ export const surfacesServedBy = async (
   return servedSurfaces(state, new URL(platformOrigin(tenant, deps)).hostname, hostName);
 };
 
-export const accountCustomHostsOf = async (tenant: SurfaceTenant, deps: SurfaceOriginDeps): Promise<string[]> => {
-  const state = await cachedSurfaceState(tenant.id, deps);
+const accountHostsIn = (state: SurfaceState, tenant: SurfaceTenant, deps: TenantUrlDeps): string[] => {
   const platformHost = new URL(platformOrigin(tenant, deps)).hostname;
   return [...state.domains].filter((domain) => surfaceHostClass(servedSurfaces(state, platformHost, domain)) === 'account');
+};
+
+export const accountCustomHostsOf = async (tenant: SurfaceTenant, deps: SurfaceOriginDeps): Promise<string[]> =>
+  accountHostsIn(await cachedSurfaceState(tenant.id, deps), tenant, deps);
+
+export const accountHostsAmong = async (
+  tenant: SurfaceTenant,
+  domains: readonly TenantDomain[],
+  deps: SurfaceOriginDeps,
+): Promise<string[]> => {
+  const { assignments } = await cachedSurfaceState(tenant.id, deps);
+  return accountHostsIn(surfaceState(tenant.id, domains, assignments), tenant, deps);
 };
 
 export const createSurfaceOriginResolver = (deps: SurfaceOriginDeps) => ({

@@ -185,8 +185,13 @@ that the browser treats as the same site. Sign-in and passkeys on a custom
 domain follow the same rule: only an account host trusts its own origin and
 gets its own passkey relying party. Session cookies stay host-only on every
 custom domain. A workspace without surface assignments treats every verified
-domain as an account host. After an assignment change, another server process
-can keep the previous answer for up to 60 seconds.
+domain as an account host. A signed-in request reads whether a domain is
+verified on each request, so the origin of a removed domain is refused at once.
+Which verified domain is an account host follows the 60-second surface cache:
+after an assignment change, another server process can keep the previous
+answer for up to 60 seconds. Sign-in also takes the verified domains from that
+cache, so another process can keep trusting a removed domain's origin for sign-in
+for up to 60 seconds.
 [Account host origins](security.md#account-host-origins) gives the exact rule
 and its limits.
 

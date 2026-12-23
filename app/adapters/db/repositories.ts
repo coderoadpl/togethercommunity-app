@@ -4050,12 +4050,9 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         .for('update');
       const excess = rows.slice(keep);
       if (excess.length === 0) return revoked;
-      let revokedNow = 0;
       for (const { id } of excess) {
-        if (await grants.revokeGrant(tenantId, id, at)) revokedNow += 1;
+        if (await grants.revokeGrant(tenantId, id, at)) revoked += 1;
       }
-      if (revokedNow === 0) return revoked;
-      revoked += revokedNow;
     }
   },
 });

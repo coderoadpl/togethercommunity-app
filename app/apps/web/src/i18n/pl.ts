@@ -526,6 +526,7 @@ export const pl: Messages = {
     headingNotFound: 'Nie ma takiej strony',
     headingTenantNotFound: 'Nie ma takiej społeczności',
     bootEyebrow: 'Błąd wczytywania',
+    pageNotFoundEyebrow: 'Nie znaleziono strony',
     bootHeading: 'Nie udało się otworzyć strony',
     backToStart: 'Wróć na start',
     headingValidation: 'Sprawdź wprowadzone dane',

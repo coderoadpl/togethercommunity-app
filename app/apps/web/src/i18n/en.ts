@@ -520,6 +520,7 @@ export const en: Messages = {
     headingNotFound: 'Nothing here',
     headingTenantNotFound: 'No such community',
     bootEyebrow: 'Loading error',
+    pageNotFoundEyebrow: 'Page not found',
     bootHeading: 'We could not open this page',
     backToStart: 'Back to start',
     headingValidation: 'That request was invalid',

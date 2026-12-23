@@ -32,6 +32,7 @@ import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
+import { useHostSession } from '../../host-surfaces.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
@@ -144,7 +145,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const paymentConfig = useQuery(actions.publicPaymentConfig);
   const returnParam = salesLinkSlug === undefined ? search.get(CHECKOUT_RETURN_PARAM) : null;
   const returnUrl = resolveHostedCheckoutReturnUrl(returnParam, paymentConfig.data?.checkoutReturnOrigins ?? []);
-  const me = useQuery({ ...actions.me, enabled: !statusPage });
+  const me = useHostSession({ enabled: !statusPage });
   const signedInEmail = me.data !== undefined && me.data.impersonation === null ? me.data.email : null;
   const sessionId = new URLSearchParams(window.location.search).get('session_id');
   const hasSessionId = sessionId !== null && sessionId !== '';
@@ -381,7 +382,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const couponResolving = couponValidation.isPending || autoValidationDue;
 
   useEffect(() => {
-    if (!autoValidationDue || product === undefined || me.isPending || paymentConfig.isPending) return;
+    if (!autoValidationDue || product === undefined || me.pending || paymentConfig.isPending) return;
     const timeout = window.setTimeout(() => {
       setAutoValidatedFor(autoValidationKey);
       couponValidation.mutate({
@@ -395,7 +396,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       });
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [autoCouponCode, autoValidationDue, autoValidationKey, checkoutCurrency, couponEmail, couponValidation, me.isPending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
+  }, [autoCouponCode, autoValidationDue, autoValidationKey, checkoutCurrency, couponEmail, couponValidation, me.pending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
 
   const purchaseRequest = () => ({
     productId,
@@ -604,7 +605,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     );
   }
 
-  if (offer.isPending || paymentConfig.isPending || me.isPending) {
+  if (offer.isPending || paymentConfig.isPending || me.pending) {
     return (
       <FocusCard
         {...frame}
@@ -1051,7 +1052,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.isPending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && me.checked && !me.pending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
           layout="cards"
         />

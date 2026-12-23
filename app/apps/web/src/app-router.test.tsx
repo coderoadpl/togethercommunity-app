@@ -1,0 +1,85 @@
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
+import { act, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+
+import { surfaceKeySchema, type SurfaceKey } from '#core/domain/surface-domain.js';
+import { decideSurfacePath, surfacePathOwner, type StorefrontMode } from '#core/domain/surface-path.js';
+
+import { createAppRouter } from './app-router.js';
+import { EVERY_SURFACE, HostSurfacesContext, type HostSurfaces } from './host-surfaces.js';
+import { en } from './i18n/en.js';
+import { renderWithProviders } from './test/render.js';
+
+const SURFACE_SETS: SurfaceKey[][] = surfaceKeySchema.options.reduce<SurfaceKey[][]>(
+  (sets, surface) => [...sets, ...sets.map((set) => [...set, surface])],
+  [[]],
+).filter((set) => set.length > 0);
+
+const documentPath = (fullPath: string): string =>
+  (fullPath.length > 1 ? fullPath.replace(/\/$/u, '') : fullPath).replaceAll(/\$\w+/gu, 'sample');
+
+const routedPaths = (surfaces: HostSurfaces): string[] =>
+  [...new Set(Object.values(createAppRouter(surfaces).routesByPath).map((route) => documentPath(route.fullPath)))].sort();
+
+const tableServes = (surfaces: readonly SurfaceKey[], path: string, storefrontMode: StorefrontMode): boolean => {
+  const { kind } = decideSurfacePath({ path, surfaces, storefrontMode });
+  return kind === 'serve' || kind === 'home';
+};
+
+const renderAt = (surfaces: HostSurfaces, path: string) => {
+  const router = createAppRouter(surfaces, { history: createMemoryHistory({ initialEntries: [path] }) });
+  renderWithProviders(
+    <HostSurfacesContext value={surfaces}>
+      <RouterProvider router={router} />
+    </HostSurfacesContext>,
+  );
+  return router;
+};
+
+describe('createAppRouter', () => {
+  const everyPath = routedPaths(EVERY_SURFACE);
+
+  it('gives every web route an owner in the shared path table', () => {
+    expect(everyPath.length).toBeGreaterThan(50);
+    expect(everyPath.filter((path) => surfacePathOwner(path) === 'unknown')).toEqual([]);
+  });
+
+  it.each(SURFACE_SETS.map((surfaces) => [surfaces.join('+'), surfaces]))(
+    'keeps exactly the routes the shared path table serves on a %s host',
+    (_label, surfaces) => {
+      const expected = everyPath.filter((path) => tableServes(surfaces, path, 'off'));
+
+      expect(routedPaths(surfaces)).toEqual(expected);
+      expect(everyPath.filter((path) => tableServes(surfaces, path, 'builtin'))).toEqual(expected);
+    },
+  );
+
+  it('keeps every route for a host without surface assignments', () => {
+    expect(routedPaths([])).toEqual(everyPath);
+  });
+
+  it('shows the not-found screen for a path owned by a surface the host does not serve', async () => {
+    renderAt(['checkout'], '/panel/products');
+
+    expect(await screen.findByTestId('route-not-found')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: en.errors.headingNotFound })).toBeInTheDocument();
+    expect(screen.queryByTestId('route-not-found-start')).not.toBeInTheDocument();
+  });
+
+  it('shows the not-found screen after in-app navigation into a foreign surface', async () => {
+    const router = renderAt(['studio'], '/no-such-page');
+    expect(await screen.findByTestId('route-not-found')).toBeInTheDocument();
+
+    await act(() => router.navigate({ to: '/checkout/$productRef', params: { productRef: 'course' } }));
+
+    expect(router.state.location.pathname).toBe('/checkout/course');
+    expect(await screen.findByTestId('route-not-found')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: en.errors.backToStart })).toHaveAttribute('href', '/panel');
+  });
+
+  it('points the way out of the not-found screen to the start of a member host', async () => {
+    renderAt(['member'], '/panel');
+
+    expect(await screen.findByRole('link', { name: en.errors.backToStart })).toHaveAttribute('href', '/');
+  });
+});

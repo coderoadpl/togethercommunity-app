@@ -11,6 +11,7 @@ const pageScreenNames = new Set([
   'boot-splash',
   'lesson-locked',
   'course-not-found',
+  'route-not-found',
   'anon-home-branded',
   'anon-home-tiles',
   'anon-course',

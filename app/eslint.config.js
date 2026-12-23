@@ -278,7 +278,8 @@ export default tseslint.config(
         { type: 'web-fixture', pattern: ['apps/web/src/stories/fixture-client.ts', 'apps/web/src/stories/fixture-key.ts'], mode: 'full' },
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
-        { type: 'web-main', pattern: 'apps/web/src/main.tsx', mode: 'full' },
+        { type: 'web-main-test', pattern: 'apps/web/src/app-router.test.tsx', mode: 'full' },
+        { type: 'web-main', pattern: ['apps/web/src/main.tsx', 'apps/web/src/app-router.tsx'], mode: 'full' },
         { type: 'web-api', pattern: 'apps/web/src/api.ts', mode: 'full' },
         { type: 'web-routes', pattern: 'apps/web/src/routes/**', mode: 'full' },
         {
@@ -314,6 +315,7 @@ export default tseslint.config(
         },
         { type: 'web-preferences', pattern: 'apps/web/src/EmailLanguageSwitcher*', mode: 'full' },
         { type: 'web-branding', pattern: 'apps/web/src/branding*', mode: 'full' },
+        { type: 'web-host-surfaces', pattern: 'apps/web/src/host-surfaces*', mode: 'full' },
         { type: 'app-web', pattern: 'apps/web/**', mode: 'full' },
         { type: 'app-cli', pattern: 'apps/cli/**', mode: 'full' },
         { type: 'config', pattern: '*.config.ts', mode: 'full' },
@@ -340,7 +342,7 @@ export default tseslint.config(
           default: 'disallow',
           message: '${file.type} is not allowed to import ${dependency.type} (see PRD §3.2)',
           rules: [
-            { from: ['web-page-decorator'], allow: ['core-contract', 'web-routes', 'visual-support', 'web-fixture', 'web-theme', 'web-i18n', 'web-ui', 'web-notifications', 'web-branding', 'web-features'] },
+            { from: ['web-page-decorator'], allow: ['core-contract', 'web-routes', 'visual-support', 'web-fixture', 'web-theme', 'web-i18n', 'web-ui', 'web-notifications', 'web-branding', 'web-host-surfaces', 'web-features'] },
             { from: ['visual-support'], allow: ['visual-support', 'core-client', 'core-contract'] },
             { from: ['web-fixture'], allow: ['visual-support', 'web-fixture', 'core-client', 'core-contract'] },
             { from: ['web-fixture-api'], allow: ['web-api', 'web-fixture'] },
@@ -451,6 +453,7 @@ export default tseslint.config(
                 'web-notifications',
                 'web-preferences',
                 'web-branding',
+                'web-host-surfaces',
                 'app-web',
                 'core-domain',
                 'core-contract',
@@ -489,11 +492,20 @@ export default tseslint.config(
                 'web-notifications',
                 'web-preferences',
                 'web-branding',
+                'web-host-surfaces',
                 'web-test',
                 'core-domain',
                 'core-contract',
                 'core-client',
               ],
+            },
+            {
+              from: ['web-main-test'],
+              allow: ['web-main', 'web-host-surfaces', 'web-i18n', 'web-test', 'core-domain'],
+            },
+            {
+              from: ['web-host-surfaces'],
+              allow: ['web-host-surfaces', 'web-api', 'web-test', 'core-domain', 'core-contract', 'core-client'],
             },
             {
               from: ['web-notifications'],
@@ -792,6 +804,14 @@ export default tseslint.config(
                 'react',
                 'vitest',
               ],
+            },
+            {
+              from: ['web-main-test'],
+              allow: ['@tanstack/react-router', '@testing-library/react', 'vitest'],
+            },
+            {
+              from: ['web-host-surfaces'],
+              allow: ['@tanstack/react-query', '@testing-library/react', 'msw', 'react', 'vitest'],
             },
             {
               from: ['web-branding'],

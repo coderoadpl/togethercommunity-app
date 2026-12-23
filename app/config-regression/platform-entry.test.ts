@@ -259,7 +259,7 @@ describe('Vercel platform entry boundary', () => {
 
     it('routes the hosted cart below a product reference segment so no product id or slug can reach it', () => {
       expect(HOSTED_CART_PATH).toMatch(/^\/checkout\/[^/]+\/[^/]+$/u);
-      const main = readFileSync(join(appRoot, 'apps', 'web', 'src', 'main.tsx'), 'utf8');
+      const main = readFileSync(join(appRoot, 'apps', 'web', 'src', 'app-router.tsx'), 'utf8');
       const checkoutPaths = [...main.matchAll(/\bpath: ('[^']*'|[A-Z_]+),/gu)]
         .map((match) => match[1])
         .filter((path) => path === 'HOSTED_CART_PATH' || path?.startsWith("'/checkout") === true);

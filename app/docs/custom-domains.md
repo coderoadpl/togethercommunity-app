@@ -342,6 +342,31 @@ On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`
 reach these answers; on Kubernetes deployments every non-API path does.
 
+### What the web app renders on a host
+
+The web app decides with the same path-ownership table as the server
+(`core/domain/surface-path.ts`). On a workspace host it reads the surface map
+(`GET /api/public/surfaces`) before it renders any route, and it keeps a route
+only when the table answers it on that host as a page or the home page. Every
+other path, including a path the server would redirect, shows the not-found
+screen. Typing such a path or following an in-app link to it never renders
+the foreign surface. The not-found screen offers a full-document link to `/` on
+a host with the Member area, otherwise to `/panel` on a host with Studio, and
+no link on a host that serves neither.
+
+A workspace without assignments, the platform host, a platform subdomain
+without an override and single-workspace mode serve every surface, so the web
+app renders every route there as before.
+
+While the surface map is loading, the boot splash stays. When the request
+fails, the app shows the boot error card with a retry button and renders no
+route; an unknown host shows the workspace not-found page. A host that serves
+neither Studio nor the Member area (a public host) makes no session or sign-in
+request: it reads neither `/api/me` nor the sign-in configuration. On such a
+host the checkout treats the buyer as signed out and withholds the Furgonetka
+points map, whose staff check needs the session; the server-side checks for
+the InPost map are unaffected.
+
 ## Redirects for links minted elsewhere
 
 A domain moved onto Together usually carries years of links that were minted by

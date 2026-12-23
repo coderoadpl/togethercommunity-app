@@ -698,7 +698,11 @@ describe('SettingsPanel information architecture', () => {
     const domain = 'expired.example.net';
     const routing = {
       ...initialRouting(),
-      customDomains: [{ ...customDomainEntry({ domain, status: 'expired' }), lastError: 'Stale provider error' }],
+      customDomains: [{
+        ...customDomainEntry({ domain, status: 'expired' }),
+        lastError: 'Stale provider error',
+        lastCheckedAt: '2026-09-01T10:00:00.000Z',
+      }],
     };
     const { domainCalls } = renderPanel(EMPTY_SETTINGS, true, [], [], null, { routing, language });
     const messages = language === 'pl' ? pl : en;
@@ -706,6 +710,8 @@ describe('SettingsPanel information architecture', () => {
     expect(within(entry).getByText(messages.tenantDomains.statusExpired)).toBeInTheDocument();
     expect(within(entry).getByText(messages.tenantDomains.expiredHint)).toBeInTheDocument();
     expect(within(entry).queryByText('Stale provider error')).not.toBeInTheDocument();
+    const lastCheckedPrefix = messages.tenantDomains.lastChecked({ at: '' });
+    expect(within(entry).queryByText((text) => text.startsWith(lastCheckedPrefix))).not.toBeInTheDocument();
     expect(within(entry).queryByTestId(`dns-record-CNAME-${domain}`)).not.toBeInTheDocument();
     expect(within(entry).queryByTestId(`tenant-domain-check-${domain}`)).not.toBeInTheDocument();
     await userEvent.click(within(entry).getByRole('button', { name: messages.tenantDomains.readd }));

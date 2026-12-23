@@ -341,7 +341,7 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                 </Typography>
               ) : null}
               {entry.status === 'expired' ? null : <DomainRecords entry={entry} />}
-              {entry.lastCheckedAt === null ? null : (
+              {entry.status === 'expired' || entry.lastCheckedAt === null ? null : (
                 <Typography variant="caption">
                   {t.tenantDomains.lastChecked({ at: formatDateTime(entry.lastCheckedAt, language) })}
                 </Typography>

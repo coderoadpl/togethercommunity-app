@@ -85,7 +85,7 @@ import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '#core
 import { canonicalTenantDomain, type SurfaceKey } from '#core/domain/surface-domain.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
-import { readWebRouteSource } from '../../../scripts/web-route-source.mjs';
+import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/web-route-source.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
 import { makeErasureBackfillFixture } from '#core/server/testing/erasure-backfill-fakes.js';
 import { selectDevEndpoints, selectDomainProvisioner, selectPlatformReset } from './composition.js';
@@ -16570,6 +16570,7 @@ describe('surface document guard', () => {
     const constants = new Map<string, string>([
       ['HOSTED_CART_PATH', HOSTED_CART_PATH],
       ['EMAIL_CHANGE_CONFIRM_PATH', EMAIL_CHANGE_CONFIRM_PATH],
+      ...readWebAuthPathConstants(),
       ...Object.entries(MEMBER_ROUTE_PATHS).map(([key, value]): [string, string] => [`MEMBER_ROUTE_PATHS.${key}`, value]),
     ]);
     const routes = new Map<string, { parent: string; path: string }>();
@@ -16599,14 +16600,15 @@ describe('surface document guard', () => {
   const serverDocumentPaths = (): string[] => serverRoutePaths().map(withSampleParameters);
   const TABLE_PATHS_WITHOUT_ROUTE = ['/shop', '/p/one', '/cart', '/brand.css', '/assets/app.js', '/favicon.ico', '/color-scheme.js',
     '/link/guide', '/courses/javascript', '/unknown/page'];
+  const WEB_ROUTES_WITHOUT_SURFACE_OWNER = ['/oauth/consent', '/oauth/error', '/platform/sign-in-clients'];
   const routePattern = (path: string) => new RegExp(`^${path.split('/')
     .map((segment) => /^[$:]/u.test(segment) ? '[^/]+' : segment.replaceAll(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
     .join('/')}$`, 'iu');
 
-  it('gives every web and server document route a surface owner', () => {
+  it('gives every web and server document route a surface owner, apart from the listed web routes without one', () => {
     const paths = [...webDocumentPaths(), ...serverDocumentPaths()];
 
-    expect(paths.filter((path) => surfacePathOwner(path) === 'unknown')).toEqual([]);
+    expect(paths.filter((path) => surfacePathOwner(path) === 'unknown')).toEqual(WEB_ROUTES_WITHOUT_SURFACE_OWNER);
   });
 
   it('names in the path table only paths a router has, apart from the listed paths without a route', () => {

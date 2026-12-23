@@ -97,8 +97,9 @@ describe('path classification of unusual request paths', () => {
     {
       owner: 'unresolvable',
       paths: ['/panel/..%2Flegal', '/panel/..%5Clegal', '/panel/..%2Fcheckout/x', '/panel/..%2Fstart', '/panel/..%2F..%2Fcourses/x',
-        '/panel/x/..%2F..%2Fassets/a', '/panel/..%252Flegal', '/PANEL/..%2fLegal', '/panel/%252e%252e/legal', '/my/..%2F..%2Flegal'],
+        '/panel/x/..%2F..%2Fassets/a', '/panel/..%252Flegal', '/PANEL/..%2fLegal', '/panel/%252e%252e/legal', '/panel/%252E%252E/x', '/my/..%2F..%2Flegal'],
     },
+    { owner: 'shared', paths: ['/panel/../legal', '/panel/%2e%2e/legal', '/panel/%2E%2E/legal'] },
   ])('$owner', ({ owner, paths }) => {
     for (const path of paths) expect(surfacePathOwner(path), path).toBe(owner);
   });

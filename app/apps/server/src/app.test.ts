@@ -15882,8 +15882,8 @@ describe('surface document guard', () => {
   it('answers 404 without a redirect for a path whose decoded separators climb out of its surface', async () => {
     const { app } = guardedApp();
     const paths = ['/panel/..%2Flegal', '/panel/..%5Clegal', '/panel/..%2Fcheckout/x', '/panel/..%2Fstart', '/panel/..%2F..%2Fcourses/x',
-      '/panel/x/..%2F..%2Fassets/a', '/panel/..%252Flegal', '/PANEL/..%2fLegal'];
-    for (const host of [hosts.shop, hosts.pay]) {
+      '/panel/x/..%2F..%2Fassets/a', '/panel/..%252Flegal', '/PANEL/..%2fLegal', '/panel/%252E%252E/x', '/panel/%FF..%2F..%2Flegal'];
+    for (const host of Object.values(hosts)) {
       for (const path of paths) {
         const response = await get(app, host, path);
 

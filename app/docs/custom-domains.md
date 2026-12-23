@@ -273,8 +273,8 @@ verified domain without an assignment (an alias) and the platform subdomain
 serve every surface that has no override host. A workspace without assignments
 serves every surface on each of its hosts, so its current web and server
 document routes keep their previous answers, with three exceptions: `/shop`,
-`/p/*`, `/cart` and `/brand.css` answer `404`; a path in which a decoded `%2F`
-or `%5C` produces a `..` segment answers `404`; and when reading the surface
+`/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
+segment after percent-decoding answers `404`; and when reading the surface
 assignments fails, the documents that reach this rule answer `500`, as described
 below.
 
@@ -298,10 +298,16 @@ Redirects are temporary (`302`) because assignments can change, and they keep
 the path and query string unchanged. The target origin comes from the
 workspace's surface assignments only: the path is appended to that origin, so a
 request path that starts with `//`, a backslash or an encoded form of either
-still redirects to the surface origin. A path in which a decoded `%2F` or `%5C`
-produces a `..` segment, such as `/panel/..%2Flegal`, answers `404` without a
-redirect on every host, because the web app routes it by its first segment while
-the decoded path names another surface. The redirects and `404` answers of this
+still redirects to the surface origin. Dot segments that the URL itself
+resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path
+is then percent-decoded up to three times, with `\` read as `/`; a path that
+still holds a `..` segment, for example through an encoded separator
+(`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot segment
+(`/panel/%252E%252E/x`), answers `404` without a redirect on every host, because
+the web app routes it by its first segment while the decoded path names another
+surface. A run of escapes that is not valid UTF-8, such as `%FF`, keeps its
+escapes above `%7F` as written while the rest of the path is still decoded, so
+`/%70anel/%FF` belongs to Studio. The redirects and `404` answers of this
 rule carry `Cache-Control: no-store` and no `Vary` header, so caches are told
 not to keep an answer that a later assignment change replaces.
 

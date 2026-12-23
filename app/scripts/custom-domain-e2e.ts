@@ -1275,7 +1275,6 @@ try {
       SIMULATED_PAYMENTS: 'true',
     },
   });
-  // Runs before any other request warms the surface cache, because its domains are written straight to the database.
   await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
   await runCrossTenantVisitor(tenantBaseUrl);
   await runCustomHostSignIn(customBaseUrl, tenantBaseUrl);

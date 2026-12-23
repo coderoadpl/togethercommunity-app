@@ -8,6 +8,9 @@ import type {
   ChangeProposalReferenceKind,
   ChangeProposalRefusal,
   ChangeProposalTargetKind,
+  ConsumerSalesForeignReason,
+  ConsumerSalesReconciliationReason,
+  ConsumerSalesRefusalReason,
   ImportAuditAction,
   ImportAuditResourceType,
   LessonBlockKind,
@@ -1772,7 +1775,12 @@ export interface Messages {
     exportFilterScope: string;
     consumerSalesMenu: string;
     consumerSalesMonth: string;
+    consumerSalesPreset: string;
+    consumerSalesPreviousMonth: string;
+    consumerSalesCurrentMonth: string;
+    consumerSalesCustomRange: string;
     consumerSalesLoad: string;
+    consumerSalesLoadRange: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
     orderNumber: string;
@@ -1834,6 +1842,34 @@ export interface Messages {
     consumerSalesTotal: string;
     consumerSalesExempt: string;
     consumerSalesDownload: string;
+    consumerSalesGeneratedAt: string;
+    consumerSalesTimezone: string;
+    consumerSalesOrderNumbers: string;
+    consumerSalesManualRefunds: string;
+    consumerSalesManualRefundsHint: (values: { count: number; gross: string }) => string;
+    consumerSalesForeignTitle: string;
+    consumerSalesForeignHint: string;
+    consumerSalesForeignReason: string;
+    consumerSalesForeignReasons: Record<ConsumerSalesForeignReason, string>;
+    consumerSalesNoRows: string;
+    consumerSalesEmpty: string;
+    consumerSalesPaidDate: string;
+    consumerSalesRefundDate: string;
+    consumerSalesPossibleRates: string;
+    consumerSalesManualRefundsRowsHint: string;
+    consumerSalesReconcileTitle: string;
+    consumerSalesReconcileHint: string;
+    consumerSalesRecordedRefunds: string;
+    consumerSalesUnrecordedRefunds: string;
+    consumerSalesUnknownAmount: string;
+    consumerSalesReconcileReasons: Record<ConsumerSalesReconciliationReason, string>;
+    consumerSalesManualHandlingTitle: string;
+    consumerSalesManualHandlingHint: string;
+    consumerSalesAmountPaid: string;
+    consumerSalesLineTotal: string;
+    consumerSalesRefundedInPeriod: string;
+    consumerSalesRefusals: Record<ConsumerSalesRefusalReason, string>;
+    consumerSalesRefusalOrders: (values: { orderIds: string }) => string;
     mode: string;
     testChip: string;
     loading: string;

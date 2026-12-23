@@ -266,6 +266,7 @@ import {
   createTenantApiKeyRepository,
   createApiKeyRateLimitRepository,
   createPublicRateLimitRepository,
+  createCertificateAdmissionDirectory,
   createTenantDirectory,
   createTenantDomainEventRepository,
   createTenantDomainRepository,
@@ -466,6 +467,7 @@ import type {
   VatRegister,
   DomainProvisioner,
   TenantDirectory,
+  CertificateAdmissionDirectory,
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
@@ -522,6 +524,7 @@ import { recordAppError } from './telemetry.js';
 import { type Env, isLocalDevelopmentEnvironment } from './env.js';
 import { selectPublicRateLimitPolicies, wiresRealPickupPointDirectory, type PublicRateLimitPolicies } from './public-rate-limit.js';
 import { lookupBudgetSpentOnError } from './parcel-locker-budget.js';
+import { CERTIFICATE_ADMISSION_POOL } from './node-server-limits.js';
 import { createRealtimeTransport } from './realtime-transport.js';
 import { secretFingerprintsOf, selectSecretFingerprintReadSecret } from './secret-fingerprints.js';
 import { APP_VERSION } from './version.js';
@@ -809,6 +812,12 @@ export interface AppDeps extends SignInClientDeps {
   domainProvisioner: DomainProvisioner;
   tenants: TenantRepository;
   tenantDirectory: TenantDirectory;
+  certificateAdmission: {
+    domains: Pick<TenantDomainRepository, 'findByDomain'>;
+    tenants: Pick<TenantRepository, 'findBySlug'>;
+    buckets: Pick<PublicRateLimitRepository, 'claim'>;
+    directory: CertificateAdmissionDirectory;
+  };
   consents: TermsConsentRepository;
   onboardingState: OnboardingStateRepository;
   tenantAccess: TenantAccessReader;
@@ -1218,6 +1227,8 @@ export const createDeps = (
   const { baseDomain, platformHost, singleTenantMode, tenantCreationMode } = selectTenantRouting(env);
   const deploymentAuthOrigins = selectDeploymentAuthOrigins(env);
   const db = options.db ?? createDb(env.DB_DRIVER, env.DATABASE_URL, selectDatabasePoolOptions(env));
+  const admissionDb = env.INTERNAL_PORT === undefined || options.db !== undefined ? db
+    : createDb(env.DB_DRIVER, env.DATABASE_URL, CERTIFICATE_ADMISSION_POOL);
   const tenantDomains = createTenantDomainRepository(db);
   const storageCorsCache = createStorageCorsCache(db);
   const tenantDomainEvents = createTenantDomainEventRepository(db);
@@ -2144,6 +2155,12 @@ export const createDeps = (
     domainProvisioner,
     tenants,
     tenantDirectory: createTenantDirectory(db, production),
+    certificateAdmission: {
+      domains: createTenantDomainRepository(admissionDb),
+      tenants: createTenantRepository(admissionDb),
+      buckets: createPublicRateLimitRepository(admissionDb),
+      directory: createCertificateAdmissionDirectory(admissionDb),
+    },
     consents,
     onboardingState: createOnboardingStateRepository(db),
     tenantAccess,
@@ -2241,6 +2258,7 @@ export const createDeps = (
   };
   const close = async (): Promise<void> => {
     if ('close' in realtimeBus) await realtimeBus.close();
+    if (admissionDb !== db) await closeDb(admissionDb);
     if (options.db === undefined) await closeDb(db);
   };
   return Object.assign(deps, { close });

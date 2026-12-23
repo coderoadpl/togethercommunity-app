@@ -4574,6 +4574,37 @@ describe('public rate limiting', () => {
     ]);
   });
 
+  it('refuses a passkey deletion on a removed custom domain at the origin check before the auth handler', async () => {
+    const customDomain = tenantDomainFixture({
+      id: 'domain-acme', tenantId: acme.id, domain: 'learn.acme.example', kind: 'custom', verified: true,
+    });
+    const deletePasskey = async (domains: TenantDomain[]) => {
+      const configured = deps({ domains });
+      const handler = vi.fn(async () => new Response(null, { status: 200 }));
+      configured.auth = { ...configured.auth, handler };
+      const response = await buildApp(configured).request(BETTER_AUTH_DELETE_PASSKEY_PATH, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', host: 'learn.acme.example', origin: 'https://learn.acme.example',
+          cookie: 'better-auth.session_token=member-session',
+        },
+        body: JSON.stringify({ id: 'former-domain-passkey' }),
+      });
+      return { response, handler };
+    };
+
+    const served = await deletePasskey([customDomain]);
+    expect(served.response.status).toBe(200);
+    expect(served.handler).toHaveBeenCalledOnce();
+
+    const removed = await deletePasskey([]);
+    expect(removed.response.status).toBe(403);
+    expect(await removed.response.json()).toMatchObject({
+      ok: false, error: { code: 'forbidden', message: 'Request origin is not allowed' },
+    });
+    expect(removed.handler).not.toHaveBeenCalled();
+  });
+
   it('leaves public reads and unthrottled writes alone', async () => {
     const scopes: string[] = [];
     const app = buildApp(deps({

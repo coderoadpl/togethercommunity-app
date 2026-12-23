@@ -29,11 +29,16 @@ domain also needs that domain's own origin in the trusted-origin list, which
 the server caches separately for up to 60 seconds, so a newly verified domain
 can stay unavailable for passkeys for up to a minute. Any
 other host — a pending or failing domain, a domain of an inactive workspace, a
-deeper subdomain or an unrelated host — gets no relying party: the passkey
-registration and sign-in ceremonies and the passkey list answer `403` with
-`PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
-a relying party; they act on one of the signed-in member's own passkeys by its
-ID on any host. Deleting, like registering, also needs a signed proof cookie
+deeper subdomain or an unrelated host — gets no relying party: there the
+sign-in adapter answers the passkey registration and sign-in ceremonies and
+the passkey list with `403` and `PASSKEY_UNAVAILABLE_ON_HOST`. The
+application's request-origin check runs before the sign-in adapter and refuses
+a state-changing request from a host and origin it does not admit with its own
+`403` and `forbidden` code, so on a removed custom domain verifying a
+registration or a sign-in, renaming and deleting never reach the sign-in
+adapter. Renaming and deleting a passkey are not scoped to a relying party;
+they act on one of the signed-in member's own passkeys by its ID on any host
+the application admits. Deleting, like registering, also needs a signed proof cookie
 that the password check sets for five minutes, and every passkey change is
 refused in an impersonated view.
 

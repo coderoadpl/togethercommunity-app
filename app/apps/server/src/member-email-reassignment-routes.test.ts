@@ -73,7 +73,9 @@ const holdersOfGuide = async () =>
   (await database.db.select({ memberId: productGrants.memberId, expiresAt: productGrants.expiresAt }).from(productGrants))
     .filter(({ expiresAt }) => expiresAt === null).map(({ memberId }) => memberId);
 
-const auditKinds = async () => (await database.db.select({ kind: tenantAuditEvents.kind }).from(tenantAuditEvents)).map(({ kind }) => kind);
+const auditKindsAbout = async (subjectMemberId: string) =>
+  (await database.db.select({ kind: tenantAuditEvents.kind, subject: tenantAuditEvents.subjectMemberId }).from(tenantAuditEvents))
+    .filter(({ subject }) => subject === subjectMemberId).map(({ kind }) => kind);
 
 describe('member e-mail reassignment routes against PostgreSQL', () => {
   it('refuses an e-mail change from a session without the capability and accepts it from staff', async () => {
@@ -81,12 +83,12 @@ describe('member e-mail reassignment routes against PostgreSQL', () => {
     const refused = await post(API_PATHS.memberEmailChange, body, 'learner');
     expect(refused.status).toBe(403);
     expect(await emailOf('changing-member')).toBe('changing@example.test');
-    expect(await auditKinds()).toEqual([]);
+    expect(await auditKindsAbout('changing-member')).toEqual([]);
 
     const accepted = await post(API_PATHS.memberEmailChange, body, 'admin');
     expect(accepted.status, JSON.stringify(await accepted.clone().json())).toBe(200);
     expect(await emailOf('changing-member')).toBe('changed@example.test');
-    expect(await auditKinds()).toEqual(['member.email_changed']);
+    expect(await auditKindsAbout('changing-member')).toEqual(['member.email_changed']);
   });
 
   it('refuses an access transfer from a session without the capability and accepts it from staff', async () => {
@@ -94,12 +96,12 @@ describe('member e-mail reassignment routes against PostgreSQL', () => {
     const refused = await post(API_PATHS.memberAccessTransfer, body, 'learner');
     expect(refused.status).toBe(403);
     expect(await holdersOfGuide()).toEqual(['giving-member']);
-    expect(await auditKinds()).toEqual(['member.email_changed']);
+    expect(await auditKindsAbout('giving-member')).toEqual([]);
 
     const accepted = await post(API_PATHS.memberAccessTransfer, body, 'admin');
     expect(accepted.status, JSON.stringify(await accepted.clone().json())).toBe(200);
     const receiving = (await memberRows()).find(({ email }) => email === 'receiving@example.test')?.id;
     expect(await holdersOfGuide()).toEqual([receiving]);
-    expect(await auditKinds()).toEqual(['member.email_changed', 'member.access_transferred']);
+    expect(await auditKindsAbout('giving-member')).toEqual(['member.access_transferred']);
   });
 });

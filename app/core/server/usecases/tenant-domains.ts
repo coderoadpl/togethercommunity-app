@@ -675,7 +675,7 @@ const detachAndRemove = async (
       signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
     });
     if (!removed.ok) return removed;
-    onDetached();
+    if (deps.provisioner.provider === 'vercel') onDetached();
   }
   return ok(await domains.remove(row.tenantId, row.id) ? 'removed' : 'no-longer-connected');
 };

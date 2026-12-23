@@ -1139,6 +1139,20 @@ describe('removeTenantDomain', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('logs no removal marker in manual mode, where the remove call reaches no provider', async () => {
+    const provisioner = new FakeProvisioner({ provider: 'manual' });
+    const rows = [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', provider: 'manual' })];
+    const tenantDomains = tenantDomainRepositoryStub({
+      remove: async () => { throw new Error('connection lost'); },
+    }, createInMemoryTenantDomainRepository(rows));
+    const { deps, warnings } = harness({ rows, provisioner, tenantDomains });
+
+    await expect(removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).rejects.toThrow('connection lost');
+
+    expect(provisioner.calls).toEqual(['remove:course.acme.example']);
+    expect(warnings).toEqual([]);
+  });
+
   it('logs no removal marker when no detach was attempted', async () => {
     const provisioner = new FakeProvisioner({ provider: 'dns' });
     const rows = [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', provider: 'dns' })];

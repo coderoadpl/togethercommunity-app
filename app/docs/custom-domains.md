@@ -402,8 +402,10 @@ succeeded:
   domains in the hosting provider, and otherwise leaves the attachment.
 - **Removal:** the host is detached but the row stays, possibly verified, and
   no `domain_removed` event is written. The server logs
-  `[tenant-domain] unremoved-after-detach domain=<name> error=<reason>`; a
-  removal whose detach failed or that made no provider call logs no such line.
+  `[tenant-domain] unremoved-after-detach domain=<name> error=<reason>` only
+  after the hosting provider confirmed the detach; a removal whose detach
+  failed, or that made no hosting-provider call (DNS and manual mode), logs no
+  such line.
   Studio still lists the row; a pending row shows the provider's error on its
   next check, and a verified row, which is never checked again, no longer
   routes through the provider but stays a trusted sign-in origin of its

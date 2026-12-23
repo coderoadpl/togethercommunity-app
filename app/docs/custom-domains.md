@@ -303,7 +303,8 @@ keep landing on the right page instead of a not-found screen.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the
-server (for redirects, the ones that matter are `/courses/` and `/link/`): a
+server (for redirects, the ones that matter are `/courses/` and `/link/`, and
+`/shop`, `/p` and `/cart` for rows stored before those roots were reserved): a
 stored redirect outside a forwarded prefix never answers an ordinary browser
 request there (the web app shows its not-found screen), while requests from the
 social and search crawlers listed in `app/vercel.json` are forwarded on every
@@ -330,7 +331,7 @@ they mean, and one at a time from Settings → Addresses → Redirects.
 | a path with an entry and an available target outside the forwarded prefixes | on Kubernetes/Node, redirected to its destination; on legacy Vercel deployments, unchanged for a browser (web app serves it) while a listed crawler gets the entry's destination | `301` / `302` (— on legacy Vercel browser) |
 | a path with no entry outside the forwarded prefixes | unchanged — the web app serves it; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path such as `.html` | — |
 | a path with no entry under `/courses/` | the server's not-found answer for a browser; a listed crawler gets the social-preview document for an extensionless path and `404` for a document-extension path | `404` |
-| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under `/courses/` or `/link/` the server answers `404`, elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
+| a static file path (`/assets/…`, `.js`, `.css`, `.png`, `.svg`, `.ico`, fonts) — under a forwarded prefix too | never redirected; under a forwarded prefix or at `/brand.css` the server answers it, with `404` unless one of its routes serves that path, and elsewhere the web build serves it; a listed crawler gets `404` for a static path the web build does not contain | — |
 
 An unknown short link, or a stored redirect whose course or lesson target resolves to an archived or missing course, counts no hit. See [course management](courses.md) for archive and restore rules.
 

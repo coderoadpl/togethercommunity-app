@@ -383,14 +383,16 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
     manualReasons.push({ reason, lineIndex, country });
   };
   if (!input.linesKnown) manual('order_lines_missing');
+  const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
   const buyerEvidence = input.buyerCountry === null ? unknownBuyerEvidence(input) : [];
-  const evidencedPolishBuyer = input.buyerCountry === null && domesticByEvidence(buyerEvidence);
+  const evidencedPolishBuyer = input.buyerCountry === null
+    && !(consumerServices && destinationTaxation)
+    && domesticByEvidence(buyerEvidence);
   const buyerCountry = evidencedPolishBuyer ? 'PL' : input.buyerCountry;
   if (buyerCountry === null) manual('billing_country_missing');
   if (input.sellerVatExempt) manual('seller_vat_exempt');
   if (!input.taxPointClear) manual('tax_point_unclear');
   if (vies.manual !== null) manual(vies.manual, null, input.vies.countryCode === null ? null : countryForVatPrefix(input.vies.countryCode));
-  const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
   const location = evidencedPolishBuyer
     ? { evidence: buyerEvidence, manual: null }
     : consumerServices && input.buyerCountry !== null

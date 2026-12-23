@@ -36,7 +36,7 @@ sale to a non-EU or Polish place of supply does not count.
 | Reason | When |
 |---|---|
 | `order_lines_missing` | the order has no stored lines |
-| `billing_country_missing` | the order has no billing country, and the card and delivery countries do not all name Poland ([Unknown billing country](#unknown-billing-country)) |
+| `billing_country_missing` | the order has no billing country, and either the card and delivery countries do not all name Poland or it has a consumer service line while destination taxation is in force ([Unknown billing country](#unknown-billing-country)) |
 | `delivery_country_missing` | a goods line without a shipping country |
 | `delivery_country_mismatch` | goods for an EU business shipped to a country other than the buyer's |
 | `destination_rate_missing` | destination taxation applies but no destination rate is maintained for the country and product rate |
@@ -263,7 +263,10 @@ not in the table because sales to Polish buyers are domestic.
   any counting sale of the previous year, is pending; a sale before a pending
   one is not held by it. A pending sale is retried by the automatic invoice job
   and on every request for its invoice, and resolves as soon as its own rate is
-  published and no earlier sale is pending. The counter shows how many orders
+  published and no earlier sale is pending. A pending sale with no automatic
+  invoice job (an order paid without a recorded Stripe payment) is retried only
+  when staff request, send or re-issue its invoice; until then it holds the
+  later counting sales of its year and of the next year. The counter shows how many orders
   are pending and manual.
 - **Election recorded with a pending sale.** A pending row stores the
   cross-border setting and the VAT exemption state of the workspace at the time
@@ -300,19 +303,29 @@ When the two disagree, the order goes to manual handling
 handling (`location_evidence_incomplete`). A Polish billing address is evidence
 like any other. Goods do not need this evidence because the shipping country
 decides. The simplification in the second paragraph of art. 24b (one item
-suffices below EUR 100 000) is not applied.
+suffices below EUR 100 000) is not applied. A shipping country is never an
+item for a service; for an order without a billing country see
+[Unknown billing country](#unknown-billing-country).
 
 ## Unknown billing country
 
 An order without a billing country gets a decision whenever the switch is on.
 Together then looks at the card country and the shipping country:
 
-- When at least one of them is known and every known one is `PL`, the sale is
-  domestic (row D1). The stored decision keeps the billing country empty and
-  records the card country (`payment_card`) and the shipping country
-  (`delivery_address`) it relied on.
-- Otherwise (any other country, or neither known) the order goes to manual
-  handling (`billing_country_missing`).
+- When destination taxation is in force (threshold exceeded or destination
+  chosen) and the order has a consumer service line, it goes to manual
+  handling (`billing_country_missing`). Such a line would otherwise be decided
+  on fewer items than [Buyer location evidence](#buyer-location-evidence)
+  requires, and a shipping country is no evidence for a service.
+- Otherwise, when at least one of the card and shipping countries is known and
+  every known one is `PL`, the sale is domestic (row D1). Polish VAT applies
+  to every line in that case, because goods follow the shipping country and,
+  below the threshold without the destination choice, services are taxed in
+  Poland. The stored decision keeps the billing country empty and records the
+  card country (`payment_card`) and the shipping country (`delivery_address`)
+  it relied on.
+- In every other case (any other country, or neither known) the order goes to
+  manual handling (`billing_country_missing`).
 
 The sale counts toward the threshold under the counting rule in
 [OSS threshold](#oss-threshold), so an order with an unknown billing country
@@ -497,9 +510,9 @@ Check each point with the accountant before turning the switch on:
 13. A correction invoice keeps the exchange rate of the corrected invoice
     (builder only).
 14. An order without a billing country is domestic when the card and shipping
-    countries it has are all Poland; otherwise it goes to manual handling. Its
-    threshold place is the shipping country for goods and the card country for
-    services, falling back to the other.
+    countries it has are all Poland and it has no consumer service line while
+    destination taxation is in force; otherwise it goes to manual handling. Its
+    threshold place follows item 15.
 15. The threshold place of a line, also for `manual` and `pending` orders: for
     goods the shipping, billing, then card country; for services the billing,
     card, then shipping country.
@@ -521,3 +534,10 @@ Check each point with the accountant before turning the switch on:
     year.
 23. Orders that establish a VIES-confirmed business buyer are left out of the
     consumer sales summary, also when the sale is taxed in Poland (row B3).
+24. Open question: whether the simplification in the second paragraph of
+    art. 24b (one item of location evidence suffices while the seller's
+    cross-border supplies of such services stay below EUR 100 000 a year) may be
+    applied. Together does not apply it: a consumer service needs two items, and
+    an order without a billing country with a consumer service line goes to
+    manual handling while destination taxation is in force. Applying it needs
+    the turnover condition tracked and this confirmation.

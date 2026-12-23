@@ -99,6 +99,12 @@ importers:
       '@sentry/react':
         specifier: ^10.68.0
         version: 10.68.0(react@19.2.8)
+      '@stripe/react-stripe-js':
+        specifier: 8.0.1
+        version: 8.0.1(@stripe/stripe-js@10.5.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@stripe/stripe-js':
+        specifier: 10.5.1
+        version: 10.5.1
       '@tanstack/query-core':
         specifier: ^5.101.4
         version: 5.101.4
@@ -2581,6 +2587,17 @@ packages:
         optional: true
       typescript:
         optional: true
+
+  '@stripe/react-stripe-js@8.0.1':
+    resolution: {integrity: sha512-lBc6Cj7HypGJrSfPNZtxbjObEAtNgJ+ztjCR3LJfJ8ReTTZM3es8KlbAbcfG57IsJZ4CACc+7Ecx3M4dW85NOQ==}
+    peerDependencies:
+      '@stripe/stripe-js': '>=10.3.0 <11.0.0'
+      react: '>=16.8.0 <20.0.0'
+      react-dom: '>=16.8.0 <20.0.0'
+
+  '@stripe/stripe-js@10.5.1':
+    resolution: {integrity: sha512-tDWLuYzdwr6r4nFHFPz8M29NZJ6Q0UhJmuqN8+nsWIWCXw29np/7xlmB5P3PC2XEwPbkr7Kf6FTzPV696Umr0g==}
+    engines: {node: '>=12.16'}
 
   '@tanstack/eslint-plugin-query@5.101.4':
     resolution: {integrity: sha512-jqAZJWXGd5PthJYH9wmC2O5Ry5xAN2/7zxi9qcANQ+Xix8V5JkqNRjZ8Fh+rYzqzVYGiHqbrHekt+uh38OZVpw==}
@@ -7820,6 +7837,15 @@ snapshots:
       typescript: 5.9.3
     transitivePeerDependencies:
       - supports-color
+
+  '@stripe/react-stripe-js@8.0.1(@stripe/stripe-js@10.5.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
+    dependencies:
+      '@stripe/stripe-js': 10.5.1
+      prop-types: 15.8.1
+      react: 19.2.8
+      react-dom: 19.2.8(react@19.2.8)
+
+  '@stripe/stripe-js@10.5.1': {}
 
   '@tanstack/eslint-plugin-query@5.101.4(eslint@9.39.4(jiti@2.7.0))(typescript@5.9.3)':
     dependencies:

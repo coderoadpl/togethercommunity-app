@@ -45,10 +45,15 @@ if (env.NODE_ENV !== 'test') {
 const internalServer = env.INTERNAL_PORT === undefined
   ? undefined
   : serve({
-      fetch: trackRequests(buildCaddyDomainCheckApp(deps.tenantDomains, deps.tenants, {
+      fetch: trackRequests(buildCaddyDomainCheckApp(deps.certificateAdmission.domains, deps.certificateAdmission.tenants, {
         appBaseUrl: deps.appBaseUrl,
         baseDomain: deps.baseDomain,
         singleTenantMode: deps.singleTenantMode,
+      }, {
+        clock: deps.clock,
+        buckets: deps.certificateAdmission.buckets,
+        directory: deps.certificateAdmission.directory,
+        logger: deps.logger,
       }).fetch, pendingWork),
       port: env.INTERNAL_PORT,
       hostname: '0.0.0.0',

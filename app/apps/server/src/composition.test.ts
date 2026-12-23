@@ -85,6 +85,36 @@ describe('createDeps', () => {
     expect(await owned.health.pingDatabase()).toBe(false);
   });
 
+  it('isolates certificate admission in a bounded pool and closes both owned pools', async () => {
+    database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
+    const env = envSchema.parse({
+      NODE_ENV: 'test', DATABASE_URL: database.url, DATABASE_POOL_MAX: '2', INTERNAL_PORT: '48732',
+      REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: 'http://localhost:48730',
+      BETTER_AUTH_SECRET: 'composition-secret-at-least-32-characters',
+    });
+    const owned = createDeps(env);
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let entered: () => void = () => undefined;
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const lock = database.db.transaction(async (tx) => {
+      await tx.execute('lock table tenants in access exclusive mode');
+      entered();
+      await held;
+    });
+    await ready;
+    try {
+      await expect(owned.certificateAdmission.directory.readSnapshot()).rejects.toMatchObject({ cause: { code: '57014' } });
+      expect(await owned.health.pingDatabase()).toBe(true);
+    } finally {
+      release();
+      await lock;
+      await owned.close();
+    }
+    await expect(owned.certificateAdmission.directory.readSnapshot()).rejects.toThrow();
+    expect(await owned.health.pingDatabase()).toBe(false);
+  });
+
   it('gives the image sweep and the file sweep of a tick each its own time budget, so deletes that use up one leave the other its own', async () => {
     database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
     const env = envSchema.parse({

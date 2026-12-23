@@ -179,6 +179,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/public/offer' || path === '/offer/:slug') return 'offer:read';
   if (path === '/api/public/orders/qr/:token') return 'offer:read';
   if (path === '/api/public/navigation') return 'offer:read';
+  if (path === '/api/public/surfaces') return 'offer:read';
   if (path === '/api/public/courses/:courseId/structure') return 'offer:read';
   if (path === '/api/public/spaces/:spaceId/feed') return 'offer:read';
   if (path === '/api/public/spaces/:spaceId/posts/:postId') return 'offer:read';
@@ -189,7 +190,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/image-assets/product-image/upload' || path === '/api/image-assets/product-image/complete') return 'product:write';
   if (path === '/api/image-assets/branding/upload' || path === '/api/image-assets/branding/complete') return 'tenant:settings:write';
   if (path === '/api/public/payment-config' || path === '/api/public/checkout/session-status' || path === '/api/public/checkout/coupon' || path === '/api/public/checkout/billing-lookup' || path === '/api/public/parcel-lockers/:code') return 'checkout:read';
-  if (path === '/api/public/checkout/session' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
+  if (path === '/api/public/checkout/session' || path === '/api/public/checkout/inline-retire' || path === '/api/public/sales-links/:slug/checkout') return 'checkout:start';
   if (path === '/api/public/auth-config' || path === '/api/public/auth-resolve' || path === '/api/public/account/email-change/confirm') return 'auth:use';
   if (path.startsWith('/api/webhooks/')) return 'webhook:process';
   if (path === '/api/public/meta-capi/consent') return 'marketing:consent:write';

@@ -40,6 +40,9 @@ const betterAuthPathPrefix = BETTER_AUTH_API_PATH_PATTERN.slice(0, -1);
 const isServerRenderedDocument = (path: string): boolean =>
   ['/u/', '/marketing/', '/legal/', '/offer/'].some((prefix) => path.startsWith(prefix));
 const INPOST_GEOWIDGET_ORIGIN = 'https://geowidget.inpost.pl';
+const STRIPE_JS_ORIGINS = 'https://js.stripe.com https://*.js.stripe.com';
+const STRIPE_FRAME_ORIGINS = `${STRIPE_JS_ORIGINS} https://hooks.stripe.com`;
+const STRIPE_API_ORIGIN = 'https://api.stripe.com';
 
 const isCheckoutFormDocument = (path: string, query: (key: string) => string | undefined): boolean =>
   query('status') !== 'success' && (path.startsWith('/checkout/')
@@ -143,8 +146,10 @@ export const buildApp = (deps: AppDeps) => {
     }
     if (htmlDocument && isCheckoutFormDocument(c.req.path, (key) => c.req.query(key))) {
       policy = policy
-        .replace(/script-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`)
-        .replace(/style-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`);
+        .replace(/script-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN} ${STRIPE_JS_ORIGINS}`)
+        .replace(/style-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`)
+        .replace(/connect-src [^;]+/, `$& ${STRIPE_API_ORIGIN}`)
+        .replace(/frame-src [^;]+/, `$& ${STRIPE_FRAME_ORIGINS}`);
     }
     if (redirectOrigin !== undefined) policy = policy.replace("form-action 'self'", `form-action 'self' ${redirectOrigin}`);
     c.res.headers.set('content-security-policy', policy);

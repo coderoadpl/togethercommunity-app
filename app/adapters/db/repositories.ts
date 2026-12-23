@@ -8,11 +8,12 @@ import { normalizeOrderDates } from './order-dates.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { eraseWorkspaceOAuth2 } from './oauth2.js';
-import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
@@ -166,6 +167,7 @@ import type {
   TenantAccessReader,
   TenantApiKeyRepository,
   TenantDirectory,
+  CertificateAdmissionDirectory,
   TenantDomainEventRepository,
   TenantDomainRepository,
   TenantRepository,
@@ -4262,6 +4264,21 @@ export const createApiKeyRateLimitRepository = (db: Db): ApiKeyRateLimitReposito
   },
 });
 
+export const createCertificateAdmissionDirectory = (db: Db): CertificateAdmissionDirectory => ({
+  readSnapshot: async () => {
+    const rows = await db.select({ kind: sql<string>`'workspace'`, name: tenants.slug }).from(tenants)
+      .unionAll(db.select({ kind: sql<string>`'domain'`, name: tenantDomains.domain }).from(tenantDomains)
+        .where(eq(tenantDomains.verified, true)));
+    const workspaceSlugs: string[] = [];
+    const verifiedDomains: string[] = [];
+    for (const raw of rows) {
+      const row = certificateAdmissionNameSchema.parse(raw);
+      (row.kind === 'workspace' ? workspaceSlugs : verifiedDomains).push(row.name);
+    }
+    return { workspaceSlugs, verifiedDomains };
+  },
+});
+
 export const createPublicRateLimitRepository = (db: Db): PublicRateLimitRepository & PublicRateLimitReader => ({
   hasCapacity: async (input) => {
     const [row] = await db.select({ count: rateLimitBuckets.count }).from(rateLimitBuckets).where(and(
@@ -4271,7 +4288,6 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
     return (row?.count ?? 0) < input.limit;
   },
   claim: async (input) => {
-    const startsNewWindow = gt(sql`${input.windowStartedAt}::timestamptz`, rateLimitBuckets.windowStartedAt);
     const [row] = await db.insert(rateLimitBuckets).values({
       scope: input.scope,
       key: input.key,
@@ -4281,12 +4297,12 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
     }).onConflictDoUpdate({
       target: [rateLimitBuckets.scope, rateLimitBuckets.key],
       set: {
-        windowStartedAt: sql`case when ${startsNewWindow} then ${input.windowStartedAt}::timestamptz else ${rateLimitBuckets.windowStartedAt} end`,
-        expiresAt: sql`case when ${startsNewWindow} then ${input.expiresAt}::timestamptz else ${rateLimitBuckets.expiresAt} end`,
-        count: sql`case when ${startsNewWindow} then 1 else ${rateLimitBuckets.count} + 1 end`,
+        windowStartedAt: sql`greatest(${rateLimitBuckets.windowStartedAt}, ${input.windowStartedAt}::timestamptz)`,
+        expiresAt: sql`case when ${rateLimitBuckets.windowStartedAt} < ${input.windowStartedAt}::timestamptz then ${input.expiresAt}::timestamptz else ${rateLimitBuckets.expiresAt} end`,
+        count: sql`case when ${rateLimitBuckets.windowStartedAt} >= ${input.windowStartedAt}::timestamptz then ${rateLimitBuckets.count} + 1 else 1 end`,
       },
       setWhere: or(
-        startsNewWindow,
+        lt(rateLimitBuckets.windowStartedAt, input.windowStartedAt),
         sql`${rateLimitBuckets.count} + 1 <= ${input.limit}`,
       ) ?? sql`false`,
     }).returning({ count: rateLimitBuckets.count });
@@ -4365,11 +4381,15 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       return write(tx);
     }, { isolationLevel: 'read committed' });
   },
-  upsertMany: async (tenantId, secrets) => {
+  upsertMany: async (tenantId, secrets, options) => {
     if (secrets.length === 0) return [];
     const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
+    const removed = options?.remove ?? [];
     return db.transaction(async (tx) => {
       if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
+      if (removed.length > 0) {
+        await tx.delete(tenantSecrets).where(and(eq(tenantSecrets.tenantId, tenantId), inArray(tenantSecrets.key, [...removed])));
+      }
       const rows = await tx
         .insert(tenantSecrets)
         .values(secrets.map((secret) => ({

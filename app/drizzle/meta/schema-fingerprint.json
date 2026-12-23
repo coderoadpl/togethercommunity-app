@@ -1,6 +1,6 @@
 {
-  "hash": "a6abf22219abb51647dc43d83261b814bc12293cbba74bf7db532edf03ecc5f8",
-  "shortId": "a6abf22219ab",
+  "hash": "7609de37f091eac2070e405a7c6f3be8b3c22d21962b9584888060c3a1356f1e",
+  "shortId": "7609de37f091",
   "schema": {
     "constraints": [
       {
@@ -52,6 +52,11 @@
         "definition": "CHECK ((((scope = 'order'::text) AND (order_id IS NOT NULL) AND (owner_member_id IS NOT NULL) AND (owner_contact_id IS NULL) AND (owner_epoch = 0)) OR ((scope = 'contact'::text) AND (order_id IS NULL) AND (owner_contact_id IS NOT NULL))))",
         "name": "buyer_conversations_shape_check",
         "table": "buyer_conversations"
+      },
+      {
+        "definition": "CHECK ((((session_claimed_at IS NULL) = (provider_session_mode IS NULL)) AND ((session_claimed_at IS NULL) = (provider_key_version IS NULL)) AND ((provider_session_id IS NULL) OR (session_claimed_at IS NOT NULL)) AND ((provider_session_mode IS NULL) OR (provider_session_mode = ANY (ARRAY['live'::text, 'test'::text])))))",
+        "name": "checkout_inline_attempts_session_check",
+        "table": "checkout_inline_attempts"
       },
       {
         "definition": "CHECK ((((state = ANY (ARRAY['pending_activation'::text, 'active'::text])) AND (retired_at IS NULL) AND (name IS NOT NULL) AND ((char_length(name) >= 1) AND (char_length(name) <= 120)) AND ((cardinality(redirect_uris) >= 1) AND (cardinality(redirect_uris) <= 5)) AND (array_position(redirect_uris, NULL::text) IS NULL) AND (secret_hash IS NOT NULL) AND (secret_hash ~ '^v1:[A-Za-z0-9_-]{43}$'::text) AND (secret_expires_at IS NOT NULL) AND (((state = 'pending_activation'::text) AND (activated_at IS NULL) AND (host_verified_at IS NULL) AND ((pending_host_verified_at IS NULL) = (host_proof_method IS NULL))) OR ((state = 'active'::text) AND (host_verified_at IS NOT NULL) AND (pending_host_verified_at IS NULL) AND (host_proof_method IS NOT NULL) AND (activated_at IS NOT NULL)))) OR ((state = 'retired'::text) AND (retired_at IS NOT NULL) AND (name IS NULL) AND (cardinality(redirect_uris) = 0) AND (secret_hash IS NULL) AND (secret_expires_at IS NULL))))",
@@ -1442,6 +1447,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "checkout_consent_jobs_tenant_id_fkey",
         "table": "checkout_consent_jobs"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "checkout_inline_attempts_tenant_id_tenants_id_fk",
+        "table": "checkout_inline_attempts"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -3162,6 +3172,11 @@
         "definition": "PRIMARY KEY (tenant_id, api_key_id, kind, digest, extension)",
         "name": "change_proposal_images_pkey",
         "table": "change_proposal_images"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, attempt_id)",
+        "name": "checkout_inline_attempts_tenant_id_attempt_id_pk",
+        "table": "checkout_inline_attempts"
       },
       {
         "definition": "PRIMARY KEY (tenant_id, attempt_id, kind, digest, extension)",
@@ -12564,6 +12579,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "rp_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "transports",
             "notNull": false,
             "type": "text"
@@ -15689,6 +15712,75 @@
           }
         ],
         "name": "change_proposal_image_publications"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "attempt_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_key_version",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_session_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_session_mode",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "session_claimed_at",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "checkout_inline_attempts"
       },
       {
         "columns": [

@@ -163,6 +163,18 @@ This example takes 1000 minor units off each eligible unit, capped at its gross
 price. Human staff lists name the fixed-amount mode; JSON retains it in
 `scope.mode`. Use the shop commands below for a management key's proposal flow.
 
+## Public reads
+
+`public offer`, `public auth-config`, `public payment-config` and
+`public surfaces` read the anonymous public routes of the selected host.
+`public surfaces` prints the surfaces the host serves and the origin of each
+surface; see [the surface map](custom-domains.md#surface-map-of-a-host).
+
+```bash
+pnpm --silent run cli --tenant acme public surfaces
+pnpm --silent run cli --json --tenant acme public surfaces
+```
+
 ## Checkout and simulated purchases
 
 `checkout session` starts the same anonymous checkout as the storefront and

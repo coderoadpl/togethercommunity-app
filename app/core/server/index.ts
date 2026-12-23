@@ -3,6 +3,7 @@ export { buildCheckoutConsentCapture, resolveCheckoutInvoiceRequest } from './ch
 export * from './authorize.js';
 export * from './ports.js';
 export * from './surface-assignment-ports.js';
+export * from './surface-origin.js';
 export { routeWorkspaceStripeWebhook } from './usecases/stripe-webhook-delivery.js';
 export * from './currency-rate-port.js';
 export * from './meta-capi-ports.js';
@@ -18,6 +19,7 @@ export * from './usecases/impersonation.js';
 export * from './usecases/resolve-tenant.js';
 export * from './usecases/public-offer.js';
 export * from './usecases/public-surface.js';
+export * from './usecases/public-surface-map.js';
 export * from './usecases/products.js';
 export * from './usecases/product-access-issues.js';
 export * from './usecases/ensure-member.js';
@@ -190,6 +192,7 @@ export * from './survey-ports.js';
 export * from './usecases/surveys.js';
 
 export type { CheckoutSnapshotRepository } from './checkout-snapshot-ports.js';
+export type { CheckoutInlineAttemptRepository, InlineAttemptSession, InlineAttemptState } from './checkout-inline-attempt-ports.js';
 export * from './sales-link-ports.js';
 export * from './usecases/sales-links.js';
 

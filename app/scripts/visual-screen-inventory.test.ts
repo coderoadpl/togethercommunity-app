@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-import { componentScreenNames, componentScreens, retapDisclosureOnPhone } from './storybook-component-screens.js';
+import { en } from '../apps/web/src/i18n/en.js';
+import { componentScreenNames, componentScreens, releaseOfferDetailsToggle, retapDisclosureOnPhone, type FocusProbe } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
 import { includesViewport, repaintForStableAntialiasing, SCREENS, VIEWPORTS, type AntialiasRepaint, type ScreenSpec } from './visual-screen-inventory.js';
 
@@ -278,5 +279,49 @@ describe('meta-capi-expanded capture', () => {
     const probe = disclosurePage(1440);
     await retapDisclosureOnPhone(probe.page);
     expect(probe.taps).toEqual([]);
+  });
+});
+
+describe('sales link offer capture', () => {
+  const offerPage = (focus: 'toggle' | 'email', blurs: boolean) => {
+    const body = {};
+    const ownerDocument: FocusProbe['ownerDocument'] = { body, activeElement: {} };
+    const toggle: FocusProbe = { matches: (selector) => selector === ':hover, :focus' && ownerDocument.activeElement === toggle, ownerDocument };
+    if (focus === 'toggle') ownerDocument.activeElement = toggle;
+    const events: string[] = [];
+    const page = {
+      getByRole: (role: 'button', options: { name: string; expanded: boolean }) => ({
+        waitFor: async () => { events.push(`wait ${role} ${options.name} expanded=${String(options.expanded)}`); },
+        blur: async () => {
+          events.push('blur');
+          if (blurs && ownerDocument.activeElement === toggle) ownerDocument.activeElement = body;
+        },
+        evaluate: async (check: (element: FocusProbe) => boolean) => {
+          events.push('check');
+          return check(toggle);
+        },
+      }),
+      mouse: { move: async (x: number, y: number) => { events.push(`move ${String(x)},${String(y)}`); } },
+    };
+    return { page, events };
+  };
+
+  it('moves the pointer away and blurs the open details toggle before asserting nothing holds focus', async () => {
+    const probe = offerPage('toggle', true);
+    await releaseOfferDetailsToggle(probe.page);
+    expect(probe.events).toEqual([`wait button ${en.checkout.summaryDetails} expanded=true`, 'move 0,0', 'blur', 'check']);
+  });
+
+  it.each([
+    ['the toggle keeps focus', offerPage('toggle', false)],
+    ['another element holds focus', offerPage('email', true)],
+  ])('fails the capture when %s', async (_case, probe) => {
+    await expect(releaseOfferDetailsToggle(probe.page)).rejects.toThrow(/must not be hovered or focused/u);
+  });
+
+  it('releases the details toggle in every sales link offer capture', () => {
+    const offerCaptures = componentScreens.filter((spec) => spec.name.startsWith('sales-link-offer-'));
+    expect(offerCaptures.map((spec) => spec.name)).toEqual(['sales-link-offer-light-desktop', 'sales-link-offer-light-mobile', 'sales-link-offer-dark-desktop', 'sales-link-offer-dark-mobile']);
+    for (const spec of offerCaptures) expect(spec.settled).toBe(releaseOfferDetailsToggle);
   });
 });

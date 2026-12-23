@@ -1,4 +1,6 @@
+import assert from 'node:assert/strict';
 import type { Page } from 'playwright-core';
+import { en } from '../apps/web/src/i18n/en.js';
 import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
@@ -165,6 +167,30 @@ export const retapDisclosureOnPhone = async (page: DisclosurePage): Promise<void
   await dialog.getByRole('button', { expanded: false }).click();
 };
 
+export interface FocusProbe {
+  matches(selector: string): boolean;
+  ownerDocument: { activeElement: unknown; body: unknown };
+}
+
+interface OfferDetailsPage {
+  getByRole(role: 'button', options: { name: string; expanded: boolean }): {
+    waitFor(options: typeof visible): Promise<void>;
+    blur(): Promise<void>;
+    evaluate(check: (element: FocusProbe) => boolean): Promise<boolean>;
+  };
+  mouse: { move(x: number, y: number): Promise<void> };
+}
+
+// The story opens the details with a scripted click, and whether that focus showed a ring differed between CI runs that did not change the page.
+export const releaseOfferDetailsToggle = async (page: OfferDetailsPage): Promise<void> => {
+  const toggle = page.getByRole('button', { name: en.checkout.summaryDetails, expanded: true });
+  await toggle.waitFor(visible);
+  await page.mouse.move(0, 0);
+  await toggle.blur();
+  const engaged = await toggle.evaluate((element) => element.matches(':hover, :focus') || element.ownerDocument.activeElement !== element.ownerDocument.body);
+  assert(!engaged, 'The open offer details toggle must not be hovered or focused, and no other element may hold focus, during capture');
+};
+
 // The autosized field can measure its height before the web font arrives and stay one wrap short on a phone; a window resize makes it measure again.
 const fitAutosizedTextarea = async (page: Page): Promise<void> => {
   const field = page.getByTestId('meta-capi-settings-preview').locator('textarea:not([aria-hidden="true"])').first();
@@ -185,10 +211,10 @@ export const componentScreens: readonly ScreenSpec[] = [
   { name: 'order-verification-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
   { name: 'order-verification-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('order-verification').waitFor(visible); } },
-  { name: 'sales-link-offer-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
-  { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
-  { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
-  { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); } },
+  { name: 'sales-link-offer-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },

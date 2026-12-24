@@ -37,14 +37,28 @@ const chaptersHoldLesson = (lessonId: string) => sql`exists (
   where content.value->>'lessonId' = ${lessonId}
 )`;
 
-const placingCourses = (db: Db, tenantId: string, lessonId: string) => db.selectDistinct({
-  id: courses.id,
-  publiclyVisible: courses.publiclyVisible,
-  archivedAt: courses.archivedAt,
-}).from(courses)
-  .innerJoin(courseModules, and(eq(courseModules.tenantId, courses.tenantId), sql`${courseModules.courseIds} @> jsonb_build_array(${courses.id})`))
-  .where(and(eq(courses.tenantId, tenantId), chaptersHoldLesson(lessonId)))
-  .orderBy(courses.id);
+// Without table statistics the planner otherwise repeats the lesson filter for every course a module is compared with;
+// a materialized set is computed once whatever the planner estimates.
+const modulesHoldingLesson = (db: Db, tenantId: string, lessonId: string) => {
+  const narrowed = db.select({ id: courseModules.id, courseIds: courseModules.courseIds }).from(courseModules)
+    .where(and(eq(courseModules.tenantId, tenantId), chaptersHoldLesson(lessonId)));
+  return db.$with('modules_holding_lesson', { id: courseModules.id, courseIds: courseModules.courseIds })
+    .as(sql`with narrowed as materialized (${narrowed.getSQL()}) select id, course_ids from narrowed`);
+};
+
+const placedInCourse = (tenantId: string, holding: ReturnType<typeof modulesHoldingLesson>) =>
+  and(eq(courses.tenantId, tenantId), sql`${holding.courseIds} @> jsonb_build_array(${courses.id})`);
+
+const placingCourses = (db: Db, tenantId: string, lessonId: string) => {
+  const holding = modulesHoldingLesson(db, tenantId, lessonId);
+  return db.with(holding).selectDistinct({
+    id: courses.id,
+    publiclyVisible: courses.publiclyVisible,
+    archivedAt: courses.archivedAt,
+  }).from(courses)
+    .innerJoin(holding, placedInCourse(tenantId, holding))
+    .orderBy(courses.id);
+};
 
 const lessonPlacementOf = async (db: Db, tenantId: string, lessonId: string): Promise<LessonPlacementIds> => {
   const placed = await placingCourses(db, tenantId, lessonId);
@@ -129,14 +143,10 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
       .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
       .for('update');
     if (row === undefined) return null;
-    const placing = await db.selectDistinct({ id: courses.id }).from(courses)
-      .innerJoin(courseModules, and(eq(courseModules.tenantId, courses.tenantId), sql`${courseModules.courseIds} @> jsonb_build_array(${courses.id})`))
-      .where(and(
-        eq(courses.tenantId, tenantId),
-        eq(courses.publiclyVisible, true),
-        sql`${courses.archivedAt} is null`,
-        chaptersHoldLesson(lessonId),
-      ))
+    const holding = modulesHoldingLesson(db, tenantId, lessonId);
+    const placing = await db.with(holding).selectDistinct({ id: courses.id }).from(courses)
+      .innerJoin(holding, placedInCourse(tenantId, holding))
+      .where(and(eq(courses.publiclyVisible, true), sql`${courses.archivedAt} is null`))
       .orderBy(courses.id);
     return { contents: storedContents(row.contents), isPreview: row.isPreview, publicCourseIds: placing.map((course) => course.id) };
   },
@@ -166,15 +176,15 @@ export const createCourseStructureRepository = (db: Db): CourseStructureReposito
       .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId)))
       .for('update');
     if (row === undefined) return null;
-    const pairs = await db.select({
-      moduleId: courseModules.id,
+    const holding = modulesHoldingLesson(db, tenantId, lessonId);
+    const pairs = await db.with(holding).select({
+      moduleId: holding.id,
       courseId: courses.id,
       publiclyVisible: courses.publiclyVisible,
       archivedAt: courses.archivedAt,
-    }).from(courseModules)
-      .innerJoin(courses, and(eq(courses.tenantId, courseModules.tenantId), sql`${courseModules.courseIds} @> jsonb_build_array(${courses.id})`))
-      .where(and(eq(courseModules.tenantId, tenantId), chaptersHoldLesson(lessonId)))
-      .orderBy(courses.id, courseModules.id);
+    }).from(holding)
+      .innerJoin(courses, placedInCourse(tenantId, holding))
+      .orderBy(courses.id, holding.id);
     const placing = new Map(pairs.map((pair) => [pair.courseId, { id: pair.courseId, publiclyVisible: pair.publiclyVisible, archived: pair.archivedAt !== null }]));
     return {
       isPreview: row.isPreview,

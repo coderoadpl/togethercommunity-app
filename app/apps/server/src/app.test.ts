@@ -21,6 +21,7 @@ import { registerInternalRoutes } from './internal-app.js';
 import type { AppVars } from './app-vars.js';
 import { marketingContactDeps } from '#core/server/testing/marketing-contact-fakes.js';
 import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/marketing-signup-fakes.js';
+import { createAutoInvoiceJobFake } from '#core/server/testing/auto-invoice-job-fake.js';
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { createFreeCheckoutFulfilmentFake } from '#core/server/testing/free-checkout-fulfilment-fake.js';
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
@@ -173,7 +174,6 @@ import {
   CHECKOUT_TEST_TOKEN_REFUSAL,
   CHECKOUT_TEST_TOKEN_SHARED_HOST,
   dispatchAutoInvoiceJobs,
-  type AutoInvoiceJob,
   type CheckoutConsentJob,
   type PaymentWebhookEvent,
   type SmokeTenantReseedPort,
@@ -894,12 +894,7 @@ const deps = (input: {
             createOrderAndClaim: async () => false,
           },
           emailOutbox: appDeps.emailOutbox,
-          autoInvoiceJobs: input.autoInvoiceJobs ?? {
-            enqueue: async () => true,
-            claimDue: async () => null,
-            reschedule: async () => undefined,
-            complete: async () => undefined,
-          },
+          autoInvoiceJobs: input.autoInvoiceJobs ?? createAutoInvoiceJobFake().repository,
           orderRefundJobs: createOrderRefundJobFake().repository,
           checkoutConsentJobs: {
             enqueue: async () => undefined,
@@ -7811,7 +7806,7 @@ describe('public route manifest', () => {
       'Login, recovery, and magic-link authentication surface',
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
-      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only',
+      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, with an entity tag (304 when unchanged) and a request limit per client address, all built from workspace settings and the public offer; social previews remain read-only',
       'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
       'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal',
     ]));
@@ -10784,51 +10779,9 @@ describe('checkout consent ordering', () => {
         createdBy: null,
       },
     );
-    const durableJobs: AutoInvoiceJob[] = [];
+    const { repository: autoInvoiceJobs, jobs: durableJobs } = createAutoInvoiceJobFake();
     const consentJobs: CheckoutConsentJob[] = [];
     let captureRestored = false;
-    const autoInvoiceJobs = {
-      enqueue: async (_tenantId: string, job: AutoInvoiceJob) => {
-        if (durableJobs.some((candidate) => candidate.webhookEventId === job.webhookEventId)) {
-          return false;
-        }
-        durableJobs.push(job);
-        return true;
-      },
-      claimDue: async () => {
-        const index = durableJobs.findIndex((job) => job.status === 'queued');
-        const job = durableJobs[index];
-        if (job === undefined) return null;
-        const claimed: AutoInvoiceJob = {
-          ...job,
-          status: 'running',
-          attempts: job.attempts + 1,
-          lockedAt: '1998-07-12T00:00:00.000Z',
-        };
-        durableJobs[index] = claimed;
-        return claimed;
-      },
-      reschedule: async (_tenantId: string, jobId: string, input: { nextAttemptAt: string; error: string }) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = {
-            ...job,
-            status: 'queued',
-            nextAttemptAt: input.nextAttemptAt,
-            lockedAt: null,
-            lastError: input.error,
-          };
-        }
-      },
-      complete: async (_tenantId: string, jobId: string) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = { ...job, status: 'completed', lockedAt: null, lastError: null };
-        }
-      },
-    };
     const recorded: TermsConsent[] = [];
     const order: Order = {
       mode: 'live',
@@ -16825,6 +16778,7 @@ describe('surface document guard', () => {
     salesLinks?: SalesLink[];
     files?: FakeObjectStorage;
     rows?: TenantRedirect[];
+    authTrustedProxyHeader?: string;
     singleTenantMode?: boolean;
     domains?: TenantDomain[];
     failingAssignments?: boolean;
@@ -16837,6 +16791,7 @@ describe('surface document guard', () => {
       surfaceAssignments: input.assignments ?? assigned,
     });
     if (input.stock !== undefined) base.stock = input.stock;
+    if (input.authTrustedProxyHeader !== undefined) base.authTrustedProxyHeader = input.authTrustedProxyHeader;
     if (input.files !== undefined) Object.assign(base, { storage: input.files.storage, secretResolver: fakeStorageSecrets });
     const { prices } = input;
     if (prices !== undefined) {
@@ -17848,12 +17803,102 @@ describe('surface document guard', () => {
         expect(answer.headers.get('content-length')).toBe('9');
         expect(answer.headers.get('x-content-type-options')).toBe('nosniff');
         expect(answer.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'; sandbox");
-        expect(answer.headers.get('cache-control')).toBe('public, max-age=60');
+        expect(answer.headers.get('cache-control')).toBe('public, max-age=30');
         expect(answer.headers.get('vary')).toBe('Host, x-tenant');
         expect(answer.headers.get('set-cookie')).toBeNull();
       }
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(imageBytes(mark));
       expect((await head.arrayBuffer()).byteLength).toBe(0);
+    });
+
+    it('answers a matching conditional image request with 304 that keeps the image policy', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], imageInput());
+      const path = '/shop/images/products/poster';
+      const etag = (await get(app, hosts.shop, path)).headers.get('etag') ?? '';
+      for (const method of ['GET', 'HEAD']) {
+        const answer = await app.request(`http://localhost${path}`, { method, headers: { host: hosts.shop, 'if-none-match': etag } });
+
+        expect(answer.status, method).toBe(304);
+        expect(answer.headers.get('etag'), method).toBe(etag);
+        expect(answer.headers.get('content-security-policy'), method).toBe("default-src 'none'; frame-ancestors 'none'; sandbox");
+        expect(answer.headers.get('cache-control'), method).toBe('public, max-age=30');
+        expect(answer.headers.get('vary'), method).toBe('Host, x-tenant');
+      }
+    });
+
+    it('limits image requests per client address before it reads the product or the file', async () => {
+      const input = imageInput();
+      const { app, base } = storefrontApp(storefrontModes[2][1], input);
+      const { limit } = base.publicRateLimitPolicies.checkoutStatusPerIp;
+      const claim = vi.spyOn(base.rateLimitBuckets, 'claim').mockResolvedValue(false);
+      const productRead = vi.spyOn(base.products, 'findById');
+      for (const method of ['GET', 'HEAD']) {
+        const response = await app.request('http://localhost/shop/images/products/poster', { method, headers: { host: hosts.shop } });
+
+        expect(response.status, method).toBe(429);
+        expect(Number(response.headers.get('retry-after')), method).toBeGreaterThan(0);
+        expect(response.headers.get('cache-control'), method).toBe('no-store');
+      }
+      expect(claim).toHaveBeenCalledTimes(2);
+      for (const [claimed] of claim.mock.calls) expect(claimed).toMatchObject({ scope: 'storefront-image:ip', key: 'unattributed', limit });
+      expect(productRead).not.toHaveBeenCalled();
+      expect(input.files.calls).toEqual([]);
+      expect((await get(app, hosts.shop, '/')).status).toBe(200);
+    });
+
+    it('counts the image requests of each trusted client address on its own', async () => {
+      const { app, base } = storefrontApp(storefrontModes[2][1], { ...imageInput(), authTrustedProxyHeader: 'x-test-client-ip' });
+      const spent = new Map<string, number>();
+      vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope, key }) => {
+        const count = (spent.get(`${scope} ${key}`) ?? 0) + 1;
+        spent.set(`${scope} ${key}`, count);
+        return count <= 2;
+      });
+      const statuses: number[] = [];
+      for (const address of ['192.0.2.1', '192.0.2.1', '192.0.2.1', '192.0.2.2', '192.0.2.2', '192.0.2.2', '192.0.2.1']) {
+        const headers = { host: hosts.shop, 'x-test-client-ip': address };
+        statuses.push((await app.request('http://localhost/shop/images/products/poster', { headers })).status);
+      }
+
+      expect(statuses).toEqual([200, 200, 429, 200, 200, 429, 429]);
+      expect([...spent]).toEqual([['storefront-image:ip 192.0.2.1', 4], ['storefront-image:ip 192.0.2.2', 3]]);
+    });
+
+    it('keeps every answer under the image prefix that is not an image read when the image request limit is spent', async () => {
+      const rows = [storedRow('r-legacy', '/shop/images/legacy'), storedRow('r-logo', '/shop/images/logo')];
+      const cases = [
+        [storefrontModes[2][1], hosts.shop, '/shop/images/legacy?utm_source=mail', 302, '/my/products?utm_source=mail'],
+        [storefrontModes[2][1], hosts.shop, '/shop/images/logo', 302, '/my/products'],
+        [storefrontModes[1][1], hosts.shop, '/shop/images/legacy', 302, '/my/products'],
+        [storefrontModes[2][1], hosts.main, '/shop/images/favicon', 302, `${storefrontOrigin}/shop/images/favicon`],
+        [storefrontModes[2][1], hosts.shop, '/shop/images/unknown', 404, null],
+        [storefrontModes[2][1], hosts.shop, '/shop/images/products/%00', 404, null],
+        [storefrontModes[1][1], hosts.shop, '/shop/images/favicon', 404, null],
+      ] as const;
+      for (const [mode, host, path, status, location] of cases) {
+        const { app, base } = storefrontApp(mode, { ...imageInput(), rows });
+        const available = await answerOf(await get(app, host, path));
+        vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'storefront-image:ip');
+
+        expect(available, `${host} ${path}`).toMatchObject({ status, location });
+        expect(await answerOf(await get(app, host, path)), `${host} ${path}`).toEqual(available);
+      }
+      const { app, base } = storefrontApp(storefrontModes[2][1], { ...imageInput(), rows });
+      vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'storefront-image:ip');
+      for (const path of ['favicon', 'products/missing', `products/${'a'.repeat(201)}`, `products/${'a'.repeat(2000)}/0`]) {
+        const limited = await get(app, hosts.shop, `/shop/images/${path}`);
+
+        expect(limited.status, path).toBe(429);
+        expect(Number(limited.headers.get('retry-after')), path).toBeGreaterThan(0);
+      }
+    });
+
+    it('spends no image request limit while the deployment switch is off', async () => {
+      const { app, base } = storefrontApp(storefrontModes[0][1], imageInput());
+      const claim = vi.spyOn(base.rateLimitBuckets, 'claim').mockResolvedValue(false);
+
+      expect((await get(app, hosts.shop, '/shop/images/products/poster')).status).toBe(404);
+      expect(claim).not.toHaveBeenCalled();
     });
 
     it('answers the stored dark logo from the workspace settings', async () => {

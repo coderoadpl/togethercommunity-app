@@ -254,6 +254,19 @@ const rateLimitedResponse = (error: AppError): Response => {
   });
 };
 
+export type StorefrontImageLimitDeps = Pick<
+  PublicRateLimitMiddlewareDeps,
+  'rateLimitBuckets' | 'publicRateLimitPolicies' | 'authTrustedProxyHeader' | 'clock'
+>;
+
+export const storefrontImageLimitResponse = async (c: Context, deps: StorefrontImageLimitDeps): Promise<Response | null> => {
+  const claimed = await claimRateLimitWindow({
+    scope: 'storefront-image:ip', key: trustedClientIp(c, deps.authTrustedProxyHeader) ?? UNATTRIBUTED_IP_KEY,
+    window: deps.publicRateLimitPolicies.checkoutStatusPerIp,
+  }, { buckets: deps.rateLimitBuckets, clock: deps.clock });
+  return claimed.ok ? null : rateLimitedResponse(claimed.error);
+};
+
 const isFormEncoded = (c: Context): boolean =>
   (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() === 'application/x-www-form-urlencoded';
 

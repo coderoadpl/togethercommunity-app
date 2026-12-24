@@ -311,6 +311,11 @@ The existing 30/min public-write IP budget also applies to magic links, and the
 authentication provider retains its password sign-in limits. The new budgets
 are configurable with `PUBLIC_RATE_LIMIT_SIGN_IN_PER_IP_PER_MINUTE` and
 `PUBLIC_RATE_LIMIT_SIGN_IN_PER_EMAIL_PER_10_MINUTES`.
+Image requests the built-in storefront answers itself (`GET` and `HEAD` of the paths
+in [Stored images](shop.md#stored-images)) spend `storefront-image:ip`, 600 per five
+minutes per client address; redirects and other paths under `/shop/images/` do not.
+The bucket has its own count but takes its limit from
+`PUBLIC_RATE_LIMIT_CHECKOUT_STATUS_PER_IP_PER_5_MINUTES`.
 The existing six limits are configurable
 (`PUBLIC_RATE_LIMIT_WRITES_PER_IP_PER_MINUTE`,
 `PUBLIC_RATE_LIMIT_WRITES_PER_TENANT_PER_MINUTE`,

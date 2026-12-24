@@ -1178,28 +1178,22 @@ export const sendMarketingMessages = async (
       if (!sesVerificationContextMatches(bundle, latest) || latest.settings === null) {
         return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
-      const refreshed = {
-        ...latest.settings,
+      const saved = await deps.sesSettings.updateQuotaIfSesStateMatches(tenantId.value, {
         quotaRatePerSec: quota.value.ratePerSecond,
         quotaDaily: quota.value.daily,
         quotaSentLast24Hours: quota.value.sentLast24Hours,
         quotaRefreshedAt: now,
         inSandbox: quota.value.inSandbox,
-      };
-      if (deps.sesSettings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
-        const saved = await deps.sesSettings.upsertIfSesStateMatches(tenantId.value, refreshed, {
-          source: bundle.source,
-          sesStateFingerprint: bundle.sesStateFingerprint,
-          identity: settings.identity,
-          fromAddress: settings.fromAddress,
-          configurationSet: latest.settings.configurationSet,
-          snsTopicArn: latest.settings.snsTopicArn,
-        });
-        if (saved === null) {
-          return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
-        }
-      } else {
-        await deps.sesSettings.upsert(tenantId.value, refreshed);
+      }, {
+        source: bundle.source,
+        sesStateFingerprint: bundle.sesStateFingerprint,
+        identity: settings.identity,
+        fromAddress: settings.fromAddress,
+        configurationSet: latest.settings.configurationSet,
+        snsTopicArn: latest.settings.snsTopicArn,
+      });
+      if (!saved) {
+        return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
     }
   }
@@ -1270,13 +1264,12 @@ const campaignTickExecution = async (
       reputationWindow(now),
     ));
     if (reputation.overallStatus === 'critical') {
-      await deps.campaigns.update(tenantId.value, {
-        ...campaign,
-        status: 'paused',
-        pausedReason: 'Broadcasts paused automatically: critical email reputation threshold exceeded',
-        lockedUntil: null,
-        lockedBy: null,
-      });
+      await deps.campaigns.pauseRunning(
+        tenantId.value,
+        campaign.id,
+        'Broadcasts paused automatically: critical email reputation threshold exceeded',
+        { workerId: input.workerId },
+      );
       return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
     }
   }
@@ -1288,7 +1281,7 @@ const campaignTickExecution = async (
   if (contactMode && (deps.contactAudience === undefined || campaign.audienceSnapshotId === null)) return err(validation('Contact audience snapshot is missing'));
   const maxMemberId = contactMode ? campaign.snapshotMaxContactId : campaign.snapshotMaxMemberId;
   if (maxMemberId === null && campaign.toSend === 0) {
-    await deps.campaigns.update(tenantId.value, { ...campaign, status: 'finished', finishedAt: now });
+    await deps.campaigns.finish(tenantId.value, campaign.id, { workerId: input.workerId, finishedAt: now });
     return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
   }
   if (budget === 0 || maxMemberId === null) {
@@ -1344,15 +1337,29 @@ const campaignTickExecution = async (
   const reachedEnd = (members.length < budget && lastCursor === members.at(-1)?.cursor) || members.length === 0 || lastCursor === maxMemberId;
   if (current?.status === 'running') {
     if (reachedEnd && !await deps.sends.hasPendingByCampaign(tenantId.value, campaign.id, { uncertainBefore: uncertainCutoff(deps.clock.nowIso(), policy) })) {
-      await deps.campaigns.update(tenantId.value, { ...current, status: 'finished', finishedAt: deps.clock.nowIso(), lockedBy: null, lockedUntil: null });
-    } else {
-      await deps.campaigns.update(tenantId.value, { ...current, lockedBy: null, lockedUntil: deps.clock.nowIso() });
+      await deps.campaigns.finish(tenantId.value, campaign.id, { workerId: input.workerId, finishedAt: deps.clock.nowIso() });
+    } else if (await deps.campaigns.releaseLease(tenantId.value, campaign.id, { workerId: input.workerId, lockedUntil: deps.clock.nowIso() })) {
       const scheduled = await scheduleNextTick();
       if (!scheduled.ok) return scheduled;
     }
   }
   if (dispatched.value.credentialsError !== undefined) return err(dispatched.value.credentialsError);
   return ok({ leased: true, yieldedToTransactional: transactionalPending, sent: metrics.sent, failed: metrics.failed, skipped: metrics.skipped });
+};
+
+const campaignTickReleasingStoppedLease = async (
+  tenantId: string,
+  ...[ctx, input, deps, metrics]: Parameters<typeof campaignTickExecution>
+): ReturnType<typeof campaignTickExecution> => {
+  const release = () => deps.campaigns.releaseStoppedLease(tenantId, input.campaignId, input.workerId);
+  try {
+    const result = await campaignTickExecution(ctx, input, deps, metrics);
+    await release();
+    return result;
+  } catch (cause) {
+    await Promise.allSettled([release()]);
+    throw cause;
+  }
 };
 
 export const campaignTick = async (
@@ -1402,7 +1409,7 @@ export const campaignTick = async (
   let result: Awaited<ReturnType<typeof campaignTickExecution>> | undefined;
   let thrown: unknown;
   try {
-    result = await campaignTickExecution(ctx, input, { ...deps, runId }, metrics);
+    result = await campaignTickReleasingStoppedLease(tenantId.value, ctx, input, { ...deps, runId }, metrics);
   } catch (cause) {
     thrown = cause;
   } finally {

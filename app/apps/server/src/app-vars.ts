@@ -19,5 +19,6 @@ export type AppVars = {
     noReferrer?: true;
     signupRateLimit?: AppError;
     tenantRedirectHit?: { tenantId: string; redirectId: string };
+    storefrontDocument?: { checkoutOrigin: string };
   };
 };

@@ -20,6 +20,10 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['sales-link-offer-light-mobile', 'pages-together-checkout--sales-link-offer-light-mobile'],
   ['sales-link-offer-dark-desktop', 'pages-together-checkout--sales-link-offer-dark-desktop'],
   ['sales-link-offer-dark-mobile', 'pages-together-checkout--sales-link-offer-dark-mobile'],
+  ['storefront-catalogue-light-desktop', 'pages-storefrontshell--catalogue-light-desktop'],
+  ['storefront-catalogue-dark-mobile', 'pages-storefrontshell--catalogue-dark-mobile'],
+  ['storefront-not-found-light-mobile', 'pages-storefrontshell--not-found-light-mobile'],
+  ['storefront-not-found-polish-dark-desktop', 'pages-storefrontshell--not-found-polish-dark-desktop'],
   ['sales-link-editor-light-desktop', 'saleslinks-bundle--editor-light-desktop'],
   ['sales-link-editor-light-mobile', 'saleslinks-bundle--editor-light-mobile'],
   ['sales-link-editor-dark-desktop', 'saleslinks-bundle--editor-dark-desktop'],
@@ -203,6 +207,12 @@ const fitAutosizedTextarea = async (page: Page): Promise<void> => {
   await page.waitForFunction((element) => element !== null && element.scrollHeight <= element.clientHeight, await field.elementHandle(), { timeout: 5000 });
 };
 
+const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: string): ScreenSpec => ({
+  name, auth: 'public', path: '', viewports: [viewport], minBytes: 4 * 1024, fullPage: true,
+  ready: async (page) => { await page.frameLocator('iframe').getByTestId(testId).waitFor({ timeout: 20000 }); },
+  settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; }); },
+});
+
 export const componentScreens: readonly ScreenSpec[] = [
   { name: 'meta-capi-consent', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('dialog').waitFor(visible); } },
   { name: 'meta-capi-expanded', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
@@ -219,6 +229,10 @@ export const componentScreens: readonly ScreenSpec[] = [
   { name: 'sales-link-offer-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
   { name: 'sales-link-offer-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
   { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
+  storefrontScreen('storefront-catalogue-light-desktop', 'desktop', 'storefront-catalogue-empty'),
+  storefrontScreen('storefront-catalogue-dark-mobile', 'mobile', 'storefront-catalogue-empty'),
+  storefrontScreen('storefront-not-found-light-mobile', 'mobile', 'storefront-not-found'),
+  storefrontScreen('storefront-not-found-polish-dark-desktop', 'desktop', 'storefront-not-found'),
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-light-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },
   { name: 'sales-link-editor-dark-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },

@@ -61,7 +61,7 @@ Studio shows the same assignments in **Settings → Addresses → Surfaces**
 selector whose first entry inherits: the workspace address for `main`, the
 main address for the four surfaces. Domains that are not verified, and a
 domain that a surface of the other host class already uses, are listed but
-cannot be chosen, so the card offers only what the routes above accept.
+cannot be chosen.
 
 Before saving, the card shows the resolved address of every surface today and
 after the save, and a **What will happen** list for the pending choice:
@@ -71,13 +71,26 @@ after the save, and a **What will happen** list for the pending choice:
 - signing in again and registering passkeys again when Studio or the Member
   area moves, and that Google sign-in is unavailable when either lands on a
   custom domain;
-- the new Furgonetka OAuth redirect address when Studio moves while an
-  integration slot is connected, and that the pickup-point map turns off until
+- the new Furgonetka OAuth redirect address when Studio moves while a slot of
+  the workspace's own connection is connected (a connection taken from the
+  organization keeps its redirect address on the platform base address, which
+  surfaces do not move), and that the pickup-point map turns off until
   it is registered for the new Checkout address when Checkout moves while a
   map is configured.
 
-Saving sends the changed roles one by one, clears first, and stops at the
-first refusal; a refusal is shown on the card and the pending choice stays.
+Saving sends the changed roles one by one and stops at the first refusal.
+Steps saved before a refusal stay saved: the card shows them as today's
+addresses, shows the refusal and keeps the pending choice, so saving again
+sends only the remaining steps.
+
+The server answers the surface routes, like every account route, only on an
+address that serves Studio or the Member area. The card therefore orders the
+steps so that the address in the browser keeps serving one of them until the
+last step, clearing first where that works. When no order does, for example
+when the change gives both public surfaces to the address Studio is open on,
+the card does not start the save. It says why, links an address that can save
+the whole change when one serves Studio today, and suggests changing one part
+at a time.
 Staff without `tenant:settings:write` see the assignments and the resolved
 addresses read-only. The card does not check that a new Studio address
 answers before moving there.

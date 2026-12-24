@@ -2,16 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { z } from 'zod';
 
-import { publicOfferOutputSchema } from '#core/contract/index.js';
-import { err, integrationNotConfigured, tenantSettingsSchema, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
+import { publicOfferOutputSchema, salesLinkContracts } from '#core/contract/index.js';
+import { err, integrationNotConfigured, ok, salesLinkSchema, tenantSettingsSchema, type Product, type ProductPrice, type SalesLink, type Tenant, type TenantSettings } from '#core/domain/index.js';
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
 import { storefrontDeliverySourceSchema, storefrontProductSourceSchema } from '#core/domain/storefront-product.js';
-import type { StorefrontImageDeps } from '#core/server/index.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
+import { storefrontSalesLinkSourceSchema } from '#core/domain/storefront-sales-link.js';
 import { createObjectStorageFake, fakeStorageSecrets, type FakeObjectStorage } from '#core/server/testing/object-storage-fake.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
-import { storefrontDocumentRenderer } from './storefront-documents.js';
+import { storefrontDocumentRenderer, type StorefrontDocumentDeps } from './storefront-documents.js';
 import type { StorefrontDocumentRequest } from './surface-document-guard.js';
 
 const tenant: Tenant = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
@@ -24,10 +24,10 @@ const request = (overrides: Partial<StorefrontDocumentRequest> = {}): Storefront
   settings: settings(),
   document: 'catalogue',
   cataloguePath: '/',
+  storefront: { origin: 'https://shop.example.net', cataloguePath: '/' },
   url: new URL('https://shop.example.net/'),
   host: 'shop.example.net',
   nonce: 'nonce-one',
-  storefrontOrigin: 'https://shop.example.net',
   checkoutOrigin: 'https://pay.example.net',
   memberOrigin: 'https://members.example.net',
   ...overrides,
@@ -35,13 +35,30 @@ const request = (overrides: Partial<StorefrontDocumentRequest> = {}): Storefront
 const poster: Product = {
   id: 'poster', tenantId: 't-acme', type: 'physical', slug: 'poster', title: 'Poster', description: '', coverUrl: null,
   priceCents: 4900, currency: 'EUR', visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
-  published: true, accessItems: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
+  published: true, accessItems: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z', vatRate: 23,
 };
-const offerDeps = (products: Product[], files: FakeObjectStorage = createObjectStorageFake()): StorefrontImageDeps => ({
+const posterPrice: ProductPrice = {
+  id: 'price', tenantId: 't-acme', productId: 'poster', kind: 'one_time', interval: null, active: true, amountCents: 4900, currency: 'EUR',
+  createdAt: '1998-07-12T00:00:00.000Z',
+};
+const posterLink = salesLinkSchema.parse({
+  id: 'link', tenantId: 't-acme', slug: 'bundle', title: 'Internal', heading: 'Poster offer', description: 'One poster', productIds: ['poster'], active: true,
+  revision: 1, createdAt: '1998-07-12T00:00:00.000Z', updatedAt: '1998-07-12T00:00:00.000Z',
+});
+const offerDeps = (products: Product[], files: FakeObjectStorage = createObjectStorageFake(), links: SalesLink[] = []): StorefrontDocumentDeps => ({
   courses: { list: async () => [] },
   lessons: { listPreviews: async () => [] },
-  products: { listPublishedByTenant: vi.fn(async (tenantId: string) => products.filter((candidate) => candidate.tenantId === tenantId)) },
-  prices: { listActiveByProducts: async () => [] },
+  products: {
+    listPublishedByTenant: vi.fn(async (tenantId: string) => products.filter((candidate) => candidate.tenantId === tenantId)),
+    findByIds: async (tenantId, ids) => products.filter((candidate) => candidate.tenantId === tenantId && ids.includes(candidate.id)),
+  },
+  prices: { listActiveByProducts: async (_, ids) => links.length === 0 ? [] : [posterPrice].filter(({ productId }) => ids.includes(productId)) },
+  salesLinks: {
+    list: async () => links, findById: async () => null, save: async (_, next) => ok(next), delete: async () => ok(undefined),
+    findBySlug: async (tenantId, slug) => links.find((link) => link.tenantId === tenantId && link.slug === slug) ?? null,
+  },
+  clock: { nowIso: () => '2026-12-24T12:00:00.000Z' },
+  ids: { nextId: () => 'next' },
   tenants: { findSettings: async () => null },
   storage: files.storage,
   secretResolver: fakeStorageSecrets,
@@ -57,6 +74,11 @@ const fieldPaths = (schema: z.ZodTypeAny, prefix = ''): string[] => {
     return Object.entries(shape).flatMap(([key, field]) => fieldPaths(field, `${prefix}.${key}`));
   }
   return [prefix];
+};
+
+const valuePaths = (value: unknown, prefix = ''): string[] => {
+  const fields = z.record(z.unknown()).safeParse(value);
+  return fields.success ? Object.entries(fields.data).flatMap(([key, field]) => valuePaths(field, `${prefix}.${key}`)) : [prefix];
 };
 
 describe('storefront documents', () => {
@@ -119,14 +141,55 @@ describe('storefront documents', () => {
     expect(css).not.toContain('red');
   });
 
-  it('hands a sales link on a storefront host to the Checkout origin', async () => {
-    const response = await render(request({
-      document: 'offer_page',
-      url: new URL('https://shop.example.net/offer/bundle?utm_source=mail'),
-    }));
+  it('can render only sales-link fields the public sales-link route answers', () => {
+    const offered = fieldPaths(salesLinkContracts.getPublicSalesLink.output);
+    const rendered = fieldPaths(storefrontSalesLinkSourceSchema);
+
+    expect(rendered).toEqual([
+      '.salesLink.slug', '.salesLink.heading', '.salesLink.description', '.salesLink.coverUrl', '.descriptionHtml',
+      '.lines[].productId', '.lines[].coverUrl', '.lines[].maxQuantity',
+      '.lines[].variants[].productId', '.lines[].variants[].soldOut', '.currency', '.totalCents', '.soldOut',
+    ]);
+    expect(rendered.filter((path) => !offered.includes(path))).toEqual([]);
+  });
+
+  const renderOffer = (pathAndQuery: string, products = [poster]) =>
+    storefrontDocumentRenderer(offerDeps(products, createObjectStorageFake(), [posterLink]))(
+      request({ document: 'offer_page', url: new URL(`https://shop.example.net${pathAndQuery}`) }),
+    );
+
+  it('answers a sales link by its decoded slug and names its plain address', async () => {
+    const response = await renderOffer('/offer/b%75ndle?currency=EUR&return=https%3A%2F%2Fexample.org');
+    const html = await response.text();
+    const page = 'https://shop.example.net/offer/bundle';
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(html).toContain('Poster offer');
+    expect(html).toContain(`<link rel="canonical" href="${page}">`);
+    expect(html).toContain(`href="https://pay.example.net/offer/bundle?currency=EUR&amp;return=${encodeURIComponent(`${page}?currency=EUR`)}"`);
+    expect(html).not.toContain('example.org');
+    expect(html).not.toContain('Internal');
+  });
+
+  it.each([
+    '/offer/', '/offer/bundle/extra', '/offer/bundle%2Fextra', '/offer/%E0%A4%A', '/offer/unknown',
+    '/offer/bundle?currency=USD', '/offer/bundle?currency=x', '/offer/bundle?currency=EUR&currency=EUR',
+  ])(
+    'answers the not-found page for %s',
+    async (path) => {
+      const response = await renderOffer(path);
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain(storefrontCopyEn.notFoundMessage);
+    },
+  );
+
+  it.each(['status=success', 'status=cancelled&checkout=together'])('hands the checkout return %s to the Checkout origin', async (query) => {
+    const response = await renderOffer(`/offer/bundle?${query}`);
 
     expect(response.status).toBe(302);
-    expect(response.headers.get('location')).toBe('https://pay.example.net/offer/bundle?utm_source=mail');
+    expect(response.headers.get('location')).toBe(`https://pay.example.net/offer/bundle?${query}`);
   });
 
   it('links the member area origin from the catalogue of a workspace without products', async () => {
@@ -151,9 +214,9 @@ describe('storefront documents', () => {
   });
 
   it('answers a failed offer read with the error status and no page', async () => {
-    const deps: StorefrontImageDeps = {
+    const deps: StorefrontDocumentDeps = {
       ...offerDeps([poster]),
-      products: { listPublishedByTenant: async () => [Object.assign({ ...poster }, { title: null })] },
+      products: { findByIds: async () => [], listPublishedByTenant: async () => [Object.assign({ ...poster }, { title: null })] },
     };
     const response = await storefrontDocumentRenderer(deps)(request());
 
@@ -177,6 +240,26 @@ describe('storefront documents', () => {
     });
   };
   const posterReturn = 'return=https%3A%2F%2Fshop.example.net%2Fp%2Fposter';
+
+  it('puts only the documented fields of the public offer into the structured data of a product page', async () => {
+    const response = await storefrontDocumentRenderer({
+      ...offerDeps([{ ...poster, legacyId: 'private-legacy', description: '<p>Heavy paper</p>', coverUrl: '/cover.png' }]),
+      prices: { listActiveByProducts: async () => [{
+        id: 'private-price', tenantId: 't-acme', productId: poster.id, kind: 'recurring', interval: 'month', active: true, amountCents: 900, currency: 'EUR',
+        createdAt: '1998-07-12T00:00:00.000Z',
+      }] },
+    })(productRequest('/p/poster'));
+    const html = await response.text();
+    const block = /<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/su.exec(html)?.[1] ?? 'null';
+
+    expect(valuePaths(JSON.parse(block)).toSorted()).toEqual([
+      '.@context', '.@type', '.description', '.image', '.name',
+      '.offers.@type', '.offers.availability', '.offers.price', '.offers.priceCurrency', '.offers.priceSpecification.@type',
+      '.offers.priceSpecification.billingIncrement', '.offers.priceSpecification.price', '.offers.priceSpecification.priceCurrency',
+      '.offers.priceSpecification.unitCode', '.offers.url', '.url',
+    ]);
+    expect(html).not.toMatch(/private/iu);
+  });
 
   it('answers the product page uncached and an unknown slug with the not-found page', async () => {
     const found = await render(productRequest('/p/poster'));
@@ -326,7 +409,7 @@ describe('storefront documents', () => {
   });
 
   it('answers the not-found page for a workspace without file storage', async () => {
-    const deps: StorefrontImageDeps = {
+    const deps: StorefrontDocumentDeps = {
       ...offerDeps([storedCover], filesWith({ [coverKey]: png })),
       secretResolver: { resolve: async () => err(integrationNotConfigured('Storage is not configured')) },
     };

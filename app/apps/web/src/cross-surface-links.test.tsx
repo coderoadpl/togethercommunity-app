@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from '#core/domain/surface-domain.js';
+import { surfacePathOwner } from '#core/domain/surface-path.js';
 
 import { createAppRouter } from './app-router.js';
 
@@ -106,7 +107,8 @@ const crossSurfaceTransitions = (
     for (const file of routing.renderedFiles) {
       for (const target of inAppTargets(sources[file] ?? '')) {
         const ownedByAnotherSurface = everyHostRoutes.some((route) => route.test(target)) && !routing.routes.some((route) => route.test(target));
-        if (ownedByAnotherSurface) offenders.add(`${file} → ${target} (host serving ${surfaces.join(', ') || 'no surface'})`);
+        const renderedByTheServer = surfacePathOwner(target) === 'storefront';
+        if (ownedByAnotherSurface || renderedByTheServer) offenders.add(`${file} → ${target} (host serving ${surfaces.join(', ') || 'no surface'})`);
       }
     }
   }
@@ -140,6 +142,20 @@ describe('cross-surface links', () => {
     expect(crossSurfaceTransitions(sources, everyHostRoutes, hosts)).toContain(
       './features/member/StartPage.tsx → /panel/products (host serving member)',
     );
+  });
+
+  it.each([
+    { target: "'/shop'", reported: '/shop' },
+    { target: '`/p/${encodeURIComponent(product.slug)}`', reported: '/p/sample' },
+  ])('reports an in-app transition from the home offer section to the storefront path $reported on every host', async ({ target, reported }) => {
+    const { hosts, everyHostRoutes } = await appHosts();
+    const section = './features/member/AnonOfferSection.tsx';
+    const sources = { ...SOURCES, [section]: `${SOURCES[section] ?? ''}\nconst Offender = () => <Link to={${target}}>Shop</Link>;` };
+
+    const reports = crossSurfaceTransitions(sources, everyHostRoutes, hosts);
+
+    expect(reports).toContain(`${section} → ${reported} (host serving member)`);
+    expect(reports).toContain(`${section} → ${reported} (host serving studio, member, storefront, checkout)`);
   });
 
   it('reads string, template and object targets and the imports that reach them', () => {

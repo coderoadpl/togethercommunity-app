@@ -4,6 +4,7 @@ import { loadOidcSigningKeys, type OidcSigning } from '#adapters/auth/oauth2-sig
 import { publicDomainIpv4 } from '#adapters/domains/dns-public-address.js';
 import {
   canonicalPublicDnsHost,
+  DEPLOYMENT_EXPOSURES,
   isProductionEnvironment,
   pushDeviceBundleIdSchema,
   shopManagementKeysSwitchSchema,
@@ -119,6 +120,8 @@ export const envSchema = z
     VERCEL_URL: optionalNonEmptyString,
     VERCEL_BRANCH_URL: optionalNonEmptyString,
     AUTH_TRUSTED_PROXY_HEADER: optionalHeaderName,
+    DEPLOYMENT_EXPOSURE: z.enum(DEPLOYMENT_EXPOSURES).default('private'),
+    INTERNAL_ROUTES: z.enum(['any-source', 'unproxied-only']).default('any-source'),
     TENANT_CREATION: z.enum(['open', 'closed']).default('open'),
     SHOP_MANAGEMENT_KEYS: shopManagementKeysSwitchSchema.default('enabled'),
     SIGN_IN_CLIENT_HOSTS: signInClientHostsSchema,
@@ -238,6 +241,14 @@ export const envSchema = z
     WEB_DIST_DIR: z.string().default('dist/web'),
   })
   .superRefine((env, ctx) => {
+    if (env.INTERNAL_ROUTES === 'unproxied-only'
+      && (env.AUTH_TRUSTED_PROXY_HEADER === undefined || env.AUTH_TRUSTED_PROXY_HEADER === 'direct')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['INTERNAL_ROUTES'],
+        message: 'INTERNAL_ROUTES=unproxied-only needs AUTH_TRUSTED_PROXY_HEADER to name the header the proxy sets',
+      });
+    }
     if (env.DOMAIN_PROVISIONER === 'dns') {
       for (const setting of VERCEL_PROVISIONING_SETTINGS) {
         if (env[setting] !== undefined) {

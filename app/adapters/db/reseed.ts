@@ -1,3 +1,5 @@
+import { parseDeploymentExposure } from '#core/domain/index.js';
+
 import { createDb } from './client.js';
 import { reseedMarkers } from './reseed-guard.js';
 import { runReseed } from './reseed-run.js';
@@ -10,6 +12,7 @@ const connectionString =
 const summary = await runReseed(
   createDb('node-postgres', connectionString),
   reseedMarkers({ ...process.env, DATABASE_URL: connectionString }),
+  parseDeploymentExposure(process.env['DEPLOYMENT_EXPOSURE']),
 );
 
 console.log(`Demo tenants wiped (${summary.demoTenantIds.join(', ')}):`);

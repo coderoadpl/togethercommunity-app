@@ -479,7 +479,7 @@ export const runStorefrontCompare = async (input: {
     const rows = await mapInParallel(entries, client.limits.parallelPaths, async ({ path, side }) =>
       rowOf(path, await side(), sideOf(await requestPath(client, second, path), fingerprint)));
     if (json) input.write(JSON.stringify({ format: 'storefront-compare/1', first, second, skipped, rows }, null, 2));
-    else formatTable(rows).forEach(input.write);
+    else input.write(formatTable(rows).join('\n'));
     (json ? input.writeError : input.write)(formatSummary(rows, skipped));
     return exitStatus(rows);
   } catch (error) {

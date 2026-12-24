@@ -65,10 +65,32 @@ at all.
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
 - Domain verification: `TenantDomainRepository.markVerified` takes the
-  workspace surface lock, then commits the compare-and-set verification
-  update, the winner's `domain_verified` event and, when the domain is the
-  workspace's first verified custom domain and no `main` assignment exists,
-  the `main` assignment with its event in one transaction.
+  workspace surface lock, then the claim's row lock with `FOR UPDATE`, and
+  commits the compare-and-set verification update, the winner's
+  `domain_verified` event and, when the domain is the workspace's first
+  verified custom domain and no `main` assignment exists, the `main`
+  assignment with its event in one transaction. The update runs as a separate
+  statement after both locks and refuses a claim whose expiry deadline has
+  passed, counting the time the transaction waited for them.
+- Domain claims: `TenantDomainRepository.insert` commits the deletion of an
+  expired claim of the same name in any workspace, that claim's
+  `domain_expired` event and the new row together. It takes no explicit lock;
+  the unique index on the name settles concurrent adds.
+  `TenantDomainRepository.expirePending` selects a batch of expired claims
+  with `FOR UPDATE SKIP LOCKED` and commits their deletion with one
+  `domain_expired` event each. `TenantDomainRepository.expire` deletes one
+  claim only while it is still expired and commits its `domain_expired` event
+  with it; it takes no lock before the delete. The scheduled detach row-locks
+  the claim with `FOR UPDATE SKIP LOCKED` earlier in the same host-lock
+  transaction.
+- Domain host lock: `TenantDomainRepository.withHostLock` takes a
+  transaction-scoped advisory lock on the host name with a bounded wait and
+  holds it while the given work runs, including the hosting provider's attach
+  or detach call. Every write made through the repository it passes to the
+  work commits when the work returns and rolls back when it throws; the
+  provider call is not rolled back. Add and removal use it in Vercel and
+  manual mode, the scheduled detach in Vercel mode; DNS mode takes no host
+  lock.
 - Surface assignments: `SurfaceAssignmentRepository.replace` and
   `SurfaceAssignmentRepository.assign` read the current assignments, validate
   the result and commit its projection changes and append-only events under

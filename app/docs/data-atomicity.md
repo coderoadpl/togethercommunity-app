@@ -308,9 +308,12 @@ transaction's level.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
   starts, schedules, pauses, resumes and cancels a campaign and returns it to
   draft, writes only the columns it changes, and only while the status, the
-  send time, the audience version and the run number are the ones that were
-  read. A resume that read a pause of an earlier run therefore does not lift
-  the automatic pause of the next one. Scheduling also needs the product filter
+  send time, the audience version and the run number are the ones that the
+  server read while handling the same request or tick. A resume whose request
+  read a pause of an earlier run therefore does not lift the automatic pause of
+  the next one. What a page showed before the request is not compared: a
+  request from a page that is out of date acts on the run that is current when
+  the server reads it. Scheduling also needs the product filter
   and the consent definition that were read, because the recipient snapshot was
   taken for them; other changes ignore an edit of these two.
   `updateContent` needs a status that allows the edit, and `deleteDraft` a

@@ -146,14 +146,17 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   `campaigns`; null counts as zero. The previous release does not read it and
   its writes leave it unchanged, so a campaign that a server of the previous
   release resumes during a rolling deploy or after a rollback keeps its number,
-  an answer to a send of its earlier run can still pause it, and a late staff
-  change that read its earlier run is not refused for the run. Servers and
+  an answer to a send of its earlier run can still pause it, and a staff change
+  whose request read its earlier run is not refused for the run. Servers and
   workers of the previous release also still write the start of a campaign, a
   staff change, an automatic pause and the end of a tick as the whole campaign
   record they read, without a condition on the status, the run or the lease, so
   until they are replaced such a write can overwrite a status, an edit or a
-  lease that changed in between. The column marks the campaign runs
-  described in [Data atomicity](data-atomicity.md).
+  lease that changed in between. A server of the previous release also deletes a
+  campaign that it read as a draft by workspace and id only, so until it is
+  replaced such a deletion can remove a campaign that was scheduled or started
+  in between. The column marks the campaign runs described in
+  [Data atomicity](data-atomicity.md).
 
 ## Older-release rollback for fixed product prices
 

@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { Page } from 'playwright-core';
 import { z } from 'zod';
-import { storyInteractionWaitMs, storyPlayOutcomeSchema } from '../.storybook/story-play.js';
+import { storyInteractionWaitMs, storyPlayOutcomeSchema } from './story-play-outcome.js';
 
 const fixtureDiagnosticsSchema = z.array(z.string());
 const missingCallPrefix = 'Missing fixture call ';

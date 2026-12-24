@@ -36,7 +36,8 @@ import { configure } from 'storybook/test';
 import { preloadMarkdownEditor } from '../apps/web/src/components/ui/MarkdownEditor.js';
 import { LanguageProvider, preloadDictionaries } from '../apps/web/src/i18n/index.js';
 import { createThemeForMode, MODES, type ThemeMode } from '../apps/web/src/theme.js';
-import { recordStoryPlayOutcome, storyInteractionWaitMs } from './story-play.js';
+import { storyInteractionWaitMs } from '../scripts/story-play-outcome.js';
+import { recordStoryPlayOutcome } from './story-play.js';
 
 configure({ asyncUtilTimeout: storyInteractionWaitMs });
 recordStoryPlayOutcome(addons.getChannel(), document.documentElement.dataset);

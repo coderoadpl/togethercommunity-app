@@ -277,7 +277,7 @@ console and leaves the story as the interaction left it. The page raises no
 error, so the capture has to ask for the outcome.
 
 `.storybook/preview.tsx` sets how long an interaction waits for its element:
-`storyInteractionWaitMs` in `.storybook/story-play.ts`, 20 seconds. It replaces
+`storyInteractionWaitMs` in `scripts/story-play-outcome.ts`, 20 seconds. It replaces
 the testing library's default of one second for every `findBy*` query and
 `waitFor` call in every story, and equals the 20 seconds a screen's readiness
 condition has to become visible. A `timeout` passed to a single call in a story

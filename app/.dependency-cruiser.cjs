@@ -68,6 +68,12 @@ module.exports = {
       from: { path: '^scripts/(story-clock|visual-request-policy)\\.ts$' },
       to: { pathNot: '^(core/(client|contract)/|scripts/(story-clock|visual-request-policy)\\.ts$)' },
     },
+    {
+      name: 'story-play-outcome-only-zod',
+      severity: 'error',
+      from: { path: '^scripts/story-play-outcome\\.ts$' },
+      to: { pathNot: 'node_modules/zod(/|$)' },
+    },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
     {
       name: 'core-domain-depends-on-nothing',

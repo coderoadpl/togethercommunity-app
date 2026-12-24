@@ -1,8 +1,6 @@
-import { EventEmitter } from 'node:events';
-import { PLAY_FUNCTION_THREW_EXCEPTION, STORY_FINISHED } from 'storybook/internal/core-events';
 import { describe, expect, it, vi } from 'vitest';
 
-import { recordStoryPlayOutcome } from '../.storybook/story-play.js';
+import type { StoryPlayOutcome } from './story-play-outcome.js';
 import { captureDiagnosticFields, requireSuccessfulPlay } from './storybook-capture-diagnostics.js';
 
 describe('Storybook capture diagnostics', () => {
@@ -64,28 +62,19 @@ describe('Storybook capture diagnostics', () => {
 describe('Storybook play outcome', () => {
   const storyId = 'panel-storage-wizard-connection--shadcn--desktop';
 
-  const recordedPage = (emitEvents: (events: EventEmitter) => void) => {
-    const events = new EventEmitter();
-    const dataset: Record<string, string | undefined> = {};
-    recordStoryPlayOutcome(events, dataset);
-    emitEvents(events);
-    const waitForFunction = vi.fn().mockResolvedValue({ jsonValue: () => Promise.resolve(dataset['storyPlay']) });
-    return { waitForFunction };
-  };
-
-  it('accepts a story that finished without a play error', async () => {
-    const page = recordedPage((events) => events.emit(STORY_FINISHED, { storyId, status: 'success', reporters: [] }));
-
-    await expect(requireSuccessfulPlay(page, storyId)).resolves.toBeUndefined();
+  const pageWithOutcome = (outcome: StoryPlayOutcome) => ({
+    waitForFunction: vi.fn().mockResolvedValue({ jsonValue: () => Promise.resolve(JSON.stringify(outcome)) }),
   });
 
-  it('names the story and the error when play threw, even though the story finished afterwards', async () => {
-    const page = recordedPage((events) => {
-      events.emit(PLAY_FUNCTION_THREW_EXCEPTION, {
-        name: 'TestingLibraryElementError',
-        message: 'Unable to find an element by: [data-testid="storage-provider-minio"]\n\nIgnored nodes: comments, script, style\n<body>\n  <div />\n</body>',
-      });
-      events.emit(STORY_FINISHED, { storyId, status: 'success', reporters: [] });
+  it('accepts a story that finished without a play error', async () => {
+    await expect(requireSuccessfulPlay(pageWithOutcome({ status: 'finished' }), storyId)).resolves.toBeUndefined();
+  });
+
+  it('names the story and the error when play threw', async () => {
+    const page = pageWithOutcome({
+      status: 'failed',
+      name: 'TestingLibraryElementError',
+      message: 'Unable to find an element by: [data-testid="storage-provider-minio"]\n\nIgnored nodes: comments, script, style\n<body>\n  <div />\n</body>',
     });
 
     await expect(requireSuccessfulPlay(page, storyId)).rejects.toThrow(new Error(
@@ -94,10 +83,11 @@ describe('Storybook play outcome', () => {
   });
 
   it('logs a multi-line assertion error as one bounded line without terminal colours', async () => {
-    const page = recordedPage((events) => events.emit(PLAY_FUNCTION_THREW_EXCEPTION, {
+    const page = pageWithOutcome({
+      status: 'failed',
       name: 'Error',
       message: `\u001b[2mexpect(\u001b[22melement\u001b[2m).toBeVisible()\u001b[22m\n\nReceived element is not visible:\n  ${'x'.repeat(1000)}`,
-    }));
+    });
 
     const failure = await requireSuccessfulPlay(page, storyId).catch((error: unknown) => String(error));
 

@@ -22,17 +22,13 @@ and an owner's session (`login --email <email> --password <password>`, see
 
 ## What cannot be done yet
 
-Read this before you plan a date. These parts of the PRD's steps have no
-counterpart in the application today:
+Read this before you plan a date. The application has no way to do this today:
 
 | Missing | Consequence |
 |---|---|
-| The cart `/cart`: it answers `404` ([Shop](shop.md#built-in-storefront)) | "A test-mode purchase from the built-in cart" is not possible. A buyer pays for one product at a time, with **Buy now** on its page `/p/<slug>`, or for a [sales link](shop.md#sales-link-page) |
-| A price that the comparison script can read on every built-in page | Where a page states none in its head tags or structured data, the price is `could not compare`; compare it by eye. [Step 3](#step-3-compare) shows how to find out |
+| Moving a filled cart from one address to another | A buyer who has products in a cart starts again with an empty one when the address moves. See [The cart during the move](#the-cart-during-the-move) |
+| A price that the comparison script can read on a [sales-link page](shop.md#sales-link-page) | The price is `could not compare`; compare it by eye. A built-in product page states its price in [structured data](shop.md#search-engines-and-link-previews) |
 | CLI commands to add, check or remove a custom domain: `domain show` only reads | Step 1 and its rollback are done in Studio |
-
-**Do not carry out step 5 for a live shop that sells from a cart until your
-release has one.** Steps 1–4 can be rehearsed on a workspace that does not sell.
 
 ## The order Together enforces
 
@@ -47,6 +43,44 @@ and saves nothing of the refused command:
 
 A workspace that already had both when this rule arrived keeps them. The
 prerequisites say what to do with it.
+
+## The cart during the move
+
+The [built-in cart](shop.md#cart) lives in the buyer's browser, in the storage of the
+one address where it was filled. The server keeps no copy, and the cart does not move
+with the shop address. What `/cart` answers:
+
+| When | Main address | Shop address |
+|---|---|---|
+| Before step 2 | `404` | the external storefront |
+| After step 2, until step 4 | `200`, the built-in cart | the external storefront |
+| From step 4 until step 5, and after step 7 | `302` to `/cart` on the shop address, with the query | the external storefront |
+| From step 5 on | `302` to `/cart` on the shop address, with the query | `200`, the built-in cart |
+
+- An alias domain and the platform subdomain that serve the storefront next to the main
+  address answer like it, and each keeps a cart of its own. A buyer who pays from such
+  a cart returns to `/cart` on the main address with a `host` parameter. While the named
+  address still serves the storefront, the answer is `302` to `/cart` there; from step 4
+  on the parameter is ignored.
+- A redirect row for `/cart` that an older release stored answers before all of this, on
+  every address that reaches Together. Look for it in `redirect list` and delete it
+  before step 2.
+
+What a buyer with a filled cart sees:
+
+| Cart | When the address moves | A checkout opened before the move and paid after it |
+|---|---|---|
+| Of the external storefront | It works until step 5. After it `/cart` on the shop address is the built-in cart, which does not take over the products | The buyer returns to the address the external storefront gave, which Together now answers. It needs a built-in page or a redirect row. On `/cart` an empty built-in cart opens and says nothing about the purchase |
+| Built-in, filled on the main address after step 2 | From step 4 on it is not shown, because `/cart` there leads to the shop address. It stays in that browser and shows again if step 4 is undone | **Back to shop** is offered only while the main address is accepted as a return address: it also serves the checkout, or it is listed. It leads to `/cart` on the shop address: the external storefront until step 5, the built-in cart of that address after it. The paid products stay in the cart on the main address |
+| Built-in, filled on the shop address after step 5 | After step 7 the external storefront answers `/cart`. The built-in cart stays in that browser and shows again if step 5 is repeated | The buyer returns to `/cart?handoff=…` on the external storefront, which may not know the parameters. The built-in cart keeps the paid products |
+
+The purchase itself is not affected in any of these cases. The full rules are in
+[Shop](shop.md#cart), under "When the Storefront moves during the checkout". Carry out
+steps 5 and 7 when few buyers are in the shop.
+
+On the shop address both storefronts use the same browser storage. The built-in cart
+uses the entries `storefront-cart` and `storefront-cart-handoff`. An external
+storefront that uses one of these names can lose what it keeps there after step 5.
 
 ## Prerequisites
 
@@ -100,6 +134,10 @@ prerequisites say what to do with it.
   address](custom-domains.md#canonical-address), the earliest verified custom
   domain, whatever the surfaces say. Between steps 1 and 5 that would be the
   external storefront, and the provider's events would not reach Together.
+- **Products are ready for the cart**, if the shop sells from one. The page of a product
+  offers **Add to cart** only when the product has a one-time price and a VAT rate, its
+  own or the workspace's default, and is neither personalised nor a membership
+  ([Shop](shop.md#cart)). Any other product has only **Buy now**.
 - **A list of recorded addresses** of the external storefront: its sitemap, plus
   addresses from campaigns, printed codes, search results and access logs, and the
   pages it sends buyers back to after a purchase. A sitemap alone misses old links.
@@ -220,12 +258,14 @@ pnpm --silent run cli --api-url https://main.example.com --tenant acme --json pu
 `tenant settings` prints `storefront: built-in`. `checkoutReturnOrigins` in the
 second answer contains `https://shop.example.com`. `https://main.example.com/shop`
 shows the catalogue, and a product in it opens at
-`https://main.example.com/p/<slug>`. If that page answers `404`, your release has no
-product pages yet: do not go on to step 5. The shop address still shows the external
-storefront, and a purchase started there through a checkout request or a
+`https://main.example.com/p/<slug>`. **Add to cart** there puts the product in the cart
+at `https://main.example.com/cart`. If one of these pages answers `404`, do not go on:
+the built-in storefront is not on, or your release is older than this runbook. The shop
+address still shows the external storefront, and a purchase started there through a checkout request or a
 `/checkout/…` link still returns to it.
 
-Until step 4 the workspace's own pages link to the shop on the main address.
+Until step 4 the workspace's own pages link to the shop on the main address. A cart that
+a buyer fills there [is not shown after step 4](#the-cart-during-the-move).
 
 **Which return addresses on the shop address are accepted:**
 
@@ -308,8 +348,7 @@ leaves the origin as no answer.
    pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --paths paths.txt --json > before.json
    ```
 
-5. Make a [test purchase](#test-purchase) of a product through `/offer/<slug>` or
-   `/checkout/<product>` on the main address.
+5. Make a [test purchase from the built-in cart](#test-purchase) on the main address.
 
 **What to know about redirects:**
 
@@ -318,8 +357,10 @@ leaves the origin as no answer.
 - No row can be stored for `/` or under the [roots the platform
   serves](custom-domains.md#managing-redirects), `shop`, `p` and `cart` among them.
   The CLI answers `The platform serves "/cart" itself`. An old address there that
-  is not a built-in page answers `404` after the switch. An old `/p/<slug>` answers
-  only when a published product has that slug, and it may be another product.
+  is not a built-in page answers `404` after the switch, a path below `/cart`
+  included. An old `/p/<slug>` answers only when a published product has that slug, and
+  it may be another product. An old `/cart` counts as answered, but it opens the built-in
+  cart: a link that filled the external cart through its query no longer does.
   **List every such address and have the owner accept the list before step 5.**
 - On an edge that forwards only a fixed list of prefixes, a row answers ordinary
   browser requests [only under a forwarded
@@ -350,11 +391,10 @@ product or price: 2 differ, 3 could not be compared
 
 - For each `differs`, open both addresses and decide whether it is the same
   product. A catalogue instead of a product page also shows up here.
-- For each `could not compare`, check by eye. To see whether your release's
-  product pages state a product and a price where the script reads them, run
-  `curl -s https://main.example.com/p/bundle | grep -c 'application/ld+json'`. With
-  `0`, expect `could not compare` for every price, and for the product as well when
-  the page has no `og:title`.
+- For each `could not compare`, check by eye. A built-in product page states its product
+  and price where the script reads them, so there the missing value is on the external
+  page. A built-in sales-link page states a title and no price: expect
+  `could not compare` for the price of every sales link.
 - The row `/` says nothing about the shop's first page: on the main address `/` is the
   workspace's home, and the catalogue is at `/shop`. Check `/` on the shop address
   after step 5.
@@ -387,8 +427,9 @@ while a row is unexplained.
 [refused](#the-order-together-enforces). `before.json` is saved, the owner accepted
 the list of lost addresses, and the operator is ready for step 5. From here until
 step 5 the main address redirects `/shop`, `/p/…` and `/cart` to the shop address,
-where the external storefront still answers and may not know `/p/<slug>`. Keep this
-window short.
+where the external storefront still answers. It may not know `/p/<slug>`, and its
+`/cart`, if it has one, does not show [a cart filled on the main
+address](#the-cart-during-the-move). Keep this window short.
 
 **Action:**
 
@@ -416,18 +457,21 @@ Operator: ask the application directly, behind the edge, for the shop address. T
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/products/bundle
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/p/bundle
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/cart
 ```
 
-The first answers `200`, the second `302` to the row's destination, the third `200`.
+The first answers `200`, the second `302` to the row's destination, the third and the
+fourth `200`.
 The command prints the destination as a full address on the upstream:
 
 ```text
 200
 302 http://app:48730/p/bundle
 200
+200
 ```
 
-Do not go on to step 5 without all three. The `Host` header is what selects the
+Do not go on to step 5 without all four. The `Host` header is what selects the
 workspace: a request that names it only with `x-tenant` gets `404` from every shop
 page and proves nothing.
 
@@ -437,7 +481,8 @@ page and proves nothing.
 pnpm --silent run cli --api-url https://main.example.com --tenant acme tenant surfaces clear storefront
 ```
 
-`https://main.example.com/shop` shows the catalogue again. The mode is still
+`https://main.example.com/shop` shows the catalogue again, and `/cart` there shows what a
+buyer's browser kept from before step 4, also products paid for since. The mode is still
 `builtin`, so the shop address is again accepted as a return address only because it
 is listed, and `/offer/<slug>?return=` ignores it until step 2 is undone as well.
 
@@ -449,7 +494,8 @@ step needs it there. Do not stop the external storefront.
 **Who:** the operator.
 
 **Before:** every check of step 4 passed, the current edge configuration is saved,
-and the owner is available for step 6.
+and the owner is available for step 6. From this step on buyers of the external
+storefront [no longer see its cart](#the-cart-during-the-move).
 
 **Action:** change the edge so that `shop.example.com` reaches Together instead of
 the external storefront, and apply it with a reload. In the terms of the
@@ -511,9 +557,11 @@ route from your saved configuration.
    leads to the same product and the parameter is still in the address.
 5. On the shop address open a product from the catalogue and press **Buy now**, then
    open a sales-link page and press **Buy**. Each time confirm that the checkout
-   opens on the Checkout address with the right product, quantity and price. Then make
-   the [test purchase](#test-purchase).
-6. `redirect list --search /products` shows hits on the rows that visitors use.
+   opens on the Checkout address with the right product, quantity and price.
+6. Make the [test purchase from the built-in cart](#test-purchase) on the shop address,
+   with two products. **Back to shop** opens `https://shop.example.com/cart`, which says
+   that the payment is complete, and the cart is empty.
+7. `redirect list --search /products` shows hits on the rows that visitors use.
 
 **Rollback of this step:** the step only reads, apart from the test order. If a
 check fails and the cause is not a single missing redirect that you can add at
@@ -533,7 +581,9 @@ public HTTP, and reload the edge. Nothing in Together has to change for the shop
 work again: the external storefront is served at once, and the checkout still
 accepts the shop address as a return origin. A buyer who opened the checkout with
 **Buy now** before the rollback is sent back to `/p/<slug>` on the shop address, which
-the external storefront may not know; the purchase itself is not affected.
+the external storefront may not know. One who opened it from the built-in cart is sent
+back to `/cart` there, and [the built-in cart keeps the paid
+products](#the-cart-during-the-move). The purchase itself is not affected.
 
 **Check:** the shop address shows the external storefront, and the comparison
 finds nothing changed against the saved result:
@@ -599,20 +649,30 @@ redirect that a browser has cached stays there.
 ## Test purchase
 
 The purchase runs in the payment sandbox and is assigned to your staff account
-([Payments](payments.md#test-mode-for-staff)). Which way to use depends on the
-workspace's addresses:
+([Payments](payments.md#test-mode-for-staff)). Start it from the built-in cart, so that
+it also proves the way from the shop to the checkout and back:
 
-- **Checkout on another host than Studio:** open the product in Studio and press
-  **Open a test purchase**. The link works once, for 10 minutes.
-- **Checkout and Studio on one host:** open the product's checkout there as an
-  owner or admin and turn on **Stripe test mode**.
+1. Only if Checkout is on another host than Studio: open the product in Studio, press
+   **Open a test purchase** and leave the page that opens without paying. The link works
+   once, for 10 minutes. It turns on test mode for this workspace's checkout in this
+   browser, for one hour or until the next test payment starts, so repeat this point
+   before every test purchase.
+2. In the same browser open the product on the shop, press **Add to cart**, open the cart
+   and press **Go to checkout** with a normal click. A link opened from the browser's
+   context menu leaves the cart filled after the payment.
+3. Only if Checkout and Studio share a host: be signed in there as an owner or admin and
+   turn on **Stripe test mode** on the checkout page.
+4. Go to the payment. **Before you pay, make sure that Stripe's page is marked as a test
+   page.** After point 1 the cart's checkout page itself can show no sign of test mode.
+   Pay with a Stripe test card.
+5. Wait for the paid page and press **Back to shop**. Do not open the cart in another
+   tab before that: every visit to it makes the return keep the products.
 
-Pay with a Stripe test card. Then check the order, which Studio marks **TEST**:
+A product that the cart does not take is tested from its own checkout page, in the same
+two ways. Then check the order, which Studio marks **TEST**:
 
 ```sh
 pnpm --silent run cli --api-url https://main.example.com --tenant acme orders list --mode test
 ```
 
-The purchase does not go through the external storefront or a built-in cart. It
-proves the checkout, the payment and the order; the way from the shop page to the
-checkout is checked separately in step 6.
+The purchase does not go through the external storefront.

@@ -32,8 +32,9 @@ import {
   toChangeProposalOwnerView,
   type ChangeProposal,
 } from './change-proposal.js';
-import { accessItemIds, changeProposalAccessChange } from './change-proposal-inputs.js';
+import { accessItemIds, CHANGE_PROPOSAL_INPUT_SCHEMAS, changeProposalAccessChange } from './change-proposal-inputs.js';
 import { changeProposalCourseReview, courseCreateProposalInputSchema, courseUpdateProposalInputSchema } from './course-proposal.js';
+import { updateTenantSettingsInputSchema } from './tenant.js';
 
 const CREATED = '2026-01-01T00:00:00.000Z';
 const NOW = '2026-01-02T00:00:00.000Z';
@@ -142,6 +143,16 @@ describe('change proposal operations', () => {
   it('rejects an operation outside the release', () => {
     expect(changeProposalOperationSchema.safeParse('settings.secret.update').success).toBe(false);
     expect(changeProposalOperationSchema.safeParse('image.upload').success).toBe(false);
+  });
+});
+
+describe('settings proposal input', () => {
+  it('leaves out storefront, because approval saves settings inside its own transaction where the storefront and domain check cannot choose read committed', () => {
+    const input = { storefront: { mode: 'external', externalOrigin: null } };
+
+    expect(updateTenantSettingsInputSchema.safeParse(input).success).toBe(true);
+    expect(CHANGE_PROPOSAL_INPUT_SCHEMAS['settings.update'].safeParse(input).error?.issues)
+      .toContainEqual(expect.objectContaining({ code: 'unrecognized_keys', keys: ['storefront'] }));
   });
 });
 

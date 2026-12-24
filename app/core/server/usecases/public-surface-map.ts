@@ -1,6 +1,6 @@
 import { surfaceHostClass, surfaceKeySchema, type PublicSurfaceMap, type SurfaceKey } from '#core/domain/surface-domain.js';
 
-import { resolveSurfaceOrigin, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
+import { resolveSurfaceOrigin, studioRecoveryOf, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantUrl } from '../tenant-url.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
 
@@ -22,8 +22,9 @@ export const getPublicSurfaceMap = async (
 ): Promise<PublicSurfaceMap> => {
   const { tenant } = resolved;
   const origin = (surface: SurfaceKey) => resolveSurfaceOrigin(tenant, surface, deps);
-  const [surfaces, studio, member, storefront, checkout] = await Promise.all([
+  const [surfaces, recovery, studio, member, storefront, checkout] = await Promise.all([
     hostSurfaces(resolved, deps),
+    studioRecoveryOf(tenant, requestedSurfaceHost(resolved, deps), deps),
     origin('studio'),
     origin('member'),
     origin('storefront'),
@@ -34,5 +35,6 @@ export const getPublicSurfaceMap = async (
     origins: surfaceHostClass(surfaces) === 'public'
       ? { member, storefront, checkout }
       : { studio, member, storefront, checkout },
+    ...(recovery === null ? {} : { unreachableStudioOrigin: recovery.unreachableOrigin }),
   };
 };

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigserial, check, index, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
+import { bigserial, boolean, check, index, pgTable, primaryKey, text, timestamp } from 'drizzle-orm/pg-core';
 
 import { surfaceRoleSchema } from '#core/domain/surface-domain.js';
 
@@ -10,6 +10,8 @@ export const surfaceAssignments = pgTable('surface_assignments', {
   role: text('role', { enum: surfaceRoleSchema.options }).notNull(),
   domainId: text('domain_id').notNull().references(() => tenantDomains.id, { onDelete: 'cascade' }),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).notNull(),
+  reachable: boolean('reachable'),
+  reachabilityCheckedAt: timestamp('reachability_checked_at', { withTimezone: true, mode: 'string' }),
 }, (table) => [
   primaryKey({ columns: [table.tenantId, table.role] }),
   check('surface_assignments_role_check', sql`${table.role} IN ('main', 'studio', 'member', 'storefront', 'checkout')`),

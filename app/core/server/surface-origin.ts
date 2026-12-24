@@ -22,6 +22,7 @@ type SurfaceState = {
   domains: Set<string>;
   roles: Map<SurfaceRole, string>;
   assignments: readonly SurfaceAssignment[];
+  unreachableStudio: string | null;
 };
 type CachedSurfaceState = { expiresAt: number; state: Promise<SurfaceState> };
 
@@ -44,6 +45,9 @@ const surfaceState = (
     domains: new Set(verified.map((domain) => domain.domain)),
     roles,
     assignments,
+    unreachableStudio: assignments.some(({ role, reachability }) => role === 'studio' && reachability?.reachable === false)
+      ? roles.get('studio') ?? null
+      : null,
   };
 };
 
@@ -136,9 +140,10 @@ const servedSurfaces = (state: SurfaceState, platformHost: string, hostName: str
   if (!knowsHost(state, hostName, platformHost)) return [];
   const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
   const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
-  return inherits
-    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
-    : overrides;
+  if (!inherits) return overrides;
+  const recovered = hostName === platformHost && state.unreachableStudio !== null;
+  return surfaceKeySchema.options.filter((surface) =>
+    !state.roles.has(surface) || state.roles.get(surface) === hostName || (recovered && surface === 'studio'));
 };
 
 export const surfacesServedBy = async (
@@ -150,6 +155,18 @@ export const surfacesServedBy = async (
   if (hostName === null) return [];
   const state = await cachedSurfaceState(tenant.id, deps);
   return servedSurfaces(state, platformHostName(tenant, deps), hostName);
+};
+
+/** Set only for the platform subdomain, and only while it serves Studio in place of an override that failed its latest check. */
+export const studioRecoveryOf = async (
+  tenant: SurfaceTenant,
+  host: string,
+  deps: SurfaceOriginDeps,
+): Promise<{ unreachableOrigin: string; recoveryOrigin: string } | null> => {
+  const { unreachableStudio } = await cachedSurfaceState(tenant.id, deps);
+  return unreachableStudio === null || hostname(host) !== platformHostName(tenant, deps)
+    ? null
+    : { unreachableOrigin: customDomainOrigin(unreachableStudio, deps), recoveryOrigin: platformOrigin(tenant, deps) };
 };
 
 const accountHostsIn = (state: SurfaceState, tenant: SurfaceTenant, deps: TenantUrlDeps): string[] => {

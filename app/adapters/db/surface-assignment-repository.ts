@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { notFound, validation, type AppError } from '#core/domain/errors.js';
 import { err, ok, type Result } from '#core/domain/result.js';
@@ -9,7 +9,7 @@ import {
   validateSurfaceAssignments,
   type SurfaceAssignment,
 } from '#core/domain/surface-domain.js';
-import type { SurfaceAssignmentChange, SurfaceAssignmentRepository } from '#core/server/surface-assignment-ports.js';
+import type { StudioReachabilityRepository, SurfaceAssignmentChange, SurfaceAssignmentRepository } from '#core/server/surface-assignment-ports.js';
 
 import type { Db } from './client.js';
 import { tenantDomains, tenants } from './app-schema.js';
@@ -19,9 +19,17 @@ export const lockSurfaceWorkspace = async (db: Db, tenantId: string): Promise<bo
   (await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update')).length > 0;
 
 const readAssignments = async (db: Db, tenantId: string): Promise<SurfaceAssignment[]> =>
-  (await db.select({ role: surfaceAssignments.role, domainId: surfaceAssignments.domainId })
-    .from(surfaceAssignments).where(eq(surfaceAssignments.tenantId, tenantId)).orderBy(surfaceAssignments.role))
-    .map((row) => surfaceAssignmentSchema.parse(row));
+  (await db.select({
+    role: surfaceAssignments.role,
+    domainId: surfaceAssignments.domainId,
+    reachable: surfaceAssignments.reachable,
+    checkedAt: surfaceAssignments.reachabilityCheckedAt,
+  }).from(surfaceAssignments).where(eq(surfaceAssignments.tenantId, tenantId)).orderBy(surfaceAssignments.role))
+    .map(({ role, domainId, reachable, checkedAt }) => surfaceAssignmentSchema.parse({
+      role,
+      domainId,
+      ...(reachable === null || checkedAt === null ? {} : { reachability: { reachable, checkedAt: new Date(checkedAt).toISOString() } }),
+    }));
 
 const writeAssignments = async (
   db: Db,
@@ -38,7 +46,9 @@ const writeAssignments = async (
       await db.delete(surfaceAssignments).where(and(eq(surfaceAssignments.tenantId, tenantId), eq(surfaceAssignments.role, role)));
     } else {
       await db.insert(surfaceAssignments).values({ tenantId, role, domainId: newDomainId, updatedAt: change.at })
-        .onConflictDoUpdate({ target: [surfaceAssignments.tenantId, surfaceAssignments.role], set: { domainId: newDomainId, updatedAt: change.at } });
+        .onConflictDoUpdate({ target: [surfaceAssignments.tenantId, surfaceAssignments.role], set: {
+          domainId: newDomainId, updatedAt: change.at, reachable: null, reachabilityCheckedAt: null,
+        } });
     }
     await db.insert(surfaceAssignmentEvents).values({
       id: `${change.id}:${role}`, tenantId, role, previousDomainId, newDomainId,
@@ -87,4 +97,33 @@ export const createSurfaceAssignmentRepository = (db: Db): SurfaceAssignmentRepo
   listEvents: async (tenantId) => (await db.select().from(surfaceAssignmentEvents)
     .where(eq(surfaceAssignmentEvents.tenantId, tenantId)).orderBy(asc(surfaceAssignmentEvents.sequence)))
     .map((row) => surfaceAssignmentEventSchema.parse({ ...row, at: new Date(row.at).toISOString() })),
+});
+
+export const createStudioReachabilityRepository = (db: Db): StudioReachabilityRepository => ({
+  listLeastRecentlyChecked: (limit) => db.select({
+    tenantId: surfaceAssignments.tenantId,
+    domainId: surfaceAssignments.domainId,
+    domain: tenantDomains.domain,
+  }).from(surfaceAssignments)
+    .innerJoin(tenantDomains, and(
+      eq(tenantDomains.id, surfaceAssignments.domainId),
+      eq(tenantDomains.tenantId, surfaceAssignments.tenantId),
+    ))
+    .where(and(
+      eq(surfaceAssignments.role, 'studio'),
+      eq(tenantDomains.kind, 'custom'),
+      eq(tenantDomains.provider, 'dns'),
+      eq(tenantDomains.verified, true),
+    ))
+    .orderBy(sql`${surfaceAssignments.reachabilityCheckedAt} asc nulls first`, asc(surfaceAssignments.tenantId))
+    .limit(limit),
+  record: async (tenantId, domainId, { reachable, checkedAt }) => (await db.update(surfaceAssignments)
+    .set({ reachable, reachabilityCheckedAt: checkedAt })
+    .where(and(
+      eq(surfaceAssignments.tenantId, tenantId),
+      eq(surfaceAssignments.role, 'studio'),
+      eq(surfaceAssignments.domainId, domainId),
+      or(isNull(surfaceAssignments.reachabilityCheckedAt), lt(surfaceAssignments.reachabilityCheckedAt, checkedAt)),
+    ))
+    .returning({ role: surfaceAssignments.role })).length > 0,
 });

@@ -14,6 +14,7 @@ import {
   createSurfaceOriginResolver,
   invalidateSurfaceOrigins,
   resolveSurfaceOrigin,
+  studioRecoveryOf,
   surfacesServedBy,
   surfaceStateKnowsHost,
 } from './surface-origin.js';
@@ -205,6 +206,56 @@ describe('host surface sets', () => {
     for (const host of ['unknown.example.net', 'pending.example.net', 'studio.togethercommunity.app', 'not a host']) {
       expect(await surfaceStateKnowsHost(tenant, host, deps), host).toBe(false);
     }
+  });
+});
+
+describe('Studio recovery on the platform subdomain', () => {
+  const studioOn = (host: string, reachable?: boolean): SurfaceAssignment => ({
+    ...assignment('studio', host),
+    ...(reachable === undefined ? {} : { reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } }),
+  });
+  const hosts = [domain('example.net'), domain('studio.example.net'), domain('alias.example.net')];
+
+  it('serves Studio there while the latest check of the override failed', async () => {
+    const { deps } = fixture([assignment('main', 'example.net'), studioOn('studio.example.net', false)], hosts);
+    expect(await surfacesServedBy(tenant, platform, deps)).toEqual(allSurfaces);
+    expect(await studioRecoveryOf(tenant, platform, deps)).toEqual({
+      unreachableOrigin: 'https://studio.example.net', recoveryOrigin: `https://${platform}`,
+    });
+  });
+
+  it('keeps every other host and the assigned Studio origin as they were', async () => {
+    const { deps } = fixture([assignment('main', 'example.net'), studioOn('studio.example.net', false)], hosts);
+    for (const host of ['example.net', 'alias.example.net']) {
+      expect(await surfacesServedBy(tenant, host, deps)).toEqual(['member', 'storefront', 'checkout']);
+      expect(await studioRecoveryOf(tenant, host, deps)).toBeNull();
+    }
+    expect(await surfacesServedBy(tenant, 'studio.example.net', deps)).toEqual(['studio']);
+    expect(await resolveSurfaceOrigin(tenant, 'studio', deps)).toBe('https://studio.example.net');
+  });
+
+  it.each([
+    { name: 'was never checked', assigned: studioOn('studio.example.net') },
+    { name: 'passed its latest check', assigned: studioOn('studio.example.net', true) },
+    { name: 'points at a domain that is no longer verified', assigned: studioOn('pending.example.net', false) },
+  ])('does not start when the override $name', async ({ assigned }) => {
+    const { deps } = fixture([assignment('main', 'example.net'), assigned], [...hosts, domain('pending.example.net', { verified: false })]);
+    expect(await studioRecoveryOf(tenant, platform, deps)).toBeNull();
+    expect(await surfacesServedBy(tenant, platform, deps))
+      .toEqual(assigned.domainId === 'pending.example.net' ? allSurfaces : ['member', 'storefront', 'checkout']);
+  });
+
+  it('follows the latest result after an invalidation and after 60 seconds without one', async () => {
+    const { state, deps } = fixture([studioOn('studio.example.net', true)], hosts);
+    expect(await surfacesServedBy(tenant, platform, deps)).not.toContain('studio');
+    state.assignments = [studioOn('studio.example.net', false)];
+    invalidateSurfaceOrigins(tenant.id, deps);
+    expect(await surfacesServedBy(tenant, platform, deps)).toContain('studio');
+    state.assignments = [studioOn('studio.example.net', true)];
+    state.now = 59_999;
+    expect(await surfacesServedBy(tenant, platform, deps)).toContain('studio');
+    state.now = 60_000;
+    expect(await surfacesServedBy(tenant, platform, deps)).not.toContain('studio');
   });
 });
 

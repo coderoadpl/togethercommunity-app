@@ -156,6 +156,21 @@ describe('getPublicSurfaceMap', () => {
     }
   });
 
+  it.each([
+    { reachable: false, surfaces: ['studio', 'member'], unreachable: { unreachableStudioOrigin: 'https://alias.example.net' } },
+    { reachable: true, surfaces: ['member'], unreachable: {} },
+  ])('names the Studio override to the platform subdomain only while it is unreachable: $reachable', async ({ reachable, surfaces, unreachable }) => {
+    const deps = surfaceDeps({ assignments: { [acme.id]: [
+      ...acmeAssignments,
+      { role: 'studio', domainId: 'alias.example.net', reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
+    ] } });
+    const origins = { ...accountOrigins, studio: 'https://alias.example.net' };
+
+    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({ surfaces, origins, ...unreachable });
+    expect(await getPublicSurfaceMap(viaDomain(acme, 'example.net'), deps)).toEqual({ surfaces: ['member'], origins });
+    expect(await getPublicSurfaceMap(viaDomain(acme, 'shop.example.net'), deps)).not.toHaveProperty('unreachableStudioOrigin');
+  });
+
   it('serves every surface from the instance origin in single-tenant mode', async () => {
     const deps = { ...surfaceDeps({ domains: [], assignments: {}, singleTenantMode: true }), appBaseUrl: 'https://courses.example.test' };
     const origin = 'https://courses.example.test';

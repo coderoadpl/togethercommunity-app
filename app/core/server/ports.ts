@@ -2759,6 +2759,8 @@ export interface DomainProvisioner {
     options?: DomainProvisionerCall,
   ): Promise<Result<DomainProvisionState, AppError>>;
   remove(domain: string, options?: DomainProvisionerCall): Promise<Result<void, AppError>>;
+  /** Only a provider with a signed HTTP challenge has it; an error means the probe itself was cut short. */
+  readonly reaches?: (domain: string, options?: Pick<DomainProvisionerCall, 'signal'>) => Promise<Result<boolean, AppError>>;
 }
 
 /** The only persisted onboarding state; every checklist step is recomputed on read. */

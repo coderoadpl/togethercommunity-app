@@ -136,11 +136,12 @@ const settledOrBlocked = async (write: Promise<unknown>): Promise<'settled' | 'b
 const interleave = async (
   paused: (repository: TenantRepository) => Promise<unknown>,
   between: (repository: TenantRepository) => Promise<unknown>,
+  db: Db = database.db,
 ): Promise<{ second: 'settled' | 'blocked'; results: [unknown, unknown] }> => {
   const gate = createGate();
-  const first = paused(pausedBetweenReadAndWrite(createTenantRepository(database.db), gate));
+  const first = paused(pausedBetweenReadAndWrite(createTenantRepository(db), gate));
   await gate.reached;
-  const second = between(createTenantRepository(database.db));
+  const second = between(createTenantRepository(db));
   const secondState = await settledOrBlocked(second);
   gate.release();
   return { second: secondState, results: await Promise.all([first, second]) };
@@ -189,9 +190,23 @@ beforeEach(async () => {
   });
 });
 
-describe('concurrent storefront mode and storefront assignment', () => {
+describe.each(['read committed', 'repeatable read'])('concurrent storefront mode and storefront assignment with %s as the session default', (isolation) => {
   const at = '2026-11-01T09:00:00.000Z';
   const assignment = { id: 'assign-shop', actorUserId: null, at };
+  let pool: pg.Pool;
+  let db: Db;
+
+  beforeAll(() => {
+    pool = new pg.Pool({
+      connectionString: database.url,
+      options: `-c default_transaction_isolation=${isolation.replace(' ', '\\ ')}`,
+    });
+    db = drizzle(pool, { schema });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+  });
 
   beforeEach(async () => {
     await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
@@ -200,11 +215,12 @@ describe('concurrent storefront mode and storefront assignment', () => {
   });
 
   it('refuses an assignment that waits while the workspace switches to an external storefront', async () => {
-    const surfaceAssignments = createSurfaceAssignmentRepository(database.db);
+    const surfaceAssignments = createSurfaceAssignmentRepository(db);
 
     const { second, results } = await interleave(
       (repository) => updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(repository)),
       () => surfaceAssignments.assign(TENANT, 'storefront', 'd-shop', assignment),
+      db,
     );
 
     expect(second).toBe('blocked');
@@ -213,15 +229,15 @@ describe('concurrent storefront mode and storefront assignment', () => {
   });
 
   it('refuses a switch to an external storefront that waits behind an uncommitted storefront assignment', async () => {
-    const surfaceAssignments = createSurfaceAssignmentRepository(database.db);
+    const surfaceAssignments = createSurfaceAssignmentRepository(db);
     const gate = createGate();
-    const assigned = database.db.transaction(async (tx) => {
+    const assigned = db.transaction(async (tx) => {
       const result = await createSurfaceAssignmentRepository(tx).assign(TENANT, 'storefront', 'd-shop', assignment);
       await gate.pause();
       return result;
     });
     await gate.reached;
-    const switched = updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(createTenantRepository(database.db)));
+    const switched = updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(createTenantRepository(db)));
     const switchedState = await settledOrBlocked(switched);
     gate.release();
 

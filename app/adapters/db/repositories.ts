@@ -5102,7 +5102,7 @@ export const createTenantRepository = (
       .set({ ...tenantSettingsColumns(changes.value), contentVersion: sql`${tenants.contentVersion} + 1` })
       .where(eq(tenants.id, tenantId));
     return ok({ ...current, ...changes.value });
-  }),
+  }, { isolationLevel: 'read committed' }),
   createTenantWithOwnerGrant: async (input, options) =>
     db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('together:first-tenant'))`);

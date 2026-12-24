@@ -40,7 +40,7 @@ export interface StorefrontCart {
 
 export const STOREFRONT_CART_HOST_PARAM = 'host';
 
-// The checkout returns buyers only to the workspace's resolved Storefront origin, while the cart is stored on the origin the buyer shopped on.
+// An alias or platform host that serves the storefront is not by itself an accepted checkout return origin, while the cart is stored on the origin the buyer shopped on.
 const cartReturnAddress = (input: { storefrontOrigin: string; cartOrigin: string; handoffId: string }): string => {
   const { storefrontOrigin, cartOrigin, handoffId } = input;
   const params = new URLSearchParams({

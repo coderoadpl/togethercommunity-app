@@ -898,17 +898,23 @@ the server wrote into the page, which comes from the same stored domains or
 platform address and never from the request as written. It moves at most once
 and stores nothing before it is there. No address, title or price is stored or
 read from storage, and `status` in the address of the cart only selects a
-message and, for `paid`, empties the cart of that browser when the buyer has
-followed "Go to checkout" there since the cart was last opened and the address
-names that checkout. Every checkout link has a random id, which the return
-address carries in `handoff`. The script records the id of the followed link in
+message and, for `paid`, empties the cart of that browser when the address
+carries the id of the checkout link the buyer followed last there and the cart
+has not been opened since. The server makes a random id each time it renders the
+cart with a checkout link, and the return address carries it in `handoff`. The id
+belongs to the link of that one rendered cart page: two openings of the same link
+share it, and the first paid return of either empties the cart, also while the
+other checkout is still open. The script records the id of the followed link in
 a second local storage value, compares it with `handoff` and removes it on every
-visit to `/cart`. A link with `status=paid` alone, or with the id of another
-checkout, keeps the cart, but like every visit it removes the stored id, so the
-paid return of a checkout that is open at that moment then keeps the cart too.
-The id grants no access. The server keeps it as part of the return address
-stored with the checkout and decides nothing from it.
-A match proves only that this checkout was opened, not that it was paid. The
+visit to `/cart`. A link with `status=paid` alone, or with the id of a link from
+another rendering of the cart, keeps the cart, but like every visit it removes the
+stored id, so the paid return of a checkout that is open at that moment then keeps
+the cart too. The id grants no access. The server keeps it as part of the return
+address stored with the checkout and decides nothing from it. The origin of that
+stored address is checked again when the paid page reads the session status: once
+the workspace no longer accepts it, the buyer gets no return link.
+A match proves only that this checkout link was followed in this browser, not
+that a checkout opened from it was paid. The
 product identifiers and quantities of a cart are therefore part of request
 addresses and can appear in request logs. The "Buy now" form targets the page
 itself, and the server builds the address of the redirect to the Checkout origin

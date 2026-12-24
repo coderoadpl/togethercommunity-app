@@ -233,31 +233,50 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   does not work at this address and names "Buy now".
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<return address>`. The server
-  builds both addresses from the origins of the workspace and gives every checkout
-  link an id of its own. The return address is
-  `<Storefront origin>/cart?handoff=<id>`, because the checkout returns buyers only to
-  the workspace's Storefront origin. An alias domain or the platform subdomain can
-  serve the storefront too. For a buyer on such a host the return address is
+  builds both addresses from the origins of the workspace. The checkout link carries an
+  id that the server makes each time it renders a cart that can be paid for: when the
+  page is opened or reloaded, and again after a change of its lines. The id belongs to
+  that one rendered link, not to a single opening of it.
+- **The return address** is `<Storefront origin>/cart?handoff=<id>`. A checkout accepts a
+  return address on the workspace's listed `checkoutReturnOrigins`, on its Storefront and
+  Checkout origins and, in `external` mode, on its saved external address, `https` only
+  (see [Storefront](settings.md#storefront)). An alias domain or the platform subdomain
+  can serve the storefront without being one of these origins. For a buyer on such a host
+  the return address is
   `<Storefront origin>/cart?host=<stored name of that host>&handoff=<id>`, and `/cart`
   there answers `302` to `/cart` on that host with the rest of the query unchanged. A
   host that does not serve this workspace's storefront is ignored. The server decides
   this from the workspace's domains and surface assignments, which it can hold for up
   to 60 seconds after a change.
 - **Coming back.** Following "Go to checkout" stores the id of that link beside the
-  cart, as a marker. `status=paid` empties the cart only when `handoff` in the address
-  equals the marker. Without a marker, or with the marker of another checkout, the cart
-  stays and the page asks a buyer who has already paid to remove the products. The same
-  happens when the Storefront is assigned to another domain during the checkout and the
-  buyer returns to a host other than the one the paid cart is kept on: the cart of the
-  answering host stays, with this message when it holds products and without a message
-  when it is empty. The paid cart then stays in the browser on its own host and is not
-  shown while that host does not serve the storefront. `status=pending` keeps the cart
-  and asks the buyer not to pay again. Any other return, a cancelled payment included,
-  keeps it. Every visit to `/cart` removes the marker, so a buyer who opens the cart
-  again during the checkout returns to a cart that is kept.
+  cart, as a marker, in place of an earlier one. `status=paid` empties the cart only when
+  `handoff` in the address equals the marker; `status=paid` alone never does. Without a
+  marker, or with the id of a link from another rendering of the cart, the cart stays,
+  and if it holds products the page asks a buyer who has already paid to remove them.
+  `status=pending` keeps the cart and asks the buyer not to pay again. Any other return,
+  a cancelled payment included, keeps it. Every visit to `/cart` removes the marker, so a
+  buyer who opens the cart again during the checkout returns to a cart that is kept.
   Opening the checkout from the browser's context menu, or with a long press on a
-  phone, stores no marker, so a paid return then keeps the cart and shows the same
-  message.
+  phone, stores no marker, so its paid return keeps the cart too, unless the same link
+  was also followed with a click.
+- **One link opened twice.** Two openings of the same link, for example two middle clicks
+  on one page, share its id. Unless the cart was opened in between, the first paid return
+  of either empties the cart, also while the other checkout is still open, and removes
+  the marker. The later return finds no marker and keeps whatever the cart holds by then.
+- **When the Storefront moves during the checkout.** The return address is stored with
+  the checkout, and its origin is checked again when the paid page reads the session
+  status, against the origins accepted at that moment.
+  - The old origin is still accepted, for example because it is listed or is the Checkout
+    origin: the paid page shows "Back to shop". While the old host is still a domain of
+    the workspace, its `/cart` redirects to the Storefront. When the host that answers is
+    not the one the paid cart is kept on, its cart stays, because it does not hold the
+    marker of this link; the paid cart stays in the browser on its own host and is not
+    shown while that host does not serve the storefront.
+  - The old origin is no longer accepted: the paid page has no "Back to shop" link, and
+    no cart is emptied.
+  - The Storefront origin stays, but the host the buyer shopped on no longer serves the
+    storefront: the paid page shows "Back to shop", the `host` parameter is ignored, and
+    the carts stay as in the first case.
 
 Without scripts the page says that the cart needs them and names "Buy now" as the
 way to buy.

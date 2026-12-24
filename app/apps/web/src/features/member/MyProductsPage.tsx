@@ -29,6 +29,8 @@ import { StatusView } from '../../components/layout/index.js';
 import { ExternalLinkIcon } from '../../components/ui/account-icons.js';
 import { RichTextContent } from '../../components/ui/RichTextContent.js';
 import { localizeError, useLanguage, useTranslations, type Messages } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { useRedirectToLogin } from './use-login-redirect.js';
 import { formatDate, formatOfferPrice } from '../../lib/format.js';
 import { DataValue, MemberProductLink, VisuallyHidden } from '../../theme.js';
@@ -133,6 +135,7 @@ const ProductRow = ({
   const t = useTranslations();
   const { language } = useLanguage();
   const inactive = product.grantStatus !== 'active';
+  const renewal = useCheckoutLink()(product.id);
   const target = courseTarget(product, accessibleCourses);
   const targetPending = accessibleCourses === 'loading' && grantsActiveCourses(product);
   const portalUrl = product.subscription === null ? null : billingPortalUrl;
@@ -246,13 +249,13 @@ const ProductRow = ({
         </Stack>
       ) : null}
       {product.grantStatus === 'expired' ? (
-        product.purchasable ? (
+        product.purchasable && renewal !== null ? (
           <Stack direction="row" useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', columnGap: '0.75rem', rowGap: '0.5rem' }}>
             <Button
               variant="contained"
               size="small"
               component={Link}
-              to={`/checkout/${encodeURIComponent(product.id)}`}
+              to={renewal}
               data-testid={`renew-${product.id}`}
             >
               {t.student.renewAccess}
@@ -276,9 +279,11 @@ const offerPath = (slug: string) => `/offer/${encodeURIComponent(slug)}`;
 const OfferLinks = ({ offers }: { offers: ReadonlyArray<{ id: string; slug: string; heading: string }> }) => {
   const t = useTranslations();
   const labelId = useId();
+  const surfaceLink = useSurfaceLink();
+  const offerHref = (slug: string) => surfaceLink(offerPath(slug)) ?? offerPath(slug);
   const [onlyOffer] = offers;
   if (offers.length === 1 && onlyOffer !== undefined) {
-    return <MuiLink href={offerPath(onlyOffer.slug)}>{t.student.viewOffer}</MuiLink>;
+    return <MuiLink href={offerHref(onlyOffer.slug)}>{t.student.viewOffer}</MuiLink>;
   }
   return (
     <Stack useFlexGap spacing="0.25rem">
@@ -286,7 +291,7 @@ const OfferLinks = ({ offers }: { offers: ReadonlyArray<{ id: string; slug: stri
       <Stack component="ul" useFlexGap spacing="0.25rem" aria-labelledby={labelId} sx={{ listStyle: 'none', m: 0, p: 0 }}>
         {offers.map((offer) => (
           <li key={offer.id}>
-            <MuiLink href={offerPath(offer.slug)}>{offer.heading}</MuiLink>
+            <MuiLink href={offerHref(offer.slug)}>{offer.heading}</MuiLink>
           </li>
         ))}
       </Stack>

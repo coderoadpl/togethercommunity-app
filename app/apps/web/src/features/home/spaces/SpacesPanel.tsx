@@ -12,6 +12,7 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { FilterChips } from '../../../components/ui/FilterChips.js';
 import { RowActionsMenu } from '../RowActionsMenu.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
+import { useSurfaceLink } from '../../../host-surfaces.js';
 import { formatRelativeTime } from '../../../lib/format.js';
 import { DashboardCard, DashboardCardLink, DataValue, ModerationItem, SpaceIdentity, StatusPill, StudioTableFrame, VisuallyHidden } from '../../../theme.js';
 import { ActionGlyph, ActionIcon } from '../studio-action-icons.js';
@@ -163,6 +164,7 @@ const ModerationCard = () => {
 
 export const SpacesPanel = () => {
   const t = useTranslations();
+  const community = useSurfaceLink()('/community');
   const spaces = useQuery(actions.staffSpaces);
   const products = useQuery(actions.products);
   const [filter, setFilter] = useState<SpaceFilter>('active');
@@ -179,7 +181,9 @@ export const SpacesPanel = () => {
 
   const headerActions = (
     <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>
-      <Button component={Link} to="/community" variant="outlined" startIcon={<ActionIcon name="openExternal" />}>{t.spacesPanel.openOnPlatform}</Button>
+      {community === null ? null : (
+        <Button component={Link} to={community} variant="outlined" startIcon={<ActionIcon name="openExternal" />}>{t.spacesPanel.openOnPlatform}</Button>
+      )}
       <Button component={Link} to="/panel/spaces/new" variant="contained" startIcon={<ActionIcon name="plus" />}>{t.spacesPanel.newSpace}</Button>
     </Stack>
   );

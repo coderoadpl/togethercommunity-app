@@ -52,6 +52,7 @@ import { Cover } from '../../components/ui/Cover.js';
 import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { formatPrice } from '../../lib/format.js';
 import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutLineTitle, CheckoutThumb, CheckoutTitle, DataValue, FinePrint } from '../../theme.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
@@ -140,6 +141,7 @@ const CartOfferQuery = ({ productId, rest, loaded, render }: {
 
 const CartNotice = ({ title, body }: { title: string; body: string }) => {
   const t = useTranslations();
+  const login = useSurfaceLink()('/login');
   return (
     <FocusCard brand={<BrandMark size="compact" />} eyebrow={t.checkout.checkoutEyebrow}>
       <StatusView surface={false} state={{
@@ -148,7 +150,7 @@ const CartNotice = ({ title, body }: { title: string; body: string }) => {
         heading: 'h1',
         align: 'start',
         body,
-        action: <Button component={Link} to="/login" variant="contained">{t.checkout.goToLogin}</Button>,
+        action: login === null ? null : <Button component={Link} to={login} variant="contained">{t.checkout.goToLogin}</Button>,
       }} />
     </FocusCard>
   );

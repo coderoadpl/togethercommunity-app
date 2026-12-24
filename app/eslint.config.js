@@ -291,7 +291,7 @@ export default tseslint.config(
         { type: 'web-fixture', pattern: ['apps/web/src/stories/fixture-client.ts', 'apps/web/src/stories/fixture-key.ts'], mode: 'full' },
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
-        { type: 'web-main-test', pattern: 'apps/web/src/app-router.test.tsx', mode: 'full' },
+        { type: 'web-main-test', pattern: ['apps/web/src/app-router.test.tsx', 'apps/web/src/cross-surface-links.test.tsx'], mode: 'full' },
         { type: 'web-main', pattern: ['apps/web/src/main.tsx', 'apps/web/src/app-router.tsx'], mode: 'full' },
         { type: 'web-api', pattern: 'apps/web/src/api.ts', mode: 'full' },
         { type: 'web-routes', pattern: 'apps/web/src/routes/**', mode: 'full' },
@@ -525,6 +525,7 @@ export default tseslint.config(
               allow: [
                 'web-notifications',
                 'web-api',
+                'web-host-surfaces',
                 'web-ui',
                 'web-lib',
                 'web-theme',
@@ -824,7 +825,7 @@ export default tseslint.config(
             },
             {
               from: ['web-host-surfaces'],
-              allow: ['@tanstack/react-query', '@testing-library/react', 'msw', 'react', 'vitest'],
+              allow: ['@tanstack/react-query', '@tanstack/react-router', '@testing-library/react', 'msw', 'react', 'vitest'],
             },
             {
               from: ['web-branding'],

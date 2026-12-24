@@ -4,6 +4,7 @@ import type { StripeProbePermissionsInput } from '#core/domain/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { DOWNLOAD_COPY_PAGE_SIZE } from '#core/domain/index.js';
 import type { AdoptStripeSubscriptionInput } from '#core/domain/index.js';
+import type { SurfaceRole } from '#core/domain/surface-domain.js';
 import { skipToken } from '@tanstack/query-core';
 import type {
   DefaultError,
@@ -380,6 +381,10 @@ const tenantRoutingScopes = {
   all: () => ['tenant-routing'] as const,
 };
 
+const surfaceAssignmentScopes = {
+  all: () => ['surface-assignments'] as const,
+};
+
 const tenantRedirectScopes = {
   all: () => ['tenant-redirects'] as const,
   list: (query: TenantRedirectsQueryInput) => ['tenant-redirects', 'list', query] as const,
@@ -668,6 +673,8 @@ export const publicSurfacesQuery = (api: ApiClient) =>
     queryKey: publicSurfaceScopes.hostSurfaces(),
     call: ({ signal }) => api.publicSurfaces(signal),
   });
+
+export const publicSurfacesInvalidates = () => ({ queryKey: publicSurfaceScopes.hostSurfaces() });
 
 export const publicNavigationQuery = (api: ApiClient) =>
   defineQuery({
@@ -2172,6 +2179,34 @@ export const removeTenantDomainMutation = (api: ApiClient) =>
   });
 
 export const tenantRoutingInvalidates = () => ({ queryKey: tenantRoutingScopes.all() });
+
+export const surfaceAssignmentsQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: surfaceAssignmentScopes.all(),
+    call: ({ signal }) => api.getSurfaceAssignments(signal),
+  });
+
+export type SurfaceAssignmentStep = { role: SurfaceRole; domain: string | null };
+
+const applySurfaceAssignmentStep = (api: ApiClient, step: SurfaceAssignmentStep) =>
+  step.domain === null
+    ? api.clearSurfaceAssignment({ role: step.role })
+    : api.setSurfaceAssignment({ role: step.role, domain: step.domain });
+
+export const applySurfaceAssignmentsMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...surfaceAssignmentScopes.all(), 'apply'],
+    call: async ([first, ...rest]: readonly [SurfaceAssignmentStep, ...SurfaceAssignmentStep[]]) => {
+      let result = await applySurfaceAssignmentStep(api, first);
+      for (const step of rest) {
+        if (!result.ok) return result;
+        result = await applySurfaceAssignmentStep(api, step);
+      }
+      return result;
+    },
+  });
+
+export const surfaceAssignmentsInvalidates = () => ({ queryKey: surfaceAssignmentScopes.all() });
 
 export const sendSupportMessageMutation = (api: ApiClient) =>
   defineMutation({

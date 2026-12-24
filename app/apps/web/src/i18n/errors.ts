@@ -1,6 +1,7 @@
 import { ERROR_CODES, STRIPE_ADOPTION_REFUSALS, type ErrorCode, type StripeAdoptionRefusal } from '#core/domain/index.js';
 
 import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Messages } from './messages.js';
 
 export const localizeDomainReason = (reason: string, t: Messages): string => {
@@ -22,6 +23,15 @@ export const localizeDomainError = (error: unknown, t: Messages): string => {
     if (translated !== reason || Object.values(DNS_DOMAIN_REASONS).some((value) => value === reason)) return translated;
     if (code === 'integration_unavailable' || code === 'validation') return reason;
   }
+  return localizePanelError(error, t);
+};
+
+export const localizeSurfaceError = (error: unknown, t: Messages): string => {
+  const code = errorCodeOf(error);
+  if (code === 'forbidden') return t.surfaceSettings.readOnly;
+  const reason = code === 'validation' ? serverMessageOf(error) : null;
+  if (reason === SURFACE_ASSIGNMENT_REFUSALS.unavailableDomain) return t.surfaceSettings.unavailableDomain;
+  if (reason === SURFACE_ASSIGNMENT_REFUSALS.mixedClasses) return t.surfaceSettings.mixedClasses;
   return localizePanelError(error, t);
 };
 

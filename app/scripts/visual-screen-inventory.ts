@@ -768,6 +768,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: async (page) => {
       await page.getByTestId('tenant-domain-courses.example.org').waitFor(visible);
       await page.getByTestId('storefront-settings').waitFor(visible);
+      await page.getByTestId('surface-preview').waitFor(visible);
     },
     settled: async (page) => {
       // The initial hash jump can precede font layout and leave stale sticky-layer pixels.
@@ -784,6 +785,7 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: async (page) => {
       await waitForFixtureCall(page, 'getTenantSettings:[]');
       await page.locator('#storefront-external-origin').waitFor(visible);
+      await page.getByTestId('surface-preview').waitFor(visible);
       await scrollSettingsSectionIntoView(page, 'storefront-settings');
     },
     settled: async (page) => {

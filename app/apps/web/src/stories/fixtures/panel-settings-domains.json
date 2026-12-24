@@ -8,6 +8,53 @@
         "pendingGroups": 0
       }
     },
+    "getSurfaceAssignments:[]": {
+      "ok": true,
+      "value": {
+        "surfaces": {
+          "assignments": [
+            {
+              "domain": null,
+              "role": "main"
+            },
+            {
+              "domain": null,
+              "role": "studio"
+            },
+            {
+              "domain": null,
+              "role": "member"
+            },
+            {
+              "domain": null,
+              "role": "storefront"
+            },
+            {
+              "domain": null,
+              "role": "checkout"
+            }
+          ],
+          "origins": [
+            {
+              "origin": "http://studio.localhost:63871",
+              "surface": "studio"
+            },
+            {
+              "origin": "http://studio.localhost:63871",
+              "surface": "member"
+            },
+            {
+              "origin": "http://studio.localhost:63871",
+              "surface": "storefront"
+            },
+            {
+              "origin": "http://studio.localhost:63871",
+              "surface": "checkout"
+            }
+          ]
+        }
+      }
+    },
     "getTenantRedirects:[{\"limit\":0}]": {
       "ok": true,
       "value": {

@@ -17659,7 +17659,8 @@ describe('surface document guard', () => {
 
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('vary')).toBe((await get(app, hosts.shop, '/p/poster')).headers.get('vary'));
+      expect(response.headers.get('vary')).toBeNull();
+      expect(response.headers.get('etag')).toBeNull();
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
       expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);

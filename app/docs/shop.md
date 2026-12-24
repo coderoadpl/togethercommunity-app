@@ -139,11 +139,17 @@ next page load.
 `/p/<slug>` shows one product as the public offer read for that slug
 (`GET /api/public/offer?productRef=<slug>`) answers it, through the same use-case. A
 test compares the product and delivery fields the page reads with the response
-shape of that route. For an unknown slug, including a product of another
-workspace, that route answers `200` with no products; the storefront turns the
-empty result into its not-found page with `404`. A published product with the
-visibility `unlisted` stays out of the catalogue, but its `/p/<slug>` address
-answers exactly as that route does for the slug.
+shape of that route. That route matches `productRef` against a product id or a
+slug; the page address is always the slug:
+
+- A reference that matches no product the workspace offers, including a product
+  of another workspace: the route answers `200` with no products, and
+  `/p/<reference>` is the storefront's not-found page with `404`.
+- A reference that matches a product only by its id: the route answers with that
+  product, and `/p/<reference>` is still the not-found page with `404`.
+
+A published product with the visibility `unlisted` stays out of the catalogue,
+but its `/p/<slug>` address answers exactly as that route does for the slug.
 
 The page shows:
 

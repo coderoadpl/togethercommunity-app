@@ -83,8 +83,9 @@ Steps saved before a refusal stay saved: the card shows them as today's
 addresses, shows the refusal and keeps the pending choice, so saving again
 sends only the remaining steps. When an earlier step already moved Studio
 away from the address in the browser, the card links the new Studio address,
-and once saving again finishes the change the browser opens Studio settings
-there.
+and once saving again finishes the change, the browser opens Studio settings
+at the final Studio address, unless the address in the browser serves Studio
+again.
 
 The server answers the surface routes, like every account route, only on an
 address that serves Studio or the Member area. The card therefore orders the

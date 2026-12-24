@@ -5,11 +5,11 @@ import type { LockedWorkspaceReader, TenantRepository, TenantSettingsPatch } fro
 export const inMemoryChangeSettings = (
   read: (tenantId: string) => TenantSettings | null | Promise<TenantSettings | null>,
   write: (next: TenantSettings) => void = () => undefined,
-  listSurfaceAssignments: (tenantId: string) => ReturnType<LockedWorkspaceReader['listSurfaceAssignments']> = async () => [],
+  listSurfaceAssignments: LockedWorkspaceReader['listSurfaceAssignments'] = async () => [],
 ): TenantRepository['changeSettings'] => async (tenantId, change) => {
   const current = await read(tenantId);
   if (current === null) return null;
-  const changes = await change(current, { listSurfaceAssignments: () => listSurfaceAssignments(tenantId) });
+  const changes = await change(current, { listSurfaceAssignments });
   if (!changes.ok) return changes;
   const next = { ...current, ...changes.value };
   write(next);

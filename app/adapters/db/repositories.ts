@@ -5095,7 +5095,7 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current, { listSurfaceAssignments: () => createSurfaceAssignmentRepository(tx).listByTenant(tenantId) });
+    const changes = await change(current, { listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId) });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)

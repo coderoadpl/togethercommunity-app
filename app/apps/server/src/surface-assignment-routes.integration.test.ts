@@ -6,6 +6,7 @@ import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { FURGONETKA_PATHS, FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, envelopeSchema, SHIPX_ROUTES, SHIPX_WEBHOOK_PREFIX, surfaceAssignmentsOutputSchema } from '#core/contract/index.js';
+import { ok } from '#core/domain/index.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import { resolveSurfaceOrigin } from '#core/server/surface-origin.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
@@ -154,6 +155,24 @@ describe('surface assignment routes', () => {
 
     await surfaces(await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'storefront' }));
     expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' })).status).toBe(200);
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('keeps the map when an external workspace that already holds a storefront domain saves the same domain again', async () => {
+    await surfaces(await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' }));
+    await deps.tenants.changeSettings('acme', async () => ok({ storefront: { mode: 'external', externalOrigin: 'https://site.example.com' } }));
+    const before = await surfaces(await call(API_PATHS.surfaceAssignments, acmeOwner));
+    const eventsBefore = await deps.surfaceAssignments.listEvents('acme');
+    expect(before.assignments).toContainEqual({ role: 'storefront', domain: 'shop.example.net' });
+    expect((await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'alias.example.net' })).status).toBe(400);
+
+    const saved = await surfaces(await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' }));
+
+    expect(saved).toEqual(before);
+    expect(await surfaces(await call(API_PATHS.surfaceAssignments, acmeOwner))).toEqual(before);
+    expect(await deps.surfaceAssignments.listEvents('acme')).toEqual(eventsBefore);
+
+    await surfaces(await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'storefront' }));
     expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
   });
 

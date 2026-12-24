@@ -2807,7 +2807,7 @@ export type TenantLookup = { tenantId: string } | { tenantSlug: string };
 export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>> & { shippingRates?: ShippingRate[] };
 
 export interface LockedWorkspaceReader {
-  listSurfaceAssignments(): Promise<SurfaceAssignment[]>;
+  listSurfaceAssignments(tenantId: string): Promise<SurfaceAssignment[]>;
 }
 
 export interface TenantRepository {

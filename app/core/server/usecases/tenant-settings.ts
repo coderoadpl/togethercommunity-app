@@ -49,12 +49,13 @@ export interface TenantSettingsWriteDeps extends StorefrontExternalOriginCheckDe
 }
 
 const storefrontModeRefusal = async (
+  tenantId: string,
   current: TenantSettings,
   patch: TenantSettingsPatch,
   locked: LockedWorkspaceReader,
 ): Promise<AppError | null> => {
   if (patch.storefront?.mode !== 'external' || current.storefront?.mode === 'external') return null;
-  const assignments = await locked.listSurfaceAssignments();
+  const assignments = await locked.listSurfaceAssignments(tenantId);
   return assignments.some((assignment) => assignment.role === 'storefront')
     ? validation(SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront)
     : null;
@@ -223,7 +224,7 @@ export const updateTenantSettings = async (
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
-    const storefrontRefusal = await storefrontModeRefusal(current, patch, locked);
+    const storefrontRefusal = await storefrontModeRefusal(tenant.value, current, patch, locked);
     if (storefrontRefusal !== null) return err(storefrontRefusal);
     const merged: TenantSettings = { ...current, ...patch };
     if (merged.invoiceVatMode === null) {

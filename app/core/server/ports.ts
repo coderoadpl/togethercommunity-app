@@ -1860,15 +1860,18 @@ export interface AutoInvoiceJob {
   createdAt: string;
 }
 
+export type AutoInvoiceJobClaim = Pick<AutoInvoiceJob, 'attempts'>;
+
 export interface AutoInvoiceJobRepository {
   enqueue(tenantId: string, job: AutoInvoiceJob): Promise<boolean>;
   claimDue(now: string): Promise<AutoInvoiceJob | null>;
   reschedule(
     tenantId: string,
     jobId: string,
+    claim: AutoInvoiceJobClaim,
     input: { nextAttemptAt: string; error: string },
-  ): Promise<void>;
-  complete(tenantId: string, jobId: string): Promise<void>;
+  ): Promise<boolean>;
+  complete(tenantId: string, jobId: string, claim: AutoInvoiceJobClaim): Promise<boolean>;
 }
 
 type OrderRefundJobUpdate = Partial<Pick<OrderRefundJob,

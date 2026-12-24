@@ -16,10 +16,11 @@ import {
 } from '#core/domain/index.js';
 
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
-import type { AutoInvoiceJob, CheckoutConsentJob, EmailOutboxEnqueueInput, EnrollmentEmailOutboxRepository, PaymentProvider, TenantRepository } from '../ports.js';
+import type { CheckoutConsentJob, EmailOutboxEnqueueInput, EnrollmentEmailOutboxRepository, PaymentProvider, TenantRepository } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import type { CheckoutDeps } from '../usecases/checkout.js';
 import type { StripeWebhookDeps } from '../usecases/stripe-webhook.js';
+import { createAutoInvoiceJobFake } from './auto-invoice-job-fake.js';
 import { InMemoryConsentConfirmationTokenRepository, InMemoryMarketingConsentRepository } from './marketing-fakes.js';
 import { createOrderRefundJobFake } from './order-refund-job-fake.js';
 import { createStockRepositoryFake } from './stock-fake.js';
@@ -97,7 +98,7 @@ export const createLegacyCheckoutHarness = (options: {
   const members = new Map<string, Member>();
   const grants = new Map<string, ProductGrant>();
   const orders: Order[] = [];
-  const autoInvoiceJobs: AutoInvoiceJob[] = [];
+  const autoInvoiceJobs = createAutoInvoiceJobFake();
   const consents: TermsConsent[] = [];
   const consentJobs: CheckoutConsentJob[] = [];
   const processed = new Map<string, { event: ProcessedPaymentEvent; workerId: string; done: boolean }>();
@@ -297,12 +298,7 @@ export const createLegacyCheckoutHarness = (options: {
         paymentRefunds,
         couponRedemptions: { counts: async () => ({ total: 0, member: 0 }), createOrderAndClaim: async () => false },
         emailOutbox,
-        autoInvoiceJobs: {
-          enqueue: async (_tenantId, job) => { autoInvoiceJobs.push(structuredClone(job)); return true; },
-          claimDue: async () => null,
-          reschedule: async () => undefined,
-          complete: async () => undefined,
-        },
+        autoInvoiceJobs: autoInvoiceJobs.repository,
         orderRefundJobs: refundJobs.repository,
         consents: {
           record: async (_tenantId, consent) => { consents.push(consent); },
@@ -345,7 +341,7 @@ export const createLegacyCheckoutHarness = (options: {
     stockFake,
     captures,
     orders,
-    autoInvoiceJobs,
+    autoInvoiceJobs: autoInvoiceJobs.jobs,
     refundJobs: refundJobs.jobs,
     errors,
     warnings,

@@ -1,9 +1,16 @@
 import { and, eq, lt, lte } from 'drizzle-orm';
 
-import type { AutoInvoiceJobRepository } from '#core/server/index.js';
+import type { AutoInvoiceJobClaim, AutoInvoiceJobRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { autoInvoiceJobs } from './app-schema.js';
+
+const heldByClaim = (tenantId: string, jobId: string, claim: AutoInvoiceJobClaim) => and(
+  eq(autoInvoiceJobs.tenantId, tenantId),
+  eq(autoInvoiceJobs.id, jobId),
+  eq(autoInvoiceJobs.status, 'running'),
+  eq(autoInvoiceJobs.attempts, claim.attempts),
+);
 
 export const createAutoInvoiceJobRepository = (db: Db): AutoInvoiceJobRepository => ({
   enqueue: async (tenantId, job) => {
@@ -50,8 +57,8 @@ export const createAutoInvoiceJobRepository = (db: Db): AutoInvoiceJobRepository
       )[0];
       return claimed ?? null;
     }),
-  reschedule: async (tenantId, jobId, input) => {
-    await db
+  reschedule: async (tenantId, jobId, claim, input) => {
+    const rescheduled = await db
       .update(autoInvoiceJobs)
       .set({
         status: 'queued',
@@ -59,18 +66,16 @@ export const createAutoInvoiceJobRepository = (db: Db): AutoInvoiceJobRepository
         lockedAt: null,
         lastError: input.error,
       })
-      .where(and(
-        eq(autoInvoiceJobs.tenantId, tenantId),
-        eq(autoInvoiceJobs.id, jobId),
-      ));
+      .where(heldByClaim(tenantId, jobId, claim))
+      .returning({ id: autoInvoiceJobs.id });
+    return rescheduled.length > 0;
   },
-  complete: async (tenantId, jobId) => {
-    await db
+  complete: async (tenantId, jobId, claim) => {
+    const completed = await db
       .update(autoInvoiceJobs)
       .set({ status: 'completed', lockedAt: null, lastError: null })
-      .where(and(
-        eq(autoInvoiceJobs.tenantId, tenantId),
-        eq(autoInvoiceJobs.id, jobId),
-      ));
+      .where(heldByClaim(tenantId, jobId, claim))
+      .returning({ id: autoInvoiceJobs.id });
+    return completed.length > 0;
   },
 });

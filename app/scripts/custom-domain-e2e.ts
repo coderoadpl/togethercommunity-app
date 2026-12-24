@@ -1329,6 +1329,33 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   await page.getByTestId('storefront-cart-total').filter({ hasText: /206/u }).waitFor({ state: 'visible', timeout: 20000 });
   await page.reload({ waitUntil: 'networkidle' });
   assert(await line(small.title).locator('input').inputValue() === '3', 'the changed quantity was not kept');
+
+  let answerRefresh = (): void => undefined;
+  const answerAllowed = new Promise<void>((resolve) => { answerRefresh = resolve; });
+  const isCartRefresh = (url: URL) => url.pathname === '/cart' && url.searchParams.has('lines');
+  await page.route(isCartRefresh, async (route) => {
+    await answerAllowed;
+    await route.fallback();
+  });
+  const quantityOf = (title: string) => line(title).locator('input');
+  await quantityOf(small.title).fill('2');
+  await quantityOf(large.title).click();
+  await quantityOf(large.title).press('ControlOrMeta+a');
+  await quantityOf(large.title).pressSequentially('2');
+  const refreshed = page.waitForResponse((response) => isCartRefresh(new URL(response.url())), { timeout: 20000 });
+  answerRefresh();
+  await (await refreshed).finished();
+  await page.waitForTimeout(300);
+  assert(await quantityOf(large.title).inputValue() === '2', 'the refreshed cart replaced a quantity the buyer was still typing');
+  await quantityOf(large.title).press('Tab');
+  await checkout.and(page.locator('[href*=".2~"]')).waitFor({ state: 'visible', timeout: 20000 });
+  assert(await storedCartLines(page) === storedStorefrontCart([{ productId: small.id, quantity: 2 }, { productId: large.id, quantity: 2 }]), 'the cart lost one of two quick quantity changes');
+  await quantityOf(small.title).fill('3');
+  await quantityOf(small.title).press('Enter');
+  await quantityOf(large.title).fill('1');
+  await quantityOf(large.title).press('Enter');
+  await page.getByTestId('storefront-cart-total').filter({ hasText: /206/u }).waitFor({ state: 'visible', timeout: 20000 });
+  await page.unroute(isCartRefresh);
   assert(problems.length === 0 && elsewhere.length === 0, `the cart reported: ${[...problems, ...elsewhere].join('; ')}`);
 
   const opened = await goToCheckout();

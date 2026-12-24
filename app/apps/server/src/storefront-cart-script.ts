@@ -124,10 +124,13 @@ export const STOREFRONT_CART_SCRIPT = `
     target?.focus();
   };
   var latestRequest = 0;
+  var editingQuantity = false;
+  var replacementHeld = false;
   var refreshCart = async () => {
     const shown = cartSection(document);
     if (shown === null) return;
     latestRequest += 1;
+    replacementHeld = false;
     const request = latestRequest;
     const lines = readCart() ?? [];
     if (lines.length === 0 && shown.dataset.cartLines === "") {
@@ -143,6 +146,8 @@ export const STOREFRONT_CART_SCRIPT = `
       tell("load_failed");
       return;
     }
+    replacementHeld = editingQuantity;
+    if (replacementHeld) return;
     const control = focusedControl() ?? (document.activeElement === document.body ? controlBefore : null);
     next.hidden = false;
     shown.replaceWith(document.adoptNode(next));
@@ -183,6 +188,10 @@ export const STOREFRONT_CART_SCRIPT = `
     const stored = lines.find((line) => line.productId === productId);
     if (stored !== void 0) field.value = String(stored.quantity);
   };
+  var finishEdit = () => {
+    editingQuantity = false;
+    if (replacementHeld) void refreshCart();
+  };
   var removeProduct = (productId) => {
     const lines = removeStorefrontCartLine(readCart() ?? [], productId);
     if (applyChange({ kind: "changed", lines }, "")) void refreshCart();
@@ -198,6 +207,7 @@ export const STOREFRONT_CART_SCRIPT = `
     const link = event.target instanceof Element ? event.target.closest("[data-cart-checkout][href]") : null;
     return link instanceof HTMLElement ? link.dataset.cartHandoff ?? null : null;
   };
+  var quantityField = ({ target }) => target instanceof HTMLInputElement && target.dataset.cartQuantity !== void 0 ? target : null;
   var listenToControls = () => {
     document.addEventListener("auxclick", (event) => {
       const handoffId = event.button === 1 ? followedHandoff(event) : null;
@@ -214,8 +224,16 @@ export const STOREFRONT_CART_SCRIPT = `
       if (control.dataset.cartRemove === void 0) addProduct(control);
       else removeProduct(control.dataset.cartRemove);
     });
+    document.addEventListener("input", (event) => {
+      editingQuantity = quantityField(event) !== null;
+    });
     document.addEventListener("change", (event) => {
-      if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== void 0) changeQuantity(event.target);
+      const field = quantityField(event);
+      if (field !== null) changeQuantity(field);
+      finishEdit();
+    });
+    document.addEventListener("focusout", (event) => {
+      if (document.activeElement !== event.target) finishEdit();
     });
   };
   var showStoredCart = () => {
@@ -242,14 +260,24 @@ export const STOREFRONT_CART_SCRIPT = `
     if (main !== null) new MutationObserver(refuse).observe(main, { childList: true });
   };
   var cartOrigin = find(document, "[data-shop-origin]")?.dataset.shopOrigin;
+  var address = \`\${location.pathname}\${location.search}\`;
   var alreadyMoved = location.hash === MOVED_TO_CART_ORIGIN;
+  var noteFirstMove = () => {
+    const note = \`\${MOVED_TO_CART_ORIGIN}\${address}\`;
+    try {
+      const first = sessionStorage.getItem(note) === null;
+      sessionStorage.setItem(note, "1");
+      return first;
+    } catch {
+      return false;
+    }
+  };
   if (cartOrigin === location.origin) {
-    if (alreadyMoved) history.replaceState(null, "", \`\${location.pathname}\${location.search}\`);
+    if (alreadyMoved) history.replaceState(null, "", address);
     start();
-  } else if (alreadyMoved) {
-    refuseCartAtThisAddress();
   } else if (cartOrigin !== void 0) {
-    location.replace(\`\${cartOrigin}\${location.pathname}\${location.search}\${MOVED_TO_CART_ORIGIN}\`);
+    if (!alreadyMoved && noteFirstMove()) location.replace(\`\${cartOrigin}\${address}\${MOVED_TO_CART_ORIGIN}\`);
+    else refuseCartAtThisAddress();
   }
 })();
 `;

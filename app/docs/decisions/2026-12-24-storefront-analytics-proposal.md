@@ -40,8 +40,8 @@ deployed storefront could measure that in its own way; the built-in one cannot.
 
 ### Storefront pages
 
-The server renders the storefront shell, but no products yet. The statements
-marked "planned" come from the PRD, not from running code.
+The server renders the catalogue, the product page and the cart. The one statement
+marked "planned" comes from the PRD, not from running code.
 
 - **Documents.** `/shop`, `/p`, `/cart` and `/brand.css` are storefront paths
   (`core/domain/surface-path.ts`). While `BUILTIN_STOREFRONT` is `disabled`, the
@@ -49,13 +49,21 @@ marked "planned" come from the PRD, not from running code.
   `external`, they answer `404` with `Cache-Control: no-store`
   (`core/server/usecases/surface-document.ts`,
   `apps/server/src/surface-document-guard.ts`). With the variable `enabled` and
-  the setting `builtin`, a Storefront host gets the shell with an empty
-  catalogue, the storefront not-found page, which `/p/*` and `/cart` answer too,
-  and `/brand.css` (`apps/server/src/storefront-pages.ts`, asserted in
-  `apps/server/src/app.test.ts`). These pages carry no script. Planned: the
-  products in the catalogue, the product page, the cart and a sales-link page
-  rendered by the server (FR-24), readable without scripts, with one small
-  first-party script for the cart, variant choice and live stock (FR-26).
+  the setting `builtin`, a Storefront host answers with the catalogue of the
+  workspace's products, a page per product at `/p/<slug>`, the cart, the storefront
+  not-found page for any other address below `/p`, and `/brand.css`
+  (`apps/server/src/storefront-documents.ts` answers the request,
+  `apps/server/src/storefront-pages.ts` renders the page). Planned: a sales-link
+  page rendered by the server (FR-24, T-26).
+- **Scripts.** The catalogue and the not-found page carry none. The product page
+  carries one inline first-party script for variant choice, live stock and "Add to
+  cart"; the cart page carries one for the cart and its live stock
+  (`apps/server/src/storefront-product-script.ts`,
+  `apps/server/src/storefront-live-stock-script.ts` and
+  `apps/server/src/storefront-cart-script.ts`). The catalogue and the product page
+  can be read, and a product bought, without scripts; the cart needs them (FR-26).
+  The scripts send requests only to the page's own origin: the public offer, the
+  product page and the cart.
 - **Content security policy.** Storefront documents carry their own policy: the
   page's own origin, a per-response nonce for scripts and styles, and no
   third-party source (`storefrontDocumentPolicy` in `apps/server/src/app.ts`;
@@ -65,7 +73,7 @@ marked "planned" come from the PRD, not from running code.
   30 seconds and carry an entity tag that covers the workspace's `contentVersion`
   and the rendered page (US-016); `/brand.css` may be cached for 30 seconds. The
   cart, the not-found page, the redirects and the answer to a submitted form are
-  `no-store` (`apps/server/src/storefront-pages.ts`). Public API responses send
+  `no-store` (`apps/server/src/storefront-documents.ts`). Public API responses send
   `Vary: Host` plus the tenant header (`publicHeaders` in
   `apps/server/src/public-app.ts`). A page in a shared cache is the same for
   every visitor, so the server cannot decide anything per visitor in it,
@@ -97,9 +105,10 @@ marked "planned" come from the PRD, not from running code.
   from its own address and stores them with the order; Studio shows, filters and
   exports them (`core/domain/attribution.ts`,
   [Order campaign attribution](../payments.md#order-campaign-attribution)). The
-  PRD's handoff from the shop to checkout names the variant, lines and `return`
-  address, not these parameters (US-014, US-015). Built to the letter, a visitor
-  who lands on a product page from a campaign produces an order without a source.
+  handoff from the shop to checkout names the variant, lines and `return` address,
+  not these parameters (US-014, US-015; `core/domain/storefront-product.ts`,
+  `core/domain/storefront-cart.ts`). A visitor who lands on a product page from a
+  campaign therefore produces an order without a source.
 - **First-party counts.** Tenant redirects already have an aggregate hit counter
   without visitor data. A per-minute limit makes it a lower bound during a flood
   (`apps/server/src/tenant-redirects.ts`,
@@ -143,7 +152,7 @@ false views up to the limit. It must not be used for billing or payouts.
 
 **Variant not recommended.** Counting while the server renders the page needs no
 script, but misses every view answered from a cache and counts crawlers. Making
-the page uncacheable to fix that would give up the cache planned in US-016.
+the page uncacheable to fix that would give up the shared cache of US-016.
 
 ## Option C: the workspace's own analytics tag under consent
 

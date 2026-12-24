@@ -9,6 +9,7 @@ import {
   invoicePositionQuantity,
   invoicePositionUnitCents,
   ok,
+  orderSoldAt,
   validation,
   type AppError,
 } from '#core/domain/index.js';
@@ -117,7 +118,7 @@ export const ifirmaInvoicePayload = (
     LiczOd: 'BRT',
     NumerKontaBankowego: null,
     DataWystawienia: issueDate,
-    DataSprzedazy: input.order.createdAt.slice(0, 10),
+    DataSprzedazy: orderSoldAt(input.order).slice(0, 10),
     FormatDatySprzedazy: 'DZN',
     TerminPlatnosci: null,
     SposobZaplaty: 'ELE',

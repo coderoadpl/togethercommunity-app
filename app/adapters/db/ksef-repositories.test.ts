@@ -569,7 +569,14 @@ describe('KSeF submission job claims after a lost lease', () => {
     await db.update(tenants).set({ invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic',
       invoiceVatRatePercent: 23, invoiceSellerName: 'Sample seller', invoiceSellerAddress: 'Sample Street 1' })
       .where(eq(tenants.id, 'tenant-ksef'));
-    const requested = await requestInvoice(ownerContext, 'order-lease-3', invoiceDeps());
+    const deps = invoiceDeps();
+    for (const [key, value] of [['ksef.token', 'synthetic-token'], ['ksef.contextNip', '5555555555']] as const) {
+      await deps.tenantSecrets.upsert('tenant-ksef', {
+        id: crypto.randomUUID(), tenantId: 'tenant-ksef', key, ciphertext: value,
+        iv: 'iv', authTag: 'tag', maskedPreview: 'masked', updatedAt: now,
+      });
+    }
+    const requested = await requestInvoice(ownerContext, 'order-lease-3', deps);
     if (!requested.ok) throw new Error(requested.error.message);
     const invoiceId = requested.value.id;
     let minutes = 0;

@@ -166,6 +166,11 @@ instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.
+The four sales link offer captures wait for the open "Details and VAT" toggle
+that the story's scripted click expands, move the pointer off it and blur it,
+then assert that it is neither hovered nor focused and that no other element
+holds focus: the scripted click left the toggle focused, and CI runs that did
+not change the page captured it both with and without a focus ring.
 The redirect edit capture waits until the dialog's course and lesson selects show
 a value and its anchor select shows the lesson heading option; the dialog opens
 before the course, module and lesson queries resolve, and a capture that fired

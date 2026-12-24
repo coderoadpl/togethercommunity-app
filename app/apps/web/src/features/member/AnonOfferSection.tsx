@@ -7,6 +7,7 @@ import type { PublicOfferOutput } from '#core/contract/index.js';
 import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
 import { useCheckoutLink } from './checkout-link.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { formatOfferPriceTerms, formatPrice, type OfferPriceTerms } from '../../lib/format.js';
 import { htmlToPlainText, markdownToPlainText, plainTextExcerpt } from './plain-text.js';
 import { CourseCardRoot, DataValue, EmberCtaLink } from '../../theme.js';
@@ -139,6 +140,8 @@ const ProductOfferCard = ({ product }: { product: OfferProduct }) => {
 const SalesLinkOfferCard = ({ salesLink }: { salesLink: OfferSalesLink }) => {
   const t = useTranslations();
   const { language } = useLanguage();
+  const offerPath = `/offer/${encodeURIComponent(salesLink.slug)}`;
+  const offer = useSurfaceLink()(offerPath) ?? offerPath;
   return (
     <OfferCard
       testId={`offer-sales-link-${salesLink.id}`}
@@ -150,7 +153,7 @@ const SalesLinkOfferCard = ({ salesLink }: { salesLink: OfferSalesLink }) => {
           id={`${headingId}-cta`}
           aria-labelledby={`${headingId}-cta ${headingId}`}
           component="a"
-          href={`/offer/${encodeURIComponent(salesLink.slug)}`}
+          href={offer}
           variant="contained"
           size="small"
           data-testid={`offer-sales-link-cta-${salesLink.id}`}

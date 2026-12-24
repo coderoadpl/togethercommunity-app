@@ -647,10 +647,13 @@ projection and prevents duplicate collection. Reading or scanning a verification
 Marking an order as shipped follows the same pattern. The repository locks the
 tenant-scoped order row with `FOR UPDATE`, re-checks the payment status and the
 `to_pack` fulfilment status, then sets `fulfilment_status = 'shipped'` and
-`orders.shipment`, appends an `order_fulfilment_events` row and inserts the
-`order-shipped` outbox row with its queued e-mail event. If the outbox insert
-fails, the transaction rolls back and the order stays `to_pack`. A unique index
-on the tenant, order and event type backs the row lock. The e-mail is
+`orders.shipment` and appends an `order_fulfilment_events` row. When the
+shipment carries a buyer e-mail and the locked order has delivery details, it
+also inserts the `order-shipped` outbox row with its queued e-mail event. A
+shipment without a buyer e-mail inserts neither, and one with a buyer e-mail for
+an order without delivery details is refused before any write. If the outbox
+insert fails, the transaction rolls back and the order stays `to_pack`. A unique
+index on the tenant, order and event type backs the row lock. A queued e-mail is
 dispatched only after commit, so a refused shipment never sends a message.
 
 ## Order change log

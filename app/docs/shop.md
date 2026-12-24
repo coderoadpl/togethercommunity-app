@@ -271,15 +271,20 @@ A path has NO ANSWER on an origin when:
 - there are more than 5 redirects;
 - the connection fails, or a request takes longer than 20 seconds;
 - on the second origin only: the page is the one that origin also returns for a
-  made-up address, so its 2xx status says nothing about the path. The root
-  page / is exempt.
+  made-up address, so its 2xx status says nothing about the path. Only the
+  requested path / is exempt; a path that is redirected to / is not.
 
 Exit status:
 0  every path that answers on the first origin answers on the second
 1  at least one path answers on the first origin and has no answer on the second
-2  the comparison is incomplete: wrong arguments, an unusable path list, no path
-   that answers on the first origin, or a path whose first request failed there
-   (connection, time-out, 429 or 5xx)
+2  the comparison is incomplete: wrong arguments, an unusable path list, a failed
+   request for the made-up address on the second origin (connection, time-out,
+   429, 5xx or a page over the size limit), no path that answers on the first
+   origin, or a path whose first request failed there (connection, time-out, 429
+   or 5xx)
+When one path calls for 1 and another for 2, the status is 1. Wrong arguments, an
+unusable path list and a failed made-up address request end the run with 2 before
+any path is compared.
 A different product or price does not change the exit status.
 
 Limits: 2 MiB read per response (a larger page keeps its status and is not

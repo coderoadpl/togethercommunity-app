@@ -59,7 +59,8 @@ const startSite = async (routes: Record<string, Handler>, fallback: Handler = st
     const path = request.url ?? '';
     requested.push(path);
     agents.add(request.headers['user-agent']);
-    (routes[path] ?? fallback)(response, request);
+    const handler = new Map(Object.entries(routes)).get(path) ?? fallback;
+    handler(response, request);
   });
   return { origin, requested, agents };
 };
@@ -156,6 +157,24 @@ describe('path list', () => {
     expect(code).toBe(0);
     expect(report.rows.map((row) => row.path)).toEqual(['/a?x=1&y=2', '/b']);
     expect(report.skipped).toBe(1);
+  });
+
+  it('never requests a blob: entry: a path file with one is refused, a sitemap entry is skipped', async () => {
+    const routes: Record<string, Handler> = { '/a': mug };
+    const first = await startSite(routes);
+    const second = await startSite(routes);
+    const blob = `blob:${first.origin}/b`;
+
+    const listed = await run(['--first', first.origin, '--second', second.origin, '--paths', await pathsFile('/a', blob)]);
+    expect(listed).toMatchObject({ code: 2, errors: expect.stringContaining('line 2 of the --paths file is not a path on the first origin') });
+    expect([...first.requested, ...second.requested]).toEqual([]);
+
+    routes['/map.xml'] = xml(urlset(`${first.origin}/a`, blob));
+    const { code, output } = await compareSitemap(first, second);
+    expect(code).toBe(0);
+    expect(reportSchema.parse(JSON.parse(output))).toMatchObject({ skipped: 1, rows: [{ path: '/a' }] });
+    expect(first.requested).toEqual(['/map.xml', '/a']);
+    expect(second.requested).toHaveLength(2);
   });
 
   it('ignores image addresses inside a sitemap entry', async () => {
@@ -293,6 +312,57 @@ describe('answers', () => {
     ]);
   });
 
+  it('exempts only the requested path / from the made-up address rule', async () => {
+    const first = await startSite({ '/': mug, '/moved': mug, '/?item=1': mug });
+    const second = await startSite({ '/moved': redirect('/') }, page('<title>Shop</title>'));
+
+    const { code, report } = await compare(first, second, ['/', '/moved', '/?item=1']);
+
+    expect(code).toBe(1);
+    expect(report.rows.map((row) => [row.path, row.result, row.second.outcome])).toEqual([
+      ['/', 'ok', 'answer'], ['/moved', 'NO ANSWER', 'made-up address page'], ['/?item=1', 'NO ANSWER', 'made-up address page'],
+    ]);
+  });
+
+  const failsOnce = (failure: Handler): Handler => {
+    let failed = false;
+    return (response, request) => {
+      (failed ? mug : failure)(response, request);
+      failed = true;
+    };
+  };
+
+  it.each([
+    ['503', failsOnce(status(503)), {}],
+    ['429', failsOnce(status(429)), {}],
+    ['connection failed', failsOnce((response) => { response.destroy(); }), {}],
+    ['timed out', failsOnce(() => undefined), { timeoutMs: 150 }],
+    ['response over the size limit', failsOnce(page('x'.repeat(500))), { responseBytes: 400 }],
+  ])('exits with 2 when the request for a made-up address fails: %s', async (reason, fallback, limits) => {
+    const first = await startSite({ '/gone': mug });
+    const second = await startSite({}, fallback);
+
+    const result = await run(['--first', first.origin, '--second', second.origin, '--paths', await pathsFile('/gone')], limits);
+
+    expect(result).toMatchObject({ code: 2, output: '' });
+    expect(result.errors).toContain(`the request for a made-up address on ${second.origin} failed (${reason})`);
+    expect(second.requested).toHaveLength(1);
+  });
+
+  it('compares without the made-up address rule when the second origin answers 404 there', async () => {
+    const same = { '/a': mug, '/b': mug };
+    const { code, errors } = await compare(await startSite(same), await startSite(same, status(404)), ['/a', '/b']);
+    expect(code).toBe(0);
+    expect(errors).toContain('PASS (2 paths: 2 answer on both');
+  });
+
+  it('exits with 1 when one path has no answer on the second origin and another failed on the first', async () => {
+    const first = await startSite({ '/gone': mug, '/busy': status(503) });
+    const { code, report } = await compare(first, await startSite({ '/busy': mug }), ['/gone', '/busy']);
+    expect(code).toBe(1);
+    expect(report.rows.map((row) => row.result)).toEqual(['NO ANSWER', 'first failed']);
+  });
+
   it.each([429, 503])('exits with 2 when the first origin fails with %i', async (code) => {
     expect(await compareOne(status(code), mug)).toMatchObject({ code: 2, row: { result: 'first failed' } });
   });
@@ -372,6 +442,9 @@ describe('product and price', () => {
       { result: 'could not compare', detail: 'second page states no product (structured data names several products)' }, { result: 'could not compare' },
     ]);
     expect(await verdicts(mug, product('Mug', offer('49,50')))).toMatchObject([{ result: 'same' }, { result: 'could not compare' }]);
+    expect(await verdicts(mug, product('Mug', [offer('49.50', 'EUR'), offer('60', 'PLN')]))).toMatchObject([
+      { result: 'same' }, { result: 'could not compare', detail: expect.stringContaining('second page states no price') },
+    ]);
     expect(await verdicts(mug, page('{}', 'application/json'))).toMatchObject([
       { detail: 'second page states no product (not an HTML page)' }, { result: 'could not compare' },
     ]);
@@ -423,6 +496,27 @@ describe('arguments and output', () => {
 
     await writeFile(saved, '{"rows":[]}');
     expect(await run(['--saved', saved, '--second', after.origin])).toMatchObject({ code: 2, errors: expect.stringContaining('is not a --json report') });
+  });
+
+  it('refuses a saved report over the path limit or with a path this script would not write', async () => {
+    const site = await startSite({ '/a': mug, '/b': mug });
+    const second = await startSite({ '/a': mug, '/b': mug });
+    const { output } = await compare(site, second, ['/a', '/b']);
+    const saved = join(directory, 'before.json');
+    const runSaved = async (content: string, limits: Partial<CompareLimits> = {}) => {
+      await writeFile(saved, content);
+      second.requested.length = 0;
+      return run(['--saved', saved, '--second', second.origin], limits);
+    };
+
+    expect(await runSaved(output)).toMatchObject({ code: 0 });
+    expect(await runSaved(output, { paths: 1 })).toMatchObject({ code: 2, errors: expect.stringContaining('more than 1 paths') });
+    expect(second.requested).toEqual([]);
+
+    const refused = await runSaved(output.replace('"path": "/a"', '"path": "/a\\u001b[31m"'));
+    expect(refused).toMatchObject({ code: 2, output: '', errors: expect.stringContaining('is not a --json report') });
+    expect(refused.errors).not.toContain('\u001b');
+    expect(second.requested).toEqual([]);
   });
 
   it('prints a table without control characters from a page', async () => {

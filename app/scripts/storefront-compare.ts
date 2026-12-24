@@ -30,15 +30,20 @@ A path has NO ANSWER on an origin when:
 - there are more than ${String(COMPARE_LIMITS.redirects)} redirects;
 - the connection fails, or a request takes longer than ${String(COMPARE_LIMITS.timeoutMs / 1000)} seconds;
 - on the second origin only: the page is the one that origin also returns for a
-  made-up address, so its 2xx status says nothing about the path. The root
-  page / is exempt.
+  made-up address, so its 2xx status says nothing about the path. Only the
+  requested path / is exempt; a path that is redirected to / is not.
 
 Exit status:
 0  every path that answers on the first origin answers on the second
 1  at least one path answers on the first origin and has no answer on the second
-2  the comparison is incomplete: wrong arguments, an unusable path list, no path
-   that answers on the first origin, or a path whose first request failed there
-   (connection, time-out, 429 or 5xx)
+2  the comparison is incomplete: wrong arguments, an unusable path list, a failed
+   request for the made-up address on the second origin (connection, time-out,
+   429, 5xx or a page over the size limit), no path that answers on the first
+   origin, or a path whose first request failed there (connection, time-out, 429
+   or 5xx)
+When one path calls for 1 and another for 2, the status is 1. Wrong arguments, an
+unusable path list and a failed made-up address request end the run with 2 before
+any path is compared.
 A different product or price does not change the exit status.
 
 Limits: ${String(COMPARE_LIMITS.responseBytes / 1024 / 1024)} MiB read per response (a larger page keeps its status and is not
@@ -167,14 +172,28 @@ const requestPath = async ({ fetchImpl, limits }: Client, origin: string, path: 
 const pageFingerprint = (body: string): string =>
   createHash('sha256').update(body.replace(/\snonce="[^"]*"/gu, '')).digest('hex');
 
-const madeUpAddressFingerprint = async (client: Client, origin: string): Promise<string | null> => {
-  const reply = await requestPath(client, origin, `/${randomUUID()}`);
-  return reply.outcome === 'answer' && reply.body !== null ? pageFingerprint(reply.body) : null;
+const statusCell = ({ outcome, statuses }: Pick<Side, 'outcome' | 'statuses'>): string => {
+  const codes = statuses.map(String).join(' > ');
+  if (outcome === 'answer' || outcome === 'status') return codes;
+  return codes === '' ? outcome : `${codes} (${outcome})`;
 };
 
-const isMadeUpAddressPage = (reply: Reply, fingerprint: string | null): boolean =>
-  fingerprint !== null && reply.outcome === 'answer' && reply.body !== null
-  && new URL(reply.address).pathname !== '/' && pageFingerprint(reply.body) === fingerprint;
+const requestFailed = ({ outcome, statuses }: Pick<Side, 'outcome' | 'statuses'>): boolean => {
+  const last = statuses.at(-1) ?? 0;
+  return outcome === 'timed out' || outcome === 'connection failed' || (outcome === 'status' && (last === 429 || last >= 500));
+};
+
+const madeUpAddressFingerprint = async (client: Client, origin: string): Promise<string | null> => {
+  const reply = await requestPath(client, origin, `/${randomUUID()}`);
+  const failedWith = (reason: string) => new UnusableInput(`the request for a made-up address on ${origin} failed (${reason}); no path was compared`);
+  if (requestFailed(reply)) throw failedWith(statusCell(reply));
+  if (reply.outcome !== 'answer') return null;
+  if (reply.body === null) throw failedWith('response over the size limit');
+  return pageFingerprint(reply.body);
+};
+
+const isMadeUpAddressPage = (path: string, reply: Reply, fingerprint: string | null): boolean =>
+  path !== '/' && fingerprint !== null && reply.outcome === 'answer' && reply.body !== null && pageFingerprint(reply.body) === fingerprint;
 
 const factsOf = (reply: Reply): Side['facts'] => {
   if (reply.outcome !== 'answer') return factsNotRead('no answer');
@@ -182,8 +201,8 @@ const factsOf = (reply: Reply): Side['facts'] => {
   return reply.html ? readPageFacts(reply.body) : factsNotRead('not an HTML page');
 };
 
-const sideOf = (reply: Reply, fingerprint: string | null): Side => ({
-  outcome: isMadeUpAddressPage(reply, fingerprint) ? 'made-up address page' : reply.outcome,
+const sideOf = (path: string, reply: Reply, fingerprint: string | null): Side => ({
+  outcome: isMadeUpAddressPage(path, reply, fingerprint) ? 'made-up address page' : reply.outcome,
   statuses: reply.statuses,
   address: cleanText(reply.address),
   facts: factsOf(reply),
@@ -209,14 +228,8 @@ const compareFact = (name: 'product' | 'price', first: Side, second: Side): Verd
     : { result: 'differs', detail: `${source}: ${left.value} / ${right.value}` };
 };
 
-const firstFailed = (side: Side): boolean => {
-  const last = side.statuses.at(-1) ?? 0;
-  return side.outcome === 'timed out' || side.outcome === 'connection failed'
-    || (side.outcome === 'status' && (last === 429 || last >= 500));
-};
-
 const rowResult = (first: Side, second: Side): Row['result'] => {
-  if (firstFailed(first)) return 'first failed';
+  if (requestFailed(first)) return 'first failed';
   if (first.outcome !== 'answer') return 'not on first';
   return second.outcome === 'answer' ? 'ok' : 'NO ANSWER';
 };
@@ -247,7 +260,8 @@ const pathOnOrigin = (entry: string, origin: string): string | null => {
   const absolute = entry.startsWith('/') && !entry.startsWith('//') ? `${origin}${entry}` : entry;
   if (!URL.canParse(absolute)) return null;
   const url = new URL(absolute);
-  return url.origin === origin ? `${url.pathname}${url.search}` : null;
+  const isWebAddress = url.protocol === 'https:' || url.protocol === 'http:';
+  return isWebAddress && url.origin === origin ? `${url.pathname}${url.search}` : null;
 };
 
 const withinPathLimit = (paths: ReadonlySet<string>, limits: CompareLimits): string[] => {
@@ -356,6 +370,7 @@ const savedBaseline = async (file: string, limits: CompareLimits): Promise<Basel
   const report = savedReportSchema.safeParse(content);
   const origin = report.success ? parseOrigin(report.data.first) : null;
   if (!report.success || origin === null) throw unusable;
+  if (report.data.rows.some(({ path }) => pathOnOrigin(`${origin}${path}`, origin) !== path)) throw unusable;
   withinPathLimit(new Set(report.data.rows.map((row) => row.path)), limits);
   return {
     origin,
@@ -417,16 +432,10 @@ const parseOptions = (argv: readonly string[]): Options => {
       return {
         origin: first,
         skipped: list.skipped,
-        entries: list.paths.map((path) => ({ path, side: async () => sideOf(await requestPath(client, first, path), null) })),
+        entries: list.paths.map((path) => ({ path, side: async () => sideOf(path, await requestPath(client, first, path), null) })),
       };
     },
   };
-};
-
-const statusCell = (side: Side): string => {
-  const statuses = side.statuses.map(String).join(' > ');
-  if (side.outcome === 'answer' || side.outcome === 'status') return statuses;
-  return statuses === '' ? side.outcome : `${statuses} (${side.outcome})`;
 };
 
 const verdictCell = (verdict: Verdict): string => `${verdict.result} (${verdict.detail})`;
@@ -477,7 +486,7 @@ export const runStorefrontCompare = async (input: {
     const { origin: first, skipped, entries } = await options.baseline(client);
     const fingerprint = await madeUpAddressFingerprint(client, second);
     const rows = await mapInParallel(entries, client.limits.parallelPaths, async ({ path, side }) =>
-      rowOf(path, await side(), sideOf(await requestPath(client, second, path), fingerprint)));
+      rowOf(path, await side(), sideOf(path, await requestPath(client, second, path), fingerprint)));
     if (json) input.write(JSON.stringify({ format: 'storefront-compare/1', first, second, skipped, rows }, null, 2));
     else input.write(formatTable(rows).join('\n'));
     (json ? input.writeError : input.write)(formatSummary(rows, skipped));

@@ -203,6 +203,32 @@ transaction's level.
   first, inserts the row of the workspace slot when it is missing, hands the
   connection in effect to the caller's check and then changes only the map of
   that row. An inserted row stays when the check refuses the change.
+  `OrganizationFurgonetkaSettingsStore.change` locks the organization row with
+  `FOR NO KEY UPDATE`, also at an explicit `READ COMMITTED`, before it reads
+  whether a workspace inherits the connection, so a source switch it waited for
+  is visible to it. It commits the organization connection, its credentials,
+  its authorization state and the organization audit event together.
+- Organization members: `OrganizationMemberRepository.addAccount`,
+  `OrganizationMemberRepository.changeRole` and
+  `OrganizationMemberRepository.remove` lock the organization row with
+  `FOR NO KEY UPDATE` and then read the list of owners. The caller must be on
+  that list, and the last owner can be neither removed nor given another role.
+  They run at an explicit `READ COMMITTED`, so when the only two owners remove
+  themselves at the same time, the second one reads a list with one owner and
+  is refused. Each commits the member row and the organization audit event
+  together.
+- Organization settings and secrets: `OrganizationRepository.updateSettings`,
+  `OrganizationSecretRepository.set` and
+  `OrganizationSecretRepository.delete` lock the organization row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read which
+  workspaces inherit the organization's configuration, so a source switch they
+  waited for is visible to them. Clearing the shipping sender and deleting a
+  secret are refused while a workspace inherits that configuration. Setting an
+  Amazon SES key clears the sender verification and turns off broadcasts in the
+  workspaces that inherit the e-mail configuration. Deleting one is refused
+  while a workspace inherits that configuration, and otherwise leaves the sender
+  verification and broadcasts of every workspace as they are. Each commits its
+  change and the organization audit event together.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -234,6 +260,17 @@ transaction's level.
   staff `CouponManagementRepository.archive` bound to that transaction, whose
   own transaction becomes a savepoint of it. Either way the coupon write, its
   coupon event and the proposal decision commit together.
+  `createOrderAndClaim` locks the coupon row with `FOR UPDATE` before it counts
+  the redemptions. Called outside another transaction, it runs at an explicit
+  `READ COMMITTED`, so the count includes the claim it waited for. The Stripe
+  webhook handler calls it inside the payment transaction, where it is a
+  savepoint and keeps the level of that transaction.
+- One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
+  row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
+  mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored
+  decision and the threshold totals. It runs at an explicit `READ COMMITTED`,
+  so the totals include the sale of a decision it waited for. The decision row
+  commits in the same transaction.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
@@ -464,6 +501,37 @@ invoice checkpoints are guarded by the invoice's own KSeF `version`, but after a
 refused checkpoint `runKsefSubmission` continues from the stored invoice without
 being told of the refusal, so two workers can still submit the same invoice.
 
+### Lock takers without their own isolation level
+
+These places take a lock, read in the same transaction, and set no isolation
+level themselves. They run at the session default or at the level of the
+transaction that calls them. The list comes from reading the code and does not
+rank the entries:
+
+- sales link and survey slugs, and key download limits;
+- the invoicing source read under the invoice order lock, and the invoicing
+  source and series read of the KSeF number allocation;
+- opening an impersonation session;
+- the change-proposal image and upload caps;
+- the creation date of a subscription order and the marketing contact event
+  sequence, both in the caller's transaction;
+- first-workspace creation;
+- payment settlement, including a coupon claim made inside the payment
+  transaction;
+- `OrganizationRepository.createWithOwner`: it creates a new organization with
+  its first owner and changes no existing organization;
+- `findStorageInEffect`: it never waits for a storage switch. It tries the
+  storage lock, answers `switching` when a switch holds it, and writes nothing;
+- `FurgonetkaSettingsStore.readEffective`: it writes nothing and reads the
+  configuration source before it takes a lock;
+- `FurgonetkaSettingsStore.read` and
+  `OrganizationFurgonetkaSettingsStore.read`: they write nothing, and the change
+  methods read the connection again under their own lock;
+- `sanitizeFurgonetkaConnections`: a repeatable cleanup of copied connections,
+  refused in production;
+- `rotateOrganizationWebhook`: it decides on the organization row it locked and
+  on the condition of its one update of the connection, and reads no other row.
+
 ## Data conventions
 
 Lifecycle records use a current projection plus append-only events. Projection
@@ -575,14 +643,22 @@ itself, with two exceptions: `PaymentTransactionPort.run` takes the workspace
 payment settlement lock first, and `MarketingDeliveryTransaction.run` locks the
 workspace row with `FOR NO KEY UPDATE` first. `markSent` and `markFailed` read
 the outbox row's tenant with a plain `SELECT` first, which takes no row lock.
-After the tenant lock come the narrower locks: per-address advisory locks (seed
-`815` on the address HMAC, seed `0` on the marketing address, seed `3` on an
-import batch, each set taken in sorted key order), then row locks such as
-`SELECT ... FOR UPDATE` on the member row. Within one tenant every holder other
-than those two starts with the same tenant key, unless it runs inside the
-Stripe webhook delivery described below, so two of these other transactions of
-that tenant run one after the other and cannot wait on each other in opposite
-orders.
+
+The narrower locks that follow have no common order. `pseudonymize` locks the
+member row and then the account row with `SELECT ... FOR UPDATE`, and only
+later the advisory locks of the import batches that hold the address (seed `3`,
+in sorted order of the batch ids), of the marketing address (seed `0`) and of
+the address HMACs (seed `815`, in sorted order), one after the other. A signup
+form transaction likewise locks the form row before the marketing address, and
+a backfill page of e-mail events locks the send or outbox rows before the
+address HMACs. An import that writes suppressions takes its batch lock before
+any row lock.
+
+Within one tenant every holder other than `PaymentTransactionPort.run` and
+`MarketingDeliveryTransaction.run` starts with the same tenant key, unless it
+runs inside the Stripe webhook delivery described below, so two of these other
+transactions of that tenant run one after the other and cannot wait on each
+other in opposite orders.
 
 One transaction takes the same key in shared mode, through
 `shareEmailEventErasureLock`: `BuyerConversationRepository.addNote`, before any

@@ -6,6 +6,7 @@ import {
   type Result,
 } from '#core/domain/index.js';
 import {
+  SURFACE_ASSIGNMENT_REFUSALS,
   surfaceRoleSchema,
   type SurfaceAssignmentClearInput,
   type SurfaceAssignmentSetInput,
@@ -28,8 +29,6 @@ export interface SurfaceAssignmentDeps {
   ids: IdGenerator;
   clock: Clock;
 }
-
-const UNAVAILABLE_DOMAIN = 'Surface assignments require a verified custom domain of this workspace';
 
 const readView = async (
   tenantId: string,
@@ -86,7 +85,7 @@ export const setSurfaceAssignment = async (
   const host = input.domain.trim().toLowerCase().replace(/\.$/u, '');
   const domain = (await deps.tenantDomains.listByTenant(tenant.value))
     .find((row) => row.tenantId === tenant.value && row.kind === 'custom' && row.domain === host);
-  if (domain === undefined) return err(validation(UNAVAILABLE_DOMAIN));
+  if (domain === undefined) return err(validation(SURFACE_ASSIGNMENT_REFUSALS.unavailableDomain));
   return assign(ctx, tenant.value, input.role, domain.id, deps);
 };
 

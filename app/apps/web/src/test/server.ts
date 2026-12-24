@@ -34,6 +34,13 @@ export const server = setupServer(
       origins: { studio: origin, member: origin, storefront: origin, checkout: origin },
     } });
   }),
+  http.get('*/api/tenant/surfaces', () => {
+    const origin = window.location.origin;
+    return HttpResponse.json({ ok: true, data: { surfaces: {
+      assignments: ['main', 'studio', 'member', 'storefront', 'checkout'].map((role) => ({ role, domain: null })),
+      origins: ['studio', 'member', 'storefront', 'checkout'].map((surface) => ({ surface, origin })),
+    } } });
+  }),
   http.get('*/api/change-proposals/summary', () =>
     HttpResponse.json({ ok: true, data: { pending: 0, pendingGroups: 0, hasProposals: false } }),
   ),

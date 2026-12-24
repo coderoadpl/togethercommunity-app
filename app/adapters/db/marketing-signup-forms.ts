@@ -64,7 +64,7 @@ export const createMarketingSignupTransaction = (db: Db, deps: DirectoryReposito
         const result = await operation({ ...createMarketingImportTransactionRepos(tx, deps), forms: createMarketingSignupFormRepository(tx, deps), confirmations: createConsentConfirmationTokenRepository(tx), outbox: createEmailOutboxRepository(tx) });
         if (!result.ok) throw new SignupRollback(result.error);
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (error) {
       if (error instanceof SignupRollback) return err(error.failure);
       throw error;

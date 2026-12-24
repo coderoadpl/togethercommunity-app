@@ -62,7 +62,7 @@ export const createMarketingContactImportRepository = (db: Db): MarketingContact
         await tx.update(batches).set({ stagedDataPurgedAt: now, rawCsv: null }).where(and(eq(batches.tenantId, tenantId), eq(batches.id, batch.id)));
       }
       return stale.length + completed.length;
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 export const createMarketingDirectoryJobs = (db: Db): MarketingDirectoryJobs => ({

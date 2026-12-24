@@ -871,7 +871,7 @@ const magicLinkMailboxProof = (db: Db, settings: AuthSettings) => ({
               await tx.update(user).set({ emailVerified: true, twoFactorEnabled: false, updatedAt: new Date() })
                 .where(eq(user.id, found.user.id));
               return { emailVerified: true, twoFactorEnabled: false };
-            });
+            }, { isolationLevel: 'read committed' });
             mailboxUserId = found.user.id;
             return { ...found, user: { ...found.user, ...verified } };
           },
@@ -900,7 +900,7 @@ const passwordSessionGuard = (db: Db) => ({
           if (credentials.length > 0) return true;
           await tx.delete(session).where(eq(session.id, signedIn.session.id));
           return false;
-        });
+        }, { isolationLevel: 'read committed' });
         if (credentialExists) return;
         ctx.context.newSession = null;
         deleteSessionCookie(ctx);

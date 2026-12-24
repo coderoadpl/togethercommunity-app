@@ -8,6 +8,7 @@ import type { Db } from './client.js';
 import { marketingContacts as contacts, marketingLists as lists, marketingListMemberships as memberships, marketingDirectoryEvents as events, members, products, consentDefinitions } from './schema.js';
 
 export type DirectoryRepositoryDeps = { clock: Clock; ids: IdGenerator; hmac: EmailHmac; contentHash: ContentHash };
+const READ_COMMITTED = { isolationLevel: 'read committed' } as const;
 export const lockMarketingAddress = async (db: Db, tenantId: string, email: string): Promise<void> => {
   await db.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${tenantId + ':' + email}, 0))`);
 };
@@ -110,7 +111,7 @@ export const createMarketingContactRepository = (db: Db, deps: DirectoryReposito
     await append(tx, deps, tenantId, 'contact', contact.id, existing === undefined ? 'contact_created' : 'contact_updated');
     if (contact.memberId !== (existing?.memberId ?? null)) await append(tx, deps, tenantId, 'contact', contact.id, 'member_linked');
     return { contact, outcome: existing === undefined ? 'created' : 'updated' };
-  }),
+  }, READ_COMMITTED),
   update: async (tenantId, contactId, input) => db.transaction(async (tx) => {
     const [existing] = await tx.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId))).for('update');
     if (existing === undefined) return null;
@@ -118,13 +119,13 @@ export const createMarketingContactRepository = (db: Db, deps: DirectoryReposito
     await tx.update(contacts).set(contact).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)));
     await append(tx, deps, tenantId, 'contact', contactId, 'contact_updated');
     return contact;
-  }),
+  }, READ_COMMITTED),
   archive: async (tenantId, input) => db.transaction(async (tx) => {
     const [row] = await tx.update(contacts).set({ archivedAt: input.archivedAt, updatedAt: deps.clock.nowIso() }).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, input.contactId))).returning();
     if (row === undefined) return null;
     await append(tx, deps, tenantId, 'contact', input.contactId, input.archivedAt === null ? 'contact_restored' : 'contact_archived');
     return marketingContactSchema.parse(row);
-  }),
+  }, READ_COMMITTED),
 });
 export const createMarketingListRepository = (db: Db, deps: DirectoryRepositoryDeps): MarketingListRepository => {
   const changeMembers = async (tenantId: string, input: { listId: string; contactIds: string[]; importId?: string }, remove: boolean) => db.transaction(async (tx) => {
@@ -139,7 +140,7 @@ export const createMarketingListRepository = (db: Db, deps: DirectoryRepositoryD
       changed += 1;
     }
     return { changed };
-  });
+  }, READ_COMMITTED);
   return {
     findById: async (tenantId, listId) => {
       const [row] = await db.select().from(lists).where(and(eq(lists.tenantId, tenantId), eq(lists.id, listId)));
@@ -161,7 +162,7 @@ export const createMarketingListRepository = (db: Db, deps: DirectoryRepositoryD
       if (saved === undefined) return err(appError('conflict', 'List key exists or revision changed'));
       await append(tx, deps, tenantId, 'list', list.id, input.expectedRevision === null ? 'list_created' : list.archivedAt === null ? 'list_updated' : 'list_archived');
       return ok(marketingListSchema.parse(saved));
-    }),
+    }, READ_COMMITTED),
     addMembers: (tenantId, input) => changeMembers(tenantId, input, false), removeMembers: (tenantId, input) => changeMembers(tenantId, input, true),
     validateRule: async (tenantId, rule) => {
       if (rule.kind === 'tag') return true;

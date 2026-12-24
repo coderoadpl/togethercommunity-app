@@ -942,10 +942,10 @@ rule for `host` described above.
 The catalogue and the product page are cacheable for 30 seconds, so the nonce is
 not unique per request there: everyone who receives the same cached copy receives
 the same nonce, and it can be read by requesting the page. The 30 seconds are the time
-until a cache has to ask the server again, not the lifetime of the nonce: while the page
-is unchanged, a `304` makes the same stored copy fresh for another 30 seconds, so its
-nonce can be shared for as long as the page does not change and the cache keeps the
-copy. During that time the nonce does not stop an attacker who can already inject markup
+until a cache has to ask the server again, not the lifetime of the nonce: when the page
+is the same at that moment, a `304` makes the same stored copy fresh for another 30
+seconds, so its nonce can be shared for as long as the cache keeps the copy and every such
+request finds the page the same. During that time the nonce does not stop an attacker who can already inject markup
 into that same copy; the protection against injection on these pages is the escaping and the
 HTML sanitizer described below. The nonce comes from the server for every copy it
 renders and the policy itself is not loosened. The entity tag names the copy, and a

@@ -439,12 +439,13 @@ const refreshLegacyDomain = async (
       });
       return state;
     }
-    await deps.tenantDomains.patch(row.tenantId, row.id, {
+    const patched = await deps.tenantDomains.patch(row.tenantId, row.id, {
       lastCheckedAt: now,
       lastError: state.error.message,
       records,
       ...(observed.ok ? { providerVerified: observed.value.verified, verification: observed.value.verification } : {}),
     });
+    if (patched === null) return err(notFound('This domain is no longer connected'));
     // The trail is evidence, and a domain that keeps failing the same way would add
     // one row per tick to it, so only a change is worth recording.
     if (row.lastError !== state.error.message) {
@@ -619,9 +620,10 @@ export const removeTenantDomain = async (
     const removed = await deps.provisioner.remove(row.domain);
     if (!removed.ok) return removed;
   }
-  await deps.tenantDomains.remove(tenant.value, row.id, {
+  const rowRemoved = await deps.tenantDomains.remove(tenant.value, row.id, {
     id: deps.ids.nextId(), actorUserId: ctx.identity.userId, at: deps.clock.nowIso(),
   });
+  if (!rowRemoved) return err(notFound('This domain is not connected to your workspace'));
   invalidateSurfaceOrigins(tenant.value, deps.surfaceOrigins);
   await appendEvent(deps, {
     tenantId: tenant.value,

@@ -1013,6 +1013,18 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
       .toMatchObject({ status: 'paused', pausedReason: pausingAnswers[answer].pausedReason, lockedBy: null, lockedUntil: null });
   });
 
+  it.each([
+    { holder: 'another worker', lockedBy: 'worker-b', status: 'paused' as const },
+    { holder: 'the same worker', lockedBy: 'worker', status: 'running' as const },
+  ])('keeps the lease of $holder on a $status campaign when a worker releases a stopped lease', async ({ lockedBy, status }) => {
+    const stored = { ...OTHER_LEASE, lockedBy, status };
+    await fixture.db.update(campaigns).set(stored).where(eq(campaigns.id, campaignId));
+
+    await createCampaignRepository(db).releaseStoppedLease(tenantId, campaignId, 'worker');
+
+    expect(await storedCampaign()).toMatchObject(stored);
+  });
+
   it.each(pausingAnswerNames)('keeps the lease that another worker took after staff resumed a campaign that %s had paused', async (answer) => {
     const repository = createCampaignRepository(db);
     let answered = false;

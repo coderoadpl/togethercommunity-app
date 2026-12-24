@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { BETTER_AUTH_MAGIC_LINK_PATH, BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createDnsDomainProvisioner } from '#adapters/domains/dns.js';
@@ -60,6 +60,12 @@ const signInOnPlatform = async (email: string) => {
   expect(signIn.status).toBe(200);
   const { token } = z.object({ token: z.string().min(1) }).parse(await signIn.json());
   return { authorization: `Bearer ${token}` };
+};
+const magicLinkOriginFor = async (email: string) => {
+  expect((await postToPlatform(BETTER_AUTH_MAGIC_LINK_PATH, { email, callbackURL: '/' })).status).toBe(200);
+  const link = /https?:\/\/\S+\/magic-link\/verify\S*/u.exec((await deps.devEmails.findByRecipient(email))?.text ?? '');
+  if (link === null) throw new Error('Expected a magic link in the latest e-mail');
+  return new URL(link[0]).origin;
 };
 const readAssignments = (session: Record<string, string> = {}) =>
   app.request(`http://${platformHost}${API_PATHS.surfaceAssignments}`, { headers: { host: platformHost, ...session } });
@@ -153,6 +159,7 @@ describe('Studio recovery in the composed server', () => {
     expect(await surfaceMapText(platformHost)).not.toContain(studioHost);
     expect((await openPanel(platformHost)).status).toBe(404);
     expect(new URL((await openDocument(platformHost, '/login')).headers.get('location') ?? '').hostname).toBe(memberHost);
+    expect(new URL(await magicLinkOriginFor(ownerEmail)).hostname).toBe(memberHost);
 
     studioAnswers = false;
     expect(await runScheduledCheck()).toEqual({ checked: 1, unreachable: 1 });
@@ -164,6 +171,7 @@ describe('Studio recovery in the composed server', () => {
       expect(served.headers.get('cache-control')).not.toBe('no-store');
       expect(served.headers.get('location')).toBeNull();
     }
+    expect(await magicLinkOriginFor(ownerEmail)).toBe(`http://${platformHost}`);
 
     const anonymous = await readAssignments();
     expect(anonymous.status).toBe(401);

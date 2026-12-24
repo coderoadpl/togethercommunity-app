@@ -204,13 +204,20 @@ own check.
 While the latest result is a failure, the platform subdomain serves Studio
 itself instead of redirecting `/panel`, or instead of answering `404` when the
 Member area has its own domain too, and the surface map of that host lists
-`studio`. The owner signs in there as usual; a passkey registered on the custom
-domain does not work there, so use a password, a magic link or a passkey of the
-platform address. Studio shows a banner that names the failing address, and the
-owner's banner links the Surfaces card, where `studio` can be cleared or given
-another domain. Every other host answers `/panel` as before the failure, and
-links in e-mails keep pointing to it. In single-workspace mode the configured
-application address takes the place of the platform subdomain.
+`studio`. The owner opens `/panel` there and signs in; a passkey registered on
+the custom domain does not work there, so use a password, a magic link or a
+passkey of the platform address. Studio shows a banner that names the failing
+address, and the owner's banner links the Surfaces card, where `studio` can be
+cleared or given another domain. Every other host answers `/panel` as before the
+failure, and links to Studio in e-mails keep pointing to the failing address. In
+single-workspace mode the configured application address takes the place of the
+platform subdomain.
+
+When the Member area has its own domain too, the platform subdomain normally
+redirects `/login` there. During the failure it serves `/login` itself, and a
+sign-in link requested on it points to it. That session does not reach the
+Member area's domain: a member who signs in on the platform subdomain has to
+sign in again on the domain of the Member area.
 
 A failure shows after the next check of that host that stores a result, plus up
 to 60 seconds in server processes other than the one that ran it, whose cached

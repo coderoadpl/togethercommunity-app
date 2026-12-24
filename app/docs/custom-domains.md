@@ -676,7 +676,11 @@ name again with the first query and decides from what is there:
 - **The noted row, now verified:** a check that read the provider before the
   provider step activated it. Its host no longer routes through the provider;
   the operator removes the row with the statement above without the
-  `verified = false` condition.
+  `verified = false` condition. For a verified row prefer removal in Studio.
+  This statement clears the row's surface assignments without an assignment
+  event and does not move `main`; afterwards check `tenant surfaces show` for
+  the workspace and, if needed, have its owner run
+  `tenant surfaces set main <domain>`.
 
 The provider step also clears any other provider attachment that outlived its
 row. The scheduled job detaches only the hosts of expired rows it reads, so a
@@ -844,6 +848,11 @@ succeeded:
   SELECT gen_random_uuid()::text, tenant_id, domain, 'domain_removed', NULL, 'operator removal after detach', now()
   FROM removed;
   ```
+
+  For a verified row prefer removal in Studio. This statement clears the row's
+  surface assignments without an assignment event and does not move `main`;
+  afterwards check `tenant surfaces show` for the workspace and, if needed,
+  have its owner run `tenant surfaces set main <domain>`.
 - **Expiry:** the row stays pending and past its deadline, and its host is
   detached at the provider. It blocks no add and counts toward no allowance, a
   verification that waited for the expiry's row lock does not activate it, and

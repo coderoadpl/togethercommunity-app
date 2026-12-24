@@ -129,11 +129,14 @@ Studio. A document on a host that does not serve it is redirected only to an ori
 surface assignments, with the request path appended to that origin. While the latest scheduled check of
 the Studio override host failed, the platform subdomain
 [serves Studio itself](custom-domains.md#recover-studio-when-its-address-breaks)
-instead of redirecting; sign-in, sessions and capabilities there are the ones the
+instead of redirecting, or instead of the `404` it answers as a public host when
+the Member area has its own domain too; sign-in, sessions and capabilities there are the ones the
 platform subdomain always has, no other host changes what it serves, and the
-check never changes a domain's verified state. In that state the anonymous
-surface map of the platform subdomain names the failing address, which its
-`origins` list anyway. These
+check never changes a domain's verified state. During such a failure the failing
+Studio address is visible to anonymous visitors of the platform subdomain,
+because its surface map names it. When the Member area has its own domain too,
+the map of that host does not name the Studio address while Studio is reachable;
+otherwise its `origins` always list it. These
 redirects and `404` answers carry `Cache-Control: no-store`. API routes are
 outside this rule.
 

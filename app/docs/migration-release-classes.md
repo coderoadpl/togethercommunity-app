@@ -128,6 +128,11 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   `surface_assignments`. The previous release does not read them and its writes
   leave them unchanged. They hold the latest check result described in
   [Recover Studio when its address breaks](custom-domains.md#recover-studio-when-its-address-breaks).
+  A server of the previous release, during a rolling deploy or after a rollback,
+  does not reset the two columns when it moves Studio, so a stored failure can
+  attach to the new domain until the next check, and stays, if that domain was
+  verified in manual or hosting-provider mode, until the role is cleared and set
+  again.
 
 ## Older-release rollback for fixed product prices
 

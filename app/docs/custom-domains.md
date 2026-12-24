@@ -172,7 +172,8 @@ Existing queued messages and registered SES subscriptions are not rewritten.
 A `studio` override can stop answering after it was verified, for example when
 its DNS record is removed or its edge no longer forwards requests here. Without
 recovery the owner would be locked out, because every other host redirects
-`/panel` there.
+`/panel` there or, when it serves neither Studio nor the Member area, answers
+`404`.
 
 **In DNS mode** the scheduled check (`/api/internal/domain-check`, every 15
 minutes) also checks the host that holds the `studio` override of each workspace. It
@@ -197,12 +198,13 @@ Moving `studio` to another domain, or clearing it, discards the result.
   below.
 
 While the latest result is a failure, the platform subdomain serves Studio
-itself instead of redirecting `/panel`, and the surface map of that host lists
+itself instead of redirecting `/panel`, or instead of answering `404` when the
+Member area has its own domain too, and the surface map of that host lists
 `studio`. The owner signs in there as usual; a passkey registered on the custom
 domain does not work there, so use a password, a magic link or a passkey of the
 platform address. Studio shows a banner that names the failing address, and the
 owner's banner links the Surfaces card, where `studio` can be cleared or given
-another domain. Every other host keeps redirecting to the assigned address, and
+another domain. Every other host answers `/panel` as before the failure, and
 links in e-mails keep pointing to it. In single-workspace mode the configured
 application address takes the place of the platform subdomain.
 
@@ -213,7 +215,8 @@ reads the surface map when it starts and shared caches keep it for up to 30
 seconds, so reload an open tab to see the change.
 
 **In manual and Vercel modes**, which have no such challenge, the check does not
-run, and the platform subdomain keeps redirecting to a broken Studio address. An
+run, and the platform subdomain keeps redirecting to a broken Studio address, or
+answering `404` when the Member area has its own domain too. An
 operator recovers it with a CLI session of the workspace owner on the platform
 address, because clearing a role needs the owner's `tenant:settings:write`:
 
@@ -257,7 +260,10 @@ an alias and the platform subdomain serve every surface without an override.
 While [the Studio override is unreachable](#recover-studio-when-its-address-breaks),
 the platform subdomain lists `studio` as well, and only its answer carries
 `unreachableStudioOrigin`, the failing address that Studio's banner names;
-`origins.studio` stays the assigned address.
+`origins.studio` is the assigned address. Anonymous visitors of the platform
+subdomain therefore see the failing address, also when Studio and the Member
+area both have their own domains and the map leaves the Studio address out while
+it is reachable.
 Once each of the four surfaces has its own domain, those hosts serve no surface
 and the answer lists none (`"surfaces": []`).
 A request resolved through the tenant header or in single-tenant mode is

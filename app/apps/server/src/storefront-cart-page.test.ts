@@ -32,7 +32,7 @@ describe('storefront cart page', () => {
     expect(html).toContain('<p class="price">€98</p><p class="note">€49 each</p>');
     expect(html).toContain('min="1" max="5" step="1" value="2"');
     expect(html).toContain('data-testid="storefront-cart-total">Total: €98</p>');
-    expect(html).toContain(`<a class="checkout" href="${address.replace('&', '&amp;')}"`);
+    expect(html).toContain(`<a class="checkout" href="${address.replaceAll('&', '&amp;')}"`);
     expect(html).toContain('<a href="/shop">Continue shopping</a>');
   });
 
@@ -59,6 +59,14 @@ describe('storefront cart page', () => {
     expect(html).not.toContain('data-testid="storefront-cart-checkout"');
   });
 
+  it('names the "Remove" button of every line differently, also without a product title', () => {
+    const missing = (suffix: string): StorefrontCartItem => ({ productId: `00000000-0000-4000-8000-0000000000${suffix}`, quantity: 1, state: 'missing' });
+    const html = cartHtml({ items: [ready, missing('b1'), missing('b2')], handoff: { kind: 'blocked', reason: 'lines' } });
+    const names = [...html.matchAll(/<button type="button" aria-label="([^"]*)" data-cart-remove=/gu)].map(([, name]) => name);
+
+    expect(names).toEqual(['Remove: Poster', 'Remove: unavailable product, line 2 of the cart', 'Remove: unavailable product, line 3 of the cart']);
+  });
+
   it('says that the products are sold in different currencies', () => {
     expect(cartHtml({ items: [ready], handoff: { kind: 'blocked', reason: 'currencies' } })).toContain(storefrontCopyEn.cartBlockedCurrencies);
   });
@@ -78,6 +86,7 @@ describe('storefront cart page', () => {
 
     for (const text of [copy.cartTitle, copy.cartRemove, copy.quantity, copy.cartCheckout, copy.cartDeliveryNote, copy.continueShopping]) expect(html).toContain(text);
     expect(html).toContain(`data-paid="${copy.cartPaid}"`);
+    expect(html).toContain(`data-paid_without_handoff="${copy.cartPaidWithoutHandoff}"`);
     expect(html).toContain(`data-line_limit="${copy.cartLineLimit.replace('{max}', '20')}"`);
     expect(html).toContain(`data-unit_limit="${copy.cartUnitLimit.replace('{max}', '200')}"`);
   });

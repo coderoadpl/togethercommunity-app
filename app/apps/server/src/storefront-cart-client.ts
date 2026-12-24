@@ -6,14 +6,17 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
+  STOREFRONT_CART_HANDOFF_MARKER,
+  STOREFRONT_CART_HANDOFF_STORAGE_KEY,
   STOREFRONT_CART_PATH,
   STOREFRONT_CART_STORAGE_KEY,
   type StorefrontCartChange,
   type StorefrontCartLine,
   type StorefrontCartRefusal,
+  type StorefrontCartReturn,
 } from '#core/domain/storefront-cart-lines.js';
 
-export type StorefrontCartMessage = StorefrontCartRefusal | 'added' | 'paid' | 'pending' | 'load_failed' | 'storage_refused';
+export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'added' | 'load_failed' | 'storage_refused';
 
 const find = (root: ParentNode, selector: string): HTMLElement | null => {
   const element = root.querySelector(selector);
@@ -49,6 +52,24 @@ const saveCart = (lines: readonly StorefrontCartLine[]): boolean => {
     return true;
   } catch {
     return false;
+  }
+};
+
+const markHandoff = (): void => {
+  try {
+    localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_HANDOFF_MARKER);
+  } catch {
+    return;
+  }
+};
+
+const takeHandoffMarker = (): string | null => {
+  try {
+    const marker = localStorage.getItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY);
+    localStorage.removeItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY);
+    return marker;
+  } catch {
+    return null;
   }
 };
 
@@ -141,15 +162,27 @@ const removeProduct = (productId: string): void => {
 };
 
 const settleReturn = (): void => {
-  const outcome = storefrontCartReturn(location.search);
+  const outcome = storefrontCartReturn(location.search, takeHandoffMarker());
   if (outcome === null) return;
   history.replaceState(null, '', STOREFRONT_CART_PATH);
+  if (outcome === 'paid_without_handoff' && readCart()?.length === 0) return;
   tell(outcome === 'paid' && !saveCart([]) ? 'storage_refused' : outcome);
 };
 
 document.documentElement.dataset.scripts = '';
 
+const followsCheckout = (event: Event): boolean =>
+  event.target instanceof Element && event.target.closest('[data-cart-checkout][href]') !== null;
+
+document.addEventListener('auxclick', (event) => {
+  if (event.button === 1 && followsCheckout(event)) markHandoff();
+});
+
 document.addEventListener('click', (event) => {
+  if (followsCheckout(event)) {
+    markHandoff();
+    return;
+  }
   const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
   if (!(control instanceof HTMLElement)) return;
   if (control.dataset.cartRemove === undefined) addProduct(control);
@@ -167,6 +200,8 @@ if (cartSection(document) !== null) {
     if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
   });
   addEventListener('pageshow', (event) => {
-    if (event.persisted) void refreshCart();
+    if (!event.persisted) return;
+    settleReturn();
+    void refreshCart();
   });
 }

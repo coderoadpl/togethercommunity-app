@@ -52,7 +52,7 @@ describe('storefront settings read of a surface document', () => {
     ['shop', '/', { kind: 'storefront', document: 'catalogue', settings }],
     ['shop', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/` }],
     ['shop', '/p/one', { kind: 'storefront', document: 'product', settings, storefrontOrigin: `https://${hosts.shop}`, checkoutOrigin: `https://${hosts.pay}` }],
-    ['shop', '/cart', { kind: 'storefront', document: 'storefront', settings }],
+    ['shop', '/cart', { kind: 'storefront', document: 'cart', settings, storefrontOrigin: `https://${hosts.shop}`, checkoutOrigin: `https://${hosts.pay}` }],
     ['shop', '/brand.css', { kind: 'storefront', document: 'stylesheet', settings }],
     ['shop', '/offer/x', { kind: 'storefront', document: 'offer_page', settings }],
     ['main', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/shop` }],

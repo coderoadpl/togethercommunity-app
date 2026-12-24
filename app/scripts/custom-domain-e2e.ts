@@ -27,7 +27,7 @@ import {
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
 import { CART_MAX_LINES, CART_MAX_UNITS, SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_COURSE_TITLE, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
-import { storedStorefrontCart, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
+import { storedStorefrontCart, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 
 import {
   bootServer,
@@ -1272,6 +1272,18 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
     await page.goto(`${shop}/cart${query}`, { waitUntil: 'networkidle' });
     await page.getByTestId('storefront-cart').waitFor({ state: 'visible', timeout: 20000 });
   };
+  const storedMarker = () => page.evaluate((key) => localStorage.getItem(key), STOREFRONT_CART_HANDOFF_STORAGE_KEY);
+  const storeMarker = (value: string) => page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [STOREFRONT_CART_HANDOFF_STORAGE_KEY, value] as const);
+  const goToCheckout = async (): Promise<URL> => {
+    const handoff = page.waitForRequest((request) => new URL(request.url()).hostname === SURFACE_HOSTS.checkout, { timeout: 20000 });
+    await checkout.click();
+    return new URL((await handoff).url());
+  };
+  const assertCartKept = async (after: string) => {
+    await line(large.title).waitFor({ state: 'visible', timeout: 20000 });
+    assert(await lines.count() === 2, `${after} changed the cart`);
+    assert(await storedMarker() === null, `${after} left the checkout marker`);
+  };
   const storeCart = (value: string) => page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [STOREFRONT_CART_STORAGE_KEY, value] as const);
   const addToCart = async (slug: string, quantity: number, answer: string) => {
     await page.goto(`${shop}/p/${slug}`, { waitUntil: 'networkidle' });
@@ -1295,9 +1307,7 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   assert(await line(small.title).locator('input').inputValue() === '3', 'the changed quantity was not kept');
   assert(problems.length === 0 && elsewhere.length === 0, `the cart reported: ${[...problems, ...elsewhere].join('; ')}`);
 
-  const handoff = page.waitForRequest((request) => new URL(request.url()).hostname === SURFACE_HOSTS.checkout, { timeout: 20000 });
-  await checkout.click();
-  const opened = new URL((await handoff).url());
+  const opened = await goToCheckout();
   const expected = `https://${SURFACE_HOSTS.checkout}/checkout/cart/pay?${new URLSearchParams({ lines: `${small.id}.3~${large.id}.1`, return: `https://${SURFACE_HOSTS.storefront}/cart` }).toString()}`;
   assert(opened.toString() === expected, `the cart opened ${opened.toString()} instead of ${expected}`);
   // The handoff names https on the default port; this server listens over http on its own port.
@@ -1311,15 +1321,28 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
 
   for (const query of ['', '?status=cancelled', '?status=pending']) {
     await openCart(query);
-    await line(large.title).waitFor({ state: 'visible', timeout: 20000 });
-    assert(await lines.count() === 2, `returning with "${query}" changed the cart`);
+    await assertCartKept(`returning with "${query}"`);
+    await goToCheckout();
   }
+  await openCart();
+  await checkout.dispatchEvent('auxclick', { button: 1 });
+  assert(await storedMarker() !== null, 'opening the checkout in a new tab stored no marker');
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await assertCartKept('returning through the browser history');
+  for (const marker of [null, 'true', '"checkout-opened"']) {
+    if (marker !== null) await storeMarker(marker);
+    await openCart('?checkout_ref=e2e&status=paid');
+    await assertCartKept(`a paid link with the stored marker ${String(marker)}`);
+    assert((await notice.innerText()).startsWith('If you have already paid'), `a paid link without a checkout says: ${await notice.innerText()}`);
+  }
+  await goToCheckout();
   await openCart('?checkout_ref=e2e&status=paid');
   await page.getByTestId('storefront-cart-empty').waitFor({ state: 'visible', timeout: 20000 });
   assert((await notice.innerText()).startsWith('Thank you.'), `the paid return says: ${await notice.innerText()}`);
   assert(page.url() === `${shop}/cart`, `the paid return left the address ${page.url()}`);
   assert(await storedCartLines(page) === null, 'the paid cart was kept');
-  console.log('custom-domain-e2e: a paid return empties the cart and any other return keeps it OK');
+  assert(await storedMarker() === null, 'the paid return left the checkout marker');
+  console.log('custom-domain-e2e: a paid return from the checkout empties the cart; a paid link alone and any other return keep it OK');
 
   const unknownLines = Array.from({ length: CART_MAX_LINES }, (_, index) => ({ productId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, quantity: 1 }));
   await storeCart(storedStorefrontCart(unknownLines));

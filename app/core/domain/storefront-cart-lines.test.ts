@@ -9,7 +9,9 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
+  STOREFRONT_CART_HANDOFF_MARKER,
   type StorefrontCartLine,
+  type StorefrontCartReturn,
 } from './storefront-cart-lines.js';
 
 const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
@@ -121,7 +123,7 @@ describe('storefront cart addresses', () => {
     expect(parseCartLinesParam(address.searchParams.get('lines'))).toEqual([line(1, 2), line(2)]);
   });
 
-  it.each<[string, 'paid' | 'pending' | null]>([
+  it.each<[string, StorefrontCartReturn | null]>([
     ['?checkout_ref=one&status=paid', 'paid'],
     ['?status=pending', 'pending'],
     ['', null],
@@ -130,6 +132,15 @@ describe('storefront cart addresses', () => {
     ['?status=paid%20', null],
     ['?paid=status', null],
   ])('reads the outcome of %j', (query, outcome) => {
-    expect(storefrontCartReturn(query)).toBe(outcome);
+    expect(storefrontCartReturn(query, STOREFRONT_CART_HANDOFF_MARKER)).toBe(outcome);
+  });
+
+  it.each([
+    null, '', '1', 'true', 'null', '{}', 'paid',
+    STOREFRONT_CART_HANDOFF_MARKER.toUpperCase(), ` ${STOREFRONT_CART_HANDOFF_MARKER}`, `${STOREFRONT_CART_HANDOFF_MARKER}\n`, JSON.stringify(STOREFRONT_CART_HANDOFF_MARKER),
+  ])('does not take a paid return for the end of a checkout with the stored marker %j', (marker) => {
+    expect(storefrontCartReturn('?status=paid', marker)).toBe('paid_without_handoff');
+    expect(storefrontCartReturn('?status=pending', marker)).toBe('pending');
+    expect(storefrontCartReturn('?status=cancelled', marker)).toBeNull();
   });
 });

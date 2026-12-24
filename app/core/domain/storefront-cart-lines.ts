@@ -2,6 +2,8 @@ import { CART_LINES_PARAM, CART_MAX_LINES, CART_MAX_UNITS, CART_PHYSICAL_LINE_MA
 
 export const STOREFRONT_CART_PATH = '/cart';
 export const STOREFRONT_CART_STORAGE_KEY = 'storefront-cart';
+export const STOREFRONT_CART_HANDOFF_STORAGE_KEY = 'storefront-cart-handoff';
+export const STOREFRONT_CART_HANDOFF_MARKER = 'checkout-opened';
 const STORED_CART_VERSION = 1;
 const PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
@@ -81,7 +83,10 @@ export const storedStorefrontCart = (lines: readonly StorefrontCartLine[]): stri
 export const storefrontCartAddress = (lines: readonly StorefrontCartLine[]): string =>
   lines.length === 0 ? STOREFRONT_CART_PATH : `${STOREFRONT_CART_PATH}?${CART_LINES_PARAM}=${formatCartLinesParam(lines)}`;
 
-export const storefrontCartReturn = (query: string): 'paid' | 'pending' | null => {
+export type StorefrontCartReturn = 'paid' | 'paid_without_handoff' | 'pending';
+
+export const storefrontCartReturn = (query: string, storedMarker: string | null): StorefrontCartReturn | null => {
   const status = new URLSearchParams(query).get('status');
-  return status === 'paid' || status === 'pending' ? status : null;
+  if (status === 'paid') return storedMarker === STOREFRONT_CART_HANDOFF_MARKER ? 'paid' : 'paid_without_handoff';
+  return status === 'pending' ? 'pending' : null;
 };

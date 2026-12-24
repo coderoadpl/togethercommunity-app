@@ -221,9 +221,13 @@ follows it.
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<Storefront origin>/cart`. The
   server builds this address from the origins of the workspace.
-- **Coming back.** `status=paid` empties the cart. `status=pending` keeps it and asks
-  the buyer not to pay again. Any other return, a cancelled payment included, keeps
-  it.
+- **Coming back.** Following "Go to checkout" stores a marker beside the cart.
+  `status=paid` empties the cart only when that marker is present. Without it, or
+  with a damaged one, the cart stays and the page asks a buyer who has already paid
+  to remove the products. `status=pending` keeps the cart and asks the buyer not to
+  pay again. Any other return, a cancelled payment included, keeps it. Every visit
+  to `/cart` removes the marker, so a buyer who opens the cart again during the
+  checkout returns to a cart that is kept.
 
 Without scripts the page says that the cart needs them and names "Buy now" as the
 way to buy.

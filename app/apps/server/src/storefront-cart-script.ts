@@ -11,6 +11,8 @@ export const STOREFRONT_CART_SCRIPT = `
   var formatCartLinesParam = (lines) => lines.map((line) => \`\${line.productId}.\${String(line.quantity)}\`).join(CART_LINE_SEPARATOR);
   var STOREFRONT_CART_PATH = "/cart";
   var STOREFRONT_CART_STORAGE_KEY = "storefront-cart";
+  var STOREFRONT_CART_HANDOFF_STORAGE_KEY = "storefront-cart-handoff";
+  var STOREFRONT_CART_HANDOFF_MARKER = "checkout-opened";
   var STORED_CART_VERSION = 1;
   var PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
   var refused = (refusal) => ({ kind: "refused", refusal });
@@ -53,9 +55,10 @@ export const STOREFRONT_CART_SCRIPT = `
   };
   var storedStorefrontCart = (lines) => JSON.stringify({ version: STORED_CART_VERSION, lines });
   var storefrontCartAddress = (lines) => lines.length === 0 ? STOREFRONT_CART_PATH : \`\${STOREFRONT_CART_PATH}?\${CART_LINES_PARAM}=\${formatCartLinesParam(lines)}\`;
-  var storefrontCartReturn = (query) => {
+  var storefrontCartReturn = (query, storedMarker) => {
     const status = new URLSearchParams(query).get("status");
-    return status === "paid" || status === "pending" ? status : null;
+    if (status === "paid") return storedMarker === STOREFRONT_CART_HANDOFF_MARKER ? "paid" : "paid_without_handoff";
+    return status === "pending" ? "pending" : null;
   };
   var find = (root, selector) => {
     const element = root.querySelector(selector);
@@ -86,6 +89,22 @@ export const STOREFRONT_CART_SCRIPT = `
       return true;
     } catch {
       return false;
+    }
+  };
+  var markHandoff = () => {
+    try {
+      localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_HANDOFF_MARKER);
+    } catch {
+      return;
+    }
+  };
+  var takeHandoffMarker = () => {
+    try {
+      const marker = localStorage.getItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY);
+      localStorage.removeItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY);
+      return marker;
+    } catch {
+      return null;
     }
   };
   var loadCartSection = async (lines) => {
@@ -166,13 +185,22 @@ export const STOREFRONT_CART_SCRIPT = `
     if (applyChange({ kind: "changed", lines }, "")) void refreshCart();
   };
   var settleReturn = () => {
-    const outcome = storefrontCartReturn(location.search);
+    const outcome = storefrontCartReturn(location.search, takeHandoffMarker());
     if (outcome === null) return;
     history.replaceState(null, "", STOREFRONT_CART_PATH);
+    if (outcome === "paid_without_handoff" && readCart()?.length === 0) return;
     tell(outcome === "paid" && !saveCart([]) ? "storage_refused" : outcome);
   };
   document.documentElement.dataset.scripts = "";
+  var followsCheckout = (event) => event.target instanceof Element && event.target.closest("[data-cart-checkout][href]") !== null;
+  document.addEventListener("auxclick", (event) => {
+    if (event.button === 1 && followsCheckout(event)) markHandoff();
+  });
   document.addEventListener("click", (event) => {
+    if (followsCheckout(event)) {
+      markHandoff();
+      return;
+    }
     const control = event.target instanceof Element ? event.target.closest("[data-cart-add], [data-cart-remove]") : null;
     if (!(control instanceof HTMLElement)) return;
     if (control.dataset.cartRemove === void 0) addProduct(control);
@@ -188,7 +216,9 @@ export const STOREFRONT_CART_SCRIPT = `
       if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
     });
     addEventListener("pageshow", (event) => {
-      if (event.persisted) void refreshCart();
+      if (!event.persisted) return;
+      settleReturn();
+      void refreshCart();
     });
   }
 })();

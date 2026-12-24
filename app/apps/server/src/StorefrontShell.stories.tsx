@@ -8,6 +8,7 @@ import { storefrontImagePath } from '#core/domain/storefront-image.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
 import { storefrontBrandStylesheet, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
+import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
 
 const shell = (language: Language): StorefrontShell => ({
@@ -107,13 +108,15 @@ const blockedCart = cartPage({
   handoff: { kind: 'blocked', reason: 'lines' },
 });
 
+const STORY_NONCE = 'story';
+
 const cartAsShownByItsScript = (html: string): string => html
-  .replace(/<script\b[^>]*>.*<\/script>/su, '')
+  .replace(`<script nonce="${STORY_NONCE}">${STOREFRONT_CART_SCRIPT}</script>`, '')
   .replace('data-testid="storefront-cart" hidden', 'data-testid="storefront-cart"');
 
 const storyDocument = (page: StorefrontPage, language: Language, scheme: 'light' | 'dark'): string => {
   const brand = shell(language);
-  const html = renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: 'story' });
+  const html = renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: STORY_NONCE });
   return (page.kind === 'cart' ? cartAsShownByItsScript(html) : html)
     .replace('<link rel="stylesheet" href="/brand.css">', `<style>${storefrontBrandStylesheet(brand.accent)}</style>`)
     .replace(storefrontImagePath({ kind: 'product_cover', productId: 'watercolour-basics' }), STORED_COVER_FIXTURE)

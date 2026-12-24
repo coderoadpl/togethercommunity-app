@@ -42,6 +42,7 @@ export const CART_PAGE_STYLES = `
 const cartMessages = (copy: StorefrontMessages): Record<StorefrontCartMessage, string> => ({
   added: copy.cartAdded,
   paid: copy.cartPaid,
+  paid_without_handoff: copy.cartPaidWithoutHandoff,
   pending: copy.cartPending,
   load_failed: copy.cartLoadFailed,
   storage_refused: copy.cartStorageRefused,
@@ -85,11 +86,11 @@ const quantityControl = (item: StorefrontCartItem, copy: StorefrontMessages): st
   }" data-cart-quantity="${id}" data-cart-control="quantity:${id}"></label>`;
 };
 
-const cartLine = (item: StorefrontCartItem, copy: StorefrontMessages, language: Language): string => {
+const cartLine = (item: StorefrontCartItem, index: number, copy: StorefrontMessages, language: Language): string => {
   const id = escapeHtml(item.productId);
   const name = item.state === 'missing' ? '' : `<p class="name"><a href="${escapeHtml(storefrontProductPath(item.slug))}">${escapeHtml(item.title)}</a></p>`;
   const blocked = problem(item, copy);
-  const removeLabel = item.state === 'missing' ? copy.cartRemove : `${copy.cartRemove}: ${item.title}`;
+  const removeLabel = item.state === 'missing' ? copy.cartRemoveMissing.replace('{line}', () => String(index + 1)) : `${copy.cartRemove}: ${item.title}`;
   return `<li class="cart-line${blocked === null ? '' : ' blocked'}" data-cart-state="${item.state}" data-testid="storefront-cart-line"><div class="about">${name}${itemTerms(item, copy, language)}${
     blocked === null ? '' : `<p class="problem">${escapeHtml(blocked)}</p>`
   }</div>${quantityControl(item, copy)}<button type="button" aria-label="${escapeHtml(removeLabel)}" data-cart-remove="${id}" data-cart-control="remove:${id}">${escapeHtml(copy.cartRemove)}</button></li>`;
@@ -109,7 +110,7 @@ export const cartPageMarkup = (page: StorefrontCartPage, copy: StorefrontMessage
   const continueShopping = `<a href="${escapeHtml(cataloguePath)}">${escapeHtml(copy.continueShopping)}</a>`;
   const content = handoff === null
     ? `<div class="panel" data-testid="storefront-cart-empty"><p class="lead">${escapeHtml(copy.cartEmpty)}</p>${continueShopping}</div>`
-    : `<ul class="cart-lines" data-testid="storefront-cart-lines">${items.map((item) => cartLine(item, copy, language)).join('')}</ul>${cartSummary(handoff, copy, language)}<p class="note">${continueShopping}</p>`;
+    : `<ul class="cart-lines" data-testid="storefront-cart-lines">${items.map((item, index) => cartLine(item, index, copy, language)).join('')}</ul>${cartSummary(handoff, copy, language)}<p class="note">${continueShopping}</p>`;
   return `<h1 tabindex="-1" data-cart-heading>${escapeHtml(copy.cartTitle)}</h1><noscript><div class="panel" data-testid="storefront-cart-needs-scripts"><p class="lead">${
     escapeHtml(copy.cartNeedsScripts)
   }</p>${continueShopping}</div></noscript>${cartNotice(copy)}<section class="cart" aria-label="${escapeHtml(copy.cartTitle)}" data-storefront-cart data-cart-lines="${

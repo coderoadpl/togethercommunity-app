@@ -16,7 +16,7 @@ hosted checkout.
 | | Built-in (`builtin`) | External (`external`) |
 | --- | --- | --- |
 | Who renders the shop | the platform, on the workspace's Storefront host, while the deployment has it on | your own site |
-| Catalogue and sales-link pages | [ready-made](shop.md#built-in-storefront), without code | yours, from the public offer (section 6) |
+| Catalogue, product and sales-link pages | [ready-made](shop.md#built-in-storefront), without code | yours, from the public offer (section 6) |
 | Storefront paths on the workspace's hosts | the shop pages | `404` |
 | `/offer/<slug>` | a page on a Storefront host without Checkout, the handoff on a host with it | the handoff on the Checkout host |
 | Return address after checkout | set by the storefront page | sent by your site; the saved external address is accepted without being listed |

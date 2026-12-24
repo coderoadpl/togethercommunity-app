@@ -1,3 +1,4 @@
+import { STOREFRONT_CART_PATH } from './storefront-cart-lines.js';
 import { STOREFRONT_IMAGE_ROOT } from './storefront-image.js';
 import type { StorefrontSetting } from './storefront-setting.js';
 import { surfaceHostClass, type SurfaceKey } from './surface-domain.js';
@@ -66,6 +67,11 @@ const surfaceClassificationPath = (pathname: string): string | null => {
   return segments.includes('..') ? null : `/${segments.join('/')}`;
 };
 
+const PRODUCT_PATH = /^\/p\/([^/]+)$/u;
+
+export const storefrontProductSlug = (path: string): string | null =>
+  PRODUCT_PATH.exec(surfaceClassificationPath(splitPath(path).pathname) ?? '')?.[1] ?? null;
+
 const classifiedOwner = (pathname: string | null): SurfacePathOwner => {
   if (pathname === null) return 'unresolvable';
   const root = pathname.split('/')[1] ?? '';
@@ -90,7 +96,7 @@ export const storefrontCataloguePath = (surfaces: readonly SurfaceKey[]): '/' | 
 
 export const storefrontProductPath = (slug: string): string => `/p/${encodeURIComponent(slug)}`;
 
-export type StorefrontDocument = 'catalogue' | 'storefront' | 'offer_page' | 'stylesheet' | 'image';
+export type StorefrontDocument = 'catalogue' | 'product' | 'cart' | 'storefront' | 'offer_page' | 'stylesheet' | 'image';
 
 export type SurfacePathDecision =
   | { kind: 'serve' | 'home' | 'api' | 'not_found' }
@@ -130,6 +136,8 @@ export const decideSurfacePath = (input: {
   if (surface !== 'storefront') return { kind: 'serve' };
   if (pathname === '/brand.css') return storefront('stylesheet');
   if (pathname?.startsWith(STOREFRONT_IMAGE_ROOT)) return storefront('image');
+  if (storefrontProductSlug(path) !== null) return storefront('product');
+  if (pathname === STOREFRONT_CART_PATH) return storefront('cart');
   if (pathname !== '/shop') return storefront('storefront');
   return surfaces.includes('member') ? storefront('catalogue') : redirect('storefront', `/${query}`);
 };

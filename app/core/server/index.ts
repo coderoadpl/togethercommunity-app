@@ -24,6 +24,8 @@ export * from './usecases/resolve-tenant.js';
 export * from './usecases/public-offer.js';
 export * from './usecases/public-surface.js';
 export * from './usecases/storefront-catalogue.js';
+export { getStorefrontCart } from './usecases/storefront-cart.js';
+export { getStorefrontProduct } from './usecases/storefront-product.js';
 export { readStorefrontImage, type StorefrontImageDeps } from './usecases/storefront-images.js';
 export * from './usecases/storefront-discovery.js';
 export * from './usecases/surface-document.js';

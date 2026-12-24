@@ -32,8 +32,14 @@ export const localizeSurfaceError = (error: unknown, t: Messages): string => {
   const reason = code === 'validation' ? serverMessageOf(error) : null;
   if (reason === SURFACE_ASSIGNMENT_REFUSALS.unavailableDomain) return t.surfaceSettings.unavailableDomain;
   if (reason === SURFACE_ASSIGNMENT_REFUSALS.mixedClasses) return t.surfaceSettings.mixedClasses;
+  if (reason === SURFACE_ASSIGNMENT_REFUSALS.externalStorefront) return t.surfaceSettings.externalStorefront;
   return localizePanelError(error, t);
 };
+
+export const localizeStorefrontError = (error: unknown, t: Messages): string =>
+  errorCodeOf(error) === 'validation' && serverMessageOf(error) === SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront
+    ? t.storefrontSetting.assignedDomain
+    : localizePanelError(error, t);
 
 const isErrorCode = (value: string): value is ErrorCode =>
   ERROR_CODES.some((candidate) => candidate === value);

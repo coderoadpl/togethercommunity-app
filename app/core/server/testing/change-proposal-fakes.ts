@@ -80,6 +80,7 @@ import type {
 } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { noProposedFiles } from './key-download-fakes.js';
+import { emptyLockedWorkspace } from './tenant-settings-fake.js';
 
 export interface FakeCatalogState {
   products: Product[];
@@ -403,7 +404,7 @@ const catalogRepositoriesOver = (
       changeSettings: async (tenantId, change) => {
         const found = state.settings.find((entry) => entry.tenantId === tenantId);
         if (found === undefined) return null;
-        const changes = await change(structuredClone(found.settings));
+        const changes = await change(structuredClone(found.settings), emptyLockedWorkspace);
         if (!changes.ok) return changes;
         found.settings = { ...found.settings, ...changes.value };
         state.contentVersionBumps += 1;

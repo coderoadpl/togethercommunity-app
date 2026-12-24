@@ -29,6 +29,7 @@ const APPROVED_PUBLIC_SERVER_IMPORTS = [
   'checkoutPaymentSource',
   'describeInstance',
   'ensureMember',
+  'findPublicCourse',
   'fulfilFreeCheckout',
   'fulfillStripeWebhook',
   'getCheckoutSessionStatus',

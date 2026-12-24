@@ -16,7 +16,9 @@ change in the same review.
 ## MUST-ATOMIC operations
 
 Each named operation is one port method. Its writes must commit together or not
-at all.
+at all. An isolation level named below applies to a top-level transaction: a
+call nested in another transaction runs as a savepoint and keeps the outer
+transaction's level.
 
 <!-- MUST-ATOMIC:begin -->
 
@@ -77,6 +79,10 @@ at all.
   move of `main` to the next canonical alias and the assignment events
   together. The lock serializes these methods with verification while allowing
   concurrent foreign-key checks to take `FOR KEY SHARE` on the workspace row.
+  Called outside another transaction, these methods,
+  `TenantDomainRepository.markVerified` and `StudioReachabilityRepository.record`
+  run at an explicit `READ COMMITTED`, so what they read after waiting for the
+  lock includes the change they waited for, whatever the session default is.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in
   one transaction. It takes the same tenant advisory lock as enrollment and
@@ -147,7 +153,14 @@ at all.
   authorize dispatch. The `shipped` status, shipment projection, append-only
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
-  a failed enqueue rolls back the whole transition.
+  a failed enqueue rolls back the whole transition. The buyer e-mail of a member
+  that is not deleted goes to the member address, read `FOR SHARE` after the
+  tenant erasure lock and before the order lock, so the read waits for an open
+  change of the address, also one confirmed in another workspace. The row of a
+  deleted member is not locked by this read, and the e-mail is queued to the
+  address passed in. Its outbox row is marked redacted as it is queued, and the
+  claim that picks it up cancels it without sending, unless the address is the
+  workspace support address.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
   one `order_shipments` row per order with a single `INSERT … ON CONFLICT DO
   NOTHING` or a single conditional `UPDATE` that sets a random
@@ -183,6 +196,46 @@ at all.
   matched package it commits the refresh schedule and any new notification
   history row together. Duplicate notifications do not duplicate history;
   a callback without a package id can only schedule a bounded batch.
+  `FurgonetkaTrackingRepository.readWebhook` and
+  `FurgonetkaTrackingRepository.rotateWebhook` lock the workspace row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, so a switch of the
+  Furgonetka configuration source they waited for is visible to them.
+- Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
+  `FurgonetkaSettingsStore.changeMap` lock the workspace row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the
+  configuration source, so a switch of the source they waited for is visible to
+  them. `change` commits the connection, its credentials and its authorization
+  state together and is refused while the workspace inherits the organization
+  connection. `changeMap` locks the organization row of a linked workspace
+  first, inserts the row of the workspace slot when it is missing, hands the
+  connection in effect to the caller's check and then changes only the map of
+  that row. An inserted row stays when the check refuses the change.
+  `OrganizationFurgonetkaSettingsStore.change` locks the organization row with
+  `FOR NO KEY UPDATE`, also at an explicit `READ COMMITTED`, before it reads
+  whether a workspace inherits the connection, so a source switch it waited for
+  is visible to it. It commits the organization connection, its credentials,
+  its authorization state and the organization audit event together.
+- Organization members: `OrganizationMemberRepository.addAccount`,
+  `OrganizationMemberRepository.changeRole` and
+  `OrganizationMemberRepository.remove` lock the organization row with
+  `FOR NO KEY UPDATE` and then read the list of owners. The caller must be on
+  that list, and the last owner can be neither removed nor given another role.
+  They run at an explicit `READ COMMITTED`, so when the only two owners remove
+  themselves at the same time, the second one reads a list with one owner and
+  is refused. Each commits the member row and the organization audit event
+  together.
+- Organization settings and secrets: `OrganizationRepository.updateSettings`,
+  `OrganizationSecretRepository.set` and
+  `OrganizationSecretRepository.delete` lock the organization row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read which
+  workspaces inherit the organization's configuration, so a source switch they
+  waited for is visible to them. Clearing the shipping sender and deleting a
+  secret are refused while a workspace inherits that configuration. Setting an
+  Amazon SES key clears the sender verification and turns off broadcasts in the
+  workspaces that inherit the e-mail configuration. Deleting one is refused
+  while a workspace inherits that configuration, and otherwise leaves the sender
+  verification and broadcasts of every workspace as they are. Each commits its
+  change and the organization audit event together.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -214,6 +267,17 @@ at all.
   staff `CouponManagementRepository.archive` bound to that transaction, whose
   own transaction becomes a savepoint of it. Either way the coupon write, its
   coupon event and the proposal decision commit together.
+  `createOrderAndClaim` locks the coupon row with `FOR UPDATE` before it counts
+  the redemptions. Called outside another transaction, it runs at an explicit
+  `READ COMMITTED`, so the count includes the claim it waited for. The Stripe
+  webhook handler calls it inside the payment transaction, where it is a
+  savepoint and keeps the level of that transaction.
+- One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
+  row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
+  mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored
+  decision and the threshold totals. It runs at an explicit `READ COMMITTED`,
+  so the totals include the sale of a decision it waited for. The decision row
+  commits in the same transaction.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
@@ -223,11 +287,95 @@ at all.
   `CampaignSendRepository.claimRecipient`, `CampaignSendRepository.update`,
   `SuppressionRepository.record`, and `UnsubscribeTokenRepository.consume`
   keep projections and audit events consistent.
+- Marketing sender settings: `TenantSesSettingsRepository.upsertIfSesStateMatches`
+  locks the workspace row with `FOR NO KEY UPDATE` at an explicit
+  `READ COMMITTED`, compares the stored sender and credentials state with the
+  expected one and writes the settings in the same transaction. It writes the
+  whole record, including fields it does not compare, such as the sender name.
+  A write that requires an organization owner locks the organization row first
+  and also checks the ownership, the verified custom domains and the senders of
+  sibling workspaces. `TenantSesSettingsRepository.updateQuotaIfSesStateMatches`
+  takes the same workspace lock and makes the same comparison, then writes only
+  the rate, the daily quota, the number sent in the last 24 hours, the refresh
+  time and the sandbox flag. It writes nothing when, at the comparison, the
+  state differs or no settings are stored, and the compared state then stays as
+  compared until the quota write commits. The sender identity is held by the
+  row lock on the settings, the configuration source by the workspace row lock.
+  Every write and deletion of a workspace `ses.accessKeyId`,
+  `ses.secretAccessKey` or `ses.region` row takes the workspace row
+  `FOR SHARE`, which conflicts with that lock, including the first insertion of
+  a key. When the workspace inherits the organization's e-mail configuration,
+  the quota write also takes the organization row `FOR SHARE` before the
+  workspace row; organization credential writes and a change of the
+  organization's status lock or update that row. A credential change that
+  commits after the quota write is not covered by this comparison.
+  `upsertIfSesStateMatches` takes the organization row only when it requires an
+  organization owner, so without that requirement a change of the
+  organization's status can still commit after its comparison.
+- Marketing delivery: `MarketingDeliveryTransaction.run` locks the workspace row
+  with `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, then takes the
+  tenant erasure lock and hands the operation repositories bound to that
+  transaction: the effective e-mail configuration, both outboxes, the
+  notification inbox, sends, campaigns, e-mail events, suppressions,
+  unsubscribe tokens and sender settings. What the operation reads through them
+  includes the changes of the transactions it waited for, and a failed result
+  rolls back what it wrote through them. Queueing a message also reads the
+  workspace settings, the consent definition, the consents and the layout, and
+  in some callers the link address, through repositories outside the
+  transaction. Those reads use another connection, so neither the locks, the
+  isolation level nor the rollback covers them, and on a pool of one connection
+  they cannot get a connection.
+  A change that takes neither lock, such as cancelling a campaign, can commit
+  while the operation runs, so `CampaignSendRepository.update` does not write
+  the time a rendered body was purged, and the automatic pause after a dispatch
+  completion is conditional, as described in the next entry.
+- Campaign runs and leases: `campaigns.run_number`, where null counts as zero,
+  grows by one when an existing campaign that is not running becomes `running`:
+  in `CampaignRepository.update`, and in
+  `MarketingOutboxRepository.retryUncertain` when it reopens a finished
+  campaign. A campaign created as running keeps null. A dispatch reads the
+  number before it calls the provider, and `CampaignRepository.pauseRunning`
+  then pauses only while the campaign is running under that number, so an
+  answer to a send of an earlier run does not pause a campaign that staff
+  resumed. The pause that a campaign tick makes for a critical reputation runs
+  outside a delivery transaction; the same method then pauses only a running
+  campaign whose lease the tick still holds, and clears that lease in the same
+  statement. `CampaignRepository.finish` and `CampaignRepository.releaseLease`,
+  which end a tick, write only the status, the end time and the lease, and only
+  while the campaign is running and leased to that worker. After every tick,
+  `CampaignRepository.releaseStoppedLease` clears the lease the worker still
+  holds on a campaign that is no longer running. These methods state
+  `READ COMMITTED`; inside a delivery transaction the pause keeps the level of
+  that transaction, which is the same. A tick that stops early while the
+  campaign keeps running, for example because the daily quota is used up, keeps
+  its lease until it expires. The start of a campaign and a staff cancellation,
+  pause or resume still write the whole record they read.
+- Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
+  the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
+  closes the outbox rows, their sends and the campaign counters. Feedback takes
+  the same lock before it locks the send row and the outbox row, so the two
+  cannot wait on each other for these rows.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
-  reservations, and events consistent.
+  reservations, and events consistent. `markFailed` writes only a row that is
+  still `sending` at the attempt count of its claim; a late failure from a
+  worker whose lease was recovered writes no state and no event. Every lease
+  recovery in `claimBatch` raises the attempt count by one, also above the
+  attempt limit of the calling process; the limit decides only whether the row
+  becomes `queued` or `failed`. A recovered row of an erased owner that can
+  still be cancelled is cancelled in the same transaction instead and is not
+  claimed again. Two claims of one row therefore never share an attempt count,
+  even when processes run with different limits.
+- Operator retry of uncertain campaign messages:
+  `MarketingOutboxRepository.retryUncertain` locks the workspace row with
+  `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
+  confirmation, so it runs before or after an e-mail source switch, never
+  beside it. It sets no isolation level and relies on the default
+  `READ COMMITTED`, where the re-read sees what a switch it waited for has
+  committed. At `REPEATABLE READ` the re-read would keep the snapshot from before
+  the wait and could still see the old confirmation.
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in
@@ -251,10 +399,14 @@ at all.
   lifecycle event together. `SurveyRepository.submit` validates the locked
   survey and upserts a member's current response in one transaction.
 - Tenant settings: `TenantRepository.changeSettings` locks the tenant row with
-  `FOR UPDATE`, re-reads the settings for the update to validate its patch
-  against, and writes only the patched columns and the VAT fields the
-  coherence rule clears, so an owner session and a shop management key never
-  write back stale values of each other's fields.
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, re-reads the settings for
+  the update to validate its patch against, and writes only the patched columns
+  and the VAT fields the coherence rule clears, so an owner session and a shop
+  management key never write back stale values of each other's fields. The
+  Storefront assignment, the home space and the first sale that binds taxation
+  at destination are read on the connection that holds the lock. An approved
+  `settings.update` proposal runs inside the approval transaction and keeps that
+  transaction's isolation level; its input does not accept `storefront`.
 - Download copies: `DownloadCopyRepository.create` locks the member row with
   `FOR UPDATE`, checks that the member is not erased, and inserts the registry
   row in one transaction to serialize issuance with member erasure.
@@ -329,6 +481,79 @@ order. Workers claim rows with `FOR UPDATE SKIP LOCKED`; abandoned running rows
 return to the queue after their lease expires. Invoice issuance remains
 idempotent by order, so a worker crash after issuance but before job completion
 is safe to retry.
+
+Every claim of an `auto_invoice_jobs` row adds one to its `attempts`, and no
+other write changes that column, so the count identifies the claim.
+`AutoInvoiceJobRepository.reschedule` and `AutoInvoiceJobRepository.complete`
+are single `UPDATE` statements that match the row only while it is `running`
+with the `attempts` value of the caller's claim. They return `false` and change
+nothing after the claim has ended: when its first `reschedule` or `complete`
+succeeded, when a later `claimDue` returned the row to the queue because
+`locked_at` was more than 15 minutes old, or when the row was deleted. This
+holds at `READ COMMITTED`: a late write that waits for the row lock of a later
+claim checks the condition again on the committed row. The dispatcher does not
+count a refused job as processed, does not return its error and goes on to the
+next due job. One run claims at most 25 jobs, refused ones included.
+
+The condition protects the job row only. A worker whose claim has ended can
+still issue the invoice and append invoice events until the `reschedule` or
+`complete` that ends its work on the job is refused. The order lock and the
+current invoice of the order keep two workers from requesting two invoices, but
+an iFirma invoice is committed as `requested` before the provider call. When a
+worker stalls or stops between that commit and the provider call, the next
+claim finds the `requested` invoice, returns it without calling iFirma and
+completes the job. If the first worker never resumes, the invoice stays
+`requested` without a provider document, and no automatic invoice job issues it
+again.
+
+Every claim of a `ksef_submission_jobs` row adds one to its `attempts`, and no
+other write changes that column, so the count identifies the claim.
+`KsefSubmissionJobRepository.reschedule` and
+`KsefSubmissionJobRepository.complete` are single `UPDATE` statements that match
+the row only while it is `running` with the `attempts` value of the caller's
+claim. They return `false` and change nothing after the claim has ended: when
+its first `reschedule` or `complete` succeeded, when a later `claimDue`
+returned the row to the queue because `locked_at` was more than 15 minutes old,
+or when the row was deleted. The dispatcher does not count a refused job as
+processed, does not return its error and goes on to the next due job.
+
+The condition protects the job row only. A worker whose claim has ended can
+still start further KSeF calls for the invoice, including a submission, until
+the `reschedule` or `complete` that ends its work on the job is refused. Its
+invoice checkpoints are guarded by the invoice's own KSeF `version`, but after a
+refused checkpoint `runKsefSubmission` continues from the stored invoice without
+being told of the refusal, so two workers can still submit the same invoice.
+
+### Lock takers without their own isolation level
+
+These places take a lock, read in the same transaction, and set no isolation
+level themselves. They run at the session default or at the level of the
+transaction that calls them. The list comes from reading the code and does not
+rank the entries:
+
+- sales link and survey slugs, and key download limits;
+- the invoicing source read under the invoice order lock, and the invoicing
+  source and series read of the KSeF number allocation;
+- opening an impersonation session;
+- the change-proposal image and upload caps;
+- the creation date of a subscription order and the marketing contact event
+  sequence, both in the caller's transaction;
+- first-workspace creation;
+- payment settlement, including a coupon claim made inside the payment
+  transaction;
+- `OrganizationRepository.createWithOwner`: it creates a new organization with
+  its first owner and changes no existing organization;
+- `findStorageInEffect`: it never waits for a storage switch. It tries the
+  storage lock, answers `switching` when a switch holds it, and writes nothing;
+- `FurgonetkaSettingsStore.readEffective`: it writes nothing and reads the
+  configuration source before it takes a lock;
+- `FurgonetkaSettingsStore.read` and
+  `OrganizationFurgonetkaSettingsStore.read`: they write nothing, and the change
+  methods read the connection again under their own lock;
+- `sanitizeFurgonetkaConnections`: a repeatable cleanup of copied connections,
+  refused in production;
+- `rotateOrganizationWebhook`: it decides on the organization row it locked and
+  on the condition of its one update of the connection, and reads no other row.
 
 ## Data conventions
 
@@ -420,28 +645,50 @@ These transactions take it:
   same member-then-account order, so it serializes with erasure and the
   account e-mail change in this workspace and cannot deadlock with a
   confirmation from another workspace.
+- Staff member creation: `MemberCreationTransaction.run`.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
 - Payments and orders: `PaymentTransactionPort.run` when the caller passes a
-  tenant, order shipment with a buyer address, and refund job writes that
-  queue a buyer notice or staff alerts.
+  tenant, order shipment with a buyer address, refund job writes that queue a
+  buyer notice or staff alerts, and `FreeCheckoutFulfilmentRepository.open`.
+- Buyer conversations: `scrubErasedBuyerConversations`, in a dry run and in
+  apply mode.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
 - Marketing: delivery transactions, signup form transactions, imports that
-  write suppressions, suppression `record`, `purgeStalePending`, the
-  marketing-consent batches of the consent evidence purge, and the send
-  ownership backfill in apply mode.
+  write suppressions, suppression `record`, `purgeStalePending`, the expiry of
+  uncertain outbox rows (`expireUncertain`), the operator actions `markNotSent`
+  and `retryUncertain`, the marketing-consent batches of the consent evidence
+  purge, and the send ownership backfill in apply mode.
 
 Each of these transactions takes the lock before any other lock it takes
-itself, except `PaymentTransactionPort.run`. `markSent` and
-`markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
-lock. After the tenant lock come the narrower locks: per-address advisory
-locks (seed `815` on the address HMAC, seed `0` on the marketing address,
-seed `3` on an import batch, each set taken in sorted key order), then row locks
-such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
-holder starts with the same tenant key, so two of these transactions of that
-tenant run one after the other and cannot wait on each other in opposite
-orders.
+itself, with three exceptions: `PaymentTransactionPort.run` takes the workspace
+payment settlement lock first, and `MarketingDeliveryTransaction.run` and
+`MarketingOutboxRepository.retryUncertain` lock the workspace row with
+`FOR NO KEY UPDATE` first. `markSent` and `markFailed` read
+the outbox row's tenant with a plain `SELECT` first, which takes no row lock.
+
+The narrower locks that follow have no common order. `pseudonymize` locks the
+member row and then the account row with `SELECT ... FOR UPDATE`, and only
+later the advisory locks of the import batches that hold the address (seed `3`,
+in sorted order of the batch ids), of the marketing address (seed `0`) and of
+the address HMACs (seed `815`, in sorted order), one after the other. A signup
+form transaction likewise locks the form row before the marketing address, and
+a backfill page of e-mail events locks the send or outbox rows before the
+address HMACs. An import that writes suppressions takes its batch lock before
+any row lock.
+
+Within one tenant every holder other than `PaymentTransactionPort.run`,
+`MarketingDeliveryTransaction.run` and
+`MarketingOutboxRepository.retryUncertain` starts with the same tenant key,
+unless it runs inside the Stripe webhook delivery described below, so two of
+these other transactions of that tenant run one after the other and cannot wait
+on each other in opposite orders.
+
+One transaction takes the same key in shared mode, through
+`shareEmailEventErasureLock`: `BuyerConversationRepository.addNote`, before any
+other lock. It waits for every transaction in the list and they wait for it,
+while two notes do not wait for each other on this key.
 
 `PaymentTransactionPort.run` in `adapters/db/payment-transaction.ts`, when the
 caller passes a tenant, first takes the workspace payment settlement lock,
@@ -472,6 +719,24 @@ then the account row. The confirmation locks all of those member rows in
 `tenant_id, id` order before the account row, the same member-row-then-account-row
 order erasure uses, so the two can wait on a row lock but never in opposite
 orders.
+
+An order shipment with a buyer e-mail, for a member that is not deleted, takes
+the tenant lock, then the member row `FOR SHARE`, then the order row
+`FOR UPDATE`. For a deleted member it takes the tenant lock and then the order
+row, with no lock on the member row in between; the foreign key check of the
+outbox row takes `FOR KEY SHARE` on it later. A shipment without a buyer e-mail
+takes neither the tenant lock nor a member row lock before the order row.
+
+With a buyer e-mail, the shipment reads the order's member without a lock first
+and refuses with `fulfilment_conflict` if the locked order names another member.
+The member row comes before the order row because a delivery correction
+(`OrderDeliveryRepository.correctDelivery`) locks the member row and then the
+order row and does not take the tenant lock. For a deleted member the
+correction refuses before it locks the order. The account
+e-mail change locks member rows and the account row but no order row. The staff
+e-mail change and member erasure hold the tenant lock of the same workspace, so
+they never run beside a shipment with a buyer e-mail. None of these can wait on
+such a shipment in the opposite order.
 
 The trade-off is serialization: within one tenant, these transactions run one
 at a time, so a long campaign batch, payment or erasure delays the others for
@@ -578,10 +843,13 @@ projection and prevents duplicate collection. Reading or scanning a verification
 Marking an order as shipped follows the same pattern. The repository locks the
 tenant-scoped order row with `FOR UPDATE`, re-checks the payment status and the
 `to_pack` fulfilment status, then sets `fulfilment_status = 'shipped'` and
-`orders.shipment`, appends an `order_fulfilment_events` row and inserts the
-`order-shipped` outbox row with its queued e-mail event. If the outbox insert
-fails, the transaction rolls back and the order stays `to_pack`. A unique index
-on the tenant, order and event type backs the row lock. The e-mail is
+`orders.shipment` and appends an `order_fulfilment_events` row. When the
+shipment carries a buyer e-mail and the locked order has delivery details, it
+also inserts the `order-shipped` outbox row with its queued e-mail event. A
+shipment without a buyer e-mail inserts neither, and one with a buyer e-mail for
+an order without delivery details is refused before any write. If the outbox
+insert fails, the transaction rolls back and the order stays `to_pack`. A unique
+index on the tenant, order and event type backs the row lock. A queued e-mail is
 dispatched only after commit, so a refused shipment never sends a message.
 
 ## Order change log

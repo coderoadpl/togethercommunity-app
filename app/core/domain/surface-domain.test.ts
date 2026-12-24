@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   assignmentsAfterRemoval, assignmentsAfterVerification, surfaceAssignmentSetInputSchema, surfaceClass, surfaceHostClass, surfaceHostClassSchema, surfaceKeySchema, surfaceRoleSchema,
-  surfaceAssignmentSchema, validateSurfaceAssignments, type SurfaceAssignment, type SurfaceRole,
+  SURFACE_ASSIGNMENT_REFUSALS, surfaceAssignmentSchema, validateStorefrontAssignment, validateSurfaceAssignments, type SurfaceAssignment, type SurfaceRole,
 } from './surface-domain.js';
+import type { StorefrontMode } from './storefront-setting.js';
 
 const domains = [
   { id: 'a', tenantId: 'workspace', kind: 'custom', verified: true },
@@ -14,6 +15,21 @@ const domains = [
 ] as const;
 
 const assignment = (role: SurfaceRole, domainId = 'a'): SurfaceAssignment => ({ role, domainId });
+
+describe('storefront assignment and storefront mode', () => {
+  it.each<{ name: string; mode: StorefrontMode; current: SurfaceAssignment[]; next: SurfaceAssignment[]; allowed: boolean }>([
+    { name: 'a first storefront domain with the built-in storefront', mode: 'builtin', current: [], next: [assignment('storefront')], allowed: true },
+    { name: 'a first storefront domain with an external storefront', mode: 'external', current: [], next: [assignment('storefront')], allowed: false },
+    { name: 'another storefront domain with an external storefront', mode: 'external', current: [assignment('storefront')], next: [assignment('storefront', 'b')], allowed: false },
+    { name: 'clearing a stored storefront domain with an external storefront', mode: 'external', current: [assignment('storefront')], next: [], allowed: true },
+    { name: 'another role beside a stored storefront domain', mode: 'external', current: [assignment('storefront')], next: [assignment('storefront'), assignment('checkout')], allowed: true },
+    { name: 'another role with an external storefront', mode: 'external', current: [], next: [assignment('checkout')], allowed: true },
+  ])('$name: $allowed', ({ mode, current, next, allowed }) => {
+    expect(validateStorefrontAssignment(mode, current, next)).toMatchObject(allowed
+      ? { ok: true }
+      : { ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.externalStorefront } });
+  });
+});
 
 describe('surface assignments', () => {
   it('defines the closed surface, role and host-class sets', () => {

@@ -33,7 +33,7 @@ export const createMarketingDeliveryTransaction = (db: Db, crypto: SecretCrypto)
         const result = await operation(createMarketingDeliveryRepos(tx, crypto));
         if (!result.ok) throw new DeliveryRollback(result.error);
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (cause instanceof DeliveryRollback) return { ok: false, error: cause.failure };
       throw cause;

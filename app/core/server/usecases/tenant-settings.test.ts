@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
-import type { SpaceRepository } from '../ports.js';
+import type { LockedWorkspaceReader } from '../ports.js';
 import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { inMemoryChangeSettings } from '../testing/tenant-settings-fake.js';
 
@@ -45,15 +46,8 @@ const space = (overrides: Partial<Space> = {}): Space => ({
   ...overrides,
 });
 
-const spaceRepo = (stored: Space | null): SpaceRepository => ({
-  list: async () => (stored === null ? [] : [stored]),
-  findById: async (_tenantId, id) => (stored !== null && stored.id === id ? stored : null),
-  findBySlug: async () => null,
-  create: async () => undefined,
-  update: async () => null,
-  setArchived: async () => null,
-  delete: async () => false,
-  stats: async () => new Map(),
+const holdingSpace = (stored: Space | null): Pick<LockedWorkspaceReader, 'findSpace'> => ({
+  findSpace: async (tenantId, id) => (stored !== null && stored.tenantId === tenantId && stored.id === id ? stored : null),
 });
 
 const identity = (staffRole: Identity['staffRole']): Identity => ({
@@ -82,12 +76,11 @@ const deps: TenantSettingsDeps = {
     findSole: async () => null,
     hasAny: async () => false,
     findSettings: async () => settings,
-    changeSettings: inMemoryChangeSettings(() => settings),
+    changeSettings: inMemoryChangeSettings(() => settings, undefined, holdingSpace(space())),
     createTenantWithOwnerGrant: async () => {
       throw new Error('not used');
     },
   },
-  spaces: spaceRepo(space()),
   products: { bumpContentVersion: async () => undefined },
   personalisationMaxBytes: 20 * 1024 * 1024,
 };
@@ -398,7 +391,9 @@ describe('updateTenantSettings', () => {
     ['archived', space({ archivedAt: '2026-07-16T10:00:00.000Z' })],
   ])('rejects a %s space as the tenant home space', async (_label, stored) => {
     expect(
-      await updateTenantSettings(adminCtx, { defaultHomeSpaceId: 'space-1' }, { ...deps, spaces: spaceRepo(stored) }),
+      await updateTenantSettings(adminCtx, { defaultHomeSpaceId: 'space-1' }, {
+        ...deps, tenants: { ...deps.tenants, changeSettings: inMemoryChangeSettings(() => settings, undefined, holdingSpace(stored)) },
+      }),
     ).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
@@ -480,8 +475,7 @@ describe('cross-border VAT settings restrictions', () => {
       current: () => current,
       deps: {
         ...deps,
-        tenants: { ...deps.tenants, findSettings: async () => current, changeSettings: inMemoryChangeSettings(() => current, (next) => { current = next; }) },
-        crossBorder: { decisions: { firstDestinationChoiceSaleDate: firstSaleReads } },
+        tenants: { ...deps.tenants, findSettings: async () => current, changeSettings: inMemoryChangeSettings(() => current, (next) => { current = next; }, { firstDestinationChoiceSaleDate: firstSaleReads }) },
         clock: { nowIso: () => today },
       },
     };
@@ -520,7 +514,7 @@ describe('cross-border VAT settings restrictions', () => {
 
   it('refuses withdrawing the choice where the binding period cannot be checked', async () => {
     const deps = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, null).deps;
-    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, { ...deps, crossBorder: undefined }))
+    expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, { ...deps, clock: undefined }))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
   });
 });
@@ -569,8 +563,21 @@ describe('storefront setting', () => {
   });
 
   it('refuses an external address when the platform settings are not wired', async () => {
-    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), deps))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'The external storefront address cannot be checked here' } });
     expect(await updateTenantSettings(admin, external(null), deps)).toMatchObject({ ok: true });
+  });
+
+  it('refuses to switch to external while the storefront has its own domain, and still lets an external workspace edit its address', async () => {
+    const assignedDeps = (current: TenantSettings) => ({ ...deps, ...platform, tenants: {
+      ...deps.tenants, changeSettings: inMemoryChangeSettings(() => current, undefined, { listSurfaceAssignments: async () => [{ role: 'storefront', domainId: own.id }] }),
+    } });
+    expect(await updateTenantSettings(admin, external(null), assignedDeps(settings)))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+
+    const alreadyExternal: TenantSettings = { ...settings, storefront: { mode: 'external', externalOrigin: null } };
+    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), assignedDeps(alreadyExternal)))
+      .toMatchObject({ ok: true, value: { storefront: { externalOrigin: 'https://site.alpha.example.org' } } });
   });
 
   it('is refused for a member', async () => {

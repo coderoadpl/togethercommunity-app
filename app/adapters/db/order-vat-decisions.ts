@@ -188,5 +188,5 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .values({ orderId: decision.orderId, tenantId, ...values })
       .onConflictDoUpdate({ target: orderVatDecisions.orderId, set: values, setWhere: eq(orderVatDecisions.status, 'pending') });
     return result;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

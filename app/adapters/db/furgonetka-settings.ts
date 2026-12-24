@@ -162,7 +162,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
     }
     await tx.update(slots).set(persist(connection)).where(slotWhere(tenantId, slot));
     return ok(change.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
   changeMap: async (tenantId, slot, fn) => db.transaction(async (tx) => {
     const [peek] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
     const linked = peek?.organizationId ?? null;
@@ -203,7 +203,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
     if (!result.ok) return result;
     await tx.update(slots).set({ map: connection.map }).where(slotWhere(tenantId, slot));
     return ok(result.value.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createOrganizationFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): OrganizationFurgonetkaSettingsStore => ({
@@ -253,7 +253,7 @@ export const createOrganizationFurgonetkaSettingsStore = (db: Db, ids: IdGenerat
       await tx.insert(organizationAuditEvents).values({ ...change.audit, organizationId });
     }
     return ok(change.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const sanitizeFurgonetkaConnections = async (db: Db, crypto: SecretCrypto, ids: IdGenerator): Promise<void> => {

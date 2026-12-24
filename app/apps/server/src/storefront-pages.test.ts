@@ -25,6 +25,7 @@ const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
 const storefront = { origin: 'https://shop.example.net', cataloguePath: '/' } as const;
 const product = (overrides: Partial<StorefrontCatalogueProduct> = {}): StorefrontCatalogueProduct => ({
   id: 'poster',
+  slug: 'poster',
   title: 'Poster',
   coverUrl: null,
   price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
@@ -135,7 +136,7 @@ describe('storefront pages', () => {
     });
 
     expect(html).not.toMatch(/<script|<img src=x|"onclick=/iu);
-    expect(html).toContain('&lt;/h2&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;onclick=&quot;x</h2>');
+    expect(html).toContain('&lt;/h2&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;onclick=&quot;x</a></h2>');
     expect([...html.matchAll(/<img\b/gu)]).toHaveLength(1);
     expect(empty).not.toMatch(/<script/iu);
   });
@@ -203,6 +204,10 @@ describe('storefront pages', () => {
     expect(catalogueHtml(cataloguePage(product({ stock })), language)).toContain(`<span class="stock">${label}</span>`);
   });
 
+  it('links a product to its own page', () => {
+    expect(catalogueHtml(cataloguePage(product({ slug: 'poster/"a3"' })))).toContain('<h2 class="product-title"><a href="/p/poster%2F%22a3%22">Poster</a></h2>');
+  });
+
   it('offers no search, filter or sorting control', () => {
     expect(catalogueHtml(cataloguePage(product(), product({ title: 'Mug' })))).not.toMatch(/<(?:form|input|select|button)\b/u);
   });
@@ -210,7 +215,7 @@ describe('storefront pages', () => {
 
 const salesLink = (overrides: Partial<StorefrontSalesLink> = {}): StorefrontSalesLink => ({
   slug: 'bundle', heading: 'Complete bundle', descriptionHtml: '<p>Both <strong>items</strong></p>', descriptionText: 'Both items', coverUrl: null,
-  price: { kind: 'one_time', interval: null, amountCents: 8800, currency: 'EUR', from: false }, stock: 'available',
+  price: { kind: 'one_time', interval: null, amountCents: 8800, currency: 'EUR', from: false }, stock: 'available', selections: [],
   ...overrides,
 });
 const salesLinkHtml = (overrides: Partial<StorefrontSalesLink> = {}, shellOverrides: Partial<StorefrontShell> = {}): string => renderStorefrontPage({
@@ -267,6 +272,7 @@ describe('storefront head tags', () => {
     expect(headOf(salesLinkHtml({ coverUrl: 'https://cdn.example.org/cover.png' }, logo))).toMatchObject({ 'og:image': 'https://shop.example.net/logo.png' });
     expect(headOf(salesLinkHtml())).not.toHaveProperty('og:image');
     expect(headOf(salesLinkHtml({ descriptionText: ' ' }))).toMatchObject({ description: 'Complete bundle. Price: €88.' });
+    expect(headOf(salesLinkHtml({ descriptionText: ' ', heading: '{price} {title}' }))).toMatchObject({ description: '{price} {title}. Price: €88.' });
   });
 
   it('keeps the not-found page out of search results and gives it no address', () => {
@@ -283,7 +289,7 @@ describe('storefront head tags', () => {
       slug: '"></script>', title: hostile, description: hostile, imagePath: '/cover.png?"><script>', stock: 'available',
       price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
     }, storefront), { name: hostile }, '"><script>');
-    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script>/gisu)];
+    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script\b[^>]*>/gisu)];
 
     expect(html.match(/<script/giu)).toHaveLength(1);
     expect(html.match(/<\/script/giu)).toHaveLength(1);

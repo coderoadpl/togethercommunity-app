@@ -3,7 +3,9 @@
 Staging is the `staging` branch Vercel Preview deployment backed by an empty
 database on a protected Neon branch. It is not a copy of production data.
 
-For the isolated Kubernetes staging template and its opt-in image build workflow
+For the Kubernetes staging template, which its publication command
+(`app/scripts/publish-staging-edge.ts`) exposes through one public Ingress after
+its checks pass, and its opt-in image build workflow
 (`.github/workflows/build-staging-image.yml`, gated by `STAGING_IMAGE_BUILDS`
 and `STAGING_APP_BASE_DOMAIN`), see
 [the Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md).

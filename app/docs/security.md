@@ -669,6 +669,23 @@ proxies must overwrite the selected header. Vercel uses the platform-written
 `x-vercel-forwarded-for` header. Missing, malformed, and multi-hop configured
 values are not treated as client addresses and emit one diagnostic per process.
 
+A non-production deployment reachable without an access wall in front of it
+sets `DEPLOYMENT_EXPOSURE=public`. Seeding and the demo reseeds then refuse, the
+platform data reset is not composed, and the smoke-tenant reseed requires
+configured non-demo passwords, deletes the password credential of every seeded
+account that still accepts the shared demo password, ends the sessions of
+seeded accounts and refuses if any seeded account still accepts it. The staging
+publication command refuses to apply its public Ingress unless a read-only
+count in each app pod finds no seeded account accepting the shared demo
+password. Becoming public does not end existing sessions: they end at sign-out
+or revocation, or when seven days pass without a renewal
+(`AUTH_POLICY.sessionExpiresInSeconds` in `adapters/auth/create-auth.ts`), and
+use renews them. The smoke-tenant reseed ends the sessions of seeded accounts at
+once, so the operator runs one before the first publication. With
+`INTERNAL_ROUTES=unproxied-only`, `/api/internal/*` answers 404 to every request
+carrying the configured proxy header, so operator routes stay reachable only
+around the proxy, for example through a port-forward.
+
 Unauthenticated write routes carry their own PostgreSQL fixed-window limiter in
 `rate_limit_buckets`: checkout session creation, sales-link checkout, coupon
 validation, survey submissions, the marketing unsubscribe, preference and double

@@ -143,6 +143,11 @@ describe('storefront product', () => {
   ] as const)('refuses the quantity %s with at most 5 as %s', (value, refusal) => {
     expect(storefrontQuantityRefusal(value, 5)).toBe(refusal);
   });
+
+  it.each([[10, 7, 'invalid'], [3, 3, 'above_limit']] as const)('reads the quantity 007 with at most %i as %i and refuses it as %s', (max, quantity, refusal) => {
+    expect(storefrontQuantity('007', max)).toBe(quantity);
+    expect(storefrontQuantityRefusal('007', max)).toBe(refusal);
+  });
 });
 
 describe('storefront checkout address', () => {
@@ -154,7 +159,7 @@ describe('storefront checkout address', () => {
   it('names one piece of the chosen variant in the checkout path', () => {
     const url = address(1);
 
-    expect(`${url.origin}${url.pathname}`).toBe('https://pay.example.net/checkout/poster');
+    expect(`${url.origin}${url.pathname}`).toBe(`https://pay.example.net/checkout/${posterId}`);
     expect([...url.searchParams.keys()]).toEqual(['return']);
     expect(acceptedReturn(url)).toBe('https://shop.example.net/p/poster');
   });
@@ -168,10 +173,10 @@ describe('storefront checkout address', () => {
     expect(acceptedReturn(url)).toBe('https://shop.example.net/p/poster');
   });
 
-  it('keeps a hostile slug inside its own path segment', () => {
+  it('keeps a hostile slug inside the return address', () => {
     const url = address(1, '../x?return=//evil.example#');
 
-    expect(url.pathname).toBe('/checkout/..%2Fx%3Freturn%3D%2F%2Fevil.example%23');
+    expect(url.pathname).toBe(`/checkout/${posterId}`);
     expect(url.searchParams.getAll('return')).toEqual([`https://shop.example.net${storefrontProductPath('../x?return=//evil.example#')}`]);
   });
 });

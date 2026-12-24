@@ -192,10 +192,10 @@ describe('storefront documents', () => {
   });
 
   it.each([
-    ['/p/poster?buy=1', `https://pay.example.net/checkout/poster?${posterReturn}`],
-    ['/p/poster?quantity=1&buy=1', `https://pay.example.net/checkout/poster?${posterReturn}`],
+    ['/p/poster?buy=1', `https://pay.example.net/checkout/${stockedId}?${posterReturn}`],
+    ['/p/poster?quantity=1&buy=1', `https://pay.example.net/checkout/${stockedId}?${posterReturn}`],
     ['/p/poster?quantity=3&buy=1', `https://pay.example.net/checkout/cart/pay?lines=${stockedId}.3&${posterReturn}`],
-    ['/p/poster?buy=1&return=https://evil.example', `https://pay.example.net/checkout/poster?${posterReturn}`],
+    ['/p/poster?buy=1&return=https://evil.example', `https://pay.example.net/checkout/${stockedId}?${posterReturn}`],
     ['/p/poster?quantity=3&buy=1&return=https://evil.example', `https://pay.example.net/checkout/cart/pay?lines=${stockedId}.3&${posterReturn}`],
   ])('hands %s to the hosted checkout', async (address, location) => {
     const response = await stocked(3)(productRequest(address));
@@ -203,6 +203,13 @@ describe('storefront documents', () => {
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(location);
     expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('hands one piece to its own checkout when the slug of another product equals its id', async () => {
+    const namesake: Product = { ...poster, id: 'namesake', slug: stockedId, title: 'Namesake' };
+    const response = await storefrontDocumentRenderer(offerDeps([namesake, { ...poster, id: stockedId }]))(productRequest('/p/poster?buy=1'));
+
+    expect(response.headers.get('location')).toBe(`https://pay.example.net/checkout/${stockedId}?${posterReturn}`);
   });
 
   it.each([

@@ -189,7 +189,7 @@ export const storefrontCheckoutAddress = (input: {
   const { checkoutOrigin, storefrontOrigin, product, quantity } = input;
   const returnAddress = `${storefrontOrigin}${storefrontProductPath(product.slug)}`;
   if (quantity === 1) {
-    return `${checkoutOrigin}/checkout/${encodeURIComponent(product.slug)}?${new URLSearchParams({ [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;
+    return `${checkoutOrigin}/checkout/${encodeURIComponent(product.id)}?${new URLSearchParams({ [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;
   }
   const lines = formatCartLinesParam([{ productId: product.id, quantity }]);
   return `${checkoutOrigin}${HOSTED_CART_PATH}?${new URLSearchParams({ [CART_LINES_PARAM]: lines, [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;

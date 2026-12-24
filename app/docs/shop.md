@@ -68,6 +68,11 @@ colours and links; it never shows the support e-mail address.
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
   `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
 
+These addresses answer only for a workspace the request host names (a registered
+domain or the platform subdomain) or the workspace of a single-tenant
+installation. A workspace named only by the `x-tenant` header gets the answers of
+a deployment without the built-in storefront.
+
 The page language follows the workspace's default language: English, or
 Polish for a workspace whose default language is Polish. The copy lives in
 `apps/server/src/storefront-copy.en.ts` and `storefront-copy.pl.ts`, and
@@ -115,12 +120,13 @@ next page load.
 ### Product page
 
 `/p/<slug>` shows one product as the public offer read for that slug
-(`GET /api/public/offer?slug=<slug>`) answers it, through the same use-case. A
+(`GET /api/public/offer?productRef=<slug>`) answers it, through the same use-case. A
 test compares the product and delivery fields the page reads with the response
-shape of that route. A slug that read answers `404` for, including a product of
-another workspace, answers the storefront not-found page with `404`. A published
-product with the visibility `unlisted` stays out of the catalogue, but its
-`/p/<slug>` address answers exactly as that route does for the slug.
+shape of that route. For an unknown slug, including a product of another
+workspace, that route answers `200` with no products; the storefront turns the
+empty result into its not-found page with `404`. A published product with the
+visibility `unlisted` stays out of the catalogue, but its `/p/<slug>` address
+answers exactly as that route does for the slug.
 
 The page shows:
 
@@ -152,7 +158,7 @@ page as the `return` address:
 
 | Quantity | Address |
 |---|---|
-| 1 | `/checkout/<slug>?return=<product page>` |
+| 1 | `/checkout/<product id>?return=<product page>` |
 | 2 or more | `/checkout/cart/pay?lines=<product id>.<quantity>&return=<product page>` |
 
 The single-product checkout always sells one piece, so a larger quantity uses the

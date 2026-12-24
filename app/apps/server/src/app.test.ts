@@ -17551,7 +17551,7 @@ describe('surface document guard', () => {
     });
 
     it.each([
-      ['/p/poster?quantity=1&buy=1', '/checkout/poster'],
+      ['/p/poster?quantity=1&buy=1', `/checkout/${posterSmallId}`],
       ['/p/poster?quantity=2&buy=1', HOSTED_CART_PATH],
     ])('hands %s to a Checkout document with a return address the workspace accepts', async (path, checkoutPath) => {
       const { app } = storefrontApp(storefrontModes[2][1], productInput());
@@ -17594,6 +17594,28 @@ describe('surface document guard', () => {
         expect(JSON.stringify(unknown)).not.toContain('storefront-');
         expect((await get(app, hosts.pay, path)).headers.get('location')).toBe(`${storefrontOrigin}${path}`);
       }
+    });
+
+    it('answers no storefront document for a workspace named only by the tenant header', async () => {
+      const visit = (app: Hono<AppVars>, host: string, path: string) =>
+        app.request(`http://localhost${path}`, { headers: { host, [TENANT_HEADER]: acme.slug } });
+      const reference = guardedApp({ assignments: [] }).app;
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: [] });
+      for (const path of ['/shop', '/p/poster', '/p/poster?buy=1', '/p/unknown', '/cart', '/brand.css', '/shop/images/products/poster', '/offer/bundle', '/']) {
+        const answer = await answerOf(await visit(app, 'unknown.example.org', path));
+
+        expect(answer, path).toEqual(await answerOf(await visit(reference, 'unknown.example.org', path)));
+        expect((await (await visit(app, 'unknown.example.org', path)).text()), path).not.toContain('storefront-');
+      }
+      for (const host of [hosts.platform, hosts.main]) expect((await visit(app, host, '/p/poster')).status, host).toBe(200);
+    });
+
+    it('answers the product page on a single-tenant address', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: [], singleTenantMode: true });
+      const response = await get(app, 'localhost:48730', '/p/poster');
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('data-storefront-product');
     });
 
     it('answers the stored gallery images of an offered product only', async () => {

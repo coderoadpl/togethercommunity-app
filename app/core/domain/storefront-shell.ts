@@ -23,10 +23,17 @@ const parsedUrl = (value: string, base?: string): URL | null => {
   }
 };
 
+const requestAddress = (host: string): URL | null => {
+  const address = parsedUrl(`https://${host}`);
+  return address?.href === `${address?.origin}/` ? address : null;
+};
+
 export const sameHostAssetPath = (value: string | null | undefined, host: string): string | null => {
   if (value === null || value === undefined) return null;
-  const url = parsedUrl(value, `https://${host}`);
-  if (url === null || url.host !== host || !['http:', 'https:'].includes(url.protocol)) return null;
+  const address = requestAddress(host);
+  if (address === null) return null;
+  const url = parsedUrl(value, address.href);
+  if (url === null || url.host !== address.host || !['http:', 'https:'].includes(url.protocol)) return null;
   const path = `${url.pathname}${url.search}`;
   return /^\/(?![/\\])/u.test(path) ? path : null;
 };

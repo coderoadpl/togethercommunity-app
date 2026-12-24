@@ -467,9 +467,12 @@ setting](settings.md#storefront) is `builtin`. The deployment setting defaults
 to `disabled`, which keeps every answer above at its storefront-off value for
 every workspace. A workspace whose storefront setting is `external` keeps the
 storefront-off answers as well; the redirect to its external address is not
-built yet. The server reads the storefront setting only for `/`, the
-Storefront paths and `/offer/*`, and only while the deployment setting is on.
-The storefront pages are described in [Shop](shop.md#built-in-storefront).
+built yet. The server reads the storefront setting for these answers only while
+the deployment setting is on, and only where the setting can change the answer:
+for the Storefront paths on every host, for `/` on a Storefront host without the
+Member area and on a host serving only Checkout, and for `/offer/*` on a host
+without Checkout. The storefront pages are described in
+[Shop](shop.md#built-in-storefront).
 
 On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`

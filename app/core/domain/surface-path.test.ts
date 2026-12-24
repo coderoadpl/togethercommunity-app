@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from './surface-domain.js';
 import type { StorefrontSetting } from './storefront-setting.js';
-import { decideSurfacePath, effectiveStorefrontMode, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
+import { decideSurfacePath, effectiveStorefrontMode, storefrontModeDecides, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
 
 const all = surfaceKeySchema.options;
 const builtinMode: EffectiveStorefrontMode = 'builtin';
@@ -84,6 +84,23 @@ describe('effective storefront mode', () => {
     ['enabled', { mode: 'external', externalOrigin: null }, 'off'],
   ])('combines the deployment switch %s with the workspace setting %j into %s', (deployment, setting, expected) => {
     expect(effectiveStorefrontMode(deployment, setting)).toBe(expected);
+  });
+});
+
+describe('paths the storefront mode decides', () => {
+  it.each<{ surfaces: SurfaceKey[]; decided: string[]; undecided: string[] }>([
+    { surfaces: all, decided: ['/shop', '/p/one', '/cart', '/brand.css'], undecided: ['/', '/offer/one', '/offer/one?status=success'] },
+    { surfaces: ['member'], decided: ['/shop', '/offer/one'], undecided: ['/'] },
+    { surfaces: ['studio'], decided: ['/shop', '/offer/one'], undecided: ['/'] },
+    { surfaces: ['checkout'], decided: ['/', '/shop'], undecided: ['/offer/one', '/offer/one?status=success', '/offer/one?status=cancelled'] },
+    { surfaces: ['storefront'], decided: ['/', '/shop', '/p/one', '/cart', '/brand.css', '/offer/one'], undecided: [] },
+    { surfaces: ['storefront', 'checkout'], decided: ['/', '/shop', '/p/one'], undecided: ['/offer/one'] },
+    { surfaces: [], decided: ['/shop', '/offer/one'], undecided: ['/'] },
+  ])('on $surfaces', ({ surfaces, decided, undecided }) => {
+    for (const path of decided) expect(storefrontModeDecides(path, surfaces), path).toBe(true);
+    for (const path of [...undecided, '/panel', '/my/products', '/login', '/checkout/one', '/api/health', '/assets/app.js', '/other', '/panel/..%2Flegal']) {
+      expect(storefrontModeDecides(path, surfaces), path).toBe(false);
+    }
   });
 });
 

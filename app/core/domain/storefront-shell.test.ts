@@ -40,6 +40,32 @@ describe('storefront shell', () => {
     expect(sameHostAssetPath('http://acme.localhost:48731/logo.png', 'acme.localhost:48730')).toBeNull();
   });
 
+  it.each([
+    'shop.example.net', 'SHOP.example.net', 'shop.example.net:443', 'SHOP.Example.Net:443',
+    'shop.example.net:8443', 'SHOP.example.net:8443',
+  ])('compares addresses with the request host %s in its normalised form', (requestHost) => {
+    const [, port = ''] = requestHost.split(':');
+    const authority = port === '8443' ? `${host}:8443` : host;
+    for (const value of ['/logo.png', `https://${requestHost}/logo.png`, `https://${authority}/logo.png`, `https://${authority.toUpperCase()}/logo.png`]) {
+      expect(sameHostAssetPath(value, requestHost), value).toBe('/logo.png');
+    }
+    for (const value of [
+      'https://cdn.example.org/logo.png', `https://${host}:9443/logo.png`, `https://${port === '8443' ? host : `${host}:8443`}/logo.png`,
+      '//cdn.example.org/logo.png', '/\\cdn.example.org/logo.png', `https://${requestHost}//cdn.example.org/logo.png`,
+      `ftp://${requestHost}/logo.png`, 'javascript:alert(1)', 'data:image/png;base64,AAAA',
+    ]) {
+      expect(sameHostAssetPath(value, requestHost), value).toBeNull();
+    }
+  });
+
+  it.each(['', 'user@shop.example.net', 'shop.example.net/path', 'shop.example.net?query', 'shop.example.net:port'])(
+    'keeps no asset for the malformed request host "%s"',
+    (requestHost) => {
+      expect(sameHostAssetPath('/logo.png', requestHost)).toBeNull();
+      expect(sameHostAssetPath(`https://${host}/logo.png`, requestHost)).toBeNull();
+    },
+  );
+
   it('builds the shell from the public branding, legal, support and social settings only', () => {
     const shell = storefrontShell({
       name: 'Acme',

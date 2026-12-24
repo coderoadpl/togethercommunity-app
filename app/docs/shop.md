@@ -209,12 +209,13 @@ answer, a position outside the gallery, a product of another workspace, an
 identifier the database cannot store as text (one with an encoded NUL or an
 unpaired surrogate), an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
-the storefront not-found page with `404`. The route sets no length limit for the
-identifier: the Node.js server refuses a request whose request line and headers
-together exceed 16 KB with `431` before any route sees it. When the storage does not answer, the
-response is an error with status `503` that names no storage address. For a
-product image the server reads that one product of the workspace, not the whole
-offer, and applies the rules of the public offer to it.
+the storefront not-found page with `404`. The route sets no identifier length
+limit. Requests exceeding the Node.js HTTP parser's configured header-size limit
+(16 KiB by default, including the request target) receive `431` before reaching
+the application. When the storage does not answer, the response is an error with
+status `503` that names no storage address. For a product image the server reads
+that one product of the workspace, not the whole offer, and applies the rules of
+the public offer to it.
 
 Only PNG, JPEG and WebP images are served, and ICO for the favicon. The type is
 read from the first bytes of the file, not from its name; a file of another type

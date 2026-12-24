@@ -17302,7 +17302,7 @@ describe('surface document guard', () => {
           offered('attachment', { coverUrl: '/api/public/assets/product-cover/../../../../lesson-attachments/private.png' }),
           offered('elsewhere', { coverUrl: `https://cdn.example.org${storedCover}` }),
           offered('without-cover'),
-          product({ id: 'foreign', tenantId: 't-globex', title: 'Title foreign', published: true, coverUrl: storedCover }),
+          offered('foreign', { tenantId: 't-globex', coverUrl: storedCover }),
         ],
       } satisfies Parameters<typeof guardedApp>[0];
     };

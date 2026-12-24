@@ -77,6 +77,12 @@
       "detector": "ipv6",
       "value": "2001:4860:4860:0:0:0:0:8888",
       "reason": "Public Google DNS resolver used to test uncompressed global IPv6 classification."
+    },
+    {
+      "path": "app/tasks/visual-goldens/surface-settings-states-light--shadcn--desktop.png",
+      "detector": "ipv6",
+      "pattern": "3:{2}9",
+      "reason": "Four compressed pixel bytes inside the image data chunk of this generated screenshot, not text or an address."
     }
   ]
 }

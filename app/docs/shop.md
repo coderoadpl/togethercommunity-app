@@ -217,10 +217,13 @@ covers stock, so the answer is current.
 - A product that sold out, or that the workspace no longer offers, loses its form
   and shows "Sold out". "Buy now" then does not leave the page.
 - When fewer pieces are left than the buyer chose, "Buy now" stays on the page
-  with the highest available quantity and the notice described above.
+  with the highest available quantity and the notice described above. "Add to
+  cart" follows the same corrected limit.
 - A price change alone corrects the price and lets "Buy now" continue; the
   checkout shows the current price before payment.
-- A product that is back in stock gets its form from a fresh copy of the page.
+- A product that is back in stock gets its form from another copy of the page. A
+  shared cache can hand back the sold-out copy for up to 30 seconds after the
+  stock returned, and the page then stays sold out until it reads again.
 - When the read fails or takes longer than four seconds, the page stays as it is
   and "Buy now" continues. The server reads the offer again in every case, and the
   checkout has the last word on stock.
@@ -230,9 +233,10 @@ Without scripts the server's own check at "Buy now" applies.
 The rules are pure functions in `core/domain/storefront-live-offer.ts`. The page
 carries them as the generated file
 `apps/server/src/storefront-live-stock-script.ts`; after a change to the rules, to
-`storefront-live-stock-client.ts` or to the shared markup run
-`pnpm run storefront-live-stock-script:generate`. A test fails when the file is
-out of date.
+`storefront-live-stock-client.ts`, to `storefront-offer-read.ts` or to the shared
+markup run `pnpm run storefront-live-stock-script:generate`. A test fails when the
+file is out of date. The cart below reads offers through the same file, so a change
+to it regenerates both scripts.
 
 ### Cart
 
@@ -261,6 +265,17 @@ follows it.
   longer be bought through a cart is marked and has to be removed. A quantity
   above the current maximum has to be lowered, and products priced in different
   currencies cannot be paid for together. Until then the page has no checkout link.
+- **Live stock.** The script reads `GET /api/public/offer?productRef=<product id>`
+  again for every line when the cart opens, when the browser brings it back from
+  its history and before "Go to checkout". It reads four lines at a time and
+  spends at most four seconds on the whole cart. When the prices, the stock or the
+  availability of a line differ from what the page shows, it loads the section from
+  the server again. A price change alone corrects the cart and lets the checkout
+  open; a line that sold out or has too few pieces left blocks it as described
+  above. A line whose read fails or takes too long does not stop the buyer. When an
+  offer changed but the section cannot be loaded, the page says so and does not open
+  the checkout. Opening the checkout in a new tab with the middle button or a
+  modifier key skips this check.
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<Storefront origin>/cart`. The
   server builds this address from the origins of the workspace.
@@ -274,12 +289,22 @@ follows it.
   Opening the checkout from the browser's context menu, or with a long press on a
   phone, stores no marker, so a paid return then keeps the cart and shows the same
   message.
+- **Sold out at the checkout.** The checkout has the last word on stock. When it
+  refuses an order because a product from the cart has too few pieces left, it
+  returns the buyer to `<Storefront origin>/cart?status=sold_out&product=<product id>`.
+  The cart is kept, shows the current stock and says the same as the checkout:
+  that not enough of that product is left. An address that names a product outside
+  the cart shows no message. This applies only when the order came with the
+  `/cart` address of the workspace's own built-in storefront as its return address
+  and the refused product came from that cart. In every other case the checkout
+  shows its message on its own page.
 
 Without scripts the page says that the cart needs them and names "Buy now" as the
 way to buy.
 
-The browser script is `apps/server/src/storefront-cart-client.ts`. After changing it
-or the rules in `core/domain/storefront-cart-lines.ts`, run
+The browser script is `apps/server/src/storefront-cart-client.ts`. After changing it,
+`storefront-offer-read.ts` or the rules in `core/domain/storefront-cart-lines.ts` and
+`core/domain/storefront-live-offer.ts`, run
 `pnpm run storefront-cart-script:generate`; a test fails while the generated
 `storefront-cart-script.ts` differs.
 

@@ -61,10 +61,11 @@ marked "planned" come from the PRD, not from running code.
   third-party source (`storefrontDocumentPolicy` in `apps/server/src/app.ts`;
   FR-23, D9). A request from the page to its own origin fits that policy; a
   vendor script does not.
-- **Caching.** The pages answer with `Cache-Control: no-store`; only `/brand.css`
-  may be cached, for 30 seconds (`apps/server/src/storefront-pages.ts`). Planned
-  for the pages: a 30-second shared cache and an entity tag from the workspace's
-  `contentVersion` (US-016). Public API responses already send
+- **Caching.** The catalogue and the product page may be kept in a shared cache for
+  30 seconds and carry an entity tag that covers the workspace's `contentVersion`
+  and the rendered page (US-016); `/brand.css` may be cached for 30 seconds. The
+  cart, the not-found page, the redirects and the answer to a submitted form are
+  `no-store` (`apps/server/src/storefront-pages.ts`). Public API responses send
   `Vary: Host` plus the tenant header (`publicHeaders` in
   `apps/server/src/public-app.ts`). A page in a shared cache is the same for
   every visitor, so the server cannot decide anything per visitor in it,

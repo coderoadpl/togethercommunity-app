@@ -885,12 +885,16 @@ limits of the hosted cart, and sends them to `/cart`. The server parses them aga
 with the hosted cart's own rule, renders the products from the public offer with
 HTML escaping, and builds the checkout and return addresses from the workspace's
 own origins. No address, title or price is stored or read from storage, and
-`status` in the address of the cart only selects a message and, for `paid`, empties
+`status` in the address of the cart only selects a message (for `sold_out`, together
+with `product`, about a line that is already in the cart) and, for `paid`, empties
 the cart of that browser when the buyer has followed "Go to checkout" there since
 the cart was last opened. The script records that in a second local storage value,
 which it compares with one constant and removes on every visit to `/cart`; a link
 with `status=paid` alone changes nothing. The marker proves only that the checkout
-was opened, not that it was paid. The product identifiers and quantities of a cart are
+was opened, not that it was paid. The checkout sends a buyer back to the cart after a
+stock refusal only when the return address equals `/cart` on the workspace's own
+Storefront origin; it builds the address from that origin, never from the request.
+The product identifiers and quantities of a cart are
 therefore part of request addresses and can appear in request logs.
 
 The catalogue and the product page are cacheable for 30 seconds, so the nonce is

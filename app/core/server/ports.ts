@@ -2808,6 +2808,8 @@ export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>>
 
 export interface LockedWorkspaceReader {
   listSurfaceAssignments(tenantId: string): Promise<SurfaceAssignment[]>;
+  findSpace(tenantId: string, spaceId: string): Promise<Space | null>;
+  firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
 }
 
 export interface TenantRepository {

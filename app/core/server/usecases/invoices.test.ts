@@ -1746,10 +1746,8 @@ describe('cross-border KSeF invoices', () => {
     let stored: TenantSettings = initial;
     h.deps.tenants.findSettings = async () => stored;
     const settingsDeps = {
-      tenants: { findSettings: async () => stored, changeSettings: inMemoryChangeSettings(() => stored, (next) => { stored = next; }) },
-      spaces: { findById: async () => null },
+      tenants: { findSettings: async () => stored, changeSettings: inMemoryChangeSettings(() => stored, (next) => { stored = next; }, h.fake.repository) },
       products: { bumpContentVersion: async () => undefined },
-      crossBorder: { decisions: h.fake.repository },
       clock: { nowIso: () => now },
     };
     const settingsCtx = { ...ctx, capabilities: ['tenant:settings:write' as const] };

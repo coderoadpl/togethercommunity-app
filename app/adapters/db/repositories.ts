@@ -6,6 +6,7 @@ import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
 import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
@@ -4829,7 +4830,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt },
     );
     return toTenantDomain(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   remove: async (tenantId, id, change) => db.transaction(async (tx) => {
     if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
     await reconcileSurfaceAssignments(
@@ -4843,7 +4844,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
-  }),
+  }, { isolationLevel: 'read committed' }),
   listOldestPendingPerTenant: async (limit, providers) => {
     const ranked = db
       .select({
@@ -5095,7 +5096,11 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current, { listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId) });
+    const changes = await change(current, {
+      listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId),
+      findSpace: (lockedTenantId, spaceId) => createSpaceRepository(tx).findById(lockedTenantId, spaceId),
+      firstDestinationChoiceSaleDate: (lockedTenantId) => createOrderVatDecisionRepository(tx).firstDestinationChoiceSaleDate(lockedTenantId),
+    });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)

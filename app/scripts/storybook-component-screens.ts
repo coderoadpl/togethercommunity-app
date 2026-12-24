@@ -227,8 +227,12 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
   ready: async (page) => { await page.frameLocator('iframe').getByTestId(testId).waitFor({ timeout: 20000 }); },
   settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => {
     await document.fonts.ready;
+    // Once Chrome has painted a lossy WebP before its response ended, it keeps decoding that picture to slightly different colours; a data URL is complete before its first paint.
     await Promise.all([...document.images].map(async (image) => {
+      const response = await fetch(image.src);
+      const bytes = new Uint8Array(await response.arrayBuffer());
       image.loading = 'eager';
+      image.src = `data:${response.headers.get('content-type') ?? ''};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))}`;
       await image.decode();
     }));
   }); },

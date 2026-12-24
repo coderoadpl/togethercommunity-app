@@ -125,9 +125,11 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   [Cross-border VAT](cross-border-vat.md).
 - `0215_free_checkout_fulfilments.sql` is declared `alone`, the detected
   minimum: it creates the new `free_checkout_fulfilments` table with indexes on
-  that table only and touches no existing table, so the previous release keeps
-  working while it runs. The table holds the durable zero-value checkout
-  fulfilment intents described in
+  that table only. It changes no existing table, but its foreign key takes a
+  short lock on `tenants` while it is added: reads continue and writes to
+  `tenants` wait until the migration commits. The previous release does not read
+  the new table, so it keeps working while the migration runs. The table holds
+  the durable zero-value checkout fulfilment intents described in
   [Terms acceptance on the Together checkout page](payments.md#terms-acceptance-on-the-together-checkout-page).
 
 ## Older-release rollback for fixed product prices

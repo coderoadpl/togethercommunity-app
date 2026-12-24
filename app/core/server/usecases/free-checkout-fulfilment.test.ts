@@ -144,6 +144,21 @@ describe('fulfilFreeCheckout', () => {
     expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
   });
 
+  it('answers a transient attempt with an error and releases its hold when erasure closed the intent before the settlement', async () => {
+    const { deps, intents, stock, applied, advance } = await harness([internal('Order storage unavailable')]);
+    const settle = deps.freeCheckoutFulfilments.settle;
+    vi.spyOn(deps.freeCheckoutFulfilments, 'settle').mockImplementationOnce(async (...input) => {
+      Object.assign(intents[0] ?? {}, { status: 'failed', lockedAt: null, nextAttemptAt: null, lastError: 'member_erased' });
+      return settle(...input);
+    });
+    expect(await fulfilFreeCheckout(tenant, freeEvent(), deps)).toEqual(err(internal()));
+    expect(applied).toEqual([]);
+    expect(intents).toMatchObject([{ status: 'failed', lastError: 'member_erased' }]);
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+    advance(60 * 60_000);
+    expect(await dispatchFreeCheckoutFulfilments(deps)).toEqual(ok({ processedCount: 0, outcomes: {} }));
+  });
+
   it('releases the hold and propagates when the intent cannot be stored', async () => {
     const { deps, stock, fulfil } = await harness();
     deps.freeCheckoutFulfilments.open = async () => { throw new Error('Intent storage unavailable'); };
@@ -207,6 +222,38 @@ describe('fulfilFreeCheckout when the settlement write fails', () => {
     expect(await dispatchFreeCheckoutFulfilments(deps)).toEqual(ok({ processedCount: 0, outcomes: {} }));
   });
 
+  it('releases the hold of a refusal whose last closing write was stored but not acknowledged', async () => {
+    const refused = validation('Checkout snapshot not found');
+    const { deps, intents, stock, logger, advance } = await harness([refused]);
+    const store = deps.freeCheckoutFulfilments.close;
+    const close = vi.spyOn(deps.freeCheckoutFulfilments, 'close')
+      .mockRejectedValueOnce(unavailable())
+      .mockRejectedValueOnce(unavailable())
+      .mockImplementationOnce(async (...input) => {
+        await store(...input);
+        throw unavailable();
+      });
+    expect(await fulfilFreeCheckout(tenant, freeEvent(), deps)).toEqual(err(refused));
+    expect(close).toHaveBeenCalledTimes(3);
+    expect(intents).toMatchObject([{ status: 'failed', lastError: 'validation' }]);
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+    expect(logger.error.mock.calls).toEqual([
+      ['[free-checkout] settlement failed tenant=tenant-a event=event_free_capture-1 attempts=1: Intent storage unavailable'],
+    ]);
+    advance(60 * 60_000);
+    expect(await dispatchFreeCheckoutFulfilments(deps)).toEqual(ok({ processedCount: 0, outcomes: {} }));
+  });
+
+  it('keeps the hold of a refusal when neither its closing write nor the stored status is available', async () => {
+    const refused = validation('Checkout snapshot not found');
+    const { deps, stock } = await harness([refused]);
+    vi.spyOn(deps.freeCheckoutFulfilments, 'close').mockRejectedValue(unavailable());
+    const lockStatus = vi.spyOn(deps.freeCheckoutFulfilments, 'lockStatus').mockRejectedValue(unavailable());
+    expect(await fulfilFreeCheckout(tenant, freeEvent(), deps)).toEqual(err(refused));
+    expect(lockStatus).toHaveBeenCalledOnce();
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved']);
+  });
+
   it('answers a refusal with its own error while the closing write stays unavailable, and closes the intent on the next refusal', async () => {
     const refused = validation('Checkout snapshot not found');
     const { deps, intents, stock, logger, advanceToDue } = await harness([refused, refused]);
@@ -267,12 +314,13 @@ describe('dispatchFreeCheckoutFulfilments', () => {
     expect(logger.error).not.toHaveBeenCalledWith(expect.stringContaining('failed for good'));
   });
 
-  it.each<[string, Step, { status: 'pending' | 'failed'; lockedAt: string | null }]>([
-    ['a completed attempt whose intent erasure closed', 'ok', { status: 'failed', lockedAt: null }],
-    ['a completed attempt whose lease was taken over', 'ok', { status: 'pending', lockedAt: '2026-12-22T11:00:00.000Z' }],
-    ['a transient attempt whose intent erasure closed', internal(), { status: 'failed', lockedAt: null }],
-  ])('reports the stored status for %s', async (_label, step, stored) => {
-    const { deps, intents, advanceToDue } = await harness([internal(), step]);
+  it.each<[string, Step, { status: 'pending' | 'failed'; lockedAt: string | null }, string[]]>([
+    ['a completed attempt whose intent erasure closed', 'ok', { status: 'failed', lockedAt: null }, ['reserved']],
+    ['a completed attempt whose lease was taken over', 'ok', { status: 'pending', lockedAt: '2026-12-22T11:00:00.000Z' }, ['reserved']],
+    ['a transient attempt whose intent erasure closed', internal(), { status: 'failed', lockedAt: null }, ['reserved', 'released']],
+    ['a transient attempt whose lease was taken over', internal(), { status: 'pending', lockedAt: '2026-12-22T11:00:00.000Z' }, ['reserved']],
+  ])('reports the stored status and settles the hold for %s', async (_label, step, stored, stockEvents) => {
+    const { deps, intents, stock, advanceToDue } = await harness([internal(), step]);
     await fulfilFreeCheckout(tenant, freeEvent(), deps);
     advanceToDue();
     const fulfil = deps.fulfil;
@@ -283,6 +331,7 @@ describe('dispatchFreeCheckoutFulfilments', () => {
     };
     expect(await dispatchFreeCheckoutFulfilments(deps)).toEqual(ok({ processedCount: 1, outcomes: { [stored.status]: 1 } }));
     expect(intents).toMatchObject([stored]);
+    expect(stock.events.map((event) => event.type)).toEqual(stockEvents);
   });
 
   it('redelivers a pending intent with the same event id and completes it exactly once', async () => {

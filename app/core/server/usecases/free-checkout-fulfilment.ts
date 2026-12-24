@@ -89,16 +89,18 @@ const storedStatus = async ({ intent }: ClaimedFreeCheckoutFulfilment, deps: Fre
   await deps.freeCheckoutFulfilments.lockStatus(intent.tenantId, intent.eventId) ?? 'failed';
 
 const closeIntent = async (
-  { intent, lease }: ClaimedFreeCheckoutFulfilment,
+  claim: ClaimedFreeCheckoutFulfilment,
   lastError: string,
   deps: FreeCheckoutFulfilmentDeps,
   triesLeft = CLOSE_WRITE_TRIES,
 ): Promise<Exclude<FreeCheckoutFulfilmentStatus, 'pending'> | null> => {
+  const { intent, lease } = claim;
   try {
     return await deps.freeCheckoutFulfilments.close(intent.tenantId, intent.eventId, lease, { lastError, now: deps.clock.nowIso() });
   } catch (cause) {
-    if (triesLeft <= 1) throw cause;
-    return closeIntent({ intent, lease }, lastError, deps, triesLeft - 1);
+    if (triesLeft > 1) return closeIntent(claim, lastError, deps, triesLeft - 1);
+    settlementFailed(claim, cause, deps);
+    return null;
   }
 };
 
@@ -145,7 +147,10 @@ const recordAttempt = async (
       now,
     };
   const settled = await deps.freeCheckoutFulfilments.settle(intent.tenantId, intent.eventId, lease, update);
-  return settled ? update.status : storedStatus(claim, deps);
+  if (settled) return update.status;
+  const stored = await storedStatus(claim, deps);
+  if (attempt.kind === 'transient' && stored === 'failed') await releaseHold(intent.tenantId, intent.checkoutSnapshotId, deps);
+  return stored;
 };
 
 const pendingWhenUnsettled = async (

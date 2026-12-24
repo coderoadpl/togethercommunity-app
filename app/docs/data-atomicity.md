@@ -540,8 +540,9 @@ fulfilment attempt reads its row `FOR UPDATE` inside
 failed row before it writes. An attempt that took the lock before the erasure
 commits its member, grant and order first, and the erasure then processes them
 with the rest of the member's data. An attempt that takes the lock after the
-erasure committed records no member, grant or order, even when it was claimed
-earlier.
+erasure committed records no member, grant or order for a row that the erasure
+closed, even when it was claimed earlier. A row stored after the erasure is a
+new purchase and is fulfilled normally.
 
 ## Sales links and order lines
 

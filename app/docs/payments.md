@@ -69,7 +69,7 @@ wiring, or production rate fetch.
 
 ## Purchase confirmation and purchased files
 
-The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are fulfilled synchronously and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists; a return without a session ID or with an empty one, such as a legacy link, does not poll and shows the status error card instead of a confirmation. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
+The success return page polls `GET /api/public/checkout/session-status?session_id=<id>` every three seconds for at most three minutes when a non-empty session ID is present. The tenant-scoped, mode-aware endpoint returns `pending`, `paid` or `cancelled` in the API envelope with `Cache-Control: no-store`. The request accepts an optional `locale`. Paid sessions include the purchase analytics payload described below only when the tenant has configured a GA4 measurement ID or Meta Pixel ID. When the tenant has enabled Meta conversions and configured a Meta Pixel ID, paid sessions also include `metaCapi`: the order's consent state and withdrawal time, the consent copy resolved for the requested locale, the privacy-policy URL and the copy's text version, described in [the Meta Conversions API guide](integrations/meta-capi.md). Buyer identity (name, email or address) is never included. Unknown sessions and unpaid sessions have identical responses; refunded payments also count as paid for this confirmation. An order cancelled because its goods sold out before the payment arrived returns `cancelled` with `charged` (`false` when the order was paid with zero) and without analytics or `metaCapi`, and the page shows a sold-out message with the automatic refund, or that nothing was charged, instead of the confirmation (see [the shop guide](shop.md)). Polling stops after payment confirmation, a cancellation or the timeout. While it waits, the page claims no payment yet. After the timeout it shows its own timed-out card with a "Check again" action that restarts polling for another three minutes, and a contact link when the workspace has a support address; a status request that fails twice in a row shows an inline error with the same action instead of the waiting card, polling stops there, and after the three-minute window that card also shows the contact link when the workspace has a support address. The card's title and body sit in a polite live region so screen readers announce each state. Paid responses also carry the order's confirmed `mode` (`live` or `test`) and `purchaseKind` (`one_time` or `subscription`); the page takes the test-purchase notice and the subscription copy from these fields, never from the `test_purchase` or `purchase_kind` query parameters. Free and fully discounted checkouts are normally fulfilled before the checkout answers, and return with a `free_` session ID that the status endpoint confirms as soon as the zero-amount order exists. After a temporary failure the checkout is accepted with the same answer and a retry records the order, so the page keeps waiting until then, and no order appears if every retry fails; a return without a session ID or with an empty one, such as a legacy link, does not poll and shows the status error card instead of a confirmation. Welcome magic links target `/my/course/<productId>` for the first digital download product in the order lines (or the fulfilled download product when there are no order lines), and `/start` otherwise. The sidebar and mobile menu list granted products with download assets in a Downloads section directly below Spaces. Their product pages show the description and downloadable files, or courses followed by downloads when both are included. The avatar menu retains the full My products list.
 
 ## Checkout analytics
 
@@ -483,27 +483,38 @@ recorded at most once. Retries wait 30 seconds, then double up to 5 minutes.
 When the eighth attempt, about 22 minutes after the first, also fails, the row
 is marked failed, the hold is released and the server logs
 `[free-checkout] fulfilment failed for good`. A refusal keeps its own answer,
-marks the row failed and releases the hold, also when erasure closed the row
-during the attempt. The write that marks the row failed is tried up to three
-times; if none succeeds, the row stays pending with its hold and the retry runs
-the fulfilment again, so an order can still be recorded for a refused buyer when
-the cause of the refusal has gone by then. When the result of an attempt cannot
-be written to the row, the server logs `[free-checkout] settlement failed`, the
-buyer still gets the answer of the attempt, and the row is due again when its
-5-minute lease ends, so the attempts can then outlast the 36-minute stock hold.
-A row whose eighth attempt ended this way gets no ninth: it becomes completed
-and keeps the hold when its payment event was already recorded, and failed
-otherwise. The row keeps only the error code; the reason is in the server log.
-Once the row is final, the buyer e-mail is removed from its stored event. Member
-erasure marks the member's pending rows failed with `member_erased` and removes
-the e-mail in the same transaction. The checkout stores a row under the same
-tenant erasure lock, so a row is either closed by the erasure or stored after it
-as a new purchase. Each attempt checks the row under that lock inside the
-payment transaction. An attempt that takes the lock first commits its order
-before the erasure, which then covers that order too. An attempt that takes it
-after the erasure finds the row failed, records nothing, logs
-`[free-checkout] fulfilment refused, intent closed` and releases the hold. A
-pending row with no attempt in flight keeps its hold until it expires.
+marks the row failed and releases the hold. When erasure closed the row during
+an attempt that recorded no order, the hold is released too, whether the attempt
+was refused or hit a failure that may pass. The write that marks the row failed
+is tried up to three times; if none is acknowledged, the server logs
+`[free-checkout] settlement failed` and reads the stored status. A row that is
+already failed releases the hold. A row that is still pending keeps it and the
+retry runs the fulfilment again, so an order can still be recorded for a refused
+buyer when the cause of the refusal has gone by then. When the result of an
+attempt cannot be written to the row, the server logs
+`[free-checkout] settlement failed`, the buyer still gets the answer of the attempt, and the row
+is due again when its 5-minute lease ends, so the attempts can then outlast the
+36-minute stock hold. A row whose eighth attempt ended this way gets no ninth:
+it becomes completed and keeps the hold when its payment event was already
+recorded, and failed otherwise. The row keeps only the error code; the reason is
+in the server log. Once the row is final, the buyer e-mail is removed from its
+stored event. Member erasure marks the member's pending rows failed with
+`member_erased` and removes the e-mail in the same transaction. The checkout
+stores a row under the same tenant erasure lock, so a row is either closed by
+the erasure or stored after it as a new purchase. Each attempt checks the row
+under that lock inside the payment transaction. An attempt that takes the lock
+first commits its order before the erasure, which then covers that order too. An
+attempt that takes it after the erasure finds the row failed, records nothing,
+logs `[free-checkout] fulfilment refused, intent closed` and releases the hold.
+
+A failed row still keeps its hold until the hold expires in these cases:
+
+- erasure closed the row while no attempt was in flight;
+- erasure closed the row during an attempt that hit a failure that may pass, and
+  writing the result of that attempt failed;
+- the stored status could not be read when it was needed to decide about the hold;
+- the release itself failed, or the server stopped before it.
+
 A coupon without a per-member limit no longer needs an email before a
 paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and

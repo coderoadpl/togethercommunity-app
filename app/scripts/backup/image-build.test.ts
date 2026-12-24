@@ -4,8 +4,9 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { baseImageRegistryFailure, pinnedBaseImages, registryWaitSeconds } from './base-image-registry.js';
 import { imageFile, readImageArchive, type ImageFile } from './image-archive.js';
-import { assertExpectedLibraryRejection, checkBackupImage, withoutReadline, type CommandRunner } from './image-build.js';
+import { assertExpectedLibraryRejection, checkBackupImage, withoutReadline, type CommandResult, type CommandRunner } from './image-build.js';
 import { assertBackupRootfs, backupPrograms } from './image-policy.js';
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
@@ -216,13 +217,37 @@ describe('negative backup build', () => {
   });
 });
 
+const slimBase = `registry.example/library/node:24-slim@sha256:${'d'.repeat(64)}`;
+const runtimeBase = `registry.example/library/postgres:17@sha256:${'e'.repeat(64)}`;
+const throttledBuild: CommandResult = {
+  status: 1,
+  stdout: '',
+  stderr: [
+    `#4 [internal] load metadata for ${slimBase}`,
+    `#4 ERROR: failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://registry.example/v2/library/node/manifests/sha256:${'f'.repeat(64)}: 429 Too Many Requests`,
+    'toomanyrequests: Rate exceeded',
+    '',
+    `#6 [internal] load metadata for ${runtimeBase}`,
+    '#6 CANCELED',
+    '------',
+    ` > [internal] load metadata for ${slimBase}:`,
+    '------',
+    `ERROR: failed to build: failed to solve: ${slimBase}: failed to resolve source metadata for ${slimBase}: 429 Too Many Requests`,
+    'toomanyrequests: Rate exceeded',
+  ].join('\n'),
+};
+
 function simulatedCheck(failure?: 'engine' | 'build' | 'version' | 'timeout' | 'negative' | 'inspect', options: {
   calls?: string[][];
   cleanupFailure?: 'status' | 'throw';
+  loadResults?: CommandResult[];
+  negativeResults?: CommandResult[];
+  waits?: { sleeps: number[]; lines: string[] };
 } = {}) {
   const app = mkdtempSync(join(tmpdir(), 'backup-image-input-'));
   const dockerfile = join(app, 'backup.Dockerfile');
-  const source = 'FROM synthetic AS builder\nFROM scratch\n';
+  const source = `FROM synthetic AS builder\nFROM ${slimBase} AS node\nFROM ${runtimeBase} AS runtime-files\nFROM scratch\n`;
+  const waits = options.waits ?? recordedWaits();
   writeFileSync(dockerfile, source);
   writeFileSync(join(app, 'backup-image-libraries.tsv'), allowlist);
   const calls = options.calls ?? [];
@@ -238,6 +263,8 @@ function simulatedCheck(failure?: 'engine' | 'build' | 'version' | 'timeout' | '
       return ok();
     }
     if (args.includes('--load')) {
+      const scripted = options.loadResults?.shift();
+      if (scripted !== undefined) return scripted;
       if (failure === 'build') return { status: 1, stdout: 'synthetic build output', stderr: 'build failed' };
       return ok(buildDigest);
     }
@@ -254,12 +281,17 @@ function simulatedCheck(failure?: 'engine' | 'build' | 'version' | 'timeout' | '
       const mutant = args.at(-1) ?? '';
       expect(readFileSync(join(mutant, 'backup-image-libraries.tsv'), 'utf8')).toBe('libc6\tcopyleft\n');
       expect(readFileSync(dockerfile, 'utf8')).toBe(source);
+      const scripted = options.negativeResults?.shift();
+      if (scripted !== undefined) return scripted;
       return { status: failure === 'negative' ? 0 : 1, stdout: '', stderr: guardOutput };
     }
     return ok();
   };
   try {
-    const report = checkBackupImage(run, app, dockerfile);
+    const report = checkBackupImage(run, app, dockerfile, {
+      sleep: (milliseconds) => waits.sleeps.push(milliseconds),
+      log: (line) => waits.lines.push(line),
+    });
     expect(readFileSync(join(app, 'backup-image-libraries.tsv'), 'utf8')).toBe(allowlist);
     return { calls, timeouts, report };
   } finally {
@@ -382,5 +414,112 @@ describe('backup image driver', () => {
       write.mockRestore();
       spawn.mockReset();
     }
+  });
+});
+
+function recordedWaits(): { sleeps: number[]; lines: string[] } {
+  return { sleeps: [], lines: [] };
+}
+
+describe('base image registry waits', () => {
+  const pinned = [slimBase, runtimeBase];
+  const buildStepFailure: CommandResult = {
+    status: 1,
+    stdout: '',
+    stderr: [
+      `#4 [internal] load metadata for ${slimBase}`,
+      '#4 DONE 0.5s',
+      '#9 [builder 3/5] RUN curl --fail https://registry.example/archive.tar.gz',
+      '#9 1.234 curl: (22) The requested URL returned error: 429 Too Many Requests',
+      '#9 ERROR: process "/bin/sh -c curl" did not complete successfully: exit code: 22',
+    ].join('\n'),
+  };
+
+  it('waits for a throttled base image lookup and then passes with the same build command', () => {
+    const calls: string[][] = [];
+    const waits = recordedWaits();
+    const { report } = simulatedCheck(undefined, { calls, waits, loadResults: [throttledBuild] });
+    const loads = calls.filter((args) => args.includes('--load'));
+    expect(loads).toHaveLength(2);
+    expect(loads[1]).toEqual(loads[0]);
+    expect(waits.sleeps).toEqual([registryWaitSeconds[0] * 1000]);
+    expect(waits.lines).toEqual([expect.stringContaining(
+      `Base image registry wait 1 of 5: image build attempt 1 could not resolve or pull ${slimBase}; registry answer: `,
+    )]);
+    expect(waits.lines[0]).toContain('429 Too Many Requests | toomanyrequests: Rate exceeded; retrying in 10 s');
+    expect(report).toContain('expected rejection');
+  });
+
+  it('fails with the registry answer once the bounded waits are used up', () => {
+    const calls: string[][] = [];
+    const waits = recordedWaits();
+    const loadResults = Array.from({ length: registryWaitSeconds.length + 2 }, () => throttledBuild);
+    expect(() => simulatedCheck(undefined, { calls, waits, loadResults }))
+      .toThrow(`Base image registry did not serve ${slimBase} within 5 waits (270 s); last registry answer: `
+        + `failed to copy: httpReadSeeker: failed open: unexpected status from GET request to https://registry.example/v2/library/node/manifests/sha256:${'f'.repeat(64)}: `
+        + '429 Too Many Requests | toomanyrequests: Rate exceeded; image build attempt 6, exit status 1');
+    expect(calls.filter((args) => args.includes('--load'))).toHaveLength(registryWaitSeconds.length + 1);
+    expect(waits.sleeps).toEqual(registryWaitSeconds.map((seconds) => seconds * 1000));
+    expect(waits.lines.map((line) => /wait (\d) of 5: image build attempt (\d)/u.exec(line)?.slice(1))).toEqual(
+      registryWaitSeconds.map((_, index) => [String(index + 1), String(index + 1)]),
+    );
+    expect(calls.some((args) => args.includes('--target'))).toBe(false);
+  });
+
+  it('shares one wait budget between the image build and the negative build', () => {
+    const calls: string[][] = [];
+    const waits = recordedWaits();
+    const loadResults = Array.from({ length: 3 }, () => throttledBuild);
+    const negativeResults = Array.from({ length: 3 }, () => throttledBuild);
+    expect(() => simulatedCheck(undefined, { calls, waits, loadResults, negativeResults }))
+      .toThrow('within 5 waits (270 s); last registry answer: ');
+    expect(waits.sleeps).toHaveLength(registryWaitSeconds.length);
+    expect(waits.lines.at(-1)).toContain('wait 5 of 5: negative build attempt 2');
+  });
+
+  it.each([
+    ['a failed build step', { status: 1, stdout: 'synthetic build output', stderr: 'build failed' }],
+    ['a failed build step that saw a throttling answer', buildStepFailure],
+    ['a base image that the registry does not have', {
+      status: 1, stdout: '', stderr: `#4 [internal] load metadata for ${slimBase}\n#4 ERROR: ${slimBase}: not found\n`,
+    }],
+    ['a timed-out build', { ...throttledBuild, status: null }],
+  ])('fails at once without another attempt on %s', (_name, result) => {
+    const calls: string[][] = [];
+    const waits = recordedWaits();
+    expect(() => simulatedCheck(undefined, { calls, waits, loadResults: [result] }))
+      .toThrow(`Docker buildx failed: exit status ${String(result.status)}\n`);
+    expect(calls.filter((args) => args.includes('--load'))).toHaveLength(1);
+    expect(waits).toEqual({ sleeps: [], lines: [] });
+  });
+
+  it('keeps the negative build verdict on its first rejection', () => {
+    const calls: string[][] = [];
+    const waits = recordedWaits();
+    expect(() => simulatedCheck(undefined, { calls, waits, negativeResults: [buildStepFailure] })).toThrow('expected guard');
+    expect(calls.filter((args) => args.includes('--target'))).toHaveLength(1);
+    expect(waits.sleeps).toEqual([]);
+  });
+
+  it('recognises only transient answers on base image steps of pinned references', () => {
+    const layerPull = (answer: string, reference = runtimeBase): CommandResult => ({
+      status: 1, stdout: '', stderr: `#7 [runtime-files 1/9] FROM ${reference}\n#7 resolve ${reference} done\n#7 ERROR: failed to copy: ${answer}\n`,
+    });
+    expect(baseImageRegistryFailure(layerPull('read tcp: read: connection reset by peer'), pinned))
+      .toEqual({ reference: runtimeBase, answer: 'failed to copy: read tcp: read: connection reset by peer' });
+    expect(baseImageRegistryFailure(layerPull('httpReadSeeker: 503 Service Unavailable'), pinned)?.reference).toBe(runtimeBase);
+    expect(baseImageRegistryFailure({
+      status: 1, stdout: '', stderr: '#3 [auth] library/postgres:pull token for registry.example\n#3 ERROR: unexpected status: 502 Bad Gateway\n',
+    }, pinned)?.reference).toBe('[auth] library/postgres:pull token for registry.example');
+    expect(baseImageRegistryFailure(layerPull('httpReadSeeker: 401 Unauthorized'), pinned)).toBeUndefined();
+    expect(baseImageRegistryFailure(layerPull('429 Too Many Requests', 'registry.example/unpinned:latest'), pinned)).toBeUndefined();
+    expect(baseImageRegistryFailure({ ...throttledBuild, stderr: `${throttledBuild.stderr}\n${buildStepFailure.stderr}` }, pinned)).toBeUndefined();
+    expect(baseImageRegistryFailure({ ...throttledBuild, status: 0 }, pinned)).toBeUndefined();
+  });
+
+  it('reads the pinned base images of the release Dockerfile', () => {
+    const images = pinnedBaseImages(readFileSync(join(import.meta.dirname, '..', '..', '..', 'deploy', 'backup.Dockerfile'), 'utf8'));
+    expect(images).toHaveLength(4);
+    for (const image of images) expect(image).toMatch(/^(?:public\.ecr\.aws|docker\.io)\/\S+@sha256:[a-f0-9]{64}$/u);
   });
 });

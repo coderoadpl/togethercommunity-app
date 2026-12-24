@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_API_PATH_PATTERN } from '#adapters/auth/create-auth.js';
@@ -20,6 +20,7 @@ const crossOrigin = { origin: 'https://example.com' };
 const surveyResponse = JSON.stringify({ score: 5, comment: '', token: 'token', website: '' });
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+let deps: ReturnType<typeof createDeps>;
 let app: ReturnType<typeof buildApp>;
 
 const answerOf = async (method: string, path: string, value: string, init: { headers?: Record<string, string>; body?: string } = {}) => {
@@ -38,10 +39,11 @@ const answerOf = async (method: string, path: string, value: string, init: { hea
 
 beforeAll(async () => {
   database = await createTestDatabase('together_public_request_text_it', z.string().url().parse(process.env['DATABASE_URL']));
-  app = buildApp(createDeps(envSchema.parse({
+  deps = createDeps(envSchema.parse({
     NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: 'http://localhost:48730',
-    APP_BASE_DOMAIN: 'localhost',
-  }), { db: database.db, clock: { nowIso: () => fixedTime } }));
+    APP_BASE_DOMAIN: 'localhost', BUILTIN_STOREFRONT: 'enabled',
+  }), { db: database.db, clock: { nowIso: () => fixedTime } });
+  app = buildApp(deps);
   await database.db.insert(tenants).values({
     id: 'acme', slug: 'acme', name: 'Workspace', createdAt: fixedTime, invoiceVatRatePercent: 23,
     termsUrl: 'https://example.com/terms', privacyUrl: 'https://example.com/privacy',
@@ -121,5 +123,21 @@ describe('public request text over a real database', () => {
 
     expect(expected.status).toBe(404);
     for (const value of ['%ED%A0%80', '%FF']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
+  });
+
+  it.each(['', '/0'])('answers an image address with an identifier that cannot be stored as not found without counting it at position "%s"', async (position) => {
+    const path = `/shop/images/products/{value}${position}`;
+    const claim = vi.spyOn(deps.rateLimitBuckets, 'claim');
+    const claimedScopes = () => claim.mock.calls.map(([{ scope }]) => scope);
+    const expected = await answerOf('GET', path, missing);
+
+    expect(expected).toMatchObject({ status: 404, contentType: 'text/html; charset=UTF-8', cacheControl: 'no-store' });
+    expect(claimedScopes()).toEqual(['storefront-image:ip']);
+    for (const value of ['%00', 'x%00', '%ED%A0%80', 'x%ED%B0%80']) {
+      claim.mockClear();
+      expect(await answerOf('GET', path, value), value).toEqual(expected);
+      expect(claimedScopes(), value).toEqual([]);
+    }
+    claim.mockRestore();
   });
 });

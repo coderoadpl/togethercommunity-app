@@ -126,6 +126,7 @@ export const envSchema = z
     OIDC_SIGNING_KEYS: optionalNonEmptyString,
     OIDC_HOST_ATTESTATION: oidcSwitch,
     OIDC_SELF_APPROVAL_CLIENT_IDS: oidcSelfApprovalClientIds,
+    BUILTIN_STOREFRONT: z.enum(['disabled', 'enabled']).default('disabled'),
     /** Comma-separated e-mail allowlist for the platform-owner surface. */
     PLATFORM_OWNER_EMAILS: optionalNonEmptyString,
     /** Fingerprint of the production database; a match refuses every destructive platform action. */
@@ -332,6 +333,13 @@ export const envSchema = z
           message: 'The OIDC platform origin must be HTTPS; plain HTTP is accepted only on a local host in local development',
         });
       }
+    }
+    if (env.BUILTIN_STOREFRONT === 'enabled' && env.VERCEL_URL !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BUILTIN_STOREFRONT'],
+        message: 'BUILTIN_STOREFRONT cannot be enabled on the static edge until it routes / to the server',
+      });
     }
     if (!isProductionEnvironment(env)) return;
     if (env.OIDC_HOST_ATTESTATION === 'enabled') {

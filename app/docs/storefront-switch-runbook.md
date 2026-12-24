@@ -581,3 +581,143 @@ pnpm --silent run cli --api-url https://main.example.com --tenant acme orders li
 The purchase does not go through the external storefront or a built-in cart. It
 proves the checkout, the payment and the order; the way from the shop page to the
 checkout is checked separately in step 6.
+
+## Rehearsal record
+
+| | |
+|---|---|
+| Date | 2026-12-24 |
+| Commit rehearsed | `c179a94caa9aba83fb439622d2e384504930ef26` |
+| Result | Steps 1–7 passed, then step 7 was followed by steps 5 and 6 again. No request on the shop address failed. All five products recorded before the switch answered with the same name and price after it |
+| Open | [Gaps](#gaps) 1–9 in the text above; the steps are not corrected yet |
+
+### Test installation
+
+Everything ran on one machine, on loopback ports, and was removed afterwards:
+
+- the application with `BUILTIN_STOREFRONT=enabled`, simulated payments, custom
+  domains in manual mode and its own PostgreSQL 16 database;
+- Caddy 2.11.9 with the repository's `Caddyfile`, in which only the ports and
+  upstream addresses were replaced and certificates came from Caddy's local
+  authority. Two stages put a more specific route for the shop address in front of
+  it: `external` (everything to the stand-in) and `challenge` (the same, with the
+  challenge path sent to Together, as after step 1). `builtin` is the `Caddyfile`
+  without that route;
+- a stand-in external storefront that builds its pages from the workspace's public
+  offer: `/products/<slug>`, `/sets/<slug>`, `/cart`, `/pages/about` and a sitemap;
+- the workspace `acme` with a bundle, two variants of a mug, a sold-out poster, a
+  course, and one listed sales link with two products.
+
+The runbook's example names were used as they are: `main.example.com`,
+`shop.example.com`, `acme.platform.example` and `app:48730`. A local proxy mapped
+them to the loopback ports and refused every other name, so no command was changed
+and nothing left the machine.
+
+### Result per step
+
+| Step | Result | What was seen |
+|---|---|---|
+| Prerequisites | passed | the sign-in needed `--password` (gap 1) |
+| 1 Prepare | passed, manual mode | domain added in Studio, approved with the statement for manual mode; `active`, no surface names it, shop address unchanged |
+| 2 Shadow | passed | `storefront: built-in`, the shop address is a listed return origin, `/shop` and `/p/bundle` answer `200` |
+| 3 Compare | passed with exit status `1` | without redirects 8 of 9 paths had no answer. With six redirects: 9 paths, 6 `ok`, 3 `NO ANSWER` (`/pages/about`, `/cart`, `/sets/starter-set`, see gap 5), `0 differ, 1 could not be compared` |
+| 4 Assign | passed | only the storefront's origin changed; the three direct requests answered `200`, `302`, `200` |
+| 5 Switch | passed | `surfaces: storefront`, `/brand.css` answers `200` |
+| 6 Verify | passed with exit status `1` | 9 paths, 7 `ok`, 2 `NO ANSWER` (`/pages/about`, `/cart`), `0 differ, 2 could not be compared` (`/` and the sales link). The campaign parameter stayed; **Buy now** and **Buy** opened the right checkout; redirects counted hits |
+| 7 Roll back | passed with exit status `0` | 9 paths, all `ok`, `0 differ, 4 could not be compared`; the stand-in states no product on those four |
+| 5 and 6 again | passed | same result as the first time |
+| Giving up | passed | steps 4, 2, 3 and 1 undone in that order. Undoing step 2 before step 4, and assigning before step 2, were refused with exit status `2` and the documented messages |
+
+### Requests during the edge changes
+
+A probe requested the shop address in four ways at once, each with 25 milliseconds
+between requests: a new connection each time, one kept connection, public HTTP followed to
+HTTPS, and a request that the stand-in answers only after three seconds. A request
+failed when the connection broke, it took over 20 seconds, or its final answer was
+not a `2xx`. For the slow request a `404` from the built-in storefront, which does
+not have that path, counts as an answer.
+
+| Edge change | Seconds | Requests | Failed |
+|---|---|---|---|
+| Step 1, challenge path added | 12 | 754 | 0 |
+| Step 5 | 35 | 2075 | 0 |
+| Step 7 | 35 | 2149 | 0 |
+| Step 5 again | 25 | 1878 | 0 |
+
+In both switches a slow request that was open during the reload finished on the
+stand-in.
+
+### Gaps
+
+Each entry names the step, the text, what happened and the smallest correction.
+
+1. **Introduction**, "`login --email <email>`". The CLI answers
+   `required option '--password <password>' not specified` with exit status `2`.
+   Add `--password <password>`.
+2. **Step 1, points 3 and 4**, "Publish the `TXT` record that Studio shows" and "In
+   manual mode the operator approves the domain instead". In manual mode Studio
+   shows no `TXT` record but a pending `CNAME` to the platform's address, and
+   **Check now** changes nothing. The runbook does not say how to approve. Say that
+   point 3 and **Check now** are for DNS mode only, that DNS stays as it is in manual
+   mode, and link to the [statement](custom-domains.md#manual-mode).
+3. **How long changes take**, "Wait 90 seconds after steps 2 and 4". A manual
+   approval also needs up to 60 seconds. Until then a sign-in on a newly approved
+   main address fails with `Authentication failed`, which looks like a wrong
+   password. Name step 1 and the main address too.
+4. **Step 1, point 1**, "make sure `…/together-domain-check` reaches Together".
+   There is no check. Without a valid query, or in manual mode, Together answers
+   with an empty `4xx`; the stand-in answered `404` as well. Only
+   `Cache-Control: no-store` told them apart. Add that check, and say that manual
+   mode does not use the path.
+5. **Step 3, point 3 and Check**, "`/offer/<slug>` for a sales link". While the main
+   address also serves the checkout, `/offer/<slug>` leads there to the web app's
+   checkout page, and the row stays `NO ANSWER` with `made-up address page` although
+   the redirect is right. After step 5 it is `ok`. Say that such a row is expected
+   until step 5 and is checked by eye.
+6. **Step 6, point 1**, "Expected: the exit status of step 3". Because of gap 5 a
+   shop whose only `NO ANSWER` rows are sales links has `1` in step 3 and `0` in
+   step 6. Write "the exit status of step 3 or `0`".
+7. **Prerequisites**, "Terms and privacy addresses are set in Settings".
+   `tenant settings` does not print them, so the listed commands cannot confirm it.
+   Say that the check is in Studio.
+8. **Step 4, Check**, "the second `302` to the row's destination". The command
+   prints the full address `http://app:48730/p/bundle`, not `/p/bundle`. Add the
+   expected line.
+9. **Step 3**, the row `/`. On the main address `/` is the workspace's home, not the
+   catalogue, so its `ok` says nothing about the shop's first page. Say that `/` is
+   checked after step 5.
+
+### Not rehearsed
+
+- DNS mode: the `TXT` record, **Check now** and the signed challenge.
+- Certificates from a public authority, a change of DNS, HTTP/3, and an edge other
+  than Caddy or with more than one instance.
+- The [test purchase](#test-purchase) with a payment provider, and
+  `stripe test-mode status` with a configured test mode. Simulated purchases went
+  from the shop address through the checkout to a paid order instead.
+- Step 1, point 5: the shop address as the first verified domain.
+- Step 8, the built-in cart, and a storefront that starts checkouts through the API.
+- The Studio variants of steps 2 and 4. Only the domain was added and removed there.
+- More than one application process, and the traffic of a real shop.
+
+### Repeat it
+
+The rehearsal needs a local PostgreSQL that may create databases and a Caddy binary.
+From `app/`:
+
+```sh
+APP_BASE_DOMAIN=platform.example pnpm run build:web
+DATABASE_URL=postgres://<user>@127.0.0.1:<port>/postgres pnpm --silent run storefront:rehearsal -- up --dir <directory> --caddy <binary>
+```
+
+`up` prints the account, the file with the shell environment and the three edge
+commands; stopping it with Ctrl+C removes the database and every process. In another
+shell, load that file and follow the runbook as written. In step 1 approve the domain
+with the first command; run the second while the edge changes:
+
+```sh
+pnpm --silent run storefront:rehearsal -- approve shop.example.com --dir <directory>
+pnpm --silent run storefront:rehearsal -- probe --dir <directory> --seconds 30
+```
+
+The exit status of `probe` is `1` when a request failed.

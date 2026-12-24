@@ -541,30 +541,40 @@ These transactions take it:
   same member-then-account order, so it serializes with erasure and the
   account e-mail change in this workspace and cannot deadlock with a
   confirmation from another workspace.
+- Staff member creation: `MemberCreationTransaction.run`.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
 - Payments and orders: `PaymentTransactionPort.run` when the caller passes a
-  tenant, order shipment with a buyer address, and refund job writes that
-  queue a buyer notice or staff alerts.
+  tenant, order shipment with a buyer address, refund job writes that queue a
+  buyer notice or staff alerts, and `FreeCheckoutFulfilmentRepository.open`.
+- Buyer conversations: `scrubErasedBuyerConversations`, in a dry run and in
+  apply mode.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
 - Marketing: delivery transactions, signup form transactions, imports that
   write suppressions, suppression `record`, `purgeStalePending`, the expiry of
-  uncertain outbox rows (`expireUncertain`), the marketing-consent batches of the consent evidence purge, and the send
-  ownership backfill in apply mode.
+  uncertain outbox rows (`expireUncertain`), the operator actions `markNotSent`
+  and `retryUncertain`, the marketing-consent batches of the consent evidence
+  purge, and the send ownership backfill in apply mode.
 
 Each of these transactions takes the lock before any other lock it takes
 itself, with two exceptions: `PaymentTransactionPort.run` takes the workspace
 payment settlement lock first, and `MarketingDeliveryTransaction.run` locks the
-workspace row with `FOR NO KEY UPDATE` first. `markSent` and
-`markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
-lock. After the tenant lock come the narrower locks: per-address advisory
-locks (seed `815` on the address HMAC, seed `0` on the marketing address,
-seed `3` on an import batch, each set taken in sorted key order), then row locks
-such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
-holder other than those two starts with the same tenant key, so two of these
-other transactions of that tenant run one after the other and cannot wait on
-each other in opposite orders.
+workspace row with `FOR NO KEY UPDATE` first. `markSent` and `markFailed` read
+the outbox row's tenant with a plain `SELECT` first, which takes no row lock.
+After the tenant lock come the narrower locks: per-address advisory locks (seed
+`815` on the address HMAC, seed `0` on the marketing address, seed `3` on an
+import batch, each set taken in sorted key order), then row locks such as
+`SELECT ... FOR UPDATE` on the member row. Within one tenant every holder other
+than those two starts with the same tenant key, unless it runs inside the
+Stripe webhook delivery described below, so two of these other transactions of
+that tenant run one after the other and cannot wait on each other in opposite
+orders.
+
+One transaction takes the same key in shared mode, through
+`shareEmailEventErasureLock`: `BuyerConversationRepository.addNote`, before any
+other lock. It waits for every transaction in the list and they wait for it,
+while two notes do not wait for each other on this key.
 
 `PaymentTransactionPort.run` in `adapters/db/payment-transaction.ts`, when the
 caller passes a tenant, first takes the workspace payment settlement lock,

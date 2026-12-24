@@ -246,16 +246,33 @@ transaction's level.
 - Marketing sender settings: `TenantSesSettingsRepository.upsertIfSesStateMatches`
   locks the workspace row with `FOR NO KEY UPDATE` at an explicit
   `READ COMMITTED`, compares the stored sender and credentials state with the
-  expected one and writes the settings in the same transaction. A write that
-  requires an organization owner locks the organization row first and also
-  checks the ownership, the verified custom domains and the senders of sibling
-  workspaces.
+  expected one and writes the settings in the same transaction. It writes the
+  whole record, including fields it does not compare, such as the sender name.
+  A write that requires an organization owner locks the organization row first
+  and also checks the ownership, the verified custom domains and the senders of
+  sibling workspaces. `TenantSesSettingsRepository.updateQuotaIfSesStateMatches`
+  takes the same workspace lock and makes the same comparison, then writes only
+  the rate, the daily quota, the number sent in the last 24 hours, the refresh
+  time and the sandbox flag. It writes nothing when the state differs or no
+  settings are stored.
 - Marketing delivery: `MarketingDeliveryTransaction.run` locks the workspace row
   with `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, then takes the
-  tenant erasure lock and runs the whole operation in that transaction, so a
-  change of the sender settings, the configuration source or a campaign that it
-  waited for is visible to the operation. A failed result rolls back everything
-  the operation wrote.
+  tenant erasure lock and hands the operation repositories bound to that
+  transaction: the effective e-mail configuration, both outboxes, the
+  notification inbox, sends, campaigns, e-mail events, suppressions,
+  unsubscribe tokens and sender settings. What the operation reads through them
+  includes the changes of the transactions it waited for, and a failed result
+  rolls back what it wrote through them. Queueing a message also reads the
+  workspace settings, the consent definition, the consents and the layout, and
+  in some callers the link address, through repositories outside the
+  transaction. Those reads use another connection, so neither the locks, the
+  isolation level nor the rollback covers them, and on a pool of one connection
+  they cannot get a connection.
+  A change that takes neither lock, such as cancelling a campaign, can commit
+  while the operation runs. The automatic pause therefore uses
+  `CampaignRepository.pauseRunning`, one statement that changes only a campaign
+  still stored as running, and `CampaignSendRepository.update` does not write
+  the time a rendered body was purged.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

@@ -1178,28 +1178,22 @@ export const sendMarketingMessages = async (
       if (!sesVerificationContextMatches(bundle, latest) || latest.settings === null) {
         return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
-      const refreshed = {
-        ...latest.settings,
+      const saved = await deps.sesSettings.updateQuotaIfSesStateMatches(tenantId.value, {
         quotaRatePerSec: quota.value.ratePerSecond,
         quotaDaily: quota.value.daily,
         quotaSentLast24Hours: quota.value.sentLast24Hours,
         quotaRefreshedAt: now,
         inSandbox: quota.value.inSandbox,
-      };
-      if (deps.sesSettings.upsertIfSesStateMatches !== undefined && bundle.sesStateFingerprint !== undefined) {
-        const saved = await deps.sesSettings.upsertIfSesStateMatches(tenantId.value, refreshed, {
-          source: bundle.source,
-          sesStateFingerprint: bundle.sesStateFingerprint,
-          identity: settings.identity,
-          fromAddress: settings.fromAddress,
-          configurationSet: latest.settings.configurationSet,
-          snsTopicArn: latest.settings.snsTopicArn,
-        });
-        if (saved === null) {
-          return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
-        }
-      } else {
-        await deps.sesSettings.upsert(tenantId.value, refreshed);
+      }, {
+        source: bundle.source,
+        sesStateFingerprint: bundle.sesStateFingerprint,
+        identity: settings.identity,
+        fromAddress: settings.fromAddress,
+        configurationSet: latest.settings.configurationSet,
+        snsTopicArn: latest.settings.snsTopicArn,
+      });
+      if (!saved) {
+        return err(appError('conflict', 'The e-mail configuration changed; retry the operation', { reason: 'configuration_changed' }));
       }
     }
   }

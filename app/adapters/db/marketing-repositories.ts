@@ -55,6 +55,7 @@ import type {
   SnsWebhookDeliveryRepository,
   SuppressionRepository,
   TenantDocumentRepository,
+  TenantSesQuotaExpectation,
   TenantSesSettingsRepository,
   UnsubscribeTokenRepository,
 } from '#core/server/index.js';
@@ -433,6 +434,10 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
     return row === undefined ? null : parseCampaign(row);
   },
+  pauseRunning: async (tenantId, campaignId, pausedReason) => {
+    await db.update(campaigns).set({ status: 'paused', pausedReason })
+      .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running')));
+  },
   acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
     eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
     or(isNull(campaigns.lockedUntil), lte(campaigns.lockedUntil, input.now)),
@@ -553,7 +558,7 @@ const projectMarketingMessages = async (db: Db, tenantId: string, hmac: EmailHma
 };
 
 const sendDeliverySchema = campaignSendSchema.pick({ status: true, skipReason: true, sesMessageId: true,
-  sentAt: true, deliveryStatus: true, deliveryOccurredAt: true, renderedBodyPurgedAt: true });
+  sentAt: true, deliveryStatus: true, deliveryOccurredAt: true });
 
 const findCampaignSend = async (db: Db, tenantId: string, match: SQL) => {
   const [row] = await db.select().from(campaignSends).where(and(eq(campaignSends.tenantId, tenantId), match)).limit(1).for('update');
@@ -837,6 +842,41 @@ export const createUnsubscribeTokenRepository = (db: Db): UnsubscribeTokenReposi
   },
 });
 
+const sesQuotaSchema = tenantSesSettingsSchema.pick({
+  quotaRatePerSec: true, quotaDaily: true, quotaSentLast24Hours: true, quotaRefreshedAt: true, inSandbox: true,
+});
+
+const lockSesSettingsInState = async (
+  tx: Db,
+  tenantId: string,
+  expected: TenantSesQuotaExpectation,
+): Promise<{ matches: false } | { matches: true; stored: boolean }> => {
+  const [locked] = await tx.select({
+    fromAddress: tenantSesSettings.fromAddress,
+    identity: tenantSesSettings.identity,
+    configurationSet: tenantSesSettings.configurationSet,
+    snsTopicArn: tenantSesSettings.snsTopicArn,
+  }).from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
+  if (expected.identity === null || expected.fromAddress === null) {
+    if (locked !== undefined) return { matches: false };
+  } else {
+    if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
+      return { matches: false };
+    }
+    if (expected.configurationSet !== undefined && locked.configurationSet !== expected.configurationSet) {
+      return { matches: false };
+    }
+    if (expected.snsTopicArn !== undefined && locked.snsTopicArn !== expected.snsTopicArn) {
+      return { matches: false };
+    }
+  }
+  const current = await readSesVerificationState(tx, tenantId);
+  if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) {
+    return { matches: false };
+  }
+  return { matches: true, stored: locked !== undefined };
+};
+
 export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepository => ({
   findByTenant: async (tenantId) => {
     const [row] = await db.select().from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).limit(1);
@@ -910,35 +950,21 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
         .where(eq(tenants.id, tenantId)).for('no key update');
       if (tenant === undefined) return null;
     }
-    const [locked] = await tx.select({
-      fromAddress: tenantSesSettings.fromAddress,
-      identity: tenantSesSettings.identity,
-      configurationSet: tenantSesSettings.configurationSet,
-      snsTopicArn: tenantSesSettings.snsTopicArn,
-    }).from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, tenantId)).for('update');
-    if (expected.identity === null || expected.fromAddress === null) {
-      if (locked !== undefined) return null;
-    } else {
-      if (locked === undefined || locked.fromAddress !== expected.fromAddress || locked.identity !== expected.identity) {
-        return null;
-      }
-      if (expected.configurationSet !== undefined && locked.configurationSet !== expected.configurationSet) {
-        return null;
-      }
-      if (expected.snsTopicArn !== undefined && locked.snsTopicArn !== expected.snsTopicArn) {
-        return null;
-      }
-    }
-    const current = await readSesVerificationState(tx, tenantId);
-    if (current.source !== expected.source || current.sesStateFingerprint !== expected.sesStateFingerprint) {
-      return null;
-    }
+    const locked = await lockSesSettingsInState(tx, tenantId, expected);
+    if (!locked.matches) return null;
     const parsed = tenantSesSettingsSchema.parse({ ...settings, tenantId });
-    const [row] = locked === undefined
-      ? await tx.insert(tenantSesSettings).values(parsed).returning()
-      : await tx.update(tenantSesSettings).set(parsed)
-        .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
+    const [row] = locked.stored
+      ? await tx.update(tenantSesSettings).set(parsed)
+        .where(eq(tenantSesSettings.tenantId, tenantId)).returning()
+      : await tx.insert(tenantSesSettings).values(parsed).returning();
     return row === undefined ? null : parseSesSettings(row);
+  }, { isolationLevel: 'read committed' }),
+  updateQuotaIfSesStateMatches: async (tenantId, quota, expected) => db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+    const locked = await lockSesSettingsInState(tx, tenantId, expected);
+    if (!locked.matches || !locked.stored) return false;
+    await tx.update(tenantSesSettings).set(sesQuotaSchema.parse(quota)).where(eq(tenantSesSettings.tenantId, tenantId));
+    return true;
   }, { isolationLevel: 'read committed' }),
 });
 

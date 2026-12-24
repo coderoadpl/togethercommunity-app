@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { closeDb, createDb, type Db } from '#adapters/db/client.js';
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { FURGONETKA_PATHS, FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, envelopeSchema, SHIPX_ROUTES, SHIPX_WEBHOOK_PREFIX, surfaceAssignmentsOutputSchema } from '#core/contract/index.js';
+import { ok } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import { resolveSurfaceOrigin } from '#core/server/surface-origin.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { buildApp } from './app.js';
@@ -41,11 +44,14 @@ const createBrowserSession = async (tenantId: string, name: string, role: 'owner
   return { token: z.object({ token: z.string().min(1) }).parse(await signin.json()).token, cookie };
 };
 
-const call = (path: string, bearer: string, origin = acmeOrigin, body?: unknown) => app.request(`${origin}${path}`, {
+const call = (path: string, bearer: string, origin = acmeOrigin, body?: unknown, target = app) => target.request(`${origin}${path}`, {
   method: body === undefined ? 'GET' : 'POST',
   headers: { host: new URL(origin).host, origin, authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
+
+const setStorefront = (storefront: { mode: 'builtin' } | { mode: 'external'; externalOrigin: string }, target = app) =>
+  call(API_PATHS.tenantSettingsUpdate, acmeOwner, acmeOrigin, { storefront }, target);
 
 const surfaces = async (response: Response) => {
   expect(response.status).toBe(200);
@@ -57,12 +63,23 @@ const surfaces = async (response: Response) => {
 const verified = (id: string, tenantId: string, domain: string, verifiedAt: string) =>
   tenantDomainFixture({ id, tenantId, domain, verified: true, providerVerified: true, verifiedAt, createdAt: verifiedAt });
 
+const depsOver = (db: Db) => createDeps(envSchema.parse({
+  NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
+  APP_BASE_DOMAIN: 'localhost', AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
+}), { db, clock: { nowIso: () => fixedTime } });
+
+const withSingleConnectionApp = async (operation: (singleConnectionApp: typeof app) => Promise<void>): Promise<void> => {
+  const singleConnection = createDb('node-postgres', database.url, { max: 1, connectionTimeoutMillis: 2_000 });
+  try {
+    await operation(buildApp(depsOver(singleConnection)));
+  } finally {
+    await closeDb(singleConnection);
+  }
+};
+
 beforeAll(async () => {
   database = await createTestDatabase('together_surface_routes_it', z.string().url().parse(process.env['DATABASE_URL']));
-  deps = createDeps(envSchema.parse({
-    NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
-    APP_BASE_DOMAIN: 'localhost', AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
-  }), { db: database.db, clock: { nowIso: () => fixedTime } });
+  deps = depsOver(database.db);
   app = buildApp(deps);
   await database.db.insert(tenants).values([
     { id: 'acme', slug: 'acme', name: 'Workspace', createdAt: fixedTime },
@@ -114,6 +131,69 @@ describe('surface assignment routes', () => {
     expect((await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'everything', domain: 'shop.example.net' })).status).toBe(400);
     expect((await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'main', tenantId: 'studio' })).status).toBe(400);
     expect((await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'studio', domain: 'unknown.example.net' })).status).toBe(400);
+  });
+
+  it('refuses to assign the storefront to a domain while the workspace uses an external storefront', async () => {
+    expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' })).status).toBe(200);
+
+    const refused = await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.externalStorefront } });
+    expect(await deps.surfaceAssignments.listByTenant('acme')).toEqual([{ role: 'main', domainId: 'd-main' }]);
+
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('refuses to switch to an external storefront while a domain is assigned to the storefront', async () => {
+    await surfaces(await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' }));
+
+    const refused = await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+    expect((await deps.tenants.findSettings('acme'))?.storefront).toEqual({ mode: 'builtin', externalOrigin: null });
+    expect(await deps.surfaceAssignments.listByTenant('acme')).toContainEqual({ role: 'storefront', domainId: 'd-shop' });
+
+    await surfaces(await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'storefront' }));
+    expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' })).status).toBe(200);
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('keeps the map when an external workspace that already holds a storefront domain saves the same domain again', async () => {
+    await surfaces(await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' }));
+    await deps.tenants.changeSettings('acme', async () => ok({ storefront: { mode: 'external', externalOrigin: 'https://site.example.com' } }));
+    const before = await surfaces(await call(API_PATHS.surfaceAssignments, acmeOwner));
+    const eventsBefore = await deps.surfaceAssignments.listEvents('acme');
+    expect(before.assignments).toContainEqual({ role: 'storefront', domain: 'shop.example.net' });
+    expect((await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'alias.example.net' })).status).toBe(400);
+
+    const saved = await surfaces(await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' }));
+
+    expect(saved).toEqual(before);
+    expect(await surfaces(await call(API_PATHS.surfaceAssignments, acmeOwner))).toEqual(before);
+    expect(await deps.surfaceAssignments.listEvents('acme')).toEqual(eventsBefore);
+
+    await surfaces(await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'storefront' }));
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('switches to an external storefront with a database pool of one connection', async () => {
+    await withSingleConnectionApp(async (singleConnectionApp) => {
+      expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' }, singleConnectionApp)).status).toBe(200);
+    });
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('refuses the switch for an assigned storefront with a database pool of one connection', async () => {
+    await deps.surfaceAssignments.assign('acme', 'storefront', 'd-shop', { id: 'assign-storefront', actorUserId: null, at: fixedTime });
+    try {
+      await withSingleConnectionApp(async (singleConnectionApp) => {
+        const refused = await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' }, singleConnectionApp);
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+      });
+    } finally {
+      await deps.surfaceAssignments.assign('acme', 'storefront', null, { id: 'clear-storefront', actorUserId: null, at: fixedTime });
+    }
   });
 
   it('never lets a member of one workspace read or change another workspace assignments', async () => {

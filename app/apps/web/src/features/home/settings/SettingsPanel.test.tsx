@@ -23,6 +23,7 @@ import {
   type StoredShippingRate,
   type TenantRouting,
 } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
@@ -1115,6 +1116,21 @@ describe('SettingsPanel storefront', () => {
     await userEvent.click(within(card).getByRole('radio', { name: en.storefrontSetting.builtin }));
     await userEvent.click(within(card).getByRole('button', { name: en.storefrontSetting.save }));
     await waitFor(() => expect(updates).toContainEqual({ storefront: { mode: 'builtin', externalOrigin: null } }));
+  });
+
+  it.each([['en', en], ['pl', pl]] as const)('explains in %s why an assigned storefront domain blocks the external storefront and keeps the choice', async (language, t) => {
+    window.history.replaceState(null, '', '/panel/settings#storefront');
+    renderPanel(EMPTY_SETTINGS, true, [], [], null, { language });
+    server.use(http.post('/api/tenant/settings', () => HttpResponse.json(
+      { ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } }, { status: 400 },
+    )));
+    const card = await storefrontCard();
+
+    await userEvent.click(await within(card).findByRole('radio', { name: t.storefrontSetting.external }));
+    await userEvent.click(within(card).getByRole('button', { name: t.storefrontSetting.save }));
+
+    expect(await findToast('error')).toHaveTextContent(t.storefrontSetting.assignedDomain);
+    expect(within(card).getByRole('radio', { name: t.storefrontSetting.external })).toBeChecked();
   });
 
   it('shows the stored external address with Polish copy and keeps it read-only for an admin', async () => {

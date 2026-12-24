@@ -7,6 +7,7 @@ import { validateCartSelection } from './checkout-cart.js';
 import { validateSelectionCoupon } from './checkout-coupon.js';
 import { captureCheckoutSelection } from './checkout-lines.js';
 import { COUPON_UNAVAILABLE_MESSAGE } from './coupon-checkout.js';
+import { getStorefrontCart } from './storefront-cart.js';
 
 const id = (index: number): string => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 
@@ -177,6 +178,26 @@ describe('cart selection', () => {
       .toStrictEqual(err(notFound(`No published product "${DRAFT}" in this tenant`)));
     expect(await validateCartSelection(legacyTenant.id, { lines: [{ productId: NO_VAT, quantity: 1 }] }, deps))
       .toStrictEqual(err(validation('Configure a VAT rate for every cart product')));
+  });
+
+  it.each([
+    ['refuse a product without a VAT rate', {}, 'unavailable', 'blocked', err(validation('Configure a VAT rate for every cart product'))],
+    ['take the same product at the workspace rate', { invoiceVatRatePercent: 23 } as const, 'ready', 'open', { ok: true }],
+  ])('lets the storefront cart and the checkout both %s', async (_, vat, state, handoff, selection) => {
+    const { h, deps } = createCart();
+    const settings = await h.checkoutDeps.tenants?.findSettings(legacyTenant.id);
+    if (settings == null) throw new Error('The fixture has no settings');
+    const tenants = { ...h.checkoutDeps.tenants, findSettings: async () => ({ ...settings, ...vat }) };
+    const lines = [{ productId: BOOK, quantity: 1 }, { productId: NO_VAT, quantity: 1 }];
+    const cart = await getStorefrontCart(legacyTenant, {
+      lines, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net',
+    }, {
+      courses: { list: async () => [] }, lessons: { listPreviews: async () => [] }, prices: deps.prices, tenants,
+      products: { listPublishedByTenant: async () => products },
+    });
+
+    expect(cart).toMatchObject({ ok: true, value: { items: [{ state: 'ready' }, { productId: NO_VAT, state }], handoff: { kind: handoff } } });
+    expect(await validateCartSelection(legacyTenant.id, { lines }, { ...deps, tenants }, { shipping: 'ignore' })).toMatchObject(selection);
   });
 
   it('refuses a whole cart holding a product sold only through sales links, exactly like an unknown product', async () => {

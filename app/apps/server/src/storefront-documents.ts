@@ -105,9 +105,9 @@ const productResponse = async (request: StorefrontDocumentRequest, deps: Storefr
 };
 
 const cartResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
-  const { tenant, url, storefrontOrigin, checkoutOrigin } = request;
+  const { tenant, url, storefrontOrigin, cartOrigin, checkoutOrigin } = request;
   const lines = parseCartLinesParam(url.searchParams.get(CART_LINES_PARAM)) ?? [];
-  const cart = await getStorefrontCart(tenant, { lines, checkoutOrigin, storefrontOrigin }, deps);
+  const cart = await getStorefrontCart(tenant, { lines, checkoutOrigin, storefrontOrigin, cartOrigin }, deps);
   return cart.ok ? pageResponse(request, { kind: 'cart', cart: cart.value }) : respond(cart);
 };
 

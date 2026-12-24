@@ -516,7 +516,7 @@ and the surfaces the request host serves:
 | `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
 | `/shop/images/*` on a Storefront host while it is on | a [stored image](shop.md#stored-images) the storefront pages show, or the storefront not-found page, `404` |
 | `/p/<slug>` on a Storefront host while it is on | the [product page](shop.md#product-page), `302` to the hosted checkout on the Checkout origin for "Buy now", or the storefront not-found page, `404`, for an unknown product |
-| `/cart` on a Storefront host while it is on | the [cart](shop.md#cart), `200` |
+| `/cart` on a Storefront host while it is on | the [cart](shop.md#cart), `200`; with a `host` parameter that names another host serving this workspace's Storefront, `302` to `/cart` on that host with the rest of the query |
 | `/p`, a path below `/p/<slug>` or `/cart`, or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
 | `/brand.css` on a Storefront host while it is on | the workspace's brand stylesheet |
 | `/` on a host with the Member area | the home page as before |
@@ -526,8 +526,9 @@ and the surfaces the request host serves:
 | `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
-the path and query string unchanged. The target origin comes from the
-workspace's surface assignments only: the path is appended to that origin, so a
+the path and query string unchanged, except that the cart's redirect to another
+host drops the `host` parameter. The target origin comes from the workspace's
+domains and surface assignments only: the path is appended to that origin, so a
 request path that starts with `//`, a backslash or an encoded form of either
 still redirects to the surface origin. Dot segments that the URL itself
 resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path

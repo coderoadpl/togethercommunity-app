@@ -1,4 +1,6 @@
 import type { TenantSettings } from '#core/domain/index.js';
+import { STOREFRONT_CART_HOST_PARAM } from '#core/domain/storefront-cart.js';
+import { STOREFRONT_CART_PATH } from '#core/domain/storefront-cart-lines.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 import {
   decideSurfacePath,
@@ -10,7 +12,7 @@ import {
 } from '#core/domain/surface-path.js';
 
 import type { TenantRepository } from '../ports.js';
-import { resolveSurfaceOrigin, studioRecoveryOriginOf, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
+import { resolveSurfaceOrigin, servedSurfaceOriginOf, studioRecoveryOriginOf, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantUrl } from '../tenant-url.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
 
@@ -28,6 +30,7 @@ export type SurfaceDocumentAnswer =
     settings: TenantSettings | null;
     cataloguePath: '/' | '/shop';
     storefrontOrigin: string;
+    cartOrigin: string;
     checkoutOrigin: string;
     memberOrigin: string;
   }
@@ -49,6 +52,21 @@ const storefrontSettings = async (
     ? deps.tenants.findSettings(resolved.tenant.id)
     : null;
 
+const cartOnRequestedHost = async (
+  resolved: ResolvedTenant,
+  pathAndQuery: string,
+  host: string,
+  deps: SurfaceOriginDeps,
+): Promise<string | null> => {
+  const query = new URLSearchParams(pathAndQuery.split('?')[1]);
+  const cartHost = query.get(STOREFRONT_CART_HOST_PARAM);
+  if (cartHost === null) return null;
+  const cartOrigin = await servedSurfaceOriginOf(resolved.tenant, cartHost, 'storefront', deps);
+  if (cartOrigin === null || cartOrigin === await servedSurfaceOriginOf(resolved.tenant, host, 'storefront', deps)) return null;
+  query.delete(STOREFRONT_CART_HOST_PARAM);
+  return `${cartOrigin}${STOREFRONT_CART_PATH}${query.size === 0 ? '' : `?${query.toString()}`}`;
+};
+
 export const answerSurfaceDocument = async (
   resolved: ResolvedTenant,
   pathAndQuery: string,
@@ -67,16 +85,21 @@ export const answerSurfaceDocument = async (
       return { kind: 'serve' };
     case 'not_found':
       return { kind: 'not_found' };
-    case 'storefront':
+    case 'storefront': {
+      const cartLocation = decision.document === 'cart' ? await cartOnRequestedHost(resolved, pathAndQuery, host, deps.surfaceOrigins) : null;
+      if (cartLocation !== null) return { kind: 'redirect', status: 302, location: cartLocation };
+      const storefrontOrigin = await resolveSurfaceOrigin(resolved.tenant, 'storefront', deps.surfaceOrigins);
       return {
         kind: 'storefront',
         document: decision.document,
         settings,
         cataloguePath: storefrontCataloguePath(surfaces),
-        storefrontOrigin: await resolveSurfaceOrigin(resolved.tenant, 'storefront', deps.surfaceOrigins),
+        storefrontOrigin,
+        cartOrigin: await servedSurfaceOriginOf(resolved.tenant, host, 'storefront', deps.surfaceOrigins) ?? storefrontOrigin,
         checkoutOrigin: await resolveSurfaceOrigin(resolved.tenant, 'checkout', deps.surfaceOrigins),
         memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
       };
+    }
     case 'redirect': {
       const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;
       const origin = recoveryOrigin ?? await resolveSurfaceOrigin(resolved.tenant, decision.surface, deps.surfaceOrigins);

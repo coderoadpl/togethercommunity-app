@@ -16,6 +16,7 @@ export interface StorefrontDocumentRequest {
   nonce: string;
   ifNoneMatch: string | null;
   storefrontOrigin: string;
+  cartOrigin: string;
   checkoutOrigin: string;
   memberOrigin: string;
 }
@@ -42,6 +43,7 @@ export const surfaceDocumentResponse = async (
       nonce: c.get('secureHeadersNonce') ?? '',
       ifNoneMatch: c.req.header('if-none-match') ?? null,
       storefrontOrigin: answer.storefrontOrigin,
+      cartOrigin: answer.cartOrigin,
       checkoutOrigin: answer.checkoutOrigin,
       memberOrigin: answer.memberOrigin,
     });

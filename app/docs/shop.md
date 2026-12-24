@@ -174,7 +174,7 @@ The page shows:
 - **Quantity and "Buy now".** The quantity goes up to the offer's `maxQuantity`,
   which already accounts for the available stock. The control is left out when
   only one piece can be bought, which includes recurring and personalized
-  products.
+  products and products without a VAT rate (see [Cart](#cart)).
 - **Sold out.** A sold-out product shows the "Sold out" label and no form, input
   or button.
 - **Description, delivery and product safety.** The description and the safety
@@ -245,9 +245,10 @@ browser's local storage, separately for every storefront origin. The server sets
 no cookie and stores nothing for it.
 
 "Add to cart" stands beside "Buy now" on the page of every product the hosted cart
-takes: one that is not sold out, has a one-time price and is neither personalized
-nor a membership. The button appears once its script runs, and a link to the cart
-follows it.
+takes: one that is not sold out, has a one-time price and a VAT rate, and is
+neither personalized nor a membership. The VAT rate is the product's own or, when it
+has none, the default from the workspace's invoicing settings; an exemption counts as
+a rate. The button appears once its script runs, and a link to the cart follows it.
 
 - **What is stored.** A version number and, for each line, the product id and the
   quantity. Variants are products of their own, so adding the same variant again
@@ -262,9 +263,10 @@ follows it.
   shows the section the server renders from the public offer: titles, prices,
   the total and the availability of each product. The answer is not cached.
 - **What blocks the checkout.** A product that left the offer, sold out or can no
-  longer be bought through a cart is marked and has to be removed. A quantity
-  above the current maximum has to be lowered, and products priced in different
-  currencies cannot be paid for together. Until then the page has no checkout link.
+  longer be bought through a cart, for example because it has no VAT rate, is marked
+  and has to be removed. A quantity above the current maximum has to be lowered, and
+  products priced in different currencies cannot be paid for together. Until then the
+  page has no checkout link.
 - **Live stock.** The script reads `GET /api/public/offer?productRef=<product id>`
   again for every line when the cart opens, when the browser brings it back from
   its history and before "Go to checkout". It reads four lines at a time and
@@ -278,7 +280,12 @@ follows it.
   modifier key skips this check.
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<Storefront origin>/cart`. The
-  server builds this address from the origins of the workspace.
+  server builds this address from the origins of the workspace. The checkout returns
+  buyers only to the workspace's Storefront origin, while an alias domain or the
+  platform subdomain can serve the storefront too and keeps a cart of its own. For a
+  buyer on such a host the return address is `<Storefront origin>/cart?host=<that host>`,
+  and `/cart` there answers `302` to `/cart` on that host with the rest of the query.
+  A host that does not serve this workspace's storefront at that moment is ignored.
 - **Coming back.** Following "Go to checkout" stores a marker beside the cart.
   `status=paid` empties the cart only when that marker is present. Without it, or
   with a damaged one, the cart stays and the page asks a buyer who has already paid

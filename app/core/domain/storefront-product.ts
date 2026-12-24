@@ -106,9 +106,10 @@ export const storefrontGallery = (product: { coverUrl: string | null; images: re
   return [...cover, ...images].filter((image, index, all) => all.findIndex((candidate) => candidate.url === image.url) === index);
 };
 
-export const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'type' | 'currency' | 'prices' | 'personalization'>): boolean =>
+export const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'type' | 'currency' | 'prices' | 'personalization' | 'vatRate'>): boolean =>
   product.type !== 'membership'
   && product.personalization === null
+  && product.vatRate != null
   && parseCartLinesParam(formatCartLinesParam([{ productId: product.id, quantity: 1 }])) !== null
   && resolveSellableOneTimePrice(product.prices, undefined, product.currency).kind === 'selected';
 

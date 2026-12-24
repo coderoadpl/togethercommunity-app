@@ -65,6 +65,60 @@ describe('storefront settings read of a surface document', () => {
   });
 });
 
+describe('cart return to the host that stores the cart', () => {
+  const alias = tenantDomainFixture({ id: 'alias', tenantId: tenant.id, domain: 'alias.example.net', verified: true });
+  const pending = tenantDomainFixture({ id: 'pending', tenantId: tenant.id, domain: 'pending.example.net', verified: false });
+  const [mainDomain, studioDomain, shopDomain] = domains;
+  if (mainDomain === undefined || studioDomain === undefined || shopDomain === undefined) throw new Error('The fixture has no domains');
+  const onMain: ResolvedTenant = { tenant, source: 'custom-domain', domain: mainDomain };
+  const onAlias: ResolvedTenant = { tenant, source: 'custom-domain', domain: alias };
+  const onPlatform: ResolvedTenant = { tenant, source: 'subdomain' };
+  const visit = (resolved: ResolvedTenant, path: string, withShop = false) => answerSurfaceDocument(resolved, path, {
+    builtinStorefront: 'enabled',
+    tenants: { findSettings: async () => settings },
+    surfaceOrigins: {
+      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      tenantDomains: { listByTenant: async () => [mainDomain, studioDomain, shopDomain, alias, pending] },
+      surfaceAssignments: { listByTenant: async () => [
+        { role: 'main', domainId: 'main' }, { role: 'studio', domainId: 'studio' }, ...(withShop ? [{ role: 'storefront' as const, domainId: 'shop' }] : []),
+      ] },
+      clock: { nowIso: () => '2026-12-23T00:00:00.000Z' },
+    },
+  });
+
+  it.each([
+    ['the main domain', onMain, 'https://example.net'],
+    ['an alias', onAlias, 'https://alias.example.net'],
+    ['the platform subdomain', onPlatform, 'https://acme.togethercommunity.app'],
+  ] as const)('names the origin of %s as the one that stores the cart', async (_, resolved, cartOrigin) => {
+    expect(await visit(resolved, '/cart')).toMatchObject({ document: 'cart', storefrontOrigin: 'https://example.net', cartOrigin });
+  });
+
+  it.each([
+    ['alias.example.net', 'https://alias.example.net'],
+    ['ALIAS.example.net', 'https://alias.example.net'],
+    ['acme.togethercommunity.app', 'https://acme.togethercommunity.app'],
+  ])('sends the buyer on to %s and keeps the rest of the query', async (host, origin) => {
+    expect(await visit(onMain, `/cart?host=${host}`)).toEqual({ kind: 'redirect', status: 302, location: `${origin}/cart` });
+    expect(await visit(onMain, `/cart?host=${host}&checkout_ref=ref-1&status=paid`))
+      .toEqual({ kind: 'redirect', status: 302, location: `${origin}/cart?checkout_ref=ref-1&status=paid` });
+  });
+
+  it.each([
+    '', 'example.net', 'studio.example.net', 'pending.example.net', 'unknown.example.org', 'alias.example.net/x', 'alias.example.net@unknown.example.org',
+    'https://alias.example.net', '//unknown.example.org', 'alias.example.net?x', 'other.togethercommunity.app',
+  ])('stays on the requested host for the host parameter "%s"', async (host) => {
+    expect(await visit(onMain, `/cart?${new URLSearchParams({ host, status: 'paid' }).toString()}`)).toMatchObject({ kind: 'storefront', document: 'cart' });
+  });
+
+  it('stays on the assigned Storefront host, the only one that serves a cart then', async () => {
+    const onShop: ResolvedTenant = { tenant, source: 'custom-domain', domain: shopDomain };
+
+    expect(await visit(onShop, '/cart?host=alias.example.net', true)).toMatchObject({ document: 'cart', cartOrigin: 'https://shop.example.net' });
+    expect(await visit(onAlias, '/cart', true)).toEqual({ kind: 'redirect', status: 302, location: 'https://shop.example.net/cart' });
+  });
+});
+
 describe('storefront documents by the source of the workspace', () => {
   const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([]), new Map());
   const paths = ['/shop', '/p/one', '/cart', '/brand.css', '/shop/images/logo'];

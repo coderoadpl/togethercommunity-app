@@ -26,7 +26,7 @@ const mug = id(2);
 const offer = (number: number, overrides: Partial<Source> = {}): Source => ({
   id: id(number), slug: `product-${String(number)}`, title: `Product ${String(number)}`, type: 'physical', currency: 'EUR',
   prices: [{ kind: 'one_time', interval: null, amountCents: 1000, currency: 'EUR' }],
-  personalization: null, stock: { soldOut: false, low: false }, maxQuantity: 5, ...overrides,
+  vatRate: 23, personalization: null, stock: { soldOut: false, low: false }, maxQuantity: 5, ...overrides,
 });
 const soldOut = { stock: { soldOut: true, low: false }, maxQuantity: 0 };
 const cheaper = { prices: [{ kind: 'one_time', interval: null, amountCents: 700, currency: 'EUR' }] } satisfies Partial<Source>;
@@ -64,7 +64,7 @@ describe('cart script of the storefront', () => {
     let holdsOffers = input.holdOffers ?? false;
     const requests: string[] = [];
     const markup = (query: string | null): string => cartPageMarkup({ kind: 'cart', cart: storefrontCart({
-      lines: parseCartLinesParam(query) ?? [], products: shop.products, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net',
+      lines: parseCartLinesParam(query) ?? [], products: shop.products, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net',
     }) }, storefrontCopyEn, 'en', '/shop');
     const respond = (url: URL): Answer => {
       const isOffer = url.pathname === API_PATHS.publicOffer;

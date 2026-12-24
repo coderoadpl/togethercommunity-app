@@ -7,7 +7,7 @@ import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
 
 export const getStorefrontCart = async (
   tenant: Tenant,
-  input: { lines: readonly StorefrontCartLine[]; checkoutOrigin: string; storefrontOrigin: string },
+  input: { lines: readonly StorefrontCartLine[]; checkoutOrigin: string; storefrontOrigin: string; cartOrigin: string },
   deps: StorefrontCatalogueDeps,
 ): Promise<Result<StorefrontCart, AppError>> => {
   if (input.lines.length === 0) return ok(storefrontCart({ ...input, products: [] }));

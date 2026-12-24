@@ -209,7 +209,8 @@ import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
-import { CHECKOUT_RETURN_PARAM, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
+import { CHECKOUT_RETURN_PARAM, checkoutReturnLink, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
+import { STOREFRONT_CART_HANDOFF_MARKER, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 import { formatDirectSalesLinkMoney } from './direct-sales-link-money.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
@@ -17564,8 +17565,8 @@ describe('surface document guard', () => {
         settings: shopInput.settings,
         prices: [oneTimePrice(posterSmallId, 4900), oneTimePrice(posterLargeId, 6900)],
         products: [
-          offered(posterSmallId, { type: 'physical', slug: 'poster', title: 'Poster', description: '<p>Heavy paper</p>', variantGroup: 'poster', variantLabel: 'Small', coverUrl: storedCover, images: gallery, legacyId: 'private-legacy' }),
-          offered(posterLargeId, { type: 'physical', slug: 'poster-large', title: 'Large poster', variantGroup: 'poster', variantLabel: 'Large', coverUrl: '/large.png' }),
+          offered(posterSmallId, { type: 'physical', vatRate: 23, slug: 'poster', title: 'Poster', description: '<p>Heavy paper</p>', variantGroup: 'poster', variantLabel: 'Small', coverUrl: storedCover, images: gallery, legacyId: 'private-legacy' }),
+          offered(posterLargeId, { type: 'physical', vatRate: 23, slug: 'poster-large', title: 'Large poster', variantGroup: 'poster', variantLabel: 'Large', coverUrl: '/large.png' }),
           ...(['draft', 'links-only', 'foreign'] as const).map((slug) => offered(`${slug}-id`, {
             slug, images: gallery,
             ...(slug === 'draft' ? { published: false } : slug === 'links-only' ? { salesChannel: 'sales_links_only' } : { tenantId: 't-globex' }),
@@ -17678,6 +17679,79 @@ describe('surface document guard', () => {
 
       expect((await get(app, hosts.pay, `${handoff.pathname}${handoff.search}`)).status).toBe(200);
       expect(resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/cart`);
+    });
+
+    interface BuyerWindow { document: Document; location: Location; localStorage: Storage; close(): void }
+    const buyerBrowser = async (app: Hono<AppVars>) => {
+      const { JSDOM, VirtualConsole } = await vi.importActual<{
+        JSDOM: new (html: string, options: object) => { window: BuyerWindow };
+        VirtualConsole: new () => object;
+      }>('jsdom');
+      const stored = new Map<string, Record<string, string>>();
+      const request = (url: URL) => app.request(`http://localhost${url.pathname}${url.search}`, { headers: { host: url.host } });
+      const open = async (address: string) => {
+        let url = new URL(address);
+        let response = await request(url);
+        for (let hops = 0; response.status === 302 && hops < 5; hops += 1) {
+          url = new URL(response.headers.get('location') ?? '', url);
+          response = await request(url);
+        }
+        expect(response.status).toBe(200);
+        const { origin } = url;
+        const { window } = new JSDOM(await response.text(), {
+          url: url.href,
+          runScripts: 'dangerously',
+          virtualConsole: new VirtualConsole(),
+          beforeParse: (created: BuyerWindow) => {
+            for (const [key, value] of Object.entries(stored.get(origin) ?? {})) created.localStorage.setItem(key, value);
+            Object.assign(created, { fetch: (path: string) => request(new URL(path, url)) });
+          },
+        });
+        const leave = () => {
+          stored.set(origin, { ...window.localStorage });
+          window.close();
+        };
+        const click = async (selector: string) => {
+          const control = await vi.waitFor(() => {
+            const found = window.document.querySelector<HTMLElement>(selector);
+            if (found === null) throw new Error(`No ${selector} at ${window.location.href}`);
+            return found;
+          }, { timeout: 10_000 });
+          control.click();
+          return control;
+        };
+        return { window, leave, click };
+      };
+      return { open, stored };
+    };
+
+    it.each(['main', 'alias', 'platform'] as const)('empties the cart a buyer paid on the %s host of a workspace without a Storefront assignment, and no other', async (kind) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: assigned.filter(({ role }) => role !== 'storefront') });
+      const buyer = await buyerBrowser(app);
+      const cartOrigin = kind === 'platform' ? `http://${hosts.platform}` : `https://${hosts[kind]}`;
+      const otherOrigin = kind === 'main' ? `https://${hosts.alias}` : memberOrigin;
+      const other = { [STOREFRONT_CART_STORAGE_KEY]: 'another cart', [STOREFRONT_CART_HANDOFF_STORAGE_KEY]: STOREFRONT_CART_HANDOFF_MARKER };
+      buyer.stored.set(otherOrigin, other);
+
+      const productPage = await buyer.open(`${cartOrigin}/p/poster`);
+      await productPage.click('[data-cart-add]');
+      productPage.leave();
+      const cartPage = await buyer.open(`${cartOrigin}/cart`);
+      const handoff = new URL((await cartPage.click('[data-cart-checkout][href]')).getAttribute('href') ?? '');
+      await vi.waitFor(() => { expect(cartPage.window.localStorage.getItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY)).toBe(STOREFRONT_CART_HANDOFF_MARKER); }, { timeout: 10_000 });
+      cartPage.leave();
+      expect(Object.keys(buyer.stored.get(cartOrigin) ?? {}).sort()).toEqual([STOREFRONT_CART_STORAGE_KEY, STOREFRONT_CART_HANDOFF_STORAGE_KEY]);
+
+      const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
+      const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
+      const accepted = resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins);
+      expect(checkoutReturnOrigins).toEqual([memberOrigin, checkoutOrigin]);
+      const paidPage = await buyer.open(checkoutReturnLink(accepted ?? '', { checkoutRef: 'ref-1', status: 'paid' }) ?? '');
+      expect(paidPage.window.location.href).toBe(`${cartOrigin}/cart`);
+      paidPage.leave();
+
+      expect(buyer.stored.get(cartOrigin)).toEqual({});
+      expect(buyer.stored.get(otherOrigin)).toEqual(other);
     });
 
     it('answers the cart without the built-in storefront or a known workspace as a deployment without it', async () => {

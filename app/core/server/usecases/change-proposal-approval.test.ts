@@ -7,6 +7,7 @@ import {
   changeProposalOwnerViewSchema,
   ok,
   type ChangeProposal,
+  type ChangeProposalInput,
   type ChangeProposalOperation,
   type Identity,
   type Product,
@@ -376,7 +377,7 @@ describe('approveChangeProposal applies exactly what the owner saw', () => {
     expect(h.state.settings[0]?.settings.socialLinks).toEqual([]);
   });
 
-  it.each<[string, unknown]>([
+  it.each<[string, ChangeProposalInput[string]]>([
     ['checkoutReturnOrigins', ['https://shop.example.test']],
     ['defaultHomeSpaceId', 'space-1'],
     ['storefront', { mode: 'external', externalOrigin: null }],

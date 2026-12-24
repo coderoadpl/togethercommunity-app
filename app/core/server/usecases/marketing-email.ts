@@ -1263,9 +1263,13 @@ const campaignTickExecution = async (
       reputationWindow(now),
     ));
     if (reputation.overallStatus === 'critical') {
-      await deps.campaigns.pauseRunning(
-        tenantId.value, campaign.id, 'Broadcasts paused automatically: critical email reputation threshold exceeded',
-      );
+      await deps.campaigns.update(tenantId.value, {
+        ...campaign,
+        status: 'paused',
+        pausedReason: 'Broadcasts paused automatically: critical email reputation threshold exceeded',
+        lockedUntil: null,
+        lockedBy: null,
+      });
       return ok({ leased: true, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
     }
   }

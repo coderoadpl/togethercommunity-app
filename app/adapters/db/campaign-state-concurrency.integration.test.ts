@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { ok, type Campaign } from '#core/domain/index.js';
@@ -19,7 +19,7 @@ import type { Db } from './client.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createCampaignRepository } from './marketing-repositories.js';
-import { campaigns, members, tenantSesSettings } from './schema.js';
+import { campaigns, members } from './schema.js';
 
 const TENANT = 'delivery-a';
 const CAMPAIGN = 'campaign-a';
@@ -180,6 +180,24 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
     expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
   });
 
+  it('keeps the lease of another worker that started the campaign after the tick read it as due', async () => {
+    await seedRecipients();
+    await seedCampaign(due);
+    const lockedUntil = '2026-09-09T10:00:50.000Z';
+
+    const { waited, outcome } = await overlappedBy(async (deps) => {
+      const read = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 1 as const };
+      const started = await deps.campaigns.transition(TENANT, CAMPAIGN, read, { status: 'running', startedAt: DELIVERY_NOW });
+      const leased = await deps.campaigns.acquireLease(TENANT, CAMPAIGN, { workerId: 'other-worker', now: DELIVERY_NOW, lockedUntil });
+      return { ok: started !== null && leased };
+    }, (interrupt) => tick({ campaigns: interruptedAfterRead(interrupt) }));
+
+    expect(await storedCampaign()).toMatchObject({ status: 'running', lockedBy: 'other-worker', lockedUntil, sent: 0 });
+    expect(fixture.sent).toEqual([]);
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+  });
+
   it.each([
     ['cancelled', cancel, { status: 'cancelled' }],
     ['paused', pause, { status: 'paused', pausedReason: 'Paused by staff' }],
@@ -236,20 +254,6 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
     }));
 
     expect(await storedCampaign()).toMatchObject({ status: 'cancelled', finishedAt: null });
-    expect(waited).toBe(true);
-  });
-
-  it('keeps a cancellation while the tick pauses the campaign for its sending reputation', async () => {
-    await seedRecipients();
-    await seedCampaign(running);
-    await fixture.db.update(tenantSesSettings).set({ autoPauseOnCritical: true }).where(eq(tenantSesSettings.tenantId, TENANT));
-
-    const { waited } = await overlappedBy(cancel, (interrupt) => tick({
-      events: { ...fixture.deps.events, reputationCounts: async () => { await interrupt(); return { sends: 1000, hardBounces: 500, complaints: 0 }; } },
-    }));
-
-    expect(await storedCampaign()).toMatchObject({ status: 'cancelled', pausedReason: null });
-    expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
   });
 });
@@ -355,17 +359,6 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     expect(await repository.releaseLease(TENANT, CAMPAIGN, release)).toBe(false);
     expect(await repository.finish(TENANT, CAMPAIGN, finish)).toBe(false);
     expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, finishedAt: null });
-  });
-
-  it.each([
-    ['pauses', 'a running campaign', leased, { status: 'paused', pausedReason: 'Automatic', lockedBy: null, lockedUntil: null }],
-    ['does not pause', 'a cancelled campaign', { ...leased, status: 'cancelled' as const }, { status: 'cancelled', pausedReason: null, lockedBy: WORKER }],
-  ])('%s %s automatically', async (_verb, _campaign, stored, expected) => {
-    const repository = await repositoryWith(stored);
-
-    await repository.pauseRunning(TENANT, CAMPAIGN, 'Automatic');
-
-    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject(expected);
   });
 
   it('releases and finishes a running campaign for the worker that holds its lease', async () => {

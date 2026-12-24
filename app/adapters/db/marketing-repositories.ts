@@ -457,8 +457,20 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
   finish: async (tenantId, campaignId, input) => (await db.update(campaigns)
     .set({ status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null })
     .where(runningAndLeasedTo(tenantId, campaignId, input.workerId)).returning({ id: campaigns.id })).length > 0,
+  update: async (tenantId, campaign) => {
+    const values = campaignValues(tenantId, campaign);
+    if (values.status === 'running') {
+      return db.transaction(async (tx) => {
+        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+        const [row] = await tx.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
+        return row === undefined ? null : parseCampaign(row);
+      });
+    }
+    const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
+    return row === undefined ? null : parseCampaign(row);
+  },
   pauseRunning: async (tenantId, campaignId, pausedReason) => {
-    await db.update(campaigns).set({ status: 'paused', pausedReason, lockedBy: null, lockedUntil: null })
+    await db.update(campaigns).set({ status: 'paused', pausedReason })
       .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running')));
   },
   acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(

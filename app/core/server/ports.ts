@@ -2933,6 +2933,7 @@ export interface CampaignRepository {
   updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null>;
   releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;
   finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean>;
+  update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
   pauseRunning(tenantId: string, campaignId: string, pausedReason: string): Promise<void>;
   acquireLease(
     tenantId: string,

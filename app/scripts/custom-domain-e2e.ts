@@ -1348,7 +1348,7 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   await page.waitForTimeout(300);
   assert(await quantityOf(large.title).inputValue() === '2', 'the refreshed cart replaced a quantity the buyer was still typing');
   await quantityOf(large.title).press('Tab');
-  await checkout.and(page.locator('[href*=".2~"]')).waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('storefront-cart-total').filter({ hasText: /216/u }).waitFor({ state: 'visible', timeout: 20000 });
   assert(await storedCartLines(page) === storedStorefrontCart([{ productId: small.id, quantity: 2 }, { productId: large.id, quantity: 2 }]), 'the cart lost one of two quick quantity changes');
   await quantityOf(small.title).fill('3');
   await quantityOf(small.title).press('Enter');

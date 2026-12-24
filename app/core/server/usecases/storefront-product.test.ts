@@ -76,9 +76,12 @@ describe('getStorefrontProduct', () => {
     const description = '<p onclick="alert(1)">Heavy <strong>paper</strong></p><script>alert(1)</script><img src="https://cdn.example.org/x.png" onerror="alert(1)"><a href="javascript:alert(1)">x</a>';
     const result = await getStorefrontProduct(tenant, 'poster', deps([product(smallId, { slug: 'poster', description })]));
     const html = result.ok ? result.value.descriptionHtml : '';
+    const text = result.ok ? result.value.descriptionText : '';
 
     expect(html).toContain('<strong>paper</strong>');
     expect(html).not.toMatch(/script|onclick|onerror|<img|cdn\.example/u);
+    expect(text).toContain('Heavy paper');
+    expect(text).not.toMatch(/alert|cdn\.example|[<>]/u);
   });
 
   it('answers an error instead of a partial page when the offer does not match', async () => {

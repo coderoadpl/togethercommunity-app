@@ -182,7 +182,7 @@ const blockText = (node: DefaultTreeAdapterTypes.ChildNode): string => {
     : content;
 };
 
-const plainTextFromHtml = (html: string): string =>
+export const plainTextFromHtml = (html: string): string =>
   trimSpacesBeforeLineBreaks(parseFragment(html).childNodes
     .map(blockText)
     .join(''))

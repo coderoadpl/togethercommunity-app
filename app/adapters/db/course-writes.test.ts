@@ -1,6 +1,6 @@
 import pg from 'pg';
 import { and, eq, sql, TransactionRollbackError } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { buildSnapshot, type Identity } from '#core/domain/index.js';
 import type { CourseWriteTransaction } from '#core/server/index.js';
@@ -16,6 +16,7 @@ import {
 
 import type { Db } from './client.js';
 import { createCourseWriteTransaction } from './course-writes.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import {
   createCourseLessonRepository,
   createCourseModuleRepository,
@@ -33,6 +34,7 @@ const now = '2026-11-01T00:00:00.000Z';
 const ACME = 'course-writes-acme';
 const STUDIO = 'course-writes-studio';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_course_writes', baseDatabaseUrl);
@@ -163,31 +165,26 @@ const lockModuleWithoutWaiting = async (holder: pg.Client, tenantId: string, id:
   await holder.query('SELECT id FROM course_modules WHERE tenant_id = $1 AND id = $2 FOR UPDATE NOWAIT', [tenantId, id]);
 };
 
-const waitForRowLock = async (holder: pg.Client): Promise<void> => {
-  await expect.poll(async () => {
-    // Inside the holder's open transaction pg_stat_activity keeps its first snapshot until it is cleared.
-    await holder.query('SELECT pg_stat_clear_snapshot()');
-    const result = await holder.query<{ waiting: unknown }>(
-      "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() AND query ILIKE '%for update%') AS waiting",
-    );
-    return result.rows[0]?.waiting === true;
-  }, { timeout: 5000, interval: 10 }).toBe(true);
-};
-
 const whileRowLocked = async <T>(
   lock: { table: 'courses' | 'course_modules'; tenantId: string; id: string },
   start: () => Promise<T>,
   concurrentChange: (holder: pg.Client) => Promise<void>,
 ): Promise<T> => {
-  const { writer, settled } = await holdingRowLock(lock, async (holder) => {
-    const started = start();
-    const startedSettled = started.then(() => undefined, () => undefined);
-    await waitForRowLock(holder);
-    await concurrentChange(holder);
-    return { writer: started, settled: startedSettled };
-  });
-  await settled;
-  return writer;
+  const observer = new pg.Client({ connectionString: database.url });
+  await observer.connect();
+  try {
+    const { writer, settled } = await holdingRowLock(lock, async (holder) => {
+      const started = start();
+      const startedSettled = started.then(() => undefined, () => undefined);
+      await untilLockWaiters(observer, 1);
+      await concurrentChange(holder);
+      return { writer: started, settled: startedSettled };
+    });
+    await settled;
+    return writer;
+  } finally {
+    await observer.end();
+  }
 };
 
 describe('course writes wait for the row lock and keep concurrent changes', () => {

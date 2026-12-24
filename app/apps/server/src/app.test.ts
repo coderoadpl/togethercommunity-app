@@ -21,6 +21,7 @@ import { registerInternalRoutes } from './internal-app.js';
 import type { AppVars } from './app-vars.js';
 import { marketingContactDeps } from '#core/server/testing/marketing-contact-fakes.js';
 import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/marketing-signup-fakes.js';
+import { createAutoInvoiceJobFake } from '#core/server/testing/auto-invoice-job-fake.js';
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { createFreeCheckoutFulfilmentFake } from '#core/server/testing/free-checkout-fulfilment-fake.js';
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
@@ -92,6 +93,7 @@ import { createInMemorySurfaceAssignmentRepository } from '#core/server/testing/
 import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '#core/server/testing/surface-origin-fakes.js';
 import { canonicalTenantDomain, type SurfaceKey } from '#core/domain/surface-domain.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
+import { htmlElements, htmlScripts, htmlStructuredData } from '#core/server/testing/html-document.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/web-route-source.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
@@ -162,6 +164,7 @@ import {
   type TenantSesSettings,
   type TermsConsent,
   type TenantApiKeyScope,
+  type SalesLink,
 } from '#core/domain/index.js';
 import {
   orderVatDecisionSchema,
@@ -171,7 +174,6 @@ import {
   CHECKOUT_TEST_TOKEN_REFUSAL,
   CHECKOUT_TEST_TOKEN_SHARED_HOST,
   dispatchAutoInvoiceJobs,
-  type AutoInvoiceJob,
   type CheckoutConsentJob,
   type PaymentWebhookEvent,
   type SmokeTenantReseedPort,
@@ -892,12 +894,7 @@ const deps = (input: {
             createOrderAndClaim: async () => false,
           },
           emailOutbox: appDeps.emailOutbox,
-          autoInvoiceJobs: input.autoInvoiceJobs ?? {
-            enqueue: async () => true,
-            claimDue: async () => null,
-            reschedule: async () => undefined,
-            complete: async () => undefined,
-          },
+          autoInvoiceJobs: input.autoInvoiceJobs ?? createAutoInvoiceJobFake().repository,
           orderRefundJobs: createOrderRefundJobFake().repository,
           checkoutConsentJobs: {
             enqueue: async () => undefined,
@@ -1875,8 +1872,8 @@ const ksefDeps = (dispatch: NonNullable<AppDeps['ksef']>['dispatch']): NonNullab
     },
     jobs: {
       claimDue: async () => null,
-      reschedule: async () => undefined,
-      complete: async () => undefined,
+      reschedule: async () => true,
+      complete: async () => true,
     },
     dispatchSecret: 'test-ksef-cron-secret',
     dispatch,
@@ -2862,6 +2859,82 @@ describe('marketing HTTP surfaces', () => {
     expect(await post.text()).toContain('Preferences saved');
     expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test'))
       .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
+  });
+
+  it.each([
+    ['a JSON object', 'application/json', JSON.stringify({ 'present-consent': 'definition-news' })],
+    ['a JSON array', 'application/json; charset=utf-8', '["definition-news"]'],
+    ['a JSON string', 'application/json', '"definition-news"'],
+    ['a JSON number', 'application/json', '7'],
+    ['malformed JSON', 'application/json', '{"present-consent":'],
+    ['an empty JSON body', 'application/json', ''],
+    ['plain text', 'text/plain', 'present-consent=definition-news'],
+    ['an empty body without a content type', null, null],
+  ])('refuses %s posted to the preferences route as an unsupported media type for every token', async (_name, contentType, body) => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const app = marketingApp(marketing);
+    for (const token of ['unsubscribe_token_123456789012345', 'missing_token_1234567890123456']) {
+      const response = await app.request(`/u/${token}/preferences?lang=en`, {
+        method: 'POST',
+        headers: { host: 'acme.localhost:48730', ...(contentType === null ? {} : { 'content-type': contentType }) },
+        body,
+      });
+      expect(response.status).toBe(415);
+      expect(await response.text()).toBe('');
+    }
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it.each([
+    ['without a boundary', 'multipart/form-data', 'present-consent=definition-news'],
+    ['cut off before its end', 'multipart/form-data; boundary=part', '--part\r\nContent-Disposition: form-data; name="present-consent"\r\n\r\ndefinition-news'],
+    ['with an empty body', 'multipart/form-data; boundary=part', ''],
+  ])('answers a multipart preferences post %s with the branded failure page', async (_name, contentType, body) => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': contentType }, body,
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    expect(await response.text()).toContain('data-testid="marketing-request-failed"');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it('keeps accepting a multipart preferences form', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const body = new FormData();
+    body.append('present-consent', 'definition-news');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730' }, body,
+    });
+    expect(response.status).toBe(200);
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test'))
+      .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
+  });
+
+  it('keeps an empty preferences form a save without changes', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' }, body: '',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Preferences saved');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it.each(['application/x-www-form-urlencoded', 'multipart/form-data; boundary=part'])('keeps the size limit answer for a %s preferences post of undeclared length', async (contentType) => {
+    const response = await marketingApp(await memberSurfaceMarketing()).request('/u/unsubscribe_token_123456789012345/preferences', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': contentType, 'transfer-encoding': 'chunked' },
+      body: 'x'.repeat(16 * 1024 + 1),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      ok: false, error: { code: 'validation', message: `Request body exceeds the ${16 * 1024} byte limit` },
+    });
   });
 
   it('keeps RFC one-click POST empty and requires an idempotent DOI confirmation POST', async () => {
@@ -7689,6 +7762,7 @@ describe('public route manifest', () => {
       'Rate-limited authorization request for a registered client',
       'Confidential OAuth client exchanges a single-use authorization code',
       'Unsubscribe preference changes',
+      'Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
       'Capability-scoped Furgonetka tracking signal',
@@ -10674,51 +10748,9 @@ describe('checkout consent ordering', () => {
         createdBy: null,
       },
     );
-    const durableJobs: AutoInvoiceJob[] = [];
+    const { repository: autoInvoiceJobs, jobs: durableJobs } = createAutoInvoiceJobFake();
     const consentJobs: CheckoutConsentJob[] = [];
     let captureRestored = false;
-    const autoInvoiceJobs = {
-      enqueue: async (_tenantId: string, job: AutoInvoiceJob) => {
-        if (durableJobs.some((candidate) => candidate.webhookEventId === job.webhookEventId)) {
-          return false;
-        }
-        durableJobs.push(job);
-        return true;
-      },
-      claimDue: async () => {
-        const index = durableJobs.findIndex((job) => job.status === 'queued');
-        const job = durableJobs[index];
-        if (job === undefined) return null;
-        const claimed: AutoInvoiceJob = {
-          ...job,
-          status: 'running',
-          attempts: job.attempts + 1,
-          lockedAt: '1998-07-12T00:00:00.000Z',
-        };
-        durableJobs[index] = claimed;
-        return claimed;
-      },
-      reschedule: async (_tenantId: string, jobId: string, input: { nextAttemptAt: string; error: string }) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = {
-            ...job,
-            status: 'queued',
-            nextAttemptAt: input.nextAttemptAt,
-            lockedAt: null,
-            lastError: input.error,
-          };
-        }
-      },
-      complete: async (_tenantId: string, jobId: string) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = { ...job, status: 'completed', lockedAt: null, lastError: null };
-        }
-      },
-    };
     const recorded: TermsConsent[] = [];
     const order: Order = {
       mode: 'live',
@@ -16699,6 +16731,10 @@ describe('surface document guard', () => {
   const withoutSalesLinks: SalesLinkRepository = {
     list: async () => [], findById: async () => null, findBySlug: async () => null, save: async (_, next) => ok(next), delete: async () => ok(undefined),
   };
+  const salesLinkRepository = (links: SalesLink[]): SalesLinkRepository => ({
+    ...withoutSalesLinks,
+    findBySlug: async (tenantId, slug) => links.find((link) => link.tenantId === tenantId && link.slug === slug) ?? null,
+  });
   const guardedApp = (input: {
     assignments?: Array<SurfaceAssignment & { tenantId: string }>;
     builtinStorefront?: BuiltinStorefrontSwitch;
@@ -16708,6 +16744,7 @@ describe('surface document guard', () => {
     products?: Product[];
     prices?: ProductPrice[];
     stock?: AppDeps['stock'];
+    salesLinks?: SalesLink[];
     files?: FakeObjectStorage;
     rows?: TenantRedirect[];
     authTrustedProxyHeader?: string;
@@ -16751,7 +16788,10 @@ describe('surface document guard', () => {
     const app = build({
       ...base,
       surfaceOrigins,
-      salesLinkManagement: { salesLinks: withoutSalesLinks, products: base.products, prices: base.prices, tenants: base.tenants, clock: base.clock, ids: base.ids },
+      salesLinkManagement: {
+        salesLinks: salesLinkRepository(input.salesLinks ?? []), products: base.products, prices: base.prices, tenants: base.tenants, clock: base.clock, ids: base.ids,
+        ...(input.stock === undefined ? {} : { stock: input.stock }),
+      },
       builtinStorefront: input.builtinStorefront ?? base.builtinStorefront,
       ...(input.settings === undefined && input.storefrontSetting === undefined ? {} : {
         tenants: {
@@ -17112,14 +17152,21 @@ describe('surface document guard', () => {
       ['/cart', storefrontRedirect('/cart')],
       ['/shop/images/logo', storefrontRedirect('/shop/images/logo')],
       ['/brand.css', { ...everyHost(`${storefrontOrigin}/brand.css`), shop: 200 }],
-      ...['/offer/bundle?utm_source=mail', '/offer/bundle?status=success', '/offer/bundle?checkout=together&status=cancelled']
-        .map((path): [string, Partial<Record<HostKind, Expected>>] => [path, {
-          studio: `${storefrontOrigin}${path}`, shop: `${checkoutOrigin}${path}`, main: `${storefrontOrigin}${path}`,
+      ...([
+        ['/offer/bundle?utm_source=mail', 404],
+        ['/offer/bundle?status=success', `${checkoutOrigin}/offer/bundle?status=success`],
+        ['/offer/bundle?checkout=together&status=cancelled', `${checkoutOrigin}/offer/bundle?checkout=together&status=cancelled`],
+      ] as const)
+        .map(([path, shop]): [string, Partial<Record<HostKind, Expected>>] => [path, {
+          studio: `${storefrontOrigin}${path}`, shop, main: `${storefrontOrigin}${path}`,
           alias: `${storefrontOrigin}${path}`, platform: `${storefrontOrigin}${path}`,
         }]),
     ]);
     const storefrontApp = (mode: (typeof storefrontModes)[number][1], input: Parameters<typeof guardedApp>[0] = {}) =>
-      guardedApp({ ...input, ...mode, storefrontDocuments: storefrontDocumentRenderer });
+      guardedApp({
+        ...input, ...mode,
+        storefrontDocuments: (base) => storefrontDocumentRenderer({ ...base, salesLinks: salesLinkRepository(input.salesLinks ?? []) }),
+      });
 
     it.each(storefrontModes.flatMap(([name, mode]) => pathTable.flatMap(([path, expected]) =>
       hostKinds.map((kind) => [name, kind, path, mode.builtinStorefront === 'enabled' && mode.storefrontSetting.mode === 'builtin'
@@ -17306,7 +17353,10 @@ describe('surface document guard', () => {
 
       expect(html).toContain('<span>Acme</span>');
       expect(html).not.toContain('cdn.example.org');
-      expect(referencedAddresses(html).filter(({ tag }) => tag !== 'a')).toEqual([{ tag: 'link', name: 'href', value: '/brand.css' }]);
+      expect(referencedAddresses(html).filter(({ tag }) => tag !== 'a')).toEqual([
+        { tag: 'link', name: 'href', value: `${storefrontOrigin}/` },
+        { tag: 'link', name: 'href', value: '/brand.css' },
+      ]);
     });
 
     it('serves the not-found page in the shell with 404 and the storefront policy', async () => {
@@ -17400,7 +17450,7 @@ describe('surface document guard', () => {
         ...amounts, ...amounts.map((amount) => storefrontCopyEn.priceFrom.replace('{price}', amount)),
       ]);
       const offeredAddresses = new Set([
-        '/', '/brand.css', '#main', tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
+        '/', '/brand.css', '#main', `${storefrontOrigin}/`, tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
         ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl), ...products.map(({ slug }) => `/p/${slug}`),
       ]);
       const text = [...html.matchAll(/<(\/?\w+)\b[^>]*>([^<]+)/gu)].flatMap(([, tag, value = '']) => tag === 'style' ? [] : [value]);
@@ -17409,6 +17459,260 @@ describe('surface document guard', () => {
       expect(referencedAddresses(html).map(({ value }) => value).filter((value) => !offeredAddresses.has(value))).toEqual([]);
       expect(cardsOf(html).map(([title]) => title)).toEqual(products.map(({ title }) => title));
       expect(html).not.toMatch(/private|unlisted|draft|links-only|foreign/iu);
+    });
+
+    const bundleLink = salesLinkSchema.parse({
+      id: 'link', tenantId: acme.id, slug: 'bundle', title: 'Private internal title', heading: 'Complete bundle', description: '**Both** items',
+      productIds: ['print', 'mug'], active: true, revision: 1, createdAt: '1998-07-12T00:00:00.000Z', updatedAt: '1998-07-12T00:00:00.000Z',
+    });
+    const salesLinkInput = {
+      settings: { defaultLanguage: 'en' },
+      products: [
+        offered('print', { visibility: 'unlisted', vatRate: 23 }), offered('mug', { salesChannel: 'sales_links_only', vatRate: 23 }), offered('poster & frame'),
+        offered('draft', { published: false }),
+      ],
+      prices: [oneTimePrice('print', 4900), oneTimePrice('mug', 3950)],
+      salesLinks: [bundleLink],
+    } satisfies Parameters<typeof guardedApp>[0];
+    const withoutStorefrontHost = assigned.filter(({ role }) => role !== 'storefront');
+    const onlyMainAndShop = assigned.filter(({ role }) => role === 'main' || role === 'storefront');
+    const attributeOf = (html: string, pattern: RegExp) => pattern.exec(html)?.[1]?.replaceAll('&amp;', '&') ?? null;
+    const canonicalOf = (html: string) => attributeOf(html, /<link rel="canonical" href="([^"]*)">/u);
+    const buyAddressOf = (html: string) => attributeOf(html, /<a class="buy" href="([^"]*)"/u);
+
+    it.each([
+      ['a dedicated Checkout host', assigned, checkoutOrigin],
+      ['the main host that serves the checkout', onlyMainAndShop, memberOrigin],
+    ])('renders the sales link on the shop host and opens it on %s', async (_name, assignments, origin) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, assignments: [...assignments] });
+      const response = await get(app, hosts.shop, '/offer/bundle?utm_source=mail');
+      const html = await response.text();
+      const buy = new URL(buyAddressOf(html) ?? '');
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(html).toContain('<h1>Complete bundle</h1>');
+      expect(html).toContain('<strong>Both</strong> items');
+      expect(html).toContain('PLN\u00a088.50');
+      expect(html).toContain(storefrontCopyEn.stockAvailable);
+      expect(html).toContain('data-testid="storefront-header"');
+      expect(html).not.toMatch(/<script|\sstyle="|\son\w+=|private|draft/iu);
+      expect(canonicalOf(html)).toBe(`${storefrontOrigin}/offer/bundle`);
+      expect(`${buy.origin}${buy.pathname}`).toBe(`${origin}/offer/bundle`);
+      expect([...buy.searchParams]).toEqual([['utm_source', 'mail'], ['return', `${storefrontOrigin}/offer/bundle`]]);
+      expect(policyOf(response)).toBe(policyOf(await get(app, hosts.shop, '/')));
+    });
+
+    it('keeps the handoff to the checkout on every host that serves it', async () => {
+      for (const [assignments, host] of [[assigned, hosts.pay], [withoutStorefrontHost, hosts.pay], [onlyMainAndShop, hosts.main], [[], hosts.main]] as const) {
+        const input = { ...salesLinkInput, assignments: [...assignments] };
+        const answers = await Promise.all([storefrontApp(storefrontModes[2][1], input).app, storefrontApp(storefrontModes[0][1], input).app].map(async (app) => {
+          const response = await get(app, host, '/offer/bundle?utm_source=mail');
+          return { ...await answerOf(response), body: (await response.text()).replaceAll(/nonce="[^"]+"/gu, 'nonce=""') };
+        }));
+
+        expect(answers[0], host).toEqual(answers[1]);
+        expect(answers[0]?.location, host).toBeNull();
+        expect(answers[0]?.body, host).not.toContain('storefront-sales-link');
+        expect(answers[0]?.body, host).toContain('Complete bundle');
+      }
+    });
+
+    it('answers the not-found page for an unknown sales link and for one of another workspace', async () => {
+      const foreign = { ...bundleLink, id: 'foreign', tenantId: 't-globex', slug: 'foreign' };
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, salesLinks: [bundleLink, foreign] });
+      for (const path of ['/offer/missing', '/offer/foreign', '/offer/bundle/extra', '/offer/bundle?currency=EUR']) {
+        const response = await get(app, hosts.shop, path);
+        const html = await response.text();
+
+        expect(response.status, path).toBe(404);
+        expect(html, path).toContain(storefrontCopyEn.notFoundMessage);
+        expect(html, path).toContain('<meta name="robots" content="noindex">');
+        expect(canonicalOf(html), path).toBeNull();
+      }
+    });
+
+    it('shows a sold-out sales link without a way to buy it', async () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, 'mug', 0);
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, stock: stock.repository });
+      const response = await get(app, hosts.shop, '/offer/bundle');
+      const html = await response.text();
+
+      expect(response.status).toBe(200);
+      expect(html).toContain('Complete bundle');
+      expect(html).toContain(storefrontCopyEn.stockSoldOut);
+      expect(buyAddressOf(html)).toBeNull();
+      expect(html).not.toContain(`href="${checkoutOrigin}`);
+    });
+
+    it('shows the selected variant on the sales-link page and opens the checkout with the same selection', async () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, 'green', 0);
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        products: ['blue', 'red', 'green'].map((id) => offered(id, { variantGroup: 'colour', vatRate: 23 })),
+        prices: [oneTimePrice('blue', 4900), oneTimePrice('red', 9900), oneTimePrice('green', 2900)],
+        salesLinks: [{ ...bundleLink, productIds: ['blue'] }],
+        stock: stock.repository,
+      });
+      const open = async (query: string) => {
+        const html = await (await get(app, hosts.shop, `/offer/bundle${query}`)).text();
+        const offer: unknown = await (await get(app, hosts.shop, `/api/public/sales-links/bundle${query}`)).json();
+        const { totalCents } = z.object({ data: z.object({ totalCents: z.number() }) }).parse(offer).data;
+        expect(html, query).toContain(`<span class="price">${formatDirectSalesLinkMoney('en', totalCents, 'PLN')}</span>`);
+        const buy = buyAddressOf(html);
+        return { totalCents, variants: buy === null ? null : new URL(buy).searchParams.getAll('variant') };
+      };
+
+      expect(await open('')).toEqual({ totalCents: 4900, variants: [] });
+      expect(await open('?variant=blue.red')).toEqual({ totalCents: 9900, variants: ['blue.red'] });
+      expect(await open('?variant=blue.green')).toEqual({ totalCents: 2900, variants: null });
+      expect(await open('?variant=blue.unknown')).toEqual({ totalCents: 4900, variants: [] });
+    });
+
+    it('keeps the way to buy and carries no variant when the requested choices are refused as a whole', async () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, 'blue', 0);
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        products: ['blue', 'red', 'green'].map((id) => offered(id, { variantGroup: 'colour', vatRate: 23 })),
+        prices: [oneTimePrice('blue', 4900), oneTimePrice('red', 9900), oneTimePrice('green', 2900)],
+        salesLinks: [{ ...bundleLink, productIds: ['blue', 'red'] }],
+        stock: stock.repository,
+      });
+      const html = await (await get(app, hosts.shop, '/offer/bundle?variant=blue.red&variant=red.red')).text();
+
+      expect(html).toContain(storefrontCopyEn.stockAvailable);
+      expect(html).toContain(`<span class="price">${formatDirectSalesLinkMoney('en', 14_800, 'PLN')}</span>`);
+      expect(new URL(buyAddressOf(html) ?? '').searchParams.has('variant')).toBe(false);
+    });
+
+    const hostile = '</title></script><script>alert(1)</script>"\'&';
+    it('escapes hostile workspace values in the pages and in the sitemap', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        products: [...salesLinkInput.products, offered('hostile', { title: hostile, slug: `</loc><x>&'"` })],
+        salesLinks: [{ ...bundleLink, heading: hostile, description: hostile }],
+      });
+      for (const path of ['/', '/offer/bundle']) {
+        const html = await (await get(app, hosts.shop, path)).text();
+
+        expect(html, path).not.toMatch(/<script/iu);
+        expect(html.match(/<\/title>/gu), path).toHaveLength(1);
+        expect(html, path).toContain('&lt;/title&gt;&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;');
+      }
+      const xml = await (await get(app, hosts.shop, '/sitemap.xml')).text();
+      expect(xml).toContain('/p/%3C%2Floc%3E%3Cx%3E%26&apos;%22</loc>');
+      expect(xml.replaceAll(/<\/?(?:urlset|url|loc)\b[^>]*>|<\?xml[^>]*\?>/gu, '')).not.toMatch(/[<>"']/u);
+    });
+
+    it('names the canonical address of the catalogue on the Storefront origin for every host that serves it', async () => {
+      const dedicated = storefrontApp(storefrontModes[2][1], shopInput).app;
+      const shared = storefrontApp(storefrontModes[2][1], { ...shopInput, assignments: withoutStorefrontHost }).app;
+      const crawler = { headers: { host: hosts.shop, 'user-agent': 'Googlebot/2.1' } };
+
+      expect(canonicalOf(await (await get(dedicated, hosts.shop, '/?utm_source=mail')).text())).toBe(`${storefrontOrigin}/`);
+      expect(canonicalOf(await (await dedicated.request('http://localhost/', crawler)).text())).toBe(`${storefrontOrigin}/`);
+      expect(canonicalOf(await (await get(shared, hosts.main, '/shop')).text())).toBe(`${memberOrigin}/shop`);
+    });
+
+    it.each([
+      ['its own domain', assigned, storefrontOrigin, '/'],
+      ['the main domain', withoutStorefrontHost, memberOrigin, '/shop'],
+    ])('names the Storefront origin on pages opened on an alias or platform host when the Storefront has %s', async (_name, assignments, origin, cataloguePath) => {
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput, assignments: [...assignments], settings: { ...salesLinkInput.settings, logoUrl: '/api/public/assets/logo/acme.png' },
+      });
+      const openPage = async (host: string, path: string, redirectsLeft: number): Promise<string> => {
+        const response = await get(app, host, path);
+        const location = response.headers.get('location');
+        if (location === null || redirectsLeft === 0) return response.text();
+        const next = new URL(location);
+        return openPage(next.host, `${next.pathname}${next.search}`, redirectsLeft - 1);
+      };
+      const propertyOf = (html: string, property: string) => attributeOf(html, new RegExp(`<meta property="${property}" content="([^"]*)">`, 'u'));
+
+      for (const host of [hosts.alias, hosts.platform]) {
+        for (const [path, address] of [['/shop', `${origin}${cataloguePath}`], ['/offer/bundle', `${origin}/offer/bundle`]] as const) {
+          const html = await openPage(host, path, 2);
+
+          expect(canonicalOf(html), `${host}${path}`).toBe(address);
+          expect(propertyOf(html, 'og:url'), `${host}${path}`).toBe(address);
+          expect(propertyOf(html, 'og:image'), `${host}${path}`).toBe(`${origin}/api/public/assets/logo/acme.png`);
+        }
+        const buy = new URL(buyAddressOf(await openPage(host, '/offer/bundle', 2)) ?? '');
+        expect(buy.searchParams.get('return'), host).toBe(`${origin}/offer/bundle`);
+      }
+    });
+
+    const crawlerFile = async (app: Hono<AppVars>, host: string, path: '/robots.txt' | '/sitemap.xml') => {
+      const response = await get(app, host, path);
+      return { status: response.status, vary: response.headers.get('vary'), cacheControl: response.headers.get('cache-control'), body: await response.text() };
+    };
+    const addressesOf = (xml: string) => [...xml.matchAll(/<loc>([^<]*)<\/loc>/gu)].map(([, address]) => address);
+    const studioRobots = 'User-agent: *\nDisallow: /\n';
+    const memberOnlySitemap = [`${memberOrigin}/`];
+
+    it.each(storefrontModes.map(([name, mode]) => [name, mode, mode.builtinStorefront === 'enabled' && mode.storefrontSetting.mode === 'builtin'] as const))(
+      'answers robots and the sitemap per host class with %s',
+      async (_name, mode, builtin) => {
+        const { app } = storefrontApp(mode, salesLinkInput);
+        const memberRobots = (await crawlerFile(app, hosts.main, '/robots.txt')).body;
+        expect(memberRobots.match(/^Sitemap: .*$/gmu)).toEqual([`Sitemap: ${memberOrigin}/sitemap.xml`]);
+        expect(memberRobots).toContain('Allow: /\n');
+        for (const kind of hostKinds) {
+          const robots = await crawlerFile(app, hosts[kind], '/robots.txt');
+          const sitemap = await crawlerFile(app, hosts[kind], '/sitemap.xml');
+          const servesShop = builtin && kind === 'shop';
+
+          expect(robots, kind).toEqual({
+            status: 200, vary: 'Host, x-tenant', cacheControl: 'public, max-age=300',
+            body: kind === 'studio' ? studioRobots : servesShop ? memberRobots.replace(memberOrigin, storefrontOrigin) : memberRobots,
+          });
+          expect(sitemap, kind).toMatchObject({ status: 200, vary: 'Host, x-tenant', cacheControl: 'public, max-age=300' });
+          expect(addressesOf(sitemap.body), kind).toEqual(servesShop
+            ? [`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster%20%26%20frame`]
+            : memberOnlySitemap);
+        }
+      },
+    );
+
+    it('lists the storefront at /shop in the sitemap of a host shared with the member area', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, assignments: withoutStorefrontHost });
+
+      expect(addressesOf((await crawlerFile(app, hosts.main, '/sitemap.xml')).body)).toEqual([
+        `${memberOrigin}/shop`, `${memberOrigin}/p/poster%20%26%20frame`, `${memberOrigin}/`,
+      ]);
+      expect((await crawlerFile(app, hosts.main, '/robots.txt')).body.match(/^Sitemap: .*$/gmu)).toEqual([`Sitemap: ${memberOrigin}/sitemap.xml`]);
+    });
+
+    it('answers robots and the sitemap of a host of no known workspace as a deployment without the storefront', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], salesLinkInput);
+      const reference = guardedApp().app;
+      for (const path of ['/robots.txt', '/sitemap.xml'] as const) {
+        const answer = await crawlerFile(app, 'unknown.example.org', path);
+
+        expect(answer).toEqual(await crawlerFile(reference, 'unknown.example.org', path));
+        expect(answer.body).not.toContain(storefrontOrigin);
+      }
+    });
+
+    it('keeps the storefront addresses and leaves out the rest above 50,000 sitemap addresses', async () => {
+      const course: Course = {
+        id: 'course', tenantId: acme.id, name: 'Course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: true, legacyId: null,
+        createdAt: '1998-07-12T00:00:00.000Z', archivedAt: null,
+      };
+      const { app } = guardedApp({ ...salesLinkInput, ...storefrontModes[2][1], assignments: withoutStorefrontHost }, (appDeps) => buildApp({
+        ...appDeps,
+        courses: { ...appDeps.courses, list: async () => Array.from({ length: 50_000 }, (_, index) => ({ ...course, id: `course-${index}` })) },
+      }));
+      const addresses = addressesOf((await crawlerFile(app, hosts.main, '/sitemap.xml')).body);
+
+      expect(addresses).toHaveLength(50_000);
+      expect(addresses.slice(0, 3)).toEqual([`${memberOrigin}/shop`, `${memberOrigin}/p/poster%20%26%20frame`, `${memberOrigin}/`]);
+      expect(addresses.at(-1)).toBe(`${memberOrigin}/my/courses/course-49996`);
     });
 
     it('renders no catalogue for a host of no known workspace', async () => {
@@ -17628,6 +17932,7 @@ describe('surface document guard', () => {
       const html = await (await get(app, hosts.shop, '/')).text();
 
       expect(referencedAddresses(html).filter(({ tag, value }) => tag !== 'a' && value !== '/brand.css')).toEqual([
+        { tag: 'link', name: 'href', value: `${storefrontOrigin}/` },
         { tag: 'link', name: 'href', value: '/shop/images/favicon' },
         { tag: 'img', name: 'src', value: '/shop/images/logo' },
         { tag: 'img', name: 'src', value: '/shop/images/products/poster' },
@@ -17664,24 +17969,67 @@ describe('surface document guard', () => {
       } satisfies Parameters<typeof guardedApp>[0];
     };
 
-    it('renders the product page with one script the unchanged storefront policy allows, no cookie and no third-party address', async () => {
+    it('renders the product page with one script and its structured data under the unchanged storefront policy, no cookie and no third-party address', async () => {
       const { app } = storefrontApp(storefrontModes[2][1], productInput());
       const response = await app.request('http://localhost/p/poster', { headers: { host: hosts.shop, cookie: 'better-auth.session_token=session-one' } });
       const html = await response.text();
-      const nonce = scriptNonce(parseCsp(response));
+      const nonce = scriptNonce(parseCsp(response)).slice("'nonce-".length, -1);
       const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
 
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
-      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
+      expect(htmlScripts(html).map(({ attributes }) => attributes)).toEqual([{ type: 'application/ld+json', nonce }, { nonce }]);
       expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
       expect(html).not.toMatch(/private|cdn\.example/iu);
       for (const { tag, name, value } of referencedAddresses(html)) {
         const { origin } = new URL(value, storefrontOrigin);
         if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
       }
+    });
+
+    it('describes a product with the values the public offer answers for its slug, an unlisted one too', async () => {
+      const input = productInput();
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...input, products: [...input.products, offered('unlisted-id', { slug: 'unlisted', title: 'Unlisted poster', visibility: 'unlisted' })],
+      });
+      const listed = addressesOf((await crawlerFile(app, hosts.shop, '/sitemap.xml')).body);
+
+      for (const slug of ['poster', 'poster-large', 'unlisted']) {
+        const body: unknown = await (await get(app, hosts.shop, `${API_PATHS.publicOffer}?productRef=${slug}`)).json();
+        const offer = z.object({ data: publicOfferOutputSchema }).parse(body).data.products.find((candidate) => candidate.slug === slug);
+        const html = await (await get(app, hosts.shop, `/p/${slug}`)).text();
+        const url = `${storefrontOrigin}/p/${slug}`;
+
+        expect(canonicalOf(html), slug).toBe(url);
+        expect(html, slug).not.toContain('noindex');
+        expect(htmlStructuredData(html), slug).toMatchObject({
+          '@type': 'Product', name: offer?.title, url,
+          offers: {
+            url, price: ((offer?.prices[0]?.amountCents ?? offer?.priceCents ?? 0) / 100).toFixed(2), priceCurrency: offer?.currency,
+            availability: `https://schema.org/${offer?.stock.soldOut === true ? 'OutOfStock' : 'InStock'}`,
+          },
+        });
+      }
+      const storefrontPaths = ['/', '/p/poster', '/p/poster-large'];
+      expect(listed).toEqual(storefrontPaths.map((path) => `${storefrontOrigin}${path}`));
+      for (const path of storefrontPaths) expect((await get(app, hosts.shop, path)).status, path).toBe(200);
+    });
+
+    it('keeps a hostile product inside the structured data and the tags of its page', async () => {
+      const description = '<p>&lt;/script&gt;&lt;!--&lt;script&gt;alert(1)&lt;/script&gt;"</p>';
+      const input = productInput();
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...input, products: [offered('hostile-id', { slug: 'hostile', title: `${hostile}<!--`, description })],
+      });
+      const html = await (await get(app, hosts.shop, '/p/hostile')).text();
+
+      expect(htmlStructuredData(html)).toMatchObject({ name: `${hostile}<!--`, description: '</script><!--<script>alert(1)</script>"' });
+      expect(html.match(/<script/giu)).toHaveLength(2);
+      expect(html.match(/<\/script/giu)).toHaveLength(2);
+      expect(html.match(/<\/title>/giu)).toHaveLength(1);
+      expect(html).not.toContain('<!--');
     });
 
     it('shows each variant at its own address with its own price, image and availability', async () => {
@@ -17717,9 +18065,13 @@ describe('surface document guard', () => {
 
     it.each(['/p/unknown', '/p/draft', '/p/links-only', '/p/foreign', `/p/${posterSmallId}`, '/p/poster/extra', '/p/%E0%A4%A'])('answers %s with the not-found page', async (path) => {
       const response = await get(storefrontApp(storefrontModes[2][1], productInput()).app, hosts.shop, path);
+      const html = await response.text();
 
       expect(response.status).toBe(404);
-      expect(await response.text()).toContain(storefrontCopyEn.notFoundTitle);
+      expect(html).toContain(storefrontCopyEn.notFoundTitle);
+      expect(html).toContain('<meta name="robots" content="noindex">');
+      expect(htmlScripts(html)).toEqual([]);
+      expect(htmlElements(html).filter(({ attributes }) => attributes['rel'] === 'canonical' || attributes['property'] === 'og:url')).toEqual([]);
     });
 
     it('serves product pages on a host that keeps the member area at /', async () => {
@@ -17757,6 +18109,49 @@ describe('surface document guard', () => {
         expect((await (await visit(app, 'unknown.example.org', path)).text()), path).not.toContain('storefront-');
       }
       for (const host of [hosts.platform, hosts.main]) expect((await visit(app, host, '/p/poster')).status, host).toBe(200);
+    });
+
+    it.each([
+      ['/sitemap.xml', '/p/poster</loc>'],
+      ['/robots.txt', null],
+    ] as const)('answers %s of a workspace named only by the tenant header as a deployment without the storefront', async (path, storefrontMark) => {
+      const input = { ...productInput(), assignments: [] };
+      const { app } = storefrontApp(storefrontModes[2][1], input);
+      const visit = async (target: Hono<AppVars>, headers: Record<string, string>) => {
+        const response = await target.request(`http://localhost${path}`, { headers });
+        return { status: response.status, body: await response.text() };
+      };
+      const byHeader = { host: 'unknown.example.org', [TENANT_HEADER]: acme.slug };
+      const answer = await visit(app, byHeader);
+
+      expect(answer.status).toBe(200);
+      expect(answer).toEqual(await visit(guardedApp(input).app, byHeader));
+      if (storefrontMark !== null) expect((await visit(app, { host: hosts.platform })).body).toContain(storefrontMark);
+    });
+
+    it.each([
+      ['the product page', '/p/poster', 'data-storefront-product'],
+      ['the sales-link page', '/offer/bundle', 'storefront-sales-link'],
+      ['the not-found page', '/cart', 'storefront-not-found'],
+      ['the brand stylesheet', '/brand.css', '--brand-accent'],
+      ['a stored image', `/shop/images/products/${posterSmallId}`, 'PNG'],
+    ])('answers %s to a workspace the host names and never to one only the tenant header names', async (_name, path, mark) => {
+      const catalogue = productInput();
+      const input = {
+        ...catalogue, products: [...catalogue.products, ...salesLinkInput.products], prices: [...catalogue.prices, ...salesLinkInput.prices],
+        salesLinks: salesLinkInput.salesLinks,
+      };
+      const visit = async (app: Hono<AppVars>, headers: Record<string, string>) => {
+        const response = await app.request(`http://localhost${path}`, { headers });
+        return { ...await answerOf(response), body: await response.text() };
+      };
+      const { app } = storefrontApp(storefrontModes[2][1], input);
+      const byHeader = { host: 'unknown.example.org', [TENANT_HEADER]: acme.slug };
+      const answer = await visit(app, byHeader);
+
+      expect((await visit(app, { host: hosts.shop })).body).toContain(mark);
+      expect(answer).toEqual(await visit(guardedApp(input).app, byHeader));
+      expect(answer.body).not.toContain(mark);
     });
 
     it('answers the product page on a single-tenant address', async () => {

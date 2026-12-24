@@ -59,9 +59,11 @@ colours and links; it never shows the support e-mail address.
 - `/p/<slug>` is the page of one product; see [Product page](#product-page).
 - `/cart`, a deeper path under `/p` and any other path under `/shop` answer the
   storefront not-found page with status `404`.
-- `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
-  same path and query on the Checkout origin until the storefront offer page
-  exists.
+- `/offer/<slug>` on a Storefront host without Checkout is the
+  [sales-link page](#sales-link-page). On a host that serves Checkout the path
+  keeps the checkout handoff described in [Sales links](sales-links.md).
+- `/sitemap.xml` and `/robots.txt` name the storefront addresses; see
+  [Search engines and link previews](#search-engines-and-link-previews).
 - `/brand.css` holds the accent colours as the custom properties
   `--brand-accent`, `--brand-accent-light-scheme` and
   `--brand-accent-dark-scheme`, with the dark accent applied under
@@ -189,6 +191,82 @@ of opening the checkout. A quantity that is not a whole number of at least 1
 brings the page back with quantity 1 and a notice that says so. A sold-out product
 never leads to the checkout. The page and the redirect are not cached.
 
+### Sales-link page
+
+A Storefront host without Checkout shows an active sales link as a page: its
+heading, description, total price, availability and a "Buy" link. It reads the
+same use-case as `GET /api/public/sales-links/<slug>`, and a test compares the
+fields the page reads with that route's response shape.
+
+- **Buy** opens `/offer/<slug>` on the Checkout origin, where the handoff
+  continues. The link carries the query of the page, so `currency` and
+  `checkout=together` are kept, with `variant` holding only the choices that
+  apply. It sets `return` to the sales-link page on the Storefront origin, with
+  the `currency` but without the variant choices. A `return` already in the
+  page's query is replaced.
+- **Description** is the sanitised Markdown the checkout page shows. An image in
+  it is replaced by its alternative text.
+- **Price** is the total of the products chosen by the page's `variant`
+  parameters, or of the link's own products when none of them applies, in the
+  requested `currency` or in the default currency without one. The parameters
+  and the choices that are ignored are described in
+  [Variant choices](sales-links.md#variant-choices).
+- **Availability** is available or sold out. A sold-out link has no "Buy" link.
+  When at least one variant choice in the address applies, the page judges
+  exactly the set of products it shows. When none applies, also because the
+  choices were discarded together, the link is available when a different product
+  in stock can be chosen for every line; the checkout asks for the choice.
+
+An unknown, inactive or expired link, a link of another workspace and an
+unknown or repeated `currency` answer the storefront not-found page with `404`.
+`/offer/<slug>?status=success` and `?status=cancelled` are the checkout's own
+return pages, so they answer `302` to the same path and query on the Checkout
+origin. The page is not cached.
+
+### Search engines and link previews
+
+Every storefront page has a title and a description. Every page except the
+not-found page also has a canonical address and Open Graph tags on the
+Storefront origin, whichever host or query the request used. The not-found page
+is marked `noindex` and names no address.
+
+| Page | Description | Preview image |
+|---|---|---|
+| Catalogue | a sentence with the workspace name | the workspace logo |
+| Product | the start of its description, up to 200 characters, or its title and price when it has none | the first gallery image the request host serves; otherwise the workspace logo |
+| Sales link | the start of its description, up to 200 characters, or its heading and price when it has none | the link's cover, or the cover of its only product, when the request host serves it; otherwise the workspace logo |
+
+A product page also carries `Product` structured data (schema.org JSON-LD): the
+title, description, address and preview image from the tags above, and an offer
+with the price the page leads with, its currency and `InStock` or `OutOfStock`.
+A recurring price adds its billing interval. The block holds only values the
+public offer answers. An `unlisted` product has the same tags and structured data
+on its own address and is left out of the sitemap. An unpublished or unknown
+product answers the not-found page, without structured data.
+
+The link-preview text and image from the workspace's branding settings are used
+in the Member area only: the public offer does not answer them, and storefront
+pages show no field it does not.
+
+`/sitemap.xml` on a Storefront host lists the catalogue and `/p/<slug>` of every
+product in the catalogue, on the Storefront origin. When the Member area has the
+same origin, its home page, public courses and public spaces follow in the same
+file; with an origin of its own the Member area has its own sitemap there. Sales
+links are not listed. A sitemap holds at most 50,000 addresses, the limit of the
+sitemap protocol; addresses above it are left out from the end, so on a shared
+origin the storefront addresses are kept first. The answers of other hosts are in [Custom domains](custom-domains.md#robots-and-sitemap-per-host).
+
+How long a change takes to show:
+
+- on the pages, in their tags and in the structured data: the next page load;
+- in `/sitemap.xml`: up to 5 minutes, because it carries
+  `Cache-Control: public, max-age=300`;
+- after a change of the workspace's surface addresses: up to 60 seconds more,
+  because each server process keeps the assignments that long.
+
+Search engines and preview services keep their own copies and decide themselves
+when to read the page again.
+
 ### Stored images
 
 Uploaded images live in the workspace's file storage, on another origin, which
@@ -209,12 +287,13 @@ answer, a position outside the gallery, a product of another workspace, an
 identifier the database cannot store as text (one with an encoded NUL or an
 unpaired surrogate), an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
-the storefront not-found page with `404`. The route sets no length limit for the
-identifier: the Node.js server refuses a request whose request line and headers
-together exceed 16 KB with `431` before any route sees it. When the storage does not answer, the
-response is an error with status `503` that names no storage address. For a
-product image the server reads that one product of the workspace, not the whole
-offer, and applies the rules of the public offer to it.
+the storefront not-found page with `404`. The route sets no identifier length
+limit. Requests exceeding the Node.js HTTP parser's configured header-size limit
+(16 KiB by default, including the request target) receive `431` before reaching
+the application. When the storage does not answer, the response is an error with
+status `503` that names no storage address. For a product image the server reads
+that one product of the workspace, not the whole offer, and applies the rules of
+the public offer to it.
 
 Only PNG, JPEG and WebP images are served, and ICO for the favicon. The type is
 read from the first bytes of the file, not from its name; a file of another type

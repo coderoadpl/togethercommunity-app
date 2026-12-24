@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 
 import type { Tenant, TenantSettings } from '#core/domain/index.js';
+import type { StorefrontAddress } from '#core/domain/storefront-discovery.js';
 import { parseStorefrontImagePath } from '#core/domain/storefront-image.js';
 import type { StorefrontDocument } from '#core/domain/surface-path.js';
 import { answerSurfaceDocument, type ResolvedTenant, type SurfaceDocumentDeps } from '#core/server/index.js';
@@ -17,9 +18,9 @@ export interface StorefrontDocumentRequest {
   host: string;
   nonce: string;
   ifNoneMatch: string | null;
-  storefrontOrigin: string;
   checkoutOrigin: string;
   memberOrigin: string;
+  storefront: StorefrontAddress;
 }
 
 export type StorefrontDocumentRenderer = (request: StorefrontDocumentRequest) => Promise<Response>;
@@ -47,9 +48,9 @@ export const surfaceDocumentResponse = async (
       host: c.req.header('host') ?? url.host,
       nonce: c.get('secureHeadersNonce') ?? '',
       ifNoneMatch: c.req.header('if-none-match') ?? null,
-      storefrontOrigin: answer.storefrontOrigin,
       checkoutOrigin: answer.checkoutOrigin,
       memberOrigin: answer.memberOrigin,
+      storefront: answer.storefront,
     });
   }
   c.header('cache-control', 'no-store');

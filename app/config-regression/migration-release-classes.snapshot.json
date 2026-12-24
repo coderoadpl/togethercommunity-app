@@ -215,5 +215,6 @@
   "0213_checkout_test_tokens.sql": "alone",
   "0214_cross_border_vat.sql": "alone",
   "0215_studio_reachability.sql": "additive-safe",
-  "0216_free_checkout_fulfilments.sql": "alone"
+  "0216_free_checkout_fulfilments.sql": "alone",
+  "0217_campaign_run_number.sql": "additive-safe"
 }

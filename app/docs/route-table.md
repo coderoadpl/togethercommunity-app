@@ -86,7 +86,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /u/:token` | public | — | mutating | Unsubscribe preference changes |
 | `POST /u/:token/confirm` | public | — | mutating | Unsubscribe preference changes |
 | `POST /u/:token/all` | public | — | mutating | Unsubscribe preference changes |
-| `POST /u/:token/preferences` | public | — | mutating | Unsubscribe preference changes |
+| `POST /u/:token/preferences` | public | — | mutating | Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400 |
 | `GET /u/:token` | public | — | read | Unsubscribe preference page |
 | `GET /marketing/confirm/:token` | public | — | read | Double opt-in confirmation page |
 | `POST /marketing/confirm/:token` | public | — | mutating | Double opt-in confirmation |

@@ -26,14 +26,26 @@ counterpart in the application today:
 
 | Missing | Consequence |
 |---|---|
-| The product page `/p/<slug>` and the cart `/cart`: both answer `404` ([Shop](shop.md#built-in-storefront)) | A row to "the built-in page of the same product" has only the catalogue or a [sales-link page](shop.md#sales-link-page) to lead to, and "a test-mode purchase from the built-in cart" is not possible. The catalogue does not link its products, while the sitemap and the product cards on the anonymous home do point at the missing pages |
-| A price the comparison script can read: no built-in page states one in its head tags or structured data | Every price is `could not compare`; compare prices by eye |
+| The cart `/cart`: it answers `404` ([Shop](shop.md#built-in-storefront)) | "A test-mode purchase from the built-in cart" is not possible. A buyer pays for one product at a time, with **Buy now** on its page `/p/<slug>`, or for a [sales link](shop.md#sales-link-page) |
+| A price that the comparison script can read on every built-in page | Where a page states none in its head tags or structured data, the price is `could not compare`; compare it by eye. [Step 3](#step-3-compare) shows how to find out |
 | CLI commands to add, check or remove a custom domain: `domain show` only reads | Step 1 and its rollback are done in Studio |
-| A refusal to leave `builtin` while the shop address holds the Storefront override | The order is kept by hand: undo step 4 before step 2 |
 
-**Do not carry out step 5 for a live shop that sells from product pages or a cart
-until your release has both.** Steps 1–4 can be rehearsed on a workspace that
-does not sell.
+**Do not carry out step 5 for a live shop that sells from a cart until your
+release has one.** Steps 1–4 can be rehearsed on a workspace that does not sell.
+
+## The order Together enforces
+
+An `external` storefront and a domain assigned to the Storefront exclude each
+other. Together refuses the change that would combine them, with exit status `2`,
+and saves nothing of the refused command:
+
+| Direction | First | Then | Refused in the other order with |
+|---|---|---|---|
+| Switch | step 2: mode `builtin` | step 4: assign the shop address | `The storefront role cannot be assigned while the storefront mode is external; switch the storefront mode to builtin first` |
+| Rollback | undo step 4: clear the assignment | undo step 2: mode `external` | `The storefront mode cannot be external while a domain is assigned to the storefront role; clear that assignment first` |
+
+A workspace that already had both when this rule arrived keeps them. The
+prerequisites say what to do with it.
 
 ## Prerequisites
 
@@ -69,6 +81,11 @@ does not sell.
   subdomain, for example `https://acme.platform.example`: use it wherever this
   runbook says `https://main.example.com`, sign in to the CLI there before step 1,
   because sessions belong to one address, and follow point 5 of step 1.
+- **No domain is assigned to the Storefront.** `tenant surfaces show` prints `-`
+  for the role `storefront`. If an older assignment names the shop address, run
+  `tenant surfaces clear storefront` before step 2: with it, the main address
+  would send the shop to the external storefront and step 3 could not compare.
+  You can assign the address again only after step 2.
 - **Terms and privacy addresses** are set in Settings. Without them the checkout
   handoff at `/offer/<slug>` answers `503`.
 - **Payment test mode** is configured in **Integrations → Payments → Test mode**
@@ -82,8 +99,8 @@ does not sell.
   domain, whatever the surfaces say. Between steps 1 and 5 that would be the
   external storefront, and the provider's events would not reach Together.
 - **A list of recorded addresses** of the external storefront: its sitemap, plus
-  addresses from campaigns, printed codes, search results and access logs. A
-  sitemap alone misses old links.
+  addresses from campaigns, printed codes, search results and access logs, and the
+  pages it sends buyers back to after a purchase. A sitemap alone misses old links.
 
 Save the state you will return to if you roll back:
 
@@ -153,7 +170,8 @@ DNS or its route.
 
 **Who:** the owner.
 
-**Before:** step 1 is checked, and you saved `checkout return origins:`.
+**Before:** step 1 is checked, you saved `checkout return origins:`, and no domain
+is assigned to the Storefront.
 
 **Action:** switch the mode and keep the shop address as a listed return origin in
 the same command:
@@ -183,23 +201,40 @@ pnpm --silent run cli --api-url https://main.example.com --tenant acme --json pu
 
 `tenant settings` prints `storefront: built-in`. `checkoutReturnOrigins` in the
 second answer contains `https://shop.example.com`. `https://main.example.com/shop`
-shows the catalogue. The shop address still shows the external storefront, and a
-purchase started there still returns to it.
+shows the catalogue, and a product in it opens at
+`https://main.example.com/p/<slug>`. If that page answers `404`, your release has no
+product pages yet: do not go on to step 5. The shop address still shows the external
+storefront, and a purchase started there through a checkout request or a
+`/checkout/…` link still returns to it.
 
-Until step 4 the workspace's own pages link to the shop on the main address, and
-`/offer/<slug>?return=` no longer honours a return address on the shop address,
-because it [does not read the listed
-origins](settings.md#storefront). If the external storefront uses that parameter,
-keep steps 2–4 close together.
+Until step 4 the workspace's own pages link to the shop on the main address.
 
-**Rollback of this step:** undo step 4 first if it was done. Then restore the mode,
-the address and the list you saved (an empty string clears the list):
+**Which return addresses on the shop address are accepted:**
+
+| When | Checkout requests and `/checkout/…?return=` | `/offer/<slug>?return=` |
+|---|---|---|
+| Before step 2, `external` with the shop address saved | accepted | accepted |
+| After step 2, until step 4 | accepted, only because the address is listed | **ignored**, unless the sales link's own cancel return address is on the shop address |
+| From step 4 on, also after step 7 | accepted, listed or not | accepted |
+
+`/offer/<slug>` [does not read the listed origins](settings.md#storefront). Where it
+ignores the parameter the purchase still works, but a buyer who cancels gets the
+sales link's own cancel return address or the checkout's cancelled page. If the
+external storefront uses that parameter, keep steps 2–4 close together, or set the
+cancel return address of those sales links to the shop address first. Undoing a step
+brings back the row before it.
+
+**Rollback of this step:** undo step 4 first if it was done; until then the command
+is [refused](#the-order-together-enforces) and Studio asks you to set the Storefront
+to inherit under **Surfaces**. The refusal ends as soon as the assignment is cleared.
+Then restore the mode, the address and the list you saved (an empty string clears
+the list):
 
 ```sh
 pnpm --silent run cli --api-url https://main.example.com --tenant acme tenant settings-set --storefront-mode external --storefront-external-origin https://shop.example.com --checkout-return-origins ''
 ```
 
-**Not yet:** do not assign the Storefront override.
+**Not yet:** do not assign the shop address to the Storefront.
 
 ## Step 3: Compare
 
@@ -231,10 +266,11 @@ leaves the origin as no answer.
    ```
 
 3. For every `NO ANSWER` row add a redirect to the built-in page of the same
-   product, temporary for now:
+   product, temporary for now. The destination is `/p/<slug>` for a product and
+   `/offer/<slug>` for a sales link:
 
    ```sh
-   pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect create --from /products/bundle --path /offer/bundle --temporary
+   pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect create --from /products/bundle --path /p/bundle --temporary
    ```
 
    In Studio: **Settings → Addresses → Redirects → Manage → Add a redirect**, with
@@ -258,8 +294,9 @@ leaves the origin as no answer.
 - No row can be stored for `/` or under the [roots the platform
   serves](custom-domains.md#managing-redirects), `shop`, `p` and `cart` among them.
   The CLI answers `The platform serves "/cart" itself`. An old address there that
-  is not a built-in page answers `404` after the switch. **List every such address
-  and have the owner accept the list before step 5.**
+  is not a built-in page answers `404` after the switch. An old `/p/<slug>` answers
+  only when a published product has that slug, and it may be another product.
+  **List every such address and have the owner accept the list before step 5.**
 - On an edge that forwards only a fixed list of prefixes, a row answers ordinary
   browser requests [only under a forwarded
   prefix](custom-domains.md#redirects-for-links-minted-elsewhere). Behind an edge
@@ -289,8 +326,11 @@ product or price: 2 differ, 3 could not be compared
 
 - For each `differs`, open both addresses and decide whether it is the same
   product. A catalogue instead of a product page also shows up here.
-- For each `could not compare`, check by eye. This holds for **every** price,
-  because no built-in page states one where the script reads it.
+- For each `could not compare`, check by eye. To see whether your release's
+  product pages state a product and a price where the script reads them, run
+  `curl -s https://main.example.com/p/bundle | grep -c 'application/ld+json'`. With
+  `0`, expect `could not compare` for every price, and for the product as well when
+  the page has no `og:title`.
 - `NO ANSWER` with `429` or `5xx` in the `SECOND` column can be a passing failure.
   The script does not try again, so run it once more before you treat the path as
   missing.
@@ -316,10 +356,12 @@ while a row is unexplained.
 
 **Who:** the owner.
 
-**Before:** `before.json` is saved, the owner accepted the list of lost addresses,
-and the operator is ready for step 5. From here until step 5 the main address
-redirects `/shop`, `/p/…` and `/cart` to the shop address, where the external
-storefront still answers. Keep this window short.
+**Before:** step 2 is done, because in `external` mode the assignment is
+[refused](#the-order-together-enforces). `before.json` is saved, the owner accepted
+the list of lost addresses, and the operator is ready for step 5. From here until
+step 5 the main address redirects `/shop`, `/p/…` and `/cart` to the shop address,
+where the external storefront still answers and may not know `/p/<slug>`. Keep this
+window short.
 
 **Action:**
 
@@ -346,10 +388,13 @@ Operator: ask the application directly, behind the edge, for the shop address. T
 ```sh
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/products/bundle
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/p/bundle
 ```
 
-The first answers `200`, the second `302` to the row's destination. Do not go on to
-step 5 without both.
+The first answers `200`, the second `302` to the row's destination, the third `200`.
+Do not go on to step 5 without all three. The `Host` header is what selects the
+workspace: a request that names it only with `x-tenant` gets `404` from every shop
+page and proves nothing.
 
 **Rollback of this step:**
 
@@ -357,11 +402,12 @@ step 5 without both.
 pnpm --silent run cli --api-url https://main.example.com --tenant acme tenant surfaces clear storefront
 ```
 
-`https://main.example.com/shop` shows the catalogue again.
+`https://main.example.com/shop` shows the catalogue again. The mode is still
+`builtin`, so the shop address is again accepted as a return address only because it
+is listed, and `/offer/<slug>?return=` ignores it until step 2 is undone as well.
 
-**Not yet:** do not set the mode back to `external` while the shop address holds
-the Storefront override. Nothing refuses it, and the shop pages would answer `404`
-on that address after step 5. Do not stop the external storefront.
+**Not yet:** do not take the shop address off the listed return origins: undoing this
+step needs it there. Do not stop the external storefront.
 
 ## Step 5: Switch
 
@@ -428,9 +474,10 @@ route from your saved configuration.
 4. Open a sample of the recorded addresses in a browser, with a campaign parameter,
    for example `https://shop.example.com/products/bundle?utm_source=mail`. Each
    leads to the same product and the parameter is still in the address.
-5. Start at a sales-link page on the shop address, press **Buy** and confirm that
-   the checkout opens on the Checkout address with the right product and price. Then
-   make the [test purchase](#test-purchase).
+5. On the shop address open a product from the catalogue and press **Buy now**, then
+   open a sales-link page and press **Buy**. Each time confirm that the checkout
+   opens on the Checkout address with the right product, quantity and price. Then make
+   the [test purchase](#test-purchase).
 6. `redirect list --search /products` shows hits on the rows that visitors use.
 
 **Rollback of this step:** the step only reads, apart from the test order. If a
@@ -449,7 +496,9 @@ storefront.
 **Action:** restore the previous edge route for the shop address, over HTTPS and
 public HTTP, and reload the edge. Nothing in Together has to change for the shop to
 work again: the external storefront is served at once, and the checkout still
-accepts the shop address as a return origin.
+accepts the shop address as a return origin. A buyer who opened the checkout with
+**Buy now** before the rollback is sent back to `/p/<slug>` on the shop address, which
+the external storefront may not know; the purchase itself is not affected.
 
 **Check:** the shop address shows the external storefront, and the comparison
 finds nothing changed against the saved result:
@@ -465,7 +514,8 @@ which the external storefront states no product or price itself.
 `/cart` to the shop address. For another attempt soon, leave the workspace as it is
 and repeat step 5. To give the attempt up, undo [step 4](#step-4-assign), then
 [step 2](#step-2-shadow), then [step 3](#step-3-compare) and
-[step 1](#step-1-prepare).
+[step 1](#step-1-prepare). Together [refuses](#the-order-together-enforces) to undo
+step 2 before step 4.
 
 **Rollback of this step:** repeat step 5 and step 6.
 
@@ -495,20 +545,21 @@ daily at first:
    Repeat its destination in the command:
 
    ```sh
-   pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect update <id> --path /offer/bundle --permanent --unlocked
+   pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect update <id> --path /p/bundle --permanent --unlocked
    ```
 
 3. Optional: take the shop address off the listed return origins with
-   `tenant settings-set --checkout-return-origins`. As the Storefront address it is
-   accepted without being listed.
+   `tenant settings-set --checkout-return-origins`. It is accepted without being
+   listed only as long as it is the Storefront address.
 
 **Check:** the comparison of step 6 gives the same result with the external
 storefront off, and `--json public payment-config` still contains
 `https://shop.example.com`.
 
 **Rollback of this step:** restoring the edge route alone no longer helps. Start the
-external storefront again first, then follow step 7. A permanent redirect that a
-browser has cached stays there.
+external storefront again first. If you did point 3, list the shop address again as in
+step 2, but with `--checkout-return-origins` alone. Then follow step 7. A permanent
+redirect that a browser has cached stays there.
 
 ## Test purchase
 

@@ -469,8 +469,9 @@ checkout.
 - [ ] The cart accepts 1–20 lines and at most 200 units, the limits of the hosted cart.
 - [ ] "Go to checkout" opens `<Checkout origin>/checkout/cart/pay` with the `lines` and
       `return` parameters the hosted cart accepts today.
-- [ ] Returning with `status=paid` empties the cart; returning from a cancelled payment
-      keeps it.
+- [ ] Returning with `status=paid` and the id of the checkout link followed last in that
+      browser empties the cart, if the browser could store that id and unless the cart was
+      opened in between; `status=paid` alone and returning from a cancelled payment keep it.
 - [ ] A product that became unavailable is marked in the cart and blocks the handoff
       until removed.
 - [ ] The project's own checks pass.

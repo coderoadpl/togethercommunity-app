@@ -874,11 +874,24 @@ No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
 workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
-carries the request nonce. The product page alone carries one inline script, with
-the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
-and `GET /api/public/offer` of its own origin, writes what the offer answers as
-text and never executes scripts from the page it loads. The offer state it
-compares with is public offer data in escaped data attributes.
+carries the request nonce. Only the product page and the cart carry a script, one
+inline element with the same nonce: it contains no workspace data, requests only
+`/p/<slug>` and `/cart` addresses and `GET /api/public/offer` of its own origin,
+writes what the offer answers as text and never executes scripts from
+the page it loads. The offer state it compares with is public offer data in escaped
+data attributes. The cart in the browser's local storage is untrusted input. The
+script keeps only lines whose product id is a UUID and whose quantity is within the
+limits of the hosted cart, and sends them to `/cart`. The server parses them again
+with the hosted cart's own rule, renders the products from the public offer with
+HTML escaping, and builds the checkout and return addresses from the workspace's
+own origins. No address, title or price is stored or read from storage, and
+`status` in the address of the cart only selects a message and, for `paid`, empties
+the cart of that browser when the buyer has followed "Go to checkout" there since
+the cart was last opened. The script records that in a second local storage value,
+which it compares with one constant and removes on every visit to `/cart`; a link
+with `status=paid` alone changes nothing. The marker proves only that the checkout
+was opened, not that it was paid. The product identifiers and quantities of a cart are
+therefore part of request addresses and can appear in request logs.
 
 The catalogue and the product page are cacheable for 30 seconds, so the nonce is
 not unique per request there: everyone who receives the same cached copy receives
@@ -888,10 +901,11 @@ copy; the protection against injection on these pages is the escaping and the
 HTML sanitizer described below. The nonce comes from the server for every copy it
 renders and the policy itself is not loosened. The entity tag names the copy, and a
 `304` carries no policy, so a cache never joins the body of one copy with the nonce
-of another. The answer to a submitted "Buy now" form, the not-found page and the
-redirects stay `no-store`. The "Buy now"
-form targets the page itself, and the server builds the address of the redirect to
-the Checkout origin from the product and the workspace's own origins, never from an
+of another. The answer to a submitted "Buy now" form, the not-found page, the
+cart and the redirects stay `no-store`.
+
+The "Buy now" form targets the page itself, and the server builds the address of
+the redirect to the Checkout origin from the product and the workspace's own origins, never from an
 address in the request. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
 product titles included; logo, favicon and product cover addresses are kept only

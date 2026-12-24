@@ -2,11 +2,13 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { SyntheticEvent } from 'react';
 
 import type { Language } from '#core/domain/index.js';
+import type { StorefrontCart, StorefrontCartItem } from '#core/domain/storefront-cart.js';
 import type { StorefrontCataloguePrice, StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import { storefrontImagePath } from '#core/domain/storefront-image.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
 import { storefrontBrandStylesheet, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
+import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
 
 const shell = (language: Language): StorefrontShell => ({
@@ -68,6 +70,7 @@ const autumnPrint: StorefrontProduct = {
   stock: 'available',
   maxQuantity: 10,
   singlePiece: false,
+  cartable: true,
 };
 
 const productPage = (product: StorefrontProduct, quantity = 1): StorefrontPage =>
@@ -79,11 +82,43 @@ const soldOutPrint: StorefrontProduct = {
   variants: printVariants.map((variant) => ({ ...variant, current: variant.slug === 'autumn-print-framed' })),
   stock: 'sold_out',
   maxQuantity: 0,
+  cartable: false,
 };
+
+const cartPage = (cart: StorefrontCart): StorefrontPage => ({ kind: 'cart', cart });
+
+const emptyCart = cartPage({ items: [], handoff: null });
+
+const cartItems: StorefrontCartItem[] = [
+  { productId: 'autumn-print', slug: 'autumn-print', title: 'Autumn print, signed and numbered', quantity: 2, state: 'ready', unitPrice: { amountCents: 25000, currency: 'PLN' }, maxQuantity: 10 },
+  { productId: 'watercolour-basics', slug: 'watercolour-basics', title: 'Watercolour basics', quantity: 1, state: 'ready', unitPrice: { amountCents: 19900, currency: 'PLN' }, maxQuantity: 1 },
+];
+
+const filledCart = cartPage({
+  items: cartItems,
+  handoff: { kind: 'open', address: 'https://pay.example.com/checkout/cart/pay', total: { amountCents: 69900, currency: 'PLN' } },
+});
+
+const blockedCart = cartPage({
+  items: [
+    ...cartItems,
+    { productId: 'linen-sketchbook', slug: 'linen-sketchbook', title: 'Linen sketchbook', quantity: 4, state: 'above_maximum', unitPrice: { amountCents: 4900, currency: 'PLN' }, maxQuantity: 2 },
+    { productId: 'autumn-print-framed', slug: 'autumn-print-framed', title: 'Autumn print, framed', quantity: 1, state: 'sold_out' },
+    { productId: 'retired-print', quantity: 1, state: 'missing' },
+  ],
+  handoff: { kind: 'blocked', reason: 'lines' },
+});
+
+const STORY_NONCE = 'story';
+
+const cartAsShownByItsScript = (html: string): string => html
+  .replace(`<script nonce="${STORY_NONCE}">${STOREFRONT_CART_SCRIPT}</script>`, '')
+  .replace('data-testid="storefront-cart" hidden', 'data-testid="storefront-cart"');
 
 const storyDocument = (page: StorefrontPage, language: Language, scheme: 'light' | 'dark'): string => {
   const brand = shell(language);
-  return renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: 'story' })
+  const html = renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: STORY_NONCE });
+  return (page.kind === 'cart' ? cartAsShownByItsScript(html) : html)
     .replace('<link rel="stylesheet" href="/brand.css">', `<style>${storefrontBrandStylesheet(brand.accent)}</style>`)
     .replace(storefrontImagePath({ kind: 'product_cover', productId: 'watercolour-basics' }), STORED_COVER_FIXTURE)
     .replace(storefrontImagePath({ kind: 'product_page', productId: 'autumn-print', position: 0 }), STORED_COVER_FIXTURE)
@@ -122,3 +157,7 @@ export const ProductLightDesktop: Story = { render: () => frame(productPage(autu
 export const ProductDarkMobile: Story = { render: () => frame(productPage(autumnPrint), 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const ProductSoldOutLightMobile: Story = { render: () => frame(productPage(soldOutPrint), 'light'), globals: { viewport: { value: 'mobile' } } };
 export const ProductSoldOutPolishDarkDesktop: Story = { render: () => frame(productPage(soldOutPrint), 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };
+export const CartEmptyLightMobile: Story = { render: () => frame(emptyCart, 'light'), globals: { viewport: { value: 'mobile' } } };
+export const CartEmptyPolishDarkDesktop: Story = { render: () => frame(emptyCart, 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };
+export const CartLightDesktop: Story = { render: () => frame(filledCart, 'light'), globals: { viewport: { value: 'desktop' } } };
+export const CartBlockedDarkMobile: Story = { render: () => frame(blockedCart, 'dark'), globals: { viewport: { value: 'mobile' } } };

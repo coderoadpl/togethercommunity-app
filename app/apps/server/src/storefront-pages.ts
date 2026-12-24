@@ -8,6 +8,8 @@ import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.
 import { storefrontCopyPl } from './storefront-copy.pl.js';
 import { STOREFRONT_LIVE_STOCK_SCRIPT } from './storefront-live-stock-script.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
+import { CART_PAGE_STYLES, cartPageMarkup, type StorefrontCartPage } from './storefront-cart-page.js';
+import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { PRODUCT_PAGE_STYLES, productPageMarkup, type StorefrontProductPage } from './storefront-product-page.js';
 import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
 
@@ -16,6 +18,7 @@ const storefrontCopy = (language: Language): StorefrontMessages => language === 
 export type StorefrontPage =
   | { kind: 'catalogue'; products: StorefrontCatalogueProduct[]; host: string; memberAreaUrl: string }
   | StorefrontProductPage
+  | StorefrontCartPage
   | { kind: 'not_found' };
 
 const SHELL_STYLES = `
@@ -125,12 +128,24 @@ const pageContent = (page: StorefrontPage, copy: StorefrontMessages, language: L
     return { title: copy.catalogueTitle, main: `<h1>${escapeHtml(copy.catalogueTitle)}</h1>${catalogue}` };
   }
   if (page.kind === 'product') {
-    return { title: page.product.title, main: productPageMarkup(page, copy, language), script: `${STOREFRONT_PRODUCT_SCRIPT}${STOREFRONT_LIVE_STOCK_SCRIPT}` };
+    return { title: page.product.title, main: productPageMarkup(page, copy, language), script: `${STOREFRONT_PRODUCT_SCRIPT}${STOREFRONT_LIVE_STOCK_SCRIPT}${STOREFRONT_CART_SCRIPT}` };
+  }
+  if (page.kind === 'cart') {
+    return { title: copy.cartTitle, main: cartPageMarkup(page, copy, language, cataloguePath), script: STOREFRONT_CART_SCRIPT };
   }
   return {
     title: copy.notFoundTitle,
     main: `<div class="panel" data-testid="storefront-not-found"><h1>${escapeHtml(copy.notFoundTitle)}</h1><p class="lead">${escapeHtml(copy.notFoundMessage)}</p><a href="${escapeHtml(cataloguePath)}">${escapeHtml(copy.backToShop)}</a></div>`,
   };
+};
+
+const pageStyles = (page: StorefrontPage): string => {
+  switch (page.kind) {
+    case 'product': return PRODUCT_PAGE_STYLES;
+    case 'cart': return CART_PAGE_STYLES;
+    case 'catalogue':
+    case 'not_found': return '';
+  }
 };
 
 export const renderStorefrontPage = (input: {
@@ -142,7 +157,7 @@ export const renderStorefrontPage = (input: {
   const { shell, page, cataloguePath } = input;
   const copy = storefrontCopy(shell.language);
   const content = pageContent(page, copy, shell.language, cataloguePath);
-  const styles = page.kind === 'product' ? `${SHELL_STYLES}${PRODUCT_PAGE_STYLES}` : SHELL_STYLES;
+  const styles = `${SHELL_STYLES}${pageStyles(page)}`;
   const script = content.script === undefined ? '' : `<script nonce="${escapeHtml(input.nonce)}">${content.script}</script>`;
   const favicon = shell.faviconPath === null ? '' : `<link rel="icon" href="${escapeHtml(shell.faviconPath)}">`;
   return `<!doctype html><html lang="${escapeHtml(shell.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>${

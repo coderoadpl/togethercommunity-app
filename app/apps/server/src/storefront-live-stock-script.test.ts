@@ -17,7 +17,7 @@ const variants = [
 ];
 const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct => ({
   id: 'poster-id', slug: 'poster', title: 'Poster', descriptionHtml: '', images: [], price: { ...eur(4900), from: false }, otherPrices: [], vat: null,
-  delivery: { kind: 'online' }, safety: null, variants, stock: 'available', maxQuantity: 5, singlePiece: false, ...overrides,
+  delivery: { kind: 'online' }, safety: null, variants, stock: 'available', maxQuantity: 5, singlePiece: false, cartable: true, ...overrides,
 });
 const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontOfferedProduct => ({
   id: 'poster-id', priceCents: 4900, currency: 'EUR', prices: [eur(4900)], stock: { soldOut: false, low: false }, maxQuantity: 5,

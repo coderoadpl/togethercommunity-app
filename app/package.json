@@ -24,6 +24,7 @@
     "vercel-build": "tsx scripts/vercel-build.ts",
     "caddy-routes:generate": "tsx scripts/generate-caddy-routes.ts",
     "storefront-live-stock-script:generate": "tsx scripts/generate-storefront-live-stock-script.ts",
+    "storefront-cart-script:generate": "tsx scripts/generate-storefront-cart-script.ts",
     "build:web": "vite build --config apps/web/vite.config.ts",
     "build:backup": "esbuild scripts/backup-runner.ts --bundle --platform=node --target=node24 --format=cjs --outfile=dist/backup/runner.cjs --metafile=dist/backup/runner-meta.json && node scripts/backup/bundle-notices.ts",
     "backup:image:check": "tsx scripts/backup-image-ci.ts",

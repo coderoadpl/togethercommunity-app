@@ -516,7 +516,8 @@ and the surfaces the request host serves:
 | `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
 | `/shop/images/*` on a Storefront host while it is on | a [stored image](shop.md#stored-images) the storefront pages show, or the storefront not-found page, `404` |
 | `/p/<slug>` on a Storefront host while it is on | the [product page](shop.md#product-page), `302` to the hosted checkout on the Checkout origin for "Buy now", or the storefront not-found page, `404`, for an unknown product |
-| `/p`, a path below `/p/<slug>`, `/cart` or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
+| `/cart` on a Storefront host while it is on | the [cart](shop.md#cart), `200` |
+| `/p`, a path below `/p/<slug>` or `/cart`, or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
 | `/brand.css` on a Storefront host while it is on | the workspace's brand stylesheet |
 | `/` on a host with the Member area | the home page as before |
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |

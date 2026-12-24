@@ -451,7 +451,7 @@ module.exports = {
     {
       name: 'scripts-external-allowlist',
       severity: 'error',
-      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$|^scripts/generate-storefront-live-stock-script\\.ts$)' },
+      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$|^scripts/generate-storefront-(live-stock|cart)-script\\.ts$)' },
       to: { path: external, pathNot: scriptsExternal },
     },
     {
@@ -461,9 +461,9 @@ module.exports = {
       to: { path: external, pathNot: 'node_modules/@aws-sdk/(client-s3|client-sns)(/|$)' },
     },
     {
-      name: 'storefront-live-stock-script-generator-external-allowlist',
+      name: 'storefront-script-generators-external-allowlist',
       severity: 'error',
-      from: { path: '^scripts/generate-storefront-live-stock-script\\.ts$' },
+      from: { path: '^scripts/generate-storefront-(live-stock|cart)-script\\.ts$' },
       to: { path: external, pathNot: 'node_modules/esbuild(/|$)' },
     },
     {

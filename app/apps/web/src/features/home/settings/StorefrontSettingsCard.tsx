@@ -7,7 +7,8 @@ import { normalizeStorefrontExternalOrigin, storefrontModeSchema, type Storefron
 import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
-import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { localizeStorefrontError } from '../../../i18n/errors.js';
+import { useTranslations } from '../../../i18n/index.js';
 
 export const StorefrontSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
@@ -29,7 +30,7 @@ export const StorefrontSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   });
   const unavailable = !settings.isSuccess || update.isPending;
   const disabled = !canEdit || unavailable;
-  useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
+  useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizeStorefrontError(update.error, t));
 
   const save = () => {
     if (mode === 'builtin') {

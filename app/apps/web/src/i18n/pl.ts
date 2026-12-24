@@ -4878,6 +4878,7 @@ export const pl: Messages = {
     addressLabel: 'Adres strony',
     addressHint: 'Adres https, np. https://shop.example.com, bez ścieżki.',
     invalid: 'Podaj publiczny adres https, np. https://shop.example.com, bez ścieżki, portu i nazwy użytkownika.',
+    assignedDomain: 'Sklep ma własną domenę w sekcji „Części platformy”. Ustaw tam dziedziczenie i zapisz, a potem wybierz tutaj własną stronę.',
     save: 'Zapisz ustawienia sklepu',
   },
   studioRecovery: {
@@ -4919,6 +4920,7 @@ export const pl: Messages = {
     readOnly: 'Tylko właściciel platformy może zmieniać adresy części.',
     unavailableDomain: 'Ta domena nie jest zweryfikowaną własną domeną tej platformy. Sprawdź jej stan powyżej i spróbuj ponownie.',
     mixedClasses: 'Jeden adres nie może obsługiwać jednocześnie części dla kont (Studio, strefa uczestnika) i części publicznej (sklep, kasa).',
+    externalStorefront: 'Ta platforma używa własnej strony zamiast wbudowanego sklepu, dlatego sklep nie może dostać własnej domeny. Najpierw wybierz wbudowany sklep w sekcji „Sklep”.',
     strandsHost: ({ host }) => format('Tej zmiany nie da się zapisać z adresu {host}', { host }),
     strandsHostReason: 'W trakcie zapisu ten adres przestałby obsługiwać Studio i strefę uczestnika, a pozostałe kroki zostałyby tu odrzucone.',
     strandsHostElsewhere: 'Tę samą zmianę możesz zapisać z adresu',

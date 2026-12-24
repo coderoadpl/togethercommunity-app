@@ -1,4 +1,4 @@
-import { lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
+import { createSurfaceAssignmentRepository, lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
@@ -5095,14 +5095,14 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current);
+    const changes = await change(current, { listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId) });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)
       .set({ ...tenantSettingsColumns(changes.value), contentVersion: sql`${tenants.contentVersion} + 1` })
       .where(eq(tenants.id, tenantId));
     return ok({ ...current, ...changes.value });
-  }),
+  }, { isolationLevel: 'read committed' }),
   createTenantWithOwnerGrant: async (input, options) =>
     db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('together:first-tenant'))`);

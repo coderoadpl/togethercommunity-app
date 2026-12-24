@@ -3,13 +3,17 @@ import { ok, type AppError, type Invoice, type Result } from '#core/domain/index
 import { isOrganizationSuspendedError } from '../authorize.js';
 import { safeLogMessage } from '../log-safety.js';
 import type { KsefSubmissionJob, KsefSubmissionJobRepository } from '../ports.js';
-import { runKsefSubmission, type KsefSubmissionDeps } from './ksef-submissions.js';
+import { isKsefCheckpointRefusedError, runKsefSubmission, type KsefSubmissionDeps } from './ksef-submissions.js';
 
 export interface DispatchKsefJobDeps extends KsefSubmissionDeps {
   jobs: KsefSubmissionJobRepository;
+  logger: { warn(message: string): void };
 }
 
 const maxJobsPerDispatch = 25;
+
+const needsLongRetryDelay = (error: AppError): boolean =>
+  isOrganizationSuspendedError(error) || isKsefCheckpointRefusedError(error);
 
 const recordJobOutcome = (
   job: KsefSubmissionJob,
@@ -20,7 +24,7 @@ const recordJobOutcome = (
   const retryAfter = (delayMs: number): string => new Date(Date.parse(claimedAt) + delayMs).toISOString();
   if (!submitted.ok) {
     return deps.jobs.reschedule(job.tenantId, job.id, job, {
-      nextAttemptAt: retryAfter(isOrganizationSuspendedError(submitted.error)
+      nextAttemptAt: retryAfter(needsLongRetryDelay(submitted.error)
         ? Math.max(deps.retry.capMs, deps.retry.baseMs)
         : deps.retry.baseMs),
       error: safeLogMessage(submitted.error.message),
@@ -37,6 +41,11 @@ const recordJobOutcome = (
   });
 };
 
+const logSkippedJob = (job: KsefSubmissionJob, error: AppError, deps: DispatchKsefJobDeps): void =>
+  deps.logger.warn(
+    `[ksef] skipped job ${job.id} (tenant ${job.tenantId}, claim ${String(job.attempts)}): ${safeLogMessage(error.message)}`,
+  );
+
 export const dispatchKsefJob = async (
   deps: DispatchKsefJobDeps,
 ): Promise<Result<{
@@ -52,7 +61,10 @@ export const dispatchKsefJob = async (
     if (job === null) break;
     const submitted = await runKsefSubmission(job.tenantId, job.invoiceId, deps);
     const claimHeld = await recordJobOutcome(job, submitted, now, deps);
-    if (!claimHeld) continue;
+    if (!claimHeld || (!submitted.ok && isKsefCheckpointRefusedError(submitted.error))) {
+      if (!submitted.ok) logSkippedJob(job, submitted.error, deps);
+      continue;
+    }
     if (!submitted.ok && !isOrganizationSuspendedError(submitted.error)) return submitted;
     processedCount += 1;
     invoiceId = job.invoiceId;

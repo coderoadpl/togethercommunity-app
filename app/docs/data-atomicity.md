@@ -347,14 +347,28 @@ claim. They return `false` and change nothing after the claim has ended: when
 its first `reschedule` or `complete` succeeded, when a later `claimDue`
 returned the row to the queue because `locked_at` was more than 15 minutes old,
 or when the row was deleted. The dispatcher does not count a refused job as
-processed, does not return its error and goes on to the next due job.
+processed, does not return its error and goes on to the next due job. When the
+refused job ended with an error, the dispatcher logs one warning with the job
+id, tenant id, claim number and error message, without invoice content.
 
-The condition protects the job row only. A worker whose claim has ended can
-still start further KSeF calls for the invoice, including a submission, until
-the `reschedule` or `complete` that ends its work on the job is refused. Its
-invoice checkpoints are guarded by the invoice's own KSeF `version`, but after a
-refused checkpoint `runKsefSubmission` continues from the stored invoice without
-being told of the refusal, so two workers can still submit the same invoice.
+The condition protects the job row only. The invoice is guarded separately:
+`KsefSubmissionRepository.checkpointKsef` updates it only while the stored KSeF
+`version` is the one the checkpoint was built on, and otherwise returns `null`
+and changes nothing. `runKsefSubmission` then stops without another KSeF call
+and returns an error that marks the refused checkpoint. The dispatcher treats it
+like a refused job: not counted, not returned, one warning, next due job. If the
+worker still holds its claim, the job is also rescheduled with the longest retry
+delay and stores that error.
+
+Each submission call follows an accepted checkpoint that moves the invoice to
+`submitting`, and only one worker can have a given version accepted, so two
+workers never submit on the strength of the same checkpoint. Neither condition
+stops a call that is already due: a worker whose claim has ended can still make
+the KSeF calls that come before its next checkpoint. If it stalls between its
+accepted `submitting` checkpoint and the submission call, a later claim can find
+no invoice in the KSeF session on three checks, close that session, queue the
+invoice again and submit it in a new session; the stalled worker's submission
+call can still go out after that.
 
 ## Data conventions
 

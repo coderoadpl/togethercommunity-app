@@ -31,8 +31,7 @@ export interface StudioOverride {
 }
 
 export interface StudioReachabilityRepository {
-  /** Verified `dns` hosts that hold a Studio override, least recently checked first. */
   listLeastRecentlyChecked(limit: number): Promise<StudioOverride[]>;
-  /** Stores nothing and answers `false` once Studio is assigned to another domain or a later result is stored. */
+  /** `false`: nothing was stored, because Studio moved or a later result exists. */
   record(tenantId: string, domainId: string, result: SurfaceReachability): Promise<boolean>;
 }

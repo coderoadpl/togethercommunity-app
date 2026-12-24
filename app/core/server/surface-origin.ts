@@ -157,7 +157,6 @@ export const surfacesServedBy = async (
   return servedSurfaces(state, platformHostName(tenant, deps), hostName);
 };
 
-/** Set only for the platform subdomain, and only while it serves Studio in place of an override that failed its latest check. */
 export const studioRecoveryOf = async (
   tenant: SurfaceTenant,
   host: string,

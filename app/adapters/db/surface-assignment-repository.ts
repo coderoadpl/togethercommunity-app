@@ -99,12 +99,18 @@ export const createSurfaceAssignmentRepository = (db: Db): SurfaceAssignmentRepo
     .map((row) => surfaceAssignmentEventSchema.parse({ ...row, at: new Date(row.at).toISOString() })),
 });
 
+const currentStudioAssignmentId = sql<string | null>`(
+  select ${surfaceAssignmentEvents.id} from ${surfaceAssignmentEvents}
+  where ${surfaceAssignmentEvents.tenantId} = ${surfaceAssignments.tenantId} and ${surfaceAssignmentEvents.role} = 'studio'
+  order by ${surfaceAssignmentEvents.sequence} desc limit 1
+)`;
+
 export const createStudioReachabilityRepository = (db: Db): StudioReachabilityRepository => ({
   listLeastRecentlyChecked: (limit) => db.select({
     tenantId: surfaceAssignments.tenantId,
     domainId: surfaceAssignments.domainId,
     domain: tenantDomains.domain,
-    assignedAt: surfaceAssignments.updatedAt,
+    assignmentId: currentStudioAssignmentId,
   }).from(surfaceAssignments)
     .innerJoin(tenantDomains, and(
       eq(tenantDomains.id, surfaceAssignments.domainId),
@@ -118,14 +124,19 @@ export const createStudioReachabilityRepository = (db: Db): StudioReachabilityRe
     ))
     .orderBy(sql`${surfaceAssignments.reachabilityCheckedAt} asc nulls first`, asc(surfaceAssignments.tenantId))
     .limit(limit),
-  record: async (tenantId, { domainId, assignedAt }, { reachable, checkedAt }) => (await db.update(surfaceAssignments)
-    .set({ reachable, reachabilityCheckedAt: checkedAt })
-    .where(and(
-      eq(surfaceAssignments.tenantId, tenantId),
-      eq(surfaceAssignments.role, 'studio'),
-      eq(surfaceAssignments.domainId, domainId),
-      eq(surfaceAssignments.updatedAt, assignedAt),
-      or(isNull(surfaceAssignments.reachabilityCheckedAt), lt(surfaceAssignments.reachabilityCheckedAt, checkedAt)),
-    ))
-    .returning({ role: surfaceAssignments.role })).length > 0,
+  record: (tenantId, { domainId, assignmentId }, { reachable, checkedAt }) => db.transaction(async (tx) => {
+    // An UPDATE that waits for a concurrent assignment would still read the events from its older snapshot.
+    if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
+    const stored = await tx.update(surfaceAssignments)
+      .set({ reachable, reachabilityCheckedAt: checkedAt })
+      .where(and(
+        eq(surfaceAssignments.tenantId, tenantId),
+        eq(surfaceAssignments.role, 'studio'),
+        eq(surfaceAssignments.domainId, domainId),
+        sql`${currentStudioAssignmentId} is not distinct from ${assignmentId}`,
+        or(isNull(surfaceAssignments.reachabilityCheckedAt), lt(surfaceAssignments.reachabilityCheckedAt, checkedAt)),
+      ))
+      .returning({ role: surfaceAssignments.role });
+    return stored.length > 0;
+  }),
 });

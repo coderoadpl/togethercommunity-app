@@ -12,11 +12,11 @@ import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../te
 import { runStudioReachabilityChecks, STUDIO_REACHABILITY_BATCH } from './studio-reachability.js';
 
 const checkedAt = '2026-12-24T00:00:00.000Z';
-const assignedAt = '2026-12-23 00:00:00.123456+00';
+const assignmentId = 'change:studio';
 const acme = { id: 'acme', slug: 'acme' };
 const routing = { appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false };
 const platformHost = 'acme.example.com';
-const override = (tenantId: string): StudioOverride => ({ tenantId, domainId: `${tenantId}-studio`, domain: `${tenantId}.example.net`, assignedAt });
+const override = (tenantId: string): StudioOverride => ({ tenantId, domainId: `${tenantId}-studio`, domain: `${tenantId}.example.net`, assignmentId });
 
 const fixture = (reaches: DomainProvisioner['reaches'], overrides: StudioOverride[] = [override(acme.id)]) => {
   const domains = createInMemoryTenantDomainRepository(overrides.map(({ tenantId, domainId, domain }) =>
@@ -45,8 +45,8 @@ describe('Studio override reachability check', () => {
 
     expect(studioReachability.listLeastRecentlyChecked).toHaveBeenCalledWith(STUDIO_REACHABILITY_BATCH);
     expect(studioReachability.record.mock.calls).toEqual([
-      ['acme', { domainId: 'acme-studio', assignedAt }, { reachable: false, checkedAt }],
-      ['studio', { domainId: 'studio-studio', assignedAt }, { reachable: true, checkedAt }],
+      ['acme', { domainId: 'acme-studio', assignmentId }, { reachable: false, checkedAt }],
+      ['studio', { domainId: 'studio-studio', assignmentId }, { reachable: true, checkedAt }],
     ]);
     expect(await domains.listByTenant('acme')).toEqual(before);
   });

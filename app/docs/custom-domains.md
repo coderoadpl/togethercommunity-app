@@ -194,9 +194,12 @@ own check.
   recovery and one success ends it. A challenge that the check itself cut off at
   its time limit stores nothing.
 - One run checks up to 50 hosts in parallel for at most 8 seconds, the least
-  recently checked first. With more hosts than that they take turns: `N` hosts
-  need `ceil(N / 50)` runs for one check each. The route's answer counts the
-  stored results as `studioOverrides: { checked, unreachable }`.
+  recently checked first. With more hosts than that they take turns: a stable
+  set of `N` hosts normally needs `ceil(N / 50)` runs for one check each, as long
+  as every selected check stores its result. A check that was cut off keeps its
+  place at the front, and a new assignment joins there, so either can make other
+  hosts wait for more runs. The route's answer counts the stored results as
+  `studioOverrides: { checked, unreachable }`.
 - The challenge proves plain HTTP on port 80 only. A host with a broken
   certificate that still answers it counts as reached; use the operator path
   below.
@@ -221,9 +224,11 @@ sign in again on the domain of the Member area.
 
 A failure shows after the next check of that host that stores a result, plus up
 to 60 seconds in server processes other than the one that ran it, whose cached
-assignments expire by then. The next check comes within 15 minutes while the
-deployment has at most 50 hosts to check, and within `ceil(N / 50)` times 15
-minutes with `N` of them. A recovered address takes the same time. The web app
+assignments expire by then. That check normally comes in the next scheduled run
+while the deployment has at most 50 hosts to check, and within `ceil(N / 50)`
+runs with `N` of them. Checks that were cut off and assignment changes can
+lengthen the wait, so there is no fixed upper limit. A recovered address takes
+the same time. The web app
 reads the surface map when it starts and shared caches keep it for up to 30
 seconds, so reload an open tab to see the change.
 
@@ -787,8 +792,8 @@ These keys deliberately avoid the `VERCEL_` prefix: the platform injects its own
 a name collision there would read as half-configured provisioning.
 
 The scheduled check runs at `/api/internal/domain-check` every 15 minutes and
-authenticates with `CRON_SECRET`. In DNS mode it also checks that every Studio
-override host still answers; see
+authenticates with `CRON_SECRET`. In DNS mode each run also checks whether up to
+50 Studio override hosts still answer, the least recently checked first; see
 [Recover Studio when its address breaks](#recover-studio-when-its-address-breaks).
 
 A Vercel token carries every permission its owner has across the whole team —

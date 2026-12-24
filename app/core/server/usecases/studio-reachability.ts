@@ -27,10 +27,10 @@ export const runStudioReachabilityChecks = async (
   if (reaches === undefined) return ok({ checked: 0, unreachable: 0 });
   const overrides = await deps.studioReachability.listLeastRecentlyChecked(STUDIO_REACHABILITY_BATCH);
   const signal = AbortSignal.timeout(STUDIO_REACHABILITY_BUDGET_MS);
-  const check = async ({ tenantId, domainId, domain, assignedAt }: StudioOverride): Promise<boolean | null> => {
+  const check = async ({ tenantId, domainId, domain, assignmentId }: StudioOverride): Promise<boolean | null> => {
     const reachable = await reaches(domain, { signal });
     if (!reachable.ok) return null;
-    const stored = await deps.studioReachability.record(tenantId, { domainId, assignedAt }, {
+    const stored = await deps.studioReachability.record(tenantId, { domainId, assignmentId }, {
       reachable: reachable.value,
       checkedAt: deps.clock.nowIso(),
     });

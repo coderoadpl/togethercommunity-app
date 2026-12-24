@@ -9864,6 +9864,45 @@ describe('anonymous public surface routes', () => {
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
+  it.each([
+    ['a letter outside Latin-1', 'course-\u017c'],
+    ['an emoji', 'course-\u{1f680}'],
+    ['a letter inside Latin-1', 'course-\u00e9'],
+    ['a line break', 'course\r\nx-injected: 1'],
+    ['a quote', 'course"'],
+    ['plain text', 'course-missing'],
+  ])('answers not_found without an ETag for an unknown course id with %s', async (_case, courseId) => {
+    const app = publicApp({ courses: [publicCourse] });
+
+    const response = await anonymousRequest(
+      app,
+      API_PATHS.publicCourseStructure.replace(':courseId', encodeURIComponent(courseId)),
+    );
+
+    expect(response.status).toBe(404);
+    expect(response.headers.has('etag')).toBe(false);
+    expect(response.headers.has('x-injected')).toBe(false);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it('revalidates a public course program and never an unknown or hidden one', async () => {
+    const app = publicApp({ courses: [publicCourse, hiddenCourse] });
+    const revalidate = (courseId: string) => anonymousRequest(
+      app,
+      API_PATHS.publicCourseStructure.replace(':courseId', courseId),
+      { 'if-none-match': `W/"pubcourse-${acme.id}-${courseId}-${acme.contentVersion}"` },
+    );
+
+    const known = await revalidate(publicCourse.id);
+    expect(known.status).toBe(304);
+    expect(known.headers.get('etag')).toBe(`W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
+    for (const courseId of [hiddenCourse.id, 'course-missing']) {
+      const refused = await revalidate(courseId);
+      expect(refused.status).toBe(404);
+      expect(refused.headers.has('etag')).toBe(false);
+    }
+  });
+
   it('serves a viewerless feed and thread for a publicly readable space', async () => {
     const post = rootPost('post-open', 'open');
     const app = publicApp({ spaces: [space({ id: 'open', publicReadOnly: true })], posts: [post] });

@@ -39,6 +39,24 @@ renames the workaround fails the job instead of comparing on an unpinned path.
 `measurements.json` records `driverBugWorkarounds` and `featureStatus`
 alongside `browserVersion`.
 
+## Monospace font pin
+
+Elements that the browser styles with the bare `monospace` keyword (`code`,
+`kbd`, `pre`, `samp`, `textarea`, `tt`) have no font of their own when the
+application sets none. On macOS two settings compete for that keyword: Chrome's
+preference is Menlo, and the browser library replaces it with Courier once per
+page. When Chrome applies its preferences again after that, Menlo returns for
+the rest of the page. The demo account line of `login--shadcn--mobile`, the
+first capture of its browser context, was rendered in Menlo this way in one of
+55 CI runs of one day, against a Courier golden.
+
+The Storybook capture therefore names Courier for these elements in every
+viewport capture, right after navigation. The rule has zero specificity, so any
+font the application sets still wins. Full-page captures are not pinned: their
+document-sized screenshot always makes Chrome apply its preferences again, so
+they end in Menlo on every run and their goldens show Menlo. The pin changes no
+golden.
+
 ## Storybook
 
 The shared screen inventory in `scripts/visual-screen-inventory.ts` defines

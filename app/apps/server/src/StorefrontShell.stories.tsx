@@ -70,7 +70,7 @@ const autumnPrint: StorefrontProduct = {
 };
 
 const productPage = (product: StorefrontProduct, quantity = 1): StorefrontPage =>
-  ({ kind: 'product', product, host: window.location.host, quantity, quantityRefused: false });
+  ({ kind: 'product', product, host: window.location.host, quantity, quantityRefusal: null });
 
 const soldOutPrint: StorefrontProduct = {
   ...autumnPrint,

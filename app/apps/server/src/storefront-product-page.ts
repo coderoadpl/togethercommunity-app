@@ -6,6 +6,7 @@ import {
   type StorefrontDeliveryRate,
   type StorefrontProduct,
   type StorefrontProductSafety,
+  type StorefrontQuantityRefusal,
 } from '#core/domain/storefront-product.js';
 import { sameHostAssetPath, webAddress } from '#core/domain/storefront-shell.js';
 
@@ -17,7 +18,7 @@ export interface StorefrontProductPage {
   product: StorefrontProduct;
   host: string;
   quantity: number;
-  quantityRefused: boolean;
+  quantityRefusal: StorefrontQuantityRefusal | null;
 }
 
 export const PRODUCT_PAGE_STYLES = `
@@ -97,11 +98,13 @@ const variantLinks = (page: StorefrontProductPage, copy: StorefrontMessages): st
 };
 
 const purchase = (page: StorefrontProductPage, copy: StorefrontMessages): string => {
-  const { product, quantity, quantityRefused } = page;
+  const { product, quantity, quantityRefusal } = page;
   if (product.maxQuantity < 1) return `<p class="sold-out-label" data-testid="storefront-product-sold-out">${escapeHtml(copy.stockSoldOut)}</p>`;
-  const notice = quantityRefused
-    ? `<p class="notice" role="alert">${escapeHtml(copy.quantityRefused.replace('{max}', () => String(product.maxQuantity)))}</p>`
-    : '';
+  const refusals: Record<StorefrontQuantityRefusal, string> = {
+    above_limit: copy.quantityAboveLimit.replace('{max}', () => String(product.maxQuantity)),
+    invalid: copy.quantityInvalid,
+  };
+  const notice = quantityRefusal === null ? '' : `<p class="notice" role="alert">${escapeHtml(refusals[quantityRefusal])}</p>`;
   const quantityControl = product.maxQuantity === 1 ? ''
     : `<label>${escapeHtml(copy.quantity)}<input type="number" name="quantity" min="1" max="${String(product.maxQuantity)}" step="1" value="${String(quantity)}" required inputmode="numeric" autocomplete="off"></label>`;
   return `${notice}<form class="purchase" method="get" action="${escapeHtml(storefrontProductPath(product.slug))}" data-testid="storefront-product-purchase">${

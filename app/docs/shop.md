@@ -118,7 +118,9 @@ next page load.
 (`GET /api/public/offer?slug=<slug>`) answers it, through the same use-case. A
 test compares the product and delivery fields the page reads with the response
 shape of that route. A slug that read answers `404` for, including a product of
-another workspace, answers the storefront not-found page with `404`.
+another workspace, answers the storefront not-found page with `404`. A published
+product with the visibility `unlisted` stays out of the catalogue, but its
+`/p/<slug>` address answers exactly as that route does for the slug.
 
 The page shows:
 
@@ -154,10 +156,11 @@ page as the `return` address:
 | 2 or more | `/checkout/cart/pay?lines=<product id>.<quantity>&return=<product page>` |
 
 The single-product checkout always sells one piece, so a larger quantity uses the
-hosted cart address. When the requested quantity is no longer available, the page
-comes back with the highest available quantity and a notice instead of opening
-the checkout. A sold-out product never leads to the checkout. The page and the
-redirect are not cached.
+hosted cart address. When the requested quantity is above the highest available
+one, the page comes back with the highest available quantity and a notice instead
+of opening the checkout. A quantity that is not a whole number of at least 1
+brings the page back with quantity 1 and a notice that says so. A sold-out product
+never leads to the checkout. The page and the redirect are not cached.
 
 ### Stored images
 

@@ -8,6 +8,7 @@ import {
   storefrontProduct,
   storefrontProductPath,
   storefrontQuantity,
+  storefrontQuantityRefusal,
 } from './storefront-product.js';
 
 type Source = Parameters<typeof storefrontProduct>[0];
@@ -131,9 +132,16 @@ describe('storefront product', () => {
   });
 
   it.each([
-    [null, 5, 1], ['3', 5, 3], ['9', 5, 5], ['0', 5, 1], ['-2', 5, 1], ['2.5', 5, 1], ['1e3', 5, 1], ['', 5, 1], ['99999999999', 5, 1], ['3', 0, 1],
+    [null, 5, 1], ['3', 5, 3], ['9', 5, 5], ['0', 5, 1], ['-2', 5, 1], ['2.5', 5, 1], ['1e3', 5, 1], ['', 5, 1], ['9999999', 5, 5], ['9'.repeat(400), 5, 5], ['3', 0, 1],
   ] as const)('reads the quantity %s with at most %i as %i', (value, max, expected) => {
     expect(storefrontQuantity(value, max)).toBe(expected);
+  });
+
+  it.each([
+    [null, null], ['1', null], ['5', null], ['6', 'above_limit'], ['9999999', 'above_limit'],
+    ['0', 'invalid'], ['-1', 'invalid'], ['2.5', 'invalid'], ['', 'invalid'], ['two', 'invalid'],
+  ] as const)('refuses the quantity %s with at most 5 as %s', (value, refusal) => {
+    expect(storefrontQuantityRefusal(value, 5)).toBe(refusal);
   });
 });
 

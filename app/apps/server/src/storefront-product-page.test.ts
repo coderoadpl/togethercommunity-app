@@ -32,7 +32,7 @@ const pageHtml = (overrides: Partial<StorefrontProduct> = {}, page: Partial<Stor
     name: 'Acme', language, logo: null, faviconPath: null, accent: STOREFRONT_DEFAULT_ACCENT,
     termsUrl: null, privacyUrl: null, supportUrl: null, socialLinks: [],
   },
-  page: { kind: 'product', product: product(overrides), host: 'shop.example.net', quantity: 1, quantityRefused: false, ...page },
+  page: { kind: 'product', product: product(overrides), host: 'shop.example.net', quantity: 1, quantityRefusal: null, ...page },
   cataloguePath: '/',
   nonce: 'n',
 });
@@ -82,9 +82,12 @@ describe('storefront product page', () => {
     expect(html).toContain('<a href="/p/poster-large" data-variant>A2</a>');
   });
 
-  it('says why a purchase did not start', () => {
-    expect(pageHtml({}, { quantity: 5, quantityRefused: true })).toContain('<p class="notice" role="alert">You can buy at most 5 now.');
-    expect(pageHtml()).not.toContain('role="alert"');
+  it.each([['en', storefrontCopyEn], ['pl', storefrontCopyPl]] as const)('says in %s why a purchase did not start', (language, copy) => {
+    const notice = (text: string) => `<p class="notice" role="alert">${text}</p>`;
+
+    expect(pageHtml({}, { quantity: 5, quantityRefusal: 'above_limit' }, language)).toContain(notice(copy.quantityAboveLimit.replace('{max}', '5')));
+    expect(pageHtml({}, { quantityRefusal: 'invalid' }, language)).toContain(notice(copy.quantityInvalid));
+    expect(pageHtml({}, {}, language)).not.toContain('role="alert"');
   });
 
   it('shows prices, the VAT note and the stock state', () => {
@@ -173,7 +176,7 @@ describe('storefront product page', () => {
   it('runs one script with the nonce of the response and no inline handler or style', () => {
     const html = pageHtml({ variants, safety, images: [{ url: '/front.png', alt: '' }] });
 
-    expect([...html.matchAll(/<script\b[^>]*>/gu)].map(([tag]) => tag)).toEqual(['<script nonce="n">']);
+    expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual(['<script nonce="n">']);
     expect(html).not.toMatch(/<[^>]*\s(?:on\w+|style)=/u);
   });
 

@@ -5,18 +5,24 @@ export const STOREFRONT_PRODUCT_SCRIPT = `
   let shownAddress = addressOf(location);
   let latestRequest = 0;
 
+  const load = async (address) => {
+    const response = await fetch(address, { credentials: 'same-origin' });
+    if (!response.ok || response.redirected) return null;
+    const page = document.createElement('template');
+    page.innerHTML = await response.text();
+    return page.content;
+  };
+
   const show = async (address) => {
     latestRequest += 1;
     const request = latestRequest;
-    const response = await fetch(address, { credentials: 'same-origin' });
-    const page = document.createElement('template');
-    page.innerHTML = await response.text();
+    const page = await load(address).catch(() => null);
     if (request !== latestRequest) return false;
-    const next = productOf(page.content);
+    const next = page === null ? null : productOf(page);
     const current = productOf(document);
-    if (!response.ok || response.redirected || next === null || current === null) throw new Error('No product page');
+    if (next === null || current === null) throw new Error('No product page');
     current.replaceWith(document.adoptNode(next));
-    document.title = page.content.querySelector('title').textContent;
+    document.title = page.querySelector('title').textContent;
     shownAddress = address;
     return true;
   };

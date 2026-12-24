@@ -1,4 +1,4 @@
-import { storefrontCheckoutAddress, storefrontQuantity } from '#core/domain/storefront-product.js';
+import { storefrontCheckoutAddress, storefrontQuantity, storefrontQuantityRefusal } from '#core/domain/storefront-product.js';
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
 import { storefrontProductSlug } from '#core/domain/surface-path.js';
 import { getStorefrontCatalogue, getStorefrontProduct, readStorefrontImage, type StorefrontCatalogueDeps, type StorefrontImageDeps } from '#core/server/index.js';
@@ -66,9 +66,9 @@ const productResponse = async (request: StorefrontDocumentRequest, deps: Storefr
   const requested = url.searchParams.get('quantity');
   const quantity = storefrontQuantity(requested, product.maxQuantity);
   const buying = url.searchParams.has('buy') && product.maxQuantity > 0;
-  const quantityRefused = buying && requested !== null && requested !== String(quantity);
-  if (buying && !quantityRefused) return checkoutRedirect(storefrontCheckoutAddress({ checkoutOrigin, storefrontOrigin, product, quantity }));
-  return pageResponse(request, { kind: 'product', product, host, quantity, quantityRefused });
+  const quantityRefusal = buying ? storefrontQuantityRefusal(requested, product.maxQuantity) : null;
+  if (buying && quantityRefusal === null) return checkoutRedirect(storefrontCheckoutAddress({ checkoutOrigin, storefrontOrigin, product, quantity }));
+  return pageResponse(request, { kind: 'product', product, host, quantity, quantityRefusal });
 };
 
 export const storefrontDocumentRenderer = (deps: StorefrontImageDeps): StorefrontDocumentRenderer => async (request) => {

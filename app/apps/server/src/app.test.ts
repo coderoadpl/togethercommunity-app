@@ -17526,7 +17526,7 @@ describe('surface document guard', () => {
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
-      expect([...html.matchAll(/<script\b[^>]*>/gu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
+      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
       expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
       expect(html).not.toMatch(/private|cdn\.example/iu);
       for (const { tag, name, value } of referencedAddresses(html)) {

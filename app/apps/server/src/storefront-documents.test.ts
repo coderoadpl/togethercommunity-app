@@ -195,6 +195,8 @@ describe('storefront documents', () => {
     ['/p/poster?buy=1', `https://pay.example.net/checkout/poster?${posterReturn}`],
     ['/p/poster?quantity=1&buy=1', `https://pay.example.net/checkout/poster?${posterReturn}`],
     ['/p/poster?quantity=3&buy=1', `https://pay.example.net/checkout/cart/pay?lines=${stockedId}.3&${posterReturn}`],
+    ['/p/poster?buy=1&return=https://evil.example', `https://pay.example.net/checkout/poster?${posterReturn}`],
+    ['/p/poster?quantity=3&buy=1&return=https://evil.example', `https://pay.example.net/checkout/cart/pay?lines=${stockedId}.3&${posterReturn}`],
   ])('hands %s to the hosted checkout', async (address, location) => {
     const response = await stocked(3)(productRequest(address));
 
@@ -204,13 +206,14 @@ describe('storefront documents', () => {
   });
 
   it.each([
-    ['4', '3'], ['999999', '3'], ['0', '1'], ['-1', '1'], ['2.5', '1'], ['', '1'], ['two', '1'],
-  ])('starts no purchase for the quantity "%s" and says why', async (requested, shown) => {
+    ['4', '3', 'quantityAboveLimit'], ['999999', '3', 'quantityAboveLimit'], ['9999999', '3', 'quantityAboveLimit'],
+    ['0', '1', 'quantityInvalid'], ['-1', '1', 'quantityInvalid'], ['2.5', '1', 'quantityInvalid'], ['', '1', 'quantityInvalid'], ['two', '1', 'quantityInvalid'],
+  ] as const)('starts no purchase for the quantity "%s" and says why', async (requested, shown, notice) => {
     const response = await stocked(3)(productRequest(`/p/poster?quantity=${requested}&buy=1`));
     const html = await response.text();
 
     expect(response.status).toBe(200);
-    expect(html).toContain('role="alert"');
+    expect(html).toContain(`role="alert">${storefrontCopyEn[notice].replace('{max}', '3')}</p>`);
     expect(html).toContain(`max="3" step="1" value="${shown}"`);
   });
 

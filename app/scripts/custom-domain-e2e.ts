@@ -1176,6 +1176,23 @@ const assertShownVariant = async (page: Page, expected: { slug: string; label: s
   assert(shownQuantity === quantity, `the ${label} variant shows the quantity ${shownQuantity}`);
 };
 
+const failOlderVariantRequest = async (page: Page, input: { olderPath: string; chooseOlder: () => Promise<void>; chooseNewer: () => Promise<void> }): Promise<void> => {
+  const isOlder = (url: URL) => url.pathname === input.olderPath;
+  let fail: () => void = () => undefined;
+  const newerShown = new Promise<void>((resolve) => { fail = resolve; });
+  await page.route(isOlder, async (route) => {
+    await newerShown;
+    await route.abort('aborted');
+  });
+  const [older] = await Promise.all([page.waitForRequest((request) => isOlder(new URL(request.url()))), input.chooseOlder()]);
+  await input.chooseNewer();
+  const failed = page.waitForEvent('requestfailed', (request) => request === older);
+  fail();
+  await failed;
+  await page.unroute(isOlder);
+  await page.waitForLoadState('networkidle');
+};
+
 const runStorefrontVariantChoice = async (browser: Browser, input: { port: number; javaScriptEnabled: boolean }): Promise<void> => {
   const { port, javaScriptEnabled } = input;
   const context = await browser.newContext({ javaScriptEnabled });
@@ -1194,8 +1211,15 @@ const runStorefrontVariantChoice = async (browser: Browser, input: { port: numbe
   const loadsBefore = documentLoads;
   if (javaScriptEnabled) await page.locator('input[name="quantity"]').fill('2');
   else await page.goto(`http://${SURFACE_HOSTS.storefront}:${port}/p/e2e-print?quantity=2`, { waitUntil: 'networkidle' });
-  await variant('A2').click();
-  await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+  const chooseLarge = async () => {
+    await variant('A2').click();
+    await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+  };
+  if (javaScriptEnabled) {
+    await failOlderVariantRequest(page, { olderPath: '/p/e2e-print-framed', chooseOlder: () => variant('Framed').click(), chooseNewer: chooseLarge });
+    await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+    assert(documentLoads === loadsBefore, 'a failed request for an earlier variant opened its page');
+  } else await chooseLarge();
   assert(await page.title() === 'E2E print A2 · Acme Courses', `the variant left the title ${await page.title()}`);
   await variant('Framed').click();
   await assertShownVariant(page, { slug: 'e2e-print-framed', label: 'Framed', price: 'PLN 99', quantity: null });

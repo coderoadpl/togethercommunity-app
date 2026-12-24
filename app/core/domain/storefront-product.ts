@@ -165,9 +165,18 @@ export const storefrontProduct = (product: SourceProduct, rates: SourceRates, de
   };
 };
 
+const wholeNumber = (value: string): number | null => /^[0-9]+$/u.test(value) ? Number(value) : null;
+
 export const storefrontQuantity = (value: string | null, maxQuantity: number): number => {
-  const requested = value !== null && /^[0-9]{1,6}$/u.test(value) ? Number(value) : 1;
+  const requested = value === null ? 1 : wholeNumber(value) ?? 1;
   return Math.min(Math.max(requested, 1), Math.max(maxQuantity, 1));
+};
+
+export type StorefrontQuantityRefusal = 'above_limit' | 'invalid';
+
+export const storefrontQuantityRefusal = (value: string | null, maxQuantity: number): StorefrontQuantityRefusal | null => {
+  if (value === null || value === String(storefrontQuantity(value, maxQuantity))) return null;
+  return (wholeNumber(value) ?? 0) > maxQuantity ? 'above_limit' : 'invalid';
 };
 
 // The single-product checkout always sells one piece, so a larger quantity goes through the hosted cart, the only checkout address that reads one.

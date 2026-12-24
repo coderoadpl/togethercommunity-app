@@ -299,7 +299,9 @@ export const SurfacesSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const routing = useQuery(actions.tenantRouting);
   const [draft, setDraft] = useState<SurfaceDraft | null>(null);
   const saved = surfaces.data === undefined ? null : draftOf(surfaces.data.surfaces);
-  const catalog = routing.data === undefined ? null : surfaceCatalog(routing.data.routing);
+  const catalog = routing.data === undefined || surfaces.data === undefined
+    ? null
+    : surfaceCatalog(routing.data.routing, surfaces.data.surfaces.unreachableStudioOrigin ?? null);
   const current = draft ?? saved;
   const furgonetka = useQuery({
     ...actions.furgonetka.settings,

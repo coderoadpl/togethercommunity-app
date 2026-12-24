@@ -4154,6 +4154,11 @@ export interface Messages {
     invalid: string;
     save: string;
   };
+  studioRecovery: {
+    regionLabel: string;
+    explanation: (input: { origin: string }) => string;
+    changeAddress: string;
+  };
   surfaceSettings: {
     heading: string;
     intro: string;

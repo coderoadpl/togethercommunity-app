@@ -951,7 +951,7 @@ const deps = (input: {
       clock: { nowIso: () => '2026-09-05T12:00:00.000Z' },
     },
     checkTenantDomains: input.checkTenantDomains
-      ?? (async () => ok({ checked: 0, verified: 0, failed: 0, alerted: 0 })),
+      ?? (async () => ok({ checked: 0, verified: 0, failed: 0, alerted: 0, studioOverrides: { checked: 0, unreachable: 0 } })),
     tenantDomainEvents: { append: async () => undefined },
     domainProvisioner: createManualDomainProvisioner(),
     devEmails: {
@@ -5265,7 +5265,7 @@ describe('staging secret sanitize route', () => {
 });
 
 describe('tenant domain check route', () => {
-  const summary = { checked: 2, verified: 1, failed: 0, alerted: 0 };
+  const summary = { checked: 2, verified: 1, failed: 0, alerted: 0, studioOverrides: { checked: 1, unreachable: 1 } };
 
   it('runs the scheduled check only for the configured operator secret', async () => {
     const checkTenantDomains = vi.fn(async () => ok(summary));

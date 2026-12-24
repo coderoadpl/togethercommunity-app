@@ -4821,6 +4821,11 @@ export const en: Messages = {
     invalid: 'Enter a public https origin such as https://shop.example.com, with no path, port or user name.',
     save: 'Save storefront',
   },
+  studioRecovery: {
+    regionLabel: 'Studio address problem',
+    explanation: ({ origin }) => format('Studio did not answer at {origin} in the latest check, so it works here for now. It moves back once a later check succeeds.', { origin }),
+    changeAddress: 'Change the address',
+  },
   surfaceSettings: {
     heading: 'Surfaces',
     intro: 'Choose the address each part of this workspace uses. A part that inherits uses the main address.',

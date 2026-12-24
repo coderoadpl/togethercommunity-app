@@ -10,7 +10,7 @@ import {
 } from '#core/domain/surface-path.js';
 
 import type { TenantRepository } from '../ports.js';
-import { resolveSurfaceOrigin, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
+import { resolveSurfaceOrigin, studioRecoveryOriginOf, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantUrl } from '../tenant-url.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
 
@@ -73,7 +73,8 @@ export const answerSurfaceDocument = async (
         memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
       };
     case 'redirect': {
-      const origin = await resolveSurfaceOrigin(resolved.tenant, decision.surface, deps.surfaceOrigins);
+      const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;
+      const origin = recoveryOrigin ?? await resolveSurfaceOrigin(resolved.tenant, decision.surface, deps.surfaceOrigins);
       return { kind: 'redirect', status: decision.status, location: `${origin}${decision.path}` };
     }
   }

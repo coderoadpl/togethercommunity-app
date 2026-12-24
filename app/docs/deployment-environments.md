@@ -69,7 +69,7 @@ scheduled entry in `app/vercel.json` (serverless) or
 `deploy/k8s/base/together/app/cron-jobs.yaml` (Kubernetes `CronJob`s):
 marketing scheduling (`GET /api/internal/marketing/tick`), KSeF submission
 (`GET /api/internal/dispatch-ksef`), custom-domain verification
-(`GET /api/internal/domain-check`), transactional e-mail outbox
+and the Studio override check (`GET /api/internal/domain-check`), transactional e-mail outbox
 (`GET /api/internal/dispatch-email`), automatic invoicing
 (`GET /api/internal/dispatch-auto-invoices`), and marketing contact imports
 (`GET /api/internal/marketing/imports/tick`). The scheduler GET variants

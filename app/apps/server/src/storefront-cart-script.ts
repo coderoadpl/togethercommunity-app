@@ -235,13 +235,19 @@ export const STOREFRONT_CART_SCRIPT = `
     listenToControls();
     if (cartSection(document) !== null) showStoredCart();
   };
+  var refuseCartAtThisAddress = () => {
+    const refuse = () => tell("other_address");
+    refuse();
+    const main = find(document, "main");
+    if (main !== null) new MutationObserver(refuse).observe(main, { childList: true });
+  };
   var cartOrigin = find(document, "[data-shop-origin]")?.dataset.shopOrigin;
   var alreadyMoved = location.hash === MOVED_TO_CART_ORIGIN;
   if (cartOrigin === location.origin) {
     if (alreadyMoved) history.replaceState(null, "", \`\${location.pathname}\${location.search}\`);
     start();
   } else if (alreadyMoved) {
-    tell("other_address");
+    refuseCartAtThisAddress();
   } else if (cartOrigin !== void 0) {
     location.replace(\`\${cartOrigin}\${location.pathname}\${location.search}\${MOVED_TO_CART_ORIGIN}\`);
   }

@@ -215,6 +215,13 @@ const start = (): void => {
   if (cartSection(document) !== null) showStoredCart();
 };
 
+const refuseCartAtThisAddress = (): void => {
+  const refuse = () => tell('other_address');
+  refuse();
+  const main = find(document, 'main');
+  if (main !== null) new MutationObserver(refuse).observe(main, { childList: true });
+};
+
 const cartOrigin = find(document, '[data-shop-origin]')?.dataset.shopOrigin;
 const alreadyMoved = location.hash === MOVED_TO_CART_ORIGIN;
 
@@ -222,7 +229,7 @@ if (cartOrigin === location.origin) {
   if (alreadyMoved) history.replaceState(null, '', `${location.pathname}${location.search}`);
   start();
 } else if (alreadyMoved) {
-  tell('other_address');
+  refuseCartAtThisAddress();
 } else if (cartOrigin !== undefined) {
   location.replace(`${cartOrigin}${location.pathname}${location.search}${MOVED_TO_CART_ORIGIN}`);
 }

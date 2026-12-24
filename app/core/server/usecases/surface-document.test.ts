@@ -10,6 +10,7 @@ import type { ResolvedTenant } from './resolve-tenant.js';
 import { answerSurfaceDocument, describeCrawlerHost, type SurfaceDocumentDeps } from './surface-document.js';
 
 const tenant: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
+const routing = { appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false };
 const hosts = { main: 'example.net', studio: 'studio.example.net', shop: 'shop.example.net', pay: 'pay.example.net' } as const;
 const roles: Record<keyof typeof hosts, SurfaceAssignment['role']> = { main: 'main', studio: 'studio', shop: 'storefront', pay: 'checkout' };
 const kinds = ['main', 'studio', 'shop', 'pay'] as const;
@@ -26,7 +27,7 @@ const answerWith = async (
     builtinStorefront: 'enabled',
     tenants: { findSettings },
     surfaceOrigins: {
-      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      ...routing,
       tenantDomains: { listByTenant: async () => domains },
       surfaceAssignments: { listByTenant: async () => kinds.map((id) => ({ role: roles[id], domainId: id })) },
       clock: { nowIso: () => '2026-12-23T00:00:00.000Z' },
@@ -66,7 +67,7 @@ describe('storefront settings read of a surface document', () => {
 });
 
 describe('storefront documents by the source of the workspace', () => {
-  const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([]), new Map());
+  const surfaceOrigins = surfaceOriginsFixture(routing, createInMemoryTenantDomainRepository([]), new Map());
   const paths = ['/shop', '/p/one', '/cart', '/brand.css', '/shop/images/logo'];
   const visit = async (resolved: ResolvedTenant, path: string, builtinStorefront: SurfaceDocumentDeps['builtinStorefront'] = 'enabled') =>
     answerSurfaceDocument(resolved, path, { builtinStorefront, tenants: { findSettings: async () => settings }, surfaceOrigins });
@@ -95,7 +96,7 @@ const crawlerHost = async (
   const host = await describeCrawlerHost(domain === undefined ? { tenant, source: 'subdomain' } : { tenant, source: 'custom-domain', domain }, {
     builtinStorefront: input.builtinStorefront ?? 'enabled',
     tenants: { findSettings },
-    surfaceOrigins: surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository(domains), new Map([[
+    surfaceOrigins: surfaceOriginsFixture(routing, createInMemoryTenantDomainRepository(domains), new Map([[
       tenant.id, (input.assigned ?? kinds).map((id) => ({ role: roles[id], domainId: id })),
     ]])),
   });
@@ -141,12 +142,12 @@ describe('describeCrawlerHost', () => {
   });
 
   it.each([
-    ['subdomain', { origin: 'https://acme.togethercommunity.app', cataloguePath: '/shop' }],
-    ['single-tenant', { origin: 'https://acme.togethercommunity.app', cataloguePath: '/shop' }],
+    ['subdomain', { origin: 'https://acme.example.com', cataloguePath: '/shop' }],
+    ['single-tenant', { origin: 'https://acme.example.com', cataloguePath: '/shop' }],
     ['tenant-header', null],
   ] as const)('names the storefront of a workspace resolved from the %s: %o', async (source, storefront) => {
     const findSettings = vi.fn(async () => settings);
-    const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([]), new Map());
+    const surfaceOrigins = surfaceOriginsFixture(routing, createInMemoryTenantDomainRepository([]), new Map());
 
     expect(await describeCrawlerHost({ tenant, source }, { builtinStorefront: 'enabled', tenants: { findSettings }, surfaceOrigins }))
       .toEqual({ studioOnly: false, storefront });
@@ -171,7 +172,7 @@ const answer = (resolved: ResolvedTenant, path: string, reachable: boolean) => {
   ];
   return answerSurfaceDocument(resolved, path, {
     ...withoutStorefront,
-    surfaceOrigins: surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([main, studio]), new Map([[tenant.id, assignments]])),
+    surfaceOrigins: surfaceOriginsFixture(routing, createInMemoryTenantDomainRepository([main, studio]), new Map([[tenant.id, assignments]])),
   });
 };
 
@@ -197,7 +198,7 @@ describe('Studio and Member each on their own domain', () => {
       { role: 'studio', domainId: studio.id, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
       { role: 'member', domainId: member.id },
     ];
-    const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([studio, member]), new Map([[tenant.id, assignments]]));
+    const surfaceOrigins = surfaceOriginsFixture(routing, createInMemoryTenantDomainRepository([studio, member]), new Map([[tenant.id, assignments]]));
     return {
       panel: await answerSurfaceDocument(platform, '/panel', { ...withoutStorefront, surfaceOrigins }),
       map: await getPublicSurfaceMap(platform, surfaceOrigins, {

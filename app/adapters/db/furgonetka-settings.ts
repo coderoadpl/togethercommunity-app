@@ -253,7 +253,7 @@ export const createOrganizationFurgonetkaSettingsStore = (db: Db, ids: IdGenerat
       await tx.insert(organizationAuditEvents).values({ ...change.audit, organizationId });
     }
     return ok(change.value);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const sanitizeFurgonetkaConnections = async (db: Db, crypto: SecretCrypto, ids: IdGenerator): Promise<void> => {

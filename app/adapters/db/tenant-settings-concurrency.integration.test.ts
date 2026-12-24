@@ -5,14 +5,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   capabilitiesForPrincipal,
+  CROSS_BORDER_VAT_DISABLED,
   ok,
   orderSchema,
   shopManagementCapabilities,
   tenantSesSettingsSchema,
   type Identity,
+  type Order,
   type TenantSesSettings,
   type UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
+import type { OrderVatDecision } from '#core/domain/cross-border-vat.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '#core/server/context.js';
 import type { TenantRepository } from '#core/server/ports.js';
@@ -24,13 +27,18 @@ import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import type { Db } from './client.js';
-import { createFurgonetkaSettingsStore } from './furgonetka-settings.js';
+import { createCouponRedemptionRepository } from './coupon-repositories.js';
+import { createFurgonetkaSettingsStore, createOrganizationFurgonetkaSettingsStore } from './furgonetka-settings.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
 import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
+import { createOrganizationMemberRepository, createOrganizationRepository, createOrganizationSecretRepository } from './organizations.js';
 import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import * as schema from './schema.js';
 import {
+  couponRedemptions,
+  coupons,
   furgonetkaSlots,
   marketingSnsInbox,
   members,
@@ -46,7 +54,9 @@ import {
 } from './schema.js';
 import { createStudioReachabilityRepository, createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import { createTestDatabase } from './test-database-name.js';
+import { createWorkspaceEmailSourceRepository } from './workspace-email-source.js';
 import { createWorkspaceFurgonetkaSourceRepository } from './workspace-furgonetka-source.js';
+import { createWorkspaceShippingSourceRepository } from './workspace-shipping-source.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -177,6 +187,32 @@ const waitingBehindUncommitted = async <First, Second>(
     return result;
   });
   return runWhilePaused(gate, uncommitted, second);
+};
+
+const insertOrganizationWithWorkspace = async (): Promise<void> => {
+  const at = '2026-11-01T09:00:00.000Z';
+  await database.db.delete(organizations);
+  await database.db.insert(organizations).values({ id: 'org', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at });
+  await database.db.insert(user).values({ id: 'org-owner', email: 'org-owner@example.org', name: 'Owner' }).onConflictDoNothing();
+  await database.db.insert(organizationMembers).values({
+    id: 'org-member', organizationId: 'org', userId: 'org-owner', role: 'owner', createdAt: at, createdByUserId: 'org-owner',
+  });
+  await database.db.update(tenants).set({ organizationId: 'org' }).where(eq(tenants.id, TENANT));
+};
+
+const auditBy = (userId: string, id: string) => ({
+  id, actorUserId: userId, actorEmail: `${userId}@example.org`, actorKeyId: null, subjectTenantId: null, subjectUserId: null, at: '2026-11-01T09:00:00.000Z',
+});
+
+const switchToOrganizationBy = (tenantAuditId: string) => {
+  const audit = { actorUserId: 'org-owner', actorEmail: 'org-owner@example.org', at: '2026-11-01T09:00:00.000Z', kind: 'config_source.changed' as const };
+  return {
+    organizationId: 'org',
+    source: 'organization' as const,
+    actor: { side: 'organization' as const, userId: 'org-owner' },
+    organizationAudit: { ...audit, id: 'organization-audit', actorKeyId: null, subjectTenantId: TENANT, subjectUserId: null },
+    tenantAudit: { ...audit, id: tenantAuditId, subjectMemberId: null },
+  };
 };
 
 const interleave = async (
@@ -375,15 +411,7 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     await pool?.end();
   });
 
-  beforeEach(async () => {
-    await database.db.delete(organizations);
-    await database.db.insert(organizations).values({ id: 'org', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at });
-    await database.db.insert(user).values({ id: 'org-owner', email: 'org-owner@example.org', name: 'Owner' }).onConflictDoNothing();
-    await database.db.insert(organizationMembers).values({
-      id: 'org-member', organizationId: 'org', userId: 'org-owner', role: 'owner', createdAt: at, createdByUserId: 'org-owner',
-    });
-    await database.db.update(tenants).set({ organizationId: 'org' }).where(eq(tenants.id, TENANT));
-  });
+  beforeEach(insertOrganizationWithWorkspace);
 
   const sesSettings = (overrides: Partial<TenantSesSettings> = {}) => tenantSesSettingsSchema.parse({
     tenantId: TENANT, fromAddress: 'news@mail.example.net', fromName: 'Acme', identity: 'mail.example.net', identityVerifiedAt: null,
@@ -409,16 +437,9 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     })));
   };
 
-  const switchFurgonetkaToOrganization = (target: Db) => {
-    const audit = { actorUserId: 'org-owner', actorEmail: 'org-owner@example.org', at, kind: 'config_source.changed' as const };
-    return createWorkspaceFurgonetkaSourceRepository(target, { decrypt: ({ ciphertext }) => ok(ciphertext) }, { nowIso: () => at }).change(TENANT, {
-      organizationId: 'org',
-      source: 'organization',
-      actor: { side: 'organization', userId: 'org-owner' },
-      organizationAudit: { ...audit, id: 'organization-audit', actorKeyId: null, subjectTenantId: TENANT, subjectUserId: null },
-      tenantAudit: { ...audit, id: `tenant-audit-${isolation}`, subjectMemberId: null },
-    });
-  };
+  const switchFurgonetkaToOrganization = (target: Db) =>
+    createWorkspaceFurgonetkaSourceRepository(target, { decrypt: ({ ciphertext }) => ok(ciphertext) }, { nowIso: () => at })
+      .change(TENANT, switchToOrganizationBy(`tenant-audit-${isolation}`));
 
   it('refuses a sender that waits while the workspace removes the domain that covers it', async () => {
     await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
@@ -500,6 +521,48 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     ]);
   });
 
+  it('counts the workspace as inheriting when an organization Furgonetka change waits behind its switch', async () => {
+    await insertConnectedFurgonetkaSlots();
+    const readInherited = () => createOrganizationFurgonetkaSettingsStore(db, { nextId: () => 'unused-generation' })
+      .change('org', 'sandbox', (_connection, _credentials, _state, { inherited }) => ok({ value: inherited }));
+    expect(await readInherited()).toEqual(ok(false));
+
+    const { second, results } = await waitingBehindUncommitted(db, switchFurgonetkaToOrganization, readInherited);
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([{ status: 'changed' }, ok(true)]);
+  });
+
+  it('clears the sender verification of a workspace whose switch to the organization a new SES key waited for', async () => {
+    await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
+      id: 'd-mail', tenantId: TENANT, domain: 'mail.example.net', verified: true, providerVerified: true, verifiedAt: at, createdAt: at,
+    }));
+    const settings = sesSettings();
+    await createTenantSesSettingsRepository(database.db).upsert(TENANT, settings);
+    const switchAndVerifySender = async (tx: Db) => {
+      const change = await createWorkspaceEmailSourceRepository(tx).change(TENANT, {
+        ...switchToOrganizationBy(`tenant-audit-ses-${isolation}`), expectedSource: 'workspace', expectedOrganizationSecrets: {}, expectedSender: settings,
+      });
+      const verified = await createTenantSesSettingsRepository(tx).upsert(TENANT, { ...settings, identityVerifiedAt: at, broadcastsEnabled: true });
+      return { change: change.status, broadcastsEnabled: verified.broadcastsEnabled };
+    };
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      switchAndVerifySender,
+      () => createOrganizationSecretRepository(db).set('org', {
+        secret: { id: 'org-ses-key', key: 'ses.accessKeyId', ciphertext: 'replaced', iv: 'iv', authTag: 'tag', maskedPreview: '***', updatedAt: at },
+        group: 'email_transport',
+        audit: { ...auditBy('org-owner', 'secret-audit'), kind: 'secret.set' },
+      }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ change: 'changed', broadcastsEnabled: true }, { status: 'set' }]);
+    expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT))
+      .toMatchObject({ identityVerifiedAt: null, broadcastsEnabled: false });
+  });
+
   it('refuses a delivery notification for a topic that a sender settings change it waited for replaced', async () => {
     const settings = sesSettings({ snsTopicArn: 'topic-a' });
     await createTenantSesSettingsRepository(database.db).upsert(TENANT, settings);
@@ -525,6 +588,203 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     expect(second).toBe('blocked');
     expect(results).toMatchObject([{ snsTopicArn: 'topic-b' }, { ok: false, error: { code: 'forbidden' } }]);
     expect(await database.db.select({ messageId: marketingSnsInbox.snsMessageId }).from(marketingSnsInbox)).toEqual([{ messageId: 'first' }]);
+  });
+});
+
+describe.each(['read committed', 'repeatable read'])('concurrent organization writes, threshold decisions and coupon claims with %s as the session default', (isolation) => {
+  const at = '2026-11-01T09:00:00.000Z';
+  let pool: pg.Pool;
+  let db: Db;
+
+  beforeAll(() => {
+    pool = new pg.Pool({
+      connectionString: database.url,
+      options: `-c default_transaction_isolation=${isolation.replace(' ', '\\ ')}`,
+    });
+    db = drizzle(pool, { schema });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  beforeEach(insertOrganizationWithWorkspace);
+
+  const insertVerifiedUser = (id: string) => database.db.insert(user)
+    .values({ id, email: `${id}@example.org`, name: id, emailVerified: true }).onConflictDoNothing();
+
+  const insertSecondOwner = async () => {
+    await insertVerifiedUser('org-partner');
+    await database.db.insert(organizationMembers).values({
+      id: 'org-partner-member', organizationId: 'org', userId: 'org-partner', role: 'owner', createdAt: at, createdByUserId: 'org-owner',
+    });
+  };
+
+  const removeMember = (target: Db, actorUserId: string, userId: string) => createOrganizationMemberRepository(target).remove('org', {
+    actorUserId, userId, audit: { ...auditBy(actorUserId, `remove-${userId}`), kind: 'member.removed' },
+  });
+
+  const storedMembers = () => database.db.select({ userId: organizationMembers.userId, role: organizationMembers.role })
+    .from(organizationMembers).orderBy(organizationMembers.userId);
+
+  const shippingSender = {
+    name: 'Warehouse', company: null, email: 'dispatch@example.org', phone: '500000000',
+    street: 'Example Road', buildingNumber: '1', city: 'Example City', postCode: '00-001',
+  };
+
+  const insertOrganizationShipping = async () => {
+    await database.db.update(organizations).set({ shipxEnvironment: 'sandbox', shipxSender: shippingSender }).where(eq(organizations.id, 'org'));
+    await database.db.insert(organizationSecrets).values([
+      { id: 'org-shipx-id', organizationId: 'org', key: 'shipx.sandbox.organizationId', ciphertext: '1234', iv: 'iv', authTag: 'tag', maskedPreview: '***', updatedAt: at },
+      { id: 'org-shipx-token', organizationId: 'org', key: 'shipx.sandbox.token', ciphertext: 'token', iv: 'iv', authTag: 'tag', maskedPreview: '***', updatedAt: at },
+    ]);
+  };
+
+  const switchShippingToOrganization = (operation: string) => (target: Db) =>
+    createWorkspaceShippingSourceRepository(target, { decrypt: ({ ciphertext }) => ok(ciphertext) })
+      .change(TENANT, switchToOrganizationBy(`tenant-audit-${operation}-${isolation}`));
+
+  const insertBuyer = async () => {
+    await insertVerifiedUser('shop-buyer');
+    await database.db.insert(members).values({
+      id: 'member', tenantId: TENANT, userId: 'shop-buyer', email: 'shop-buyer@example.org', displayName: 'Buyer', createdAt: at,
+    });
+    await database.db.insert(products).values({
+      id: 'product', tenantId: TENANT, type: 'course', description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: at,
+    });
+  };
+
+  const paidOrder = (id: string, overrides: Partial<Order> = {}) => orderSchema.parse({
+    id, tenantId: TENANT, memberId: 'member', productId: 'product', priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
+    provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: at, paidAt: at, mode: 'live', ...overrides,
+  });
+
+  it('keeps the last owner when two owners remove themselves at the same time', async () => {
+    await insertSecondOwner();
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => removeMember(tx, 'org-owner', 'org-owner'),
+      () => removeMember(db, 'org-partner', 'org-partner'),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ status: 'removed' }, { status: 'last_owner' }]);
+    expect(await storedMembers()).toEqual([{ userId: 'org-partner', role: 'owner' }]);
+  });
+
+  it('keeps the last owner when two owners give up the owner role at the same time', async () => {
+    await insertSecondOwner();
+    const stepDown = (target: Db, userId: string) => createOrganizationMemberRepository(target).changeRole('org', {
+      actorUserId: userId, userId, role: 'admin', audit: { ...auditBy(userId, `step-down-${userId}`), kind: 'member.role_changed' },
+    });
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => stepDown(tx, 'org-owner'), () => stepDown(db, 'org-partner'));
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ status: 'changed' }, { status: 'last_owner' }]);
+    expect(await storedMembers()).toEqual([{ userId: 'org-owner', role: 'admin' }, { userId: 'org-partner', role: 'owner' }]);
+  });
+
+  it('refuses a new member from an owner whose removal the addition waited for', async () => {
+    await insertSecondOwner();
+    await insertVerifiedUser('org-candidate');
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => removeMember(tx, 'org-owner', 'org-partner'),
+      () => createOrganizationMemberRepository(db).addAccount('org', {
+        actorUserId: 'org-partner',
+        member: { id: 'org-candidate-member', userId: 'org-candidate', role: 'admin', createdAt: at, createdByUserId: 'org-partner' },
+        audit: { ...auditBy('org-partner', 'add-candidate'), kind: 'member.added' },
+      }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ status: 'removed' }, { status: 'organization_owner_required' }]);
+    expect(await storedMembers()).toEqual([{ userId: 'org-owner', role: 'owner' }]);
+  });
+
+  it('keeps the organization shipping sender when clearing it waits behind a workspace switch to it', async () => {
+    await insertOrganizationShipping();
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      switchShippingToOrganization('sender'),
+      () => createOrganizationRepository(db).updateSettings('org', {
+        update: { shipxSender: null }, updatedAt: at, audit: { ...auditBy('org-owner', 'clear-sender'), kind: 'organization.updated' },
+      }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([{ status: 'changed' }, { status: 'config_inherited' }]);
+    expect(await createOrganizationRepository(database.db).findSettings('org')).toMatchObject({ shipxSender: shippingSender });
+  });
+
+  it('keeps an organization shipping secret when deleting it waits behind a workspace switch to it', async () => {
+    await insertOrganizationShipping();
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      switchShippingToOrganization('secret'),
+      () => createOrganizationSecretRepository(db).delete('org', {
+        key: 'shipx.sandbox.token', group: 'shipping_carrier', audit: { ...auditBy('org-owner', 'delete-token'), kind: 'secret.deleted' },
+      }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([{ status: 'changed' }, { status: 'config_inherited' }]);
+    expect((await createOrganizationSecretRepository(database.db).listByOrganization('org')).map((secret) => secret.key))
+      .toEqual(['shipx.sandbox.organizationId', 'shipx.sandbox.token']);
+  });
+
+  it('counts the earlier sale a one-stop-shop threshold decision waited for', async () => {
+    await insertBuyer();
+    await database.db.insert(orders).values([paidOrder('order-1'), paidOrder('order-2')]);
+    const decided = (orderId: string): OrderVatDecision => ({
+      orderId, mode: 'live', status: 'decided', decidedAt: at, taxYear: 2026, taxPointDate: '2026-11-01', buyerCountry: 'DE', deliveryCountry: null,
+      currency: 'EUR', exchangeRate: null, lines: [], thresholdNetPlnCents: 1_000_000, thresholdExceeded: false, destinationTaxation: false,
+      settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true }, sellerVatExempt: false, pendingReason: null,
+      vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
+      evidence: [], flags: [], manualReasons: [], legalBasis: [],
+    });
+    const salesCountedFor = async (target: Db, orderId: string) => {
+      const counted: number[] = [];
+      await createOrderVatDecisionRepository(target).decide(TENANT, { orderId, mode: 'live', taxYear: 2026, taxPointDate: '2026-11-01' }, ({ totals }) => {
+        counted.push(totals.currentYearNetPlnCents);
+        return ok(decided(orderId));
+      });
+      return counted;
+    };
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => salesCountedFor(tx, 'order-1'), () => salesCountedFor(db, 'order-2'));
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([[0], [1_000_000]]);
+  });
+
+  it('refuses the coupon claim that waits behind the claim of the last use', async () => {
+    await insertBuyer();
+    await database.db.insert(coupons).values({
+      id: 'coupon', tenantId: TENANT, code: 'ONCE', kind: 'amount', value: 500, currency: 'EUR', scope: { kind: 'all' }, appliesTo: 'one_time',
+      recurringDuration: 'first_invoice', maxRedemptions: 1, maxRedemptionsPerMember: null, startsAt: null, endsAt: null, status: 'active',
+      partnerLabel: null, stripeCouponId: null, stripePromotionCodeId: null, createdAt: at,
+    });
+    const claim = (target: Db, orderId: string) => createCouponRedemptionRepository(target).createOrderAndClaim(TENANT, {
+      order: paidOrder(orderId, { couponId: 'coupon', discountCents: 500 }),
+      redemption: {
+        id: `redemption-${orderId}`, tenantId: TENANT, couponId: 'coupon', orderId, memberId: 'member', email: 'shop-buyer@example.org', discountCents: 500, createdAt: at,
+      },
+      event: { id: `redeemed-${orderId}`, tenantId: TENANT, redemptionId: `redemption-${orderId}`, couponId: 'coupon', orderId, type: 'redeemed', occurredAt: at },
+      maxRedemptions: 1,
+      maxRedemptionsPerMember: null,
+    });
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => claim(tx, 'order-1'), () => claim(db, 'order-2'));
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([true, false]);
+    expect(await database.db.select({ orderId: couponRedemptions.orderId }).from(couponRedemptions)).toEqual([{ orderId: 'order-1' }]);
   });
 });
 

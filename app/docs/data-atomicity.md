@@ -203,6 +203,30 @@ transaction's level.
   first, inserts the row of the workspace slot when it is missing, hands the
   connection in effect to the caller's check and then changes only the map of
   that row. An inserted row stays when the check refuses the change.
+  `OrganizationFurgonetkaSettingsStore.change` locks the organization row with
+  `FOR NO KEY UPDATE`, also at an explicit `READ COMMITTED`, before it reads
+  whether a workspace inherits the connection, so a source switch it waited for
+  is visible to it. It commits the organization connection, its credentials,
+  its authorization state and the organization audit event together.
+- Organization members: `OrganizationMemberRepository.addAccount`,
+  `OrganizationMemberRepository.changeRole` and
+  `OrganizationMemberRepository.remove` lock the organization row with
+  `FOR NO KEY UPDATE` and then read the list of owners. The caller must be on
+  that list, and the last owner can be neither removed nor given another role.
+  They run at an explicit `READ COMMITTED`, so when the only two owners remove
+  themselves at the same time, the second one reads a list with one owner and
+  is refused. Each commits the member row and the organization audit event
+  together.
+- Organization settings and secrets: `OrganizationRepository.updateSettings`,
+  `OrganizationSecretRepository.set` and
+  `OrganizationSecretRepository.delete` lock the organization row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read which
+  workspaces inherit the organization's configuration, so a source switch they
+  waited for is visible to them. Clearing the shipping sender and deleting a
+  secret are refused while a workspace inherits that configuration. Setting or
+  deleting an Amazon SES key clears the sender verification and turns off
+  broadcasts in the workspaces that inherit the e-mail configuration. Each
+  commits its change and the organization audit event together.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -234,6 +258,17 @@ transaction's level.
   staff `CouponManagementRepository.archive` bound to that transaction, whose
   own transaction becomes a savepoint of it. Either way the coupon write, its
   coupon event and the proposal decision commit together.
+  `createOrderAndClaim` locks the coupon row with `FOR UPDATE` before it counts
+  the redemptions. Called outside another transaction, it runs at an explicit
+  `READ COMMITTED`, so the count includes the claim it waited for. The Stripe
+  webhook handler calls it inside the payment transaction, where it is a
+  savepoint and keeps the level of that transaction.
+- One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
+  row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
+  mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored
+  decision and the threshold totals. It runs at an explicit `READ COMMITTED`,
+  so the totals include the sale of a decision it waited for. The decision row
+  commits in the same transaction.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
@@ -451,6 +486,7 @@ These transactions take it:
   workspaces' erasure locks; erasure there locks its member row before the
   account row, and this matching member-then-account order is what prevents a
   deadlock between the two.
+- Staff member creation: `MemberCreationTransaction.run`.
 - Staff e-mail change and access transfer:
   `MemberEmailReassignmentTransaction.run`, before it reads or locks a
   member. It locks member rows before any account row it share-locks, the
@@ -461,13 +497,17 @@ These transactions take it:
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
 - Payments and orders: `PaymentTransactionPort.run` when the caller passes a
-  tenant, order shipment with a buyer address, and refund job writes that
-  queue a buyer notice or staff alerts.
+  tenant, order shipment with a buyer address, refund job writes that queue a
+  buyer notice or staff alerts, and
+  `FreeCheckoutFulfilmentRepository.open`.
+- Buyer conversations: `scrubErasedBuyerConversations`, in a dry run and in
+  apply mode.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
 - Marketing: delivery transactions, signup form transactions, imports that
   write suppressions, suppression `record`, `purgeStalePending`, the
-  marketing-consent batches of the consent evidence purge, and the send
-  ownership backfill in apply mode.
+  marketing-consent batches of the consent evidence purge, the send
+  ownership backfill in apply mode, and the operator's `markNotSent` and
+  `retryUncertain` on uncertain sends.
 
 Each of these transactions takes the lock before any other lock it takes
 itself, with two exceptions: `PaymentTransactionPort.run` takes the workspace

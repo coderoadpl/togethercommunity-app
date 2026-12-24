@@ -2144,7 +2144,7 @@ describe('surface origins after domain changes', () => {
   });
 
   it('moves main to the next alias and refreshes the shared resolver after removal', async () => {
-    const { deps, surfaceStore } = harness({
+    const { deps, surfaceStore, surfaceEvents } = harness({
       rows: [
         tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example', verified: true, verifiedAt: '2026-01-01T00:00:00.000Z' }),
         tenantDomainFixture({ id: 'd-2', tenantId: 't-acme', domain: 'pay.acme.example', verified: true, verifiedAt: '2026-02-01T00:00:00.000Z' }),
@@ -2157,6 +2157,7 @@ describe('surface origins after domain changes', () => {
     expect(await removeTenantDomain(ctx, { domain: 'course.acme.example' }, deps)).toMatchObject({ ok: true });
 
     expect(surfaceStore.get('t-acme')).toEqual([{ role: 'checkout', domainId: 'd-2' }, { role: 'main', domainId: 'd-3' }]);
+    expect(surfaceEvents).toMatchObject([{ role: 'main', previousDomainId: 'd-1', newDomainId: 'd-3', actorUserId: ctx.identity.userId }]);
     expect(await resolveSurfaceOrigin(acme, 'studio', deps.surfaceOrigins)).toBe('https://alias.acme.example');
     expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe('https://pay.acme.example');
   });

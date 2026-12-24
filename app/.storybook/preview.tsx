@@ -30,10 +30,16 @@ import '@fontsource/space-grotesk/latin-600.css';
 import '@fontsource/space-grotesk/latin-700.css';
 import type { Decorator, Preview } from '@storybook/react-vite';
 import { CssBaseline, GlobalStyles, ThemeProvider } from '@mui/material';
+import { addons } from 'storybook/preview-api';
+import { configure } from 'storybook/test';
 
 import { preloadMarkdownEditor } from '../apps/web/src/components/ui/MarkdownEditor.js';
 import { LanguageProvider, preloadDictionaries } from '../apps/web/src/i18n/index.js';
 import { createThemeForMode, MODES, type ThemeMode } from '../apps/web/src/theme.js';
+import { recordStoryPlayOutcome, storyInteractionWaitMs } from './story-play.js';
+
+configure({ asyncUtilTimeout: storyInteractionWaitMs });
+recordStoryPlayOutcome(addons.getChannel(), document.documentElement.dataset);
 
 const isThemeMode = (value: unknown): value is ThemeMode =>
   MODES.some((option) => option.id === value);

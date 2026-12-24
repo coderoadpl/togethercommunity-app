@@ -1,4 +1,7 @@
+import { stripVTControlCharacters } from 'node:util';
+import type { Page } from 'playwright-core';
 import { z } from 'zod';
+import { storyInteractionWaitMs, storyPlayOutcomeSchema } from '../.storybook/story-play.js';
 
 const fixtureDiagnosticsSchema = z.array(z.string());
 const missingCallPrefix = 'Missing fixture call ';
@@ -57,4 +60,21 @@ export const captureDiagnosticFields = ({
     failsGate: logParts.length > 0,
     logSuffix: logParts.map((part) => `; ${part}`).join(''),
   };
+};
+
+const storyFinishLimitMs = 2 * storyInteractionWaitMs;
+const playErrorLogLength = 500;
+
+const playErrorSummary = (message: string): string => {
+  const [reason = ''] = stripVTControlCharacters(message).split('Ignored nodes:');
+  return reason.replace(/\s+/gu, ' ').trim().slice(0, playErrorLogLength);
+};
+
+export const requireSuccessfulPlay = async (page: Pick<Page, 'waitForFunction'>, storyId: string): Promise<void> => {
+  const recorded = await page
+    .waitForFunction(() => document.documentElement.dataset['storyPlay'], undefined, { timeout: storyFinishLimitMs })
+    .then((handle) => handle.jsonValue())
+    .catch((error: unknown) => { throw new Error(`Story ${storyId} did not finish rendering and playing: ${String(error)}`, { cause: error }); });
+  const outcome = storyPlayOutcomeSchema.parse(readJson(z.string().parse(recorded)));
+  if (outcome.status === 'failed') throw new Error(`Story ${storyId} play function failed: ${outcome.name}: ${playErrorSummary(outcome.message)}`);
 };

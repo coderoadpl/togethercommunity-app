@@ -126,7 +126,17 @@ segment (`/panel/%252E%252E/x`), answers `404` on every host. A run of escapes
 that is not valid UTF-8, such as `%FF`, keeps its escapes above `%7F` as written
 while the rest of the path is still decoded, so `/%70anel/%FF` belongs to
 Studio. A document on a host that does not serve it is redirected only to an origin resolved from the workspace's own
-surface assignments, with the request path appended to that origin. These
+surface assignments, with the request path appended to that origin. While the latest scheduled check of
+the Studio override host failed, the platform subdomain
+[serves Studio itself](custom-domains.md#recover-studio-when-its-address-breaks)
+instead of redirecting, or instead of the `404` it answers as a public host when
+the Member area has its own domain too; sign-in, sessions and capabilities there are the ones the
+platform subdomain always has, no other host changes what it serves, and the
+check never changes a domain's verified state. During such a failure the anonymous
+surface map of the platform subdomain lists `studio` among its surfaces, but
+still leaves the Studio address out if it does so while Studio is reachable.
+Studio reads the failing address from the surface assignments,
+`GET /api/tenant/surfaces`, which require `tenant:domain:read`. These
 redirects and `404` answers carry `Cache-Control: no-store`. API routes are
 outside this rule.
 
@@ -833,6 +843,29 @@ document navigation. See [the inline payment form](payments.md#inline-payment-fo
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
+
+Storefront documents — the shop pages, the storefront not-found page and
+`/brand.css` that the server renders while the [built-in
+storefront](shop.md#built-in-storefront) is on — replace the whole policy
+instead of extending it:
+`default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
+The `/offer/<slug>` redirect (302) to the Checkout origin that a Storefront host
+without Checkout answers with carries the same policy.
+No third-party source of any kind is listed, no `data:` or `https:` scheme is
+allowed, and the only address outside the document's own origin is the
+workspace's Checkout origin as a form target. The pages carry no script, no
+inline style attribute and no event handler; their only inline stylesheet
+carries the request nonce. The storefront responses never set a cookie, also when the
+request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped; logo
+and favicon addresses are kept only when they are paths on the request host:
+the host name must match without regard to letter case and the port must be the
+same, where a missing port counts as 443 for the request host and an `https:`
+address and as 80 for an `http:` address;
+legal, support and social links are kept only with an `http:` or `https:`
+scheme and are rendered as plain links; and the accent colours in
+`/brand.css` pass the same `#rrggbb` validation as the settings, falling back
+to the default accent otherwise. The checkout document policies above are
+unchanged.
 
 The platform never loads tenant-authored scripts: checkout analytics is limited
 to Google's GA4 `gtag.js` and Meta's `fbevents.js` libraries for tenant-configured

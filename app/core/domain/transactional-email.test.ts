@@ -1425,7 +1425,7 @@ describe('purchase confirmation structure', () => {
     expect(`${message.html}${message.text}`).not.toMatch(/account is ready|Hello!/);
 
     const pl = render('pl');
-    expect(pl.subject).toBe('Potwierdzenie zakupu — Workspace (#3F2A9C1E)');
+    expect(pl.subject).toBe(transactionalEmailMessagesPl.purchase.subject('#3F2A9C1E', 'Workspace'));
     expect(pl.html.startsWith(`<h1>${transactionalEmailMessagesPl.purchase.heading}</h1><p>${transactionalEmailMessagesPl.purchase.paymentReceived('#3F2A9C1E', 'Workspace')} ${transactionalEmailMessagesPl.purchase.nextSteps.physical} ${transactionalEmailMessagesPl.purchase.nextSteps.course}</p>`)).toBe(true);
     expect(pl.text.startsWith(`${transactionalEmailMessagesPl.purchase.heading}\n\n`)).toBe(true);
   });

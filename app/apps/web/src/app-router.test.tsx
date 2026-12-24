@@ -3,7 +3,7 @@ import { act, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from '#core/domain/surface-domain.js';
-import { decideSurfacePath, surfacePathOwner, type StorefrontMode } from '#core/domain/surface-path.js';
+import { decideSurfacePath, surfacePathOwner, type EffectiveStorefrontMode } from '#core/domain/surface-path.js';
 
 import { createAppRouter } from './app-router.js';
 import { EVERY_SURFACE, HostSurfacesContext, type HostSurfaces } from './host-surfaces.js';
@@ -25,7 +25,7 @@ const documentPath = (fullPath: string): string =>
 const routedPaths = (surfaces: HostSurfaces): string[] =>
   [...new Set(Object.values(createAppRouter(surfaces).routesByPath).map((route) => documentPath(route.fullPath)))].sort();
 
-const tableKeepsOnHost = (surfaces: readonly SurfaceKey[], path: string, storefrontMode: StorefrontMode): boolean => {
+const tableKeepsOnHost = (surfaces: readonly SurfaceKey[], path: string, storefrontMode: EffectiveStorefrontMode): boolean => {
   const decision = decideSurfacePath({ path, surfaces, storefrontMode });
   return decision.kind === 'serve' || decision.kind === 'home' || (decision.kind === 'redirect' && surfaces.includes(decision.surface));
 };

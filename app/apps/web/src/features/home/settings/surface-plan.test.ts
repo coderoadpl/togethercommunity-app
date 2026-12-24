@@ -33,6 +33,8 @@ const catalog = surfaceCatalog({
   customDomains: [domainEntry('learn.example.com'), domainEntry('shop.example.net'), domainEntry('new.example.org', 'pending-dns')],
 });
 
+const recoveringCatalog = { ...catalog, unreachableStudio: 'learn.example.com' };
+
 const inherit: SurfaceDraft = { main: null, studio: null, member: null, storefront: null, checkout: null };
 
 const furgonetka = (overrides: Partial<FurgonetkaSettingsView['slots']['production']> = {}): FurgonetkaSettingsView => ({
@@ -188,6 +190,28 @@ describe('served surfaces', () => {
   it('treats a verified domain without an assignment as an alias of the main host', () => {
     expect(servedSurfaces({ ...inherit, studio: 'learn.example.com' }, catalog, 'shop.example.net'))
       .toEqual(['member', 'storefront', 'checkout']);
+  });
+});
+
+describe('Studio recovery', () => {
+  const saved = { ...inherit, studio: 'learn.example.com' };
+
+  it('reads the unreachable Studio host from its published origin', () => {
+    const routing = { tenantHost: 'acme.together.test', storageCorsOrigins: [], customDomains: [domainEntry('learn.example.com')] };
+    expect(surfaceCatalog(routing, 'https://learn.example.com').unreachableStudio).toBe('learn.example.com');
+    expect(surfaceCatalog(routing).unreachableStudio).toBeNull();
+  });
+
+  it('keeps Studio on the platform host while the unreachable domain stays assigned', () => {
+    expect(servedSurfaces(saved, catalog, 'acme.together.test')).not.toContain('studio');
+    expect(servedSurfaces(saved, recoveringCatalog, 'acme.together.test')).toEqual(['studio', 'member', 'storefront', 'checkout']);
+    expect(servedSurfaces(saved, recoveringCatalog, 'shop.example.net')).not.toContain('studio');
+    expect(studioDestination(saved, recoveringCatalog, 'acme.together.test')).toBeNull();
+  });
+
+  it('names the new Studio address once another domain is chosen', () => {
+    expect(studioDestination({ ...inherit, studio: 'shop.example.net' }, recoveringCatalog, 'acme.together.test'))
+      .toBe('https://shop.example.net');
   });
 });
 

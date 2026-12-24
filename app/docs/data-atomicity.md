@@ -338,6 +338,19 @@ return to the queue after their lease expires. Invoice issuance remains
 idempotent by order, so a worker crash after issuance but before job completion
 is safe to retry.
 
+Every claim of a `ksef_submission_jobs` row adds one to its `attempts`, and no
+other write changes that column, so the count identifies the claim.
+`KsefSubmissionJobRepository.reschedule` and
+`KsefSubmissionJobRepository.complete` are single `UPDATE` statements that match
+the row only while it is `running` with the `attempts` value of the caller's
+claim. They return `false` and change nothing after the claim has ended: when
+its first `reschedule` or `complete` succeeded, or when a later `claimDue`
+returned the row to the queue because `locked_at` was more than 15 minutes old.
+The dispatcher does not count a refused job as processed, does not return its
+error and goes on to the next due job. The condition protects the job row only:
+it does not stop provider calls that the earlier worker has already started,
+and its invoice checkpoints are guarded by the invoice's own KSeF `version`.
+
 ## Data conventions
 
 Lifecycle records use a current projection plus append-only events. Projection

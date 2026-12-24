@@ -1,7 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { ok, err, validation } from '#core/domain/index.js';
+import { ok, err, integrationUnavailable, validation } from '#core/domain/index.js';
+import type { KsefSubmissionJob } from '#core/server/index.js';
+import { dispatchKsefJob, type DispatchKsefJobDeps } from '#core/server/usecases/dispatch-ksef-job.js';
 import { requestInvoice, sendInvoice, type InvoiceDeps } from '#core/server/usecases/invoices.js';
 import { createContentHash } from '../crypto/content-hash.js';
 import { createKsefCredentialResolver } from '../crypto/ksef-credential-resolver.js';
@@ -11,7 +13,7 @@ import { createInvoiceRepository } from './invoice-repositories.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import { fiscalArtifacts, invoiceEvents, ksefInvoiceSeries, ksefNumberAllocations, ksefNumberSequences } from './schema.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { Db } from './client.js';
 import * as schema from './schema.js';
@@ -449,5 +451,199 @@ describe('controlled KSeF send persistence', () => {
     expect(await deps.invoices.findCurrentByOrder('tenant-ksef', orderId)).toEqual(held.ok ? held.value : null);
     expect(await db.select().from(ksefNumberSequences).orderBy(ksefNumberSequences.id)).toEqual(before);
     expect(await db.select().from(ksefNumberAllocations).where(eq(ksefNumberAllocations.orderId, orderId))).toEqual([]);
+  });
+});
+
+const signal = () => {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((settle) => { resolve = settle; });
+  return { promise, resolve: () => resolve() };
+};
+
+describe('KSeF submission job claims after a lost lease', () => {
+  const later = (minutes: number): string => new Date(Date.parse(now) + minutes * 60_000).toISOString();
+
+  const storedJob = async (id: string) =>
+    (await db.select().from(ksefSubmissionJobs).where(eq(ksefSubmissionJobs.id, id)))[0];
+
+  const claim = async (at = now): Promise<KsefSubmissionJob> => {
+    const claimed = await createKsefSubmissionJobRepository(db).claimDue(at);
+    if (claimed === null) throw new Error('Expected a due KSeF job');
+    return claimed;
+  };
+
+  const expireLease = async (id: string): Promise<void> => {
+    await db.update(ksefSubmissionJobs).set({ lockedAt: later(-16) }).where(eq(ksefSubmissionJobs.id, id));
+  };
+
+  const claimTakenOver = async () => {
+    const lost = await claim();
+    await expireLease(lost.id);
+    const current = await claim();
+    expect(current).toMatchObject({ id: lost.id, status: 'running', attempts: lost.attempts + 1, lockedAt: lost.lockedAt });
+    return { lost, current };
+  };
+
+  beforeEach(async () => {
+    await db.delete(ksefSubmissionJobs);
+    await db.insert(orders).values([1, 2, 3].map((sequence) => ({
+      id: `order-lease-${String(sequence)}`, tenantId: 'tenant-ksef', memberId: 'member-ksef', productId: 'product-ksef',
+      kind: 'one_time' as const, status: 'paid' as const, amountCents: 7900, currency: 'PLN',
+      provider: 'simulated' as const, createdAt: now,
+    }))).onConflictDoNothing();
+  });
+
+  const queueTwoJobs = async (): Promise<void> => {
+    const sequences = [1, 2];
+    await db.insert(invoices).values(sequences.map((sequence) => ({
+      id: `invoice-lease-${String(sequence)}`, tenantId: 'tenant-ksef', orderId: `order-lease-${String(sequence)}`,
+      status: 'queued' as const, provider: 'ksef', createdAt: now,
+    }))).onConflictDoNothing();
+    await db.insert(ksefSubmissionJobs).values(sequences.map((sequence) => ({
+      id: `job-lease-${String(sequence)}`, tenantId: 'tenant-ksef', invoiceId: `invoice-lease-${String(sequence)}`,
+      status: 'queued' as const, nextAttemptAt: now, createdAt: later(sequence),
+    })));
+  };
+
+  it('keeps a running claim when the previous claim reschedules the job', async () => {
+    await queueTwoJobs();
+    const repository = createKsefSubmissionJobRepository(db);
+    const { lost, current } = await claimTakenOver();
+
+    const written = await repository.reschedule('tenant-ksef', lost.id, lost, { nextAttemptAt: now, error: 'lost claim' });
+
+    expect(await storedJob(lost.id)).toEqual(current);
+    expect(await repository.claimDue(now)).toBeNull();
+    expect(written).toBe(false);
+  });
+
+  it('keeps a running claim, and the workspace serialized, when the previous claim completes the job', async () => {
+    await queueTwoJobs();
+    const repository = createKsefSubmissionJobRepository(db);
+    const { lost, current } = await claimTakenOver();
+
+    const written = await repository.complete('tenant-ksef', lost.id, lost);
+
+    expect(await storedJob(lost.id)).toEqual(current);
+    expect(await repository.claimDue(now)).toBeNull();
+    expect(written).toBe(false);
+  });
+
+  it('keeps the retry time and error of the later claim when the previous claim reschedules the job', async () => {
+    await queueTwoJobs();
+    const repository = createKsefSubmissionJobRepository(db);
+    const { lost, current } = await claimTakenOver();
+    await repository.reschedule('tenant-ksef', current.id, current, { nextAttemptAt: later(60), error: 'retry in an hour' });
+
+    const written = await repository.reschedule('tenant-ksef', lost.id, lost, { nextAttemptAt: now, error: 'lost claim' });
+
+    expect(await storedJob(lost.id)).toMatchObject({ status: 'queued', nextAttemptAt: later(60), lastError: 'retry in an hour' });
+    expect(written).toBe(false);
+  });
+
+  it('does not requeue a job that the later claim completed', async () => {
+    await queueTwoJobs();
+    const repository = createKsefSubmissionJobRepository(db);
+    const { lost, current } = await claimTakenOver();
+    await repository.complete('tenant-ksef', current.id, current);
+
+    const written = await repository.reschedule('tenant-ksef', lost.id, lost, { nextAttemptAt: now, error: 'lost claim' });
+
+    expect(await storedJob(lost.id)).toMatchObject({ status: 'completed', lockedAt: null, lastError: null });
+    expect(written).toBe(false);
+  });
+
+  it('ends a claim with its first write', async () => {
+    await queueTwoJobs();
+    const repository = createKsefSubmissionJobRepository(db);
+    const claimed = await claim();
+    const rescheduled = await repository.reschedule('tenant-ksef', claimed.id, claimed, { nextAttemptAt: later(1), error: null });
+
+    const completed = await repository.complete('tenant-ksef', claimed.id, claimed);
+
+    expect(await storedJob(claimed.id)).toMatchObject({ status: 'queued', nextAttemptAt: later(1), lockedAt: null });
+    expect([rescheduled, completed]).toEqual([true, false]);
+  });
+
+  it('submits an invoice once when a worker that lost its lease reports a failure during the submission', async () => {
+    await db.update(tenants).set({ invoicingProvider: 'ksef', ksefSubmissionMode: 'automatic',
+      invoiceVatRatePercent: 23, invoiceSellerName: 'Sample seller', invoiceSellerAddress: 'Sample Street 1' })
+      .where(eq(tenants.id, 'tenant-ksef'));
+    const requested = await requestInvoice(ownerContext, 'order-lease-3', invoiceDeps());
+    if (!requested.ok) throw new Error(requested.error.message);
+    const invoiceId = requested.value.id;
+    let minutes = 0;
+    const submittedBy: string[] = [];
+    const worker = (name: string, client: Partial<DispatchKsefJobDeps['ksef']>): DispatchKsefJobDeps => ({
+      jobs: createKsefSubmissionJobRepository(db),
+      invoices: createInvoiceRepository(db),
+      artifacts: createFiscalArtifactRepository(db),
+      credentials: {
+        resolve: async (tenantId, mode = 'live') =>
+          ok({ tenantId, credentialSlot: mode, token: 'synthetic-token', contextNip: '5555555555' }),
+      },
+      hash: createContentHash(),
+      ids: { nextId: () => crypto.randomUUID() },
+      clock: { nowIso: () => later(minutes) },
+      retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      ksef: {
+        validateCredentials: unexpectedTransport,
+        openSession: async () => ok({ sessionReference: `session-${name}` }),
+        submitInvoice: async () => {
+          submittedBy.push(name);
+          return ok({ invoiceReference: `reference-${name}` });
+        },
+        listSessionInvoices: async () => ok([]),
+        getInvoiceStatus: async () => ok({
+          code: 150, description: 'Processing', details: [], extensions: {},
+          ksefNumber: null, acquisitionAt: null, invoicingAt: null, permanentStorageAt: null,
+        }),
+        downloadUpo: unexpectedTransport,
+        verifyDuplicateOriginal: unexpectedTransport,
+        closeSession: async () => ok(undefined),
+        ...client,
+      },
+    });
+
+    const firstOpening = signal();
+    const firstMayFail = signal();
+    const first = dispatchKsefJob(worker('first', {
+      openSession: async () => {
+        firstOpening.resolve();
+        await firstMayFail.promise;
+        return err(integrationUnavailable('Synthetic session failure'));
+      },
+    }));
+    await firstOpening.promise;
+    const [job] = await db.select().from(ksefSubmissionJobs).where(eq(ksefSubmissionJobs.invoiceId, invoiceId));
+    if (job === undefined) throw new Error('Expected a KSeF job');
+    await expireLease(job.id);
+
+    const secondSubmitting = signal();
+    const secondMayFinish = signal();
+    const second = dispatchKsefJob(worker('second', {
+      submitInvoice: async () => {
+        submittedBy.push('second');
+        secondSubmitting.resolve();
+        await secondMayFinish.promise;
+        return ok({ invoiceReference: 'reference-second' });
+      },
+    }));
+    await secondSubmitting.promise;
+
+    firstMayFail.resolve();
+    const firstResult = await first;
+    for (minutes = 1; minutes <= 5; minutes += 1) await dispatchKsefJob(worker('third', {}));
+    secondMayFinish.resolve();
+    const secondResult = await second;
+
+    expect(submittedBy).toEqual(['second']);
+    expect(firstResult).toEqual(ok({ processed: false, invoiceId: null, processedCount: 0 }));
+    expect(secondResult).toEqual(ok({ processed: true, invoiceId, processedCount: 1 }));
+    expect(await storedJob(job.id)).toMatchObject({ status: 'queued', attempts: 2, lockedAt: null });
+    expect((await createInvoiceRepository(db).findById('tenant-ksef', invoiceId))?.ksef)
+      .toMatchObject({ state: 'processing', sessionReference: 'session-second', invoiceReference: 'reference-second', attempt: 1 });
+    const events = await db.select().from(invoiceEvents).where(eq(invoiceEvents.invoiceId, invoiceId));
+    expect(events.filter((event) => event.type === 'send_started')).toHaveLength(1);
   });
 });

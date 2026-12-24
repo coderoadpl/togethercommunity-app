@@ -193,6 +193,12 @@ state than covers that finished together. The difference was seen only in the
 desktop capture, so that repaint runs from 900 px up. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
+The storefront captures reload every picture of the page from a `data:` URL
+before decoding it. Chrome decodes a lossy WebP to slightly different colours,
+and keeps doing so for that loaded picture, once it has painted the picture
+before its response ended; a repaint or another `decode()` does not change
+that. A `data:` URL is complete before its first paint, so the picture always
+takes the route the goldens show.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.

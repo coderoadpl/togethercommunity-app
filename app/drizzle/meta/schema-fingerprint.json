@@ -1,6 +1,6 @@
 {
-  "hash": "c29265ab4a1e1251032990d014b4f04318a062a004fc55fdc747ea2def4b1cbd",
-  "shortId": "c29265ab4a1e",
+  "hash": "3598d8c02b092bde8d7b2e459ed1bfea860a62ecd548d66a0412b533e750db8f",
+  "shortId": "3598d8c02b09",
   "schema": {
     "constraints": [
       {
@@ -10924,6 +10924,14 @@
             "name": "reply_to",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "run_number",
+            "notNull": false,
+            "type": "integer"
           },
           {
             "default": null,

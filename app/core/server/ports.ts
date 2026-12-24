@@ -2928,6 +2928,11 @@ export interface CampaignRepository {
   list(tenantId: string): Promise<Campaign[]>;
   delete(tenantId: string, campaignId: string): Promise<boolean>;
   update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
+  findRunNumber(tenantId: string, campaignId: string): Promise<number | null>;
+  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void>;
+  releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;
+  releaseStoppedLease(tenantId: string, campaignId: string, workerId: string): Promise<void>;
+  finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean>;
   acquireLease(
     tenantId: string,
     campaignId: string,
@@ -3024,6 +3029,13 @@ export interface TenantSesVerificationExpectation {
   requireOrganizationOwnerUserId?: string;
 }
 
+export type TenantSesQuota = Pick<TenantSesSettings,
+  'quotaRatePerSec' | 'quotaDaily' | 'quotaSentLast24Hours' | 'quotaRefreshedAt' | 'inSandbox'>;
+
+export type TenantSesQuotaExpectation = Omit<TenantSesVerificationExpectation, 'sesStateFingerprint' | 'requireOrganizationOwnerUserId'> & {
+  sesStateFingerprint: string | undefined;
+};
+
 export interface TenantSesSettingsRepository {
   findByTenant(tenantId: string): Promise<TenantSesSettings | null>;
   findByWebhookToken(webhookToken: string): Promise<TenantSesSettings | null>;
@@ -3033,6 +3045,7 @@ export interface TenantSesSettingsRepository {
     settings: TenantSesSettings,
     expected: TenantSesVerificationExpectation,
   ): Promise<TenantSesSettings | null>;
+  updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean>;
 }
 
 export interface SnsWebhookDeliveryRepository {

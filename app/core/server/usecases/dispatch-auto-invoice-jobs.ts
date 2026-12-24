@@ -28,7 +28,7 @@ export const dispatchAutoInvoiceJobs = async (
 ): Promise<Result<DispatchAutoInvoiceJobsResult, AppError>> => {
   let processedCount = 0;
   let orderId: string | null = null;
-  while (processedCount < maxJobsPerDispatch) {
+  for (let claims = 0; claims < maxJobsPerDispatch; claims += 1) {
     const now = deps.clock.nowIso();
     const job = await deps.jobs.claimDue(now);
     if (job === null) break;
@@ -36,22 +36,20 @@ export const dispatchAutoInvoiceJobs = async (
       const order = await deps.orderDetails.findById(job.tenantId, job.orderId);
       if (order === null) throw new Error(`Automatic invoice order ${job.orderId} was not found`);
       const outcome = await issueAutoInvoiceOnPayment(job.tenantId, order, deps);
-      if (outcome.status === 'retry') {
-        await deps.jobs.reschedule(job.tenantId, job.id, {
-          nextAttemptAt: retryAt(now, job.attempts),
-          error: outcome.reason,
-        });
-        processedCount += 1;
-        orderId = job.orderId;
-        continue;
-      }
-      await deps.jobs.complete(job.tenantId, job.id);
+      const claimHeld = outcome.status === 'retry'
+        ? await deps.jobs.reschedule(job.tenantId, job.id, job, {
+            nextAttemptAt: retryAt(now, job.attempts),
+            error: outcome.reason,
+          })
+        : await deps.jobs.complete(job.tenantId, job.id, job);
+      if (!claimHeld) continue;
     } catch (cause) {
       const message = safeErrorMessage(cause);
-      await deps.jobs.reschedule(job.tenantId, job.id, {
+      const claimHeld = await deps.jobs.reschedule(job.tenantId, job.id, job, {
         nextAttemptAt: retryAt(now, job.attempts),
         error: message,
       });
+      if (!claimHeld) continue;
       return err(internal(`Automatic invoice job failed: ${message}`));
     }
     processedCount += 1;

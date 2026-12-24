@@ -204,7 +204,7 @@ describe('durable marketing outbox', () => {
     expect(await retry('2026-09-09T11:00:00.000Z')).toEqual({ ok: true, value: { affected: 2, remaining: 0 } });
     expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution, operatorRetries: marketingOutbox.operatorRetries }).from(marketingOutbox))
       .toEqual([{ status: 'retry', resolution: 'operator_retry', operatorRetries: 1 }, { status: 'retry', resolution: 'operator_retry', operatorRetries: 1 }]);
-    expect(await fixture.db.select({ status: campaigns.status, failed: campaigns.failed, finishedAt: campaigns.finishedAt }).from(campaigns)).toEqual([{ status: 'running', failed: 0, finishedAt: null }]);
+    expect(await fixture.db.select({ status: campaigns.status, failed: campaigns.failed, finishedAt: campaigns.finishedAt, runNumber: campaigns.runNumber }).from(campaigns)).toEqual([{ status: 'running', failed: 0, finishedAt: null, runNumber: 1 }]);
     expect((await fixture.db.select({ status: campaignSends.status }).from(campaignSends)).map((row) => row.status)).toEqual(['pending', 'pending']);
     fixture.setNow('2026-09-09T11:31:00.000Z');
     const again = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'retry', deadlineAt: '2026-09-09T11:31:50.000Z', maxSends: 10 }, { ...fixture.deps, ...ambiguous });

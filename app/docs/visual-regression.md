@@ -15,7 +15,7 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 258 captures in Shadcn, including the contact
+The catalogue currently covers 262 captures in Shadcn, including the contact
 detail screen and KSeF invoice preview at desktop and mobile widths. Shadcn is
 the maintained base theme described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
@@ -193,6 +193,12 @@ state than covers that finished together. The difference was seen only in the
 desktop capture, so that repaint runs from 900 px up. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
+The storefront captures reload every picture of the page from a `data:` URL
+before decoding it. Chrome decodes a lossy WebP to slightly different colours,
+and keeps doing so for that loaded picture, once it has painted the picture
+before its response ended; a repaint or another `decode()` does not change
+that. A `data:` URL is complete before its first paint, so the picture always
+takes the route the goldens show.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.

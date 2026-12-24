@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
-import { currencyParameterSchema } from '#core/domain/index.js';
+import { CART_LINES_PARAM, currencyParameterSchema, parseCartLinesParam } from '#core/domain/index.js';
 import { storefrontSalesLinkPath } from '#core/domain/storefront-discovery.js';
 import { storefrontCheckoutAddress, storefrontQuantity, storefrontQuantityRefusal } from '#core/domain/storefront-product.js';
 import { parseSalesLinkVariantParams, SALES_LINK_VARIANT_PARAM } from '#core/domain/sales-link-variants.js';
@@ -8,6 +8,7 @@ import { storefrontCheckoutUrl } from '#core/domain/storefront-sales-link.js';
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
 import { storefrontProductSlug } from '#core/domain/surface-path.js';
 import {
+  getStorefrontCart,
   getStorefrontCatalogue,
   getStorefrontProduct,
   getStorefrontSalesLink,
@@ -116,7 +117,7 @@ const salesLinkResponse = async (request: StorefrontDocumentRequest, deps: Sales
 };
 
 const productResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
-  const { tenant, url, host, storefront, checkoutOrigin } = request;
+  const { tenant, url, host, storefront, cartOrigin, checkoutOrigin } = request;
   const slug = storefrontProductSlug(url.pathname);
   if (slug === null) return pageResponse(request, { kind: 'not_found' });
   const result = await getStorefrontProduct(tenant, slug, deps);
@@ -127,7 +128,14 @@ const productResponse = async (request: StorefrontDocumentRequest, deps: Storefr
   const buying = url.searchParams.has('buy') && product.maxQuantity > 0;
   const quantityRefusal = buying ? storefrontQuantityRefusal(requested, product.maxQuantity) : null;
   if (buying && quantityRefusal === null) return checkoutRedirect(storefrontCheckoutAddress({ checkoutOrigin, storefrontOrigin: storefront.origin, product, quantity }));
-  return pageResponse(request, { kind: 'product', product, host, quantity, quantityRefusal });
+  return pageResponse(request, { kind: 'product', product, host, cartOrigin, quantity, quantityRefusal });
+};
+
+const cartResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
+  const { tenant, url, storefront, cartOrigin, checkoutOrigin } = request;
+  const lines = parseCartLinesParam(url.searchParams.get(CART_LINES_PARAM)) ?? [];
+  const cart = await getStorefrontCart(tenant, { lines, checkoutOrigin, storefrontOrigin: storefront.origin, cartOrigin, handoffId: randomUUID() }, deps);
+  return cart.ok ? pageResponse(request, { kind: 'cart', cart: cart.value, cartOrigin }) : respond(cart);
 };
 
 export type StorefrontDocumentDeps = StorefrontCatalogueDeps & StorefrontImageDeps & SalesLinkDeps;
@@ -137,6 +145,7 @@ export const storefrontDocumentRenderer = (deps: StorefrontDocumentDeps): Storef
     case 'stylesheet': return stylesheetResponse(request);
     case 'offer_page': return salesLinkResponse(request, deps);
     case 'product': return productResponse(request, deps);
+    case 'cart': return cartResponse(request, deps);
     case 'catalogue': return catalogueResponse(request, deps);
     case 'image': return imageResponse(request, deps);
     case 'storefront': return pageResponse(request, { kind: 'not_found' });

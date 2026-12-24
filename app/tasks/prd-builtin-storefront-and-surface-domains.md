@@ -423,7 +423,8 @@ own, so that Together does not publish a second shop next to mine.
 
 - [ ] The catalogue lists every product of the public offer with cover image, title,
       price (with "from" when variants differ), and a stock state (available, low,
-      sold out).
+      sold out). A cover held in the workspace's file storage is answered from the
+      request host, so the content security policy lists no storage origin.
 - [ ] The page is a complete HTML document rendered by the server; it is readable and
       navigable with scripts disabled.
 - [ ] The language follows the workspace's default language (English or Polish).

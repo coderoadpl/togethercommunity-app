@@ -1,5 +1,5 @@
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
-import { getStorefrontCatalogue, type StorefrontCatalogueDeps } from '#core/server/index.js';
+import { getStorefrontCatalogue, readStorefrontImage, type StorefrontCatalogueDeps, type StorefrontImageDeps } from '#core/server/index.js';
 
 import { respond } from './respond.js';
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
@@ -25,6 +25,22 @@ const stylesheetResponse = (request: StorefrontDocumentRequest): Response =>
     },
   });
 
+const imageResponse = async (request: StorefrontDocumentRequest, deps: StorefrontImageDeps): Promise<Response> => {
+  const { tenant, settings, host } = request;
+  const image = await readStorefrontImage({ tenant, settings, host, pathname: request.url.pathname }, deps);
+  if (!image.ok) return image.error.code === 'not_found' ? pageResponse(request, { kind: 'not_found' }) : respond(image);
+  return new Response(new Uint8Array(image.value.bytes), {
+    status: 200,
+    headers: {
+      'content-type': image.value.contentType,
+      'content-length': String(image.value.bytes.byteLength),
+      'cache-control': 'public, max-age=60',
+      vary: 'Host, x-tenant',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+};
+
 const checkoutRedirect = (request: StorefrontDocumentRequest): Response => new Response(null, {
   status: 302,
   headers: { location: `${request.checkoutOrigin}${request.url.pathname}${request.url.search}`, 'cache-control': 'no-store' },
@@ -38,11 +54,12 @@ const catalogueResponse = async (request: StorefrontDocumentRequest, deps: Store
   });
 };
 
-export const storefrontDocumentRenderer = (deps: StorefrontCatalogueDeps): StorefrontDocumentRenderer => async (request) => {
+export const storefrontDocumentRenderer = (deps: StorefrontImageDeps): StorefrontDocumentRenderer => async (request) => {
   switch (request.document) {
     case 'stylesheet': return stylesheetResponse(request);
     case 'offer_page': return checkoutRedirect(request);
     case 'catalogue': return catalogueResponse(request, deps);
+    case 'image': return imageResponse(request, deps);
     case 'storefront': return pageResponse(request, { kind: 'not_found' });
   }
 };

@@ -1085,7 +1085,7 @@ const assertAnonymousOnPublicHost = async (
 
 const assertStorefrontShell = async (
   connectUrl: string,
-  input: { host: string; checkoutOrigin: string; cookiePair: string },
+  input: { host: string; storefrontOrigin: string; checkoutOrigin: string; cookiePair: string },
 ): Promise<void> => {
   const origin = `http://${input.host}`;
   const shell = await requestWithHost(connectUrl, '/', input.host, { headers: { cookie: input.cookiePair } });
@@ -1094,7 +1094,7 @@ const assertStorefrontShell = async (
   assert(shell.body.includes('data-testid="storefront-catalogue-list"'), `the shop shell did not render the catalogue page: ${shell.body}`);
   assert(shell.body.includes(`<h2 class="product-title">${SMOKE_TENANT_COURSE_TITLE}</h2>`), `the catalogue did not list the fixture product: ${shell.body}`);
   const shopPath = await requestWithHost(connectUrl, '/shop?utm_source=e2e', input.host);
-  assert(shopPath.status === 302 && shopPath.headers.location === '/?utm_source=e2e', `/shop did not redirect to the catalogue at / (HTTP ${shopPath.status}, ${String(shopPath.headers.location)})`);
+  assert(shopPath.status === 302 && shopPath.headers.location === `${input.storefrontOrigin}/?utm_source=e2e`, `/shop did not redirect to the catalogue at / (HTTP ${shopPath.status}, ${String(shopPath.headers.location)})`);
   assert(!/<script/i.test(shell.body), 'the shop shell contained a script');
   assert(setCookieValues(shell.headers).length === 0, 'the shop shell set a cookie');
   const policy = String(shell.headers['content-security-policy']).replace(/'nonce-[^']+'/g, "'nonce'");
@@ -1291,6 +1291,7 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     console.log('custom-domain-e2e: a Studio session is anonymous and account routes answer 404 on the Storefront and Checkout hosts OK');
     await assertStorefrontShell(input.connectUrl, {
       host: `${SURFACE_HOSTS.storefront}:${input.port}`,
+      storefrontOrigin: `https://${SURFACE_HOSTS.storefront}`,
       checkoutOrigin: `https://${SURFACE_HOSTS.checkout}`,
       cookiePair,
     });

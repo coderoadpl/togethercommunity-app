@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { publicOfferOutputSchema } from '#core/contract/index.js';
-import { tenantSettingsSchema, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
+import { err, integrationNotConfigured, tenantSettingsSchema, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
-import type { StorefrontCatalogueDeps } from '#core/server/index.js';
+import type { StorefrontImageDeps } from '#core/server/index.js';
+import { createObjectStorageFake, fakeStorageSecrets, type FakeObjectStorage } from '#core/server/testing/object-storage-fake.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontDocumentRenderer } from './storefront-documents.js';
@@ -33,12 +34,14 @@ const poster: Product = {
   priceCents: 4900, currency: 'EUR', visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
   published: true, accessItems: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
 };
-const offerDeps = (products: Product[]): StorefrontCatalogueDeps => ({
+const offerDeps = (products: Product[], files: FakeObjectStorage = createObjectStorageFake()): StorefrontImageDeps => ({
   courses: { list: async () => [] },
   lessons: { listPreviews: async () => [] },
   products: { listPublishedByTenant: vi.fn(async (tenantId: string) => products.filter((candidate) => candidate.tenantId === tenantId)) },
   prices: { listActiveByProducts: async () => [] },
   tenants: { findSettings: async () => null },
+  storage: files.storage,
+  secretResolver: fakeStorageSecrets,
 });
 const render = storefrontDocumentRenderer(offerDeps([poster]));
 
@@ -125,7 +128,7 @@ describe('storefront documents', () => {
   });
 
   it('answers a failed offer read with the error status and no page', async () => {
-    const deps: StorefrontCatalogueDeps = {
+    const deps: StorefrontImageDeps = {
       ...offerDeps([poster]),
       products: { listPublishedByTenant: async () => [Object.assign({ ...poster }, { title: null })] },
     };
@@ -134,5 +137,63 @@ describe('storefront documents', () => {
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal' } });
+  });
+
+  const file = '5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';
+  const coverKey = `image-assets/t-acme/product-cover/${file}.png`;
+  const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3);
+  const webp = Uint8Array.from([...'RIFF0000WEBPVP8 '].map((character) => character.charCodeAt(0)));
+  const storedCover: Product = { ...poster, coverUrl: `/api/public/assets/product-cover/${file}.png` };
+  const filesWith = (objects: Record<string, Uint8Array>): FakeObjectStorage => {
+    const files = createObjectStorageFake();
+    for (const [key, bytes] of Object.entries(objects)) files.objects.set(key, { bytes, contentType: 'text/html' });
+    return files;
+  };
+  const coverRequest = request({ document: 'image', url: new URL('https://shop.example.net/shop/images/products/poster') });
+
+  it.each([['image/png', png], ['image/webp', webp]])('answers a stored cover as %s, the type its bytes show', async (contentType, bytes) => {
+    const response = await storefrontDocumentRenderer(offerDeps([storedCover], filesWith({ [coverKey]: bytes })))(coverRequest);
+
+    expect(response.status).toBe(200);
+    expect(Object.fromEntries(response.headers)).toEqual({
+      'content-type': contentType,
+      'content-length': String(bytes.byteLength),
+      'cache-control': 'public, max-age=60',
+      vary: 'Host, x-tenant',
+      'x-content-type-options': 'nosniff',
+    });
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it.each([
+    ['holds a script instead of an image', filesWith({ [coverKey]: new TextEncoder().encode('<script>alert(1)</script>') })],
+    ['holds an SVG under a raster name', filesWith({ [coverKey]: new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>') })],
+    ['is missing', filesWith({ [`image-assets/t-other/product-cover/${file}.png`]: png })],
+  ])('answers the not-found page when the stored file %s', async (_name, files) => {
+    const response = await storefrontDocumentRenderer(offerDeps([storedCover], files))(coverRequest);
+
+    expect(response.status).toBe(404);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toContain(storefrontCopyEn.notFoundMessage);
+    expect(files.calls).toEqual([{ method: 'getObject', key: coverKey }]);
+  });
+
+  it('answers the not-found page for a workspace without file storage', async () => {
+    const deps: StorefrontImageDeps = {
+      ...offerDeps([storedCover], filesWith({ [coverKey]: png })),
+      secretResolver: { resolve: async () => err(integrationNotConfigured('Storage is not configured')) },
+    };
+
+    expect((await storefrontDocumentRenderer(deps)(coverRequest)).status).toBe(404);
+  });
+
+  it('answers a storage failure with an error that names no storage address or key', async () => {
+    const files = filesWith({ [coverKey]: png });
+    files.failReads = () => true;
+    const response = await storefrontDocumentRenderer(offerDeps([storedCover], files))(coverRequest);
+    const answer = `${JSON.stringify(Object.fromEntries(response.headers))}${await response.text()}`;
+
+    expect(response.status).toBe(503);
+    expect(answer).not.toMatch(/public, max-age|storage\.example\.test|image-assets|5b0f6a3e/u);
   });
 });

@@ -32,6 +32,7 @@ export interface StorefrontCataloguePrice {
 }
 
 export interface StorefrontCatalogueProduct {
+  id: string;
   title: string;
   coverUrl: string | null;
   price: StorefrontCataloguePrice;
@@ -68,6 +69,7 @@ const catalogueStock = (product: SourceProduct): StorefrontStockState => {
 export const storefrontCatalogueProducts = (
   products: z.output<typeof storefrontCatalogueSourceSchema>,
 ): StorefrontCatalogueProduct[] => products.map((product) => ({
+  id: product.id,
   title: product.title,
   coverUrl: product.coverUrl,
   price: cataloguePrice(product, products),

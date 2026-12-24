@@ -1,5 +1,6 @@
 import type { Language } from '#core/domain/index.js';
 import type { StorefrontCataloguePrice, StorefrontCatalogueProduct, StorefrontStockState } from '#core/domain/storefront-catalogue.js';
+import { storefrontImageSource } from '#core/domain/storefront-image.js';
 import { sameHostAssetPath, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
 import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
@@ -129,7 +130,7 @@ const stockLabel = (stock: StorefrontStockState, copy: StorefrontMessages): stri
 };
 
 const productCard = (product: StorefrontCatalogueProduct, host: string, copy: StorefrontMessages, language: Language): string => {
-  const cover = sameHostAssetPath(product.coverUrl, host);
+  const cover = storefrontImageSource({ kind: 'product_cover', productId: product.id }, sameHostAssetPath(product.coverUrl, host));
   return `<li class="product"><div class="cover">${
     cover === null ? '' : `<img src="${escapeHtml(cover)}" alt="" loading="lazy">`
   }</div><div class="product-body"><h2 class="product-title">${escapeHtml(product.title)}</h2><p class="product-terms"><span class="price">${

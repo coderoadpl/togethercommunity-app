@@ -824,7 +824,16 @@ carries the request nonce. The storefront responses never set a cookie, also whe
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
 product titles included; logo, favicon and product cover addresses are kept only
 when they are paths on the request host, and `img-src 'self'` also stops an image
-whose address redirects to another origin. The catalogue renders only fields that
+whose address redirects to another origin. Images held in the workspace's file
+storage are answered from the request host by [`/shop/images/*`](shop.md#stored-images),
+so the policy lists no storage origin. That route takes a product identifier or a
+fixed branding name, never a storage key or an address; it reads only the cover of
+a product in the public offer of the request host's workspace and that workspace's
+own logo and favicon, within the 5 MB image limit. It serves raster types
+recognised from the file's bytes, never SVG, with `X-Content-Type-Options: nosniff`
+and the policy `default-src 'none'; frame-ancestors 'none'; sandbox`, so an image
+opened directly cannot run anything. A storage failure answers without the storage
+address or key. The catalogue renders only fields that
 the public offer route answers for the same workspace;
 legal, support and social links are kept only with an `http:` or `https:`
 scheme and are rendered as plain links; and the accent colours in

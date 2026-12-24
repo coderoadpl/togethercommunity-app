@@ -1,3 +1,4 @@
+import { STOREFRONT_IMAGE_ROOT } from './storefront-image.js';
 import type { StorefrontSetting } from './storefront-setting.js';
 import { surfaceHostClass, type SurfaceKey } from './surface-domain.js';
 
@@ -90,7 +91,7 @@ export const storefrontModeDecides = (path: string): boolean =>
 export const storefrontCataloguePath = (surfaces: readonly SurfaceKey[]): '/' | '/shop' =>
   surfaces.includes('member') ? '/shop' : '/';
 
-export type StorefrontDocument = 'catalogue' | 'storefront' | 'offer_page' | 'stylesheet';
+export type StorefrontDocument = 'catalogue' | 'storefront' | 'offer_page' | 'stylesheet' | 'image';
 
 export type SurfacePathDecision =
   | { kind: 'serve' | 'home' | 'api' | 'not_found' }
@@ -129,6 +130,7 @@ export const decideSurfacePath = (input: {
   if (owner === 'offer') return surface === 'storefront' ? storefront('offer_page') : { kind: 'serve' };
   if (surface !== 'storefront') return { kind: 'serve' };
   if (pathname === '/brand.css') return storefront('stylesheet');
+  if (pathname?.startsWith(STOREFRONT_IMAGE_ROOT)) return storefront('image');
   if (pathname !== '/shop') return storefront('storefront');
   return surfaces.includes('member') ? storefront('catalogue') : redirect('storefront', `/${query}`);
 };

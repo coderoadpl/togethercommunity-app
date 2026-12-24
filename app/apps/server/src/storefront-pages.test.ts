@@ -21,6 +21,7 @@ const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
   ...overrides,
 });
 const product = (overrides: Partial<StorefrontCatalogueProduct> = {}): StorefrontCatalogueProduct => ({
+  id: 'poster',
   title: 'Poster',
   coverUrl: null,
   price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
@@ -155,6 +156,18 @@ describe('storefront pages', () => {
 
     expect(html).toContain('<img src="/api/public/assets/cover/poster.png" alt="" loading="lazy">');
     expect(html).toContain('<img src="/covers/mug.png?v=2" alt="" loading="lazy">');
+  });
+
+  it('shows a stored cover through its storefront path and a stored SVG as the placeholder', () => {
+    const stored = '/api/public/assets/product-cover/5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';
+    const html = catalogueHtml(cataloguePage(
+      product({ id: 'poster "A3"', coverUrl: `https://shop.example.net${stored}.png` }),
+      product({ id: 'mug', coverUrl: `${stored}.svg` }),
+    ));
+
+    expect(html).toContain('<img src="/shop/images/products/poster%20%22A3%22" alt="" loading="lazy">');
+    expect(html).toContain('<div class="cover"></div>');
+    expect(html).not.toMatch(/images\/products\/mug|\/api\/public\/assets/u);
   });
 
   const price = (overrides: Partial<StorefrontCatalogueProduct['price']>): StorefrontCatalogueProduct['price'] =>

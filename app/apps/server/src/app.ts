@@ -60,6 +60,8 @@ const storefrontDocumentPolicy = (nonce: string, checkoutOrigin: string): string
   "frame-ancestors 'none'",
 ].join('; ');
 
+const STOREFRONT_IMAGE_POLICY = "default-src 'none'; frame-ancestors 'none'; sandbox";
+
 const isCheckoutFormDocument = (path: string, query: (key: string) => string | undefined): boolean =>
   query('status') !== 'success' && (path.startsWith('/checkout/')
     || (path.startsWith('/offer/') && (query('checkout') === 'together' || query('status') === 'cancelled')));
@@ -157,7 +159,9 @@ export const buildApp = (deps: AppDeps) => {
     if (policy === null) return;
     const storefrontDocument = c.get('storefrontDocument');
     if (storefrontDocument !== undefined) {
-      c.res.headers.set('content-security-policy', storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));
+      c.res.headers.set('content-security-policy', c.res.headers.get('content-type')?.startsWith('image/') === true
+        ? STOREFRONT_IMAGE_POLICY
+        : storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));
       return;
     }
     const htmlDocument = c.req.method === 'GET' && c.res.status === 200

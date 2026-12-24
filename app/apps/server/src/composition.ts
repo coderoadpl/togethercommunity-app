@@ -106,7 +106,7 @@ import type { TelemetryStoreDeps } from '#core/server/usecases/telemetry-store.j
 import { createTelemetryEgressProbe } from './telemetry-egress.js';
 import { selectInternalRoutesProxyHeader } from './internal-route-source.js';
 import { createTrustedOrigins } from './trusted-origins.js';
-import { renderStorefrontDocument } from './storefront-pages.js';
+import { storefrontDocumentRenderer } from './storefront-documents.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
 import type { BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { createDownloadCopyRepository, createDownloadCopyOrderReader } from '#adapters/db/download-copies.js';
@@ -161,6 +161,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { closeDb, createDb, type Db } from '#adapters/db/client.js';
 import { createAutoInvoiceJobRepository } from '#adapters/db/auto-invoice-jobs.js';
+import { createFreeCheckoutFulfilmentRepository } from '#adapters/db/free-checkout-fulfilments.js';
 import { createOrderRefundJobRepository } from '#adapters/db/order-refund-jobs.js';
 import { createPaymentEventRejectionRepository } from '#adapters/db/payment-event-rejections.js';
 import { createStaffListLayoutRepository } from '#adapters/db/staff-list-layouts.js';
@@ -456,6 +457,7 @@ import type {
   OrderRepository,
   OrderDetailRepository,
   OrderRefundJobRepository,
+  FreeCheckoutFulfilmentRepository,
   InvoiceCrossBorderDeps,
   ListLayoutRepository,
   PaymentEventRejectionRepository,
@@ -516,7 +518,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runScheduledDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type ScheduledDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchFreeCheckoutFulfilments, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, fulfillStripeWebhook, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runScheduledDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchFreeCheckoutFulfilmentsOptions, type DispatchFreeCheckoutFulfilmentsResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type ScheduledDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -820,6 +822,8 @@ export interface AppDeps extends SignInClientDeps {
   drainNotificationFanout(): Promise<Result<NotificationFanoutDrainResult, AppError>>;
   dispatchAutoInvoices(): Promise<Result<DispatchAutoInvoiceJobsResult, AppError>>;
   dispatchOrderRefundJobs(options?: DispatchOrderRefundJobsOptions): Promise<Result<DispatchOrderRefundJobsResult, AppError>>;
+  freeCheckoutFulfilments: FreeCheckoutFulfilmentRepository;
+  dispatchFreeCheckoutFulfilments(options?: DispatchFreeCheckoutFulfilmentsOptions): Promise<Result<DispatchFreeCheckoutFulfilmentsResult, AppError>>;
   dispatchOrderRefunds(): void;
   notifyOrderPaid(tenantId: string, order: Order): void;
   dispatchEmail(): void;
@@ -1586,6 +1590,7 @@ export const createDeps = (
     const result = await dispatchEmails('dev');
     if (!result.ok) process.stderr.write(`[email-outbox] opportunistic dispatch failed: ${safeLogMessage(result.error.message)}\n`);
   }, options.keepAlive);
+  const freeCheckoutFulfilments = createFreeCheckoutFulfilmentRepository(db);
   const runOrderRefundDispatch = (dispatchOptions: DispatchOrderRefundJobsOptions = {}) => dispatchOrderRefundJobs({
     refundJobs: createRefundJobQueue(db),
     orderDetails: orderRepository,
@@ -2018,6 +2023,7 @@ export const createDeps = (
       clock,
     },
     orderRefundJobs: createOrderRefundJobRepository(db),
+    freeCheckoutFulfilments,
     orderStaffRefunds: createOrderStaffRefundRepository(db),
     orderVerification: createOrderVerificationRepository(db),
     metaCapi: { repository: createMetaCapiRepository(db, metaCapiReaders, (tenantId) => surfaceLink(tenantId, 'checkout'), logger), tenants, clock, hash: contentHash, logger,
@@ -2210,6 +2216,14 @@ export const createDeps = (
     drainNotificationFanout: async () => drainNotificationFanoutJobs(deps),
     dispatchAutoInvoices,
     dispatchOrderRefundJobs: runOrderRefundDispatch,
+    dispatchFreeCheckoutFulfilments: async (dispatchOptions) => dispatchFreeCheckoutFulfilments({
+      freeCheckoutFulfilments,
+      stock: deps.stock,
+      tenants,
+      clock,
+      logger,
+      fulfil: (tenant, event) => fulfillStripeWebhook(tenant, event, { ...deps, exposeMagicLinks: devEndpoints.exposeMagicLinks }, 'simulated'),
+    }, dispatchOptions),
     dispatchOrderRefunds,
     notifyOrderPaid,
     dispatchEmail,
@@ -2292,7 +2306,10 @@ export const createDeps = (
     marketingContacts,
     surveys: { surveys: createSurveyRepository(db), clock, ids, tokens },
     builtinStorefront: env.BUILTIN_STOREFRONT,
-    storefrontDocuments: renderStorefrontDocument,
+    storefrontDocuments: storefrontDocumentRenderer({
+      courses: createCourseRepository(db), lessons: createCourseLessonRepository(db), products: createProductRepository(db),
+      prices: createProductPriceRepository(db), tenants, stock, storage, secretResolver,
+    }),
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),

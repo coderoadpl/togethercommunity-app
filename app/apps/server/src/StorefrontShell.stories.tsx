@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { SyntheticEvent } from 'react';
 
 import type { Language } from '#core/domain/index.js';
+import type { StorefrontCataloguePrice, StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
+import { storefrontImagePath } from '#core/domain/storefront-image.js';
 import { storefrontBrandStylesheet, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
@@ -18,10 +20,31 @@ const shell = (language: Language): StorefrontShell => ({
   socialLinks: [{ label: 'Video channel', url: 'https://video.example.com/acme' }],
 });
 
+const catalogue = (products: StorefrontCatalogueProduct[]): StorefrontPage =>
+  ({ kind: 'catalogue', products, host: window.location.host, memberAreaUrl: 'https://members.example.com/' });
+
+const emptyCatalogue = catalogue([]);
+
+const price = (amountCents: number, terms: Partial<StorefrontCataloguePrice> = {}): StorefrontCataloguePrice =>
+  ({ kind: 'one_time', interval: null, amountCents, currency: 'PLN', from: false, ...terms });
+
+const STORED_COVER = '/api/public/assets/product-cover/5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90.webp';
+
+const STORED_COVER_FIXTURE = '/api/public/assets/product-cover/field-guide.webp';
+
+const filledCatalogue = catalogue([
+  { id: 'watercolour-basics', title: 'Watercolour basics', coverUrl: STORED_COVER, price: price(19900), stock: 'available' },
+  { id: 'linen-sketchbook', title: 'Linen sketchbook', coverUrl: '/api/public/assets/product-gallery/stand-front.svg', price: price(4900, { from: true }), stock: 'low' },
+  { id: 'studio-membership', title: 'Studio membership', coverUrl: null, price: price(3900, { kind: 'recurring', interval: 'month' }), stock: 'available' },
+  { id: 'autumn-print', title: 'Autumn print, signed and numbered, on heavyweight cotton paper', coverUrl: null, price: price(25000), stock: 'sold_out' },
+  { id: 'sample-lesson', title: 'Sample lesson', coverUrl: null, price: price(0), stock: 'available' },
+]);
+
 const storyDocument = (page: StorefrontPage, language: Language, scheme: 'light' | 'dark'): string => {
   const brand = shell(language);
   return renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: 'story' })
     .replace('<link rel="stylesheet" href="/brand.css">', `<style>${storefrontBrandStylesheet(brand.accent)}</style>`)
+    .replace(storefrontImagePath({ kind: 'product_cover', productId: 'watercolour-basics' }), STORED_COVER_FIXTURE)
     .replaceAll('@media (prefers-color-scheme: dark)', scheme === 'dark' ? '@media all' : '@media not all');
 };
 
@@ -42,12 +65,14 @@ const frame = (page: StorefrontPage, scheme: 'light' | 'dark', language: Languag
 const meta = {
   title: 'Pages/StorefrontShell',
   parameters: { layout: 'fullscreen', serverHtml: true },
-  render: () => frame({ kind: 'catalogue' }, 'light'),
+  render: () => frame(emptyCatalogue, 'light'),
 } satisfies Meta;
 export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const CatalogueLightDesktop: Story = { globals: { viewport: { value: 'desktop' } } };
-export const CatalogueDarkMobile: Story = { render: () => frame({ kind: 'catalogue' }, 'dark'), globals: { viewport: { value: 'mobile' } } };
+export const CatalogueDarkMobile: Story = { render: () => frame(emptyCatalogue, 'dark'), globals: { viewport: { value: 'mobile' } } };
+export const CatalogueProductsLightDesktop: Story = { render: () => frame(filledCatalogue, 'light'), globals: { viewport: { value: 'desktop' } } };
+export const CatalogueProductsDarkMobile: Story = { render: () => frame(filledCatalogue, 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const NotFoundLightMobile: Story = { render: () => frame({ kind: 'not_found' }, 'light'), globals: { viewport: { value: 'mobile' } } };
 export const NotFoundPolishDarkDesktop: Story = { render: () => frame({ kind: 'not_found' }, 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };

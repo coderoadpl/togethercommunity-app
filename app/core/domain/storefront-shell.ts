@@ -1,5 +1,6 @@
 import { DEFAULT_LANGUAGE, type Language } from './language.js';
-import { accentColorSchema, resolveTenantLogo, type TenantSettings, type TenantSocialLink } from './tenant.js';
+import { storefrontImageSource } from './storefront-image.js';
+import { accentColorSchema, type TenantSettings, type TenantSocialLink } from './tenant.js';
 
 export const STOREFRONT_DEFAULT_ACCENT = { light: '#4f46e5', dark: '#a5b4fc' } as const;
 
@@ -60,14 +61,14 @@ export const storefrontAccent = (settings: Pick<TenantSettings, 'accentColor' | 
 
 export const storefrontShell = (input: { name: string; settings: TenantSettings | null; host: string }): StorefrontShell => {
   const { settings, host } = input;
-  const light = sameHostAssetPath(settings === null ? null : resolveTenantLogo(settings, 'light'), host);
-  const dark = sameHostAssetPath(settings === null ? null : resolveTenantLogo(settings, 'dark'), host);
+  const light = storefrontImageSource({ kind: 'logo' }, sameHostAssetPath(settings?.logoUrl, host));
+  const dark = storefrontImageSource({ kind: 'logo_dark' }, sameHostAssetPath(settings?.logoDarkUrl, host));
   const logo = light ?? dark;
   return {
     name: input.name,
     language: settings?.defaultLanguage ?? DEFAULT_LANGUAGE,
     logo: logo === null ? null : { light: logo, dark: dark ?? logo },
-    faviconPath: sameHostAssetPath(settings?.faviconUrl, host),
+    faviconPath: storefrontImageSource({ kind: 'favicon' }, sameHostAssetPath(settings?.faviconUrl, host)),
     accent: storefrontAccent(settings),
     termsUrl: webAddress(settings?.termsUrl),
     privacyUrl: webAddress(settings?.privacyUrl),

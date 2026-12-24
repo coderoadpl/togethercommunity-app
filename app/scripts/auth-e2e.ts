@@ -441,6 +441,20 @@ const runStudioSettingsReturnTo = async (webBaseUrl: string): Promise<void> => {
   }
 };
 
+const assertMagicLinkSignsInOnce = async (browser: Browser, webBaseUrl: string, link: string, signedInPath: string): Promise<void> => {
+  const context = await browser.newContext({ extraHTTPHeaders: nextClientHeaders() });
+  try {
+    await restrictBrowserToLocalRequests(context);
+    const page = await context.newPage();
+    await page.goto(link, { waitUntil: 'networkidle' });
+    assert(new URL(page.url()).pathname !== signedInPath, `a reused magic link opened ${page.url()}`);
+    const me = await context.request.get(`${webBaseUrl}${API_PATHS.me}`);
+    assert(me.status() === 401, `a reused magic link created a session (HTTP ${me.status()})`);
+  } finally {
+    await context.close();
+  }
+};
+
 const runMagicLinkReturnToPath = async (webBaseUrl: string): Promise<void> => {
   const protectedLessonPath = '/my/courses/course-acme/lessons/lesson-acme-intro';
   const protectedLessonUrl = `${protectedLessonPath}#installation-notes`;
@@ -469,8 +483,9 @@ const runMagicLinkReturnToPath = async (webBaseUrl: string): Promise<void> => {
       );
       assert(page.url() === `${webBaseUrl}${protectedLessonUrl}`, `magic-link returnTo ended at ${page.url()} for ${language}`);
       await context.close();
+      await assertMagicLinkSignsInOnce(browser, webBaseUrl, href, protectedLessonPath);
     }
-    console.log('auth-e2e: magic-link returnTo path OK');
+    console.log('auth-e2e: magic-link returnTo path and single use OK');
   } finally {
     if (browser) await browser.close();
   }

@@ -527,6 +527,8 @@ import {
   validateTermsConsent,
   buildCheckoutConsentCapture,
   resolveCheckoutInvoiceRequest,
+  FREE_CHECKOUT_CRON_TICK_MAX_JOBS,
+  FREE_CHECKOUT_TICK_BUDGET_MS,
   ORDER_REFUND_CRON_TICK_MAX_JOBS,
   ORDER_REFUND_JOB_WORST_CASE_MS,
   ORDER_REFUND_TICK_BUDGET_MS,
@@ -911,6 +913,19 @@ const sweepStagedObjects = async (
   ]);
 };
 
+const dispatchDueFreeCheckoutFulfilments = async (
+  deps: Pick<AppDeps, 'dispatchFreeCheckoutFulfilments' | 'logger'>,
+  tickStartedAt: number,
+  limits: { maxJobs?: number } = {},
+): Promise<void> => {
+  try {
+    const result = await deps.dispatchFreeCheckoutFulfilments({ deadlineAt: tickStartedAt + FREE_CHECKOUT_TICK_BUDGET_MS, ...limits });
+    if (!result.ok) deps.logger.error(`[free-checkout] tick dispatch failed: ${result.error.message}`);
+  } catch (error) {
+    deps.logger.error(`[free-checkout] tick dispatch failed: ${safeErrorMessage(error)}`);
+  }
+};
+
 const dispatchDueOrderRefunds = async (
   deps: Pick<AppDeps, 'dispatchOrderRefundJobs' | 'logger'>,
   tickStartedAt: number,
@@ -983,6 +998,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     await deps.drainNotificationFanout();
     await sweepExpiredStockReservations(deps);
     const emails = await deps.dispatchEmails('manual');
+    await dispatchDueFreeCheckoutFulfilments(deps, tickStartedAt);
     await dispatchDueOrderRefunds(deps, tickStartedAt);
     await sweepStagedObjects(deps, tickStartedAt);
     return respond(emails);
@@ -996,6 +1012,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     await deps.drainNotificationFanout();
     await sweepExpiredStockReservations(deps);
     const emails = await deps.dispatchEmails('cron');
+    await dispatchDueFreeCheckoutFulfilments(deps, tickStartedAt, { maxJobs: FREE_CHECKOUT_CRON_TICK_MAX_JOBS });
     await dispatchDueOrderRefunds(deps, tickStartedAt, { maxJobs: ORDER_REFUND_CRON_TICK_MAX_JOBS, jobBudgetMs: ORDER_REFUND_JOB_WORST_CASE_MS });
     await runMetaCapiDispatch(deps.metaCapi, deps.logger, 'cron');
     await sweepStagedObjects(deps, tickStartedAt);

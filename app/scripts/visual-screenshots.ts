@@ -20,7 +20,7 @@ import { SCREENS, VIEWPORTS, includesViewport, visible, VisualFailure, type Auth
 
 import type { ThemeMode } from '../apps/web/src/theme.js';
 import { visualSeedTime as SEED_BASE_TIME } from './visual-request-policy.js';
-import { applyChrome, createVisualCapture, settlePage, waitForPaint } from './visual-browser-setup.js';
+import { applyChrome, createVisualCapture, settlePage, waitForPaint, waitForVisibleFramePaints } from './visual-browser-setup.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
 
 const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -288,9 +288,14 @@ try {
             }
             await screen.ready(page);
             await preparation?.renderingInputsReady;
-            await settlePage(page, screen.waitForNetworkIdle ?? true);
+            await settlePage(page, {
+              waitForNetworkIdle: screen.waitForNetworkIdle ?? true,
+              fullPage: false,
+              onUnconfirmedFramePaint: (url) => console.log(`visual:app: ${file}: no paint confirmed in a frame outside the capture: ${url}`),
+            });
             if (screen.settled) {
               await screen.settled(page);
+              await waitForVisibleFramePaints(page);
               await waitForPaint(page);
             }
             const shotPath = join(currentDir, file);

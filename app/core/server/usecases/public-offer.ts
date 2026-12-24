@@ -108,9 +108,9 @@ interface PublicOfferProduct {
 export interface PublicOfferDeps {
   courses: Pick<CourseRepository, 'list'>;
   lessons: Pick<CourseLessonRepository, 'listPreviews'>;
-  products: ProductRepository;
-  prices: ProductPriceRepository;
-  tenants: TenantRepository;
+  products: Pick<ProductRepository, 'listPublishedByTenant'>;
+  prices: Pick<ProductPriceRepository, 'listActiveByProducts'>;
+  tenants: Pick<TenantRepository, 'findSettings'>;
   definitions?: ConsentDefinitionRepository | undefined;
   documents?: Pick<TenantDocumentRepository, 'findPublishedVersionById'> | undefined;
   stock?: Pick<StockRepository, 'listByProducts'> | undefined;

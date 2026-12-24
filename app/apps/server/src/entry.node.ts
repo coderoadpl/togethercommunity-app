@@ -98,6 +98,11 @@ const productionTickers: BackgroundTicker[] = [
           process.stderr.write(`[email-outbox] ticker dispatch failed: ${safeErrorMessage(error)}\n`);
         }),
       ]);
+      await deps.dispatchFreeCheckoutFulfilments().then((result) => {
+        if (!result.ok) process.stderr.write(`[free-checkout] ticker dispatch failed: ${safeLogMessage(result.error.message)}\n`);
+      }, (error: unknown) => {
+        process.stderr.write(`[free-checkout] ticker dispatch failed: ${safeErrorMessage(error)}\n`);
+      });
       await deps.dispatchOrderRefundJobs().then((result) => {
         if (!result.ok) process.stderr.write(`[order-refund] ticker dispatch failed: ${safeLogMessage(result.error.message)}\n`);
       }, (error: unknown) => {

@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { tenantSettingsSchema, type Tenant, type TenantSettings } from '#core/domain/index.js';
+import type { Language } from '#core/domain/index.js';
+import type { StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import { STOREFRONT_DEFAULT_ACCENT, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
-import { renderStorefrontDocument, renderStorefrontPage } from './storefront-pages.js';
-import type { StorefrontDocumentRequest } from './surface-document-guard.js';
+import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
 
-const tenant: Tenant = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
 const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
   name: 'Acme',
   language: 'en',
@@ -21,21 +20,18 @@ const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
   socialLinks: [],
   ...overrides,
 });
-const settings = (overrides: Partial<TenantSettings> = {}): TenantSettings => ({
-  ...tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null }),
+const product = (overrides: Partial<StorefrontCatalogueProduct> = {}): StorefrontCatalogueProduct => ({
+  id: 'poster',
+  title: 'Poster',
+  coverUrl: null,
+  price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
+  stock: 'available',
   ...overrides,
 });
-const request = (overrides: Partial<StorefrontDocumentRequest> = {}): StorefrontDocumentRequest => ({
-  tenant,
-  settings: settings(),
-  document: 'catalogue',
-  cataloguePath: '/',
-  url: new URL('https://shop.example.net/'),
-  host: 'shop.example.net',
-  nonce: 'nonce-one',
-  checkoutOrigin: 'https://pay.example.net',
-  ...overrides,
-});
+const cataloguePage = (...products: StorefrontCatalogueProduct[]): StorefrontPage =>
+  ({ kind: 'catalogue', products, host: 'shop.example.net', memberAreaUrl: 'https://members.example.net/' });
+const catalogueHtml = (page: StorefrontPage, language: Language = 'en'): string =>
+  renderStorefrontPage({ shell: shell({ language }), page, cataloguePath: '/', nonce: 'n' });
 
 describe('storefront pages', () => {
   it('escapes every workspace-controlled value for its context', () => {
@@ -47,7 +43,7 @@ describe('storefront pages', () => {
         termsUrl: 'https://example.org/terms?a="b"&c=<d>',
         socialLinks: [{ label: '<img src=x onerror=alert(1)>', url: 'https://video.example.org/"x' }],
       }),
-      page: { kind: 'catalogue' },
+      page: cataloguePage(),
       cataloguePath: '/',
       nonce: '"><script>',
     });
@@ -65,7 +61,7 @@ describe('storefront pages', () => {
   it('escapes the document language attribute', () => {
     const html = renderStorefrontPage({
       shell: Object.assign(shell(), { language: 'en"><script>' }),
-      page: { kind: 'catalogue' },
+      page: cataloguePage(),
       cataloguePath: '/',
       nonce: 'n',
     });
@@ -78,7 +74,7 @@ describe('storefront pages', () => {
     ['en', storefrontCopyEn],
     ['pl', storefrontCopyPl],
   ] as const)('renders the %s copy and language', (language, copy) => {
-    const catalogue = renderStorefrontPage({ shell: shell({ language }), page: { kind: 'catalogue' }, cataloguePath: '/shop', nonce: 'n' });
+    const catalogue = renderStorefrontPage({ shell: shell({ language }), page: cataloguePage(), cataloguePath: '/shop', nonce: 'n' });
     const notFound = renderStorefrontPage({ shell: shell({ language }), page: { kind: 'not_found' }, cataloguePath: '/shop', nonce: 'n' });
 
     expect(catalogue).toContain(`<html lang="${language}">`);
@@ -100,7 +96,7 @@ describe('storefront pages', () => {
         supportUrl: 'https://example.org/help',
         socialLinks: [{ label: 'Video', url: 'https://video.example.org/acme' }],
       }),
-      page: { kind: 'catalogue' },
+      page: cataloguePage(),
       cataloguePath: '/',
       nonce: 'n',
     });
@@ -111,39 +107,97 @@ describe('storefront pages', () => {
     ]) expect(html).toContain(`<a href="${url}" rel="noopener noreferrer">${label}</a>`);
   });
 
-  it('answers the catalogue with 200 and every other storefront page with the not-found page and 404', async () => {
-    const catalogue = await renderStorefrontDocument(request());
-    const notFound = await renderStorefrontDocument(request({ document: 'storefront', url: new URL('https://shop.example.net/p/one') }));
+  it.each([
+    ['en', storefrontCopyEn],
+    ['pl', storefrontCopyPl],
+  ] as const)('links the member area from the empty catalogue in %s', (language, copy) => {
+    const html = catalogueHtml(cataloguePage(), language);
 
-    expect(catalogue.status).toBe(200);
-    expect(notFound.status).toBe(404);
-    for (const response of [catalogue, notFound]) {
-      expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
-      expect(response.headers.get('cache-control')).toBe('no-store');
-    }
-    expect(await notFound.text()).toContain(storefrontCopyEn.notFoundMessage);
+    expect(html).toContain('data-testid="storefront-catalogue-empty"');
+    expect(html).not.toContain('data-testid="storefront-catalogue-list"');
+    expect(html).toContain(`<a href="https://members.example.net/">${copy.memberArea}</a>`);
   });
 
-  it('serves the brand stylesheet as CSS from the validated accent', async () => {
-    const response = await renderStorefrontDocument(request({
-      document: 'stylesheet',
-      settings: settings({ accentColor: '#aabbcc', accentLight: 'red;}</style>' }),
-    }));
-    const css = await response.text();
+  it('escapes hostile product titles, cover paths and the member area address', () => {
+    const html = catalogueHtml(cataloguePage(product({
+      title: '</h2><script>alert(1)</script>"onclick="x',
+      coverUrl: `/cover.png?a="><img src=x onerror='alert(1)'>`,
+    })));
+    const empty = renderStorefrontPage({
+      shell: shell(), cataloguePath: '/', nonce: 'n',
+      page: { kind: 'catalogue', products: [], host: 'shop.example.net', memberAreaUrl: 'https://members.example.net/"><script>' },
+    });
 
-    expect(response.headers.get('content-type')).toBe('text/css; charset=utf-8');
-    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(css).toContain('--brand-accent-light-scheme: #aabbcc;');
-    expect(css).not.toContain('red');
+    expect(html).not.toMatch(/<script|<img src=x|"onclick=/iu);
+    expect(html).toContain('&lt;/h2&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;onclick=&quot;x</h2>');
+    expect([...html.matchAll(/<img\b/gu)]).toHaveLength(1);
+    expect(empty).not.toMatch(/<script/iu);
   });
 
-  it('hands a sales link on a storefront host to the Checkout origin', async () => {
-    const response = await renderStorefrontDocument(request({
-      document: 'offer_page',
-      url: new URL('https://shop.example.net/offer/bundle?utm_source=mail'),
-    }));
+  it.each([
+    'https://cdn.example.org/cover.png',
+    '//cdn.example.org/cover.png',
+    '/.//cdn.example.org/cover.png',
+    'https://shop.example.net//cdn.example.org/cover.png',
+    'javascript:alert(1)',
+    'data:image/svg+xml,<svg onload=alert(1)>',
+  ])('shows the placeholder instead of the cover address %s', (coverUrl) => {
+    const html = catalogueHtml(cataloguePage(product({ coverUrl })));
 
-    expect(response.status).toBe(302);
-    expect(response.headers.get('location')).toBe('https://pay.example.net/offer/bundle?utm_source=mail');
+    expect(html).toContain('<div class="cover"></div>');
+    expect(html).not.toMatch(/<img|cdn\.example\.org|javascript:|data:image/u);
+  });
+
+  it('keeps a cover on the request host as a path', () => {
+    const html = catalogueHtml(cataloguePage(
+      product({ coverUrl: '/api/public/assets/cover/poster.png' }),
+      product({ coverUrl: 'https://shop.example.net/covers/mug.png?v=2' }),
+    ));
+
+    expect(html).toContain('<img src="/api/public/assets/cover/poster.png" alt="" loading="lazy">');
+    expect(html).toContain('<img src="/covers/mug.png?v=2" alt="" loading="lazy">');
+  });
+
+  it('shows a stored cover through its storefront path and a stored SVG as the placeholder', () => {
+    const stored = '/api/public/assets/product-cover/5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';
+    const html = catalogueHtml(cataloguePage(
+      product({ id: 'poster "A3"', coverUrl: `https://shop.example.net${stored}.png` }),
+      product({ id: 'mug', coverUrl: `${stored}.svg` }),
+    ));
+
+    expect(html).toContain('<img src="/shop/images/products/poster%20%22A3%22" alt="" loading="lazy">');
+    expect(html).toContain('<div class="cover"></div>');
+    expect(html).not.toMatch(/images\/products\/mug|\/api\/public\/assets/u);
+  });
+
+  const price = (overrides: Partial<StorefrontCatalogueProduct['price']>): StorefrontCatalogueProduct['price'] =>
+    ({ kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false, ...overrides });
+
+  it.each([
+    ['en', price({}), '€49'],
+    ['en', price({ amountCents: 4950 }), '€49.50'],
+    ['en', price({ from: true }), 'from €49'],
+    ['en', price({ amountCents: 0 }), 'Free'],
+    ['en', price({ amountCents: 0, from: true }), 'from €0'],
+    ['en', price({ kind: 'recurring', interval: 'day' }), '€49/day'],
+    ['en', price({ kind: 'recurring', interval: 'week' }), '€49/wk.'],
+    ['en', price({ kind: 'recurring', interval: 'month' }), '€49/mo.'],
+    ['en', price({ kind: 'recurring', interval: 'year', from: true }), 'from €49/yr.'],
+    ['pl', price({ from: true }), 'od 49\u00a0€'],
+    ['pl', price({ amountCents: 0 }), storefrontCopyPl.priceFree],
+    ['pl', price({ kind: 'recurring', interval: 'month' }), '49\u00a0€/mies.'],
+  ] as const)('labels a price in %s', (language, value, label) => {
+    expect(catalogueHtml(cataloguePage(product({ price: value })), language)).toContain(`<span class="price">${label}</span>`);
+  });
+
+  it.each([
+    ['en', 'available', 'Available'], ['en', 'low', 'Low stock'], ['en', 'sold_out', 'Sold out'],
+    ['pl', 'available', storefrontCopyPl.stockAvailable], ['pl', 'low', storefrontCopyPl.stockLow], ['pl', 'sold_out', storefrontCopyPl.stockSoldOut],
+  ] as const)('labels the stock state in %s: %s', (language, stock, label) => {
+    expect(catalogueHtml(cataloguePage(product({ stock })), language)).toContain(`<span class="stock">${label}</span>`);
+  });
+
+  it('offers no search, filter or sorting control', () => {
+    expect(catalogueHtml(cataloguePage(product(), product({ title: 'Mug' })))).not.toMatch(/<(?:form|input|select|button)\b/u);
   });
 });

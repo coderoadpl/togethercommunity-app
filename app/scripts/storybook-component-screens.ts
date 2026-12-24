@@ -22,6 +22,8 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['sales-link-offer-dark-mobile', 'pages-together-checkout--sales-link-offer-dark-mobile'],
   ['storefront-catalogue-light-desktop', 'pages-storefrontshell--catalogue-light-desktop'],
   ['storefront-catalogue-dark-mobile', 'pages-storefrontshell--catalogue-dark-mobile'],
+  ['storefront-catalogue-products-light-desktop', 'pages-storefrontshell--catalogue-products-light-desktop'],
+  ['storefront-catalogue-products-dark-mobile', 'pages-storefrontshell--catalogue-products-dark-mobile'],
   ['storefront-not-found-light-mobile', 'pages-storefrontshell--not-found-light-mobile'],
   ['storefront-not-found-polish-dark-desktop', 'pages-storefrontshell--not-found-polish-dark-desktop'],
   ['sales-link-editor-light-desktop', 'saleslinks-bundle--editor-light-desktop'],
@@ -212,7 +214,13 @@ const fitAutosizedTextarea = async (page: Page): Promise<void> => {
 const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: string): ScreenSpec => ({
   name, auth: 'public', path: '', viewports: [viewport], minBytes: 4 * 1024, fullPage: true,
   ready: async (page) => { await page.frameLocator('iframe').getByTestId(testId).waitFor({ timeout: 20000 }); },
-  settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => { await document.fonts.ready; }); },
+  settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all([...document.images].map(async (image) => {
+      image.loading = 'eager';
+      await image.decode();
+    }));
+  }); },
 });
 
 export const componentScreens: readonly ScreenSpec[] = [
@@ -233,6 +241,8 @@ export const componentScreens: readonly ScreenSpec[] = [
   { name: 'sales-link-offer-dark-mobile', auth: 'public', path: '', viewports: ['mobile'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('offer-lines').waitFor(visible); }, settled: releaseOfferDetailsToggle },
   storefrontScreen('storefront-catalogue-light-desktop', 'desktop', 'storefront-catalogue-empty'),
   storefrontScreen('storefront-catalogue-dark-mobile', 'mobile', 'storefront-catalogue-empty'),
+  storefrontScreen('storefront-catalogue-products-light-desktop', 'desktop', 'storefront-catalogue-list'),
+  storefrontScreen('storefront-catalogue-products-dark-mobile', 'mobile', 'storefront-catalogue-list'),
   storefrontScreen('storefront-not-found-light-mobile', 'mobile', 'storefront-not-found'),
   storefrontScreen('storefront-not-found-polish-dark-desktop', 'desktop', 'storefront-not-found'),
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },

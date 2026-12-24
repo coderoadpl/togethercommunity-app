@@ -848,7 +848,6 @@ const settingsDeps = (scope: ChangeProposalTransactionScope, verifiedFurgonetkaB
   verifiedFurgonetkaBindings,
   coupons: scope.repositories.coupons,
   tenants: scope.repositories.tenants,
-  spaces: scope.repositories.spaces,
   products: scope.repositories.products,
 });
 

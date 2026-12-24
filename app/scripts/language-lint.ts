@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { extname, join } from 'node:path';
 
 import ts from 'typescript';
 
@@ -195,7 +195,8 @@ export const lintLanguage = (repoRoot: string): { problems: string[]; trackedFil
   return { problems, trackedFileCount: trackedFiles.length };
 };
 
-const isRunAsScript = process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename;
+const isRunAsScript =
+  process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(import.meta.filename);
 
 if (isRunAsScript) {
   const { problems, trackedFileCount } = lintLanguage(join(import.meta.dirname, '..', '..'));

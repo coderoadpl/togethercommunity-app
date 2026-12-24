@@ -1,5 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -12,17 +12,17 @@ const scratchRepositories: string[] = [];
 const dictionaries = {
   'app/core/domain/page.pl.ts': [
     'export const pagePl = {',
-    "  notFoundTitle: 'Nie znaleziono latarni',",
-    "  back: 'Wszystkie latarnie',",
-    "  close: 'Zamknij',",
+    "  notFoundTitle: 'Vorbel quindra lattix',",
+    "  back: 'Brimtal foskerun',",
+    "  close: 'Zorvexal',",
     "  integration: 'Stripe Checkout',",
     "  token: 'Token API',",
     "  pickup: 'Paczkomat InPost',",
-    "  progress: 'W toku',",
-    "  contact: 'pomoc@example.com',",
+    "  progress: 'Q zuvo',",
+    "  contact: 'zorvex@example.com',",
     "  taxBasis: 'ustawy o podatku',",
-    '  nested: { published: (date: string) => `Opublikowano dnia ${date} przez zesp\u00f3\u0142` },',
-    "  steps: { 'first.step': 'Najpierw ustaw latarnie' },",
+    '  nested: { published: (date: string) => `Plindora meskit ${date} drovan \u00f3` },',
+    "  steps: { 'first.step': 'Keldor umbrix sontal' },",
     '};',
   ].join('\n'),
   'app/core/domain/page.en.ts': [
@@ -60,16 +60,29 @@ afterEach(() => {
 
 describe('language lint', () => {
   it('reports a Polish diacritic outside the allowlist', () => {
-    expect(lint({ 'app/docs/guide.md': 'First line\nZa\u017c\u00f3\u0142\u0107' })).toEqual([
+    expect(lint({ 'app/docs/guide.md': 'First line\n\u017c' })).toEqual([
       'app/docs/guide.md:2: Polish diacritic outside language allowlist',
     ]);
+  });
+
+  it('runs as a script when the checkout path is a symbolic link', { timeout: 30_000 }, () => {
+    const appRoot = join(import.meta.dirname, '..');
+    const directory = mkdtempSync(join(tmpdir(), 'language-lint-'));
+    scratchRepositories.push(directory);
+    symlinkSync(appRoot, join(directory, 'app'));
+    const { stdout, stderr } = spawnSync(
+      process.execPath,
+      ['--import', 'tsx', join(directory, 'app/scripts/language-lint.ts')],
+      { cwd: appRoot, encoding: 'utf8' },
+    );
+    expect(`${stdout}${stderr}`).toMatch(/^language-lint: /);
   });
 
   it.each(['app/apps/server/src/page.test.ts', 'app/apps/server/src/page.ts'])(
     'reports a dictionary phrase without diacritics in %s with its line and key',
     (file) => {
-      expect(lint({ [file]: "const status = 404;\nexpect(html).toContain('<h1>Nie znaleziono latarni</h1>');" }))
-        .toEqual([problem(`${file}:2`, 'Nie znaleziono latarni', 'notFoundTitle')]);
+      expect(lint({ [file]: "const status = 404;\nexpect(html).toContain('<h1>Vorbel quindra lattix</h1>');" }))
+        .toEqual([problem(`${file}:2`, 'Vorbel quindra lattix', 'notFoundTitle')]);
     },
   );
 
@@ -84,7 +97,7 @@ describe('language lint', () => {
     'app/docs/terminology-glossary.md',
     'CLA.md',
   ])('accepts the phrase in the exempt file %s', (file) => {
-    expect(lint({ [file]: "export const title = 'Nie znaleziono latarni';" })).toEqual([]);
+    expect(lint({ [file]: "export const title = 'Vorbel quindra lattix';" })).toEqual([]);
   });
 
   it('accepts a phrase inside the exempt legal wording and reports it elsewhere', () => {
@@ -98,57 +111,57 @@ describe('language lint', () => {
     ['identical in both languages', 'Stripe Checkout'],
     ['built only from words the English dictionaries use', 'Token API'],
     ['a product name', 'Paczkomat InPost'],
-    ['a single word', 'Zamknij'],
-    ['too short', 'W toku'],
-    ['an address', 'pomoc@example.com'],
+    ['a single word', 'Zorvexal'],
+    ['too short', 'Q zuvo'],
+    ['an address', 'zorvex@example.com'],
   ])('accepts a dictionary value that is %s', (_reason, value) => {
     expect(lintSource(`const label = '${value}';`)).toEqual([]);
   });
 
   it('takes no phrases from expected-result fixtures', () => {
     expect(lint({
-      'app/core/domain/page.expected.pl.ts': "export const buyer = { street: 'Ogrodowa Boczna 5' };",
-      'app/probe.ts': "const street = 'Ogrodowa Boczna 5';",
+      'app/core/domain/page.expected.pl.ts': "export const buyer = { street: 'Harnvex Doltrim 5' };",
+      'app/probe.ts': "const street = 'Harnvex Doltrim 5';",
     })).toEqual([]);
   });
 
   it('reads string literals, template text and JSX text but no comments or identifiers', () => {
     expect(lint({
       'app/probe.tsx': [
-        '// Nie znaleziono latarni',
-        'const text = `${status}: Nie znaleziono latarni (${path})`;',
-        'const view = <p>Nie znaleziono latarni</p>;',
+        '// Vorbel quindra lattix',
+        'const text = `${status}: Vorbel quindra lattix (${path})`;',
+        'const view = <p>Vorbel quindra lattix</p>;',
         'const lines = `first',
         'second',
-        'Nie znaleziono latarni`;',
-        "const escaped = '\\nNie znaleziono latarni';",
+        'Vorbel quindra lattix`;',
+        "const escaped = '\\nVorbel quindra lattix';",
       ].join('\n'),
-      'app/docs/guide.md': 'Nie znaleziono latarni',
+      'app/docs/guide.md': 'Vorbel quindra lattix',
     })).toEqual([2, 3, 6, 7].map((line) =>
-      problem(`app/probe.tsx:${String(line)}`, 'Nie znaleziono latarni', 'notFoundTitle')));
+      problem(`app/probe.tsx:${String(line)}`, 'Vorbel quindra lattix', 'notFoundTitle')));
   });
 
   it('compares interpolated values on their static parts and names nested keys', () => {
-    expect(lintSource("const line = 'Opublikowano dnia 24.12.2026';\nconst step = 'Najpierw ustaw latarnie!';")).toEqual([
-      problem('app/probe.ts:1', 'Opublikowano dnia', 'nested.published'),
-      problem('app/probe.ts:2', 'Najpierw ustaw latarnie', 'steps.first.step'),
+    expect(lintSource("const line = 'Plindora meskit 24.12.2026';\nconst step = 'Keldor umbrix sontal!';")).toEqual([
+      problem('app/probe.ts:1', 'Plindora meskit', 'nested.published'),
+      problem('app/probe.ts:2', 'Keldor umbrix sontal', 'steps.first.step'),
     ]);
   });
 
   it('matches whole words only and a two-word phrase only when it stands alone', () => {
-    expect(lintSource("const title = 'Nie znaleziono latarniX';")).toEqual([]);
-    expect(lintSource("const title = 'Zobacz Wszystkie latarnie teraz';")).toEqual([]);
-    expect(lintSource("const title = 'Acme: Wszystkie latarnie (3)';")).toEqual([
-      problem('app/probe.ts:1', 'Wszystkie latarnie', 'back'),
+    expect(lintSource("const title = 'Vorbel quindra lattixX';")).toEqual([]);
+    expect(lintSource("const title = 'Grelvo Brimtal foskerun nostrik';")).toEqual([]);
+    expect(lintSource("const title = 'Acme: Brimtal foskerun (3)';")).toEqual([
+      problem('app/probe.ts:1', 'Brimtal foskerun', 'back'),
     ]);
   });
 
   it('names every dictionary entry that holds the phrase', () => {
     expect(lint({
-      'app/apps/web/src/i18n/pl.ts': "export const pl = { missing: 'Nie znaleziono latarni' };",
-      'app/probe.ts': "const title = 'Nie znaleziono latarni';",
+      'app/apps/web/src/i18n/pl.ts': "export const pl = { missing: 'Vorbel quindra lattix' };",
+      'app/probe.ts': "const title = 'Vorbel quindra lattix';",
     })).toEqual([
-      'app/probe.ts:1: Polish phrase "Nie znaleziono latarni" outside language allowlist; reference pl.missing in app/apps/web/src/i18n/pl.ts or pagePl.notFoundTitle in app/core/domain/page.pl.ts',
+      'app/probe.ts:1: Polish phrase "Vorbel quindra lattix" outside language allowlist; reference pl.missing in app/apps/web/src/i18n/pl.ts or pagePl.notFoundTitle in app/core/domain/page.pl.ts',
     ]);
   });
 });

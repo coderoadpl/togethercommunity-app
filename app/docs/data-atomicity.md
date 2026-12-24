@@ -200,8 +200,9 @@ transaction's level.
   them. `change` commits the connection, its credentials and its authorization
   state together and is refused while the workspace inherits the organization
   connection. `changeMap` locks the organization row of a linked workspace
-  first, hands the connection in effect to the caller's check and writes only
-  the map of the workspace slot.
+  first, inserts the row of the workspace slot when it is missing, hands the
+  connection in effect to the caller's check and then changes only the map of
+  that row. An inserted row stays when the check refuses the change.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -469,15 +470,17 @@ These transactions take it:
   ownership backfill in apply mode.
 
 Each of these transactions takes the lock before any other lock it takes
-itself, except `PaymentTransactionPort.run`. `markSent` and
+itself, with two exceptions: `PaymentTransactionPort.run` takes the workspace
+payment settlement lock first, and `MarketingDeliveryTransaction.run` locks the
+workspace row with `FOR NO KEY UPDATE` first. `markSent` and
 `markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
 lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
 seed `3` on an import batch, each set taken in sorted key order), then row locks
 such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
-holder starts with the same tenant key, so two of these transactions of that
-tenant run one after the other and cannot wait on each other in opposite
-orders.
+holder other than those two starts with the same tenant key, so two of these
+other transactions of that tenant run one after the other and cannot wait on
+each other in opposite orders.
 
 `PaymentTransactionPort.run` in `adapters/db/payment-transaction.ts`, when the
 caller passes a tenant, first takes the workspace payment settlement lock,

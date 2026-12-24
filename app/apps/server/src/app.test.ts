@@ -92,6 +92,7 @@ import { createInMemorySurfaceAssignmentRepository } from '#core/server/testing/
 import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '#core/server/testing/surface-origin-fakes.js';
 import { canonicalTenantDomain, type SurfaceKey } from '#core/domain/surface-domain.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
+import { htmlElements, htmlScripts, htmlStructuredData } from '#core/server/testing/html-document.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/web-route-source.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
@@ -17815,9 +17816,7 @@ describe('surface document guard', () => {
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
-      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([
-        `<script type="application/ld+json" nonce="${nonce}">`, `<script nonce="${nonce}">`,
-      ]);
+      expect(htmlScripts(html).map(({ attributes }) => attributes)).toEqual([{ type: 'application/ld+json', nonce }, { nonce }]);
       expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
       expect(html).not.toMatch(/private|cdn\.example/iu);
       for (const { tag, name, value } of referencedAddresses(html)) {
@@ -17825,9 +17824,6 @@ describe('surface document guard', () => {
         if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
       }
     });
-
-    const structuredDataOf = (html: string): unknown =>
-      JSON.parse(/<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/su.exec(html)?.[1] ?? 'null');
 
     it('describes a product with the values the public offer answers for its slug, an unlisted one too', async () => {
       const input = productInput();
@@ -17844,7 +17840,7 @@ describe('surface document guard', () => {
 
         expect(canonicalOf(html), slug).toBe(url);
         expect(html, slug).not.toContain('noindex');
-        expect(structuredDataOf(html), slug).toMatchObject({
+        expect(htmlStructuredData(html), slug).toMatchObject({
           '@type': 'Product', name: offer?.title, url,
           offers: {
             url, price: ((offer?.prices[0]?.amountCents ?? offer?.priceCents ?? 0) / 100).toFixed(2), priceCurrency: offer?.currency,
@@ -17852,10 +17848,9 @@ describe('surface document guard', () => {
           },
         });
       }
-      expect(listed).toEqual([`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster`, `${storefrontOrigin}/p/poster-large`, `${memberOrigin}/`]);
-      for (const address of listed.filter((candidate) => candidate?.startsWith(storefrontOrigin))) {
-        expect((await get(app, hosts.shop, new URL(address ?? '').pathname)).status, address).toBe(200);
-      }
+      const storefrontPaths = ['/', '/p/poster', '/p/poster-large'];
+      expect(listed).toEqual([...storefrontPaths.map((path) => `${storefrontOrigin}${path}`), `${memberOrigin}/`]);
+      for (const path of storefrontPaths) expect((await get(app, hosts.shop, path)).status, path).toBe(200);
     });
 
     it('keeps a hostile product inside the structured data and the tags of its page', async () => {
@@ -17866,7 +17861,7 @@ describe('surface document guard', () => {
       });
       const html = await (await get(app, hosts.shop, '/p/hostile')).text();
 
-      expect(structuredDataOf(html)).toMatchObject({ name: `${hostile}<!--`, description: '</script><!--<script>alert(1)</script>"' });
+      expect(htmlStructuredData(html)).toMatchObject({ name: `${hostile}<!--`, description: '</script><!--<script>alert(1)</script>"' });
       expect(html.match(/<script/giu)).toHaveLength(2);
       expect(html.match(/<\/script/giu)).toHaveLength(2);
       expect(html.match(/<\/title>/giu)).toHaveLength(1);
@@ -17911,7 +17906,8 @@ describe('surface document guard', () => {
       expect(response.status).toBe(404);
       expect(html).toContain(storefrontCopyEn.notFoundTitle);
       expect(html).toContain('<meta name="robots" content="noindex">');
-      expect(html).not.toMatch(/<script|rel="canonical"|og:url/u);
+      expect(htmlScripts(html)).toEqual([]);
+      expect(htmlElements(html).filter(({ attributes }) => attributes['rel'] === 'canonical' || attributes['property'] === 'og:url')).toEqual([]);
     });
 
     it('serves product pages on a host that keeps the member area at /', async () => {

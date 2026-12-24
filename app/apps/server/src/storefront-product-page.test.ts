@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Language } from '#core/domain/index.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
 import { STOREFRONT_DEFAULT_ACCENT } from '#core/domain/storefront-shell.js';
+import { htmlElements, htmlOutline, htmlScripts, htmlStructuredData } from '#core/server/testing/html-document.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
@@ -38,8 +39,6 @@ const pageHtml = (overrides: Partial<StorefrontProduct> = {}, page: Partial<Stor
   storefront: { origin: 'https://shop.example.net', cataloguePath: '/' },
   nonce: 'n',
 });
-const structuredDataOf = (html: string): unknown =>
-  JSON.parse(/<script type="application\/ld\+json" nonce="n">(.*?)<\/script>/su.exec(html)?.[1] ?? 'null');
 const contentOf = (html: string, name: string) => new RegExp(`<meta (?:name|property)="${name}" content="([^"]*)">`, 'u').exec(html)?.[1];
 const variants = [
   { slug: 'poster', label: 'A3', soldOut: false, current: true },
@@ -65,7 +64,7 @@ describe('storefront product page', () => {
       description: 'Heavy paper', 'og:url': 'https://shop.example.net/p/poster', 'og:title': 'Poster · Acme', 'og:description': 'Heavy paper',
       'og:image': 'https://shop.example.net/side.png',
     });
-    expect(structuredDataOf(html)).toEqual({
+    expect(htmlStructuredData(html)).toEqual({
       '@context': 'https://schema.org', '@type': 'Product', name: 'Poster', description: 'Heavy paper',
       url: 'https://shop.example.net/p/poster', image: 'https://shop.example.net/side.png',
       offers: {
@@ -79,8 +78,8 @@ describe('storefront product page', () => {
 
     expect(contentOf(html, 'description')).toBe('Poster. Price: €49.');
     expect(contentOf(html, 'og:image')).toBeUndefined();
-    expect(structuredDataOf(html)).toMatchObject({ description: 'Poster. Price: €49.', offers: { availability: 'https://schema.org/OutOfStock' } });
-    expect(structuredDataOf(html)).not.toHaveProperty('image');
+    expect(htmlStructuredData(html)).toMatchObject({ description: 'Poster. Price: €49.', offers: { availability: 'https://schema.org/OutOfStock' } });
+    expect(htmlStructuredData(html)).not.toHaveProperty('image');
   });
 
   it('previews the first image its host serves', () => {
@@ -91,13 +90,13 @@ describe('storefront product page', () => {
 
   it.each(['</script><script>alert(1)</script>', '<!--<script>', '"\' onload=alert(1) x="'])('keeps the title and description %s inside their elements and attributes', (hostile) => {
     const html = pageHtml({ title: hostile, descriptionText: hostile });
-    const head = html.slice(0, html.indexOf('<style'));
 
-    expect(structuredDataOf(html)).toMatchObject({ name: hostile, description: hostile });
+    expect(htmlStructuredData(html)).toMatchObject({ name: hostile, description: hostile });
     expect(html.match(/<script/giu)).toHaveLength(2);
     expect(html.match(/<\/script/giu)).toHaveLength(2);
     expect(html).not.toContain('<!--');
-    expect(head.replaceAll(/<(?:meta|link|script|html)(?: [a-z:]+="[^"<>]*")*>/gu, '')).not.toMatch(/<(?:meta|link|script|html)/u);
+    expect(htmlOutline(html)).toEqual(htmlOutline(pageHtml({ title: 'Poster', descriptionText: 'Heavy paper' })));
+    expect(htmlElements(html).find(({ attributes }) => attributes['name'] === 'description')?.attributes['content']).toBe(hostile);
   });
 
   it('links every variant to its own page as a plain link that keeps the quantity', () => {
@@ -219,7 +218,8 @@ describe('storefront product page', () => {
       variants: [{ slug: hostile, label: hostile, soldOut: false, current: true }, { slug: 'other', label: 'Other', soldOut: false, current: false }],
     });
 
-    expect(html.match(/<script\b/gu)).toEqual(['<script', '<script']);
+    expect(htmlScripts(html)).toHaveLength(2);
+    expect(html.match(/<script/giu)).toHaveLength(2);
     expect(html.match(/<img\b/gu)).toEqual(['<img']);
     expect(html.replace(/"[^"]*"/gu, '""')).not.toMatch(/<[^>]*\son\w+=/u);
     expect(html).toContain('action="/p/%22%3E%3Cscript%3E');
@@ -228,7 +228,7 @@ describe('storefront product page', () => {
   it('runs one script beside the structured data, both with the nonce of the response and no inline handler or style', () => {
     const html = pageHtml({ variants, safety, images: [{ url: '/front.png', alt: '' }] });
 
-    expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual(['<script type="application/ld+json" nonce="n">', '<script nonce="n">']);
+    expect(htmlScripts(html).map(({ attributes }) => attributes)).toEqual([{ type: 'application/ld+json', nonce: 'n' }, { nonce: 'n' }]);
     expect(html).not.toMatch(/<[^>]*\s(?:on\w+|style)=/u);
   });
 

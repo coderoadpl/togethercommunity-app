@@ -40,8 +40,7 @@ deployed storefront could measure that in its own way; the built-in one cannot.
 
 ### Storefront pages
 
-The server renders the catalogue, the product page and the cart. The one statement
-marked "planned" comes from the PRD, not from running code.
+The server renders the catalogue, the product page, the cart and the sales-link page.
 
 - **Documents.** `/shop`, `/p`, `/cart` and `/brand.css` are storefront paths
   (`core/domain/surface-path.ts`). While `BUILTIN_STOREFRONT` is `disabled`, the
@@ -51,17 +50,19 @@ marked "planned" comes from the PRD, not from running code.
   `apps/server/src/surface-document-guard.ts`). With the variable `enabled` and
   the setting `builtin`, a Storefront host answers with the catalogue of the
   workspace's products, a page per product at `/p/<slug>`, the cart, the storefront
-  not-found page for any other address below `/p`, and `/brand.css`
+  not-found page for any other address below `/p`, and `/brand.css`. A Storefront
+  host without Checkout also answers `/offer/<slug>` with the sales-link page
   (`apps/server/src/storefront-documents.ts` answers the request,
-  `apps/server/src/storefront-pages.ts` renders the page). Planned: a sales-link
-  page rendered by the server (FR-24, T-26).
-- **Scripts.** The catalogue and the not-found page carry none. The product page
-  carries one inline first-party script for variant choice, live stock and "Add to
-  cart"; the cart page carries one for the cart and its live stock
+  `apps/server/src/storefront-pages.ts` renders the page).
+- **Scripts.** The catalogue, the sales-link page and the not-found page carry none.
+  The product page carries one inline first-party script for variant choice, live
+  stock and "Add to cart"; the cart page carries one for the cart and its live stock
   (`apps/server/src/storefront-product-script.ts`,
   `apps/server/src/storefront-live-stock-script.ts` and
   `apps/server/src/storefront-cart-script.ts`). The catalogue and the product page
   can be read, and a product bought, without scripts; the cart needs them (FR-26).
+  Beside its script, the product page carries a structured data block that browsers do
+  not execute.
   The scripts send requests only to the page's own origin: the public offer, the
   product page and the cart.
 - **Content security policy.** Storefront documents carry their own policy: the
@@ -72,9 +73,9 @@ marked "planned" comes from the PRD, not from running code.
 - **Caching.** The catalogue and the product page may be kept in a shared cache for
   30 seconds and carry an entity tag that covers the workspace's `contentVersion`
   and the rendered page (US-016); `/brand.css` may be cached for 30 seconds. The
-  cart, the not-found page, the redirects and the answer to a submitted form are
-  `no-store` (`apps/server/src/storefront-documents.ts`). Public API responses send
-  `Vary: Host` plus the tenant header (`publicHeaders` in
+  cart, the sales-link page, the not-found page, the redirects and the answer to a
+  submitted form are `no-store` (`apps/server/src/storefront-documents.ts`). Public
+  API responses send `Vary: Host` plus the tenant header (`publicHeaders` in
   `apps/server/src/public-app.ts`). A page in a shared cache is the same for
   every visitor, so the server cannot decide anything per visitor in it,
   including consent.
@@ -105,10 +106,12 @@ marked "planned" comes from the PRD, not from running code.
   from its own address and stores them with the order; Studio shows, filters and
   exports them (`core/domain/attribution.ts`,
   [Order campaign attribution](../payments.md#order-campaign-attribution)). The
-  handoff from the shop to checkout names the variant, lines and `return` address,
-  not these parameters (US-014, US-015; `core/domain/storefront-product.ts`,
-  `core/domain/storefront-cart.ts`). A visitor who lands on a product page from a
-  campaign therefore produces an order without a source.
+  handoff from a product page or the cart to checkout names the variant, lines and
+  `return` address, not these parameters (US-014, US-015;
+  `core/domain/storefront-product.ts`, `core/domain/storefront-cart.ts`). A visitor who lands on a product page from a
+  campaign therefore produces an order without a source. The "Buy" link of the
+  sales-link page keeps the query of the page, these parameters included
+  (`core/domain/storefront-sales-link.ts`).
 - **First-party counts.** Tenant redirects already have an aggregate hit counter
   without visitor data. A per-minute limit makes it a lower bound during a flood
   (`apps/server/src/tenant-redirects.ts`,

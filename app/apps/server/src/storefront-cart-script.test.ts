@@ -6,7 +6,6 @@ import { API_PATHS } from '#core/contract/index.js';
 import { parseCartLinesParam } from '#core/domain/checkout-cart.js';
 import { storefrontCart, type storefrontCartSourceSchema } from '#core/domain/storefront-cart.js';
 import {
-  STOREFRONT_CART_HANDOFF_MARKER,
   STOREFRONT_CART_HANDOFF_STORAGE_KEY,
   STOREFRONT_CART_STORAGE_KEY,
   storedStorefrontCart,
@@ -64,9 +63,14 @@ describe('cart script of the storefront', () => {
     let holdsOffers = input.holdOffers ?? false;
     let holdsSections = false;
     const requests: string[] = [];
-    const markup = (query: string | null): string => cartPageMarkup({ kind: 'cart', cart: storefrontCart({
-      lines: parseCartLinesParam(query) ?? [], products: shop.products, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net',
-    }) }, storefrontCopyEn, 'en', '/shop');
+    let rendered = 0;
+    const markup = (query: string | null): string => {
+      rendered += 1;
+      return cartPageMarkup({ kind: 'cart', cartOrigin: location.origin, cart: storefrontCart({
+        lines: parseCartLinesParam(query) ?? [], products: shop.products, handoffId: `handoff-${String(rendered)}`,
+        checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net',
+      }) }, storefrontCopyEn, 'en', '/shop');
+    };
     const respond = (url: URL): Answer => {
       const isOffer = url.pathname === API_PATHS.publicOffer;
       const productRef = url.searchParams.get('productRef') ?? '';
@@ -201,7 +205,7 @@ describe('cart script of the storefront', () => {
     expect(reads()).toHaveLength(4);
     await release();
 
-    expect(handoffs).toEqual([{ address: checkout()?.getAttribute('href'), marker: STOREFRONT_CART_HANDOFF_MARKER }]);
+    expect(handoffs).toEqual([{ address: checkout()?.getAttribute('href'), marker: checkout()?.dataset.cartHandoff }]);
     await follow();
     await release();
     expect(handoffs).toHaveLength(2);
@@ -224,7 +228,7 @@ describe('cart script of the storefront', () => {
     await follow();
 
     expect(query('[data-testid="storefront-cart-total"]')?.textContent).toBe('Total: €24');
-    expect(handoffs).toHaveLength(1);
+    expect(handoffs).toEqual([{ address: checkout()?.getAttribute('href'), marker: 'handoff-3' }]);
   });
 
   it('stops the handoff and says so when a changed cart cannot be loaded', async () => {
@@ -307,7 +311,7 @@ describe('cart script of the storefront', () => {
     const { handoffs, reads } = await openCart();
     checkout()?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
 
-    expect(handoffs).toEqual([{ address: checkout()?.getAttribute('href'), marker: STOREFRONT_CART_HANDOFF_MARKER }]);
+    expect(handoffs).toEqual([{ address: checkout()?.getAttribute('href'), marker: checkout()?.dataset.cartHandoff }]);
     expect(reads()).toHaveLength(2);
   });
 
@@ -317,7 +321,7 @@ describe('cart script of the storefront', () => {
       ['has no name for a product that left the offer', [offer(2)], storefrontCopyEn.cartStockRefusalUntitled],
       ['writes a title as text', [offer(1, { maxQuantity: 1, title: '<img src=x>$&' }), offer(2)], storefrontCopyEn.cartStockRefusal.replace('{title}', () => '<img src=x>$&')],
     ])('says why, keeps the cart and %s', async (_name, products, message) => {
-      localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_HANDOFF_MARKER);
+      localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, 'handoff-1');
       await openCart({ products, address: `/cart?status=sold_out&product=${poster}` });
 
       expect(notice()).toBe(message);

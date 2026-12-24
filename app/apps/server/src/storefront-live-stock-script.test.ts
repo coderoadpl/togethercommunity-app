@@ -18,7 +18,7 @@ const variants = [
   { slug: 'poster-large', label: 'A2', soldOut: false, current: false },
 ];
 const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct => ({
-  id: 'poster-id', slug: 'poster', title: 'Poster', descriptionHtml: '', images: [], price: { ...eur(4900), from: false }, otherPrices: [], vat: null,
+  id: 'poster-id', slug: 'poster', title: 'Poster', descriptionHtml: '', descriptionText: '', images: [], price: { ...eur(4900), from: false }, otherPrices: [], vat: null,
   delivery: { kind: 'online' }, safety: null, variants, stock: 'available', maxQuantity: 5, singlePiece: false, cartable: true, ...overrides,
 });
 const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontOfferedProduct => ({
@@ -27,7 +27,7 @@ const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontO
 });
 const soldOut = offered({ stock: { soldOut: true, low: false }, maxQuantity: 0, variants: [{ slug: 'poster', soldOut: true }, { slug: 'poster-large', soldOut: false }] });
 const markup = (overrides: Partial<StorefrontProduct> = {}, quantity = 1) => productPageMarkup(
-  { kind: 'product', product: product(overrides), host: 'shop.example.net', quantity, quantityRefusal: null }, storefrontCopyEn, 'en');
+  { kind: 'product', product: product(overrides), host: 'shop.example.net', cartOrigin: location.origin, quantity, quantityRefusal: null }, storefrontCopyEn, 'en');
 
 const settled = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 const query = (selector: string) => document.querySelector<HTMLElement>(selector);

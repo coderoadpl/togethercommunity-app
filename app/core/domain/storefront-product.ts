@@ -87,6 +87,7 @@ export interface StorefrontProduct {
   slug: string;
   title: string;
   descriptionHtml: string;
+  descriptionText: string;
   images: ProductImage[];
   price: StorefrontCataloguePrice;
   otherPrices: StorefrontCataloguePrice[];
@@ -137,7 +138,11 @@ const safety = (compliance: SourceProduct['compliance']): StorefrontProductSafet
   instructionsUrl: compliance.instructionsUrl ?? null,
 };
 
-export const storefrontProduct = (product: SourceProduct, rates: SourceRates, descriptionHtml: string): StorefrontProduct => {
+export const storefrontProduct = (
+  product: SourceProduct,
+  rates: SourceRates,
+  description: Pick<StorefrontProduct, 'descriptionHtml' | 'descriptionText'>,
+): StorefrontProduct => {
   const [lead, ...otherPrices] = storefrontPrices(product);
   const singlePiece = !cartHandoffTakes(product);
   const availability = storefrontAvailability(product, singlePiece);
@@ -145,7 +150,8 @@ export const storefrontProduct = (product: SourceProduct, rates: SourceRates, de
     id: product.id,
     slug: product.slug,
     title: product.title,
-    descriptionHtml,
+    descriptionHtml: description.descriptionHtml,
+    descriptionText: description.descriptionText,
     images: storefrontGallery(product),
     price: { ...lead, from: false },
     otherPrices: otherPrices.map((price) => ({ ...price, from: false })),

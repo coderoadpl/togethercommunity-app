@@ -12,7 +12,7 @@ export const STOREFRONT_CART_SCRIPT = `
   var STOREFRONT_CART_PATH = "/cart";
   var STOREFRONT_CART_STORAGE_KEY = "storefront-cart";
   var STOREFRONT_CART_HANDOFF_STORAGE_KEY = "storefront-cart-handoff";
-  var STOREFRONT_CART_HANDOFF_MARKER = "checkout-opened";
+  var STOREFRONT_CART_HANDOFF_PARAM = "handoff";
   var STORED_CART_VERSION = 1;
   var PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
   var refused = (refusal) => ({ kind: "refused", refusal });
@@ -61,8 +61,10 @@ export const STOREFRONT_CART_SCRIPT = `
     return parameters.get("status") === "sold_out" ? parameters.get(SOLD_OUT_PRODUCT_PARAM) : null;
   };
   var storefrontCartReturn = (query, storedMarker) => {
-    const status = new URLSearchParams(query).get("status");
-    if (status === "paid") return storedMarker === STOREFRONT_CART_HANDOFF_MARKER ? "paid" : "paid_without_handoff";
+    const params = new URLSearchParams(query);
+    const status = params.get("status");
+    const endsStoredHandoff = Boolean(storedMarker) && storedMarker === params.get(STOREFRONT_CART_HANDOFF_PARAM);
+    if (status === "paid") return endsStoredHandoff ? "paid" : "paid_without_handoff";
     return status === "pending" || status === "sold_out" ? status : null;
   };
   var PRICE_KINDS = { one_time: true, recurring: true };
@@ -104,6 +106,7 @@ export const STOREFRONT_CART_SCRIPT = `
   };
   var OFFER_READS_AT_ONCE = 4;
   var SECTION_TIMEOUT_MS = 1e4;
+  var MOVED_TO_CART_ORIGIN = "#cart-origin";
   var find = (root, selector) => {
     const element = root.querySelector(selector);
     return element instanceof HTMLElement ? element : null;
@@ -135,9 +138,9 @@ export const STOREFRONT_CART_SCRIPT = `
       return false;
     }
   };
-  var markHandoff = () => {
+  var markHandoff = (handoffId) => {
     try {
-      localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_HANDOFF_MARKER);
+      localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, handoffId);
     } catch {
       return;
     }
@@ -165,10 +168,13 @@ export const STOREFRONT_CART_SCRIPT = `
     target?.focus();
   };
   var latestRequest = 0;
+  var editingQuantity = false;
+  var replacementHeld = false;
   var refreshCart = async () => {
     const shown = cartSection(document);
     if (shown === null) return "failed";
     latestRequest += 1;
+    replacementHeld = false;
     const request = latestRequest;
     const lines = readCart() ?? [];
     if (lines.length === 0 && shown.dataset.cartLines === "") {
@@ -184,6 +190,8 @@ export const STOREFRONT_CART_SCRIPT = `
       tell("load_failed");
       return "failed";
     }
+    replacementHeld = editingQuantity;
+    if (replacementHeld) return "outdated";
     const control = focusedControl() ?? (document.activeElement === document.body ? controlBefore : null);
     next.hidden = false;
     shown.replaceWith(document.adoptNode(next));
@@ -268,6 +276,10 @@ export const STOREFRONT_CART_SCRIPT = `
     const stored = lines.find((line) => line.productId === productId);
     if (stored !== void 0) field.value = String(stored.quantity);
   };
+  var finishEdit = () => {
+    editingQuantity = false;
+    if (replacementHeld) void refreshCart();
+  };
   var removeProduct = (productId) => {
     const lines = removeStorefrontCartLine(readCart() ?? [], productId);
     if (applyChange({ kind: "changed", lines }, "")) void refreshCart();
@@ -292,31 +304,46 @@ export const STOREFRONT_CART_SCRIPT = `
     if (soldOutProduct !== null) tellStockRefusal(soldOutProduct);
     await correctCart();
   };
-  document.documentElement.dataset.scripts = "";
-  var followsCheckout = (event) => event.target instanceof Element && event.target.closest("[data-cart-checkout][href]") !== null;
+  var followedHandoff = (event) => {
+    const link = event.target instanceof Element ? event.target.closest("[data-cart-checkout][href]") : null;
+    return link instanceof HTMLElement ? link.dataset.cartHandoff ?? null : null;
+  };
+  var quantityField = ({ target }) => target instanceof HTMLInputElement && target.dataset.cartQuantity !== void 0 ? target : null;
   var opensElsewhere = (event) => event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
-  document.addEventListener("auxclick", (event) => {
-    if (event.button === 1 && followsCheckout(event)) markHandoff();
-  });
-  document.addEventListener("click", (event) => {
-    if (followsCheckout(event)) {
-      if (handoffConfirmed || opensElsewhere(event)) {
-        markHandoff();
+  var listenToControls = () => {
+    document.addEventListener("auxclick", (event) => {
+      const handoffId = event.button === 1 ? followedHandoff(event) : null;
+      if (handoffId !== null) markHandoff(handoffId);
+    });
+    document.addEventListener("click", (event) => {
+      const handoffId = followedHandoff(event);
+      if (handoffId !== null) {
+        if (handoffConfirmed || opensElsewhere(event)) {
+          markHandoff(handoffId);
+          return;
+        }
+        event.preventDefault();
+        if (handoffRequest !== latestRequest) void handOff();
         return;
       }
-      event.preventDefault();
-      if (handoffRequest !== latestRequest) void handOff();
-      return;
-    }
-    const control = event.target instanceof Element ? event.target.closest("[data-cart-add], [data-cart-remove]") : null;
-    if (!(control instanceof HTMLElement)) return;
-    if (control.dataset.cartRemove === void 0) addProduct(control);
-    else removeProduct(control.dataset.cartRemove);
-  });
-  document.addEventListener("change", (event) => {
-    if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== void 0) changeQuantity(event.target);
-  });
-  if (cartSection(document) !== null) {
+      const control = event.target instanceof Element ? event.target.closest("[data-cart-add], [data-cart-remove]") : null;
+      if (!(control instanceof HTMLElement)) return;
+      if (control.dataset.cartRemove === void 0) addProduct(control);
+      else removeProduct(control.dataset.cartRemove);
+    });
+    document.addEventListener("input", (event) => {
+      editingQuantity = quantityField(event) !== null;
+    });
+    document.addEventListener("change", (event) => {
+      const field = quantityField(event);
+      if (field !== null) changeQuantity(field);
+      finishEdit();
+    });
+    document.addEventListener("focusout", (event) => {
+      if (document.activeElement !== event.target) finishEdit();
+    });
+  };
+  var showStoredCart = () => {
     void openCart();
     addEventListener("storage", (event) => {
       if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
@@ -324,6 +351,37 @@ export const STOREFRONT_CART_SCRIPT = `
     addEventListener("pageshow", (event) => {
       if (event.persisted) void openCart();
     });
+  };
+  var start = () => {
+    document.documentElement.dataset.scripts = "";
+    listenToControls();
+    if (cartSection(document) !== null) showStoredCart();
+  };
+  var refuseCartAtThisAddress = () => {
+    const refuse = () => tell("other_address");
+    refuse();
+    const main = find(document, "main");
+    if (main !== null) new MutationObserver(refuse).observe(main, { childList: true });
+  };
+  var cartOrigin = find(document, "[data-shop-origin]")?.dataset.shopOrigin;
+  var address = \`\${location.pathname}\${location.search}\`;
+  var alreadyMoved = location.hash === MOVED_TO_CART_ORIGIN;
+  var noteFirstMove = () => {
+    const note = \`\${MOVED_TO_CART_ORIGIN}\${address}\`;
+    try {
+      const first = sessionStorage.getItem(note) === null;
+      sessionStorage.setItem(note, "1");
+      return first;
+    } catch {
+      return false;
+    }
+  };
+  if (cartOrigin === location.origin) {
+    if (alreadyMoved) history.replaceState(null, "", address);
+    start();
+  } else if (cartOrigin !== void 0) {
+    if (!alreadyMoved && noteFirstMove()) location.replace(\`\${cartOrigin}\${address}\${MOVED_TO_CART_ORIGIN}\`);
+    else refuseCartAtThisAddress();
   }
 })();
 `;

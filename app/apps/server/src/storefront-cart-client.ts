@@ -7,7 +7,6 @@ import {
   storefrontCartAddress,
   storefrontCartReturn,
   storefrontCartSoldOutProduct,
-  STOREFRONT_CART_HANDOFF_MARKER,
   STOREFRONT_CART_HANDOFF_STORAGE_KEY,
   STOREFRONT_CART_PATH,
   STOREFRONT_CART_STORAGE_KEY,
@@ -20,10 +19,11 @@ import { storefrontOfferTerms } from '#core/domain/storefront-live-offer.js';
 
 import { offerReadLimit, readOffer } from './storefront-offer-read.js';
 
-export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'sold_out_untitled' | 'added' | 'load_failed' | 'storage_refused';
+export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'sold_out_untitled' | 'added' | 'load_failed' | 'storage_refused' | 'other_address';
 
 const OFFER_READS_AT_ONCE = 4;
 const SECTION_TIMEOUT_MS = 10_000;
+const MOVED_TO_CART_ORIGIN = '#cart-origin';
 
 const find = (root: ParentNode, selector: string): HTMLElement | null => {
   const element = root.querySelector(selector);
@@ -62,9 +62,9 @@ const saveCart = (lines: readonly StorefrontCartLine[]): boolean => {
   }
 };
 
-const markHandoff = (): void => {
+const markHandoff = (handoffId: string): void => {
   try {
-    localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_HANDOFF_MARKER);
+    localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, handoffId);
   } catch {
     return;
   }
@@ -99,11 +99,14 @@ const focusControl = (control: string): void => {
 };
 
 let latestRequest = 0;
+let editingQuantity = false;
+let replacementHeld = false;
 
 const refreshCart = async (): Promise<'shown' | 'failed' | 'outdated'> => {
   const shown = cartSection(document);
   if (shown === null) return 'failed';
   latestRequest += 1;
+  replacementHeld = false;
   const request = latestRequest;
   const lines = readCart() ?? [];
   if (lines.length === 0 && shown.dataset.cartLines === '') {
@@ -119,6 +122,8 @@ const refreshCart = async (): Promise<'shown' | 'failed' | 'outdated'> => {
     tell('load_failed');
     return 'failed';
   }
+  replacementHeld = editingQuantity;
+  if (replacementHeld) return 'outdated';
   const control = focusedControl() ?? (document.activeElement === document.body ? controlBefore : null);
   next.hidden = false;
   shown.replaceWith(document.adoptNode(next));
@@ -213,6 +218,11 @@ const changeQuantity = (field: HTMLInputElement): void => {
   if (stored !== undefined) field.value = String(stored.quantity);
 };
 
+const finishEdit = (): void => {
+  editingQuantity = false;
+  if (replacementHeld) void refreshCart();
+};
+
 const removeProduct = (productId: string): void => {
   const lines = removeStorefrontCartLine(readCart() ?? [], productId);
   if (applyChange({ kind: 'changed', lines }, '')) void refreshCart();
@@ -241,38 +251,51 @@ const openCart = async (): Promise<void> => {
   await correctCart();
 };
 
-document.documentElement.dataset.scripts = '';
+const followedHandoff = (event: Event): string | null => {
+  const link = event.target instanceof Element ? event.target.closest('[data-cart-checkout][href]') : null;
+  return link instanceof HTMLElement ? link.dataset.cartHandoff ?? null : null;
+};
 
-const followsCheckout = (event: Event): boolean =>
-  event.target instanceof Element && event.target.closest('[data-cart-checkout][href]') !== null;
+const quantityField = ({ target }: Event): HTMLInputElement | null =>
+  target instanceof HTMLInputElement && target.dataset.cartQuantity !== undefined ? target : null;
 
 const opensElsewhere = (event: MouseEvent): boolean => event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
 
-document.addEventListener('auxclick', (event) => {
-  if (event.button === 1 && followsCheckout(event)) markHandoff();
-});
-
-document.addEventListener('click', (event) => {
-  if (followsCheckout(event)) {
-    if (handoffConfirmed || opensElsewhere(event)) {
-      markHandoff();
+const listenToControls = (): void => {
+  document.addEventListener('auxclick', (event) => {
+    const handoffId = event.button === 1 ? followedHandoff(event) : null;
+    if (handoffId !== null) markHandoff(handoffId);
+  });
+  document.addEventListener('click', (event) => {
+    const handoffId = followedHandoff(event);
+    if (handoffId !== null) {
+      if (handoffConfirmed || opensElsewhere(event)) {
+        markHandoff(handoffId);
+        return;
+      }
+      event.preventDefault();
+      if (handoffRequest !== latestRequest) void handOff();
       return;
     }
-    event.preventDefault();
-    if (handoffRequest !== latestRequest) void handOff();
-    return;
-  }
-  const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
-  if (!(control instanceof HTMLElement)) return;
-  if (control.dataset.cartRemove === undefined) addProduct(control);
-  else removeProduct(control.dataset.cartRemove);
-});
+    const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
+    if (!(control instanceof HTMLElement)) return;
+    if (control.dataset.cartRemove === undefined) addProduct(control);
+    else removeProduct(control.dataset.cartRemove);
+  });
+  document.addEventListener('input', (event) => {
+    editingQuantity = quantityField(event) !== null;
+  });
+  document.addEventListener('change', (event) => {
+    const field = quantityField(event);
+    if (field !== null) changeQuantity(field);
+    finishEdit();
+  });
+  document.addEventListener('focusout', (event) => {
+    if (document.activeElement !== event.target) finishEdit();
+  });
+};
 
-document.addEventListener('change', (event) => {
-  if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== undefined) changeQuantity(event.target);
-});
-
-if (cartSection(document) !== null) {
+const showStoredCart = (): void => {
   void openCart();
   addEventListener('storage', (event) => {
     if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
@@ -280,4 +303,40 @@ if (cartSection(document) !== null) {
   addEventListener('pageshow', (event) => {
     if (event.persisted) void openCart();
   });
+};
+
+const start = (): void => {
+  document.documentElement.dataset.scripts = '';
+  listenToControls();
+  if (cartSection(document) !== null) showStoredCart();
+};
+
+const refuseCartAtThisAddress = (): void => {
+  const refuse = () => tell('other_address');
+  refuse();
+  const main = find(document, 'main');
+  if (main !== null) new MutationObserver(refuse).observe(main, { childList: true });
+};
+
+const cartOrigin = find(document, '[data-shop-origin]')?.dataset.shopOrigin;
+const address = `${location.pathname}${location.search}`;
+const alreadyMoved = location.hash === MOVED_TO_CART_ORIGIN;
+
+const noteFirstMove = (): boolean => {
+  const note = `${MOVED_TO_CART_ORIGIN}${address}`;
+  try {
+    const first = sessionStorage.getItem(note) === null;
+    sessionStorage.setItem(note, '1');
+    return first;
+  } catch {
+    return false;
+  }
+};
+
+if (cartOrigin === location.origin) {
+  if (alreadyMoved) history.replaceState(null, '', address);
+  start();
+} else if (cartOrigin !== undefined) {
+  if (!alreadyMoved && noteFirstMove()) location.replace(`${cartOrigin}${address}${MOVED_TO_CART_ORIGIN}`);
+  else refuseCartAtThisAddress();
 }

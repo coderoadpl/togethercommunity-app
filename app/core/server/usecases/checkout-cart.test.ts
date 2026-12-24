@@ -190,7 +190,7 @@ describe('cart selection', () => {
     const tenants = { ...h.checkoutDeps.tenants, findSettings: async () => ({ ...settings, ...vat }) };
     const lines = [{ productId: BOOK, quantity: 1 }, { productId: NO_VAT, quantity: 1 }];
     const cart = await getStorefrontCart(legacyTenant, {
-      lines, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net',
+      lines, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net', handoffId: 'handoff-one',
     }, {
       courses: { list: async () => [] }, lessons: { listPreviews: async () => [] }, prices: deps.prices, tenants,
       products: { listPublishedByTenant: async () => products },

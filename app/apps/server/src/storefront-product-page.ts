@@ -22,6 +22,7 @@ export interface StorefrontProductPage {
   kind: 'product';
   product: StorefrontProduct;
   host: string;
+  cartOrigin: string;
   quantity: number;
   quantityRefusal: StorefrontQuantityRefusal | null;
 }
@@ -64,15 +65,19 @@ html:not([data-scripts]) .needs-scripts { display: none; }
 }
 `;
 
+const servedImages = ({ product, host }: StorefrontProductPage) => product.images.flatMap((image, position) => {
+  const source = storefrontImageSource({ kind: 'product_page', productId: product.id, position }, sameHostAssetPath(image.url, host));
+  return source === null ? [] : [{ source, alt: image.alt, position }];
+});
+
+export const productPreviewImage = (page: StorefrontProductPage): string | null => servedImages(page)[0]?.source ?? null;
+
 const gallery = (page: StorefrontProductPage, copy: StorefrontMessages): string => {
-  const { product, host } = page;
-  const items = product.images.flatMap((image, position) => {
-    const source = storefrontImageSource({ kind: 'product_page', productId: product.id, position }, sameHostAssetPath(image.url, host));
-    if (source === null) return [];
+  const items = servedImages(page).map(({ position, source, ...image }) => {
     const alt = image.alt === ''
-      ? copy.productImage.replace('{title}', () => product.title).replace(/\{number\}$/u, () => String(position + 1))
+      ? copy.productImage.replace('{title}', () => page.product.title).replace(/\{number\}$/u, () => String(position + 1))
       : image.alt;
-    return [`<li><img src="${escapeHtml(source)}" alt="${escapeHtml(alt)}"></li>`];
+    return `<li><img src="${escapeHtml(source)}" alt="${escapeHtml(alt)}"></li>`;
   });
   return items.length === 0 ? '' : `<ul class="gallery" data-testid="storefront-product-gallery">${items.join('')}</ul>`;
 };
@@ -187,7 +192,7 @@ export const productPageMarkup = (page: StorefrontProductPage, copy: StorefrontM
   const images = gallery(page, copy);
   const description = product.descriptionHtml.trim() === '' ? ''
     : `<section data-testid="storefront-product-description"><h2>${escapeHtml(copy.description)}</h2><div class="rich-text">${product.descriptionHtml}</div></section>`;
-  return `<article class="product-page${images === '' ? ' without-gallery' : ''}" data-storefront-product data-testid="storefront-product">${images}<div class="product-details"${liveState(product, copy)}><h1>${
+  return `<article class="product-page${images === '' ? ' without-gallery' : ''}" data-storefront-product data-shop-origin="${escapeHtml(page.cartOrigin)}" data-testid="storefront-product">${images}<div class="product-details"${liveState(product, copy)}><h1>${
     escapeHtml(product.title)
   }</h1>${offerTerms(product, copy, language)}${variantLinks(page, copy)}${purchase(page, copy)}${description}${deliverySection(product.delivery, copy, language)}${
     safetySection(product.safety, copy)

@@ -7,7 +7,7 @@ import { storefrontCart, type storefrontCartSourceSchema } from './storefront-ca
 
 const poster = '00000000-0000-4000-8000-0000000000a1';
 const mug = '00000000-0000-4000-8000-0000000000a2';
-const origins = { checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net' };
+const origins = { checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net', handoffId: '00000000-0000-4000-8000-0000000000c1' };
 type Source = ReturnType<typeof storefrontCartSourceSchema.parse>[number];
 
 const product = (overrides: Partial<Source> = {}): Source => ({
@@ -27,7 +27,7 @@ const cartOf = (quantity: number, overrides: Partial<Source> = {}) =>
   storefrontCart({ ...origins, lines: [{ productId: poster, quantity }], products: [product(overrides)] });
 
 describe('storefront cart', () => {
-  it('hands the lines and its own address to the hosted cart', () => {
+  it('hands the lines and its own address with the id of the handoff to the hosted cart', () => {
     const lines = [{ productId: poster, quantity: 2 }, { productId: mug, quantity: 1 }];
     const { items, handoff } = storefrontCart({ ...origins, lines, products: [product({ id: mug, slug: 'mug', title: 'Mug', prices: [{ kind: 'one_time', interval: null, amountCents: 1000, currency: 'EUR' }] }), product()] });
 
@@ -39,7 +39,8 @@ describe('storefront cart', () => {
     expect(address.pathname).toBe(HOSTED_CART_PATH);
     expect([...address.searchParams.keys()]).toEqual(['lines', 'return']);
     expect(parseCartLinesParam(address.searchParams.get('lines'))).toEqual(lines);
-    expect(resolveHostedCheckoutReturnUrl(address.searchParams.get('return'), [origins.storefrontOrigin])).toBe('https://shop.example.net/cart');
+    expect(resolveHostedCheckoutReturnUrl(address.searchParams.get('return'), [origins.storefrontOrigin])).toBe(`https://shop.example.net/cart?handoff=${origins.handoffId}`);
+    expect(handoff.id).toBe(origins.handoffId);
   });
 
   it.each<[string, Partial<Source>, string]>([
@@ -63,7 +64,7 @@ describe('storefront cart', () => {
     const { handoff } = storefrontCart({ ...origins, cartOrigin: 'https://alias.example.net:8443', lines: [{ productId: poster, quantity: 1 }], products: [product()] });
     const returnAddress = handoff?.kind === 'open' ? new URL(handoff.address).searchParams.get('return') : null;
 
-    expect(resolveHostedCheckoutReturnUrl(returnAddress, [origins.storefrontOrigin])).toBe('https://shop.example.net/cart?host=alias.example.net');
+    expect(resolveHostedCheckoutReturnUrl(returnAddress, [origins.storefrontOrigin])).toBe(`https://shop.example.net/cart?host=alias.example.net&handoff=${origins.handoffId}`);
   });
 
   it('blocks the handoff while a product is gone or one quantity exceeds what can be bought', () => {

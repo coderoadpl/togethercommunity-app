@@ -39,6 +39,24 @@ renames the workaround fails the job instead of comparing on an unpinned path.
 `measurements.json` records `driverBugWorkarounds` and `featureStatus`
 alongside `browserVersion`.
 
+## Monospace font pin
+
+Elements that the browser styles with the bare `monospace` keyword (`code`,
+`kbd`, `pre`, `samp`, `textarea`, `tt`) have no font of their own when the
+application sets none. On macOS two settings compete for that keyword: Chrome's
+preference is Menlo, and the browser library replaces it with Courier once per
+page. When Chrome applies its preferences again after that, Menlo returns for
+the rest of the page. The demo account line of `login--shadcn--mobile`, the
+first capture of its browser context, was rendered in Menlo this way in one of
+55 CI runs of one day, against a Courier golden.
+
+The Storybook capture therefore names Courier for these elements in every
+viewport capture, right after navigation. The rule has zero specificity, so any
+font the application sets still wins. Full-page captures are not pinned: their
+document-sized screenshot always makes Chrome apply its preferences again, so
+they end in Menlo on every run and their goldens show Menlo. The pin changes no
+golden.
+
 ## Storybook
 
 The shared screen inventory in `scripts/visual-screen-inventory.ts` defines
@@ -168,7 +186,11 @@ same reason, because repeated runs left its alert icons and rounded card corners
 in one of two antialias states. The desktop storefront settings capture
 repaints the sticky panel sidebar after its final scroll: the sidebar kept a
 raster from before the scroll, so its menu labels landed in one of several
-states for the same geometry. Each repaint
+states for the same geometry. The desktop Studio courses capture repaints the
+"New course" tile once the course covers have loaded: covers that finished in
+separate frames left the dashes on the tile's top edge in a different antialias
+state than covers that finished together. The difference was seen only in the
+desktop capture, so that repaint runs from 900 px up. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and

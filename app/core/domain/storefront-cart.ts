@@ -34,7 +34,7 @@ export type StorefrontCartItem = StorefrontCartLine & { offerTerms: string } & (
 export interface StorefrontCart {
   items: StorefrontCartItem[];
   handoff:
-    | { kind: 'open'; address: string; total: StorefrontCartMoney }
+    | { kind: 'open'; id: string; address: string; total: StorefrontCartMoney }
     | { kind: 'blocked'; reason: 'lines' | 'currencies' }
     | null;
 }
@@ -57,8 +57,9 @@ export const storefrontCart = (input: {
   checkoutOrigin: string;
   storefrontOrigin: string;
   cartOrigin: string;
+  handoffId: string;
 }): StorefrontCart => {
-  const { lines, products, checkoutOrigin, storefrontOrigin, cartOrigin } = input;
+  const { lines, products, checkoutOrigin, storefrontOrigin, cartOrigin, handoffId } = input;
   const items = lines.map((line) => cartItem(line, products.find((product) => product.id === line.productId)));
   if (items.length === 0) return { items, handoff: null };
   const payable = items.flatMap((item) => item.state === 'ready' ? [{ quantity: item.quantity, ...item.unitPrice }] : []);
@@ -69,7 +70,12 @@ export const storefrontCart = (input: {
     items,
     handoff: {
       kind: 'open',
-      address: hostedCartAddress({ checkoutOrigin, lines, returnAddress: storefrontCartReturnAddress(storefrontOrigin, cartOrigin === storefrontOrigin ? null : new URL(cartOrigin).hostname) }),
+      id: handoffId,
+      address: hostedCartAddress({
+        checkoutOrigin,
+        lines,
+        returnAddress: storefrontCartReturnAddress({ storefrontOrigin, otherCartHost: cartOrigin === storefrontOrigin ? null : new URL(cartOrigin).hostname, handoffId }),
+      }),
       total: { amountCents: payable.reduce((sum, item) => sum + item.amountCents * item.quantity, 0), currency },
     },
   };

@@ -812,7 +812,7 @@ describe('hosted cart checkout', () => {
     serve({ checkoutReturnOrigins: ['https://shop.example.test'], onSession: (body) => bodies.push(body) });
     const lines = [{ productId: poster, quantity: 2 }, { productId: ebook, quantity: 1 }];
     const { handoff } = storefrontCart({
-      checkoutOrigin: 'https://pay.example.test', storefrontOrigin: 'https://shop.example.test', cartOrigin: 'https://shop.example.test', lines,
+      checkoutOrigin: 'https://pay.example.test', storefrontOrigin: 'https://shop.example.test', cartOrigin: 'https://alias.example.test', handoffId: 'handoff-one', lines,
       products: lines.map(({ productId }) => ({
         id: productId, slug: productId, title: 'Product', type: 'physical', currency: 'PLN', vatRate: 23, personalization: null, maxQuantity: 5,
         prices: [{ kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' }], stock: { soldOut: false, low: false },
@@ -827,7 +827,7 @@ describe('hosted cart checkout', () => {
     await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toMatchObject({ lines, returnUrl: 'https://shop.example.test/cart' });
+    expect(bodies[0]).toMatchObject({ lines, returnUrl: 'https://shop.example.test/cart?host=alias.example.test&handoff=handoff-one' });
   });
 
   it('lets a cart line with gallery images open its photos from the cover thumbnail', async () => {
@@ -1304,9 +1304,9 @@ describe('hosted cart checkout', () => {
     const storefrontCartUrl = 'https://shop.example.net/cart';
 
     it.each([
-      ['the Storefront domain', storefrontCartUrl, `${storefrontCartUrl}?status=sold_out&product=${ebook}`],
-      ['an alias domain', `${storefrontCartUrl}?host=alias.example.net`, `${storefrontCartUrl}?host=alias.example.net&status=sold_out&product=${ebook}`],
-      ['the platform subdomain', `${storefrontCartUrl}?host=acme.example.org`, `${storefrontCartUrl}?host=acme.example.org&status=sold_out&product=${ebook}`],
+      ['the Storefront domain', `${storefrontCartUrl}?handoff=one`, `${storefrontCartUrl}?status=sold_out&product=${ebook}`],
+      ['an alias domain', `${storefrontCartUrl}?host=alias.example.net&handoff=one`, `${storefrontCartUrl}?host=alias.example.net&status=sold_out&product=${ebook}`],
+      ['the platform subdomain', `${storefrontCartUrl}?host=acme.example.org&handoff=one`, `${storefrontCartUrl}?host=acme.example.org&status=sold_out&product=${ebook}`],
     ])('returns a buyer who shopped on %s to the cart of the built-in storefront', async (_name, returnUrl, address) => {
       const { assign, offerReads } = await refusedOrder({ returnUrl, mode: 'builtin', details: { productId: ebook } });
 
@@ -1315,13 +1315,14 @@ describe('hosted cart checkout', () => {
     });
 
     it.each<[string, Parameters<typeof refusedOrder>[0]]>([
-      ['came from an external shop', { returnUrl: storefrontCartUrl, mode: 'external', details: { productId: ebook } }],
-      ['came while the storefront is switched off', { returnUrl: storefrontCartUrl, mode: null, details: { productId: ebook } }],
+      ['came from an external shop', { returnUrl: `${storefrontCartUrl}?handoff=one`, mode: 'external', details: { productId: ebook } }],
+      ['came while the storefront is switched off', { returnUrl: `${storefrontCartUrl}?handoff=one`, mode: null, details: { productId: ebook } }],
       ['came from another page of the shop', { returnUrl: 'https://shop.example.net/p/ebook', mode: 'builtin', details: { productId: ebook } }],
-      ['came with another parameter beside the host', { returnUrl: `${storefrontCartUrl}?host=alias.example.net&order=88`, mode: 'builtin', details: { productId: ebook } }],
-      ['came from another shop', { returnUrl: 'https://shop.example.test/cart', mode: 'builtin', details: { productId: ebook } }],
-      ['added the product at the checkout', { returnUrl: storefrontCartUrl, mode: 'builtin', details: { productId: poster } }],
-      ['has a refusal that names no product', { returnUrl: storefrontCartUrl, mode: 'builtin', details: {} }],
+      ['came with a parameter the cart does not write', { returnUrl: `${storefrontCartUrl}?host=alias.example.net&handoff=one&order=88`, mode: 'builtin', details: { productId: ebook } }],
+      ['came from a cart address without the id of a checkout link', { returnUrl: storefrontCartUrl, mode: 'builtin', details: { productId: ebook } }],
+      ['came from another shop', { returnUrl: 'https://shop.example.test/cart?handoff=one', mode: 'builtin', details: { productId: ebook } }],
+      ['added the product at the checkout', { returnUrl: `${storefrontCartUrl}?handoff=one`, mode: 'builtin', details: { productId: poster } }],
+      ['has a refusal that names no product', { returnUrl: `${storefrontCartUrl}?handoff=one`, mode: 'builtin', details: {} }],
     ])('keeps a buyer who %s at the checkout with fresh stock', async (_name, order) => {
       const { assign, offerReads } = await refusedOrder(order);
 

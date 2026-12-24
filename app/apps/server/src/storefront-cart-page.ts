@@ -9,6 +9,7 @@ import { escapeHtml, priceLabel } from './storefront-markup.js';
 export interface StorefrontCartPage {
   kind: 'cart';
   cart: StorefrontCart;
+  cartOrigin: string;
 }
 
 export const CART_PAGE_STYLES = `
@@ -49,6 +50,7 @@ const cartMessages = (copy: StorefrontMessages): Record<StorefrontCartMessage, s
   sold_out_untitled: copy.cartStockRefusalUntitled,
   load_failed: copy.cartLoadFailed,
   storage_refused: copy.cartStorageRefused,
+  other_address: copy.cartOtherAddress,
   invalid_quantity: copy.cartQuantityInvalid,
   line_maximum: copy.cartLineMaximum,
   line_limit: copy.cartLineLimit.replace('{max}', () => String(CART_MAX_LINES)),
@@ -105,7 +107,7 @@ const cartSummary = (handoff: NonNullable<StorefrontCart['handoff']>, copy: Stor
   }
   return `<div class="cart-summary"><p class="price" data-testid="storefront-cart-total">${
     escapeHtml(copy.cartTotal.replace('{price}', () => money(handoff.total, copy, language)))
-  }</p><p class="note">${escapeHtml(copy.cartDeliveryNote)}</p><a class="checkout" href="${escapeHtml(handoff.address)}" data-cart-checkout data-cart-control="checkout" data-testid="storefront-cart-checkout">${escapeHtml(copy.cartCheckout)}</a></div>`;
+  }</p><p class="note">${escapeHtml(copy.cartDeliveryNote)}</p><a class="checkout" href="${escapeHtml(handoff.address)}" data-cart-checkout data-cart-handoff="${escapeHtml(handoff.id)}" data-cart-control="checkout" data-testid="storefront-cart-checkout">${escapeHtml(copy.cartCheckout)}</a></div>`;
 };
 
 export const cartPageMarkup = (page: StorefrontCartPage, copy: StorefrontMessages, language: Language, cataloguePath: string): string => {
@@ -116,7 +118,7 @@ export const cartPageMarkup = (page: StorefrontCartPage, copy: StorefrontMessage
     : `<ul class="cart-lines" data-testid="storefront-cart-lines">${items.map((item, index) => cartLine(item, index, copy, language)).join('')}</ul>${cartSummary(handoff, copy, language)}<p class="note">${continueShopping}</p>`;
   return `<h1 tabindex="-1" data-cart-heading>${escapeHtml(copy.cartTitle)}</h1><noscript><div class="panel" data-testid="storefront-cart-needs-scripts"><p class="lead">${
     escapeHtml(copy.cartNeedsScripts)
-  }</p>${continueShopping}</div></noscript>${cartNotice(copy)}<section class="cart" aria-label="${escapeHtml(copy.cartTitle)}" data-storefront-cart data-cart-lines="${
+  }</p>${continueShopping}</div></noscript>${cartNotice(copy)}<section class="cart" aria-label="${escapeHtml(copy.cartTitle)}" data-storefront-cart data-shop-origin="${escapeHtml(page.cartOrigin)}" data-cart-lines="${
     escapeHtml(formatCartLinesParam(items))
   }" data-testid="storefront-cart" hidden>${content}</section>`;
 };

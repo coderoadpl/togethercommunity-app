@@ -76,9 +76,12 @@ describe('getStorefrontProduct', () => {
     const description = '<p onclick="alert(1)">Heavy <strong>paper</strong></p><script>alert(1)</script><img src="https://cdn.example.org/x.png" onerror="alert(1)"><a href="javascript:alert(1)">x</a>';
     const result = await getStorefrontProduct(tenant, 'poster', deps([product(smallId, { slug: 'poster', description })]));
     const html = result.ok ? result.value.descriptionHtml : '';
+    const text = result.ok ? result.value.descriptionText : '';
 
     expect(html).toContain('<strong>paper</strong>');
     expect(html).not.toMatch(/script|onclick|onerror|<img|cdn\.example/u);
+    expect(text).toContain('Heavy paper');
+    expect(text).not.toMatch(/alert|cdn\.example|[<>]/u);
   });
 
   it('answers an error instead of a partial page when the offer does not match', async () => {
@@ -91,11 +94,12 @@ describe('getStorefrontProduct', () => {
 describe('getStorefrontGallery', () => {
   it('reads the images of exactly the named product of the workspace', async () => {
     const images = [{ url: '/images/side.png', alt: 'Side' }];
-    const listPublishedByTenant = vi.fn(async () => [product('poster', { images }), product('mug')]);
-    const gallery = (id: string) => getStorefrontGallery(tenant, id, deps([], { products: { listPublishedByTenant } }));
+    const products = [product('poster', { images }), product('mug')];
+    const findById = vi.fn(async (_tenantId: string, id: string) => products.find((candidate) => candidate.id === id) ?? null);
+    const gallery = (id: string) => getStorefrontGallery(tenant, id, { products: { findById } });
 
-    expect(await gallery('poster')).toEqual({ ok: true, value: [{ url: '/covers/poster.png', alt: '' }, ...images] });
-    expect(listPublishedByTenant).toHaveBeenCalledWith('t-acme');
-    expect(await gallery('unknown')).not.toMatchObject({ ok: true, value: [expect.anything()] });
+    expect(await gallery('poster')).toEqual([{ url: '/covers/poster.png', alt: '' }, ...images]);
+    expect(findById).toHaveBeenCalledExactlyOnceWith('t-acme', 'poster');
+    expect(await gallery('unknown')).toEqual([]);
   });
 });

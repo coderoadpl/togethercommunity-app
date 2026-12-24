@@ -510,7 +510,7 @@ and the surfaces the request host serves:
 | a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
 | `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
 | `/checkout/*` on a host without Checkout | `302` to the same path and query on the Checkout origin |
-| `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin while the built-in storefront is off; while it is on, `302` to the Storefront origin, and a Storefront host without Checkout answers `302` to the same path and query on the Checkout origin |
+| `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin while the built-in storefront is off; while it is on, `302` to the Storefront origin, and a Storefront host without Checkout answers the [sales-link page](shop.md#sales-link-page), or `302` to the same path and query on the Checkout origin with `status=success` or `status=cancelled` |
 | `/shop`, `/p/*`, `/cart` or `/brand.css` while the built-in storefront is off | `404` on every host |
 | `/shop`, `/p/*`, `/cart` or `/brand.css` on a host without the Storefront while it is on | `302` to the same path and query on the Storefront origin |
 | `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
@@ -561,7 +561,7 @@ surface. Files under `/assets/`, files at the root that belong to no surface
 because the server answers them without this rule. This is deliberate:
 answering a document without knowing the assignments could serve Studio on a
 public host. `/robots.txt` and `/sitemap.xml` answer `500` as well, because
-they name the Member area origin, which the server reads from the same
+they name surface origins, which the server reads from the same
 assignments.
 
 The checkout documents carry the content security policy that `app/CLAUDE.md`
@@ -584,13 +584,32 @@ storefront-off answers as well; the redirect to its external address is not
 built yet. The server reads the storefront setting for these answers only while
 the deployment setting is on, and only where the setting can change the answer:
 for the Storefront paths on every host, for `/` on a Storefront host without the
-Member area and on a host serving only Checkout, and for `/offer/*` on a host
-without Checkout. The storefront pages are described in
+Member area and on a host serving only Checkout, for `/offer/*` on a host
+without Checkout, and for `/robots.txt` and `/sitemap.xml` on a Storefront host. The storefront pages are described in
 [Shop](shop.md#built-in-storefront).
 
 On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`
 reach these answers; on Kubernetes deployments every non-API path does.
+
+### Robots and sitemap per host
+
+| Host | `/robots.txt` | `/sitemap.xml` |
+|---|---|---|
+| serves only Studio | disallows everything and names no sitemap | the Member area entries |
+| serves the Storefront while the built-in storefront is on | the shared rules, with a `Sitemap:` line for the Storefront origin | the catalogue and product pages on the Storefront origin, then the Member area entries only when both share one origin |
+| any other host, and every host except a Studio-only one while the built-in storefront is off or the storefront is external | the shared rules, with a `Sitemap:` line for the Member area origin | the Member area entries |
+| belongs to no workspace | `404` | `404` |
+
+The shared rules allow `/` and disallow the signed-in Member area, `/panel`,
+`/api` and `/login`. The Member area entries are its home page, public courses
+and public community spaces, on the Member area origin. A Studio-only host
+disallows everything whether or not the built-in storefront is on. A request that
+names its workspace only through the `x-tenant` header gets the answers of a
+deployment without the built-in storefront. Both files carry
+`Cache-Control: public, max-age=300` and `Vary: Host, x-tenant`. The storefront
+entries, the size limit and the time a change takes are described in
+[Shop](shop.md#search-engines-and-link-previews).
 
 ### What the web app renders on a host
 

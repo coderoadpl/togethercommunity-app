@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-import { runInThisContext } from 'node:vm';
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
@@ -26,7 +24,7 @@ const openPage = (path: string) => {
     get pathname() { return window.document.location.pathname; },
     get search() { return window.document.location.search; },
   });
-  runInThisContext(STOREFRONT_PRODUCT_SCRIPT);
+  new Function(STOREFRONT_PRODUCT_SCRIPT)();
   const visit = (address: string) => {
     window.history.replaceState(null, '', address);
     window.dispatchEvent(new PopStateEvent('popstate'));

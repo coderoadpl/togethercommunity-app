@@ -6,6 +6,7 @@ import type { MarketingOutboxRepository, MarketingUncertainScope, MarketingUncer
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createTenantSesSettingsRepository } from './marketing-repositories.js';
 import { campaignSends, campaigns, emailEvents, marketingOutbox, marketingSnsInbox, tenants } from './schema.js';
 
 const iso = (value: string | null): string | null => value === null ? null : new Date(value).toISOString();
@@ -207,8 +208,13 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     return ok({ affected: closed.length, remaining: await countOpen(tx, tenantId, campaignId) });
   }),
   retryUncertain: async (tenantId, campaignId, input) => db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
     await lockEmailEventErasure(tx, tenantId);
-    const summary = await summarize(tx, tenantId, campaignId, input);
+    const settings = await createTenantSesSettingsRepository(tx).findByTenant(tenantId);
+    const stillConfirmed = settings !== null && settings.snsSubscriptionConfirmedAt !== null;
+    const summary = await summarize(tx, tenantId, campaignId, {
+      ...input, subscriptionConfirmed: input.subscriptionConfirmed && stillConfirmed,
+    });
     const gate = marketingUncertainRetryGate(summary);
     if (gate !== null) return err(gate);
     if (summary.retryEligible !== input.expectedCount) return err('count_mismatch');

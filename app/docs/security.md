@@ -1538,7 +1538,8 @@ secrets, sender fields, verified custom domain ownership and sibling domain
 non-overlap, and refuses switching in either direction with
 `email_delivery_in_progress` while a marketing campaign is `running` or any
 marketing outbox row is `pending`, `dispatching` or `retry` (serialized against
-campaign start and outbox enqueue on the workspace row lock). Switching resets
+campaign start, outbox enqueue and the operator retry of uncertain messages on
+the workspace row lock). Switching resets
 account-bound SES state (identity verification, configuration set, SNS topic and
 subscription, webhook verification, quota, sandbox flag, tracking and
 broadcasts) atomically and writes `config_source.changed` audit events to both

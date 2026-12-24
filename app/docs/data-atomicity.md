@@ -151,7 +151,8 @@ at all.
   authorize dispatch. The `shipped` status, shipment projection, append-only
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
-  a failed enqueue rolls back the whole transition.
+  a failed enqueue rolls back the whole transition. The buyer e-mail goes to the
+  member address read after the tenant erasure lock.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
   one `order_shipments` row per order with a single `INSERT … ON CONFLICT DO
   NOTHING` or a single conditional `UPDATE` that sets a random
@@ -231,7 +232,14 @@ at all.
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
-  reservations, and events consistent.
+  reservations, and events consistent. `markFailed` writes only a row that is
+  still `sending` at the attempt count of its claim; a late failure from a
+  worker whose lease was recovered writes no state and no event.
+- Operator retry of uncertain campaign messages:
+  `MarketingOutboxRepository.retryUncertain` locks the workspace row with
+  `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
+  confirmation, so it runs before or after an e-mail source switch, never
+  beside it.
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in
@@ -471,6 +479,9 @@ those events run in the payment transaction, so every holder of a subscription
 lock already holds the settlement and tenant locks of that workspace. Orders
 recorded elsewhere, such as test checkouts, simulated purchases and
 enrollments, carry no subscription ID and take no subscription lock.
+
+`MarketingOutboxRepository.retryUncertain` also takes another lock before the
+tenant lock: the workspace row, in the same order as marketing delivery.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

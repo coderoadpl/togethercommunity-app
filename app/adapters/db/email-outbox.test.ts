@@ -359,6 +359,31 @@ describe('email outbox database adapter', () => {
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, 'email-rollback'))).toEqual([]);
   });
 
+  it.each(['sent', 'sending'] as const)('ignores a late failure from a worker whose lease another worker recovered and left %s', async (status) => {
+    const repo = createEmailOutboxRepository(db);
+    const id = `late-failure-${status}`;
+    const recoveredAt = new Date(Date.parse(NOW) + 16 * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string) => repo.claimBatch({ now, limit: 10, attemptsCap: 5, runId });
+    await enqueue(id, NOW, 'tenant-outbox');
+    expect(await claim('worker-a', NOW)).toMatchObject({ ok: true, value: [{ id, attempts: 0 }] });
+    expect(await claim('worker-b', recoveredAt)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    if (status === 'sent') {
+      expect(await repo.markSent({ id, sentAt: recoveredAt, sesMessageId: 'accepted-b', transport: 'platform', runId: 'worker-b' })).toEqual(ok(undefined));
+    }
+    const readRow = async () => (await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))[0];
+    const held = await readRow();
+
+    const lateFailure = await repo.markFailed({
+      id, attempts: 1, nextAttemptAt: recoveredAt, failedAt: recoveredAt, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId: 'worker-a',
+    });
+
+    expect(held).toMatchObject({ status, attempts: 1, sesMessageId: status === 'sent' ? 'accepted-b' : null });
+    expect(await readRow()).toEqual(held);
+    expect((await db.select({ type: emailEvents.type }).from(emailEvents).where(eq(emailEvents.refId, id))).map((event) => event.type)).not.toContain('failed');
+    expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
+    expect(lateFailure).toEqual(ok({ redacted: true }));
+  });
+
   it('reclaims stale sending rows without touching fresh leases or exceeding the attempts cap', async () => {
     await Promise.all([
       enqueue('stale-sending'),

@@ -1,8 +1,8 @@
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { appError, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
-import { orders } from './app-schema.js';
+import { members, orders } from './app-schema.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { contactForMember } from './email-send-ownership.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
@@ -61,8 +61,11 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
           occurredAt: input.shipment.shippedAt,
         });
         if (input.email !== null && lockedOrder.shipping != null) {
+          const [member] = lockedOrder.memberId === null ? [] : await tx.select({ email: members.email }).from(members)
+            .where(and(eq(members.tenantId, tenantId), eq(members.id, lockedOrder.memberId), isNull(members.deletedAt)));
           const queued = await createEmailOutboxRepository(tx).enqueue({
             ...input.email,
+            to: member?.email ?? input.email.to,
             owner: { memberId: lockedOrder.memberId, contactId: await contactForMember(tx, tenantId, lockedOrder.memberId) },
             payload: { ...input.email.payload, shipment: { ...input.email.payload.shipment, delivery: orderDeliveryDetails(lockedOrder.shipping) } },
             tenantId,

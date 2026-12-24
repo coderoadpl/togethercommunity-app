@@ -295,10 +295,14 @@ a rate. The button appears once its script runs, and a link to the cart follows 
     origin: the paid page shows "Back to shop". What `/cart` on the old host answers
     depends on whether that host still serves the storefront. If it does, for example
     because the main domain changed, no host is assigned to the Storefront and the old
-    main domain stayed a domain of the workspace, it answers with its own cart page, and a
-    return whose `handoff` equals the marker there empties the cart. If it is still a
-    domain of the workspace but no longer serves the storefront, it redirects to the
-    Storefront. When the host that answers is not the one the paid cart is kept on, its
+    main domain stayed a domain of the workspace, it answers a plain `/cart`, and a return
+    to which the redirect through `host` described under "The return address" does not
+    apply, with its own cart page; a paid return of that kind empties the cart there when
+    its `handoff` equals the marker there. A paid return whose `host` names another host
+    that serves this workspace's storefront is answered with `302` to that host: the
+    return can empty the cart of that host, and the cart of the old host stays. If the old
+    host is still a domain of the workspace but no longer serves the storefront, it
+    redirects to the Storefront. When the host that answers is not the one the paid cart is kept on, its
     cart stays, because it does not hold the marker of this link; the paid cart stays in
     the browser on its own host and is not shown while that host does not serve the
     storefront.

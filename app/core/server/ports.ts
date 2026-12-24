@@ -1834,14 +1834,17 @@ export interface KsefSubmissionJob {
   createdAt: string;
 }
 
+export type KsefSubmissionJobClaim = Pick<KsefSubmissionJob, 'attempts'>;
+
 export interface KsefSubmissionJobRepository {
   claimDue(now: string): Promise<KsefSubmissionJob | null>;
   reschedule(
     tenantId: string,
     jobId: string,
+    claim: KsefSubmissionJobClaim,
     input: { nextAttemptAt: string; error: string | null },
-  ): Promise<void>;
-  complete(tenantId: string, jobId: string): Promise<void>;
+  ): Promise<boolean>;
+  complete(tenantId: string, jobId: string, claim: KsefSubmissionJobClaim): Promise<boolean>;
 }
 
 export interface AutoInvoiceJob {

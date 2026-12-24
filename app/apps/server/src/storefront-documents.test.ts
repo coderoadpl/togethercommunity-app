@@ -398,13 +398,13 @@ describe('storefront documents', () => {
     const renderer = storefrontDocumentRenderer(offerDeps([storedCover], files));
     const etag = (await renderer(coverRequest)).headers.get('etag') ?? '';
 
-    for (const matching of [etag, `W/${etag}`, `"other", ${etag}`, '*']) {
+    for (const matching of [etag, `W/${etag}`, `"other", ${etag}`, `"old,*,version",W/"other" , W/${etag}, "last"`, '*', ' * ']) {
       const response = await renderer(conditional(matching));
       expect(response.status, matching).toBe(304);
       expect(Object.fromEntries(response.headers), matching).toEqual({ etag, 'cache-control': 'public, max-age=30', vary: 'Host, x-tenant' });
       expect((await response.arrayBuffer()).byteLength, matching).toBe(0);
     }
-    for (const stale of ['"other"', etag.slice(1, -1), '']) expect((await renderer(conditional(stale))).status, stale).toBe(200);
+    for (const stale of ['"other"', '"old,*,version"', '"other", "*"', `"old${etag.slice(1, -1)}"`, etag.slice(1, -1), '']) expect((await renderer(conditional(stale))).status, stale).toBe(200);
     files.objects.set(coverKey, { bytes: otherPng, contentType: 'image/png' });
     expect((await renderer(conditional(etag))).status).toBe(200);
   });

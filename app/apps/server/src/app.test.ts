@@ -16710,6 +16710,7 @@ describe('surface document guard', () => {
     stock?: AppDeps['stock'];
     files?: FakeObjectStorage;
     rows?: TenantRedirect[];
+    authTrustedProxyHeader?: string;
     singleTenantMode?: boolean;
     domains?: TenantDomain[];
     failingAssignments?: boolean;
@@ -16722,6 +16723,7 @@ describe('surface document guard', () => {
       surfaceAssignments: input.assignments ?? assigned,
     });
     if (input.stock !== undefined) base.stock = input.stock;
+    if (input.authTrustedProxyHeader !== undefined) base.authTrustedProxyHeader = input.authTrustedProxyHeader;
     if (input.files !== undefined) Object.assign(base, { storage: input.files.storage, secretResolver: fakeStorageSecrets });
     const { prices } = input;
     if (prices !== undefined) {
@@ -17507,6 +17509,51 @@ describe('surface document guard', () => {
       expect(productRead).not.toHaveBeenCalled();
       expect(input.files.calls).toEqual([]);
       expect((await get(app, hosts.shop, '/')).status).toBe(200);
+    });
+
+    it('counts the image requests of each trusted client address on its own', async () => {
+      const { app, base } = storefrontApp(storefrontModes[2][1], { ...imageInput(), authTrustedProxyHeader: 'x-test-client-ip' });
+      const spent = new Map<string, number>();
+      vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope, key }) => {
+        const count = (spent.get(`${scope} ${key}`) ?? 0) + 1;
+        spent.set(`${scope} ${key}`, count);
+        return count <= 2;
+      });
+      const statuses: number[] = [];
+      for (const address of ['192.0.2.1', '192.0.2.1', '192.0.2.1', '192.0.2.2', '192.0.2.2', '192.0.2.2', '192.0.2.1']) {
+        const headers = { host: hosts.shop, 'x-test-client-ip': address };
+        statuses.push((await app.request('http://localhost/shop/images/products/poster', { headers })).status);
+      }
+
+      expect(statuses).toEqual([200, 200, 429, 200, 200, 429, 429]);
+      expect([...spent]).toEqual([['storefront-image:ip 192.0.2.1', 4], ['storefront-image:ip 192.0.2.2', 3]]);
+    });
+
+    it('keeps every answer under the image prefix that is not an image read when the image request limit is spent', async () => {
+      const rows = [storedRow('r-legacy', '/shop/images/legacy'), storedRow('r-logo', '/shop/images/logo')];
+      const cases = [
+        [storefrontModes[2][1], hosts.shop, '/shop/images/legacy?utm_source=mail', 302, '/my/products?utm_source=mail'],
+        [storefrontModes[2][1], hosts.shop, '/shop/images/logo', 302, '/my/products'],
+        [storefrontModes[1][1], hosts.shop, '/shop/images/legacy', 302, '/my/products'],
+        [storefrontModes[2][1], hosts.main, '/shop/images/favicon', 302, `${storefrontOrigin}/shop/images/favicon`],
+        [storefrontModes[2][1], hosts.shop, '/shop/images/unknown', 404, null],
+        [storefrontModes[2][1], hosts.shop, '/shop/images/products/%00', 404, null],
+        [storefrontModes[1][1], hosts.shop, '/shop/images/favicon', 404, null],
+      ] as const;
+      for (const [mode, host, path, status, location] of cases) {
+        const { app, base } = storefrontApp(mode, { ...imageInput(), rows });
+        const available = await answerOf(await get(app, host, path));
+        vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'storefront-image:ip');
+
+        expect(available, `${host} ${path}`).toMatchObject({ status, location });
+        expect(await answerOf(await get(app, host, path)), `${host} ${path}`).toEqual(available);
+      }
+      const { app, base } = storefrontApp(storefrontModes[2][1], { ...imageInput(), rows });
+      vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'storefront-image:ip');
+      const limited = await get(app, hosts.shop, '/shop/images/favicon');
+
+      expect(limited.status).toBe(429);
+      expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
     });
 
     it('spends no image request limit while the deployment switch is off', async () => {

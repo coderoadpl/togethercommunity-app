@@ -38,7 +38,7 @@ const harness = (limited = false) => {
       listDueTenantIds: async () => [], processNext: async () => false, listEvents, listMemberConsents: async () => [{ orderId: 'purchase', consent: 'granted', consentAt: now, withdrawnAt: null, productName: 'Book', purchasedAt: now }] } };
   const deps = { metaCapi, tenants, tenantDomains: tenantDomainRepositoryStub({}), baseDomain: 'example.org', platformHost: null,
     singleTenantMode: true, authTrustedProxyHeader: null };
-  app.use('*', publicRateLimitMiddleware({ ...deps, builtinStorefront: 'disabled', clock: metaCapi.clock, publicRateLimitPolicies: selectPublicRateLimitPolicies({ NODE_ENV: 'production' }),
+  app.use('*', publicRateLimitMiddleware({ ...deps, clock: metaCapi.clock, publicRateLimitPolicies: selectPublicRateLimitPolicies({ NODE_ENV: 'production' }),
     rateLimitBuckets: { claim: async () => !limited, purgeExpired: async () => 0 } }));
   app.use('*', async (c, next) => { c.set('identity', actor); await next(); });
   registerPublicMetaCapiRoutes(app, deps);

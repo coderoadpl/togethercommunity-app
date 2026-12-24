@@ -31,9 +31,10 @@ const stylesheetResponse = (request: StorefrontDocumentRequest): Response =>
 
 const imageEntityTag = (bytes: Uint8Array): string => `"${createHash('sha256').update(bytes).digest('hex')}"`;
 
+const QUOTED_TAG = /"[^"]*"/gu;
+
 const matchesEntityTag = (ifNoneMatch: string | null, etag: string): boolean =>
-  (ifNoneMatch ?? '').split(',').map((candidate) => candidate.trim().replace(/^W\//u, ''))
-    .some((candidate) => candidate === '*' || candidate === etag);
+  ifNoneMatch?.trim() === '*' || (ifNoneMatch ?? '').match(QUOTED_TAG)?.includes(etag) === true;
 
 const imageResponse = async (request: StorefrontDocumentRequest, deps: StorefrontImageDeps): Promise<Response> => {
   const { tenant, settings, host } = request;

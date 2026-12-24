@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -16,28 +16,51 @@ import {
 } from '#core/domain/index.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '#core/server/context.js';
-import type { TenantRepository } from '#core/server/ports.js';
+import type { CampaignRepository, TenantRepository } from '#core/server/ports.js';
+import { createObjectStorageFake, fakeStorageSecrets } from '#core/server/testing/object-storage-fake.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
-import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
-import { recordVerifiedMarketingSnsEnvelope } from '#core/server/usecases/marketing-sns-inbox.js';
+import { campaignTick, cancelCampaign, pauseCampaign, sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
+import { processMarketingSnsInbox, recordVerifiedMarketingSnsEnvelope } from '#core/server/usecases/marketing-sns-inbox.js';
+import { removeTenantDomain, type TenantDomainDeps } from '#core/server/usecases/tenant-domains.js';
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
+import { createManualDomainProvisioner } from '../domains/manual.js';
+import { createCronMarketingScheduler } from '../scheduler/marketing.js';
 import type { Db } from './client.js';
 import { createFurgonetkaSettingsStore } from './furgonetka-settings.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
-import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
-import { createCampaignRepository, createCampaignSendRepository, createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
-import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
+import {
+  createCampaignRepository,
+  createCampaignSendRepository,
+  createMarketingAudienceRepository,
+  createTenantSesSettingsRepository,
+  sesStateFingerprintOf,
+} from './marketing-repositories.js';
+import { createEffectiveTenantConfigReader, createOrganizationSecretRepository } from './organizations.js';
+import {
+  createNotificationRepository,
+  createPublicRateLimitRepository,
+  createSpaceRepository,
+  createTenantAccessReader,
+  createTenantDomainEventRepository,
+  createTenantDomainRepository,
+  createTenantRepository,
+  createTenantSecretRepository,
+  createTenantSecretScan,
+} from './repositories.js';
+import { createSchedulerRunRepository } from './scheduler-runs.js';
 import * as schema from './schema.js';
 import {
   campaigns,
   campaignSends,
   furgonetkaSlots,
+  marketingOutbox,
   marketingSnsInbox,
   members,
   orders,
@@ -47,7 +70,11 @@ import {
   organizations,
   organizationSecrets,
   products,
+  tenantConfigSources,
+  tenantDomainEvents,
   tenants,
+  tenantSecrets,
+  tenantSesSettings,
   user,
 } from './schema.js';
 import { createStudioReachabilityRepository, createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
@@ -101,6 +128,27 @@ const keyWrite = (patch: UpdateTenantSettingsInput, deps: TenantSettingsDeps) =>
     shopManagementKeyGrant: { operation: 'shop-settings:update', fields: Object.keys(patch) },
   });
 
+const domainDepsFor = (db: Db): TenantDomainDeps => {
+  const tenantDomains = createTenantDomainRepository(db);
+  const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+  return {
+    tenantDomains,
+    routing,
+    customDomainTarget: 'edge.example.org',
+    domainEvents: createTenantDomainEventRepository(db),
+    provisioner: createManualDomainProvisioner(),
+    rateLimit: createPublicRateLimitRepository(db),
+    notifications: createNotificationRepository(db),
+    tenantAccess: createTenantAccessReader(db),
+    realtimeBus: { publish: () => undefined, subscribe: () => () => undefined },
+    ids: { nextId: () => crypto.randomUUID() },
+    clock: { nowIso: () => '2026-11-01T10:00:00.000Z' },
+    storage: createObjectStorageFake().storage,
+    secretResolver: fakeStorageSecrets,
+    surfaceOrigins: { ...routing, tenantDomains, surfaceAssignments: createSurfaceAssignmentRepository(db) },
+  };
+};
+
 const createGate = () => {
   let markReached = (): void => undefined;
   let release = (): void => undefined;
@@ -132,19 +180,18 @@ const pausedBetweenReadAndWrite = (
   }),
 });
 
-const sessionsWaitingOnLock = async (): Promise<number> => {
-  const result = await loggingPool.query<{ waiting: number }>(
-    "select count(*)::int as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-  );
-  return result.rows[0]?.waiting ?? 0;
+const sessionsWaitingOnLock = async (observer: Db): Promise<number> => {
+  const [activity] = await observer.select({ waiting: sql<number>`count(*)::int` })
+    .from(sql`pg_stat_activity`).where(sql`datname = current_database() and wait_event_type = 'Lock'`);
+  return activity?.waiting ?? 0;
 };
 
-const settledOrBlocked = async (write: Promise<unknown>): Promise<'settled' | 'blocked'> => {
+const settledOrBlocked = async (observer: Db, write: Promise<unknown>): Promise<'settled' | 'blocked'> => {
   let settled = false;
   const settledWrite = write.finally(() => { settled = true; }).then(() => 'settled' as const);
   const blocked = (async () => {
     while (!settled) {
-      if (await sessionsWaitingOnLock() > 0) return 'blocked' as const;
+      if (await sessionsWaitingOnLock(observer) > 0) return 'blocked' as const;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     return 'settled' as const;
@@ -153,6 +200,7 @@ const settledOrBlocked = async (write: Promise<unknown>): Promise<'settled' | 'b
 };
 
 const runWhilePaused = async <First, Second>(
+  observer: Db,
   gate: ReturnType<typeof createGate>,
   first: Promise<First>,
   second: () => Promise<Second>,
@@ -162,7 +210,7 @@ const runWhilePaused = async <First, Second>(
     try {
       await Promise.race([gate.reached, finishedEarly]);
       const waiting = second();
-      return { waiting, state: await settledOrBlocked(waiting) };
+      return { waiting, state: await settledOrBlocked(observer, waiting) };
     } finally {
       gate.release();
     }
@@ -182,7 +230,7 @@ const waitingBehindUncommitted = async <First, Second>(
     await gate.pause();
     return result;
   });
-  return runWhilePaused(gate, uncommitted, second);
+  return runWhilePaused(db, gate, uncommitted, second);
 };
 
 const interleave = async (
@@ -192,7 +240,7 @@ const interleave = async (
 ): Promise<{ second: 'settled' | 'blocked'; results: [unknown, unknown] }> => {
   const gate = createGate();
   const first = paused(pausedBetweenReadAndWrite(createTenantRepository(db), gate));
-  return runWhilePaused(gate, first, () => between(createTenantRepository(db)));
+  return runWhilePaused(db, gate, first, () => between(createTenantRepository(db)));
 };
 
 const storedSettings = async () => {
@@ -344,6 +392,18 @@ describe.each(['read committed', 'repeatable read'])('concurrent domain and Stud
     expect(await storedAssignments()).toEqual([{ role: 'main', domainId: 'third' }]);
   });
 
+  it('records one removal when a second removal of the same domain waits behind it', async () => {
+    await insertDomain('shop', at);
+    const remove = (target: Db) => removeTenantDomain(ownerSession, { domain: 'shop.example.net' }, domainDepsFor(target));
+
+    const { second, results } = await waitingBehindUncommitted(db, remove, () => remove(db));
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: false, error: { code: 'not_found' } }]);
+    expect(await database.db.select({ kind: tenantDomainEvents.kind, domain: tenantDomainEvents.domain }).from(tenantDomainEvents))
+      .toEqual([{ kind: 'domain_removed', domain: 'shop.example.net' }]);
+  });
+
   it('drops a Studio reachability result that waits while Studio moves to another domain', async () => {
     await insertDomain('first', at);
     await insertDomain('second', at);
@@ -467,6 +527,118 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     expect(second).toBe('blocked');
     expect(results).toMatchObject([{ identity: 'example.net' }, false]);
     expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT)).toMatchObject({ identity: 'example.net', quotaDaily: 0, inSandbox: true });
+  });
+
+  const quota = { quotaRatePerSec: 14, quotaDaily: 50_000, quotaSentLast24Hours: 12, quotaRefreshedAt: at, inSandbox: false };
+
+  const quotaExpectationFor = async (source: 'workspace' | 'organization') => {
+    const settings = sesSettings();
+    await createTenantSesSettingsRepository(database.db).upsert(TENANT, settings);
+    if (source === 'organization') {
+      await database.db.insert(tenantConfigSources).values({
+        tenantId: TENANT, configGroup: 'email_transport', source, updatedAt: at, updatedByUserId: 'org-owner',
+      });
+    }
+    const { sesStateFingerprint } = await createEffectiveTenantConfigReader(database.db).readEmailTransport(TENANT);
+    return { source, sesStateFingerprint, identity: settings.identity, fromAddress: settings.fromAddress };
+  };
+
+  const regionRow = (region: string) => ({
+    id: `region-${region}`, key: 'ses.region' as const, ciphertext: region, iv: 'iv', authTag: 'tag', maskedPreview: '***', updatedAt: at,
+  });
+
+  const organizationSecretInput = { group: 'email_transport' as const, audit: {
+    id: `secret-audit-${isolation}`, actorUserId: 'org-owner', actorEmail: 'org-owner@example.org', actorKeyId: null, at, kind: 'secret.set' as const, subjectTenantId: null, subjectUserId: null,
+  } };
+
+  const replaceOrganizationCredential = (target: Db): Promise<unknown> => target.transaction(
+    (tx) => createOrganizationSecretRepository(tx).set('org', { secret: regionRow('second'), ...organizationSecretInput }),
+    { isolationLevel: 'read committed' },
+  );
+
+  const credentialWrites = {
+    'the first insertion of a workspace credential': {
+      source: 'workspace', stored: false,
+      write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsert(TENANT, { ...regionRow('second'), tenantId: TENANT }),
+    },
+    'the replacement of a workspace credential': {
+      source: 'workspace', stored: true,
+      write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsert(TENANT, { ...regionRow('second'), tenantId: TENANT }),
+    },
+    'a batch write of workspace credentials': {
+      source: 'workspace', stored: true,
+      write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsertMany(TENANT, [{ ...regionRow('second'), tenantId: TENANT }]),
+    },
+    'the deletion of a workspace credential': {
+      source: 'workspace', stored: true,
+      write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).delete(TENANT, 'ses.region'),
+    },
+    'the deletion of a workspace credential row': {
+      source: 'workspace', stored: true,
+      write: (target: Db): Promise<unknown> => createTenantSecretScan(target).deleteById('region-first'),
+    },
+    'the first insertion of an inherited organization credential': {
+      source: 'organization', stored: false,
+      write: replaceOrganizationCredential,
+    },
+    'the replacement of an inherited organization credential': {
+      source: 'organization', stored: true,
+      write: replaceOrganizationCredential,
+    },
+    'the suspension of the organization that owns the inherited credentials': {
+      source: 'organization', stored: true,
+      write: async (target: Db): Promise<unknown> => target.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org')),
+    },
+    'a batch removal of a workspace credential': {
+      source: 'workspace', stored: true,
+      write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsertMany(
+        TENANT, [{ ...regionRow('second'), id: 'sender', key: 'smtp.host', tenantId: TENANT }], { remove: ['ses.region'] },
+      ),
+    },
+  } as const;
+  const credentialWriteNames = ['the first insertion of a workspace credential', 'the replacement of a workspace credential',
+    'a batch write of workspace credentials', 'the deletion of a workspace credential', 'the deletion of a workspace credential row',
+    'a batch removal of a workspace credential', 'the first insertion of an inherited organization credential',
+    'the replacement of an inherited organization credential', 'the suspension of the organization that owns the inherited credentials'] as const;
+
+  const prepareCredentials = async ({ source, stored }: { source: 'workspace' | 'organization'; stored: boolean }) => {
+    if (stored) {
+      await (source === 'workspace'
+        ? database.db.insert(tenantSecrets).values({ ...regionRow('first'), tenantId: TENANT })
+        : database.db.insert(organizationSecrets).values({ ...regionRow('first'), organizationId: 'org' }));
+    }
+    return quotaExpectationFor(source);
+  };
+
+  it.each(credentialWriteNames)('makes %s wait until a compared quota refresh has committed', async (name) => {
+    const { write, ...credentials } = credentialWrites[name];
+    const expected = await prepareCredentials(credentials);
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => createTenantSesSettingsRepository(tx).updateQuotaIfSesStateMatches(TENANT, quota, expected),
+      () => write(db),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results[0]).toBe(true);
+    expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT)).toMatchObject(quota);
+    expect((await createEffectiveTenantConfigReader(database.db).readEmailTransport(TENANT)).sesStateFingerprint).not.toBe(expected.sesStateFingerprint);
+  });
+
+  it.each(credentialWriteNames)('refuses a quota refresh that waits behind %s', async (name) => {
+    const { write, ...credentials } = credentialWrites[name];
+    const expected = await prepareCredentials(credentials);
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      write,
+      () => createTenantSesSettingsRepository(db).updateQuotaIfSesStateMatches(TENANT, quota, expected),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results[1]).toBe(false);
+    expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT)).toMatchObject({ quotaDaily: 0, inSandbox: true });
   });
 
   it('reads the Furgonetka webhook as inherited when the read waits behind a switch to the organization connection', async () => {
@@ -617,7 +789,7 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
       },
     });
 
-    const { second, results } = await runWhilePaused(gate, blockedDispatch, async () => {
+    const { second, results } = await runWhilePaused(fixture.db, gate, blockedDispatch, async () => {
       const operator = createCampaignRepository(fixture.db);
       const running = await operator.findById(tenantId, campaignId);
       return running === null ? null : operator.transition(tenantId, campaignId, running, { status: 'cancelled' });
@@ -651,7 +823,7 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
       },
     });
 
-    const { second, results } = await runWhilePaused(gate, refreshingSend, async () => {
+    const { second, results } = await runWhilePaused(fixture.db, gate, refreshingSend, async () => {
       const operator = createTenantSesSettingsRepository(fixture.db);
       const stored = await operator.findByTenant(tenantId);
       return stored === null ? null : operator.upsert(tenantId, { ...stored, fromName: 'Renamed' });
@@ -662,6 +834,136 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
     expect(await createTenantSesSettingsRepository(fixture.db).findByTenant(tenantId)).toMatchObject({
       fromName: 'Renamed', quotaRatePerSec: 14, quotaDaily: 50_000, quotaSentLast24Hours: 12, quotaRefreshedAt: '2026-09-09T10:30:00.000Z', inSandbox: false,
     });
+  });
+
+  it('queues nothing when the credentials change while the quota refresh of a send waits for them', async () => {
+    fixture.setNow('2026-09-09T10:30:00.000Z');
+    const deps = deliveryDeps();
+    const region = (value: string) => ({
+      id: 'region', tenantId, key: 'ses.region' as const, ciphertext: value, iv: 'iv', authTag: 'tag', maskedPreview: '***', updatedAt: DELIVERY_NOW,
+    });
+    await createTenantSecretRepository(fixture.db).upsert(tenantId, region('first'));
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => createTenantSecretRepository(tx).upsert(tenantId, region('second')),
+      () => send({
+        ...deps, quotaReader: { read: async () => ok({ ratePerSecond: 14, daily: 50_000, sentLast24Hours: 12, inSandbox: false }) },
+      }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results[1]).toMatchObject({ ok: false, error: { code: 'conflict', details: { reason: 'configuration_changed' } } });
+    expect(await fixture.db.select().from(campaignSends)).toEqual([]);
+    expect(await createTenantSesSettingsRepository(fixture.db).findByTenant(tenantId)).toMatchObject({ quotaRatePerSec: 5, quotaDaily: 10_000 });
+  });
+
+  const staffDecisions = {
+    cancellation: { decide: cancelCampaign, outcome: { status: 'cancelled', pausedReason: null } },
+    'staff pause': { decide: pauseCampaign, outcome: { status: 'paused', pausedReason: 'Paused by staff' } },
+  } as const;
+
+  const decideAsStaff = (target: Db, decision: keyof typeof staffDecisions, wrap: (repository: CampaignRepository) => CampaignRepository = (repository) => repository) =>
+    staffDecisions[decision].decide(deliveryCtx(), { campaignId }, { ...tickDeps(), campaigns: wrap(createCampaignRepository(target)) });
+
+  const tickDeps = () => ({
+    ...deliveryDeps(), audience: createMarketingAudienceRepository(db), scheduler: createCronMarketingScheduler(), runs: createSchedulerRunRepository(db),
+  });
+
+  const tickWithCriticalReputation = async (beforeVerdict: () => Promise<void> = async () => undefined) => {
+    await fixture.db.update(tenantSesSettings).set({ autoPauseOnCritical: true }).where(eq(tenantSesSettings.tenantId, tenantId));
+    const deps = tickDeps();
+    return campaignTick(deliveryWorkerCtx(), { campaignId, workerId: 'worker', tickSeconds: 50 }, {
+      ...deps,
+      events: {
+        ...deps.events,
+        reputationCounts: async () => {
+          await beforeVerdict();
+          return { sends: 1_000, hardBounces: 500, complaints: 0 };
+        },
+      },
+    });
+  };
+
+  it.each(['cancellation', 'staff pause'] as const)('keeps a %s that the reputation pause of a campaign tick waited for', async (decision) => {
+    const verdict = createGate();
+    const ticking = tickWithCriticalReputation(verdict.pause);
+    await Promise.race([verdict.reached, ticking]);
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => decideAsStaff(tx, decision), () => {
+      verdict.release();
+      return ticking;
+    });
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: true, value: { leased: true, sent: 0 } }]);
+    expect(await createCampaignRepository(fixture.db).findById(tenantId, campaignId))
+      .toMatchObject({ ...staffDecisions[decision].outcome, lockedBy: null, lockedUntil: null });
+  });
+
+  it.each(['cancellation', 'staff pause'] as const)('refuses a %s that read the campaign before the reputation pause of a campaign tick and keeps that pause', async (decision) => {
+    const gate = createGate();
+    const deciding = decideAsStaff(db, decision, (repository) => ({
+      ...repository,
+      findById: async (...input) => {
+        const read = await repository.findById(...input);
+        await gate.pause();
+        return read;
+      },
+    }));
+
+    const { second, results } = await runWhilePaused(fixture.db, gate, deciding, () => tickWithCriticalReputation());
+
+    expect(second).toBe('settled');
+    expect(results).toMatchObject([{ ok: false, error: { code: 'conflict' } }, { ok: true, value: { leased: true, sent: 0 } }]);
+    expect(await createCampaignRepository(fixture.db).findById(tenantId, campaignId))
+      .toMatchObject({ status: 'paused', pausedReason: expect.stringContaining('critical email reputation'), lockedBy: null, lockedUntil: null });
+  });
+
+  it('lets feedback that holds the send finish while the expiry of the same uncertain send waits', async () => {
+    const deps = deliveryDeps();
+    expect(await send(deps)).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+    expect(await dispatch({
+      ...deps, ses: { send: async () => err({ kind: 'ambiguous', cause: 'timeout', detail: 'Request timed out' }) },
+    })).toMatchObject({ ok: true, value: { uncertain: 1 } });
+    const [uncertain] = await fixture.db.select({ id: campaignSends.id }).from(campaignSends);
+    if (uncertain === undefined) throw new Error('The uncertain send is missing');
+    expect(await recordVerifiedMarketingSnsEnvelope(deliveryWebhookCtx(), { envelope: {
+      type: 'Notification', messageId: 'feedback', topicArn: 'topic-a', timestamp: DELIVERY_NOW, subscribeUrl: null,
+      message: JSON.stringify({
+        eventType: 'Delivery', mail: { messageId: 'ses-late', tags: { 'together-send-id': [uncertain.id] } },
+        delivery: { timestamp: DELIVERY_NOW, recipients: ['member@example.test'] },
+      }),
+    } }, deps)).toMatchObject({ ok: true });
+
+    const gate = createGate();
+    const feedback = processMarketingSnsInbox(deliveryWebhookCtx(), { workerId: 'feedback', deadlineAt: '2026-09-09T10:00:50.000Z', maxEvents: 1 }, {
+      ...deps,
+      delivery: {
+        run: (tenant, operation) => deps.delivery.run(tenant, (repos) => operation({
+          ...repos,
+          sends: {
+            ...repos.sends,
+            findById: async (...input) => {
+              const held = await repos.sends.findById(...input);
+              await gate.pause();
+              return held;
+            },
+          },
+        })),
+      },
+    });
+
+    const { second, results } = await runWhilePaused(fixture.db, gate, feedback, () => deps.marketingOutbox.expireUncertain(tenantId, {
+      now: '2026-09-09T11:00:00.000Z', cutoff: '2026-09-09T11:00:00.000Z', limit: 100,
+    }));
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([ok({ processed: 1, retried: 0 }), 0]);
+    expect(await fixture.db.select({ status: campaignSends.status, delivery: campaignSends.deliveryStatus }).from(campaignSends))
+      .toEqual([{ status: 'sent', delivery: 'delivered' }]);
+    expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution }).from(marketingOutbox))
+      .toEqual([{ status: 'sent', resolution: 'feedback' }]);
   });
 
   it('keeps a body purge committed between the read and the write of a dispatched send', async () => {

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, type Campaign } from '#core/domain/index.js';
 import {
@@ -19,6 +19,7 @@ import type { Db } from './client.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
 import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createCampaignRepository } from './marketing-repositories.js';
+import { serializationFailure } from './pg-errors.js';
 import { campaigns, members } from './schema.js';
 
 const TENANT = 'delivery-a';
@@ -27,9 +28,27 @@ const WORKER = 'worker';
 const TOMORROW = '2026-09-10T10:00:00.000Z';
 const EMPTY_AUDIENCE = { version: 2 as const, includeLists: [], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: true };
 
+const SESSION_DEFAULTS = ['read committed', 'repeatable read'] as const;
+const SERIALIZATION_FAILURE = 'serialization failure';
+
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
-beforeEach(async () => { fixture = await createContactCampaignFixture(); }, 60_000);
-afterEach(async () => { await fixture?.close(); });
+const useFixture = (isolation: (typeof SESSION_DEFAULTS)[number]) => {
+  beforeEach(async () => {
+    vi.stubEnv('PGOPTIONS', `-c default_transaction_isolation=${isolation.replace(' ', '\\ ')}`);
+    fixture = await createContactCampaignFixture();
+    const [session] = await fixture.db.select({ isolation: sql<string>`current_setting('default_transaction_isolation')` }).from(sql`(select 1) as session`);
+    expect(session).toEqual({ isolation });
+  }, 60_000);
+  afterEach(async () => {
+    await fixture?.close();
+    vi.unstubAllEnvs();
+  });
+  return {
+    expectAfterWaiting: (outcome: unknown, expected: object) => isolation === 'read committed'
+      ? expect(outcome).toMatchObject(expected)
+      : expect(outcome).toBe(SERIALIZATION_FAILURE),
+  };
+};
 
 type FixtureDeps = typeof fixture.deps;
 type StaffChange = (deps: FixtureDeps) => Promise<{ ok: boolean }>;
@@ -98,11 +117,14 @@ const startUncommitted = async (change: StaffChange) => {
 const overlappedBy = async <Outcome>(
   change: StaffChange,
   operation: (interrupt: () => Promise<void>) => Promise<Outcome>,
-): Promise<{ waited: boolean; outcome: Outcome }> => {
+): Promise<{ waited: boolean; outcome: Outcome | typeof SERIALIZATION_FAILURE }> => {
   let markInterrupted: (change: Awaited<ReturnType<typeof startUncommitted>>) => void = () => undefined;
   const interrupted = new Promise<Awaited<ReturnType<typeof startUncommitted>>>((resolve) => { markInterrupted = resolve; });
   let settled = false;
-  const running = operation(async () => { markInterrupted(await startUncommitted(change)); }).finally(() => { settled = true; });
+  const running = operation(async () => { markInterrupted(await startUncommitted(change)); }).catch((cause: unknown): typeof SERIALIZATION_FAILURE => {
+    if (serializationFailure(cause)) return SERIALIZATION_FAILURE;
+    throw cause;
+  }).finally(() => { settled = true; });
   const finishedEarly = running.then(() => { throw new Error('The operation finished without being interrupted'); });
   const uncommitted = await Promise.race([interrupted, finishedEarly]);
   let waited = false;
@@ -150,7 +172,8 @@ const recordingScheduler = () => {
   };
 };
 
-describe('a delivery tick overlapping a staff change of the same campaign', () => {
+describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of the same campaign with %s as the session default', (isolation) => {
+  const { expectAfterWaiting } = useFixture(isolation);
   const due = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, snapshotMaxMemberId: 'member-2', toSend: 2 };
   const running = { ...due, status: 'running' as const, startedAt: DELIVERY_NOW };
 
@@ -163,7 +186,7 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
     expect(await storedCampaign()).toMatchObject({ status: 'cancelled', startedAt: null, sent: 0 });
     expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
-    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+    expectAfterWaiting(outcome, { ok: true, value: { leased: false, sent: 0 } });
   });
 
   it('does not start a campaign moved to a later time after the tick read it as due', async () => {
@@ -177,7 +200,7 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
     expect(await storedCampaign()).toMatchObject({ status: 'scheduled', sendAt: TOMORROW, sent: 0 });
     expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
-    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+    expectAfterWaiting(outcome, { ok: true, value: { leased: false, sent: 0 } });
   });
 
   it('keeps the lease of another worker that started the campaign after the tick read it as due', async () => {
@@ -195,7 +218,7 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
     expect(await storedCampaign()).toMatchObject({ status: 'running', lockedBy: 'other-worker', lockedUntil, sent: 0 });
     expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
-    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+    expectAfterWaiting(outcome, { ok: true, value: { leased: false, sent: 0 } });
   });
 
   it.each([
@@ -212,7 +235,7 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
 
     expect(await storedCampaign()).toMatchObject({ ...expected, sent: 1 });
     expect(waited).toBe(true);
-    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
+    expectAfterWaiting(outcome, { ok: true, value: { leased: true, sent: 1 } });
     expect(ticks).toEqual([]);
   });
 
@@ -243,7 +266,7 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
 
     expect(await storedCampaign()).toMatchObject({ ...expected, sent: 2, finishedAt: null });
     expect(waited).toBe(true);
-    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 2 } });
+    expectAfterWaiting(outcome, { ok: true, value: { leased: true, sent: 2 } });
   });
 
   it('keeps a cancellation while the tick finishes a campaign without recipients', async () => {
@@ -258,7 +281,8 @@ describe('a delivery tick overlapping a staff change of the same campaign', () =
   });
 });
 
-describe('a staff change overlapping another committed change of the same campaign', () => {
+describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed change of the same campaign with %s as the session default', (isolation) => {
+  const { expectAfterWaiting } = useFixture(isolation);
   const draft = { status: 'draft' as const };
   const contactDraft = { ...draft, audienceVersion: 2 as const, audience: EMPTY_AUDIENCE };
   const scheduled = { status: 'scheduled' as const, sendAt: TOMORROW };
@@ -271,7 +295,6 @@ describe('a staff change overlapping another committed change of the same campai
     ['cancellation', 'schedule', cancel, schedule, draft, { status: 'scheduled', sendAt: TOMORROW }],
     ['schedule', 'cancellation', schedule, cancel, draft, { status: 'cancelled', sendAt: null }],
     ['schedule', 'audience change', schedule, changeAudience, draft, { status: 'draft', sendAt: null, audienceVersion: 2, audience: EMPTY_AUDIENCE }],
-    ['schedule of a contact audience', 'cancellation', schedule, cancel, contactDraft, { status: 'cancelled', sendAt: null, audienceSnapshotId: null }],
     ['return to draft', 'cancellation', returnToDraft, cancel, scheduled, { status: 'cancelled', sendAt: TOMORROW }],
     ['edit of a draft', 'cancellation', edit, cancel, draft, { status: 'cancelled', subject: 'News' }],
     ['edit of a scheduled campaign', 'cancellation', edit, cancel, scheduled, { status: 'cancelled', subject: 'News' }],
@@ -286,21 +309,32 @@ describe('a staff change overlapping another committed change of the same campai
 
     expect(await storedCampaign()).toMatchObject(after);
     expect(waited).toBe(true);
+    expectAfterWaiting(outcome, { ok: false, error: { code: 'conflict' } });
+  });
+
+  it('refuses the schedule of a contact audience that lost to the cancellation', async () => {
+    await seedCampaign(contactDraft);
+
+    const { waited, outcome } = await staffOverlap(schedule, cancel);
+
+    expect(await storedCampaign()).toMatchObject({ status: 'cancelled', sendAt: null, audienceSnapshotId: null });
+    expect(waited).toBe(true);
     expect(outcome).toMatchObject({ ok: false, error: { code: 'conflict' } });
   });
 
-  it('keeps both a schedule and the edit of the draft that waited for it', async () => {
+  it('keeps a schedule that the edit of the same draft waited for', async () => {
     await seedCampaign(draft);
 
     const { waited, outcome } = await staffOverlap(edit, schedule);
 
-    expect(await storedCampaign()).toMatchObject({ status: 'scheduled', sendAt: TOMORROW, subject: 'Edited' });
+    expect(await storedCampaign()).toMatchObject({ status: 'scheduled', sendAt: TOMORROW, subject: isolation === 'read committed' ? 'Edited' : 'News' });
     expect(waited).toBe(true);
-    expect(outcome).toMatchObject({ ok: true });
+    expectAfterWaiting(outcome, { ok: true });
   });
 });
 
 describe.each(['database', 'in-memory'] as const)('campaign writes of the %s repository', (kind) => {
+  useFixture('read committed');
   const LEASED_UNTIL = '2026-09-09T10:01:00.000Z';
   const leased = { status: 'running' as const, lockedBy: WORKER, lockedUntil: LEASED_UNTIL };
   const release = { workerId: WORKER, lockedUntil: DELIVERY_NOW };
@@ -371,6 +405,20 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     expect(await repository.finish(TENANT, CAMPAIGN, finish)).toBe(true);
     expect(await repository.findById(TENANT, CAMPAIGN))
       .toMatchObject({ status: 'finished', finishedAt: DELIVERY_NOW, lockedBy: null, lockedUntil: null });
+  });
+
+  it.each([
+    ['pauses a running campaign and releases the lease of the worker', leased, { workerId: WORKER }, { status: 'paused', pausedReason: 'Reputation', lockedBy: null, lockedUntil: null }],
+    ['pauses a running campaign and keeps the lease of another worker', { ...leased, lockedBy: 'other-worker' }, { workerId: WORKER }, { status: 'paused', pausedReason: 'Reputation', lockedBy: 'other-worker', lockedUntil: LEASED_UNTIL }],
+    ['pauses a running campaign and keeps the lease that it was not given', leased, undefined, { status: 'paused', pausedReason: 'Reputation', lockedBy: WORKER, lockedUntil: LEASED_UNTIL }],
+    ['keeps a cancelled campaign and releases the lease of the worker', { ...leased, status: 'cancelled' as const }, { workerId: WORKER }, { status: 'cancelled', pausedReason: null, lockedBy: null, lockedUntil: null }],
+  ])('%s', async (_effect, stored, lease, expected) => {
+    const repository = await repositoryWith(stored);
+
+    await repository.pauseRunning('delivery-b', CAMPAIGN, 'Reputation', lease);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, pausedReason: null });
+    await repository.pauseRunning(TENANT, CAMPAIGN, 'Reputation', lease);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject(expected);
   });
 
   it('deletes only a draft of the same workspace', async () => {

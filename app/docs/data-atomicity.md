@@ -253,8 +253,21 @@ transaction's level.
   sibling workspaces. `TenantSesSettingsRepository.updateQuotaIfSesStateMatches`
   takes the same workspace lock and makes the same comparison, then writes only
   the rate, the daily quota, the number sent in the last 24 hours, the refresh
-  time and the sandbox flag. It writes nothing when the state differs or no
-  settings are stored.
+  time and the sandbox flag. It writes nothing when, at the comparison, the
+  state differs or no settings are stored, and the compared state then stays as
+  compared until the quota write commits. The sender identity is held by the
+  row lock on the settings, the configuration source by the workspace row lock.
+  Every write and deletion of a workspace `ses.accessKeyId`,
+  `ses.secretAccessKey` or `ses.region` row takes the workspace row
+  `FOR SHARE`, which conflicts with that lock, including the first insertion of
+  a key. When the workspace inherits the organization's e-mail configuration,
+  the quota write also takes the organization row `FOR SHARE` before the
+  workspace row; organization credential writes and a change of the
+  organization's status lock or update that row. A credential change that
+  commits after the quota write is not covered by this comparison.
+  `upsertIfSesStateMatches` takes the organization row only when it requires an
+  organization owner, so without that requirement a change of the
+  organization's status can still commit after its comparison.
 - Marketing delivery: `MarketingDeliveryTransaction.run` locks the workspace row
   with `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, then takes the
   tenant erasure lock and hands the operation repositories bound to that
@@ -270,14 +283,27 @@ transaction's level.
   they cannot get a connection.
   A change that takes neither lock, such as cancelling a campaign, can commit
   while the operation runs. Changes of campaign status, lease and content
-  are therefore single statements that name their columns and check the stored
-  state: `pauseRunning` needs a running campaign, `releaseLease` and `finish`
-  also the lease of the worker, `transition` the status, send time and audience
-  version that were read, `updateContent` a status that allows the edit, and
-  `deleteDraft` a draft. A staff change that loses such a race answers
-  `conflict`.
+  therefore name their columns and check the stored state in the statement that
+  writes it: `pauseRunning` needs a running campaign, `releaseLease` and
+  `finish` also the lease of the worker, `transition` the status, send time and
+  audience version that were read, `updateContent` a status that allows the
+  edit, and `deleteDraft` a draft. A staff change that loses such a race answers
+  `conflict`. Apart from `pauseRunning` these statements state no isolation
+  level: with `REPEATABLE READ` as the session default, one that waited for
+  another change of the campaign fails with a serialization error instead and
+  writes nothing. No method stores a whole campaign record after its creation.
   `CampaignSendRepository.update` does not write the time a rendered body was
-  purged.
+  purged. The automatic pause after a dispatch completion uses `pauseRunning`
+  inside the delivery transaction. The pause that a campaign tick makes for a
+  critical reputation runs outside a delivery transaction and uses the same
+  method at an explicit `READ COMMITTED`; a second statement of the same
+  transaction releases the lease of that tick, whether or not the campaign was
+  still running.
+- Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
+  the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
+  closes the outbox rows, their sends and the campaign counters. Feedback takes
+  the same lock before it locks the send row and the outbox row, so the two
+  cannot wait on each other for these rows.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and
@@ -487,8 +513,8 @@ These transactions take it:
   queue a buyer notice or staff alerts.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
 - Marketing: delivery transactions, signup form transactions, imports that
-  write suppressions, suppression `record`, `purgeStalePending`, the
-  marketing-consent batches of the consent evidence purge, and the send
+  write suppressions, suppression `record`, `purgeStalePending`, the expiry of
+  uncertain outbox rows (`expireUncertain`), the marketing-consent batches of the consent evidence purge, and the send
   ownership backfill in apply mode.
 
 Each of these transactions takes the lock before any other lock it takes

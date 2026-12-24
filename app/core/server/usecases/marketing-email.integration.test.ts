@@ -842,6 +842,22 @@ describe('marketing e-mail use-case integration', () => {
     });
   });
 
+  it('keeps a campaign cancelled during the reputation check and releases the tick lease', async () => {
+    const deps = await setup();
+    await deps.sesSettings.upsert('tenant-1', { ...settings, autoPauseOnCritical: true });
+    vi.spyOn(deps.events, 'reputationCounts').mockImplementation(async () => {
+      const leased = await deps.campaigns.findById('tenant-1', 'campaign-1');
+      if (leased === null) throw new Error('The leased campaign is missing');
+      deps.campaigns.replaceStored({ ...leased, status: 'cancelled' });
+      return { sends: 1_000, hardBounces: 500, complaints: 0 };
+    });
+
+    const result = await campaignTick(ctx, { campaignId: 'campaign-1', workerId: 'reputation-worker', tickSeconds: 2 }, withWorkspaceEmailTransport(deps));
+
+    expect(result).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(await deps.campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'cancelled', pausedReason: null, lockedUntil: null, lockedBy: null });
+  });
+
   it('I7 resets the consecutive error count after a successful send', async () => {
     const deps = await setup(['one@example.test', 'two@example.test', 'three@example.test']);
     await deps.sesSettings.upsert('tenant-1', { ...settings, quotaRatePerSec: 1 });

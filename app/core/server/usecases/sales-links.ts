@@ -87,12 +87,13 @@ const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps
   const siblings = (base: Product) => published.filter((candidate) => candidate.id === base.id || salesLinkVariantEligible(base, candidate, prices, selectedCurrency, settings));
   const selected = selectSalesLinkVariants(bases, selections ?? [], (base, id) => siblings(base).find((product) => product.id === id), false);
   if (!selected.ok) return selected;
-  const selectedPrices = resolveSalesLinkPrices(selected.value, prices, selectedCurrency);
+  const { products: selectedProducts, appliedSelections } = selected.value;
+  const selectedPrices = resolveSalesLinkPrices(selectedProducts, prices, selectedCurrency);
   if (!selectedPrices.ok) return err(notFound('Sales link was not found'));
-  const stockIds = [...new Set([...selected.value.map((product) => product.id), ...bases.flatMap((base) => siblings(base).map((product) => product.id))])];
+  const stockIds = [...new Set([...selectedProducts.map((product) => product.id), ...bases.flatMap((base) => siblings(base).map((product) => product.id))])];
   const stock = await deps.stock?.listByProducts(tenantId, stockIds) ?? [];
   const stockOf = publicStockLookup(stock);
-  const lines = selected.value.flatMap((product, index) => {
+  const lines = selectedProducts.flatMap((product, index) => {
     const base = bases[index];
     const price = selectedPrices.value[index];
     const vat = resolveProductVat(product, settings);
@@ -101,28 +102,35 @@ const buildPublicSalesLink = async (tenantId: string, salesLink: SalesLink, deps
     return [{ baseProductId: base.id, variants: productVariants(base, siblings(base), stockOf), productId: product.id, name: product.title, coverUrl: product.coverUrl, images: product.images ?? [], type: product.type, deliveryMethod: product.deliveryMethod, compliance: toPublicCompliance(product.compliance), personalization: toPublicPersonalization(product.personalization), ...splitProductGross(price.amountCents, vatRate), vatRate, vatExemptionBasis: vat.kind === 'exempt' ? vat.basis : null, maxQuantity: purchasableLineQuantity(SINGLE_CHECKOUT_LINE_QUANTITY, stockOf(product.id)) }];
   });
   if (lines.length !== products.value.products.length) return err(notFound('Sales link was not found'));
-  const available = purchasableSets(selected.value.map((product) => ({ productId: product.id, quantity: SINGLE_CHECKOUT_LINE_QUANTITY })), stock);
+  const available = purchasableSets(selectedProducts.map((product) => ({ productId: product.id, quantity: SINGLE_CHECKOUT_LINE_QUANTITY })), stock);
   const currencyPrices = SUPPORTED_CURRENCIES.flatMap((currency) => {
     const resolvedBases = resolveSalesLinkPrices(bases, prices, currency);
-    const resolved = resolveSalesLinkPrices(selected.value, prices, currency);
+    const resolved = resolveSalesLinkPrices(selectedProducts, prices, currency);
     return resolvedBases.ok && resolved.ok ? [{ currency, totalCents: resolved.value.reduce((sum, price) => sum + price.amountCents, 0) }] : [];
   });
   const { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl } = salesLink;
-  return ok({ currencies: currencyPrices.map((price) => price.currency), prices: currencyPrices, salesLink: { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl }, descriptionHtml: renderPostContent(description, 'markdown').html, lines, currency: selectedCurrency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available });
+  const offer = { currencies: currencyPrices.map((price) => price.currency), prices: currencyPrices, salesLink: { slug, heading, description, validFrom, validTo, variantGroup, variantLabel, coverUrl }, descriptionHtml: renderPostContent(description, 'markdown').html, lines, currency: selectedCurrency, totalCents: lines.reduce((sum, line) => sum + line.grossCents, 0), soldOut: available === 0, available };
+  return ok({ offer, appliedSelections });
 };
 
-export const getPublicSalesLink = async (tenantId: string, slug: string, deps: SalesLinkDeps, selections: SalesLinkVariantSelection[] = [], requestedCurrency?: SupportedCurrency) => {
+export const getPublicSalesLinkWithSelections = async (tenantId: string, slug: string, deps: SalesLinkDeps, selections: SalesLinkVariantSelection[] = [], requestedCurrency?: SupportedCurrency) => {
   const salesLink = await deps.salesLinks.findBySlug(tenantId, slug);
   return salesLink === null ? err(notFound('Sales link was not found')) : buildPublicSalesLink(tenantId, salesLink, deps, selections, requestedCurrency);
 };
 
+export const getPublicSalesLink = async (...input: Parameters<typeof getPublicSalesLinkWithSelections>) => {
+  const read = await getPublicSalesLinkWithSelections(...input);
+  return read.ok ? ok(read.value.offer) : read;
+};
+
 export const listPublicSalesLinks = async (tenantId: string, deps: SalesLinkDeps, preloaded?: SalesLink[]) => {
   const links = (preloaded ?? await deps.salesLinks.list(tenantId)).filter((link) => link.listed && salesLinkAvailable(link, deps.clock.nowIso()));
-  const offers = await Promise.all(links.map((link) => buildPublicSalesLink(tenantId, link, deps, undefined)));
-  return offers.flatMap((offer, index) => {
+  const reads = await Promise.all(links.map((link) => buildPublicSalesLink(tenantId, link, deps, undefined)));
+  return reads.flatMap((read, index) => {
     const link = links[index];
-    if (!offer.ok || link === undefined) return [];
-    const { slug, heading, description, variantGroup, variantLabel, coverUrl } = offer.value.salesLink;
-    return [{ id: link.id, slug, heading, description, variantGroup, variantLabel, coverUrl, totalCents: offer.value.totalCents, currency: offer.value.currency, soldOut: offer.value.soldOut, available: offer.value.available }];
+    if (!read.ok || link === undefined) return [];
+    const { offer } = read.value;
+    const { slug, heading, description, variantGroup, variantLabel, coverUrl } = offer.salesLink;
+    return [{ id: link.id, slug, heading, description, variantGroup, variantLabel, coverUrl, totalCents: offer.totalCents, currency: offer.currency, soldOut: offer.soldOut, available: offer.available }];
   });
 };

@@ -6,6 +6,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { actions } from '../../api.js';
 import { UserRoundIcon as ManageAccountIcon } from '../../components/ui/account-icons.js';
 import { UserAvatar } from '../../components/ui/UserAvatar.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
 import { forgetLoginIdentifier } from '../../lib/login-identifier.js';
 import { clearListLayoutCopies } from '../../theme-mode.js';
@@ -20,15 +21,13 @@ import { SignOutIcon, StudioIcon } from './account-icons.js';
 import { memberMessagesPath } from './shell/member-nav.js';
 import { NavRow } from './shell/shell-chrome.js';
 import { MessagesIcon, ProductsIcon } from './shell/shell-icons.js';
-import { useCanOpenStudio } from './viewer.js';
+import { useStudioLink } from './viewer.js';
 
 type AccountActionKey = 'studio' | 'products' | 'messages' | 'account' | 'sign-out';
-type AccountActionLinkTo = '/panel' | '/my/products' | '/messages' | '/account';
-
 type LinkAccountAction = {
   kind: 'link';
   key: AccountActionKey;
-  to: AccountActionLinkTo;
+  to: string;
   label: string;
   testId: string;
   icon: ReactNode;
@@ -67,7 +66,8 @@ export const useMemberAccountActions = ({
   const navigation = useQuery(actions.memberNavigation);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const canOpenStudio = useCanOpenStudio();
+  const studioLink = useStudioLink();
+  const surfaceLink = useSurfaceLink();
 
   const signOut = useMutation({
     ...actions.signOut,
@@ -82,7 +82,7 @@ export const useMemberAccountActions = ({
   const impersonating = (me.data?.impersonation ?? null) !== null;
   const stopImpersonation = useMutation({
     ...actions.stopImpersonation,
-    onSuccess: () => navigateFresh(panelUrl),
+    onSuccess: () => navigateFresh(surfaceLink(panelUrl) ?? panelUrl),
   });
 
   const messagesEnabled =
@@ -104,11 +104,11 @@ export const useMemberAccountActions = ({
   };
   const actionsList: AccountAction[] = [];
 
-  if (canOpenStudio) {
+  if (studioLink !== null) {
     actionsList.push({
       kind: 'link',
       key: 'studio',
-      to: '/panel',
+      to: studioLink,
       label: t.account.menuStudio,
       testId: 'member-account-studio-link',
       icon: <StudioIcon />,

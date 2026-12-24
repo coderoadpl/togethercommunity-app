@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { PublicNavigation, SpaceFeedItem } from '#core/domain/index.js';
 
+import { EVERY_SURFACE, HostSurfaceOriginsContext, HostSurfacesContext, type HostSurfaceOrigins, type HostSurfaces } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
@@ -110,8 +111,26 @@ const okOffer = ({
       data: { tenant: { slug: 'acme', name: 'Acme Academy', support: { url: supportUrl } }, contentVersion: 1, products, salesLinks, previewLessons },
     }));
 
-const renderPage = async (initialEntry = '/', visitorEmail: string | null = null) => {
-  const rootRoute = createRootRoute({ component: () => <AnonHomePage visitorEmail={visitorEmail} /> });
+const splitOrigins: HostSurfaceOrigins = {
+  studio: 'https://studio.example.com',
+  member: 'https://learn.example.com',
+  storefront: 'https://shop.example.com',
+  checkout: 'https://pay.example.net',
+};
+
+const renderPage = async (
+  initialEntry = '/',
+  visitorEmail: string | null = null,
+  host: { surfaces: HostSurfaces; origins: HostSurfaceOrigins } | null = null,
+) => {
+  const page = <AnonHomePage visitorEmail={visitorEmail} />;
+  const rootRoute = createRootRoute({
+    component: () => host === null ? page : (
+      <HostSurfacesContext value={host.surfaces}>
+        <HostSurfaceOriginsContext value={host.origins}>{page}</HostSurfaceOriginsContext>
+      </HostSurfacesContext>
+    ),
+  });
   const router = createRouter({
     routeTree: rootRoute,
     history: createMemoryHistory({ initialEntries: [initialEntry] }),
@@ -339,6 +358,35 @@ describe('AnonHomePage', () => {
     expect(section).toHaveTextContent('Every course in one pack.');
     expect(section).not.toHaveTextContent(en.salesLinks.heading);
     expect(screen.queryByTestId('anon-empty-state')).toBeNull();
+  });
+
+  it('sends the bundle call to action to the checkout origin when this host does not serve checkout', async () => {
+    server.use(
+      okNavigation(navigation({ defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] })),
+      okOffer({
+        products: [offerProduct({ id: 'prod-course', title: 'Starter course' })],
+        salesLinks: [{ id: 'link-1', slug: 'complete-bundle', heading: 'Complete bundle', description: '', totalCents: 4200, currency: 'PLN' }],
+      }),
+    );
+
+    await renderPage('/', null, { surfaces: ['member'], origins: splitOrigins });
+
+    const section = await screen.findByTestId('anon-offer');
+    expect(within(section).getByTestId('offer-sales-link-cta-link-1')).toHaveAttribute('href', 'https://pay.example.net/offer/complete-bundle');
+    expect(within(section).getByTestId('offer-product-cta-prod-course')).toHaveAttribute('href', 'https://pay.example.net/checkout/prod-course');
+  });
+
+  it('keeps the bundle call to action relative on a host that serves every surface', async () => {
+    server.use(
+      okNavigation(navigation({ defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] })),
+      okOffer({
+        salesLinks: [{ id: 'link-1', slug: 'complete-bundle', heading: 'Complete bundle', description: '', totalCents: 4200, currency: 'PLN' }],
+      }),
+    );
+
+    await renderPage('/', null, { surfaces: EVERY_SURFACE, origins: splitOrigins });
+
+    expect(await screen.findByTestId('offer-sales-link-cta-link-1')).toHaveAttribute('href', '/offer/complete-bundle');
   });
 
   it('shows product and bundle descriptions as plain text and leaves the slot out when empty', async () => {

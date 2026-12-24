@@ -1,3 +1,4 @@
+import { Hono } from 'hono';
 import { HonoRequest } from 'hono/request';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -14,14 +15,17 @@ import {
   user,
 } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
-import { API_KEY_HEADER, API_ROUTES, SCHEDULER_OPERATOR_SECRET_HEADER } from '#core/contract/index.js';
+import { API_KEY_HEADER, API_ROUTES, SCHEDULER_OPERATOR_SECRET_HEADER, SHOP_COURSE_ROUTES } from '#core/contract/index.js';
 import { storableText } from '#core/domain/index.js';
 import { shopManagementKeyHash } from '#core/server/index.js';
 
+import { shortPercentTexts } from '../testing/short-percent-texts.js';
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
 import { publicRouteManifestEntry } from './public-route-manifest.js';
+
+type Route = { method: string; path: string };
 
 const startedAt = Date.parse('2026-12-24T10:00:00.000Z');
 const createdAt = new Date(startedAt).toISOString();
@@ -33,7 +37,8 @@ const cookie = 'better-auth.session_token=owner-session';
 const missing = 'no-such-record';
 const malformed = 'not%20a%20record';
 const tooLong = 'x'.repeat(201);
-const unstorable = ['%00', 'x%00', '%ED%A0%80'];
+const encodedNuls = ['%00', 'x%00', '%%30%30', 'x%0%30'];
+const unstorable = [...encodedNuls, '%ED%A0%80'];
 const existingParents: Record<string, string> = { organizationId: 'org', tenantId: 'tenant-acme' };
 const readableQuery: Record<string, string> = {
   format: 'csv',
@@ -61,10 +66,22 @@ const callers: Record<string, Record<string, string>> = {
   nobody: { host: workspaceHost },
 };
 
-const refusedByTheirSchemas = /^\/api\/m2m\/shop\/(?:courses|lessons|coupons)\//u;
+const refusedByTheirSchemas = /^\/api\/m2m\/shop\/(?:courses|lessons|modules|coupons)\//u;
+
+const nameOf = ({ method, path }: Route): string => `${method} ${path}`;
+
+const bodiesReadBeforeTheIdentifier: Record<string, object> = {
+  [nameOf(SHOP_COURSE_ROUTES.renameCourse)]: { name: 'Pottery' },
+  [nameOf(SHOP_COURSE_ROUTES.updateCourse)]: { name: 'Pottery' },
+  [nameOf(SHOP_COURSE_ROUTES.renameLesson)]: { name: 'Glazing' },
+  [nameOf(SHOP_COURSE_ROUTES.setLessonContent)]: { contents: [{ type: 'html', html: '<p>Glazing</p>' }] },
+  [nameOf(SHOP_COURSE_ROUTES.setLessonDuration)]: { durationMinutes: 5 },
+  [nameOf(SHOP_COURSE_ROUTES.setLessonPreview)]: { isPreview: true },
+  [nameOf(SHOP_COURSE_ROUTES.renameModule)]: { title: 'Glazing' },
+};
 
 const refusesMissingRecords = new Set([
-  `${API_ROUTES.memberProductDownload.method} ${API_ROUTES.memberProductDownload.path}`,
+  nameOf(API_ROUTES.memberProductDownload),
 ]);
 
 let now = startedAt;
@@ -118,12 +135,10 @@ afterAll(async () => {
   await database?.close();
 });
 
-type Route = { method: string; path: string };
-
 const nonPublicRoutes = (): Route[] => {
   const seen = new Set<string>();
   return app.routes.filter((route) => {
-    const name = `${route.method} ${route.path}`;
+    const name = nameOf(route);
     if (route.method === 'ALL' || route.path.includes('*') || publicRouteManifestEntry(route) !== undefined || seen.has(name)) return false;
     seen.add(name);
     return true;
@@ -135,20 +150,20 @@ const parametersOf = ({ path }: Route): string[] => [...path.matchAll(/:([A-Za-z
 const addressOf = ({ path }: Route, values: Record<string, string>): string =>
   path.replaceAll(/:([A-Za-z]+)/gu, (_match, name: string) => values[name] ?? existingParents[name] ?? missing);
 
-const request = async (method: string, address: string, caller: string): Promise<Response> => {
+const request = async (method: string, address: string, caller: string, body: object = {}): Promise<Response> => {
   now += 60_000;
   const headers = callers[caller] ?? {};
   return app.request(`http://${headers['host']}${address}`, {
     method,
     headers: { ...headers, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
-    ...(method === 'GET' ? {} : { body: '{}' }),
+    ...(method === 'GET' ? {} : { body: JSON.stringify(body) }),
   });
 };
 
-const answerOf = async (method: string, address: string, caller: string, value: string) => {
-  const response = await request(method, address, caller);
+const answerOf = async (method: string, address: string, caller: string, value: string, sentBody?: object) => {
+  const response = await request(method, address, caller, sentBody);
   const decoded = new URLSearchParams(`value=${value}`).get('value') ?? value;
-  const body = [encodeURIComponent(value), value, decoded]
+  const body = [encodeURIComponent(value), encodeURIComponent(decoded), value, decoded]
     .reduce((text, echoed) => text.replaceAll(echoed, '{value}'), await response.text())
     .replaceAll(/\d{4}-\d\d-\d\dT[\d:.]+Z/gu, '{time}')
     .replaceAll(/String must contain at most 200 character\(s\)|An id holds no NUL character/gu, '{refusal}');
@@ -201,18 +216,49 @@ describe('request text of every route outside the public set', () => {
     expect(routes.filter((route) => unstorable.some((value) => {
       const values = Object.fromEntries(parametersOf(route).map((name) => [name, value]));
       return !storableText(app.getPath(new Request(`http://${workspaceHost}${addressOf(route, values)}`, { method: route.method })));
-    })).map(({ method, path }) => `${method} ${path}`)).toEqual([]);
+    })).map(nameOf)).toEqual([]);
   });
+
+  it('hands no short value that decodes to a NUL to any of these routes as one', async () => {
+    const readerOf = (routes: Route[], reader: Hono) => {
+      for (const { method, path } of routes) {
+        reader.on(method, path, (c) => c.json(c.req.param()));
+      }
+      return async (route: Route, value: string): Promise<string[]> => {
+        const response = await reader.request(`http://${workspaceHost}${route.path.replaceAll(/:[A-Za-z]+/gu, value)}`, { method: route.method });
+        return Object.values(z.record(z.string()).parse(await response.json()));
+      };
+    };
+    const order: Route = API_ROUTES.order;
+    const readByFramework = readerOf([order], new Hono());
+    const values: string[] = [];
+    for (const value of shortPercentTexts(5)) {
+      if ((await readByFramework(order, value)).join().includes('\u0000')) values.push(value);
+    }
+    const routes = nonPublicRoutes().filter((route) => parametersOf(route).length > 0 && !refusedByTheirSchemas.test(route.path));
+    const read = readerOf(routes, new Hono({ getPath: (address) => app.getPath(address) }));
+    const wrong: string[] = [];
+    for (const route of routes) {
+      for (const value of values) {
+        const texts = await read(route, value);
+        const keptEncoded = texts.length === parametersOf(route).length && texts.every((text) => text.includes('%00') && !text.includes('\u0000'));
+        if (!keptEncoded) wrong.push(`${nameOf(route)} ${value}`);
+      }
+    }
+
+    expect(values).toEqual(expect.arrayContaining(['%00', '%%300', '%0%30']));
+    expect(wrong).toEqual([]);
+  }, 300_000);
 
   it('answers a path parameter that cannot be stored like a record that does not exist', async () => {
     const wrong: string[] = [];
     const unreached: string[] = [];
     for (const route of nonPublicRoutes()) {
-      const name = `${route.method} ${route.path}`;
+      const name = nameOf(route);
       for (const parameter of parametersOf(route)) {
         let admitted = refusesMissingRecords.has(name);
         for (const caller of Object.keys(callers)) {
-          const answerFor = (value: string) => answerOf(route.method, addressOf(route, { [parameter]: value }), caller, value);
+          const answerFor = (value: string) => answerOf(route.method, addressOf(route, { [parameter]: value }), caller, value, bodiesReadBeforeTheIdentifier[name]);
           const ordinary = [await answerFor(missing), await answerFor(malformed), ...(refusedByTheirSchemas.test(route.path) ? [await answerFor(tooLong)] : [])];
           admitted ||= ordinary.some((answer) => !isRefusal(answer));
           databaseQuery.mockClear();
@@ -230,6 +276,19 @@ describe('request text of every route outside the public set', () => {
     expect(unreached).toEqual([]);
     expect(wrong).toEqual([]);
   }, 300_000);
+
+  it('refuses a shop course, lesson, module or coupon identifier that decodes to a NUL once its body is valid', async () => {
+    const wrong: string[] = [];
+    const routes = nonPublicRoutes().filter(({ path }) => refusedByTheirSchemas.test(path));
+    for (const route of routes) {
+      const statusOf = async (id: string) =>
+        (await request(route.method, addressOf(route, { id }), 'propose shop key', bodiesReadBeforeTheIdentifier[nameOf(route)])).status;
+      const statuses = [await statusOf(missing), ...await Promise.all(encodedNuls.map(statusOf))];
+      if (statuses.join() !== '404,400,400,400,400') wrong.push(`${nameOf(route)}: ${statuses.join()}`);
+    }
+    expect(routes).toHaveLength(13);
+    expect(wrong).toEqual([]);
+  });
 
   it('answers a query parameter that cannot be stored like the same text that can', async () => {
     const wrong: string[] = [];
@@ -273,14 +332,21 @@ describe('request text of every route outside the public set', () => {
 
     expect(await statusOf(missing)).toBe(200);
     expect(await statusOf('%00')).toBe(400);
-    expect(await statusOf('%2500')).toBe(400);
+    for (const id of ['%2500', '%%30%30', 'x%0%30']) expect(await statusOf(id), id).toBe(400);
+    expect(await statusOf('%252500')).toBe(200);
     expect(unstorableTextReachedDatabase()).toBe(false);
   });
 
-  it.each([API_ROUTES.listMarketingContacts, API_ROUTES.exportMarketingContacts])('refuses a tag that $path reads from JSON escapes of text that cannot be stored', async ({ method, path }) => {
-    const statusOf = async (tag: string) => (await request(method, `${path}?tags=${encodeURIComponent(`["${tag}"]`)}`, 'owner on the workspace host')).status;
+  it.each<[Route, string]>([
+    [API_ROUTES.listMarketingContacts, 'owner on the workspace host'],
+    [API_ROUTES.exportMarketingContacts, 'owner on the workspace host'],
+    [API_ROUTES.m2mListMarketingContacts, 'workspace API key'],
+    [API_ROUTES.m2mExportMarketingContacts, 'workspace API key'],
+  ])('refuses a tag that $path reads from JSON escapes of text that cannot be stored', async ({ method, path }, caller) => {
+    const statusOf = async (tag: string) => (await request(method, `${path}?tags=${encodeURIComponent(`["${tag}"]`)}`, caller)).status;
 
     expect(await statusOf('buyers')).toBe(200);
+    expect(await statusOf('%00')).toBe(200);
     expect(await statusOf('\\u0000')).toBe(400);
     expect(await statusOf('\\ud800')).toBe(400);
     expect(unstorableTextReachedDatabase()).toBe(false);

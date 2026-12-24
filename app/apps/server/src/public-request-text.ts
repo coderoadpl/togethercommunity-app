@@ -9,6 +9,7 @@ const PERCENT_ENCODED_RUN = /(?:%[0-9a-f]{2})+/giu;
 const pathsRefusedByTheirSchemas = [
   '/api/m2m/shop/courses/',
   '/api/m2m/shop/lessons/',
+  '/api/m2m/shop/modules/',
   '/api/m2m/shop/coupons/',
 ];
 

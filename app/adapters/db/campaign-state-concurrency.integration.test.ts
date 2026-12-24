@@ -35,6 +35,7 @@ const firstRun = { sendAt: null, audienceVersion: 1 as const, consentDefinitionI
 
 const SESSION_DEFAULTS = ['read committed', 'repeatable read'] as const;
 const SERIALIZATION_FAILURE = 'serialization failure';
+const LOCK_WAIT_LIMIT_MS = 10_000;
 
 let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
 const useFixture = (isolation: (typeof SESSION_DEFAULTS)[number]) => {
@@ -142,7 +143,8 @@ const overlappedBy = async <Outcome>(
   const uncommitted = await Promise.race([interrupted, finishedEarly]);
   let waited = false;
   try {
-    while (!settled && !waited) waited = await sessionBlockedBy(uncommitted.pid);
+    const deadline = Date.now() + LOCK_WAIT_LIMIT_MS;
+    while (!settled && !waited && Date.now() < deadline) waited = await sessionBlockedBy(uncommitted.pid);
   } finally {
     await uncommitted.commit();
   }

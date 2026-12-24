@@ -26,7 +26,7 @@ const answerWith = async (
     builtinStorefront: 'enabled',
     tenants: { findSettings },
     surfaceOrigins: {
-      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      appBaseUrl: 'https://platform.example', baseDomain: 'platform.example', singleTenantMode: false,
       tenantDomains: { listByTenant: async () => domains },
       surfaceAssignments: { listByTenant: async () => kinds.map((id) => ({ role: roles[id], domainId: id })) },
       clock: { nowIso: () => '2026-12-23T00:00:00.000Z' },

@@ -34,6 +34,8 @@ export const storefrontCopyPl = {
   cartPaid: 'Dziękujemy. Płatność została zakończona, a koszyk opróżniony.',
   cartPaidWithoutHandoff: 'Jeśli te produkty są już opłacone, nie płać za nie ponownie. Usuń je z koszyka.',
   cartPending: 'Twoja płatność jest jeszcze potwierdzana. Nie płać ponownie za te produkty. Po potwierdzeniu usuń je z koszyka.',
+  cartStockRefusal: 'Produktu „{title}” nie ma już w takiej ilości. Koszyk pokazuje teraz aktualny stan.',
+  cartStockRefusalUntitled: 'Ten produkt jest wyprzedany.',
   cartLoadFailed: 'Nie udało się wczytać koszyka. Sprawdź połączenie i odśwież stronę.',
   cartStorageRefused: 'Ta przeglądarka nie pozwala sklepowi przechować koszyka. Nadal możesz wybrać „Kup teraz” na stronie produktu.',
   cartQuantityInvalid: 'Liczba sztuk musi być liczbą całkowitą, co najmniej 1.',

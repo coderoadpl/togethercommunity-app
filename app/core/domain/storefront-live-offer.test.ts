@@ -8,6 +8,7 @@ import {
   storefrontCorrections,
   storefrontHandoffRefusal,
   storefrontOfferAddress,
+  storefrontOfferTerms,
   type StorefrontLiveOffer,
   type StorefrontOfferedProduct,
   type StorefrontPriceTerms,
@@ -141,6 +142,15 @@ describe('storefront live offer', () => {
     expect(isStorefrontLiveOffer(JSON.parse(JSON.stringify(shown())))).toBe(true);
     for (const damage of [{ stock: 'plenty' }, { productId: 1 }, { singlePiece: null }, { maxQuantity: '5' }, { prices: null }, { variants: [{ slug: 'poster', soldOut: false }] }]) {
       expect(isStorefrontLiveOffer({ ...shown(), ...damage })).toBe(false);
+    }
+  });
+
+  it('states the terms a cart line depends on, whatever the order of the prices', () => {
+    const terms = storefrontOfferTerms(offered({ prices: [oneTime(4900), monthly(900)] }));
+
+    expect(storefrontOfferTerms(offered({ prices: [monthly(900), oneTime(4900)], stock: { soldOut: false, low: true } }))).toBe(terms);
+    for (const change of [{ maxQuantity: 4 }, { stock: { soldOut: true, low: false } }, { prices: [oneTime(4900)] }, { prices: [oneTime(4800), monthly(900)] }, { prices: [oneTime(4900), { ...monthly(900), currency: 'PLN' }] }]) {
+      expect(storefrontOfferTerms(offered({ prices: [oneTime(4900), monthly(900)], ...change }))).not.toBe(terms);
     }
   });
 });

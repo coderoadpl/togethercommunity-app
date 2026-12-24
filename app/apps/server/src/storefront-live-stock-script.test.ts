@@ -3,9 +3,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { API_PATHS } from '#core/contract/index.js';
+import { readStoredStorefrontCart, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 import type { StorefrontOfferedProduct } from '#core/domain/storefront-live-offer.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
 
+import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { STOREFRONT_LIVE_STOCK_SCRIPT } from './storefront-live-stock-script.js';
 import { productPageMarkup } from './storefront-product-page.js';
@@ -54,7 +56,8 @@ describe('live stock script of the product page', () => {
     window.history.replaceState(null, '', '/p/poster?buy=1');
     document.body.innerHTML = `<main>${html}</main>`;
     const requests: { address: string; answer: (body: unknown, ok?: boolean) => Promise<unknown>; fail: () => Promise<unknown> }[] = [];
-    vi.stubGlobal('fetch', (address: string) => new Promise((resolve, reject) => {
+    vi.stubGlobal('fetch', (address: string, init: { signal?: AbortSignal } = {}) => new Promise((resolve, reject) => {
+      init.signal?.addEventListener('abort', () => { reject(new Error('Aborted')); });
       requests.push({
         address,
         answer: (body, isOk = true) => {
@@ -166,6 +169,21 @@ describe('live stock script of the product page', () => {
     expect(handoffs).toEqual(['quantity=1&buy=1']);
   });
 
+  it('waits four seconds at most for the read before the handoff', async () => {
+    const { handoffs, offer, buy } = openPage();
+    await offer(0, offered());
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+    buy();
+    await settled();
+    expect(handoffs).toEqual([]);
+    limit.abort();
+    await settled();
+
+    expect(timeout.mock.calls).toEqual([[4000]]);
+    expect(handoffs).toEqual(['quantity=1&buy=1']);
+  });
+
   it('writes no markup from the answer', async () => {
     const { offer } = openPage();
     const damage = '<img src=x onerror=alert(1)>';
@@ -188,6 +206,16 @@ describe('live stock script of the product page', () => {
     expect(query(soldOutLabel)).toBeNull();
   });
 
+  it('drops an older answer about the shown product that arrives after a newer one', async () => {
+    const { offer } = openPage();
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    await offer(1, offered({ maxQuantity: 3 }));
+    await offer(0, soldOut);
+
+    expect(document.querySelector('input')?.max).toBe('3');
+    expect(query(soldOutLabel)).toBeNull();
+  });
+
   it('reads again when the browser restores the page from its history', async () => {
     const { requests } = openPage();
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
@@ -205,5 +233,70 @@ describe('live stock script of the product page', () => {
 
     expect(query('form.purchase')).not.toBeNull();
     expect(query(soldOutLabel)).toBeNull();
+  });
+
+  describe('together with the cart script', () => {
+    const poster = '00000000-0000-4000-8000-0000000000a1';
+    const large = '00000000-0000-4000-8000-0000000000a2';
+    const cart = () => readStoredStorefrontCart(localStorage.getItem(STOREFRONT_CART_STORAGE_KEY));
+    const add = () => { query('[data-cart-add]')?.click(); };
+    const openWithCart = (html = markup({ id: poster })) => {
+      localStorage.clear();
+      const page = openPage(html);
+      new Function(STOREFRONT_CART_SCRIPT)();
+      return page;
+    };
+
+    it.each([
+      ['a quantity field', markup({ id: poster })],
+      ['no quantity field', markup({ id: poster }).replace(/<label>(?:(?!<\/label>).)*name="quantity".*?<\/label>/su, '')],
+    ])('holds "Add to cart" to the fresh limit on a page with %s', async (_name, html) => {
+      const { offer } = openWithCart(html);
+      expect(document.querySelectorAll('input[name="quantity"]')).toHaveLength(html.includes('name="quantity"') ? 1 : 0);
+      await offer(0, offered({ id: poster, maxQuantity: 1 }));
+      add();
+      add();
+
+      expect(cart()).toEqual([{ productId: poster, quantity: 1 }]);
+      expect(text('[data-cart-notice]')).toBe(storefrontCopyEn.cartLineMaximum.replace('{max}', '1'));
+    });
+
+    it('takes "Add to cart" for no purchase and reads nothing for it', async () => {
+      const { requests, handoffs, offer } = openWithCart(markup({ id: poster }, 2));
+      await offer(0, offered({ id: poster }));
+      add();
+      await settled();
+
+      expect(cart()).toEqual([{ productId: poster, quantity: 2 }]);
+      expect(requests).toHaveLength(1);
+      expect(handoffs).toEqual([]);
+    });
+
+    it('adds the shown variant after the section was replaced, up to its own fresh limit', async () => {
+      const { offer } = openWithCart();
+      await offer(0, offered({ id: poster }));
+      add();
+      document.body.innerHTML = `<main>${markup({ id: large, slug: 'poster-large' })}</main>`;
+      document.dispatchEvent(new Event('storefront-product-shown'));
+      await offer(1, offered({ id: large, maxQuantity: 1 }));
+      add();
+      add();
+
+      expect(cart()).toEqual([{ productId: poster, quantity: 1 }, { productId: large, quantity: 1 }]);
+    });
+
+    it('takes the button away with the stock, keeps the cart and adds again once the product is back', async () => {
+      const { requests, offer } = openWithCart();
+      await offer(0, { ...soldOut, id: poster });
+      expect(query('[data-cart-add]')).toBeNull();
+      expect(query('a[href="/cart"]')).not.toBeNull();
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      await offer(1, offered({ id: poster }));
+      await requests[2]?.answer(`<main>${markup({ id: poster })}</main>`);
+      add();
+
+      expect(cart()).toEqual([{ productId: poster, quantity: 1 }]);
+      expect(text('[data-cart-notice]')).toBe(storefrontCopyEn.cartAdded);
+    });
   });
 });

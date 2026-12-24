@@ -2,6 +2,7 @@ import type { z } from 'zod';
 
 import { cartCurrencies, hostedCartAddress, resolveSellableOneTimePrice } from './checkout-cart.js';
 import { STOREFRONT_CART_PATH, type StorefrontCartLine } from './storefront-cart-lines.js';
+import { storefrontOfferTerms } from './storefront-live-offer.js';
 import { cartHandoffTakes, storefrontProductSourceSchema } from './storefront-product.js';
 
 export const storefrontCartSourceSchema = storefrontProductSourceSchema.pick({
@@ -23,7 +24,7 @@ interface StorefrontCartMoney {
   currency: string;
 }
 
-export type StorefrontCartItem = StorefrontCartLine & (
+export type StorefrontCartItem = StorefrontCartLine & { offerTerms: string } & (
   | { state: 'missing' }
   | { state: 'unavailable' | 'sold_out'; slug: string; title: string }
   | { state: 'ready' | 'above_maximum'; slug: string; title: string; maxQuantity: number; unitPrice: StorefrontCartMoney }
@@ -38,14 +39,15 @@ export interface StorefrontCart {
 }
 
 const cartItem = (line: StorefrontCartLine, product: SourceProduct | undefined): StorefrontCartItem => {
-  const { productId, quantity } = line;
-  if (product === undefined) return { productId, quantity, state: 'missing' };
+  if (product === undefined) return { ...line, offerTerms: '', state: 'missing' };
+  const { quantity } = line;
+  const offered = { ...line, offerTerms: storefrontOfferTerms(product) };
   const { slug, title, maxQuantity } = product;
   const price = resolveSellableOneTimePrice(product.prices, undefined, product.currency);
-  if (!cartHandoffTakes(product) || price.kind !== 'selected') return { productId, quantity, state: 'unavailable', slug, title };
-  if (product.stock.soldOut || maxQuantity < 1) return { productId, quantity, state: 'sold_out', slug, title };
+  if (!cartHandoffTakes(product) || price.kind !== 'selected') return { ...offered, state: 'unavailable', slug, title };
+  if (product.stock.soldOut || maxQuantity < 1) return { ...offered, state: 'sold_out', slug, title };
   const { amountCents, currency } = price.price;
-  return { productId, quantity, state: quantity > maxQuantity ? 'above_maximum' : 'ready', slug, title, maxQuantity, unitPrice: { amountCents, currency } };
+  return { ...offered, state: quantity > maxQuantity ? 'above_maximum' : 'ready', slug, title, maxQuantity, unitPrice: { amountCents, currency } };
 };
 
 export const storefrontCart = (input: {

@@ -44,6 +44,8 @@ const cartMessages = (copy: StorefrontMessages): Record<StorefrontCartMessage, s
   paid: copy.cartPaid,
   paid_without_handoff: copy.cartPaidWithoutHandoff,
   pending: copy.cartPending,
+  sold_out: copy.cartStockRefusal,
+  sold_out_untitled: copy.cartStockRefusalUntitled,
   load_failed: copy.cartLoadFailed,
   storage_refused: copy.cartStorageRefused,
   invalid_quantity: copy.cartQuantityInvalid,
@@ -91,7 +93,7 @@ const cartLine = (item: StorefrontCartItem, index: number, copy: StorefrontMessa
   const name = item.state === 'missing' ? '' : `<p class="name"><a href="${escapeHtml(storefrontProductPath(item.slug))}">${escapeHtml(item.title)}</a></p>`;
   const blocked = problem(item, copy);
   const removeLabel = item.state === 'missing' ? copy.cartRemoveMissing.replace('{line}', () => String(index + 1)) : `${copy.cartRemove}: ${item.title}`;
-  return `<li class="cart-line${blocked === null ? '' : ' blocked'}" data-cart-state="${item.state}" data-testid="storefront-cart-line"><div class="about">${name}${itemTerms(item, copy, language)}${
+  return `<li class="cart-line${blocked === null ? '' : ' blocked'}" data-cart-state="${item.state}" data-cart-product="${id}" data-cart-offer="${escapeHtml(item.offerTerms)}" data-testid="storefront-cart-line"><div class="about">${name}${itemTerms(item, copy, language)}${
     blocked === null ? '' : `<p class="problem">${escapeHtml(blocked)}</p>`
   }</div>${quantityControl(item, copy)}<button type="button" aria-label="${escapeHtml(removeLabel)}" data-cart-remove="${id}" data-cart-control="remove:${id}">${escapeHtml(copy.cartRemove)}</button></li>`;
 };

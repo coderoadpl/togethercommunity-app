@@ -83,6 +83,16 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     const messages = new Map(Object.entries(value));
     return LIVE_COPY_KEYS.every((key) => typeof messages.get(key) === "string");
   };
+  var OFFER_TIMEOUT_MS = 4e3;
+  var offerReadLimit = () => AbortSignal.timeout(OFFER_TIMEOUT_MS);
+  var readOffer = async (productId, signal) => {
+    try {
+      const response = await fetch(storefrontOfferAddress(productId), { credentials: "same-origin", signal });
+      return response.ok ? readStorefrontOffer(await response.json(), productId) : { kind: "unreadable" };
+    } catch {
+      return { kind: "unreadable" };
+    }
+  };
   var formatDirectSalesLinkMoney = (language, cents, currency) => new Intl.NumberFormat(language, { style: "currency", currency, minimumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100);
   var intervalPrice = (copy, interval) => {
     switch (interval) {
@@ -116,7 +126,6 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
   };
   var variantLabel = (variant, copy) => variant.soldOut ? \`\${variant.label} \\xB7 \${copy.stockSoldOut}\` : variant.label;
   var quantityAboveLimitNotice = (maxQuantity, template) => template.replace("{max}", () => String(maxQuantity));
-  var OFFER_TIMEOUT_MS = 4e3;
   var SECTION = "[data-storefront-product]";
   var latestRead = 0;
   var handoffRead = null;
@@ -197,6 +206,8 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     }
     const label = find(shown.section, ".stock");
     if (label !== null) label.textContent = stockLabel(stock, shown.copy);
+    const addToCart = find(shown.section, "[data-cart-add]");
+    if (addToCart !== null) addToCart.dataset.cartMax = String(maxQuantity);
     const input = quantityInput(shown.section);
     if (input === null) return;
     input.max = String(maxQuantity);
@@ -234,23 +245,12 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     if (live === null) return;
     live.dataset.liveOffer = JSON.stringify(purchasableAgain ? { ...fresh, stock: "sold_out", maxQuantity: 0 } : fresh);
   };
-  var readOffer = async (productId) => {
-    try {
-      const response = await fetch(storefrontOfferAddress(productId), {
-        credentials: "same-origin",
-        signal: AbortSignal.timeout(OFFER_TIMEOUT_MS)
-      });
-      return response.ok ? readStorefrontOffer(await response.json(), productId) : { kind: "unreadable" };
-    } catch {
-      return { kind: "unreadable" };
-    }
-  };
   var readAgain = async () => {
     latestRead += 1;
     const read = latestRead;
     const shown = shownProduct();
     if (shown === null) return read;
-    const answer = await readOffer(shown.offer.productId);
+    const answer = await readOffer(shown.offer.productId, offerReadLimit());
     if (read !== latestRead || !shown.section.isConnected) return null;
     correct(shown, freshStorefrontOffer(shown.offer, answer));
     return read;

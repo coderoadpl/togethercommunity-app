@@ -127,6 +127,11 @@ export const storefrontAvailability = (
   return { stock: product.stock.low ? 'low' : 'available', maxQuantity };
 };
 
+export const storefrontOfferTerms = (product: Pick<StorefrontOfferedProduct, 'prices' | 'stock' | 'maxQuantity'>): string => {
+  const prices = product.prices.map(({ kind, interval, amountCents, currency }) => `${kind}.${interval ?? ''}.${String(amountCents)}.${currency}`);
+  return [String(storefrontAvailability(product, false).maxQuantity), ...prices.sort()].join('~');
+};
+
 export const storefrontOfferAddress = (productId: string): string => `/api/public/offer?productRef=${encodeURIComponent(productId)}`;
 
 export const readStorefrontOffer = (answer: unknown, productId: string): StorefrontOfferAnswer => {

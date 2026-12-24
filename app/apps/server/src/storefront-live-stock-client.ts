@@ -1,18 +1,16 @@
 import {
   freshStorefrontOffer,
   isStorefrontLiveOffer,
-  readStorefrontOffer,
   storefrontCorrections,
   storefrontHandoffRefusal,
-  storefrontOfferAddress,
   type StorefrontAvailability,
   type StorefrontLiveOffer,
   type StorefrontLiveVariant,
-  type StorefrontOfferAnswer,
   type StorefrontPriceTerms,
 } from '#core/domain/storefront-live-offer.js';
 
 import { isStorefrontLiveCopy, type StorefrontLiveCopy } from './storefront-live-copy.js';
+import { offerReadLimit, readOffer } from './storefront-offer-read.js';
 import { priceLabel, quantityAboveLimitNotice, stockLabel, variantLabel } from './storefront-markup.js';
 
 interface ShownProduct {
@@ -22,7 +20,6 @@ interface ShownProduct {
   quantityLimit: string;
 }
 
-const OFFER_TIMEOUT_MS = 4000;
 const SECTION = '[data-storefront-product]';
 
 let latestRead = 0;
@@ -116,6 +113,8 @@ const correctAvailability = (shown: ShownProduct, { stock, maxQuantity }: Storef
   }
   const label = find(shown.section, '.stock');
   if (label !== null) label.textContent = stockLabel(stock, shown.copy);
+  const addToCart = find(shown.section, '[data-cart-add]');
+  if (addToCart !== null) addToCart.dataset.cartMax = String(maxQuantity);
   const input = quantityInput(shown.section);
   if (input === null) return;
   input.max = String(maxQuantity);
@@ -155,24 +154,12 @@ const correct = (shown: ShownProduct, fresh: StorefrontLiveOffer): void => {
   live.dataset.liveOffer = JSON.stringify(purchasableAgain ? { ...fresh, stock: 'sold_out', maxQuantity: 0 } : fresh);
 };
 
-const readOffer = async (productId: string): Promise<StorefrontOfferAnswer> => {
-  try {
-    const response = await fetch(storefrontOfferAddress(productId), {
-      credentials: 'same-origin',
-      signal: AbortSignal.timeout(OFFER_TIMEOUT_MS),
-    });
-    return response.ok ? readStorefrontOffer(await response.json(), productId) : { kind: 'unreadable' };
-  } catch {
-    return { kind: 'unreadable' };
-  }
-};
-
 const readAgain = async (): Promise<number | null> => {
   latestRead += 1;
   const read = latestRead;
   const shown = shownProduct();
   if (shown === null) return read;
-  const answer = await readOffer(shown.offer.productId);
+  const answer = await readOffer(shown.offer.productId, offerReadLimit());
   if (read !== latestRead || !shown.section.isConnected) return null;
   correct(shown, freshStorefrontOffer(shown.offer, answer));
   return read;

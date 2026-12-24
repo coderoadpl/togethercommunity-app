@@ -9,6 +9,8 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
+  storefrontCartSoldOutProduct,
+  storefrontCartStockReturn,
   STOREFRONT_CART_HANDOFF_MARKER,
   type StorefrontCartLine,
   type StorefrontCartReturn,
@@ -126,6 +128,7 @@ describe('storefront cart addresses', () => {
   it.each<[string, StorefrontCartReturn | null]>([
     ['?checkout_ref=one&status=paid', 'paid'],
     ['?status=pending', 'pending'],
+    ['?status=sold_out&product=one', 'sold_out'],
     ['', null],
     ['?status=cancelled', null],
     ['?status=PAID', null],
@@ -142,5 +145,23 @@ describe('storefront cart addresses', () => {
     expect(storefrontCartReturn('?status=paid', marker)).toBe('paid_without_handoff');
     expect(storefrontCartReturn('?status=pending', marker)).toBe('pending');
     expect(storefrontCartReturn('?status=cancelled', marker)).toBeNull();
+  });
+
+  it('sends the buyer of a refused order back to the cart with the product that is short', () => {
+    const address = storefrontCartStockReturn({ returnUrl: 'https://shop.example.net/cart', storefrontOrigin: 'https://shop.example.net', productId: id(1) });
+
+    expect(address).toBe(`https://shop.example.net/cart?status=sold_out&product=${id(1)}`);
+    expect(storefrontCartSoldOutProduct(new URL(address ?? '').search)).toBe(id(1));
+  });
+
+  it.each([
+    null, 'https://shop.example.net/', 'https://shop.example.net/p/poster', 'https://shop.example.net/cart?order=88', 'https://shop.example.net/cart/',
+    'https://shop.example.com/cart', 'https://shop.example.net.example.com/cart', 'http://shop.example.net/cart',
+  ])('sends nobody back to the cart from the return address %j', (returnUrl) => {
+    expect(storefrontCartStockReturn({ returnUrl, storefrontOrigin: 'https://shop.example.net', productId: id(1) })).toBeNull();
+  });
+
+  it.each(['', '?product=one', '?status=paid&product=one', '?status=sold_out'])('reads no refused product from %j', (query) => {
+    expect(storefrontCartSoldOutProduct(query)).toBeNull();
   });
 });

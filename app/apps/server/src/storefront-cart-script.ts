@@ -55,11 +55,54 @@ export const STOREFRONT_CART_SCRIPT = `
   };
   var storedStorefrontCart = (lines) => JSON.stringify({ version: STORED_CART_VERSION, lines });
   var storefrontCartAddress = (lines) => lines.length === 0 ? STOREFRONT_CART_PATH : \`\${STOREFRONT_CART_PATH}?\${CART_LINES_PARAM}=\${formatCartLinesParam(lines)}\`;
+  var SOLD_OUT_PRODUCT_PARAM = "product";
+  var storefrontCartSoldOutProduct = (query) => {
+    const parameters = new URLSearchParams(query);
+    return parameters.get("status") === "sold_out" ? parameters.get(SOLD_OUT_PRODUCT_PARAM) : null;
+  };
   var storefrontCartReturn = (query, storedMarker) => {
     const status = new URLSearchParams(query).get("status");
     if (status === "paid") return storedMarker === STOREFRONT_CART_HANDOFF_MARKER ? "paid" : "paid_without_handoff";
-    return status === "pending" ? "pending" : null;
+    return status === "pending" || status === "sold_out" ? status : null;
   };
+  var PRICE_KINDS = { one_time: true, recurring: true };
+  var PRICE_INTERVALS = { day: true, week: true, month: true, year: true };
+  var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+  var isKeyOf = (keys, value) => typeof value === "string" && Object.hasOwn(keys, value);
+  var isListOf = (value, isItem) => Array.isArray(value) && value.every(isItem);
+  var isWholeNumber = (value) => Number.isSafeInteger(value) && Number(value) >= 0;
+  var isCurrency = (value) => typeof value === "string" && /^[A-Z]{3}$/u.test(value);
+  var isPrice = (value) => isRecord(value) && isKeyOf(PRICE_KINDS, value.kind) && (value.interval === null || isKeyOf(PRICE_INTERVALS, value.interval)) && isWholeNumber(value.amountCents) && isCurrency(value.currency);
+  var isOfferedVariant = (value) => isRecord(value) && typeof value.slug === "string" && typeof value.soldOut === "boolean";
+  var isOfferedProduct = (value) => isRecord(value) && typeof value.id === "string" && isWholeNumber(value.priceCents) && isCurrency(value.currency) && isListOf(value.prices, isPrice) && isRecord(value.stock) && typeof value.stock.soldOut === "boolean" && typeof value.stock.low === "boolean" && isWholeNumber(value.maxQuantity) && isListOf(value.variants, isOfferedVariant);
+  var storefrontAvailability = (product, singlePiece) => {
+    const maxQuantity = singlePiece ? Math.min(product.maxQuantity, 1) : product.maxQuantity;
+    if (product.stock.soldOut || maxQuantity < 1) return { stock: "sold_out", maxQuantity: 0 };
+    return { stock: product.stock.low ? "low" : "available", maxQuantity };
+  };
+  var storefrontOfferTerms = (product) => {
+    const prices = product.prices.map(({ kind, interval, amountCents, currency }) => \`\${kind}.\${interval ?? ""}.\${String(amountCents)}.\${currency}\`);
+    return [String(storefrontAvailability(product, false).maxQuantity), ...prices.sort()].join("~");
+  };
+  var storefrontOfferAddress = (productId) => \`/api/public/offer?productRef=\${encodeURIComponent(productId)}\`;
+  var readStorefrontOffer = (answer, productId) => {
+    if (!isRecord(answer) || !isRecord(answer.data) || !Array.isArray(answer.data.products)) return { kind: "unreadable" };
+    const products = answer.data.products;
+    const product = products.find((candidate) => isRecord(candidate) && candidate.id === productId);
+    if (product === void 0) return { kind: "not_offered" };
+    return isOfferedProduct(product) ? { kind: "offered", product } : { kind: "unreadable" };
+  };
+  var OFFER_TIMEOUT_MS = 4e3;
+  var offerReadLimit = () => AbortSignal.timeout(OFFER_TIMEOUT_MS);
+  var readOffer = async (productId, signal) => {
+    try {
+      const response = await fetch(storefrontOfferAddress(productId), { credentials: "same-origin", signal });
+      return response.ok ? readStorefrontOffer(await response.json(), productId) : { kind: "unreadable" };
+    } catch {
+      return { kind: "unreadable" };
+    }
+  };
+  var OFFER_READS_AT_ONCE = 4;
   var find = (root, selector) => {
     const element = root.querySelector(selector);
     return element instanceof HTMLElement ? element : null;
@@ -69,10 +112,10 @@ export const STOREFRONT_CART_SCRIPT = `
     const notice = find(document, "[data-cart-notice]");
     if (notice !== null) notice.hidden = true;
   };
-  var tell = (message, maxQuantity = "") => {
+  var tell = (message, detail = "") => {
     const notice = find(document, "[data-cart-notice]");
     if (notice === null) return;
-    notice.textContent = (notice.getAttribute(\`data-\${message}\`) ?? "").replace("{max}", () => maxQuantity);
+    notice.textContent = (notice.getAttribute(\`data-\${message}\`) ?? "").replace(/\\{(?:max|title)\\}/u, () => detail);
     notice.hidden = false;
   };
   var readCart = () => {
@@ -123,27 +166,66 @@ export const STOREFRONT_CART_SCRIPT = `
   var latestRequest = 0;
   var refreshCart = async () => {
     const shown = cartSection(document);
-    if (shown === null) return;
+    if (shown === null) return "failed";
     latestRequest += 1;
     const request = latestRequest;
     const lines = readCart() ?? [];
     if (lines.length === 0 && shown.dataset.cartLines === "") {
       shown.hidden = false;
-      return;
+      return "shown";
     }
     const controlBefore = focusedControl();
     delete shown.dataset.cartLines;
     find(shown, "[data-cart-checkout]")?.removeAttribute("href");
     const next = await loadCartSection(lines).catch(() => null);
-    if (request !== latestRequest) return;
+    if (request !== latestRequest) return "outdated";
     if (next === null) {
       tell("load_failed");
-      return;
+      return "failed";
     }
     const control = focusedControl() ?? (document.activeElement === document.body ? controlBefore : null);
     next.hidden = false;
     shown.replaceWith(document.adoptNode(next));
     if (control !== null) focusControl(control);
+    return "shown";
+  };
+  var cartLines = () => [...document.querySelectorAll("[data-cart-product]")].filter((line) => line instanceof HTMLElement);
+  var offersChanged = async (lines, isCurrent) => {
+    const limit = offerReadLimit();
+    const waiting = [...lines];
+    let changed = false;
+    const readWaiting = async () => {
+      while (isCurrent() && !changed) {
+        const line = waiting.shift();
+        if (line === void 0) return;
+        const answer = await readOffer(line.dataset.cartProduct ?? "", limit);
+        if (answer.kind === "unreadable") continue;
+        changed ||= line.dataset.cartOffer !== (answer.kind === "offered" ? storefrontOfferTerms(answer.product) : "");
+      }
+    };
+    await Promise.all(Array.from({ length: OFFER_READS_AT_ONCE }, readWaiting));
+    return changed;
+  };
+  var correctCart = async () => {
+    latestRequest += 1;
+    const request = latestRequest;
+    const isCurrent = () => request === latestRequest;
+    const changed = await offersChanged(cartLines(), isCurrent);
+    if (!isCurrent()) return false;
+    return !changed || await refreshCart() === "shown";
+  };
+  var handoffRequest = null;
+  var handoffConfirmed = false;
+  var handOff = async () => {
+    const correcting = correctCart();
+    const request = latestRequest;
+    handoffRequest = request;
+    const isCurrent = await correcting;
+    if (handoffRequest === request) handoffRequest = null;
+    if (!isCurrent) return;
+    handoffConfirmed = true;
+    find(document, "[data-cart-checkout][href]")?.click();
+    handoffConfirmed = false;
   };
   var applyChange = (change, maxQuantity) => {
     if (change.kind === "refused") {
@@ -184,21 +266,40 @@ export const STOREFRONT_CART_SCRIPT = `
     const lines = removeStorefrontCartLine(readCart() ?? [], productId);
     if (applyChange({ kind: "changed", lines }, "")) void refreshCart();
   };
+  var tellStockRefusal = (productId) => {
+    const line = cartLines().find((candidate) => candidate.dataset.cartProduct === productId);
+    if (line === void 0) return;
+    const title = find(line, ".name")?.textContent ?? "";
+    tell(title === "" ? "sold_out_untitled" : "sold_out", title);
+  };
   var settleReturn = () => {
     const outcome = storefrontCartReturn(location.search, takeHandoffMarker());
     if (outcome === null) return;
     history.replaceState(null, "", STOREFRONT_CART_PATH);
-    if (outcome === "paid_without_handoff" && readCart()?.length === 0) return;
+    if (outcome === "sold_out" || outcome === "paid_without_handoff" && readCart()?.length === 0) return;
     tell(outcome === "paid" && !saveCart([]) ? "storage_refused" : outcome);
+  };
+  var openCart = async () => {
+    const soldOutProduct = storefrontCartSoldOutProduct(location.search);
+    settleReturn();
+    if (await refreshCart() !== "shown") return;
+    if (soldOutProduct !== null) tellStockRefusal(soldOutProduct);
+    await correctCart();
   };
   document.documentElement.dataset.scripts = "";
   var followsCheckout = (event) => event.target instanceof Element && event.target.closest("[data-cart-checkout][href]") !== null;
+  var opensElsewhere = (event) => event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
   document.addEventListener("auxclick", (event) => {
     if (event.button === 1 && followsCheckout(event)) markHandoff();
   });
   document.addEventListener("click", (event) => {
     if (followsCheckout(event)) {
-      markHandoff();
+      if (handoffConfirmed || opensElsewhere(event)) {
+        markHandoff();
+        return;
+      }
+      event.preventDefault();
+      if (handoffRequest !== latestRequest) void handOff();
       return;
     }
     const control = event.target instanceof Element ? event.target.closest("[data-cart-add], [data-cart-remove]") : null;
@@ -210,15 +311,12 @@ export const STOREFRONT_CART_SCRIPT = `
     if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== void 0) changeQuantity(event.target);
   });
   if (cartSection(document) !== null) {
-    settleReturn();
-    void refreshCart();
+    void openCart();
     addEventListener("storage", (event) => {
       if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
     });
     addEventListener("pageshow", (event) => {
-      if (!event.persisted) return;
-      settleReturn();
-      void refreshCart();
+      if (event.persisted) void openCart();
     });
   }
 })();

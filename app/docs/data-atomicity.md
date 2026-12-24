@@ -282,16 +282,30 @@ transaction's level.
   isolation level nor the rollback covers them, and on a pool of one connection
   they cannot get a connection.
   A change that takes neither lock, such as cancelling a campaign, can commit
-  while the operation runs. The automatic pause after a dispatch completion
-  therefore uses `CampaignRepository.pauseRunning`, which sets the status and
-  the reason only while the stored campaign is running, and
-  `CampaignSendRepository.update` does not write the time a rendered body was
-  purged. The pause that a campaign tick makes for a critical reputation runs
-  outside a delivery transaction and uses the same method at an explicit
-  `READ COMMITTED`; the same transaction releases the lease of that tick,
-  whether or not the campaign was still running. Other campaign writes, such as
-  starting a campaign, a staff cancellation or pause and the end of a campaign,
-  still write the whole record they read.
+  while the operation runs, so `CampaignSendRepository.update` does not write
+  the time a rendered body was purged, and the automatic pause after a dispatch
+  completion is conditional, as described in the next entry.
+- Campaign runs and leases: `campaigns.run_number`, where null counts as zero,
+  grows by one whenever a campaign enters `running`: in
+  `CampaignRepository.update`, and in
+  `MarketingOutboxRepository.retryUncertain` when it reopens a finished
+  campaign. A dispatch reads the number before it calls the provider, and
+  `CampaignRepository.pauseRunning` then pauses only while the campaign is
+  running under that number, so an answer to a send of an earlier run does not
+  pause a campaign that staff resumed. The pause that a campaign tick makes for
+  a critical reputation runs outside a delivery transaction; the same method
+  then pauses only a running campaign whose lease the tick still holds, and
+  clears that lease in the same statement. `CampaignRepository.finish` and
+  `CampaignRepository.releaseLease`, which end a tick, write only the status,
+  the end time and the lease, and only while the campaign is running and leased
+  to that worker. After every tick, `CampaignRepository.releaseStoppedLease`
+  clears the lease the worker still holds on a campaign that is no longer
+  running. These methods state `READ COMMITTED`; inside a delivery transaction
+  the pause keeps the level of that transaction, which is the same. A tick that
+  stops early while the campaign keeps running, for example because the daily
+  quota is used up, keeps its lease until it expires. The start of a campaign
+  and a staff cancellation, pause or resume still write the whole record they
+  read.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

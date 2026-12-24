@@ -149,7 +149,7 @@ interface PageContext {
 }
 
 const titleAndPrice = (title: string, price: string, copy: StorefrontMessages): string =>
-  copy.titleAndPrice.replace('{title}', () => title).replace('{price}', () => price);
+  copy.titleAndPrice.replaceAll(/\{(?:title|price)\}/gu, (placeholder) => placeholder === '{title}' ? title : price);
 
 const cataloguePage = (page: Extract<StorefrontPage, { kind: 'catalogue' }>, { shell, copy, storefront }: PageContext): PageContent => {
   const catalogue = page.products.length === 0

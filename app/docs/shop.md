@@ -200,15 +200,21 @@ fields the page reads with that route's response shape.
 
 - **Buy** opens `/offer/<slug>` on the Checkout origin, where the handoff
   continues. The link carries the query of the page, so `currency` and
-  `checkout=together` are kept, and sets `return` to the sales-link page on the
-  Storefront origin. A `return` already in the page's query is replaced.
+  `checkout=together` are kept, with `variant` holding only the choices the page
+  shows. It sets `return` to the sales-link page on the Storefront origin, with
+  the `currency` but without the variant choices. A `return` already in the
+  page's query is replaced.
 - **Description** is the sanitised Markdown the checkout page shows. An image in
-  it is displayed only when the request host serves it.
-- **Price** is the total of the link in the requested `currency`, or in the
-  default currency without one.
+  it is replaced by its alternative text.
+- **Price** is the total of the products chosen by the page's `variant`
+  parameters, or of the link's own products without them, in the requested
+  `currency` or in the default currency without one. The parameters and the
+  choices that are ignored are described in
+  [Variant choices](sales-links.md#variant-choices).
 - **Availability** is available or sold out. A sold-out link has no "Buy" link.
-  A link whose products need a variant choice is sold out only when some
-  product has no variant left to choose; the checkout asks for the choice.
+  With a variant choice in the address the page judges exactly that set of
+  products. Without one the link is available when a different product in stock
+  can be chosen for every line; the checkout asks for the choice.
 
 An unknown, inactive or expired link, a link of another workspace and an
 unknown or repeated `currency` answer the storefront not-found page with `404`.
@@ -242,12 +248,12 @@ in the Member area only: the public offer does not answer them, and storefront
 pages show no field it does not.
 
 `/sitemap.xml` on a Storefront host lists the catalogue and `/p/<slug>` of every
-product in the catalogue, on the Storefront origin, followed by the entries
-every host lists: the Member area home page, public courses and public spaces on
-the Member area origin. Sales links are not listed. A sitemap holds at most 50,000
-addresses, the limit of the sitemap protocol; addresses above it are left out
-from the end, so storefront addresses are kept first. The answers of other hosts
-are in [Custom domains](custom-domains.md#robots-and-sitemap-per-host).
+product in the catalogue, on the Storefront origin. When the Member area has the
+same origin, its home page, public courses and public spaces follow in the same
+file; with an origin of its own the Member area has its own sitemap there. Sales
+links are not listed. A sitemap holds at most 50,000 addresses, the limit of the
+sitemap protocol; addresses above it are left out from the end, so on a shared
+origin the storefront addresses are kept first. The answers of other hosts are in [Custom domains](custom-domains.md#robots-and-sitemap-per-host).
 
 How long a change takes to show:
 

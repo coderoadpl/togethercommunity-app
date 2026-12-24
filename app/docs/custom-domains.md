@@ -595,7 +595,7 @@ reach these answers; on Kubernetes deployments every non-API path does.
 | Host | `/robots.txt` | `/sitemap.xml` |
 |---|---|---|
 | serves only Studio | disallows everything and names no sitemap | the Member area entries |
-| serves the Storefront while the built-in storefront is on | the shared rules, with a `Sitemap:` line for the Member area origin and one for the Storefront origin when the two differ | the catalogue and product pages on the Storefront origin, then the Member area entries |
+| serves the Storefront while the built-in storefront is on | the shared rules, with a `Sitemap:` line for the Storefront origin | the catalogue and product pages on the Storefront origin, then the Member area entries only when both share one origin |
 | any other host, and every host except a Studio-only one while the built-in storefront is off or the storefront is external | the shared rules, with a `Sitemap:` line for the Member area origin | the Member area entries |
 | belongs to no workspace | `404` | `404` |
 

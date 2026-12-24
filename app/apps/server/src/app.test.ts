@@ -17515,6 +17515,31 @@ describe('surface document guard', () => {
       expect(html).not.toContain(`href="${checkoutOrigin}`);
     });
 
+    it('shows the selected variant on the sales-link page and opens the checkout with the same selection', async () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, 'green', 0);
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        products: ['blue', 'red', 'green'].map((id) => offered(id, { variantGroup: 'colour', vatRate: 23 })),
+        prices: [oneTimePrice('blue', 4900), oneTimePrice('red', 9900), oneTimePrice('green', 2900)],
+        salesLinks: [{ ...bundleLink, productIds: ['blue'] }],
+        stock: stock.repository,
+      });
+      const open = async (query: string) => {
+        const html = await (await get(app, hosts.shop, `/offer/bundle${query}`)).text();
+        const offer: unknown = await (await get(app, hosts.shop, `/api/public/sales-links/bundle${query}`)).json();
+        const { totalCents } = z.object({ data: z.object({ totalCents: z.number() }) }).parse(offer).data;
+        expect(html, query).toContain(`<span class="price">${formatDirectSalesLinkMoney('en', totalCents, 'PLN')}</span>`);
+        const buy = buyAddressOf(html);
+        return { totalCents, variants: buy === null ? null : new URL(buy).searchParams.getAll('variant') };
+      };
+
+      expect(await open('')).toEqual({ totalCents: 4900, variants: [] });
+      expect(await open('?variant=blue.red')).toEqual({ totalCents: 9900, variants: ['blue.red'] });
+      expect(await open('?variant=blue.green')).toEqual({ totalCents: 2900, variants: null });
+      expect(await open('?variant=blue.unknown')).toEqual({ totalCents: 4900, variants: [] });
+    });
+
     const hostile = '</title></script><script>alert(1)</script>"\'&';
     it('escapes hostile workspace values in the pages and in the sitemap', async () => {
       const { app } = storefrontApp(storefrontModes[2][1], {
@@ -17595,11 +17620,11 @@ describe('surface document guard', () => {
 
           expect(robots, kind).toEqual({
             status: 200, vary: 'Host, x-tenant', cacheControl: 'public, max-age=300',
-            body: kind === 'studio' ? studioRobots : `${memberRobots}${servesShop ? `Sitemap: ${storefrontOrigin}/sitemap.xml\n` : ''}`,
+            body: kind === 'studio' ? studioRobots : servesShop ? memberRobots.replace(memberOrigin, storefrontOrigin) : memberRobots,
           });
           expect(sitemap, kind).toMatchObject({ status: 200, vary: 'Host, x-tenant', cacheControl: 'public, max-age=300' });
           expect(addressesOf(sitemap.body), kind).toEqual(servesShop
-            ? [`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster%20%26%20frame`, ...memberOnlySitemap]
+            ? [`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster%20%26%20frame`]
             : memberOnlySitemap);
         }
       },
@@ -17630,14 +17655,14 @@ describe('surface document guard', () => {
         id: 'course', tenantId: acme.id, name: 'Course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: true, legacyId: null,
         createdAt: '1998-07-12T00:00:00.000Z', archivedAt: null,
       };
-      const { app } = guardedApp({ ...salesLinkInput, ...storefrontModes[2][1] }, (appDeps) => buildApp({
+      const { app } = guardedApp({ ...salesLinkInput, ...storefrontModes[2][1], assignments: withoutStorefrontHost }, (appDeps) => buildApp({
         ...appDeps,
         courses: { ...appDeps.courses, list: async () => Array.from({ length: 50_000 }, (_, index) => ({ ...course, id: `course-${index}` })) },
       }));
-      const addresses = addressesOf((await crawlerFile(app, hosts.shop, '/sitemap.xml')).body);
+      const addresses = addressesOf((await crawlerFile(app, hosts.main, '/sitemap.xml')).body);
 
       expect(addresses).toHaveLength(50_000);
-      expect(addresses.slice(0, 3)).toEqual([`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster%20%26%20frame`, `${memberOrigin}/`]);
+      expect(addresses.slice(0, 3)).toEqual([`${memberOrigin}/shop`, `${memberOrigin}/p/poster%20%26%20frame`, `${memberOrigin}/`]);
       expect(addresses.at(-1)).toBe(`${memberOrigin}/my/courses/course-49996`);
     });
 
@@ -17849,7 +17874,7 @@ describe('surface document guard', () => {
         });
       }
       const storefrontPaths = ['/', '/p/poster', '/p/poster-large'];
-      expect(listed).toEqual([...storefrontPaths.map((path) => `${storefrontOrigin}${path}`), `${memberOrigin}/`]);
+      expect(listed).toEqual(storefrontPaths.map((path) => `${storefrontOrigin}${path}`));
       for (const path of storefrontPaths) expect((await get(app, hosts.shop, path)).status, path).toBe(200);
     });
 

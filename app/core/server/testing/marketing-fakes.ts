@@ -61,6 +61,8 @@ import type {
   SnsWebhookDeliveryRepository,
   SuppressionRepository,
   SesMaintenanceBackoffRepository,
+  TenantSesQuota,
+  TenantSesQuotaExpectation,
   TenantSesSettingsRepository,
   TenantDocumentRepository,
   UnsubscribeTokenRepository,
@@ -605,6 +607,11 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return structuredClone(campaign);
   }
 
+  async pauseRunning(tenantId: string, campaignId: string, pausedReason: string): Promise<void> {
+    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && row.status === 'running');
+    if (campaign !== undefined) Object.assign(campaign, { status: 'paused', pausedReason });
+  }
+
   async acquireLease(
     tenantId: string,
     campaignId: string,
@@ -730,8 +737,8 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     )) throw new Error('SES message id must be unique');
     const current = this.rows[index];
     if (current === undefined) return null;
-    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt } = send;
-    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt });
+    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt } = send;
+    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt });
     if (this.events !== undefined) {
       this.events.associateEmail(tenantId, 'marketing', current.id, current.email, current.sentAt);
       for (const event of events) await this.events.append(tenantId, event);
@@ -1133,6 +1140,15 @@ export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRep
     if (index < 0) this.rows.push(structuredClone(settings));
     else this.rows[index] = structuredClone(settings);
     return structuredClone(settings);
+  }
+
+  async updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean> {
+    const stored = this.rows.find((row) => row.tenantId === tenantId);
+    if (stored === undefined || stored.identity !== expected.identity || stored.fromAddress !== expected.fromAddress
+      || (expected.configurationSet !== undefined && stored.configurationSet !== expected.configurationSet)
+      || (expected.snsTopicArn !== undefined && stored.snsTopicArn !== expected.snsTopicArn)) return false;
+    Object.assign(stored, quota);
+    return true;
   }
 }
 

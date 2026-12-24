@@ -1,11 +1,12 @@
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   capabilitiesForPrincipal,
   CROSS_BORDER_VAT_DISABLED,
+  err,
   ok,
   orderSchema,
   shopManagementCapabilities,
@@ -20,6 +21,8 @@ import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '#core/server/context.js';
 import type { TenantRepository } from '#core/server/ports.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
+import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
+import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { recordVerifiedMarketingSnsEnvelope } from '#core/server/usecases/marketing-sns-inbox.js';
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
@@ -30,13 +33,16 @@ import type { Db } from './client.js';
 import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createFurgonetkaSettingsStore, createOrganizationFurgonetkaSettingsStore } from './furgonetka-settings.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
-import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
-import { createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
+import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
+import { createCampaignRepository, createCampaignSendRepository, createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
 import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { createOrganizationMemberRepository, createOrganizationRepository, createOrganizationSecretRepository } from './organizations.js';
 import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import * as schema from './schema.js';
 import {
+  campaigns,
+  campaignSends,
   couponRedemptions,
   coupons,
   furgonetkaSlots,
@@ -463,6 +469,27 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT)).toMatchObject({ fromName: 'Acme' });
   });
 
+  it('refuses a quota refresh that waits while the workspace changes its sender identity', async () => {
+    const settings = sesSettings();
+    await createTenantSesSettingsRepository(database.db).upsert(TENANT, settings);
+    const expected = {
+      source: 'workspace' as const, sesStateFingerprint: sesStateFingerprintOf('workspace', null, []), identity: settings.identity, fromAddress: settings.fromAddress,
+    };
+    const quota = { quotaRatePerSec: 14, quotaDaily: 50_000, quotaSentLast24Hours: 12, quotaRefreshedAt: at, inSandbox: false };
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      async (tx) => createTenantSesSettingsRepository(tx).upsertIfSesStateMatches?.(TENANT, {
+        ...settings, identity: 'example.net', fromAddress: 'news@example.net',
+      }, expected),
+      () => createTenantSesSettingsRepository(db).updateQuotaIfSesStateMatches(TENANT, quota, expected),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ identity: 'example.net' }, false]);
+    expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT)).toMatchObject({ identity: 'example.net', quotaDaily: 0, inSandbox: true });
+  });
+
   it('reads the Furgonetka webhook as inherited when the read waits behind a switch to the organization connection', async () => {
     await insertConnectedFurgonetkaSlots();
     expect(await createFurgonetkaTrackingRepository(db).readWebhook(TENANT, 'sandbox')).toMatchObject(binding);
@@ -785,6 +812,136 @@ describe.each(['read committed', 'repeatable read'])('concurrent organization wr
     expect(second).toBe('blocked');
     expect(results).toEqual([true, false]);
     expect(await database.db.select({ orderId: couponRedemptions.orderId }).from(couponRedemptions)).toEqual([{ orderId: 'order-1' }]);
+  });
+});
+
+describe.each(['read committed', 'repeatable read'])('marketing delivery overlapping committed changes with %s as the session default', (isolation) => {
+  const tenantId = 'delivery-a';
+  const campaignId = 'campaign-a';
+  let fixture: Awaited<ReturnType<typeof createDeliveryFixture>>;
+  let pool: pg.Pool;
+  let db: Db;
+
+  beforeEach(async () => {
+    fixture = await createDeliveryFixture();
+    pool = new pg.Pool({
+      connectionString: fixture.url,
+      options: `-c default_transaction_isolation=${isolation.replace(' ', '\\ ')}`,
+    });
+    db = drizzle(pool, { schema });
+    await fixture.db.insert(campaigns).values({
+      id: campaignId, tenantId, name: 'News', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>',
+      consentDefinitionId: 'consent', status: 'running', toSend: 1, createdAt: DELIVERY_NOW,
+    });
+    await fixture.consent('member@example.test');
+  }, 60_000);
+
+  afterEach(async () => {
+    await pool?.end();
+    await fixture?.close();
+  });
+
+  const deliveryDeps = () => {
+    const secretCrypto = createSecretCrypto(Buffer.alloc(32, 1).toString('base64'));
+    return { ...fixture.deps, ...createMarketingDeliveryRepos(db, secretCrypto), delivery: createMarketingDeliveryTransaction(db, secretCrypto) };
+  };
+
+  const send = (deps: Parameters<typeof sendMarketingMessages>[2]) => sendMarketingMessages(deliveryCtx(), [{
+    to: 'member@example.test', memberId: null, campaignId, source: 'broadcast', consentDefinitionId: 'consent',
+    subject: 'News', bodyHtml: '<p>News</p>', data: {},
+  }], deps);
+
+  const dispatch = (deps: Parameters<typeof dispatchMarketingOutbox>[2]) => dispatchMarketingOutbox(
+    deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 1 }, deps,
+  );
+
+  it('keeps a cancellation committed between the read and the write of an automatic pause', async () => {
+    const deps = deliveryDeps();
+    expect(await send(deps)).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+    const gate = createGate();
+    const blockedDispatch = dispatch({
+      ...deps,
+      ses: { send: async () => err({ kind: 'blocked', cause: 'account_paused', detail: 'Sending paused' }) },
+      delivery: {
+        run: (tenant, operation) => deps.delivery.run(tenant, (repos) => operation({
+          ...repos,
+          campaigns: {
+            ...repos.campaigns,
+            findById: async (...input) => {
+              const read = await repos.campaigns.findById(...input);
+              await gate.pause();
+              return read;
+            },
+          },
+        })),
+      },
+    });
+
+    const { second, results } = await runWhilePaused(gate, blockedDispatch, async () => {
+      const operator = createCampaignRepository(fixture.db);
+      const running = await operator.findById(tenantId, campaignId);
+      return running === null ? null : operator.update(tenantId, { ...running, status: 'cancelled' });
+    });
+
+    expect(second).toBe('settled');
+    expect(results).toMatchObject([{ ok: true }, { status: 'cancelled' }]);
+    expect(await createCampaignRepository(fixture.db).findById(tenantId, campaignId)).toMatchObject({ status: 'cancelled', pausedReason: null });
+  });
+
+  it('keeps a sender name committed between the read and the write of a quota refresh', async () => {
+    fixture.setNow('2026-09-09T10:30:00.000Z');
+    const deps = deliveryDeps();
+    const gate = createGate();
+    let quotaRead = false;
+    const refreshingSend = send({
+      ...deps,
+      quotaReader: {
+        read: async () => {
+          quotaRead = true;
+          return ok({ ratePerSecond: 14, daily: 50_000, sentLast24Hours: 12, inSandbox: false });
+        },
+      },
+      emailTransport: {
+        ...deps.emailTransport,
+        read: async (tenant) => {
+          const bundle = await deps.emailTransport.read(tenant);
+          if (quotaRead) await gate.pause();
+          return bundle;
+        },
+      },
+    });
+
+    const { second, results } = await runWhilePaused(gate, refreshingSend, async () => {
+      const operator = createTenantSesSettingsRepository(fixture.db);
+      const stored = await operator.findByTenant(tenantId);
+      return stored === null ? null : operator.upsert(tenantId, { ...stored, fromName: 'Renamed' });
+    });
+
+    expect(second).toBe('settled');
+    expect(results).toMatchObject([{ ok: true, value: [{ status: 'queued' }] }, { fromName: 'Renamed' }]);
+    expect(await createTenantSesSettingsRepository(fixture.db).findByTenant(tenantId)).toMatchObject({
+      fromName: 'Renamed', quotaRatePerSec: 14, quotaDaily: 50_000, quotaSentLast24Hours: 12, quotaRefreshedAt: '2026-09-09T10:30:00.000Z', inSandbox: false,
+    });
+  });
+
+  it('keeps a body purge committed between the read and the write of a dispatched send', async () => {
+    const deps = deliveryDeps();
+    expect(await send(deps)).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+    const purgedAt = '2026-09-09T10:00:10.000Z';
+
+    expect(await dispatch({
+      ...deps,
+      ses: {
+        send: async () => {
+          await createCampaignSendRepository(fixture.db).ageOutRenderedBodies(tenantId, '2026-09-10T10:00:00.000Z', purgedAt);
+          return ok({ messageId: 'ses-1' });
+        },
+      },
+    })).toMatchObject({ ok: true, value: { sent: 1 } });
+
+    const [stored] = await fixture.db.select({ status: campaignSends.status, purgedAt: campaignSends.renderedBodyPurgedAt }).from(campaignSends);
+    expect(stored?.status).toBe('sent');
+    expect(stored?.purgedAt).not.toBeNull();
   });
 });
 

@@ -65,6 +65,27 @@ describe('storefront settings read of a surface document', () => {
   });
 });
 
+describe('storefront documents by the source of the workspace', () => {
+  const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([]), new Map());
+  const paths = ['/shop', '/p/one', '/cart', '/brand.css', '/shop/images/logo'];
+  const visit = async (resolved: ResolvedTenant, path: string, builtinStorefront: SurfaceDocumentDeps['builtinStorefront'] = 'enabled') =>
+    answerSurfaceDocument(resolved, path, { builtinStorefront, tenants: { findSettings: async () => settings }, surfaceOrigins });
+
+  it.each(['subdomain', 'single-tenant'] as const)('answers them for a workspace resolved from the %s', async (source) => {
+    for (const path of paths) expect((await visit({ tenant, source }, path)).kind, path).toBe('storefront');
+  });
+
+  it('answers a workspace named only by the tenant header as a deployment without the storefront', async () => {
+    const resolved: ResolvedTenant = { tenant, source: 'tenant-header' };
+    for (const path of [...paths, '/', '/offer/x']) {
+      const answer = await visit(resolved, path);
+
+      expect(answer.kind, path).not.toBe('storefront');
+      expect(answer, path).toEqual(await visit(resolved, path, 'disabled'));
+    }
+  });
+});
+
 const main = tenantDomainFixture({ id: 'd-main', tenantId: tenant.id, domain: 'example.net', verified: true });
 const studio = tenantDomainFixture({ id: 'd-studio', tenantId: tenant.id, domain: 'studio.example.net', verified: true });
 const member = tenantDomainFixture({ id: 'd-member', tenantId: tenant.id, domain: 'learn.example.net', verified: true });

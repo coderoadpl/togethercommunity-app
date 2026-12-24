@@ -51,6 +51,7 @@ export const STOREFRONT_PRODUCT_SCRIPT = `
   });
 
   addEventListener('popstate', () => {
+    latestRequest += 1;
     const address = addressOf(location);
     if (address !== shownAddress) show(address).catch(() => location.reload());
   });

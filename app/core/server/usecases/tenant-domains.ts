@@ -623,8 +623,8 @@ export const removeTenantDomain = async (
   const rowRemoved = await deps.tenantDomains.remove(tenant.value, row.id, {
     id: deps.ids.nextId(), actorUserId: ctx.identity.userId, at: deps.clock.nowIso(),
   });
-  if (!rowRemoved) return err(notFound('This domain is not connected to your workspace'));
   invalidateSurfaceOrigins(tenant.value, deps.surfaceOrigins);
+  if (!rowRemoved) return err(notFound('This domain is not connected to your workspace'));
   await appendEvent(deps, {
     tenantId: tenant.value,
     domain: row.domain,

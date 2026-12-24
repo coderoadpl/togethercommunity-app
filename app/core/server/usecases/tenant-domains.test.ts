@@ -1578,6 +1578,29 @@ describe('surface origins after domain changes', () => {
     expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe('https://pay.acme.example');
   });
 
+  it('drops the cached origin without an event when another request already removed the domain', async () => {
+    let connected = [
+      tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'courses.example.org', verified: true }),
+    ];
+    const { deps, events } = harness({
+      tenantDomains: tenantDomainRepositoryStub({
+        listByTenant: async () => connected,
+        remove: async () => {
+          connected = [];
+          return false;
+        },
+      }),
+      assignments: { 't-acme': [{ role: 'main', domainId: 'd-1' }] },
+    });
+    expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe('https://courses.example.org');
+
+    expect(await removeTenantDomain(ctx, { domain: 'courses.example.org' }, deps))
+      .toEqual({ ok: false, error: notFound('This domain is not connected to your workspace') });
+
+    expect(await resolveSurfaceOrigin(acme, 'member', deps.surfaceOrigins)).toBe(platform);
+    expect(events).toEqual([]);
+  });
+
   it('keeps a stale origin for a resolver object the change path did not receive', async () => {
     const { deps } = harness({
       rows: [tenantDomainFixture({ id: 'd-1', tenantId: 't-acme', domain: 'course.acme.example' })],

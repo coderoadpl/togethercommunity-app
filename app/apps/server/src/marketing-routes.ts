@@ -570,7 +570,7 @@ const snsDeliveryRecorder = (deps: AppDeps, marketing: MarketingAppDeps, c: Cont
 
 const FORM_MEDIA_TYPES = new Set(['application/x-www-form-urlencoded', 'multipart/form-data']);
 
-const isFormContentType = (contentType: string | undefined): boolean =>
+export const isFormContentType = (contentType: string | undefined): boolean =>
   FORM_MEDIA_TYPES.has((contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '');
 
 export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): void => {

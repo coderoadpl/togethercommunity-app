@@ -10,6 +10,8 @@ import {
 import { API_PATHS, API_ROUTES, PURCHASE_SMOKE_ROUTES, SHOP_ASSETS_ROUTES, SHOP_CATALOG_ROUTES, SHOP_COUPON_ROUTES, SHOP_COURSE_ROUTES, SHOP_DOWNLOAD_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SHOP_PROPOSAL_ROUTES, SHOP_SETTINGS_ROUTES } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
+import { INTERNAL_ROUTE_PATTERN } from './internal-route-source.js';
+
 export type RouteHostClass = 'any' | 'checkout' | 'account' | 'platform';
 type Route = Pick<RouterRoute, 'method' | 'path'>;
 type Entry = Route & { hostClass: RouteHostClass };
@@ -653,6 +655,7 @@ export const ROUTES_REGISTERED_ONLY_WHEN_ENABLED: readonly Route[] = [
 
 export const ALL_METHOD_API_MOUNTS: readonly string[] = [
   '/api/*',
+  INTERNAL_ROUTE_PATTERN,
   API_PATHS.memberProductDownload,
   API_PATHS.operatorTenantProvision,
   API_PATHS.operatorErasureBackfill,

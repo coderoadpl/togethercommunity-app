@@ -268,10 +268,17 @@ surface:
       "member": "https://example.net",
       "storefront": "https://shop.example.net",
       "checkout": "https://shop.example.net"
-    }
+    },
+    "storefront": { "mode": "builtin", "externalOrigin": null }
   }
 }
 ```
+
+`storefront` holds the workspace's [storefront setting](settings.md#storefront):
+its mode, and the address of the external storefront or `null`. The field is
+present only while the deployment sets `BUILTIN_STOREFRONT=enabled`. The address
+is left out (`null`) under the rule the checkout return origins follow: when it
+is not `https`, or while another workspace has registered its host.
 
 A host with a surface override serves its assigned surfaces; the main domain,
 an alias and the platform subdomain serve every surface without an override.
@@ -629,6 +636,13 @@ storefront as off, the helper builds no link and the control is not shown;
 sales-link offers and the way back to Studio after impersonation fall back to
 the relative document link, which the server answers.
 
+The links into the storefront from the offer section of the anonymous home are
+chosen by the workspace's storefront mode, in `storefrontLink` in the same file.
+They are always absolute document links, on a host that serves every surface
+too, because the storefront pages are rendered by the server and are no routes of
+the web app. [The anonymous home](shop.md#links-from-the-anonymous-home) lists
+them.
+
 On a host the server answers with every surface, including a host missing from
 the published map and every host off a workspace, each path is served on the
 host, so every link stays in the app as before and none points to an address
@@ -637,7 +651,7 @@ that does not exist.
 `apps/web/src/cross-surface-links.test.tsx` builds the route tree for every
 possible surface set, follows each host's route modules to the source files they
 render and fails when one of those files names a literal in-app target that the
-host does not serve. A new page or link is checked without extending a list.
+host does not serve, or any in-app target owned by the storefront. A new page or link is checked without extending a list.
 Targets computed at run time are outside that scan.
 
 ## Redirects for links minted elsewhere

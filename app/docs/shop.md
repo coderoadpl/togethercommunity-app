@@ -82,6 +82,21 @@ source, set no cookie and load nothing from outside their own origin; see
 [Security](security.md#account-and-delivery-boundaries). Workspace-controlled text and
 addresses are escaped and filtered as described there.
 
+### Links from the anonymous home
+
+The offer section of the anonymous workspace home links to the shop according
+to the [storefront setting](settings.md#storefront):
+
+| Storefront | Product card | Sales-link card | "Shop" link |
+|---|---|---|---|
+| `builtin` | the product page, `/p/<slug>` on the Storefront origin | `/offer/<slug>` | the catalogue, `/shop` on the Storefront origin |
+| `external` with an address | the external address | the external address | the external address |
+| `external` without an address, or `BUILTIN_STOREFRONT=disabled` | the checkout | `/offer/<slug>` | not shown |
+
+A sold-out product keeps its "Sold out" label; where its card links to the shop,
+the link stays next to the label. The web app learns the mode and the address
+from the [surface map](custom-domains.md#surface-map-of-a-host).
+
 ### Catalogue
 
 The catalogue lists every product of the public offer (`GET /api/public/offer`)

@@ -75,6 +75,11 @@ spec:
                 secretKeyRef:
                   name: together-staging-app-env
                   key: SMOKE_CREATOR_PASSWORD
+            - name: OPERATOR_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: together-staging-app-env
+                  key: OPERATOR_SECRET
           resources:
             requests:
               cpu: 100m

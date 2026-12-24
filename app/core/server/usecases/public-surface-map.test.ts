@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { Tenant, TenantDomain } from '#core/domain/tenant.js';
 
 import type { SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
-import { getPublicSurfaceMap } from './public-surface-map.js';
+import { getPublicSurfaceMap, type PublicStorefrontDeps } from './public-surface-map.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
 
 const acme: Tenant = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
@@ -49,6 +50,18 @@ const viaDomain = (tenant: Tenant, host: string, deps: { domains?: TenantDomain[
   return { tenant, source: 'custom-domain', domain: match };
 };
 
+const storefrontDeps = (input: {
+  builtinStorefront?: PublicStorefrontDeps['builtinStorefront'];
+  setting?: StorefrontSetting;
+  domains?: TenantDomain[];
+} = {}): PublicStorefrontDeps => ({
+  builtinStorefront: input.builtinStorefront ?? 'disabled',
+  tenants: { findSettings: async () => input.setting === undefined ? null : { storefront: input.setting } },
+  tenantDomains: { findAnyByDomain: async (host) => (input.domains ?? []).find((entry) => entry.domain === host) ?? null },
+});
+
+const surfaceMap = (resolved: ResolvedTenant, deps: SurfaceOriginDeps) => getPublicSurfaceMap(resolved, deps, storefrontDeps());
+
 describe('getPublicSurfaceMap', () => {
   const accountOrigins = {
     studio: 'https://example.net',
@@ -69,20 +82,20 @@ describe('getPublicSurfaceMap', () => {
     { name: 'platform subdomain', resolved: { tenant: acme, source: 'subdomain' }, surfaces: ['studio', 'member'], origins: accountOrigins },
     { name: 'tenant header', resolved: { tenant: acme, source: 'tenant-header' }, surfaces: ['studio', 'member'], origins: accountOrigins },
   ])('answers the $name with its surfaces and every resolved origin', async ({ resolved, surfaces, origins }) => {
-    expect(await getPublicSurfaceMap(resolved, surfaceDeps())).toEqual({ surfaces, origins });
+    expect(await surfaceMap(resolved, surfaceDeps())).toEqual({ surfaces, origins });
   });
 
   it('serves every surface on every host of a workspace without assignments', async () => {
     const deps = surfaceDeps({ domains: [domain(acme, 'example.net'), domain(acme, 'alias.example.net')], assignments: {} });
     const platform = 'https://acme.togethercommunity.app';
 
-    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({
+    expect(await surfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({
       surfaces: ['studio', 'member', 'storefront', 'checkout'],
       origins: { studio: platform, member: platform, storefront: platform, checkout: platform },
     });
-    expect((await getPublicSurfaceMap(viaDomain(acme, 'alias.example.net'), deps)).surfaces)
+    expect((await surfaceMap(viaDomain(acme, 'alias.example.net'), deps)).surfaces)
       .toEqual(['studio', 'member', 'storefront', 'checkout']);
-    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, surfaceDeps({ domains: [], assignments: {} })))
+    expect(await surfaceMap({ tenant: acme, source: 'subdomain' }, surfaceDeps({ domains: [], assignments: {} })))
       .toEqual({
         surfaces: ['studio', 'member', 'storefront', 'checkout'],
         origins: { studio: platform, member: platform, storefront: platform, checkout: platform },
@@ -92,8 +105,8 @@ describe('getPublicSurfaceMap', () => {
   it('answers each workspace with only its own domains', async () => {
     const deps = surfaceDeps({ assignments: { [acme.id]: acmeAssignments, [studio.id]: [{ role: 'main', domainId: 'studio.example.test' }] } });
 
-    const acmeMap = await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps);
-    const studioMap = await getPublicSurfaceMap(viaDomain(studio, 'studio.example.test'), deps);
+    const acmeMap = await surfaceMap({ tenant: acme, source: 'subdomain' }, deps);
+    const studioMap = await surfaceMap(viaDomain(studio, 'studio.example.test'), deps);
 
     expect(studioMap).toEqual({
       surfaces: ['studio', 'member', 'storefront', 'checkout'],
@@ -114,7 +127,7 @@ describe('getPublicSurfaceMap', () => {
       assignments: { [acme.id]: [{ role: 'main', domainId: 'domain-main' }, { role: 'storefront', domainId: 'domain-pending' }] },
     });
 
-    const body = JSON.stringify(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps));
+    const body = JSON.stringify(await surfaceMap({ tenant: acme, source: 'subdomain' }, deps));
 
     expect(body).not.toContain('pending.example.net');
     expect(body).not.toContain('domain-');
@@ -123,7 +136,7 @@ describe('getPublicSurfaceMap', () => {
   it('serves every surface on a host the surface state does not know yet, as the document guard does', async () => {
     const deps = surfaceDeps({ domains: acmeDomains.filter((entry) => entry.domain !== 'shop.example.net') });
 
-    expect(await getPublicSurfaceMap(viaDomain(acme, 'shop.example.net'), deps)).toEqual({
+    expect(await surfaceMap(viaDomain(acme, 'shop.example.net'), deps)).toEqual({
       surfaces: ['studio', 'member', 'storefront', 'checkout'],
       origins: { studio: 'https://example.net', member: 'https://example.net', storefront: 'https://example.net', checkout: 'https://example.net' },
     });
@@ -152,7 +165,7 @@ describe('getPublicSurfaceMap', () => {
       { tenant: acme, source: 'subdomain' },
     ];
     for (const resolved of resolutions) {
-      expect(await getPublicSurfaceMap(resolved, deps)).toEqual({ surfaces: [], origins });
+      expect(await surfaceMap(resolved, deps)).toEqual({ surfaces: [], origins });
     }
   });
 
@@ -166,8 +179,8 @@ describe('getPublicSurfaceMap', () => {
     const deps = surfaceDeps({ assignments: { [acme.id]: [...acmeAssignments, studioOn('alias.example.net', reachable)] } });
     const origins = { ...accountOrigins, studio: 'https://alias.example.net' };
 
-    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({ surfaces, origins });
-    expect(await getPublicSurfaceMap(viaDomain(acme, 'example.net'), deps)).toEqual({ surfaces: ['member'], origins });
+    expect(await surfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({ surfaces, origins });
+    expect(await surfaceMap(viaDomain(acme, 'example.net'), deps)).toEqual({ surfaces: ['member'], origins });
   });
 
   it.each<{ name: string; publicRoles: SurfaceAssignment[]; surfaces: string[] }>([
@@ -182,7 +195,7 @@ describe('getPublicSurfaceMap', () => {
       studioOn('alias.example.net', false), { role: 'member', domainId: 'example.net' }, ...publicRoles,
     ] } });
 
-    const map = await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps);
+    const map = await surfaceMap({ tenant: acme, source: 'subdomain' }, deps);
 
     expect(map.surfaces).toEqual(surfaces);
     expect(JSON.stringify(map)).not.toContain('alias.example.net');
@@ -192,9 +205,43 @@ describe('getPublicSurfaceMap', () => {
     const deps = { ...surfaceDeps({ domains: [], assignments: {}, singleTenantMode: true }), appBaseUrl: 'https://courses.example.test' };
     const origin = 'https://courses.example.test';
 
-    expect(await getPublicSurfaceMap({ tenant: acme, source: 'single-tenant' }, deps)).toEqual({
+    expect(await surfaceMap({ tenant: acme, source: 'single-tenant' }, deps)).toEqual({
       surfaces: ['studio', 'member', 'storefront', 'checkout'],
       origins: { studio: origin, member: origin, storefront: origin, checkout: origin },
     });
+  });
+});
+
+describe('the storefront of the public surface map', () => {
+  const external: StorefrontSetting = { mode: 'external', externalOrigin: 'https://store.example.org' };
+  const mapWith = (input: Parameters<typeof storefrontDeps>[0]) =>
+    getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, surfaceDeps(), storefrontDeps(input));
+
+  it.each<{ name: string; setting?: StorefrontSetting; storefront: StorefrontSetting }>([
+    { name: 'a workspace that never chose a mode', storefront: { mode: 'builtin', externalOrigin: null } },
+    { name: 'the built-in storefront', setting: { mode: 'builtin', externalOrigin: null }, storefront: { mode: 'builtin', externalOrigin: null } },
+    { name: 'an external storefront with an address', setting: external, storefront: external },
+    { name: 'an external storefront without an address', setting: { mode: 'external', externalOrigin: null }, storefront: { mode: 'external', externalOrigin: null } },
+  ])('adds only the mode and the external address for $name', async ({ setting, storefront }) => {
+    const withoutStorefront = await mapWith({ builtinStorefront: 'disabled' });
+
+    expect(await mapWith({ builtinStorefront: 'enabled', ...(setting === undefined ? {} : { setting }) }))
+      .toEqual({ ...withoutStorefront, storefront });
+  });
+
+  it('names no storefront while the deployment keeps the built-in storefront switched off', async () => {
+    expect(await mapWith({ builtinStorefront: 'disabled', setting: external })).not.toHaveProperty('storefront');
+  });
+
+  it('withholds an external address whose host another workspace has registered since', async () => {
+    const domains = [domain(studio, 'store.example.org')];
+
+    expect((await mapWith({ builtinStorefront: 'enabled', setting: external, domains })).storefront)
+      .toEqual({ mode: 'external', externalOrigin: null });
+  });
+
+  it.each(['javascript:alert(1)', 'http://store.example.org'])('withholds the stored address %s', async (externalOrigin) => {
+    expect((await mapWith({ builtinStorefront: 'enabled', setting: { mode: 'external', externalOrigin } })).storefront)
+      .toEqual({ mode: 'external', externalOrigin: null });
   });
 });

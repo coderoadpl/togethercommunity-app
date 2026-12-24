@@ -1,6 +1,10 @@
 import { and, eq, getTableName, inArray, notExists, notInArray, sql } from 'drizzle-orm';
 
-import type { DeploymentResetMarkers } from '#core/domain/index.js';
+import {
+  publicDemoFixtureRefusal,
+  type DeploymentExposure,
+  type DeploymentResetMarkers,
+} from '#core/domain/index.js';
 
 import type { Db } from './client.js';
 import { assertReseedAllowed } from './reseed-guard.js';
@@ -22,8 +26,11 @@ export interface ReseedSummary {
 export const runReseed = async (
   db: Db,
   markers: DeploymentResetMarkers,
+  exposure: DeploymentExposure,
 ): Promise<ReseedSummary> => {
   assertReseedAllowed(markers);
+  const exposureRefusal = publicDemoFixtureRefusal(exposure);
+  if (exposureRefusal !== null) throw new Error(`Reseed refused because ${exposureRefusal}`);
 
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${RESEED_LOCK_KEY})`);

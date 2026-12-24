@@ -2,12 +2,20 @@ import { describe, expect, it } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from './surface-domain.js';
 import type { StorefrontSetting } from './storefront-setting.js';
-import { decideSurfacePath, effectiveStorefrontMode, storefrontModeDecides, storefrontProductSlug, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
+import { decideSurfacePath, effectiveStorefrontMode, storefrontModeDecides, storefrontProductPath, storefrontProductSlug, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
 
 const all = surfaceKeySchema.options;
 const builtinMode: EffectiveStorefrontMode = 'builtin';
 const offMode: EffectiveStorefrontMode = 'off';
 const externalMode: EffectiveStorefrontMode = 'external';
+
+describe('product page address', () => {
+  it('is a Storefront path with the slug as one segment', () => {
+    expect(storefrontProductPath('desk-stand')).toBe('/p/desk-stand');
+    expect(storefrontProductPath('a/b?c')).toBe('/p/a%2Fb%3Fc');
+    expect(surfacePathOwner(storefrontProductPath('desk-stand'))).toBe('storefront');
+  });
+});
 
 describe('path ownership (PRD 4.4)', () => {
   it.each<{ owner: SurfacePathOwner; paths: string[] }>([

@@ -8,6 +8,7 @@ import { productVatRateSchema, type ProductVatRate } from './product-vat.js';
 import { productTypeSchema, type ProductImage } from './product.js';
 import { deliveryMethodSchema, publicShippingRateSchema } from './shipping.js';
 import { storefrontLeadPrice, type StorefrontCataloguePrice, type StorefrontStockState } from './storefront-catalogue.js';
+import { storefrontProductPath } from './surface-path.js';
 
 const complianceSourceSchema = publicProductComplianceSchema.pick({
   manufacturerName: true,
@@ -96,8 +97,6 @@ export interface StorefrontProduct {
   maxQuantity: number;
   cartable: boolean;
 }
-
-export const storefrontProductPath = (slug: string): string => `/p/${encodeURIComponent(slug)}`;
 
 export const storefrontGallery = (product: { coverUrl: string | null; images: readonly ProductImage[] }): ProductImage[] => {
   const { coverUrl, images } = product;

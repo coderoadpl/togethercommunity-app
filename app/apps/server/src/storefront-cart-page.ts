@@ -1,6 +1,6 @@
 import { CART_MAX_LINES, CART_MAX_UNITS, formatCartLinesParam, type Language } from '#core/domain/index.js';
 import type { StorefrontCart, StorefrontCartItem } from '#core/domain/storefront-cart.js';
-import { storefrontProductPath } from '#core/domain/storefront-product.js';
+import { storefrontProductPath } from '#core/domain/surface-path.js';
 
 import type { StorefrontCartMessage } from './storefront-cart-client.js';
 import type { StorefrontMessages } from './storefront-copy.en.js';

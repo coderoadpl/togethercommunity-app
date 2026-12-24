@@ -1095,24 +1095,54 @@ The run is transactional, takes the same class of advisory lock as the full
 reseed, and writes a `reseed-acme` row into `platform_audit_events`. Unlike
 `POST /api/platform/data-reset` it is allowed on production by design — the
 tenant is synthetic — so it deliberately skips `productionResetRefusal`. The
-fingerprint guard still protects the full reset. Three checks stand in its place
-and refuse the run with a `conflict` error carrying the reason:
+fingerprint guard still protects the full reset.
+
+Before any run, the passwords are resolved. On production, and on any database
+when `DEPLOYMENT_EXPOSURE=public`, both `SMOKE_MEMBER_PASSWORD` and
+`SMOKE_CREATOR_PASSWORD` must be set and must differ from the shared demo
+password. Otherwise the server logs the reason at startup and the route answers
+an authenticated call with an `internal` error saying the reseed is not
+configured, and `pnpm run reseed:acme` prints the reason and exits with code 1.
+
+Four checks inside the transaction refuse the run with a `conflict` error
+carrying the reason; a refusal rolls the whole run back, wipe included:
 
 - `tenant-acme` exists under a slug other than `acme`;
 - `tenant-acme` has any member whose e-mail is neither on `@together.dev` nor
   one of the two smoke accounts;
 - `tenant-acme` holds a marketing consent from an address outside that same set
   — a public surface the fixture never uses, so the row belongs to a real person
-  and its consent evidence must not be wiped.
+  and its consent evidence must not be wiped;
+- with `DEPLOYMENT_EXPOSURE=public` only: after the removals listed below, a
+  seeded account still accepts the shared demo password.
 
-Alongside those refusals, note what the run rewrites beyond the tenant: the wipe
-is tenant-scoped, but the re-seed is not entirely. `user` and `account` carry no
-tenant column, so re-creating the fixture resets the password and timestamps of
-the global rows of both smoke accounts,
-`kontakt+smoke-creator@togethercommunity.app` and
-`kontakt+smoke-member@togethercommunity.app`. Both are platform-owned addresses
-the guard allow-lists, so no real person's credential is in reach — but the run
-is "only `tenant-acme`" in the tenant-scoped tables, not in the auth tables.
+What the run removes and rewrites depends on the exposure mode.
+
+With `DEPLOYMENT_EXPOSURE=private` (or unset):
+
+- every row of `tenant-acme` in the tenant-scoped wipe tables, and the
+  `tenants` row itself. The `purchase-smoke` shop management keys, their
+  events, rate-limit buckets, checkouts and receipts are read first and
+  written back after the re-seed;
+- the global `user` and `account` rows of the two smoke accounts,
+  `kontakt+smoke-creator@togethercommunity.app` and
+  `kontakt+smoke-member@togethercommunity.app`, are not removed but rewritten:
+  `user` and `account` carry no tenant column, so re-creating the fixture
+  resets their password and timestamps.
+
+With `DEPLOYMENT_EXPOSURE=public`, the same, and then across all workspaces,
+for every seeded account — every `user` whose e-mail ends in `@together.dev`,
+plus the two smoke accounts:
+
+- each `account` row of the `credential` provider whose password hash matches
+  the shared demo password is deleted. The smoke accounts carry their
+  configured passwords by then, so this hits the other seeded accounts;
+- each `session` row is deleted, the smoke accounts' sessions included.
+
+The run reports these two deletions as `account` and `session` entries in its
+summary. All of these addresses are platform-owned and allow-listed by the
+guard, so no real person's credential is in reach — but the run is "only
+`tenant-acme`" in the tenant-scoped tables, not in the auth tables.
 
 Manually, against any database:
 

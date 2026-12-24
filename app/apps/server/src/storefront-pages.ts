@@ -1,8 +1,8 @@
 import type { Language } from '#core/domain/index.js';
 import type { StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import { storefrontImageSource } from '#core/domain/storefront-image.js';
-import { storefrontProductPath } from '#core/domain/storefront-product.js';
 import { sameHostAssetPath, type StorefrontShell } from '#core/domain/storefront-shell.js';
+import { storefrontProductPath } from '#core/domain/surface-path.js';
 
 import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';

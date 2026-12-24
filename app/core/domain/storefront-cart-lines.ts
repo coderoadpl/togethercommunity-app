@@ -1,6 +1,7 @@
 import { CART_LINES_PARAM, CART_MAX_LINES, CART_MAX_UNITS, CART_PHYSICAL_LINE_MAX_QUANTITY, cartUnitCount, formatCartLinesParam } from './cart-lines.js';
 
 export const STOREFRONT_CART_PATH = '/cart';
+export const STOREFRONT_CART_HOST_PARAM = 'host';
 export const STOREFRONT_CART_STORAGE_KEY = 'storefront-cart';
 export const STOREFRONT_CART_HANDOFF_STORAGE_KEY = 'storefront-cart-handoff';
 export const STOREFRONT_CART_HANDOFF_MARKER = 'checkout-opened';
@@ -87,11 +88,18 @@ export type StorefrontCartReturn = 'paid' | 'paid_without_handoff' | 'pending' |
 
 const SOLD_OUT_PRODUCT_PARAM = 'product';
 
+// The checkout returns buyers only to the workspace's resolved Storefront origin, while the cart is stored on the host the buyer shopped on.
+export const storefrontCartReturnAddress = (storefrontOrigin: string, otherCartHost: string | null, outcome: Record<string, string> = {}): string => {
+  const query = new URLSearchParams({ ...(otherCartHost === null ? {} : { [STOREFRONT_CART_HOST_PARAM]: otherCartHost }), ...outcome }).toString();
+  return `${storefrontOrigin}${STOREFRONT_CART_PATH}${query === '' ? '' : `?${query}`}`;
+};
+
 export const storefrontCartStockReturn = (input: { returnUrl: string | null; storefrontOrigin: string; productId: string }): string | null => {
-  const cart = `${input.storefrontOrigin}${STOREFRONT_CART_PATH}`;
-  return input.returnUrl === cart
-    ? `${cart}?${new URLSearchParams({ status: 'sold_out', [SOLD_OUT_PRODUCT_PARAM]: input.productId }).toString()}`
-    : null;
+  const { returnUrl, storefrontOrigin, productId } = input;
+  if (returnUrl === null) return null;
+  const otherCartHost = new URLSearchParams(returnUrl.split('?')[1]).get(STOREFRONT_CART_HOST_PARAM);
+  if (otherCartHost === '' || returnUrl !== storefrontCartReturnAddress(storefrontOrigin, otherCartHost)) return null;
+  return storefrontCartReturnAddress(storefrontOrigin, otherCartHost, { status: 'sold_out', [SOLD_OUT_PRODUCT_PARAM]: productId });
 };
 
 export const storefrontCartSoldOutProduct = (query: string): string | null => {

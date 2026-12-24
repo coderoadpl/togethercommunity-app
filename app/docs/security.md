@@ -898,7 +898,9 @@ which it compares with one constant and removes on every visit to `/cart`; a lin
 with `status=paid` alone changes nothing. The marker proves only that the checkout
 was opened, not that it was paid. The checkout sends a buyer back to the cart after a
 stock refusal only when the return address equals `/cart` on the workspace's own
-Storefront origin; it builds the address from that origin, never from the request.
+Storefront origin, alone or with `host` as its single, non-empty parameter. The
+checkout builds the address from that origin and copies nothing but the value of
+`host`, URL-encoded; the cart then applies the rule for `host` described above.
 The product identifiers and quantities of a cart are
 therefore part of request addresses and can appear in request logs.
 

@@ -210,7 +210,7 @@ import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 import { CHECKOUT_RETURN_PARAM, checkoutReturnLink, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
-import { STOREFRONT_CART_HANDOFF_MARKER, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
+import { storedStorefrontCart, storefrontCartStockReturn, STOREFRONT_CART_HANDOFF_MARKER, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 import { formatDirectSalesLinkMoney } from './direct-sales-link-money.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
@@ -17752,6 +17752,30 @@ describe('surface document guard', () => {
 
       expect(buyer.stored.get(cartOrigin)).toEqual({});
       expect(buyer.stored.get(otherOrigin)).toEqual(other);
+    });
+
+    it.each(['shop', 'alias', 'platform'] as const)('returns a buyer refused for lack of stock to the cart kept on the %s host and names the product', async (kind) => {
+      const assignments = assigned.filter(({ role }) => kind === 'shop' || role !== 'storefront');
+      const buyer = await buyerBrowser(storefrontApp(storefrontModes[2][1], { ...productInput(), assignments }).app);
+      const workspaceOrigin = kind === 'shop' ? storefrontOrigin : memberOrigin;
+      const cartOrigin = kind === 'platform' ? `http://${hosts.platform}` : `https://${hosts[kind]}`;
+      const cart = storedStorefrontCart([{ productId: posterSmallId, quantity: 2 }]);
+      buyer.stored.set(cartOrigin, { [STOREFRONT_CART_STORAGE_KEY]: cart });
+
+      const cartPage = await buyer.open(`${cartOrigin}/cart`);
+      const handoff = new URL((await cartPage.click('[data-cart-checkout][href]')).getAttribute('href') ?? '');
+      await vi.waitFor(() => { expect(cartPage.window.localStorage.getItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY)).toBe(STOREFRONT_CART_HANDOFF_MARKER); }, { timeout: 10_000 });
+      cartPage.leave();
+      const returnUrl = resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), [workspaceOrigin]);
+      const refusal = storefrontCartStockReturn({ returnUrl, storefrontOrigin: workspaceOrigin, productId: posterSmallId });
+      const returned = await buyer.open(refusal ?? '');
+      await vi.waitFor(() => {
+        expect(returned.window.document.querySelector('[data-cart-notice]')?.textContent).toBe(storefrontCopyEn.cartStockRefusal.replace('{title}', 'Poster'));
+      }, { timeout: 10_000 });
+
+      expect(returned.window.location.href).toBe(`${cartOrigin}/cart`);
+      returned.leave();
+      expect(buyer.stored.get(cartOrigin)).toEqual({ [STOREFRONT_CART_STORAGE_KEY]: cart });
     });
 
     it('answers the cart without the built-in storefront or a known workspace as a deployment without it', async () => {

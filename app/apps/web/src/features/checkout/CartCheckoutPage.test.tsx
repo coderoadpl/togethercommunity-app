@@ -1303,10 +1303,14 @@ describe('hosted cart checkout', () => {
     };
     const storefrontCartUrl = 'https://shop.example.net/cart';
 
-    it('returns the buyer to the cart of the built-in storefront', async () => {
-      const { assign, offerReads } = await refusedOrder({ returnUrl: storefrontCartUrl, mode: 'builtin', details: { productId: ebook } });
+    it.each([
+      ['the Storefront domain', storefrontCartUrl, `${storefrontCartUrl}?status=sold_out&product=${ebook}`],
+      ['an alias domain', `${storefrontCartUrl}?host=alias.example.net`, `${storefrontCartUrl}?host=alias.example.net&status=sold_out&product=${ebook}`],
+      ['the platform subdomain', `${storefrontCartUrl}?host=acme.example.org`, `${storefrontCartUrl}?host=acme.example.org&status=sold_out&product=${ebook}`],
+    ])('returns a buyer who shopped on %s to the cart of the built-in storefront', async (_name, returnUrl, address) => {
+      const { assign, offerReads } = await refusedOrder({ returnUrl, mode: 'builtin', details: { productId: ebook } });
 
-      await waitFor(() => expect(assign.mock.calls).toEqual([[`${storefrontCartUrl}?status=sold_out&product=${ebook}`]]));
+      await waitFor(() => expect(assign.mock.calls).toEqual([[address]]));
       expect(offerReads()).toBe(1);
     });
 
@@ -1314,6 +1318,7 @@ describe('hosted cart checkout', () => {
       ['came from an external shop', { returnUrl: storefrontCartUrl, mode: 'external', details: { productId: ebook } }],
       ['came while the storefront is switched off', { returnUrl: storefrontCartUrl, mode: null, details: { productId: ebook } }],
       ['came from another page of the shop', { returnUrl: 'https://shop.example.net/p/ebook', mode: 'builtin', details: { productId: ebook } }],
+      ['came with another parameter beside the host', { returnUrl: `${storefrontCartUrl}?host=alias.example.net&order=88`, mode: 'builtin', details: { productId: ebook } }],
       ['came from another shop', { returnUrl: 'https://shop.example.test/cart', mode: 'builtin', details: { productId: ebook } }],
       ['added the product at the checkout', { returnUrl: storefrontCartUrl, mode: 'builtin', details: { productId: poster } }],
       ['has a refusal that names no product', { returnUrl: storefrontCartUrl, mode: 'builtin', details: {} }],

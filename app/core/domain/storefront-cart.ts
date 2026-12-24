@@ -1,7 +1,7 @@
 import type { z } from 'zod';
 
 import { cartCurrencies, hostedCartAddress, resolveSellableOneTimePrice } from './checkout-cart.js';
-import { STOREFRONT_CART_PATH, type StorefrontCartLine } from './storefront-cart-lines.js';
+import { storefrontCartReturnAddress, type StorefrontCartLine } from './storefront-cart-lines.js';
 import { storefrontOfferTerms } from './storefront-live-offer.js';
 import { cartHandoffTakes, storefrontProductSourceSchema } from './storefront-product.js';
 
@@ -39,15 +39,6 @@ export interface StorefrontCart {
     | null;
 }
 
-export const STOREFRONT_CART_HOST_PARAM = 'host';
-
-// The checkout returns buyers only to the workspace's resolved Storefront origin, while the cart is stored on the origin the buyer shopped on.
-const cartReturnAddress = (storefrontOrigin: string, cartOrigin: string): string => {
-  const address = `${storefrontOrigin}${STOREFRONT_CART_PATH}`;
-  if (cartOrigin === storefrontOrigin) return address;
-  return `${address}?${new URLSearchParams({ [STOREFRONT_CART_HOST_PARAM]: new URL(cartOrigin).hostname }).toString()}`;
-};
-
 const cartItem = (line: StorefrontCartLine, product: SourceProduct | undefined): StorefrontCartItem => {
   if (product === undefined) return { ...line, offerTerms: '', state: 'missing' };
   const { quantity } = line;
@@ -78,7 +69,7 @@ export const storefrontCart = (input: {
     items,
     handoff: {
       kind: 'open',
-      address: hostedCartAddress({ checkoutOrigin, lines, returnAddress: cartReturnAddress(storefrontOrigin, cartOrigin) }),
+      address: hostedCartAddress({ checkoutOrigin, lines, returnAddress: storefrontCartReturnAddress(storefrontOrigin, cartOrigin === storefrontOrigin ? null : new URL(cartOrigin).hostname) }),
       total: { amountCents: payable.reduce((sum, item) => sum + item.amountCents * item.quantity, 0), currency },
     },
   };

@@ -1,6 +1,8 @@
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, memberTombstone, orderSchema, SHIPX_STATUS_CANCELED, type DeliveryCorrectionCommand } from '#core/domain/index.js';
+import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createOrderDeliveryRepository } from './order-delivery.js';
 import { createMemberErasureRepository, createOrderRepository } from './repositories.js';
 import { createShipxShipmentRepository } from './shipx.js';
@@ -10,6 +12,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2026-11-25T10:00:00.000Z';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
 const shipping = {
   rateId: 'locker', label: 'Locker', amountCents: 1200, vatRatePercent: 23, carrier: 'inpost',
   pickupPoint: { provider: 'inpost', code: 'ABC01M', name: null, address: null }, phone: null,
@@ -104,6 +107,25 @@ describe('delivery correction persistence', () => {
     expect(claim.kind).toBe('acquired');
     expect((await createOrderRepository(database.db).findById('workspace', 'claimed'))?.shipping?.phone).toBe('+48500000000');
     expect(await repo.correctDelivery('workspace', command('claimed', { recipientName: 'New Buyer' }))).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_exists' } });
+  });
+  it('sees a shipment claimed while the correction waited when the session default is repeatable read', async () => {
+    await createOrderRepository(database.db).create('workspace', order('claimed-meanwhile'));
+    expect(await repeatableReadWaiter(
+      database.url,
+      (tx) => createShipxShipmentRepository(tx).acquire('workspace', {
+        id: 'claim-meanwhile', orderId: 'claimed-meanwhile', token: 'lease', environment: 'sandbox', organizationId: 'org', now,
+        leaseExpiredBefore: '2026-11-25T09:00:00.000Z', actorUserId: 'staff', orderShippable: () => true,
+      }),
+      (db) => createOrderDeliveryRepository(db).correctDelivery('workspace', command('claimed-meanwhile')),
+    )).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipment_exists' } });
+    expect((await createOrderRepository(database.db).findById('workspace', 'claimed-meanwhile'))?.shipping?.corrections).toBeUndefined();
+  });
+  it('dates a subscription order after the one created while it waited when the session default is repeatable read', async () => {
+    const createOver = (db: Db, id: string) =>
+      createOrderRepository(db).create('workspace', { ...order(id), providerObjectIds: { subscription: 'sub_example' } });
+    await repeatableReadWaiter(database.url, (tx) => createOver(tx, 'renewal-first'), (db) => createOver(db, 'renewal-second'));
+    expect((await createOrderRepository(database.db).findById('workspace', 'renewal-first'))?.createdAt).toBe('2026-11-25T10:00:00.000Z');
+    expect((await createOrderRepository(database.db).findById('workspace', 'renewal-second'))?.createdAt).toBe('2026-11-25T10:00:00.001Z');
   });
   it('removes historical delivery personal data when the member is erased', async () => {
     await createOrderRepository(database.db).create('workspace', { ...order('snapshot-order'), providerObjectIds: { checkoutSession: 'session-erased' } });

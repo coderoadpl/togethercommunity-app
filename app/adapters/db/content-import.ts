@@ -171,7 +171,7 @@ export const createImportContentRepository = (db: Db): ImportContentRepository =
         }
         await insertImportAuditEvent(tx, tenantId, mutation.event);
         return 'saved';
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (cause instanceof EditionConflictError) return 'conflict';
       if (mutation.kind === 'product' && uniqueViolation(cause, 'products_tenant_slug_uidx')) {

@@ -140,7 +140,7 @@ const rows = async () => (await database.db.select().from(changeProposalImages).
 const releasedRows = async () => (await database.db.select().from(changeProposalImages))
   .filter((row) => row.releasedAt !== null).map((row) => row.digest.replace(/^0+/u, '')).sort();
 
-const { untilLockWaiters } = createLockWaitWatch(beforeEach);
+const { repeatableReadWaiter, untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const configureStorage = async (tenantId: string, id: string): Promise<void> => {
   await createTenantSecretRepository(database.db).upsert(tenantId, {
@@ -332,6 +332,33 @@ describe('the quarantined image repository', () => {
       releaseInsert();
       await observer.end();
     }
+  });
+
+  it('counts an image stored while it waited when the session default is repeatable read', async () => {
+    await database.db.insert(changeProposalImages).values(Array.from({ length: 99 }, (_unused, index) => image(index + 100)));
+    expect(await repeatableReadWaiter(
+      database.url,
+      (tx) => createQuarantinedImageRepository(tx, PATIENT_BOUNDS).insert(TENANT, image(1), stored),
+      (db) => createQuarantinedImageRepository(db, PATIENT_BOUNDS).insert(TENANT, image(2), stored),
+    )).toEqual({ kind: 'cap_exceeded', cap: 'key_quarantined_images' });
+    expect(await rows()).toHaveLength(100);
+  });
+
+  it('keeps an image a proposal stored while the release waited when the session default is repeatable read', async () => {
+    await createQuarantinedImageRepository(database.db).insert(TENANT, image(1), stored);
+    expect(await repeatableReadWaiter(
+      database.url,
+      async (tx) => {
+        expect(await lockWorkspaceProposals(tx, TENANT, PATIENT_BOUNDS)).toBe(true);
+        await tx.insert(changeProposals).values({
+          id: 'p-new', tenantId: TENANT, operation: 'product.update', input: { id: 'mug', coverUrl: pathOf(image(1)) }, effect: {},
+          targetKind: 'product', targetId: 'mug', status: 'pending', proposedByKeyId: KEY_ID, proposedByKeyName: 'Agent',
+          proposedByIssuerUserId: ISSUER, createdAt: NOW, expiresAt: '2026-03-31T10:00:00.000Z',
+        });
+      },
+      (db) => createQuarantinedImageRepository(db, PATIENT_BOUNDS).release(TENANT, { kind: 'key', apiKeyId: KEY_ID }, NOW),
+    )).toEqual({ kind: 'written', value: [] });
+    expect(await rows()).toEqual([`${TENANT}/${KEY_ID}/1`]);
   });
 
   it('lists quarantined objects the database records in the storage reference inventory', async () => {
@@ -859,6 +886,19 @@ describe('uploads a propose-mode key starts', () => {
     expect(outcomes.map((outcome) => outcome.kind).sort()).toEqual(['cap_exceeded', 'recorded']);
     expect(outcomes.find((outcome) => outcome.kind === 'cap_exceeded')).toEqual({ kind: 'cap_exceeded', cap: 'key_image_uploads' });
     expect(await repository.recordUpload(TENANT, upload(4, NOW, OTHER_KEY_ID), countedAfter)).toEqual({ kind: 'recorded' });
+  });
+
+  it('counts an upload recorded while it waited when the session default is repeatable read', async () => {
+    await database.db.insert(changeProposalImageUploads).values(
+      Array.from({ length: 59 }, (_unused, index) => ({ tenantId: TENANT, ...upload(index + 100, '2026-03-01T09:50:00.000Z') })),
+    );
+    const countedAfter = '2026-03-01T09:45:00.000Z';
+    expect(await repeatableReadWaiter(
+      database.url,
+      (tx) => createQuarantinedImageRepository(tx, PATIENT_BOUNDS).recordUpload(TENANT, upload(1, NOW), countedAfter),
+      (db) => createQuarantinedImageRepository(db, PATIENT_BOUNDS).recordUpload(TENANT, upload(2, NOW), countedAfter),
+    )).toEqual({ kind: 'cap_exceeded', cap: 'key_image_uploads' });
+    expect(await database.db.select().from(changeProposalImageUploads)).toHaveLength(60);
   });
 
   it('removes the candidate object of every upload past its lifetime and the margin, completed or not, and keeps younger ones and the record until a second delete', async () => {

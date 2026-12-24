@@ -66,7 +66,7 @@ export const createLessonEditionTransaction = (db: Db): LessonEditionTransaction
         });
         if (!result.ok) { rejected = result; tx.rollback(); }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       throw cause;

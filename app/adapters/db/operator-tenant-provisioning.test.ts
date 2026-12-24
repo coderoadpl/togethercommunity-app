@@ -1,13 +1,15 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { TenantAuditEventInput } from '#core/domain/index.js';
 
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createTenantRepository } from './repositories.js';
 import { tenantAdmins, tenantAuditEvents, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
 const at = '2026-10-01T12:00:00.000Z';
 const input = (id: string, slug: string, owner = 'owner-1', auditId = id) => ({
   tenant: { id, slug, name: 'Acme', createdAt: at, defaultLanguage: 'en' as const },
@@ -29,6 +31,17 @@ beforeAll(async () => {
 afterAll(async () => { await database?.close(); });
 
 describe('atomic operator provisioning', () => {
+  it('creates one first workspace when the second creation waited and the session default is repeatable read', async () => {
+    const requireEmpty = { requireEmpty: true };
+    expect(await repeatableReadWaiter(
+      database.url,
+      (tx) => createTenantRepository(tx).createTenantWithOwnerGrant(input('initial', 'initial'), requireEmpty),
+      (db) => createTenantRepository(db).createTenantWithOwnerGrant(input('initial-late', 'initial-late', 'owner-2'), requireEmpty),
+    )).toBeNull();
+    expect(await database.db.select({ id: tenants.id }).from(tenants)).toEqual([{ id: 'initial' }]);
+    await database.db.delete(tenants).where(eq(tenants.id, 'initial'));
+  });
+
   it('serializes concurrent retries and records one owner and one audit event', async () => {
     const repo = createTenantRepository(database.db);
     const results = await Promise.all([

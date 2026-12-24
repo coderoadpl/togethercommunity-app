@@ -32,6 +32,7 @@ import {
 } from '#core/server/index.js';
 import { createObjectStorageFake } from '#core/server/testing/object-storage-fake.js';
 
+import type { Db } from './client.js';
 import { createKeyDownloadAttachRepository, createKeyDownloadFileRepository } from './key-download-files.js';
 import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createProductDraftRepository } from './product-drafts.js';
@@ -88,7 +89,7 @@ const secretCrypto = createSecretCrypto(Buffer.alloc(32, 9).toString('base64'));
 const PDF = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 42]);
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42, 42]);
 
-const { untilLockWaiters } = createLockWaitWatch(beforeEach);
+const { repeatableReadWaiter, untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const connected = async (): Promise<pg.Client> => {
   const client = new pg.Client({ connectionString: database.url });
@@ -538,6 +539,25 @@ describe('removing staged objects durably', () => {
   });
 });
 
+describe('the files of one product under a repeatable read session default', () => {
+  it('counts a file attached while the attachment waited', async () => {
+    const h = harness();
+    await database.db.insert(productDownloadAssets).values(Array.from({ length: KEY_DOWNLOAD_FILE_LIMITS.filesPerProduct - 1 }, (_unused, index) => ({
+      id: `asset-${String(index)}`, tenantId: TENANT, productId: PRODUCT, lineageId: `asset-${String(index)}`, fileName: 'f.pdf',
+      contentType: 'application/pdf' as const, sizeBytes: 10, storageKey: `downloads/asset-${String(index)}.pdf`, status: 'ready' as const, createdAt: NOW,
+    })));
+    const [first, second] = [await h.stage(), await h.stage()];
+    const attachOver = (db: Db, stagedFileId: string) => createKeyDownloadAttachRepository(db)
+      .attach(TENANT, { productId: PRODUCT, stagedFileId, apiKeyId: KEY_ID, replacesAssetId: undefined, versionNote: null, now: NOW });
+    expect(await repeatableReadWaiter(
+      database.url,
+      (tx) => attachOver(tx, first.id),
+      (db) => attachOver(db, second.id),
+    )).toEqual({ kind: 'cap_exceeded', cap: 'product_files' });
+    expect(await stagedRows()).toEqual([second.id]);
+  });
+});
+
 describe('the staging budget', () => {
   const fill = async (bytes: number, apiKeyId = 'key-filler') => {
     const rows = [];
@@ -575,6 +595,18 @@ describe('the staging budget', () => {
     expect(await beginKeyDownloadUpload(keyCtx(NEIGHBOUR_KEY_ID, NEIGHBOUR), upload, h.deps)).toMatchObject({ ok: true });
     await database.db.delete(changeProposalDownloadUploads);
     expect(await beginKeyDownloadUpload(keyCtx(OTHER_KEY_ID), upload, h.deps)).toMatchObject({ ok: true });
+  });
+
+  it('counts a reservation committed while it waited when the session default is repeatable read', async () => {
+    await fill(KEY_DOWNLOAD_FILE_LIMITS.stagedBytesPerWorkspace - 300 * MIB);
+    const h = harness();
+    const beginOver = (db: Db, apiKeyId: string) =>
+      beginKeyDownloadUpload(keyCtx(apiKeyId), { fileName: 'a.pdf', contentType: 'application/pdf', sizeBytes: 100 * MIB }, {
+        ...h.deps, keyDownloadFiles: createKeyDownloadFileRepository(db, PATIENT_BOUNDS),
+      });
+    expect(await repeatableReadWaiter(database.url, (tx) => beginOver(tx, KEY_ID), (db) => beginOver(db, OTHER_KEY_ID)))
+      .toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalCap: 'workspace_staged_bytes' } } });
+    expect(await recordStates()).toEqual(['started']);
   });
 
   it('counts abandoned uploads and objects whose deletion keeps failing until their deletion is confirmed', async () => {

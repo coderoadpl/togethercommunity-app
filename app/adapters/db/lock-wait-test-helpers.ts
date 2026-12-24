@@ -1,6 +1,9 @@
-import type pg from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 
 import type { ChangeProposalBounds } from './change-proposal-bounds.js';
+import type { Db } from './client.js';
+import * as schema from './schema.js';
 import { waitForTestCondition } from './test-condition.js';
 
 // Longer than any test may run, so no bound decides an outcome; finite, so a session an aborted test leaves behind still ends.
@@ -34,10 +37,42 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
     return pids;
   };
 
+  const untilBlockedBy = (observer: pg.Client, blockerPid: number, count = 1): Promise<number[]> =>
+    untilSessions(observer, count, SESSIONS_BLOCKED_BY, [blockerPid]);
+
+  const repeatableReadWaiter = async <T>(
+    connectionString: string,
+    uncommitted: (tx: Db) => Promise<unknown>,
+    waiting: (db: Db) => Promise<T>,
+  ): Promise<T> => {
+    const holder = new pg.Client({ connectionString });
+    const observer = new pg.Client({ connectionString });
+    const pool = new pg.Pool({ connectionString, options: '-c default_transaction_isolation=repeatable\\ read' });
+    try {
+      await Promise.all([holder.connect(), observer.connect()]);
+      const holderPid = (await holder.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid;
+      if (holderPid === undefined) throw new Error('The holding session has no process id');
+      const settled = await drizzle(holder, { schema }).transaction(async (tx) => {
+        await uncommitted(tx);
+        const outcome = Promise.allSettled([waiting(drizzle(pool, { schema }))]);
+        await Promise.race([
+          untilBlockedBy(observer, holderPid),
+          outcome.then(([result]) => { throw new Error('The operation ended without waiting', { cause: result }); }),
+        ]);
+        return { outcome };
+      }, { isolationLevel: 'read committed' });
+      const [result] = await settled.outcome;
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    } finally {
+      await Promise.all([holder.end(), observer.end(), pool.end()]);
+    }
+  };
+
   return {
     until,
+    repeatableReadWaiter,
     untilLockWaiters: async (observer: pg.Client, count: number): Promise<void> => { await untilSessions(observer, count, WAITING_SESSIONS, []); },
-    untilBlockedBy: (observer: pg.Client, blockerPid: number, count = 1): Promise<number[]> =>
-      untilSessions(observer, count, SESSIONS_BLOCKED_BY, [blockerPid]),
+    untilBlockedBy,
   };
 };

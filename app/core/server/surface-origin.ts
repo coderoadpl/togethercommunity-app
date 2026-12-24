@@ -181,8 +181,9 @@ export const servedSurfaceOriginOf = async (
   deps: SurfaceOriginDeps,
 ): Promise<string | null> => {
   const hostName = hostname(host);
-  if (hostName === null || !(await surfacesServedBy(tenant, hostName, deps)).includes(surface)) return null;
-  return hostName === platformHostName(tenant, deps) ? platformOrigin(tenant, deps) : customDomainOrigin(hostName, deps);
+  const platformHost = platformHostName(tenant, deps);
+  if (hostName === null || !servedSurfaces(await cachedSurfaceState(tenant.id, deps), platformHost, hostName).includes(surface)) return null;
+  return hostName === platformHost ? platformOrigin(tenant, deps) : customDomainOrigin(hostName, deps);
 };
 
 export const studioRecoveryOriginOf = async (

@@ -206,6 +206,7 @@ import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 import { renderStorefrontDocument } from './storefront-pages.js';
+import { storefrontCopyPl } from './storefront-copy.pl.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -17176,7 +17177,7 @@ describe('surface document guard', () => {
       const html = await (await get(app, hosts.shop, '/p/one')).text();
 
       expect(html).toContain('<html lang="pl">');
-      expect(html).toContain('Nie znaleziono strony');
+      expect(html).toContain(storefrontCopyPl.notFoundTitle);
     });
   });
 

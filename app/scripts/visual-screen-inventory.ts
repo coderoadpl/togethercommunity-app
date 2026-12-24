@@ -1045,6 +1045,11 @@ export const SCREENS: readonly ScreenSpec[] = [
     auth: 'creator',
     path: '/panel/courses',
     ready: (page) => page.getByTestId('course-row').first().waitFor(visible),
+    settled: async (page) => {
+      if ((page.viewportSize()?.width ?? 0) >= 900) {
+        await repaintLocator(page, page.locator('a:has(> .NewCourseCard-icon)'));
+      }
+    },
   },
   {
     name: 'panel-members',

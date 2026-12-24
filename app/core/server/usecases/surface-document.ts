@@ -57,13 +57,15 @@ const cartOnRequestedHost = async (
   host: string,
   deps: SurfaceOriginDeps,
 ): Promise<string | null> => {
-  const query = new URLSearchParams(pathAndQuery.split('?')[1]);
-  const cartHost = query.get(STOREFRONT_CART_HOST_PARAM);
+  const queryStart = pathAndQuery.indexOf('?');
+  if (queryStart === -1) return null;
+  const query = pathAndQuery.slice(queryStart);
+  const cartHost = new URLSearchParams(query).get(STOREFRONT_CART_HOST_PARAM);
   if (cartHost === null) return null;
   const cartOrigin = await servedSurfaceOriginOf(resolved.tenant, cartHost, 'storefront', deps);
   if (cartOrigin === null || cartOrigin === await servedSurfaceOriginOf(resolved.tenant, host, 'storefront', deps)) return null;
-  query.delete(STOREFRONT_CART_HOST_PARAM);
-  return `${cartOrigin}${STOREFRONT_CART_PATH}${query.size === 0 ? '' : `?${query.toString()}`}`;
+  const otherParams = query.slice(1).split('&').filter((param) => !new URLSearchParams(`?${param}`).has(STOREFRONT_CART_HOST_PARAM)).join('&');
+  return `${cartOrigin}${STOREFRONT_CART_PATH}${otherParams === '' ? '' : `?${otherParams}`}`;
 };
 
 export const answerSurfaceDocument = async (

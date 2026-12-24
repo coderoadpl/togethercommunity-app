@@ -77,7 +77,7 @@ describe('cart return to the host that stores the cart', () => {
     builtinStorefront: 'enabled',
     tenants: { findSettings: async () => settings },
     surfaceOrigins: {
-      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      appBaseUrl: 'https://platform.example', baseDomain: 'platform.example', singleTenantMode: false,
       tenantDomains: { listByTenant: async () => [mainDomain, studioDomain, shopDomain, alias, pending] },
       surfaceAssignments: { listByTenant: async () => [
         { role: 'main', domainId: 'main' }, { role: 'studio', domainId: 'studio' }, ...(withShop ? [{ role: 'storefront' as const, domainId: 'shop' }] : []),
@@ -89,7 +89,7 @@ describe('cart return to the host that stores the cart', () => {
   it.each([
     ['the main domain', onMain, 'https://example.net'],
     ['an alias', onAlias, 'https://alias.example.net'],
-    ['the platform subdomain', onPlatform, 'https://acme.togethercommunity.app'],
+    ['the platform subdomain', onPlatform, 'https://acme.platform.example'],
   ] as const)('names the origin of %s as the one that stores the cart', async (_, resolved, cartOrigin) => {
     expect(await visit(resolved, '/cart')).toMatchObject({ document: 'cart', storefrontOrigin: 'https://example.net', cartOrigin });
   });
@@ -97,16 +97,24 @@ describe('cart return to the host that stores the cart', () => {
   it.each([
     ['alias.example.net', 'https://alias.example.net'],
     ['ALIAS.example.net', 'https://alias.example.net'],
-    ['acme.togethercommunity.app', 'https://acme.togethercommunity.app'],
+    ['alias.example.net.', 'https://alias.example.net'],
+    ['ALIAS.example.net.:8443', 'https://alias.example.net'],
+    ['acme.platform.example', 'https://acme.platform.example'],
   ])('sends the buyer on to %s and keeps the rest of the query', async (host, origin) => {
     expect(await visit(onMain, `/cart?host=${host}`)).toEqual({ kind: 'redirect', status: 302, location: `${origin}/cart` });
     expect(await visit(onMain, `/cart?host=${host}&checkout_ref=ref-1&status=paid`))
       .toEqual({ kind: 'redirect', status: 302, location: `${origin}/cart?checkout_ref=ref-1&status=paid` });
   });
 
+  it('forwards the rest of the query exactly as it arrived', async () => {
+    expect(await visit(onMain, '/cart?x=1?y=2&host=alias.example.net&note=a%20b+c&status=paid'))
+      .toEqual({ kind: 'redirect', status: 302, location: 'https://alias.example.net/cart?x=1?y=2&note=a%20b+c&status=paid' });
+  });
+
   it.each([
+    'alias.example.net..', 'ALIAS.example.net..:8443', 'acme.platform.example..',
     '', 'example.net', 'studio.example.net', 'pending.example.net', 'unknown.example.org', 'alias.example.net/x', 'alias.example.net@unknown.example.org',
-    'https://alias.example.net', '//unknown.example.org', 'alias.example.net?x', 'other.togethercommunity.app',
+    'https://alias.example.net', '//unknown.example.org', 'alias.example.net?x', 'other.platform.example',
   ])('stays on the requested host for the host parameter "%s"', async (host) => {
     expect(await visit(onMain, `/cart?${new URLSearchParams({ host, status: 'paid' }).toString()}`)).toMatchObject({ kind: 'storefront', document: 'cart' });
   });

@@ -7,7 +7,8 @@ import { publicProductComplianceSchema, publicProductVariantSchema, shownRespons
 import { productVatRateSchema, type ProductVatRate } from './product-vat.js';
 import { productTypeSchema, type ProductImage } from './product.js';
 import { deliveryMethodSchema, publicShippingRateSchema } from './shipping.js';
-import { storefrontLeadPrice, type StorefrontCataloguePrice, type StorefrontStockState } from './storefront-catalogue.js';
+import type { StorefrontCataloguePrice } from './storefront-catalogue.js';
+import { storefrontAvailability, storefrontPrices, type StorefrontLiveOffer, type StorefrontLiveVariant, type StorefrontStockState } from './storefront-live-offer.js';
 import { storefrontProductPath } from './surface-path.js';
 
 const complianceSourceSchema = publicProductComplianceSchema.pick({
@@ -92,9 +93,10 @@ export interface StorefrontProduct {
   vat: { rate: ProductVatRate; exemptionBasis: string | null } | null;
   delivery: StorefrontDelivery;
   safety: StorefrontProductSafety | null;
-  variants: { slug: string; label: string; soldOut: boolean; current: boolean }[];
+  variants: StorefrontLiveVariant[];
   stock: StorefrontStockState;
   maxQuantity: number;
+  singlePiece: boolean;
 }
 
 export const storefrontGallery = (product: { coverUrl: string | null; images: readonly ProductImage[] }): ProductImage[] => {
@@ -107,16 +109,6 @@ const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'currency' | 'pric
   product.personalization === null
   && parseCartLinesParam(formatCartLinesParam([{ productId: product.id, quantity: 1 }])) !== null
   && resolveSellableOneTimePrice(product.prices, undefined, product.currency).kind === 'selected';
-
-const quantityBound = (product: SourceProduct): number => {
-  if (product.stock.soldOut) return 0;
-  return cartHandoffTakes(product) ? product.maxQuantity : Math.min(product.maxQuantity, 1);
-};
-
-const stockState = (product: SourceProduct, maxQuantity: number): StorefrontStockState => {
-  if (maxQuantity < 1) return 'sold_out';
-  return product.stock.low ? 'low' : 'available';
-};
 
 const delivery = (product: SourceProduct, rates: SourceRates, currency: string): StorefrontDelivery => {
   if (product.type !== 'physical') return { kind: 'online' };
@@ -143,8 +135,8 @@ const safety = (compliance: SourceProduct['compliance']): StorefrontProductSafet
 };
 
 export const storefrontProduct = (product: SourceProduct, rates: SourceRates, descriptionHtml: string): StorefrontProduct => {
-  const lead = storefrontLeadPrice(product);
-  const maxQuantity = quantityBound(product);
+  const [lead, ...otherPrices] = storefrontPrices(product);
+  const singlePiece = !cartHandoffTakes(product);
   return {
     id: product.id,
     slug: product.slug,
@@ -152,17 +144,28 @@ export const storefrontProduct = (product: SourceProduct, rates: SourceRates, de
     descriptionHtml,
     images: storefrontGallery(product),
     price: { ...lead, from: false },
-    otherPrices: product.prices.filter((price) => price !== lead).map((price) => ({ ...price, from: false })),
+    otherPrices: otherPrices.map((price) => ({ ...price, from: false })),
     vat: product.vatRate == null ? null : { rate: product.vatRate, exemptionBasis: product.vatExemptionBasis ?? null },
     delivery: delivery(product, rates, lead.currency),
     safety: safety(product.compliance),
     variants: product.variants.length < 2 ? [] : product.variants.map(({ productId, slug, label, soldOut }) => ({
       slug, label, soldOut, current: productId === product.id,
     })),
-    stock: stockState(product, maxQuantity),
-    maxQuantity,
+    ...storefrontAvailability(product, singlePiece),
+    singlePiece,
   };
 };
+
+const priceTerms = ({ kind, interval, amountCents, currency }: StorefrontCataloguePrice) => ({ kind, interval, amountCents, currency });
+
+export const storefrontShownOffer = (product: StorefrontProduct): StorefrontLiveOffer => ({
+  productId: product.id,
+  singlePiece: product.singlePiece,
+  prices: [product.price, ...product.otherPrices].map(priceTerms),
+  stock: product.stock,
+  maxQuantity: product.maxQuantity,
+  variants: product.variants,
+});
 
 const wholeNumber = (value: string): number | null => /^[0-9]+$/u.test(value) ? Number(value) : null;
 

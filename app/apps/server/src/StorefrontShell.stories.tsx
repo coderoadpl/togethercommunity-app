@@ -67,6 +67,7 @@ const autumnPrint: StorefrontProduct = {
   variants: printVariants.map((variant) => ({ ...variant, current: variant.slug === 'autumn-print' })),
   stock: 'available',
   maxQuantity: 10,
+  singlePiece: false,
 };
 
 const productPage = (product: StorefrontProduct, quantity = 1): StorefrontPage =>

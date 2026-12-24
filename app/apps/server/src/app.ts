@@ -159,6 +159,10 @@ export const buildApp = (deps: AppDeps) => {
     let policy = c.res.headers.get('content-security-policy');
     if (policy === null) return;
     const storefrontDocument = c.get('storefrontDocument');
+    if (storefrontDocument !== undefined && c.res.status === 304) {
+      c.res.headers.delete('content-security-policy');
+      return;
+    }
     if (storefrontDocument !== undefined) {
       c.res.headers.set('content-security-policy', c.res.headers.get('content-type')?.startsWith('image/') === true
         ? STOREFRONT_IMAGE_POLICY

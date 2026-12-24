@@ -1379,6 +1379,52 @@ const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Prom
   await context.close();
 };
 
+const runStorefrontLiveStock = async (browser: Browser, input: { port: number; connectUrl: string; studioPage: Page }): Promise<void> => {
+  const { port, connectUrl, studioPage } = input;
+  const [{ id: productId, slug, onHand }] = VARIANT_PRODUCTS;
+  const host = `${SURFACE_HOSTS.storefront}:${port}`;
+  const path = `/p/${slug}`;
+  const adjust = async (delta: number, reason: string) => {
+    const adjusted = await fetchInPage(studioPage, API_ROUTES.productStockAdjust.path, { productId, delta, reason });
+    assert(adjusted.status === 200, `the stock change was refused (HTTP ${adjusted.status}): ${adjusted.body}`);
+  };
+  const held = await requestWithHost(connectUrl, path, host);
+  const etag = held.headers.etag ?? '';
+  const whileHeld = () => requestWithHost(connectUrl, path, host, { headers: { 'if-none-match': etag } });
+  assert((await whileHeld()).status === 304, 'the unchanged product page was not confirmed by its entity tag');
+
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const checkoutRequests: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('request', (request) => { if (new URL(request.url()).hostname === SURFACE_HOSTS.checkout) checkoutRequests.push(request.url()); });
+  await page.goto(`http://${host}${path}`, { waitUntil: 'networkidle' });
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: '1' });
+
+  await adjust(-onHand, 'damaged');
+  const soldOut = page.getByTestId('storefront-product-sold-out');
+  assert(!await soldOut.isVisible(), 'the open product page changed before it read the stock again');
+  await page.getByRole('button', { name: 'Buy now' }).click();
+  await soldOut.waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForLoadState('networkidle');
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: null });
+  assert(checkoutRequests.length === 0, `a sold-out product was handed to ${checkoutRequests.join(', ')}`);
+
+  const changed = await whileHeld();
+  assert(changed.status === 200 && changed.body.includes('data-testid="storefront-product-sold-out"'), `the server confirmed the page from before the stock change (HTTP ${changed.status})`);
+  const reloaded = await page.reload({ waitUntil: 'networkidle' });
+  assert((await reloaded?.text())?.includes('data-testid="storefront-product-sold-out"') === true, 'the reloaded product page did not come sold out from the server');
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: null });
+
+  await adjust(onHand, 'returned');
+  assert(problems.length === 0, `the product page reported: ${problems.join('; ')}`);
+  await context.close();
+  console.log('custom-domain-e2e: a stock change blocks the handoff of an open product page and shows after a reload OK');
+};
+
 const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
   await writeSurfaceDomains(input.databaseUrl, SURFACE_HOSTS, true);
   const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
@@ -1420,6 +1466,7 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     console.log('custom-domain-e2e: the Storefront host serves the shop shell, its stylesheet and its not-found page without scripts or cookies OK');
     await writeVariantProducts(input.databaseUrl, true);
     for (const javaScriptEnabled of [true, false]) await runStorefrontVariantChoice(browser, { port: input.port, javaScriptEnabled });
+    await runStorefrontLiveStock(browser, { port: input.port, connectUrl: input.connectUrl, studioPage: page });
     await writeVariantProducts(input.databaseUrl, false);
 
     await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });

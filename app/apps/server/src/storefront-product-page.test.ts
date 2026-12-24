@@ -25,6 +25,7 @@ const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct 
   variants: [],
   stock: 'available',
   maxQuantity: 5,
+  singlePiece: false,
   ...overrides,
 });
 const pageHtml = (overrides: Partial<StorefrontProduct> = {}, page: Partial<StorefrontProductPage> = {}, language: Language = 'en'): string => renderStorefrontPage({
@@ -64,6 +65,23 @@ describe('storefront product page', () => {
     expect(html).toContain('<form class="purchase" method="get" action="/p/poster"');
     expect(html).toContain('<input type="number" name="quantity" min="1" max="5" step="1" value="2" required');
     expect(html).toContain('<button type="submit" name="buy" value="1">Buy now</button>');
+  });
+
+  it('carries the offer it shows for the live stock read, with the limit wording only where a quantity can be chosen', () => {
+    const attribute = (html: string, name: string): string | undefined =>
+      new RegExp(`${name}="([^"]*)"`, 'u').exec(html)?.[1]?.replaceAll('&quot;', '"');
+    const html = pageHtml({ variants });
+
+    expect(JSON.parse(attribute(html, 'data-live-offer') ?? '')).toEqual({
+      productId: 'poster',
+      singlePiece: false,
+      prices: [{ kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR' }],
+      stock: 'available',
+      maxQuantity: 5,
+      variants,
+    });
+    expect(attribute(html, 'data-quantity-limit')).toBe(storefrontCopyEn.quantityAboveLimit);
+    expect(pageHtml({ maxQuantity: 1 })).not.toContain('data-quantity-limit=');
   });
 
   it('shows no quantity control where only one piece can be bought', () => {

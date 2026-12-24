@@ -24,6 +24,7 @@ export const STOREFRONT_PRODUCT_SCRIPT = `
     current.replaceWith(document.adoptNode(next));
     document.title = page.querySelector('title').textContent;
     shownAddress = address;
+    document.dispatchEvent(new Event('storefront-product-shown'));
     return true;
   };
 

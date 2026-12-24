@@ -6,6 +6,7 @@ import { storefrontProductPath } from '#core/domain/surface-path.js';
 
 import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
+import { STOREFRONT_LIVE_STOCK_SCRIPT } from './storefront-live-stock-script.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
 import { PRODUCT_PAGE_STYLES, productPageMarkup, type StorefrontProductPage } from './storefront-product-page.js';
 import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
@@ -124,7 +125,7 @@ const pageContent = (page: StorefrontPage, copy: StorefrontMessages, language: L
     return { title: copy.catalogueTitle, main: `<h1>${escapeHtml(copy.catalogueTitle)}</h1>${catalogue}` };
   }
   if (page.kind === 'product') {
-    return { title: page.product.title, main: productPageMarkup(page, copy, language), script: STOREFRONT_PRODUCT_SCRIPT };
+    return { title: page.product.title, main: productPageMarkup(page, copy, language), script: `${STOREFRONT_PRODUCT_SCRIPT}${STOREFRONT_LIVE_STOCK_SCRIPT}` };
   }
   return {
     title: copy.notFoundTitle,

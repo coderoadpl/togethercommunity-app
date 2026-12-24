@@ -1,4 +1,5 @@
 import type { TenantSettings } from '#core/domain/index.js';
+import type { SurfaceKey } from '#core/domain/surface-domain.js';
 import {
   decideSurfacePath,
   effectiveStorefrontMode,
@@ -37,9 +38,10 @@ const requestedSurfaceHost = (resolved: ResolvedTenant, deps: SurfaceOriginDeps)
 const storefrontSettings = async (
   resolved: ResolvedTenant,
   pathAndQuery: string,
+  surfaces: readonly SurfaceKey[],
   deps: SurfaceDocumentDeps,
 ): Promise<TenantSettings | null> =>
-  deps.builtinStorefront === 'enabled' && storefrontModeDecides(pathAndQuery)
+  deps.builtinStorefront === 'enabled' && storefrontModeDecides(pathAndQuery, surfaces)
     ? deps.tenants.findSettings(resolved.tenant.id)
     : null;
 
@@ -51,7 +53,7 @@ export const answerSurfaceDocument = async (
   const host = requestedSurfaceHost(resolved, deps.surfaceOrigins);
   if (!(await surfaceStateKnowsHost(resolved.tenant, host, deps.surfaceOrigins))) return { kind: 'serve' };
   const surfaces = await surfacesServedBy(resolved.tenant, host, deps.surfaceOrigins);
-  const settings = await storefrontSettings(resolved, pathAndQuery, deps);
+  const settings = await storefrontSettings(resolved, pathAndQuery, surfaces, deps);
   const storefrontMode = effectiveStorefrontMode(deps.builtinStorefront, settings?.storefront);
   const decision = decideSurfacePath({ path: pathAndQuery, surfaces, storefrontMode });
   switch (decision.kind) {

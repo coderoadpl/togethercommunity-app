@@ -831,7 +831,10 @@ inline style attribute and no event handler; their only inline stylesheet
 carries the request nonce. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
 product titles included; logo, favicon and product cover addresses are kept only
-when they are paths on the request host, and `img-src 'self'` also stops an image
+when they are paths on the request host:
+the host name must match without regard to letter case and the port must be the
+same, where a missing port counts as 443 for the request host and an `https:`
+address and as 80 for an `http:` address. `img-src 'self'` also stops an image
 whose address redirects to another origin. Images held in the workspace's file
 storage are answered from the request host by [`/shop/images/*`](shop.md#stored-images),
 so the policy lists no storage origin. That route takes a product identifier or a

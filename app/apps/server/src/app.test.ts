@@ -17077,6 +17077,54 @@ describe('surface document guard', () => {
       }
     });
 
+    it.each([
+      ['main', '/', 200, null],
+      ['studio', '/', 302, `${studioOrigin}/panel`],
+      ['pay', '/offer/x?status=success', 200, null],
+      ['pay', '/offer/x?status=cancelled', 200, null],
+    ] as const)('answers %s %s without reading the workspace settings', async (kind, path, status, location) => {
+      const { app, base } = storefrontApp(storefrontModes[2][1]);
+      const settingsReads = vi.spyOn(base.tenants, 'findSettings').mockRejectedValue(new Error('Settings lookup failed'));
+      const response = await get(app, hosts[kind], path);
+
+      expect(response.status).toBe(status);
+      expect(response.headers.get('location')).toBe(location);
+      expect(settingsReads).not.toHaveBeenCalled();
+    });
+
+    it('reads the workspace settings for an offer on a Checkout host as often as a deployment without the storefront', async () => {
+      const readsOf = async ({ app, base }: ReturnType<typeof guardedApp>) => {
+        const settingsReads = vi.spyOn(base.tenants, 'findSettings');
+        await get(app, hosts.pay, '/offer/x');
+        return settingsReads.mock.calls.length;
+      };
+
+      expect(await readsOf(guardedApp())).toBe(1);
+      expect(await readsOf(storefrontApp(storefrontModes[2][1]))).toBe(1);
+    });
+
+    it.each([hosts.shop, 'SHOP.example.net', `${hosts.shop}:443`, `${hosts.shop}:8443`])(
+      'renders the same-host logo and favicon for the request host %s',
+      async (requestHost) => {
+        const { app } = storefrontApp(storefrontModes[2][1], { settings: { logoUrl: '/logo.png', faviconUrl: '/icon.png' } });
+        const html = await (await get(app, requestHost, '/')).text();
+
+        expect(html).toContain('src="/logo.png"');
+        expect(html).toContain('href="/icon.png"');
+      },
+    );
+
+    it.each([
+      ['logo', { logoUrl: `https://${hosts.shop}:443/logo.png`, faviconUrl: `http://${hosts.shop}:80/icon.png` }, 'src="/logo.png"', 'icon.png'],
+      ['favicon', { logoUrl: `http://${hosts.shop}/logo.png`, faviconUrl: `https://${hosts.shop}:443/icon.png` }, 'href="/icon.png"', 'logo.png'],
+    ])('renders only the %s stored on the effective port of the request host', async (_name, settings, rendered, dropped) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { settings });
+      const html = await (await get(app, hosts.shop, '/')).text();
+
+      expect(html).toContain(rendered);
+      expect(html).not.toContain(dropped);
+    });
+
     it('keeps the checkout policy of checkout documents unchanged', async () => {
       const app = storefrontApp(storefrontModes[2][1]).app;
       const reference = guardedApp().app;

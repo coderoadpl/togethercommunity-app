@@ -40,6 +40,50 @@ describe('storefront shell', () => {
     expect(sameHostAssetPath('http://acme.localhost:48731/logo.png', 'acme.localhost:48730')).toBeNull();
   });
 
+  const assetsWith = (value: string, requestHost: string) => {
+    const { logo, faviconPath } = storefrontShell({ name: 'Acme', host: requestHost, settings: settings({ logoUrl: value, faviconUrl: value }) });
+    return { logo: logo?.light ?? null, favicon: faviconPath };
+  };
+  const foreignAddresses = [
+    'https://cdn.example.org/a', '//cdn.example.org/a', `https://${host}.example.org/a`, `https://${host}//cdn.example.org/a`,
+    '/\\cdn.example.org/a', '/.\\\\cdn.example.org/a', `ftp://${host}/a`, 'javascript:alert(1)', 'data:image/png;base64,AAAA',
+  ];
+
+  it.each<{ requestHosts: string[]; kept: string[]; dropped: string[] }>([
+    {
+      requestHosts: [host, 'SHOP.example.net', `${host}:443`, 'SHOP.Example.Net:443'],
+      kept: ['/a', `https://${host}/a`, `https://${host}:443/a`, `//${host}/a`, `//${host}:443/a`, `http://${host}:443/a`, 'https://SHOP.example.net/a'],
+      dropped: [
+        `http://${host}/a`, `http://${host}:80/a`, `https://${host}:80/a`, `//${host}:80/a`,
+        ...['8443', '9443'].flatMap((port) => [`https://${host}:${port}/a`, `http://${host}:${port}/a`, `//${host}:${port}/a`]),
+      ],
+    },
+    {
+      requestHosts: [`${host}:8443`, 'SHOP.example.net:8443'],
+      kept: ['/a', `https://${host}:8443/a`, `http://${host}:8443/a`, `//${host}:8443/a`, 'https://SHOP.example.net:8443/a'],
+      dropped: [
+        `https://${host}/a`, `http://${host}/a`, `//${host}/a`,
+        ...['80', '443', '9443'].flatMap((port) => [`https://${host}:${port}/a`, `http://${host}:${port}/a`, `//${host}:${port}/a`]),
+      ],
+    },
+  ])('compares the host name and the effective port with the request hosts $requestHosts', ({ requestHosts, kept, dropped }) => {
+    for (const requestHost of requestHosts) {
+      for (const value of kept) expect(assetsWith(value, requestHost), `${value} on ${requestHost}`).toEqual({ logo: '/a', favicon: '/a' });
+      for (const value of [...dropped, ...foreignAddresses]) expect(assetsWith(value, requestHost), `${value} on ${requestHost}`).toEqual({ logo: null, favicon: null });
+    }
+  });
+
+  it('keeps a path on an IPv6 request host', () => {
+    expect(sameHostAssetPath('/a', '[::1]:48730')).toBe('/a');
+  });
+
+  it.each([
+    '', `@${host}`, `user@${host}`, `${host}/`, `${host}/path`, `${host}/p/..`, `${host}\\`, `${host}?query`, `${host}#`,
+    ` ${host}`, `${host}:`, `${host}:port`, '%73hop.example.net',
+  ])('keeps no asset for the malformed request host "%s"', (requestHost) => {
+    for (const value of ['/a', `https://${host}/a`]) expect(assetsWith(value, requestHost), value).toEqual({ logo: null, favicon: null });
+  });
+
   it('builds the shell from the public branding, legal, support and social settings only', () => {
     const shell = storefrontShell({
       name: 'Acme',

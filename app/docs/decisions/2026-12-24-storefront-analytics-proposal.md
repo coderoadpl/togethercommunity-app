@@ -40,23 +40,31 @@ deployed storefront could measure that in its own way; the built-in one cannot.
 
 ### Storefront pages
 
-The integration branch does not serve storefront pages yet. The statements
+The server renders the storefront shell, but no products yet. The statements
 marked "planned" come from the PRD, not from running code.
 
-- **Documents.** `/shop`, `/p`, `/cart` and `/brand.css` are recognised as
-  storefront paths (`core/domain/surface-path.ts`), but the composition keeps the
-  storefront off (`storefrontMode: 'off'` in `apps/server/src/composition.ts`)
-  and they answer `404` with `Cache-Control: no-store`
-  (`apps/server/src/surface-document-guard.ts`, asserted in
-  `apps/server/src/app.test.ts`). Planned: catalogue, product page, cart, a
-  sales-link page and a not-found page rendered by the server (FR-24), readable
-  without scripts, with one small first-party script for the cart, variant choice
-  and live stock (FR-26).
-- **Content security policy.** Planned: a per-response nonce and no third-party
-  source (FR-23, D9). A request from the page to its own origin fits that
-  policy; a vendor script does not.
-- **Caching.** Planned: a 30-second shared cache and an entity tag from the
-  workspace's `contentVersion` (US-016). Public API responses already send
+- **Documents.** `/shop`, `/p`, `/cart` and `/brand.css` are storefront paths
+  (`core/domain/surface-path.ts`). While `BUILTIN_STOREFRONT` is `disabled`, the
+  default (`apps/server/src/env.ts`), or the workspace's storefront setting is
+  `external`, they answer `404` with `Cache-Control: no-store`
+  (`core/server/usecases/surface-document.ts`,
+  `apps/server/src/surface-document-guard.ts`). With the variable `enabled` and
+  the setting `builtin`, a Storefront host gets the shell with an empty
+  catalogue, the storefront not-found page, which `/p/*` and `/cart` answer too,
+  and `/brand.css` (`apps/server/src/storefront-pages.ts`, asserted in
+  `apps/server/src/app.test.ts`). These pages carry no script. Planned: the
+  products in the catalogue, the product page, the cart and a sales-link page
+  rendered by the server (FR-24), readable without scripts, with one small
+  first-party script for the cart, variant choice and live stock (FR-26).
+- **Content security policy.** Storefront documents carry their own policy: the
+  page's own origin, a per-response nonce for scripts and styles, and no
+  third-party source (`storefrontDocumentPolicy` in `apps/server/src/app.ts`;
+  FR-23, D9). A request from the page to its own origin fits that policy; a
+  vendor script does not.
+- **Caching.** The pages answer with `Cache-Control: no-store`; only `/brand.css`
+  may be cached, for 30 seconds (`apps/server/src/storefront-pages.ts`). Planned
+  for the pages: a 30-second shared cache and an entity tag from the workspace's
+  `contentVersion` (US-016). Public API responses already send
   `Vary: Host` plus the tenant header (`publicHeaders` in
   `apps/server/src/public-app.ts`). A page in a shared cache is the same for
   every visitor, so the server cannot decide anything per visitor in it,

@@ -85,9 +85,6 @@ const classifiedOwner = (pathname: string | null): SurfacePathOwner => {
 export const surfacePathOwner = (path: string, storedRedirect = false): SurfacePathOwner =>
   storedRedirect ? 'shared' : classifiedOwner(surfaceClassificationPath(splitPath(path).pathname));
 
-export const storefrontModeDecides = (path: string): boolean =>
-  ['root', 'storefront', 'offer'].includes(surfacePathOwner(path));
-
 export const storefrontCataloguePath = (surfaces: readonly SurfaceKey[]): '/' | '/shop' =>
   surfaces.includes('member') ? '/shop' : '/';
 
@@ -133,4 +130,9 @@ export const decideSurfacePath = (input: {
   if (pathname?.startsWith(STOREFRONT_IMAGE_ROOT)) return storefront('image');
   if (pathname !== '/shop') return storefront('storefront');
   return surfaces.includes('member') ? storefront('catalogue') : redirect('storefront', `/${query}`);
+};
+
+export const storefrontModeDecides = (path: string, surfaces: readonly SurfaceKey[]): boolean => {
+  const decisionWith = (storefrontMode: EffectiveStorefrontMode) => JSON.stringify(decideSurfacePath({ path, surfaces, storefrontMode }));
+  return decisionWith('builtin') !== decisionWith('off');
 };

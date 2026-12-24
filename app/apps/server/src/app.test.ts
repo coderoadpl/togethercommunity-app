@@ -5916,6 +5916,37 @@ describe('server edge security baseline', () => {
     expect(upsert).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a JSON object', 'application/json', '{"metadata":{}}', 'Content-Type must be multipart/form-data'],
+    ['an empty JSON body', 'application/json', '', 'Content-Type must be multipart/form-data'],
+    ['a bare CSV', 'text/csv', 'email\nmember@example.test\n', 'Content-Type must be multipart/form-data'],
+    ['bytes without a content type', null, new TextEncoder().encode('email'), 'Content-Type must be multipart/form-data'],
+    ['an empty content type', '', new TextEncoder().encode('email'), 'Content-Type must be multipart/form-data'],
+    ['no body and no content type', null, null, 'Content-Type must be multipart/form-data'],
+    ['multipart/mixed', 'multipart/mixed; boundary=part', '--part--\r\n', 'Content-Type must be multipart/form-data'],
+    ['a multipart form without a boundary', 'multipart/form-data', '--part--\r\n', 'Malformed multipart form'],
+    ['a multipart form cut off before its end', 'multipart/form-data; boundary=part', '--part\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n{}', 'Malformed multipart form'],
+    ['an empty multipart form', 'multipart/form-data; boundary=part', '', 'Malformed multipart form'],
+  ])('refuses a contact import upload of %s as invalid once the caller is signed in', async (_name, contentType, body, message) => {
+    const upload = (app: ReturnType<typeof buildApp>) => app.request(API_PATHS.marketingContactImportUpload, {
+      method: 'POST',
+      headers: {
+        host: 'acme.localhost:48730',
+        cookie: 'session=upload-session',
+        origin: 'http://acme.localhost:48730',
+        ...(contentType === null ? {} : { 'content-type': contentType }),
+      },
+      body,
+    });
+
+    expect((await upload(buildApp(deps({ getAuthenticatedUser: async () => null })))).status).toBe(401);
+    for (const scope of ['owner', 'staff', 'member'] as const) {
+      const response = await upload(scopedApp(scope));
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ ok: false, error: { code: 'validation', message } });
+    }
+  });
+
   it.each(['application/json', 'application/json; charset=utf-8'])(
     'permits owner secret mutations with %s', async (contentType) => {
       const base = deps();

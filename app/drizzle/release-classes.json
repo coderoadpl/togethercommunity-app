@@ -761,5 +761,8 @@
   },
   "0215_studio_reachability.sql": {
     "class": "additive-safe"
+  },
+  "0216_free_checkout_fulfilments.sql": {
+    "class": "alone"
   }
 }

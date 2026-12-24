@@ -8,6 +8,9 @@ import type { ShippingSourceChoice } from '../domain/workspace-shipping-source.j
 import type { FurgonetkaSourceChoice } from '../domain/workspace-furgonetka-source.js';
 
 import type {
+  FreeCheckoutEvent,
+  FreeCheckoutFulfilment,
+  FreeCheckoutFulfilmentStatus,
   OrganizationStripeEndpoint,
   PaymentSourceChoice,
   PurchaseSmokeReceipt,
@@ -1884,6 +1887,34 @@ export interface OrderRefundJobRepository {
   noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderRefundJob | null>;
 }
 
+export interface ClaimedFreeCheckoutFulfilment {
+  intent: FreeCheckoutFulfilment;
+  lease: { lockedAt: string };
+}
+
+export interface DueFreeCheckoutFulfilment extends ClaimedFreeCheckoutFulfilment {
+  attemptsSpent: boolean;
+}
+
+export interface FreeCheckoutFulfilmentRepository {
+  open(tenantId: string, input: { event: FreeCheckoutEvent; now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
+  claimDue(input: { now: string; leaseMs: number }): Promise<DueFreeCheckoutFulfilment | null>;
+  countDue(input: { now: string }): Promise<number>;
+  lockStatus(tenantId: string, eventId: string): Promise<FreeCheckoutFulfilmentStatus | null>;
+  settle(
+    tenantId: string,
+    eventId: string,
+    lease: ClaimedFreeCheckoutFulfilment['lease'],
+    update: { status: Exclude<FreeCheckoutFulfilmentStatus, 'failed'>; nextAttemptAt: string | null; lastError: string | null; now: string },
+  ): Promise<boolean>;
+  close(
+    tenantId: string,
+    eventId: string,
+    lease: ClaimedFreeCheckoutFulfilment['lease'],
+    input: { lastError: string; now: string },
+  ): Promise<Exclude<FreeCheckoutFulfilmentStatus, 'pending'> | null>;
+}
+
 export interface RefundJobQueue {
   claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedRefundJob | null>;
   countDue(input: { now: string }): Promise<number>;
@@ -2614,6 +2645,7 @@ export interface PaymentTransactionPort {
       purchaseSmoke?: PurchaseSmokeEventRepository;
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
+      freeCheckoutFulfilments: Pick<FreeCheckoutFulfilmentRepository, 'lockStatus'>;
     }) => Promise<Result<T, AppError>>,
     tenantId?: string,
   ): Promise<Result<T, AppError>>;

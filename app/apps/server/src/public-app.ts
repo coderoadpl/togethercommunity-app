@@ -68,6 +68,7 @@ import {
   validation,
   type AppError,
   type EmailBranding,
+  type FreeCheckoutEvent,
   type Identity,
   type Language,
   type Member,
@@ -79,7 +80,7 @@ import {
   submitSurvey,
   listLessonEditions,
   checkoutPaymentSource,
-  cleanUpFailedCheckout,
+  fulfilFreeCheckout,
   fulfillStripeWebhook,
   routeWorkspaceStripeWebhook,
   getPaymentConfig,
@@ -117,7 +118,6 @@ import {
   validateTermsConsent,
   buildCheckoutConsentCapture,
   resolveCheckoutInvoiceRequest,
-  type PaymentWebhookEvent,
   type ResolvedTenant
 } from '#core/server/index.js';
 
@@ -972,7 +972,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       session.value.free
     ) {
       const objectId = `free_${checkoutConsentCaptureId}`;
-      const event: PaymentWebhookEvent = {
+      const event: FreeCheckoutEvent = {
         id: `event_${objectId}`,
         type: 'checkout.session.completed',
         objectId,
@@ -998,28 +998,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
           },
         },
       };
-      const tenantId = tenant.value.tenant.id;
-      const { checkoutSnapshotId } = session.value;
-      const releaseHold = () => cleanUpFailedCheckout(
-        checkoutSnapshotId === undefined ? [] : [() => deps.stock.release(tenantId, { checkoutSnapshotId, reason: 'checkout_failed', now: deps.clock.nowIso() })],
-        deps.logger,
-      );
-      let fulfilled: Awaited<ReturnType<typeof fulfillStripeWebhook>>;
-      try {
-        fulfilled = await fulfillStripeWebhook(
-          tenant.value.tenant,
-          event,
+      const fulfilled = await fulfilFreeCheckout(tenant.value.tenant, event, {
+        ...deps,
+        fulfil: (fulfilTenant, fulfilEvent) => fulfillStripeWebhook(
+          fulfilTenant,
+          fulfilEvent,
           { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks },
           'simulated',
-        );
-      } catch (cause) {
-        await releaseHold();
-        throw cause;
-      }
-      if (!fulfilled.ok) {
-        await releaseHold();
-        return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
-      }
+        ),
+      });
+      if (!fulfilled.ok) return respondPublic(fulfilled);
       if (session.value.url === undefined) return respondPublic(err(internal()));
       return respondPublic(ok({ ...session.value, url: `${session.value.url}&session_id=${encodeURIComponent(objectId)}` }));
     }

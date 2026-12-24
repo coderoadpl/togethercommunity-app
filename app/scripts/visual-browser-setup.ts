@@ -67,24 +67,114 @@ export const waitForPaint = async (page: Pick<Page, 'evaluate'> | Pick<Frame, 'e
   }));
 };
 
-const settleChildFrame = async (page: Page, frame: Frame): Promise<void> => {
-  if (frame === page.mainFrame() || frame.isDetached() || !/^https?:/u.test(frame.url())) return;
+const capturedFramePaintLimitMs = 20_000;
+const uncapturedFramePaintCapMs = 2_000;
+
+interface FrameElement {
+  boundingBox: () => Promise<{ y: number; height: number } | null>;
+  evaluate: (measure: (element: Element) => Promise<boolean>) => Promise<boolean>;
+  dispose: () => Promise<void>;
+}
+interface CaptureFrame extends Pick<Frame, 'evaluate' | 'isDetached' | 'url'> {
+  parentFrame: () => CaptureFrame | null;
+  frameElement: () => Promise<FrameElement>;
+  waitForLoadState: (state: 'load', options: { timeout: number }) => Promise<void>;
+}
+interface FramedPage extends Pick<Page, 'evaluate'> {
+  frames: () => CaptureFrame[];
+}
+export interface ChildFrameSettling {
+  fullPage: boolean;
+  onUnconfirmedFramePaint: (url: string) => void;
+}
+
+const withFrameElement = async <T>(frame: CaptureFrame, use: (element: FrameElement) => Promise<T>): Promise<T> => {
+  const element = await frame.frameElement();
   try {
-    await frame.waitForLoadState('load', { timeout: 20000 });
-  } catch (error) {
-    if (frame.isDetached()) return;
-    throw error;
+    return await use(element);
+  } finally {
+    await element.dispose();
   }
-  let paintCap: ReturnType<typeof setTimeout> | undefined;
-  // Chrome stops animation frames in a hidden or off-screen cross-origin frame, so its paint can never be confirmed.
-  await Promise.race([
-    waitForPaint(frame).catch(() => undefined),
-    new Promise<void>((resolve) => {
-      paintCap = setTimeout(resolve, 2000);
-    }),
-  ]);
-  clearTimeout(paintCap);
 };
+
+const isInViewport = async (frame: CaptureFrame): Promise<boolean> => {
+  const parent = frame.parentFrame();
+  if (parent === null) return true;
+  // An off-screen cross-origin parent never delivers intersection callbacks, so the parent has to be checked first.
+  if (!await isInViewport(parent)) return false;
+  return withFrameElement(frame, (element) => element.evaluate((target) => new Promise<boolean>((resolve) => {
+    const observer = new IntersectionObserver((entries) => {
+      observer.disconnect();
+      resolve(target.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        && entries.some(({ intersectionRect }) => intersectionRect.width > 0 && intersectionRect.height > 0));
+    });
+    observer.observe(target);
+  })));
+};
+
+const withFrameScrolledIntoDocumentView = async (page: FramedPage, frame: CaptureFrame, settle: () => Promise<void>): Promise<void> => {
+  const box = await withFrameElement(frame, (element) => element.boundingBox());
+  const previousScroll = box === null ? null : await page.evaluate(({ y, height }) => {
+    if (y + height > 0 && y < window.innerHeight) return null;
+    const { scrollX: left, scrollY: top } = window;
+    window.scrollTo({ left, top: top + y, behavior: 'instant' });
+    return { left, top };
+  }, { y: box.y, height: box.height });
+  try {
+    await settle();
+  } finally {
+    if (previousScroll !== null) await page.evaluate(({ left, top }) => { window.scrollTo({ left, top, behavior: 'instant' }); }, previousScroll);
+  }
+};
+
+const paintsWithin = async (frame: CaptureFrame, limitMs: number): Promise<boolean> => {
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      waitForPaint(frame).then(() => true),
+      new Promise<boolean>((resolve) => {
+        limit = setTimeout(() => resolve(false), limitMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(limit);
+  }
+};
+
+const requireFramePaint = async (frame: CaptureFrame): Promise<void> => {
+  const painted = await paintsWithin(frame, capturedFramePaintLimitMs).catch((error: unknown) => {
+    throw new Error(`Child frame in the capture could not confirm its paint: ${frame.url()}: ${String(error)}`);
+  });
+  if (!painted) throw new Error(`Child frame in the capture did not paint within ${capturedFramePaintLimitMs} ms: ${frame.url()}`);
+};
+
+const forEachDocumentFrame = async (page: FramedPage, settle: (frame: CaptureFrame) => Promise<void>): Promise<void> => {
+  for (const frame of page.frames()) {
+    if (frame.parentFrame() === null || frame.isDetached() || !/^https?:/u.test(frame.url())) continue;
+    try {
+      await settle(frame);
+    } catch (error) {
+      if (!frame.isDetached()) throw error;
+    }
+  }
+};
+
+const settleFramePaint = async (frame: CaptureFrame, onUnconfirmedFramePaint: (url: string) => void): Promise<void> => {
+  if (await isInViewport(frame)) return requireFramePaint(frame);
+  // Chrome stops animation frames in a hidden or off-screen cross-origin frame, so its paint can never be confirmed.
+  if (!await paintsWithin(frame, uncapturedFramePaintCapMs).catch(() => true)) onUnconfirmedFramePaint(frame.url());
+};
+
+export const settleChildFrames = (page: FramedPage, { fullPage, onUnconfirmedFramePaint }: ChildFrameSettling): Promise<void> =>
+  forEachDocumentFrame(page, async (frame) => {
+    await frame.waitForLoadState('load', { timeout: 20000 });
+    const settle = () => settleFramePaint(frame, onUnconfirmedFramePaint);
+    await (fullPage ? withFrameScrolledIntoDocumentView(page, frame, settle) : settle());
+  });
+
+export const waitForVisibleFramePaints = (page: FramedPage): Promise<void> => forEachDocumentFrame(page, async (frame) => {
+  if (await isInViewport(frame)) await requireFramePaint(frame);
+});
 
 // A full-page shot can composite tiles Chrome last rasterised off-screen; bringing the whole document on-screen first lets it rasterise them as visible content.
 export const rasterizeFullDocument = async (page: Page): Promise<void> => {
@@ -101,7 +191,10 @@ export const rasterizeFullDocument = async (page: Page): Promise<void> => {
   await waitForPaint(page);
 };
 
-export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise<void> => {
+export const settlePage = async (
+  page: Page,
+  { waitForNetworkIdle, ...childFrames }: ChildFrameSettling & { waitForNetworkIdle: boolean },
+): Promise<void> => {
   if (waitForNetworkIdle) {
     const tracker = networkIdleTrackers.get(page);
     if (!tracker) throw new Error('Capture page has no network-idle tracker');
@@ -127,7 +220,7 @@ export const settlePage = async (page: Page, waitForNetworkIdle = true): Promise
       }
     `,
   });
-  for (const frame of page.frames()) await settleChildFrame(page, frame);
+  await settleChildFrames(page, childFrames);
   await waitForPaint(page);
 };
 

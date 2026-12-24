@@ -104,10 +104,17 @@ story must finish its fixture calls and queries before capture; fonts and
 image decoding also settle, every attached child frame showing an `http` or
 `https` document finishes loading within 20 seconds or fails the capture (a
 frame that detaches during the wait is skipped, and nothing is retried), then a
-paint is requested in it and awaited for at most two seconds without failing
-the capture (Chrome does not run animation frames in a hidden cross-origin
-frame, so a paint cannot always be confirmed), and
-data grids finish sizing their content to their measured rows before screenshots.
+paint is requested in it. A frame that will appear in the capture has 20 seconds
+to confirm that paint, or the capture fails with an error that names the frame's
+URL. A frame counts as appearing when it is rendered, not hidden by visibility
+or opacity, and part of it lies inside the viewport without being clipped away;
+a full-page capture first scrolls the document to a frame outside the viewport
+and scrolls back afterwards. Any other frame is awaited for at most two seconds
+without failing the capture, because Chrome does not run animation frames in a
+hidden or off-screen cross-origin frame. After a screen's own settle step the
+frames then inside the viewport must confirm a paint again under the same
+20-second limit. Data grids also finish sizing their content to their measured
+rows before screenshots.
 Before a full-page Storybook capture, after those waits and after the screen's
 own settle step, the page is scrolled from the top down one visible height at a
 time to the bottom with a paint wait at each stop, then returned to its previous
@@ -217,6 +224,11 @@ nothing to upload. A capture whose readiness wait fails or whose screenshot is
 at or below its size floor records the reason in the `failure` field of its
 measurement, with the queries still fetching when there are any; a capture
 without such a failure has no `failure` field.
+When the screenshot itself fails, the run stops with an error that names the
+capture and includes any earlier failure of its readiness wait.
+Each measurement lists in `unconfirmedFramePaints` the URLs of the child frames
+whose two-second paint wait expired; the list is empty when none did.
+`visual:app` logs such a frame instead.
 Each capture log names the condition that failed the gate: `missing fixture
 calls: [...]` for calls the story made that its fixture does not hold, `fixture
 expectation issues: [...]` for the opposite problem (an unexercised expectation,

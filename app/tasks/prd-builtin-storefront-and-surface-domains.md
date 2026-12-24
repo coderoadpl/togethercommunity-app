@@ -449,7 +449,9 @@ availability before I add it to the cart.
       cannot be added.
 - [ ] The quantity control respects `maxQuantity` and available stock.
 - [ ] "Buy now" opens `<Checkout origin>/checkout/<product>` with the chosen variant and
-      a `return` address of this product page.
+      a `return` address of this product page. A quantity of two or more hands off
+      through `/checkout/cart/pay` with `lines` and the same `return`, because the
+      single-product checkout sells one unit.
 - [ ] A sold-out product shows a "Sold out" label and no purchase control.
 - [ ] An unknown slug answers `404` with the storefront's not-found page.
 - [ ] The project's own checks pass.

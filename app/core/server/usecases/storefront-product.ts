@@ -1,0 +1,44 @@
+import { err, internal, notFound, ok, type AppError, type ProductImage, type Result, type Tenant } from '#core/domain/index.js';
+import {
+  storefrontDeliverySourceSchema,
+  storefrontGallery,
+  storefrontProduct,
+  storefrontProductSourceSchema,
+  type StorefrontProduct,
+} from '#core/domain/storefront-product.js';
+
+import { sanitizeCommunityHtml } from '../post-content.js';
+import { getPublicOffer } from './public-offer.js';
+import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
+
+const offerOf = (tenant: Tenant, productRef: string, deps: StorefrontCatalogueDeps) => {
+  const { courses, lessons, products, prices, tenants, stock } = deps;
+  return getPublicOffer(tenant, { courses, lessons, products, prices, tenants, stock }, productRef);
+};
+
+export const getStorefrontGallery = async (
+  tenant: Tenant,
+  productId: string,
+  deps: StorefrontCatalogueDeps,
+): Promise<Result<ProductImage[], AppError>> => {
+  const offer = await offerOf(tenant, productId, deps);
+  if (!offer.ok) return offer;
+  const product = offer.value.products.find((candidate) => candidate.id === productId);
+  return ok(product === undefined ? [] : storefrontGallery(product));
+};
+
+export const getStorefrontProduct = async (
+  tenant: Tenant,
+  slug: string,
+  deps: StorefrontCatalogueDeps,
+): Promise<Result<StorefrontProduct, AppError>> => {
+  const offer = await offerOf(tenant, slug, deps);
+  if (!offer.ok) return offer;
+  const offered = offer.value.products.find((product) => product.slug === slug);
+  if (offered === undefined) return err(notFound('Product not found'));
+  const product = storefrontProductSourceSchema.safeParse(offered);
+  const rates = storefrontDeliverySourceSchema.safeParse(offer.value.shippingRates);
+  return product.success && rates.success
+    ? ok(storefrontProduct(product.data, rates.data, sanitizeCommunityHtml(product.data.description)))
+    : err(internal('Public offer does not match the storefront product page'));
+};

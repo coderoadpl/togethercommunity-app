@@ -14,6 +14,7 @@ export interface StorefrontDocumentRequest {
   url: URL;
   host: string;
   nonce: string;
+  storefrontOrigin: string;
   checkoutOrigin: string;
   memberOrigin: string;
 }
@@ -38,6 +39,7 @@ export const surfaceDocumentResponse = async (
       url,
       host: c.req.header('host') ?? url.host,
       nonce: c.get('secureHeadersNonce') ?? '',
+      storefrontOrigin: answer.storefrontOrigin,
       checkoutOrigin: answer.checkoutOrigin,
       memberOrigin: answer.memberOrigin,
     });

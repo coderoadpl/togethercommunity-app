@@ -22,6 +22,7 @@ const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
 });
 const product = (overrides: Partial<StorefrontCatalogueProduct> = {}): StorefrontCatalogueProduct => ({
   id: 'poster',
+  slug: 'poster',
   title: 'Poster',
   coverUrl: null,
   price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
@@ -129,7 +130,7 @@ describe('storefront pages', () => {
     });
 
     expect(html).not.toMatch(/<script|<img src=x|"onclick=/iu);
-    expect(html).toContain('&lt;/h2&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;onclick=&quot;x</h2>');
+    expect(html).toContain('&lt;/h2&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;onclick=&quot;x</a></h2>');
     expect([...html.matchAll(/<img\b/gu)]).toHaveLength(1);
     expect(empty).not.toMatch(/<script/iu);
   });
@@ -195,6 +196,10 @@ describe('storefront pages', () => {
     ['pl', 'available', storefrontCopyPl.stockAvailable], ['pl', 'low', storefrontCopyPl.stockLow], ['pl', 'sold_out', storefrontCopyPl.stockSoldOut],
   ] as const)('labels the stock state in %s: %s', (language, stock, label) => {
     expect(catalogueHtml(cataloguePage(product({ stock })), language)).toContain(`<span class="stock">${label}</span>`);
+  });
+
+  it('links a product to its own page', () => {
+    expect(catalogueHtml(cataloguePage(product({ slug: 'poster/"a3"' })))).toContain('<h2 class="product-title"><a href="/p/poster%2F%22a3%22">Poster</a></h2>');
   });
 
   it('offers no search, filter or sorting control', () => {

@@ -376,16 +376,28 @@ listing that fails and a check that finds the invoice are not counted. A check
 without a match adds one, and if the count is then three or more, it closes the
 session and queues the invoice again. If closing fails, the next check without a
 match tries again. The count is kept when `poll` returns the invoice to
-`submitting` on a retryable status, because that is still the same submission.
+`submitting` on a retryable status, because that is still the same submission:
+having been found once brings the limit no closer.
 
 The `submitting` checkpoint that starts a submission adds one to `attempt` and
 sets `correlationChecks` to zero in the same version-conditional write. Every
 submission therefore needs three checks without a match before the invoice is
 queued again on that ground, and a refused checkpoint changes neither value. A
 check that finds the invoice with a retryable status queues it again without
-waiting for that limit. The delay after a check without a match doubles with each
-such check and also with each earlier submission, up to the longest retry delay,
-so a new submission does not restart the delays from the shortest one.
+waiting for that limit.
+
+The delay after a check without a match doubles with each such check and also
+with each earlier submission, up to the longest retry delay, so a new submission
+does not restart the delays from the shortest one. The exception is a check that
+reaches the limit but fails to close the session: that delay does not depend on
+the count, only on `attempt`, doubling with each earlier submission up to the
+same longest delay, and it is longer if KSeF asks for a longer wait.
+
+A submission that was started or checked by a worker version without these rules
+keeps the count stored then. That count can include checks of earlier
+submissions and checks that found the invoice, so the invoice can be queued again
+after fewer than three checks without a match, and the delays can be longer. The
+next submission that a current worker starts begins at zero.
 
 ## Data conventions
 

@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { blockingSleep, pinnedBaseImages, registryWaiter, type RegistryWaitOptions } from './base-image-registry.js';
 import { readImageArchive } from './image-archive.js';
 import { assertBackupBuilderCertificatePolicy, assertBackupRootfs, backupPrograms, inspectedBackupImageId } from './image-policy.js';
 
@@ -60,7 +61,12 @@ function containerProbe(run: CommandRunner, imageId: string, entrypoint: string,
   }
 }
 
-export function checkBackupImage(run: CommandRunner, app: string, dockerfile: string): string {
+const defaultRegistryWaits: RegistryWaitOptions = {
+  sleep: blockingSleep,
+  log: (line) => process.stderr.write(`${line}\n`),
+};
+
+export function checkBackupImage(run: CommandRunner, app: string, dockerfile: string, registryWaits = defaultRegistryWaits): string {
   const source = readFileSync(dockerfile, 'utf8');
   const allowlist = readFileSync(join(app, 'backup-image-libraries.tsv'), 'utf8');
   const temporary = mkdtempSync(join(tmpdir(), 'backup-image-ci-'));
@@ -71,10 +77,13 @@ export function checkBackupImage(run: CommandRunner, app: string, dockerfile: st
     assertBackupBuilderCertificatePolicy(source);
     checked(run, ['version'], 30_000);
     checked(run, ['buildx', 'version'], 30_000);
+    const waitForRegistry = registryWaiter(pinnedBaseImages(source), registryWaits);
     const build = ['buildx', 'build', '--file', dockerfile, '--platform', 'linux/amd64', '--progress', 'plain'];
-    imageTag = `backup-image-ci:${randomUUID()}`;
-    checked(run, [...build, '--load', '--tag', imageTag, app], 20 * 60_000);
-    const inspect: unknown = JSON.parse(checked(run, ['image', 'inspect', imageTag], 30_000));
+    const tag = `backup-image-ci:${randomUUID()}`;
+    imageTag = tag;
+    const loaded = waitForRegistry('image build', () => run([...build, '--load', '--tag', tag, app], 20 * 60_000));
+    if (loaded.status !== 0) throw new Error(`Docker buildx failed: ${diagnostics(loaded)}`);
+    const inspect: unknown = JSON.parse(checked(run, ['image', 'inspect', tag], 30_000));
     const imageId = inspectedBackupImageId(inspect);
     container = checked(run, ['create', '--network', 'none', imageId], 30_000).trim();
     if (!/^[a-f0-9]{64}$/u.test(container)) throw new Error('Docker did not return a valid container ID');
@@ -102,7 +111,7 @@ export function checkBackupImage(run: CommandRunner, app: string, dockerfile: st
       filter: (path) => !['node_modules', '.git', '.env', 'dist', 'coverage', 'storybook-static', 'test-results'].includes(path.slice(app.length + 1).split('/')[0] ?? ''),
     });
     writeFileSync(join(mutant, 'backup-image-libraries.tsv'), withoutReadline(allowlist));
-    const rejection = run([...build, '--target', 'runtime-files', mutant], 5 * 60_000);
+    const rejection = waitForRegistry('negative build', () => run([...build, '--target', 'runtime-files', mutant], 5 * 60_000));
     assertExpectedLibraryRejection(rejection);
     summary.push(`Negative build: expected rejection at runtime-files library guard (exit ${String(rejection.status)})`);
     return summary.join('\n');

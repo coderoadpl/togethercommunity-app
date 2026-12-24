@@ -8,6 +8,7 @@ import type { PublicNavigation } from '#core/domain/index.js';
 import { actions } from '../../api.js';
 import { StatusView } from '../../components/layout/index.js';
 import { localizeError, useTranslations } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { EmberCtaLink, PostBody, QuietNotice } from '../../theme.js';
 import { anonCrumbs } from './anon-crumbs.js';
 import { MemberSurface } from './MemberSurface.js';
@@ -36,6 +37,7 @@ const LockedSpaceAccess = ({ locked }: { locked: LockedSpace }) => {
   const t = useTranslations();
   const priceFor = usePublicOfferPrice();
   const productId = locked.productIds[0];
+  const unlock = useCheckoutLink()(productId);
   const product = locked.products?.find((candidate) => candidate.id === productId) ?? locked.products?.[0];
   const price = priceFor(productId);
   return (
@@ -62,11 +64,11 @@ const LockedSpaceAccess = ({ locked }: { locked: LockedSpace }) => {
             {price}
           </Typography>
         )}
-        {productId === undefined ? null : (
+        {unlock === null ? null : (
           <Box>
             <EmberCtaLink
               component={Link}
-              to={`/checkout/${encodeURIComponent(productId)}`}
+              to={unlock}
               variant="contained"
               data-testid="anon-space-unlock"
             >

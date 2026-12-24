@@ -288,7 +288,7 @@ describe('storefront head tags', () => {
       slug: '"></script>', title: hostile, description: hostile, imagePath: '/cover.png?"><script>', stock: 'available',
       price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
     }, storefront), { name: hostile }, '"><script>');
-    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script>/gisu)];
+    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script\b[^>]*>/gisu)];
 
     expect(html.match(/<script/giu)).toHaveLength(1);
     expect(html.match(/<\/script/giu)).toHaveLength(1);

@@ -7,7 +7,6 @@ import { err, integrationNotConfigured, ok, salesLinkSchema, tenantSettingsSchem
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
 import { storefrontDeliverySourceSchema, storefrontProductSourceSchema } from '#core/domain/storefront-product.js';
 import { storefrontSalesLinkSourceSchema } from '#core/domain/storefront-sales-link.js';
-import type { StorefrontImageDeps } from '#core/server/index.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
 import { createObjectStorageFake, fakeStorageSecrets, type FakeObjectStorage } from '#core/server/testing/object-storage-fake.js';
 

@@ -152,9 +152,10 @@ at all.
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
   a failed enqueue rolls back the whole transition. The buyer e-mail goes to the
-  member address read after the tenant erasure lock. If that member is deleted,
-  or the order has none (every stored order has one), it goes to the address
-  passed in. For a deleted member the outbox row is marked redacted as it is
+  member address, read `FOR SHARE` after the tenant erasure lock and before the
+  order lock, so the read waits for an open change of the address, also one
+  confirmed in another workspace. If that member is deleted, it goes to the
+  address passed in. For a deleted member the outbox row is marked redacted as it is
   queued, and the next claim cancels it without sending, unless the address is
   the workspace support address.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
@@ -238,7 +239,11 @@ at all.
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent. `markFailed` writes only a row that is
   still `sending` at the attempt count of its claim; a late failure from a
-  worker whose lease was recovered writes no state and no event.
+  worker whose lease was recovered writes no state and no event. Every lease
+  recovery in `claimBatch` raises the attempt count by one, also above the
+  attempt limit of the calling process; the limit decides only whether the row
+  becomes `queued` or `failed`. Two claims of one row therefore never share an
+  attempt count, even when processes run with different limits.
 - Operator retry of uncertain campaign messages:
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
@@ -494,6 +499,17 @@ then the account row. The confirmation locks all of those member rows in
 `tenant_id, id` order before the account row, the same member-row-then-account-row
 order erasure uses, so the two can wait on a row lock but never in opposite
 orders.
+
+An order shipment with a buyer e-mail takes the tenant lock, then its member
+row `FOR SHARE`, then the order row `FOR UPDATE`. It reads the order's member
+without a lock first and refuses with `fulfilment_conflict` if the locked order
+names another member. The member row comes before the order row because a
+delivery correction (`OrderDeliveryRepository.correctDelivery`) locks the
+member row and then the order row and does not take the tenant lock. The account
+e-mail change locks member rows and the account row but no order row. The staff
+e-mail change and member erasure hold the tenant lock of the same workspace, so
+they never run beside the shipment. None of these can wait on the shipment in
+the opposite order.
 
 The trade-off is serialization: within one tenant, these transactions run one
 at a time, so a long campaign batch, payment or erasure delays the others for

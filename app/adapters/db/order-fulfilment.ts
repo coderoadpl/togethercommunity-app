@@ -11,15 +11,26 @@ import { normalizeOrderDates } from './order-dates.js';
 import { createOrderRepository } from './repositories.js';
 import { orderShipmentTrackingEvents, orderShipments } from './shipx-schema.js';
 
+const lockShipmentRecipient = async (tx: Db, tenantId: string, orderId: string) => {
+  await lockEmailEventErasure(tx, tenantId);
+  const [owner] = await tx.select({ memberId: orders.memberId }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
+  if (owner === undefined) return null;
+  // A delivery correction locks the member before the order without the erasure lock, so the opposite order here would deadlock with it.
+  const [member] = await tx.select({ email: members.email }).from(members)
+    .where(and(eq(members.tenantId, tenantId), eq(members.id, owner.memberId), isNull(members.deletedAt))).for('share');
+  return { memberId: owner.memberId, email: member?.email ?? null };
+};
+
 export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentRepository => {
   const details = createOrderRepository(db);
   return {
     ship: async (tenantId, input) => {
       let rejected: Result<never, AppError> | null = null;
       const result = await db.transaction(async (tx) => {
-        if (input.email !== null) await lockEmailEventErasure(tx, tenantId);
+        const recipient = input.email === null ? null : await lockShipmentRecipient(tx, tenantId, input.orderId);
         const [row] = await tx.select().from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
         if (row === undefined) return err(notFound('Order was not found'));
+        if (recipient !== null && row.memberId !== recipient.memberId) return err(appError('fulfilment_conflict', 'The order was assigned to another member.'));
         const lockedOrder = orderSchema.parse(normalizeOrderDates(row));
         const allowed = orderShipmentAllowed(lockedOrder);
         if (!allowed.ok) return allowed;
@@ -61,11 +72,9 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
           occurredAt: input.shipment.shippedAt,
         });
         if (input.email !== null && lockedOrder.shipping != null) {
-          const [member] = lockedOrder.memberId === null ? [] : await tx.select({ email: members.email }).from(members)
-            .where(and(eq(members.tenantId, tenantId), eq(members.id, lockedOrder.memberId), isNull(members.deletedAt)));
           const queued = await createEmailOutboxRepository(tx).enqueue({
             ...input.email,
-            to: member?.email ?? input.email.to,
+            to: recipient?.email ?? input.email.to,
             owner: { memberId: lockedOrder.memberId, contactId: await contactForMember(tx, tenantId, lockedOrder.memberId) },
             payload: { ...input.email.payload, shipment: { ...input.email.payload.shipment, delivery: orderDeliveryDetails(lockedOrder.shipping) } },
             tenantId,

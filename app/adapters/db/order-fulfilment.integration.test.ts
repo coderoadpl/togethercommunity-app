@@ -8,10 +8,11 @@ import { createAccountEmailChangeRepository } from './account-email-change.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
+import { createOrderDeliveryRepository } from './order-delivery.js';
 import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createMemberErasureRepository, createMemberRepository, createOrderRepository, createTenantRepository } from './repositories.js';
-import { emailOutbox, members, orderFulfilmentEvents, orderShipments, orders, products, tenantAdmins, tenants, user } from './schema.js';
+import { emailOutbox, members, orderFulfilmentEvents, orderShipments, orders, products, session, tenantAdmins, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -228,19 +229,24 @@ describe('order fulfilment storage', () => {
     expect(await outboxFor([id])).toMatchObject([{ ownerMemberId: memberId, payload: { shipment: { delivery: { address: { line1: DELETED_MEMBER_DISPLAY } } } } }]);
   });
 
-  const buyerWithOrder = async (id: string) => {
+  const buyerWithOrder = async (id: string, confirmedIn: 'workspace' | 'other' = 'workspace') => {
     const { db } = database;
     const oldEmail = `${id}@example.test`;
     const newEmail = `${id}.new@example.test`;
     await db.insert(user).values([{ id, email: oldEmail, name: 'Buyer' }, { id: `${id}-other`, email: `${id}.other@example.test`, name: 'Buyer' }]);
-    await db.insert(members).values({ id, tenantId: 'workspace', userId: id, email: oldEmail, createdAt: now });
+    const memberIds = { workspace: id, other: `${id}-elsewhere` };
+    await db.insert(members).values([
+      { id: memberIds.workspace, tenantId: 'workspace', userId: id, email: oldEmail, createdAt: now },
+      { id: memberIds.other, tenantId: 'other', userId: id, email: oldEmail, createdAt: now },
+    ]);
+    await db.insert(session).values({ id, token: id, userId: id, expiresAt: new Date('2026-11-06T09:00:00.000Z') });
     await createOrderRepository(db).create('workspace', { ...order(id), memberId: id });
     const accounts = createAccountEmailChangeRepository(db);
     const tokenHash = Buffer.from(id).toString('hex').padEnd(64, '0');
-    await accounts.replacePending({ id, userId: id, tenantId: 'workspace', newEmail, language: 'en', tokenHash, createdAt: now, expiresAt: '2026-11-06T09:00:00.000Z' });
+    await accounts.replacePending({ id, userId: id, tenantId: confirmedIn, newEmail, language: 'en', tokenHash, createdAt: now, expiresAt: '2026-11-06T09:00:00.000Z' });
     const changeAccountEmail = async () => {
-      const changed = await accounts.apply({ tokenHash, tenantId: 'workspace', now, notice: () => ({
-        id: `${id}-notice`, tenantId: 'workspace', owner: { memberId: id, contactId: null }, to: oldEmail, now,
+      const changed = await accounts.apply({ tokenHash, tenantId: confirmedIn, now, notice: () => ({
+        id: `${id}-notice`, tenantId: confirmedIn, owner: { memberId: memberIds[confirmedIn], contactId: null }, to: oldEmail, now,
         payload: { kind: 'magic-link', language: 'en', tenantName: 'Workspace', url: 'https://example.test/account' },
       }) });
       expect(changed).toMatchObject({ status: 'changed', newEmail });
@@ -283,15 +289,15 @@ describe('order fulfilment storage', () => {
     expect(await shipmentRecipients(id)).toEqual([buyer.newEmail]);
   });
 
-  it('reads the notice address after waiting for an account e-mail change', async () => {
+  it.each(['workspace', 'other'] as const)('reads the notice address after waiting for an account e-mail change confirmed in: %s', async (confirmedIn) => {
     const { db } = database;
-    const id = 'address-raced';
-    const buyer = await buyerWithOrder(id);
+    const id = `address-raced-${confirmedIn}`;
+    const buyer = await buyerWithOrder(id, confirmedIn);
     const held = gate();
     const resume = gate();
     let holderPid = 0;
     const holder = db.transaction(async (tx) => {
-      await tx.select({ id: user.id }).from(user).where(eq(user.id, id)).for('update');
+      await tx.select({ id: session.id }).from(session).where(eq(session.id, id)).for('update');
       holderPid = await backendPid(tx);
       held.open();
       await resume.opened;
@@ -315,6 +321,42 @@ describe('order fulfilment storage', () => {
     await changed;
     expect(await shipped).toMatchObject({ ok: true });
     expect(await shipmentRecipients(id)).toEqual([buyer.newEmail]);
+  });
+
+  it('finishes a shipment with a notice and a delivery correction of the same order without a deadlock', async () => {
+    const { db } = database;
+    const id = 'shipped-while-corrected';
+    await createOrderRepository(db).create('workspace', order(id));
+    const held = gate();
+    const resume = gate();
+    let holderPid = 0;
+    const holder = db.transaction(async (tx) => {
+      await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, id)).for('update');
+      holderPid = await backendPid(tx);
+      held.open();
+      await resume.opened;
+    });
+    await Promise.race([held.opened, holder]);
+    const shipped = createOrderFulfilmentRepository(db).ship('workspace', {
+      orderId: id, eventId: id, shipment: shipment('first-staff', 'ADDRESS03'), email: email(id, 'ADDRESS03'),
+    });
+    const operations: Promise<unknown>[] = [holder, shipped];
+    const correct = async () => {
+      const shipPid = await waiterOf(holderPid);
+      const corrected = createOrderDeliveryRepository(db).correctDelivery('workspace', {
+        input: { orderId: id, expected: { recipientName: shipping.address.name }, recipientName: 'Corrected Buyer' },
+        pickupPoint: null, at: now, byUserId: 'first-staff', byEmail: 'first@example.org',
+      });
+      operations.push(corrected);
+      await waiterOf(shipPid);
+      return { corrected };
+    };
+    const { corrected } = await correct().finally(async () => {
+      resume.open();
+      await Promise.allSettled(operations);
+    });
+    expect(await shipped).toMatchObject({ ok: true });
+    expect(await corrected).toMatchObject({ ok: false, error: { code: 'delivery_correction_shipped' } });
   });
 });
 

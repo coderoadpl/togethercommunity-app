@@ -258,6 +258,15 @@ describe('durable marketing outbox', () => {
     });
     return { pid, release: async () => { release(); await done; } };
   };
+  const releasing = async <T>(lock: { release: () => Promise<void> }, run: (started: <P extends Promise<unknown>>(operation: P) => P) => Promise<T>) => {
+    const operations: Promise<unknown>[] = [];
+    try {
+      return await run((operation) => { operations.push(operation); return operation; });
+    } finally {
+      await lock.release();
+      await Promise.allSettled(operations);
+    }
+  };
   const waitingOn = async (db: Db, pid: number) => (await db.select({ pid: sql<number>`pid` }).from(sql`pg_stat_activity`)
     .where(sql`datname = current_database() and ${pid}::integer = any(pg_blocking_pids(pid))`)).map((row) => row.pid);
   const untilWaitingOn = async (db: Db, pid: number) => vi.waitFor(async () => {
@@ -277,26 +286,30 @@ describe('durable marketing outbox', () => {
   it('makes an operator retry wait for an e-mail source switch and act on the settings it left', async () => {
     const h = await closedCampaign();
     const settings = await holdLock(h.db, (tx) => tx.select().from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, 'delivery-a')).for('update'));
-    const switched = h.switchToWorkspace();
-    const switchPid = await untilWaitingOn(h.db, settings.pid);
-    const retried = h.retry();
-    await untilSettledOrWaitingOn(h.db, retried, switchPid);
-    await settings.release();
+    const operations = await releasing(settings, async (started) => {
+      const switched = started(h.switchToWorkspace());
+      const switchPid = await untilWaitingOn(h.db, settings.pid);
+      const retried = started(h.retry());
+      await untilSettledOrWaitingOn(h.db, retried, switchPid);
+      return [switched, retried];
+    });
 
-    expect(await Promise.all([switched, retried])).toEqual([{ status: 'changed' }, err('sns_subscription_unconfirmed')]);
+    expect(await Promise.all(operations)).toEqual([{ status: 'changed' }, err('sns_subscription_unconfirmed')]);
     expect(await h.state()).toEqual({ campaign: 'finished', message: 'failed', source: 'workspace' });
   }, 60000);
 
   it('refuses an e-mail source switch that waited for an operator retry', async () => {
     const h = await closedCampaign();
     const campaign = await holdLock(h.db, (tx) => tx.select().from(campaigns).where(eq(campaigns.id, 'campaign-a')).for('update'));
-    const retried = h.retry();
-    const retryPid = await untilWaitingOn(h.db, campaign.pid);
-    const switched = h.switchToWorkspace();
-    await untilSettledOrWaitingOn(h.db, switched, retryPid);
-    await campaign.release();
+    const operations = await releasing(campaign, async (started) => {
+      const retried = started(h.retry());
+      const retryPid = await untilWaitingOn(h.db, campaign.pid);
+      const switched = started(h.switchToWorkspace());
+      await untilSettledOrWaitingOn(h.db, switched, retryPid);
+      return [switched, retried];
+    });
 
-    expect(await Promise.all([switched, retried])).toEqual([{ status: 'email_delivery_in_progress' }, { ok: true, value: { affected: 1, remaining: 0 } }]);
+    expect(await Promise.all(operations)).toEqual([{ status: 'email_delivery_in_progress' }, { ok: true, value: { affected: 1, remaining: 0 } }]);
     expect(await h.state()).toEqual({ campaign: 'running', message: 'retry', source: 'organization' });
   }, 60000);
 
@@ -305,16 +318,17 @@ describe('durable marketing outbox', () => {
     await h.consent('two@example.test');
     const erasure = await holdLock(h.db, (tx) => lockEmailEventErasure(tx, 'delivery-a'));
     const deliver = () => sendMarketingMessages(deliveryCtx(), [message('two@example.test')], withWorkspaceEmailTransport(h.deps));
-    const start = { retry: () => ({ retried: h.retry() }), delivery: () => ({ delivered: deliver() }) };
-    const leading = start[first]();
-    const leadingPid = await untilWaitingOn(h.db, erasure.pid);
-    const following = first === 'retry' ? start.delivery() : start.retry();
-    await vi.waitFor(async () => {
-      const waiting = new Set([...await waitingOn(h.db, erasure.pid), ...await waitingOn(h.db, leadingPid)]);
-      expect(waiting.size).toBe(2);
-    }, { timeout: 10_000 });
-    await erasure.release();
-    const { retried, delivered } = { retried: undefined, delivered: undefined, ...leading, ...following };
+    const { retried, delivered } = await releasing(erasure, async (started) => {
+      const start = { retry: () => ({ retried: started(h.retry()) }), delivery: () => ({ delivered: started(deliver()) }) };
+      const leading = start[first]();
+      const leadingPid = await untilWaitingOn(h.db, erasure.pid);
+      const following = first === 'retry' ? start.delivery() : start.retry();
+      await vi.waitFor(async () => {
+        const waiting = new Set([...await waitingOn(h.db, erasure.pid), ...await waitingOn(h.db, leadingPid)]);
+        expect(waiting.size).toBe(2);
+      }, { timeout: 10_000 });
+      return { retried: undefined, delivered: undefined, ...leading, ...following };
+    });
 
     expect(await retried).toEqual({ ok: true, value: { affected: 1, remaining: 0 } });
     expect(await delivered).toMatchObject({ ok: true, value: [{ status: 'queued' }] });

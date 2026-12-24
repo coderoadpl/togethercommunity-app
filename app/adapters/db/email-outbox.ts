@@ -242,7 +242,7 @@ export const createEmailOutboxRepository = (
           .update(emailOutbox)
           .set({
             status: sql`case when ${emailOutbox.attempts} + 1 >= ${input.attemptsCap} then 'failed' else 'queued' end`,
-            attempts: sql`least(${emailOutbox.attempts} + 1, ${input.attemptsCap})`,
+            attempts: sql`${emailOutbox.attempts} + 1`,
             nextAttemptAt: input.now,
           })
           .where(and(

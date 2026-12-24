@@ -72,6 +72,7 @@ import {
   studentLessonOutputSchema,
   TENANT_HEADER,
   publicOfferOutputSchema,
+  publicPaymentConfigOutputSchema,
 } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
@@ -208,6 +209,7 @@ import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CHECKOUT_RETURN_PARAM, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
 import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
@@ -7698,7 +7700,7 @@ describe('public route manifest', () => {
       'Login, recovery, and magic-link authentication surface',
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
-      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer covers those pages show, all built from workspace settings and the public offer; social previews remain read-only',
+      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only',
       'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
       'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal',
     ]));
@@ -17024,7 +17026,7 @@ describe('surface document guard', () => {
 
     expect(answers).toEqual([
       [200, 'catalogue /'],
-      [200, 'storefront /p/one?utm_source=mail'],
+      [200, 'product /p/one?utm_source=mail'],
       [200, 'storefront /cart'],
       [200, 'offer_page /offer/bundle'],
       [302, `${storefrontOrigin}/p/one?utm_source=mail`],
@@ -17340,7 +17342,7 @@ describe('surface document guard', () => {
       ]);
       const offeredAddresses = new Set([
         '/', '/brand.css', '#main', tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
-        ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl),
+        ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl), ...products.map(({ slug }) => `/p/${slug}`),
       ]);
       const text = [...html.matchAll(/<(\/?\w+)\b[^>]*>([^<]+)/gu)].flatMap(([, tag, value = '']) => tag === 'style' ? [] : [value]);
 
@@ -17483,6 +17485,132 @@ describe('surface document guard', () => {
         { tag: 'img', name: 'src', value: `/api/public/assets/lesson-cover/${storedFile}` },
         { tag: 'img', name: 'src', value: '/lesson-attachments/private.png' },
       ]);
+    });
+
+    const posterSmallId = '6c1f7b4f-3d52-4e9b-8a28-4f7e3c8d9ba1';
+    const posterLargeId = '7d2a8c5a-4e63-4fac-9b39-5a8f4d9eacb2';
+    const productInput = () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, posterSmallId, 3, 5);
+      stock.track(acme.id, posterLargeId, 0);
+      const files = createObjectStorageFake();
+      const store = (key: string, mark: number) => files.objects.set(key, { bytes: imageBytes(mark), contentType: 'image/png' });
+      store(`image-assets/${acme.id}/product-cover/${storedFile}`, 1);
+      store(`image-assets/${acme.id}/product-image/${storedFile}`, 7);
+      store(`image-assets/t-globex/product-image/${storedFile}`, 8);
+      const gallery = [{ url: `/api/public/assets/product-image/${storedFile}`, alt: 'Side view' }, { url: 'https://cdn.example.org/private.png', alt: 'Elsewhere' }];
+      return {
+        files,
+        stock: stock.repository,
+        settings: shopInput.settings,
+        prices: [oneTimePrice(posterSmallId, 4900), oneTimePrice(posterLargeId, 6900)],
+        products: [
+          offered(posterSmallId, { type: 'physical', slug: 'poster', title: 'Poster', description: '<p>Heavy paper</p>', variantGroup: 'poster', variantLabel: 'Small', coverUrl: storedCover, images: gallery, legacyId: 'private-legacy' }),
+          offered(posterLargeId, { type: 'physical', slug: 'poster-large', title: 'Large poster', variantGroup: 'poster', variantLabel: 'Large', coverUrl: '/large.png' }),
+          ...(['draft', 'links-only', 'foreign'] as const).map((slug) => offered(`${slug}-id`, {
+            slug, images: gallery,
+            ...(slug === 'draft' ? { published: false } : slug === 'links-only' ? { salesChannel: 'sales_links_only' } : { tenantId: 't-globex' }),
+          })),
+        ],
+      } satisfies Parameters<typeof guardedApp>[0];
+    };
+
+    it('renders the product page with one script the unchanged storefront policy allows, no cookie and no third-party address', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const response = await app.request('http://localhost/p/poster', { headers: { host: hosts.shop, cookie: 'better-auth.session_token=session-one' } });
+      const html = await response.text();
+      const nonce = scriptNonce(parseCsp(response));
+      const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
+      expect([...html.matchAll(/<script\b[^>]*>/gu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
+      expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
+      expect(html).not.toMatch(/private|cdn\.example/iu);
+      for (const { tag, name, value } of referencedAddresses(html)) {
+        const { origin } = new URL(value, storefrontOrigin);
+        if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
+      }
+    });
+
+    it('shows each variant at its own address with its own price, image and availability', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const small = await (await get(app, hosts.shop, '/p/poster')).text();
+      const large = await (await get(app, hosts.shop, '/p/poster-large')).text();
+
+      expect(small).toContain('data-testid="storefront-product-price">PLN\u00a049</p>');
+      expect(small).toContain(`<img src="/shop/images/products/${posterSmallId}/0"`);
+      expect(small).toContain('<a href="/p/poster-large" data-variant class="sold-out">Large · Sold out</a>');
+      expect(small).toContain('max="3"');
+      expect(large).toContain('data-testid="storefront-product-price">PLN\u00a069</p>');
+      expect(large).toContain('<img src="/large.png"');
+      expect(large).toContain('data-testid="storefront-product-sold-out"');
+      expect(large).not.toMatch(/<(?:form|input|button)\b/u);
+    });
+
+    it.each([
+      ['/p/poster?quantity=1&buy=1', '/checkout/poster'],
+      ['/p/poster?quantity=2&buy=1', HOSTED_CART_PATH],
+    ])('hands %s to a Checkout document with a return address the workspace accepts', async (path, checkoutPath) => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const response = await get(app, hosts.shop, path);
+      const location = new URL(response.headers.get('location') ?? '');
+      const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
+      const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
+
+      expect(response.status).toBe(302);
+      expect(`${location.origin}${location.pathname}`).toBe(`${checkoutOrigin}${checkoutPath}`);
+      expect((await get(app, hosts.pay, `${location.pathname}${location.search}`)).status).toBe(200);
+      expect(resolveHostedCheckoutReturnUrl(location.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/p/poster`);
+    });
+
+    it.each(['/p/unknown', '/p/draft', '/p/links-only', '/p/foreign', `/p/${posterSmallId}`, '/p/poster/extra', '/p/%E0%A4%A'])('answers %s with the not-found page', async (path) => {
+      const response = await get(storefrontApp(storefrontModes[2][1], productInput()).app, hosts.shop, path);
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain(storefrontCopyEn.notFoundTitle);
+    });
+
+    it('serves product pages on a host that keeps the member area at /', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: assigned.filter(({ role }) => role !== 'storefront') });
+      const response = await get(app, hosts.main, '/p/poster');
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(`<a href="/shop">${storefrontCopyEn.catalogueLink}</a>`);
+    });
+
+    it('answers a product address without the built-in storefront or a known workspace as a deployment without it', async () => {
+      const reference = guardedApp().app;
+      for (const path of ['/p/poster', '/p/poster?buy=1']) {
+        for (const [name, mode] of storefrontModes.slice(0, 2)) {
+          const { app } = storefrontApp(mode, productInput());
+          for (const kind of hostKinds) expect(await answerOf(await get(app, hosts[kind], path)), `${name} ${kind}`).toEqual(await answerOf(await get(reference, hosts[kind], path)));
+        }
+        const { app } = storefrontApp(storefrontModes[2][1], productInput());
+        const unknown = await answerOf(await get(app, 'unknown.example.org', path));
+        expect(unknown).toEqual(await answerOf(await get(reference, 'unknown.example.org', path)));
+        expect(JSON.stringify(unknown)).not.toContain('storefront-');
+        expect((await get(app, hosts.pay, path)).headers.get('location')).toBe(`${storefrontOrigin}${path}`);
+      }
+    });
+
+    it('answers the stored gallery images of an offered product only', async () => {
+      const input = productInput();
+      const { app } = storefrontApp(storefrontModes[2][1], input);
+      const image = async (id: string, position: string) => {
+        const response = await get(app, hosts.shop, `/shop/images/products/${id}/${position}`);
+        return response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : response.status;
+      };
+
+      expect(await image(posterSmallId, '0')).toEqual(imageBytes(1));
+      expect(await image(posterSmallId, '1')).toEqual(imageBytes(7));
+      input.files.calls.length = 0;
+      for (const [id, position] of [[posterSmallId, '2'], [posterSmallId, '3'], [posterSmallId, '-1'], [posterSmallId, '01'], ['draft-id', '0'], ['links-only-id', '0'], ['foreign-id', '0'], ['unknown', '0']] as const) {
+        expect(await image(id, position), `${id} ${position}`).toBe(404);
+      }
+      expect(input.files.calls).toEqual([]);
     });
 
     it('renders the shell in the workspace language', async () => {

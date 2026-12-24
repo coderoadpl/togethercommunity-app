@@ -1,0 +1,52 @@
+export const STOREFRONT_PRODUCT_SCRIPT = `
+(() => {
+  const productOf = (page) => page.querySelector('[data-storefront-product]');
+  const addressOf = (url) => url.pathname + url.search;
+  let shownAddress = addressOf(location);
+  let latestRequest = 0;
+
+  const show = async (address) => {
+    latestRequest += 1;
+    const request = latestRequest;
+    const response = await fetch(address, { credentials: 'same-origin' });
+    const page = document.createElement('template');
+    page.innerHTML = await response.text();
+    if (request !== latestRequest) return false;
+    const next = productOf(page.content);
+    const current = productOf(document);
+    if (!response.ok || response.redirected || next === null || current === null) throw new Error('No product page');
+    current.replaceWith(document.adoptNode(next));
+    document.title = page.content.querySelector('title').textContent;
+    shownAddress = address;
+    return true;
+  };
+
+  const chosenAddress = (link) => {
+    const url = new URL(link.href);
+    const quantity = document.querySelector('[data-storefront-product] input[name="quantity"]');
+    if (quantity !== null && quantity.validity.valid) {
+      if (Number(quantity.value) > 1) url.searchParams.set('quantity', quantity.value);
+      else url.searchParams.delete('quantity');
+    }
+    return addressOf(url);
+  };
+
+  document.addEventListener('click', (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element ? event.target.closest('a[data-variant]') : null;
+    if (link === null) return;
+    event.preventDefault();
+    const address = chosenAddress(link);
+    show(address).then((shown) => {
+      if (!shown) return;
+      history.pushState(null, '', address);
+      document.querySelector('a[data-variant][aria-current]')?.focus();
+    }).catch(() => location.assign(address));
+  });
+
+  addEventListener('popstate', () => {
+    const address = addressOf(location);
+    if (address !== shownAddress) show(address).catch(() => location.reload());
+  });
+})();
+`;

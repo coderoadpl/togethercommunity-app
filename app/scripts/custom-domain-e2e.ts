@@ -1097,7 +1097,7 @@ const assertStorefrontShell = async (
   assert(shell.status === 200, `the Storefront host did not serve the shop shell at / (HTTP ${shell.status}): ${shell.body}`);
   assert(String(shell.headers['content-type']).startsWith('text/html'), `the shop shell was not HTML: ${String(shell.headers['content-type'])}`);
   assert(shell.body.includes('data-testid="storefront-catalogue-list"'), `the shop shell did not render the catalogue page: ${shell.body}`);
-  assert(shell.body.includes(`<h2 class="product-title">${SMOKE_TENANT_COURSE_TITLE}</h2>`), `the catalogue did not list the fixture product: ${shell.body}`);
+  assert(shell.body.includes(`">${SMOKE_TENANT_COURSE_TITLE}</a></h2>`), `the catalogue did not list the fixture product: ${shell.body}`);
   const shopPath = await requestWithHost(connectUrl, '/shop?utm_source=e2e', input.host);
   assert(shopPath.status === 302 && shopPath.headers.location === `${input.storefrontOrigin}/?utm_source=e2e`, `/shop did not redirect to the catalogue at / (HTTP ${shopPath.status}, ${String(shopPath.headers.location)})`);
   assert(!/<script/i.test(shell.body), 'the shop shell contained a script');
@@ -1130,6 +1130,99 @@ const assertStorefrontShell = async (
   const missing = await requestWithHost(connectUrl, '/p/zz-unknown', input.host);
   assert(missing.status === 404 && missing.body.includes('data-testid="storefront-not-found"'), `an unknown shop path did not answer with the shop not-found page (HTTP ${missing.status})`);
   assert(setCookieValues(missing.headers).length === 0, 'the shop not-found page set a cookie');
+};
+
+const VARIANT_PRODUCTS = [
+  { id: '5d8f1c52-7a34-4c0e-9b61-2f4a6d3e8c10', slug: 'e2e-print', title: 'E2E print A3', label: 'A3', amountCents: 4900, onHand: 5 },
+  { id: '6e9a2d63-8b45-4d1f-8c72-3a5b7e4f9d21', slug: 'e2e-print-large', title: 'E2E print A2', label: 'A2', amountCents: 5900, onHand: 4 },
+  { id: '7fab3e74-9c56-4e2a-9d83-4b6c8f5aae32', slug: 'e2e-print-framed', title: 'E2E print framed', label: 'Framed', amountCents: 9900, onHand: 0 },
+] as const;
+
+const writeVariantProducts = async (databaseUrl: string, present: boolean): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    for (const { id, slug, title, label, amountCents, onHand } of VARIANT_PRODUCTS) {
+      await client.query(`DELETE FROM products WHERE tenant_id = 'tenant-acme' AND id = $1`, [id]);
+      if (!present) continue;
+      await client.query(
+        `INSERT INTO products (id, tenant_id, type, slug, title, description, price_cents, currency, published, variant_group, variant_label, created_at)
+         VALUES ($1, 'tenant-acme', 'physical', $2, $3, '', $4, 'PLN', true, 'e2e-print', $5, '2026-01-01T00:00:00.000Z')`,
+        [id, slug, title, amountCents, label],
+      );
+      await client.query(
+        `INSERT INTO product_prices (id, tenant_id, product_id, kind, amount_cents, currency, active, created_at)
+         VALUES ($1, 'tenant-acme', $2, 'one_time', $3, 'PLN', true, '2026-01-01T00:00:00.000Z')`,
+        [`price-${id}`, id, amountCents],
+      );
+      await client.query(`INSERT INTO product_stock (tenant_id, product_id, on_hand, updated_at) VALUES ('tenant-acme', $1, $2, now())`, [id, onHand]);
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const assertShownVariant = async (page: Page, expected: { slug: string; label: string; price: string; quantity: string | null }): Promise<void> => {
+  const { slug, label, price, quantity } = expected;
+  await page.locator('a[data-variant][aria-current="page"]').filter({ hasText: label }).waitFor({ state: 'visible', timeout: 20000 });
+  assert(new URL(page.url()).pathname === `/p/${slug}`, `the ${label} variant is shown at ${page.url()}`);
+  const shownPrice = (await page.getByTestId('storefront-product-price').innerText()).replace(/\s/gu, ' ');
+  assert(shownPrice === price, `the ${label} variant shows the price ${shownPrice}`);
+  const soldOut = await page.getByTestId('storefront-product-sold-out').isVisible();
+  const controls = await page.locator('main :is(form, input, button)').count();
+  assert(soldOut === (quantity === null) && (controls > 0) === (quantity !== null), `the ${label} variant shows the wrong purchase state`);
+  if (quantity === null) return;
+  const shownQuantity = await page.locator('input[name="quantity"]').inputValue();
+  assert(shownQuantity === quantity, `the ${label} variant shows the quantity ${shownQuantity}`);
+};
+
+const runStorefrontVariantChoice = async (browser: Browser, input: { port: number; javaScriptEnabled: boolean }): Promise<void> => {
+  const { port, javaScriptEnabled } = input;
+  const context = await browser.newContext({ javaScriptEnabled });
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  let documentLoads = 0;
+  page.on('request', (request) => { if (request.isNavigationRequest()) documentLoads += 1; });
+  const variant = (label: string) => page.locator('a[data-variant]').filter({ hasText: label });
+
+  await page.goto(`http://${SURFACE_HOSTS.storefront}:${port}/`, { waitUntil: 'networkidle' });
+  await page.getByRole('link', { name: 'E2E print A3' }).click();
+  await assertShownVariant(page, { slug: 'e2e-print', label: 'A3', price: 'PLN 49', quantity: '1' });
+  const loadsBefore = documentLoads;
+  if (javaScriptEnabled) await page.locator('input[name="quantity"]').fill('2');
+  else await page.goto(`http://${SURFACE_HOSTS.storefront}:${port}/p/e2e-print?quantity=2`, { waitUntil: 'networkidle' });
+  await variant('A2').click();
+  await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+  assert(await page.title() === 'E2E print A2 · Acme Courses', `the variant left the title ${await page.title()}`);
+  await variant('Framed').click();
+  await assertShownVariant(page, { slug: 'e2e-print-framed', label: 'Framed', price: 'PLN 99', quantity: null });
+  await page.goBack();
+  await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
+  assert((documentLoads === loadsBefore) === javaScriptEnabled, `choosing variants loaded ${String(documentLoads - loadsBefore)} documents with scripts ${javaScriptEnabled ? 'on' : 'off'}`);
+  assert(problems.length === 0, `the product page reported: ${problems.join('; ')}`);
+
+  const handoff = page.waitForRequest((request) => new URL(request.url()).hostname === SURFACE_HOSTS.checkout, { timeout: 20000 });
+  await page.getByRole('button', { name: 'Buy now' }).click();
+  const checkout = new URL((await handoff).url());
+  assert(checkout.origin === `https://${SURFACE_HOSTS.checkout}`, `Buy now opened ${checkout.origin}`);
+  if (javaScriptEnabled) {
+    // The handoff names https on the default port; this server listens over http on its own port.
+    const checkoutPage = await context.newPage();
+    await checkoutPage.goto(`http://${SURFACE_HOSTS.checkout}:${port}${checkout.pathname}${checkout.search}`, { waitUntil: 'networkidle' });
+    const line = checkoutPage.getByTestId(`cart-line-${VARIANT_PRODUCTS[1].id}`);
+    await line.waitFor({ state: 'visible', timeout: 20000 });
+    const lineText = (await line.innerText()).replace(/\s+/gu, ' ');
+    assert(lineText.includes('E2E print A2'), `the checkout opened another product: ${lineText}`);
+    const total = (await checkoutPage.getByTestId('cart-summary-products').innerText()).replace(/\s+/gu, ' ');
+    assert(total.includes('118'), `the checkout did not take two pieces: ${total}`);
+    const back = await checkoutPage.getByRole('link', { name: en.checkout.backToShop }).first().getAttribute('href');
+    assert(back === `https://${SURFACE_HOSTS.storefront}/p/e2e-print-large`, `the checkout returns to ${String(back)}`);
+  }
+  await context.close();
+  console.log(`custom-domain-e2e: a variant is chosen and handed to the checkout with scripts ${javaScriptEnabled ? 'on' : 'off'} OK`);
 };
 
 const TEST_PURCHASE_WEBHOOK_SECRET = 'whsec_custom_domain_e2e_test_purchase';
@@ -1301,6 +1394,9 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
       cookiePair,
     });
     console.log('custom-domain-e2e: the Storefront host serves the shop shell, its stylesheet and its not-found page without scripts or cookies OK');
+    await writeVariantProducts(input.databaseUrl, true);
+    for (const javaScriptEnabled of [true, false]) await runStorefrontVariantChoice(browser, { port: input.port, javaScriptEnabled });
+    await writeVariantProducts(input.databaseUrl, false);
 
     await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
 

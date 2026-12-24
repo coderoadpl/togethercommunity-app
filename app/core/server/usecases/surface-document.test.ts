@@ -51,7 +51,8 @@ describe('storefront settings read of a surface document', () => {
   it.each([
     ['shop', '/', { kind: 'storefront', document: 'catalogue', settings }],
     ['shop', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/` }],
-    ['shop', '/p/missing', { kind: 'storefront', document: 'storefront', settings }],
+    ['shop', '/p/one', { kind: 'storefront', document: 'product', settings, storefrontOrigin: `https://${hosts.shop}`, checkoutOrigin: `https://${hosts.pay}` }],
+    ['shop', '/cart', { kind: 'storefront', document: 'storefront', settings }],
     ['shop', '/brand.css', { kind: 'storefront', document: 'stylesheet', settings }],
     ['shop', '/offer/x', { kind: 'storefront', document: 'offer_page', settings }],
     ['main', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/shop` }],

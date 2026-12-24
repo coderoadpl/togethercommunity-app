@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { publicOfferOutputSchema } from '#core/contract/index.js';
 import { err, integrationNotConfigured, tenantSettingsSchema, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
+import { storefrontDeliverySourceSchema, storefrontProductSourceSchema } from '#core/domain/storefront-product.js';
 import type { StorefrontImageDeps } from '#core/server/index.js';
+import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
 import { createObjectStorageFake, fakeStorageSecrets, type FakeObjectStorage } from '#core/server/testing/object-storage-fake.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
@@ -25,6 +27,7 @@ const request = (overrides: Partial<StorefrontDocumentRequest> = {}): Storefront
   url: new URL('https://shop.example.net/'),
   host: 'shop.example.net',
   nonce: 'nonce-one',
+  storefrontOrigin: 'https://shop.example.net',
   checkoutOrigin: 'https://pay.example.net',
   memberOrigin: 'https://members.example.net',
   ...overrides,
@@ -62,11 +65,31 @@ describe('storefront documents', () => {
     const rendered = fieldPaths(storefrontCatalogueSourceSchema);
 
     expect(rendered).toEqual([
-      '[].id', '[].title', '[].coverUrl', '[].priceCents', '[].currency',
+      '[].id', '[].slug', '[].title', '[].coverUrl', '[].priceCents', '[].currency',
       '[].prices[].kind', '[].prices[].interval', '[].prices[].amountCents', '[].prices[].currency',
       '[].stock.soldOut', '[].stock.low', '[].variants[].productId', '[].variants[].soldOut',
     ]);
     expect(rendered.filter((path) => !offered.includes(path))).toEqual([]);
+  });
+
+  it('can render only product and delivery fields the public offer route answers on a product page', () => {
+    const offered = fieldPaths(publicOfferOutputSchema.shape.products);
+    const rendered = fieldPaths(storefrontProductSourceSchema);
+    const offeredRates = fieldPaths(publicOfferOutputSchema.shape.shippingRates);
+    const renderedRates = fieldPaths(storefrontDeliverySourceSchema);
+
+    expect(rendered).toEqual([
+      '.id', '.slug', '.title', '.description', '.type', '.deliveryMethod', '.coverUrl', '.images[].url', '.images[].alt', '.priceCents', '.currency',
+      '.prices[].kind', '.prices[].interval', '.prices[].amountCents', '.prices[].currency', '.vatRate', '.vatExemptionBasis',
+      '.compliance.manufacturerName', '.compliance.manufacturerAddress', '.compliance.manufacturerEmail', '.compliance.manufacturerOutsideEu',
+      '.compliance.responsiblePersonName', '.compliance.responsiblePersonAddress', '.compliance.responsiblePersonEmail',
+      '.compliance.modelIdentifier', '.compliance.batchIdentifier', '.compliance.safetyWarningsHtml', '.compliance.instructionsUrl',
+      '.personalization.label', '.variants[].productId', '.variants[].slug', '.variants[].label', '.variants[].soldOut',
+      '.stock.soldOut', '.stock.low', '.maxQuantity',
+    ]);
+    expect(rendered.filter((path) => !offered.includes(`[]${path}`))).toEqual([]);
+    expect(renderedRates).toEqual(['[].label', '[].amountCents', '[].freeFromCents', '[].deliveryEstimateDays.min', '[].deliveryEstimateDays.max']);
+    expect(renderedRates.filter((path) => !offeredRates.includes(path))).toEqual([]);
   });
 
   it('answers the catalogue with 200 and every other storefront page with the not-found page and 404', async () => {
@@ -136,6 +159,81 @@ describe('storefront documents', () => {
 
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal' } });
+  });
+
+  const stockedId = '6c1f7b4f-3d52-4e9b-8a28-4f7e3c8d9ba1';
+  const productRequest = (address: string) => request({ document: 'product', url: new URL(address, 'https://shop.example.net') });
+  const stocked = (available: number, overrides: Partial<Product> = {}) => {
+    const stock = createStockRepositoryFake();
+    stock.track('t-acme', stockedId, available);
+    return storefrontDocumentRenderer({
+      ...offerDeps([{ ...poster, id: stockedId, ...overrides }]),
+      prices: { listActiveByProducts: async () => [{
+        id: 'price-poster', tenantId: 't-acme', productId: stockedId, kind: 'one_time', interval: null, active: true, amountCents: 4900, currency: 'EUR',
+        createdAt: '1998-07-12T00:00:00.000Z',
+      }] },
+      stock: stock.repository,
+    });
+  };
+  const posterReturn = 'return=https%3A%2F%2Fshop.example.net%2Fp%2Fposter';
+
+  it('answers the product page uncached and an unknown slug with the not-found page', async () => {
+    const found = await render(productRequest('/p/poster'));
+    const unknown = await render(productRequest('/p/unknown?buy=1'));
+
+    expect([found.status, unknown.status]).toEqual([200, 404]);
+    for (const response of [found, unknown]) {
+      expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    expect(await found.text()).toContain('<h1>Poster</h1>');
+    expect(await unknown.text()).toContain(storefrontCopyEn.notFoundMessage);
+  });
+
+  it.each([
+    ['/p/poster?buy=1', `https://pay.example.net/checkout/poster?${posterReturn}`],
+    ['/p/poster?quantity=1&buy=1', `https://pay.example.net/checkout/poster?${posterReturn}`],
+    ['/p/poster?quantity=3&buy=1', `https://pay.example.net/checkout/cart/pay?lines=${stockedId}.3&${posterReturn}`],
+  ])('hands %s to the hosted checkout', async (address, location) => {
+    const response = await stocked(3)(productRequest(address));
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(location);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it.each([
+    ['4', '3'], ['999999', '3'], ['0', '1'], ['-1', '1'], ['2.5', '1'], ['', '1'], ['two', '1'],
+  ])('starts no purchase for the quantity "%s" and says why', async (requested, shown) => {
+    const response = await stocked(3)(productRequest(`/p/poster?quantity=${requested}&buy=1`));
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(`max="3" step="1" value="${shown}"`);
+  });
+
+  it('bounds the quantity a link asks for by the stock without a notice', async () => {
+    const html = await (await stocked(3)(productRequest('/p/poster?quantity=9'))).text();
+
+    expect(html).toContain('max="3" step="1" value="3"');
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it.each(['/p/poster', '/p/poster?buy=1', '/p/poster?quantity=2&buy=1'])('answers %s of a sold-out product with the page and no purchase control', async (address) => {
+    const response = await stocked(0)(productRequest(address));
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(html).toContain('data-testid="storefront-product-sold-out"');
+    expect(html).not.toMatch(/<(?:form|input|button)\b/u);
+  });
+
+  it('answers a failed offer read of a product page with the error status and no page', async () => {
+    const response = await stocked(3, Object.assign({ title: poster.title }, { title: null }))(productRequest('/p/poster'));
+
+    expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal' } });
   });
 

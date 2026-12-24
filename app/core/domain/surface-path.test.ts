@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { surfaceKeySchema, type SurfaceKey } from './surface-domain.js';
 import type { StorefrontSetting } from './storefront-setting.js';
-import { decideSurfacePath, effectiveStorefrontMode, storefrontModeDecides, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
+import { decideSurfacePath, effectiveStorefrontMode, storefrontModeDecides, storefrontProductSlug, surfacePathOwner, type BuiltinStorefrontSwitch, type EffectiveStorefrontMode, type SurfacePathOwner } from './surface-path.js';
 
 const all = surfaceKeySchema.options;
 const builtinMode: EffectiveStorefrontMode = 'builtin';
@@ -64,7 +64,11 @@ describe('path ownership (PRD 4.4)', () => {
     expect(decideSurfacePath({ path: '/shop?campaign=one', surfaces: ['storefront'], storefrontMode: 'builtin' })).toEqual({ kind: 'redirect', status: 302, surface: 'storefront', path: '/?campaign=one' });
     expect(decideSurfacePath({ path: '/shop/', surfaces: ['storefront', 'checkout'], storefrontMode: 'builtin' })).toEqual({ kind: 'redirect', status: 302, surface: 'storefront', path: '/' });
     expect(decideSurfacePath({ path: '/shop', surfaces: all, storefrontMode: 'builtin' })).toEqual({ kind: 'storefront', document: 'catalogue' });
-    for (const path of ['/p/one', '/cart', '/shop/extra', '/shop/images']) {
+    for (const path of ['/p/one', '/p/one/?quantity=2', '/P/One']) {
+      expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'product' });
+      expect(storefrontProductSlug(path), path).toBe('one');
+    }
+    for (const path of ['/p', '/p/one/two', '/cart', '/shop/extra', '/shop/images']) {
       expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'storefront' });
     }
     for (const path of ['/brand.css', '/BRAND.CSS?v=2']) {

@@ -27,6 +27,7 @@ export type SurfaceDocumentAnswer =
     document: StorefrontDocument;
     settings: TenantSettings | null;
     cataloguePath: '/' | '/shop';
+    storefrontOrigin: string;
     checkoutOrigin: string;
     memberOrigin: string;
   }
@@ -69,6 +70,7 @@ export const answerSurfaceDocument = async (
         document: decision.document,
         settings,
         cataloguePath: storefrontCataloguePath(surfaces),
+        storefrontOrigin: await resolveSurfaceOrigin(resolved.tenant, 'storefront', deps.surfaceOrigins),
         checkoutOrigin: await resolveSurfaceOrigin(resolved.tenant, 'checkout', deps.surfaceOrigins),
         memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
       };

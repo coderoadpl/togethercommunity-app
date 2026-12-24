@@ -42,7 +42,7 @@ export const sameHostAssetPath = (value: string | null | undefined, host: string
   return /^\/(?![/\\])/u.test(path) ? path : null;
 };
 
-const webAddress = (value: string | null | undefined): string | null => {
+export const webAddress = (value: string | null | undefined): string | null => {
   if (value === null || value === undefined) return null;
   const url = parsedUrl(value);
   return url !== null && ['http:', 'https:'].includes(url.protocol) ? url.toString() : null;

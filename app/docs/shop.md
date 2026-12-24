@@ -46,7 +46,8 @@ Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and
 support links, its social links and its name. The pages are plain HTML that
 works without scripts: the layout uses one stylesheet carried inline with the
-request nonce and the workspace's `/brand.css`. The shell shows the same public
+request nonce and the workspace's `/brand.css`. Only the product page carries a
+script, and only to change the variant without a full page load. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
@@ -55,8 +56,9 @@ colours and links; it never shows the support e-mail address.
   [Catalogue](#catalogue).
 - `/shop/images/*` answers the stored images the pages show; see
   [Stored images](#stored-images).
-- `/p/*`, `/cart` and any other path under `/shop` answer the storefront
-  not-found page with status `404` until those pages exist.
+- `/p/<slug>` is the page of one product; see [Product page](#product-page).
+- `/cart`, a deeper path under `/p` and any other path under `/shop` answer the
+  storefront not-found page with status `404`.
 - `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
   same path and query on the Checkout origin until the storefront offer page
   exists.
@@ -91,7 +93,7 @@ listed. Each product shows:
   is shown only when its address is a path on the request host; otherwise the
   product gets a neutral tile. The storefront policy also applies to redirects,
   so a cover whose address redirects to another origin is not loaded.
-- **Title.** Not a link until the product page exists.
+- **Title.** A link to the [product page](#product-page).
 - **Price.** The one-time price in the product's currency, or the first active
   price when there is none, with a day, week, month or year suffix for a
   recurring one. When the product's own prices or the prices of its variants of
@@ -110,6 +112,53 @@ to its Member area. There is no search, filter, category tree or comparison.
 The page is not cached, so a change to a product, price or stock shows on the
 next page load.
 
+### Product page
+
+`/p/<slug>` shows one product as the public offer read for that slug
+(`GET /api/public/offer?slug=<slug>`) answers it, through the same use-case. A
+test compares the product and delivery fields the page reads with the response
+shape of that route. A slug that read answers `404` for, including a product of
+another workspace, answers the storefront not-found page with `404`.
+
+The page shows:
+
+- **Gallery.** The cover followed by the other product images, under the same
+  address rules as the catalogue cover.
+- **Price.** The product's own price, any further active prices, and the VAT rate
+  with its exemption basis when the offer carries one.
+- **Variants.** One link per variant, to that variant's own `/p/<slug>`. A
+  sold-out variant says so in its link; its page can be opened, but not bought
+  from.
+- **Quantity and "Buy now".** The quantity goes up to the offer's `maxQuantity`,
+  which already accounts for the available stock. The control is left out when
+  only one piece can be bought, which includes recurring and personalized
+  products.
+- **Sold out.** A sold-out product shows the "Sold out" label and no form, input
+  or button.
+- **Description, delivery and product safety.** The description and the safety
+  warnings pass the server's HTML sanitizer, and images inside them are left
+  out. Delivery lists online access, pickup or the shipping rates of the offer.
+
+Choosing a variant follows a plain link. With scripts on, a small first-party
+script loads the same address and replaces the product section, keeps the chosen
+quantity and updates the browser history; when that fails it opens the address
+normally. The server decides price, stock and quantity in both cases.
+
+"Buy now" submits a form to the page itself. The server reads the offer again and
+answers `302` to the hosted checkout on the Checkout origin, with this product
+page as the `return` address:
+
+| Quantity | Address |
+|---|---|
+| 1 | `/checkout/<slug>?return=<product page>` |
+| 2 or more | `/checkout/cart/pay?lines=<product id>.<quantity>&return=<product page>` |
+
+The single-product checkout always sells one piece, so a larger quantity uses the
+hosted cart address. When the requested quantity is no longer available, the page
+comes back with the highest available quantity and a notice instead of opening
+the checkout. A sold-out product never leads to the checkout. The page and the
+redirect are not cached.
+
 ### Stored images
 
 Uploaded images live in the workspace's file storage, on another origin, which
@@ -120,12 +169,13 @@ storefront pages:
 | Path | Image |
 |---|---|
 | `/shop/images/products/<product id>` | the cover of a product listed in the public offer of this workspace |
+| `/shop/images/products/<product id>/<position>` | an image of the product page gallery, where position `0` is the cover |
 | `/shop/images/logo`, `/shop/images/logo-dark` | the workspace logo for a light and a dark background |
 | `/shop/images/favicon` | the workspace favicon |
 
 The path names what the image is, never a file: the server finds the file from
 the product or the branding settings. A product that the public offer does not
-list, a product of another workspace, an unknown path, an address that is not an
+answer, a position outside the gallery, a product of another workspace, an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
 the storefront not-found page with `404`. When the storage does not answer, the
 response is an error with status `503` that names no storage address.

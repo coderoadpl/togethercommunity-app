@@ -168,7 +168,7 @@ const sanitizeNode = (node: DefaultTreeAdapterTypes.ChildNode): string => {
   return `<${tag}>${content}</${tag}>`;
 };
 
-const sanitizeCommunityHtml = (html: string): string =>
+export const sanitizeCommunityHtml = (html: string): string =>
   parseFragment(html).childNodes.map(sanitizeNode).join('');
 
 const blockText = (node: DefaultTreeAdapterTypes.ChildNode): string => {

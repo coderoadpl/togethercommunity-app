@@ -174,9 +174,11 @@ The page shows:
   sold-out variant says so in its link; its page can be opened, but not bought
   from.
 - **Quantity and "Buy now".** The quantity goes up to the offer's `maxQuantity`,
-  which already accounts for the available stock. The control is left out when
-  only one piece can be bought, which includes recurring and personalized
-  products and products without a VAT rate (see [Cart](#cart)).
+  which already accounts for the available stock. The server leaves the control
+  out of a page it renders while only one piece can be bought, which includes
+  recurring and personalized products and products without a VAT rate (see
+  [Cart](#cart)). How an open page follows a later change is described under
+  [Live stock](#live-stock).
 - **Sold out.** A sold-out product shows the "Sold out" label and no form, input
   or button.
 - **Description, delivery and product safety.** The description and the safety
@@ -210,22 +212,35 @@ cached.
 A cached page can be up to 30 seconds old, so the product page script reads
 `GET /api/public/offer?productRef=<product id>` again when the page opens, when
 the browser brings it back from its history, after a variant change and before
-every "Buy now". That route is revalidated on every read and its entity tag
-covers stock, so the answer is current.
+every "Buy now". Caches ask the server on every such read, and the entity tag of
+the answer covers stock, so the answer normally states the stock at the moment of
+the read. There is one exception: when the stock changes while the server puts an
+answer together, the answer can carry the stock of one moment and the entity tag of
+another. A cache that holds that answer then gets it confirmed with `304` for as long
+as the tag matches, so the page can show an outdated limit until the stock or the
+workspace's content changes again. The checks at "Buy now" on the server and at the
+checkout do not use this answer.
 
 - The script corrects the prices, the stock label, the highest quantity and the
   sold-out mark of each listed variant. It changes nothing else; a new variant or
   a new description shows after a reload.
 - A product that sold out, or that the workspace no longer offers, loses its form
   and shows "Sold out". "Buy now" then does not leave the page.
-- When fewer pieces are left than the buyer chose, "Buy now" stays on the page
-  with the highest available quantity and the notice described above. "Add to
-  cart" follows the same corrected limit.
+- When fewer pieces are left than the quantity field shows, the script lowers the
+  field to the highest available quantity and shows the notice described above. "Buy
+  now" then stays on the page and continues with the next click. "Add to cart" follows
+  the same corrected limit.
+- "Buy now" continues only with the quantity that was in the field at the click. When
+  the buyer changes it while the offer is read, the page stays open, without a notice if
+  the new quantity is available, and the next click takes the new quantity.
 - A price change alone corrects the price and lets "Buy now" continue; the
   checkout shows the current price before payment.
-- A product that is back in stock gets its form from another copy of the page. A
-  shared cache can hand back the sold-out copy for up to 30 seconds after the
-  stock returned, and the page then stays sold out until it reads again.
+- A product that is back in stock gets its form from another copy of the page, and so
+  does the quantity field of a page opened while only one piece was left. The script
+  uses that copy only when no newer read has started since and the copy holds what is
+  missing. A shared cache can hand back an older copy for up to 30 seconds after the
+  stock changed; the page then stays as it is until it reads again. Until the quantity
+  field is there, "Buy now" buys one piece and "Add to cart" adds one per click.
 - When the read fails or takes longer than four seconds, the page stays as it is
   and "Buy now" continues. The server reads the offer again in every case, and the
   checkout has the last word on stock.
@@ -237,8 +252,10 @@ carries them as the generated file
 `apps/server/src/storefront-live-stock-script.ts`; after a change to the rules, to
 `storefront-live-stock-client.ts`, to `storefront-offer-read.ts` or to the shared
 markup run `pnpm run storefront-live-stock-script:generate`. A test fails when the
-file is out of date. The cart below reads offers through the same file, so a change
-to it regenerates both scripts.
+file is out of date. The cart below has a script of its own that shares
+`storefront-live-offer.ts` and `storefront-offer-read.ts`. After a change to either
+file run `pnpm run storefront-cart-script:generate` as well; each command regenerates
+one script only.
 
 ### Cart
 
@@ -272,19 +289,29 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   and has to be removed. A quantity above the current maximum has to be lowered, and
   products priced in different currencies cannot be paid for together. Until then the
   page has no checkout link.
-- **Live stock.** The script reads `GET /api/public/offer?productRef=<product id>`
-  again for every line when the cart opens, when the browser brings it back from
-  its history and before "Go to checkout". It reads four lines at a time and
-  spends at most four seconds on the whole cart. When the prices, the stock or the
-  availability of a line differ from what the page shows, it loads the section from
-  the server again. A price change alone corrects the cart and lets the checkout
-  open; a line that sold out or has too few pieces left blocks it as described
-  above. A line whose read fails or takes too long does not stop the buyer. When an
+- **Live stock.** The script checks the lines against
+  `GET /api/public/offer?productRef=<product id>` when the cart opens, when the browser
+  brings it back from its history and before "Go to checkout". One check reads four
+  lines at a time and spends at most four seconds on the whole cart. A newer check, or a
+  change of the cart, stops an older check from starting further reads, but the up to
+  four reads it has already sent run to their end. A click on "Go to checkout" during
+  the check at opening can therefore have eight reads open at once.
+- **What a check compares.** The prices, the highest quantity, the product's base
+  currency and whether a cart takes the product at all, which its type, its VAT rate and
+  its personalization decide. A changed title shows after a reload. At the first
+  difference the check starts no more reads and loads the whole section from the server
+  again, so it does not read the remaining lines one by one. A price change alone
+  corrects the cart and lets the checkout open; a line that sold out, has too few
+  pieces left or can no longer be bought through a cart blocks it as described above.
+  The exception about an answer put together during a stock change, described under
+  [Live stock](#live-stock), applies here too. A line whose read fails or takes too long does not stop the buyer. When an
   offer changed but the section cannot be loaded, the page says so and does not open
   the checkout. Loading the section fails the same way after ten seconds without a
   complete answer. "Go to checkout" is shown as busy while the check it started runs;
   when the check corrected the cart, the checkout opens through the new link of the
-  corrected cart. Opening the checkout in a new tab with the middle button or a
+  corrected cart. When the buyer has typed another quantity by the time the check ends and
+  has not confirmed it, the checkout does not open; the buyer confirms the quantity or
+  leaves the field and clicks again. Opening the checkout in a new tab with the middle button or a
   modifier key skips this check.
 - **Where the cart is kept.** Each host that serves the storefront keeps a cart of
   its own, at one address: the origin the server builds from the stored name of that
@@ -352,10 +379,11 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   address carries no `handoff`, and like every other visit this one removes the marker.
   The cart is kept, shows the current stock and says the same as the checkout:
   that not enough of that product is left. An address that names a product outside
-  the cart shows no message. This applies only when the order came with a return
-  address as the cart of the workspace's own built-in storefront writes it (see "The
-  return address"), with nothing added, and the refused product came from that cart. In
-  every other case the checkout shows its message on its own page.
+  the cart shows no message. This applies only when the `return` parameter of the
+  checkout's address is, character for character once decoded, an address the cart of the
+  workspace's own built-in storefront writes (see "The return address"), and the refused
+  product was among the lines the checkout was opened with. A further parameter or a
+  fragment is enough to rule it out. In every other case the checkout shows its message on its own page.
 - **When the Storefront moves during the checkout.** The return address is stored with
   the checkout, and its origin is checked again when the paid page reads the session
   status, against the origins accepted at that moment. The cases below are about a paid

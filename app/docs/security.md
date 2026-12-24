@@ -931,17 +931,22 @@ product identifiers and quantities of a cart are therefore part of request
 addresses and can appear in request logs.
 
 The checkout sends a buyer back to the cart after a stock refusal only when the
-return address equals the one the cart writes: `/cart` on the workspace's own
-Storefront origin with a non-empty `handoff`, alone or after a non-empty `host`.
+`return` parameter it was opened with, once decoded, has exactly the form the cart
+writes: `/cart` on the workspace's own Storefront origin with a non-empty `handoff`,
+alone or after a non-empty `host`. The comparison uses the parameter as received, so an
+address with a further parameter or a fragment is refused.
 The checkout builds the new address from that origin and the refused product, and
 copies nothing but the value of `host`, URL-encoded; the cart then applies the
 rule for `host` described above.
 
 The catalogue and the product page are cacheable for 30 seconds, so the nonce is
 not unique per request there: everyone who receives the same cached copy receives
-the same nonce, and it can be read by requesting the page. Within those 30 seconds
-the nonce does not stop an attacker who can already inject markup into that same
-copy; the protection against injection on these pages is the escaping and the
+the same nonce, and it can be read by requesting the page. The 30 seconds are the time
+until a cache has to ask the server again, not the lifetime of the nonce: while the page
+is unchanged, a `304` makes the same stored copy fresh for another 30 seconds, so its
+nonce can be shared for as long as the page does not change and the cache keeps the
+copy. During that time the nonce does not stop an attacker who can already inject markup
+into that same copy; the protection against injection on these pages is the escaping and the
 HTML sanitizer described below. The nonce comes from the server for every copy it
 renders and the policy itself is not loosened. The entity tag names the copy, and a
 `304` for these pages carries no policy, so a cache never joins the body of one copy

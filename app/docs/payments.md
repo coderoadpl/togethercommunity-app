@@ -512,6 +512,8 @@ A failed row still keeps its hold until the hold expires in these cases:
 - erasure closed the row while no attempt was in flight;
 - erasure closed the row during an attempt that hit a failure that may pass, and
   writing the result of that attempt failed;
+- erasure closed the row during a claimed attempt that was interrupted before its
+  result was written, for example by an error while reading the workspace;
 - the stored status could not be read when it was needed to decide about the hold;
 - the release itself failed, or the server stopped before it.
 

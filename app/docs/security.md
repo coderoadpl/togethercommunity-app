@@ -882,7 +882,12 @@ script keeps only lines whose product id is a UUID and whose quantity is within 
 limits of the hosted cart, and sends them to `/cart`. The server parses them again
 with the hosted cart's own rule, renders the products from the public offer with
 HTML escaping, and builds the checkout and return addresses from the workspace's
-own origins. No address, title or price is stored or read from storage, and
+own origins. The return address of a buyer on another host of the workspace names that
+host in the `host` parameter of `/cart` on the Storefront origin. `/cart` answers the
+parameter with a redirect (302) only when that host serves this workspace's storefront
+at that moment, and builds the address from the workspace's stored domains or its
+platform address; any other value is ignored, so the parameter cannot send a buyer
+outside the workspace. No address, title or price is stored or read from storage, and
 `status` in the address of the cart only selects a message and, for `paid`, empties
 the cart of that browser when the buyer has followed "Go to checkout" there since
 the cart was last opened. The script records that in a second local storage value,

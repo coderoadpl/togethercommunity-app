@@ -11,6 +11,7 @@ export const storefrontCartSourceSchema = storefrontProductSourceSchema.pick({
   type: true,
   currency: true,
   prices: true,
+  vatRate: true,
   personalization: true,
   stock: true,
   maxQuantity: true,
@@ -37,6 +38,15 @@ export interface StorefrontCart {
     | null;
 }
 
+export const STOREFRONT_CART_HOST_PARAM = 'host';
+
+// The checkout returns buyers only to the workspace's resolved Storefront origin, while the cart is stored on the origin the buyer shopped on.
+const cartReturnAddress = (storefrontOrigin: string, cartOrigin: string): string => {
+  const address = `${storefrontOrigin}${STOREFRONT_CART_PATH}`;
+  if (cartOrigin === storefrontOrigin) return address;
+  return `${address}?${new URLSearchParams({ [STOREFRONT_CART_HOST_PARAM]: new URL(cartOrigin).hostname }).toString()}`;
+};
+
 const cartItem = (line: StorefrontCartLine, product: SourceProduct | undefined): StorefrontCartItem => {
   const { productId, quantity } = line;
   if (product === undefined) return { productId, quantity, state: 'missing' };
@@ -53,8 +63,9 @@ export const storefrontCart = (input: {
   products: readonly SourceProduct[];
   checkoutOrigin: string;
   storefrontOrigin: string;
+  cartOrigin: string;
 }): StorefrontCart => {
-  const { lines, products, checkoutOrigin, storefrontOrigin } = input;
+  const { lines, products, checkoutOrigin, storefrontOrigin, cartOrigin } = input;
   const items = lines.map((line) => cartItem(line, products.find((product) => product.id === line.productId)));
   if (items.length === 0) return { items, handoff: null };
   const payable = items.flatMap((item) => item.state === 'ready' ? [{ quantity: item.quantity, ...item.unitPrice }] : []);
@@ -65,7 +76,7 @@ export const storefrontCart = (input: {
     items,
     handoff: {
       kind: 'open',
-      address: hostedCartAddress({ checkoutOrigin, lines, returnAddress: `${storefrontOrigin}${STOREFRONT_CART_PATH}` }),
+      address: hostedCartAddress({ checkoutOrigin, lines, returnAddress: cartReturnAddress(storefrontOrigin, cartOrigin) }),
       total: { amountCents: payable.reduce((sum, item) => sum + item.amountCents * item.quantity, 0), currency },
     },
   };

@@ -1147,8 +1147,8 @@ const writeVariantProducts = async (databaseUrl: string, present: boolean): Prom
       await client.query(`DELETE FROM products WHERE tenant_id = 'tenant-acme' AND id = $1`, [id]);
       if (!present) continue;
       await client.query(
-        `INSERT INTO products (id, tenant_id, type, slug, title, description, price_cents, currency, published, variant_group, variant_label, created_at)
-         VALUES ($1, 'tenant-acme', 'physical', $2, $3, '', $4, 'PLN', true, 'e2e-print', $5, '2026-01-01T00:00:00.000Z')`,
+        `INSERT INTO products (id, tenant_id, type, slug, title, description, price_cents, currency, published, variant_group, variant_label, vat_rate, created_at)
+         VALUES ($1, 'tenant-acme', 'physical', $2, $3, '', $4, 'PLN', true, 'e2e-print', $5, '23', '2026-01-01T00:00:00.000Z')`,
         [id, slug, title, amountCents, label],
       );
       await client.query(

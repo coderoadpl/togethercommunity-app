@@ -29,6 +29,7 @@ const request = (overrides: Partial<StorefrontDocumentRequest> = {}): Storefront
   host: 'shop.example.net',
   nonce: 'nonce-one',
   storefrontOrigin: 'https://shop.example.net',
+  cartOrigin: 'https://shop.example.net',
   checkoutOrigin: 'https://pay.example.net',
   memberOrigin: 'https://members.example.net',
   ...overrides,
@@ -100,7 +101,7 @@ describe('storefront documents', () => {
     expect(rendered).toEqual([
       '[].id', '[].slug', '[].title', '[].type', '[].currency',
       '[].prices[].kind', '[].prices[].interval', '[].prices[].amountCents', '[].prices[].currency',
-      '[].personalization.label', '[].stock.soldOut', '[].stock.low', '[].maxQuantity',
+      '[].vatRate', '[].personalization.label', '[].stock.soldOut', '[].stock.low', '[].maxQuantity',
     ]);
     expect(rendered.filter((path) => !offered.includes(path))).toEqual([]);
   });
@@ -181,7 +182,7 @@ describe('storefront documents', () => {
     const stock = createStockRepositoryFake();
     stock.track('t-acme', stockedId, available);
     return storefrontDocumentRenderer({
-      ...offerDeps([{ ...poster, id: stockedId, ...overrides }]),
+      ...offerDeps([{ ...poster, id: stockedId, vatRate: 23, ...overrides }]),
       prices: { listActiveByProducts: async () => [{
         id: 'price-poster', tenantId: 't-acme', productId: stockedId, kind: 'one_time', interval: null, active: true, amountCents: 4900, currency: 'EUR',
         createdAt: '1998-07-12T00:00:00.000Z',
@@ -270,6 +271,7 @@ describe('storefront documents', () => {
   it.each([
     ['sold out', 0, {}, 'sold_out'],
     ['reduced below the chosen quantity', 1, {}, 'above_maximum'],
+    ['without a VAT rate', 3, { vatRate: null }, 'unavailable'],
     ['unpublished', 3, { published: false }, 'missing'],
     ['sold through sales links only', 3, { salesChannel: 'sales_links_only' }, 'missing'],
     ['offered by another workspace', 3, { tenantId: 't-other' }, 'missing'],

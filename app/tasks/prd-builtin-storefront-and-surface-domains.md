@@ -470,8 +470,8 @@ checkout.
 - [ ] "Go to checkout" opens `<Checkout origin>/checkout/cart/pay` with the `lines` and
       `return` parameters the hosted cart accepts today.
 - [ ] Returning with `status=paid` and the id of the checkout link followed last in that
-      browser empties the cart, unless the cart was opened in between; `status=paid`
-      alone and returning from a cancelled payment keep it.
+      browser empties the cart, if the browser could store that id and unless the cart was
+      opened in between; `status=paid` alone and returning from a cancelled payment keep it.
 - [ ] A product that became unavailable is marked in the cart and blocks the handoff
       until removed.
 - [ ] The project's own checks pass.

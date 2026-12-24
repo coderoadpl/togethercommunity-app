@@ -1,9 +1,10 @@
 import type { Language } from '#core/domain/index.js';
 import { serializeJsonForScript } from '#core/domain/markup-escape.js';
-import type { StorefrontCataloguePrice, StorefrontCatalogueProduct, StorefrontStockState } from '#core/domain/storefront-catalogue.js';
+import type { StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import {
   storefrontDescription,
   storefrontLinkPreview,
+  storefrontProductTags,
   storefrontSalesLinkPath,
   type StorefrontAddress,
   type StorefrontPageTags,
@@ -11,21 +12,21 @@ import {
 import { storefrontImageSource } from '#core/domain/storefront-image.js';
 import type { StorefrontSalesLink } from '#core/domain/storefront-sales-link.js';
 import { sameHostAssetPath, type StorefrontShell } from '#core/domain/storefront-shell.js';
+import { storefrontProductPath } from '#core/domain/surface-path.js';
 
-import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
 import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
+import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
+import { PRODUCT_PAGE_STYLES, productPageMarkup, type StorefrontProductPage } from './storefront-product-page.js';
+import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
 
 const storefrontCopy = (language: Language): StorefrontMessages => language === 'pl' ? storefrontCopyPl : storefrontCopyEn;
 
 export type StorefrontPage =
   | { kind: 'catalogue'; products: StorefrontCatalogueProduct[]; host: string; memberAreaUrl: string }
   | { kind: 'sales_link'; salesLink: StorefrontSalesLink; host: string; checkoutUrl: string }
+  | StorefrontProductPage
   | { kind: 'not_found' };
-
-const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[character] ?? character);
 
 const SHELL_STYLES = `
 :root {
@@ -74,11 +75,14 @@ h1 { margin: 0 0 12px; font-size: 32px; line-height: 1.2; }
 .lead { margin: 0 0 24px; color: var(--muted); }
 .panel { padding: 32px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .catalogue { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 24px; margin: 24px 0 0; padding: 0; list-style: none; }
-.product { display: flex; flex-direction: column; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+.product { position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .cover { aspect-ratio: 4 / 3; background: var(--border); }
 .cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .product-body { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 16px; }
 .product-title { margin: 0; font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; }
+.product-title a { color: inherit; text-decoration: none; }
+.product-title a::after { content: ""; position: absolute; inset: 0; }
+.product-title a:hover { text-decoration: underline; }
 .product-terms { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin: auto 0 0; }
 .price { font-weight: 700; }
 .stock { color: var(--muted); font-size: 14px; }
@@ -121,36 +125,11 @@ const footer = (shell: StorefrontShell, copy: StorefrontMessages): string => {
   }<p class="footer-name">${escapeHtml(shell.name)}</p></div></footer>`;
 };
 
-const intervalPrice = (copy: StorefrontMessages, interval: StorefrontCataloguePrice['interval']): string => {
-  switch (interval) {
-    case 'day': return copy.priceDaily;
-    case 'week': return copy.priceWeekly;
-    case 'month': return copy.priceMonthly;
-    case 'year': return copy.priceYearly;
-    case null: return '{price}';
-  }
-};
-
-const priceLabel = (price: StorefrontCataloguePrice, copy: StorefrontMessages, language: Language): string => {
-  if (price.amountCents === 0 && !price.from) return copy.priceFree;
-  const amount = formatDirectSalesLinkMoney(language, price.amountCents, price.currency);
-  const terms = intervalPrice(copy, price.interval).replace('{price}', () => amount);
-  return price.from ? copy.priceFrom.replace('{price}', () => terms) : terms;
-};
-
-const stockLabel = (stock: StorefrontStockState, copy: StorefrontMessages): string => {
-  switch (stock) {
-    case 'available': return copy.stockAvailable;
-    case 'low': return copy.stockLow;
-    case 'sold_out': return copy.stockSoldOut;
-  }
-};
-
 const productCard = (product: StorefrontCatalogueProduct, host: string, copy: StorefrontMessages, language: Language): string => {
   const cover = storefrontImageSource({ kind: 'product_cover', productId: product.id }, sameHostAssetPath(product.coverUrl, host));
   return `<li class="product"><div class="cover">${
     cover === null ? '' : `<img src="${escapeHtml(cover)}" alt="" loading="lazy">`
-  }</div><div class="product-body"><h2 class="product-title">${escapeHtml(product.title)}</h2><p class="product-terms"><span class="price">${
+  }</div><div class="product-body"><h2 class="product-title"><a href="${escapeHtml(storefrontProductPath(product.slug))}">${escapeHtml(product.title)}</a></h2><p class="product-terms"><span class="price">${
     escapeHtml(priceLabel(product.price, copy, language))
   }</span><span class="stock">${escapeHtml(stockLabel(product.stock, copy))}</span></p></div></li>`;
 };
@@ -158,6 +137,7 @@ const productCard = (product: StorefrontCatalogueProduct, host: string, copy: St
 interface PageContent {
   tags: StorefrontPageTags;
   main: string;
+  script?: string;
 }
 
 interface PageContext {
@@ -203,6 +183,24 @@ const salesLinkPage = (page: Extract<StorefrontPage, { kind: 'sales_link' }>, { 
   };
 };
 
+const productPage = (page: StorefrontProductPage, { shell, copy, storefront }: PageContext): PageContent => {
+  const { product, host } = page;
+  const cover = sameHostAssetPath(product.images[0]?.url ?? null, host);
+  const price = priceLabel(product.price, copy, shell.language);
+  return {
+    tags: storefrontProductTags({
+      slug: product.slug,
+      title: product.title,
+      description: copy.productDescription.replace('{title}', () => product.title).replace('{price}', () => price),
+      imagePath: storefrontImageSource({ kind: 'product_page', productId: product.id, position: 0 }, cover) ?? shell.logo?.light ?? null,
+      price: product.price,
+      stock: product.stock,
+    }, storefront),
+    main: productPageMarkup(page, copy, shell.language),
+    script: STOREFRONT_PRODUCT_SCRIPT,
+  };
+};
+
 const notFoundPage = ({ copy, cataloguePath }: PageContext): PageContent => ({
   tags: { title: copy.notFoundTitle, description: copy.notFoundMessage, canonicalUrl: null, imageUrl: null, structuredData: null },
   main: `<div class="panel" data-testid="storefront-not-found"><h1>${escapeHtml(copy.notFoundTitle)}</h1><p class="lead">${escapeHtml(copy.notFoundMessage)}</p><a href="${escapeHtml(cataloguePath)}">${escapeHtml(copy.backToShop)}</a></div>`,
@@ -212,6 +210,7 @@ const pageContent = (page: StorefrontPage, context: PageContext): PageContent =>
   switch (page.kind) {
     case 'catalogue': return cataloguePage(page, context);
     case 'sales_link': return salesLinkPage(page, context);
+    case 'product': return productPage(page, context);
     case 'not_found': return notFoundPage(context);
   }
 };
@@ -249,14 +248,16 @@ export const renderStorefrontPage = (input: {
   const { shell, page, cataloguePath, storefront, nonce } = input;
   const copy = storefrontCopy(shell.language);
   const content = pageContent(page, { shell, copy, cataloguePath, storefront });
+  const styles = page.kind === 'product' ? `${SHELL_STYLES}${PRODUCT_PAGE_STYLES}` : SHELL_STYLES;
+  const script = content.script === undefined ? '' : `<script nonce="${escapeHtml(nonce)}">${content.script}</script>`;
   const favicon = shell.faviconPath === null ? '' : `<link rel="icon" href="${escapeHtml(shell.faviconPath)}">`;
   return `<!doctype html><html lang="${escapeHtml(shell.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">${
     storefrontHeadTags(content.tags, shell, nonce)
-  }${favicon}<style nonce="${escapeHtml(nonce)}">${SHELL_STYLES}</style><link rel="stylesheet" href="/brand.css"></head><body><a class="skip-link" href="#main">${
+  }${favicon}<style nonce="${escapeHtml(nonce)}">${styles}</style><link rel="stylesheet" href="/brand.css"></head><body><a class="skip-link" href="#main">${
     escapeHtml(copy.skipToContent)
   }</a><header class="site-header" data-testid="storefront-header"><div class="bar"><a class="brand" href="${escapeHtml(cataloguePath)}">${brandMark(shell)}<span>${
     escapeHtml(shell.name)
   }</span></a><nav class="site-nav" aria-label="${escapeHtml(copy.storefrontNavigation)}"><ul class="links"><li><a href="${escapeHtml(cataloguePath)}">${
     escapeHtml(copy.catalogueLink)
-  }</a></li></ul></nav></div></header><main id="main">${content.main}</main>${footer(shell, copy)}</body></html>`;
+  }</a></li></ul></nav></div></header><main id="main">${content.main}</main>${footer(shell, copy)}${script}</body></html>`;
 };

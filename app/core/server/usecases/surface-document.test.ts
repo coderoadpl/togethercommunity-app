@@ -51,7 +51,8 @@ describe('storefront settings read of a surface document', () => {
   it.each([
     ['shop', '/', { kind: 'storefront', document: 'catalogue', settings }],
     ['shop', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/` }],
-    ['shop', '/p/missing', { kind: 'storefront', document: 'storefront', settings }],
+    ['shop', '/p/one', { kind: 'storefront', document: 'product', settings, storefrontOrigin: `https://${hosts.shop}`, checkoutOrigin: `https://${hosts.pay}` }],
+    ['shop', '/cart', { kind: 'storefront', document: 'storefront', settings }],
     ['shop', '/brand.css', { kind: 'storefront', document: 'stylesheet', settings }],
     ['shop', '/offer/x', { kind: 'storefront', document: 'offer_page', settings }],
     ['main', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/shop` }],
@@ -120,6 +121,27 @@ describe('describeCrawlerHost', () => {
 
   it('names no storefront in external mode', async () => {
     expect((await crawlerHost('shop', { storefront: { mode: 'external', externalOrigin: 'https://example.org' } })).host).toEqual(nothing);
+  });
+});
+
+describe('storefront documents by the source of the workspace', () => {
+  const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([]), new Map());
+  const paths = ['/shop', '/p/one', '/cart', '/brand.css', '/shop/images/logo'];
+  const visit = async (resolved: ResolvedTenant, path: string, builtinStorefront: SurfaceDocumentDeps['builtinStorefront'] = 'enabled') =>
+    answerSurfaceDocument(resolved, path, { builtinStorefront, tenants: { findSettings: async () => settings }, surfaceOrigins });
+
+  it.each(['subdomain', 'single-tenant'] as const)('answers them for a workspace resolved from the %s', async (source) => {
+    for (const path of paths) expect((await visit({ tenant, source }, path)).kind, path).toBe('storefront');
+  });
+
+  it('answers a workspace named only by the tenant header as a deployment without the storefront', async () => {
+    const resolved: ResolvedTenant = { tenant, source: 'tenant-header' };
+    for (const path of [...paths, '/', '/offer/x']) {
+      const answer = await visit(resolved, path);
+
+      expect(answer.kind, path).not.toBe('storefront');
+      expect(answer, path).toEqual(await visit(resolved, path, 'disabled'));
+    }
   });
 });
 

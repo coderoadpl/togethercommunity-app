@@ -23,6 +23,7 @@ import { imageContentMatches } from '../image-content.js';
 import type { StorageProvider, TenantSecretResolver } from '../ports.js';
 import { resolveStorageConfiguration } from './storage-assets.js';
 import { getStorefrontCatalogue, type StorefrontCatalogueDeps } from './storefront-catalogue.js';
+import { getStorefrontGallery } from './storefront-product.js';
 
 export interface StorefrontImageDeps extends StorefrontCatalogueDeps {
   storage: Pick<StorageProvider, 'getObject' | 'objectUrl'>;
@@ -50,6 +51,10 @@ const shownAddress = async (
     case 'product_cover': {
       const products = await getStorefrontCatalogue(tenant, deps);
       return products.ok ? ok(products.value.find((product) => product.id === image.productId)?.coverUrl) : products;
+    }
+    case 'product_page': {
+      const gallery = await getStorefrontGallery(tenant, image.productId, deps);
+      return gallery.ok ? ok(gallery.value[image.position]?.url) : gallery;
     }
   }
 };

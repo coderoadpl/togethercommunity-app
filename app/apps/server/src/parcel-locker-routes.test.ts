@@ -53,7 +53,7 @@ const harness = (
     buckets: lookupBudgetSpentOnError(buckets, logger), clock, window: publicRateLimitPolicies.parcelLockerLookupsGlobal,
   });
   const deps = { tenants, tenantDomains: tenantDomainRepositoryStub({}), baseDomain: 'example.org', platformHost: null,
-    singleTenantMode: true, authTrustedProxyHeader, pickupPoints, clock, publicRateLimitPolicies, rateLimitBuckets: buckets, logger };
+    singleTenantMode: true, builtinStorefront: 'disabled' as const, authTrustedProxyHeader, pickupPoints, clock, publicRateLimitPolicies, rateLimitBuckets: buckets, logger };
   const app = new Hono<AppVars>();
   app.use('*', publicRateLimitMiddleware(deps));
   registerPublicParcelLockerRoutes(app, deps);

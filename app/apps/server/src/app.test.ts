@@ -17464,12 +17464,55 @@ describe('surface document guard', () => {
         expect(answer.headers.get('content-length')).toBe('9');
         expect(answer.headers.get('x-content-type-options')).toBe('nosniff');
         expect(answer.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'; sandbox");
-        expect(answer.headers.get('cache-control')).toBe('public, max-age=60');
+        expect(answer.headers.get('cache-control')).toBe('public, max-age=30');
         expect(answer.headers.get('vary')).toBe('Host, x-tenant');
         expect(answer.headers.get('set-cookie')).toBeNull();
       }
       expect(new Uint8Array(await response.arrayBuffer())).toEqual(imageBytes(mark));
       expect((await head.arrayBuffer()).byteLength).toBe(0);
+    });
+
+    it('answers a matching conditional image request with 304 that keeps the image policy', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], imageInput());
+      const path = '/shop/images/products/poster';
+      const etag = (await get(app, hosts.shop, path)).headers.get('etag') ?? '';
+      for (const method of ['GET', 'HEAD']) {
+        const answer = await app.request(`http://localhost${path}`, { method, headers: { host: hosts.shop, 'if-none-match': etag } });
+
+        expect(answer.status, method).toBe(304);
+        expect(answer.headers.get('etag'), method).toBe(etag);
+        expect(answer.headers.get('content-security-policy'), method).toBe("default-src 'none'; frame-ancestors 'none'; sandbox");
+        expect(answer.headers.get('cache-control'), method).toBe('public, max-age=30');
+        expect(answer.headers.get('vary'), method).toBe('Host, x-tenant');
+      }
+    });
+
+    it('limits image requests per client address before it reads the product or the file', async () => {
+      const input = imageInput();
+      const { app, base } = storefrontApp(storefrontModes[2][1], input);
+      const { limit } = base.publicRateLimitPolicies.checkoutStatusPerIp;
+      const claim = vi.spyOn(base.rateLimitBuckets, 'claim').mockResolvedValue(false);
+      const productRead = vi.spyOn(base.products, 'findById');
+      for (const method of ['GET', 'HEAD']) {
+        const response = await app.request('http://localhost/shop/images/products/poster', { method, headers: { host: hosts.shop } });
+
+        expect(response.status, method).toBe(429);
+        expect(Number(response.headers.get('retry-after')), method).toBeGreaterThan(0);
+        expect(response.headers.get('cache-control'), method).toBe('no-store');
+      }
+      expect(claim).toHaveBeenCalledTimes(2);
+      for (const [claimed] of claim.mock.calls) expect(claimed).toMatchObject({ scope: 'storefront-image:ip', key: 'unattributed', limit });
+      expect(productRead).not.toHaveBeenCalled();
+      expect(input.files.calls).toEqual([]);
+      expect((await get(app, hosts.shop, '/')).status).toBe(200);
+    });
+
+    it('spends no image request limit while the deployment switch is off', async () => {
+      const { app, base } = storefrontApp(storefrontModes[0][1], imageInput());
+      const claim = vi.spyOn(base.rateLimitBuckets, 'claim').mockResolvedValue(false);
+
+      expect((await get(app, hosts.shop, '/shop/images/products/poster')).status).toBe(404);
+      expect(claim).not.toHaveBeenCalled();
     });
 
     it('answers the stored dark logo from the workspace settings', async () => {

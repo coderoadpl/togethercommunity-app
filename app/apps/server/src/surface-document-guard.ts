@@ -14,6 +14,7 @@ export interface StorefrontDocumentRequest {
   url: URL;
   host: string;
   nonce: string;
+  ifNoneMatch: string | null;
   checkoutOrigin: string;
   memberOrigin: string;
 }
@@ -29,7 +30,7 @@ export const surfaceDocumentResponse = async (
   const answer = await answerSurfaceDocument(resolved, `${url.pathname}${url.search}`, deps);
   if (answer.kind === 'serve') return null;
   if (answer.kind === 'storefront' && deps.storefrontDocuments !== undefined) {
-    c.set('storefrontDocument', { checkoutOrigin: answer.checkoutOrigin });
+    c.set('storefrontDocument', { checkoutOrigin: answer.checkoutOrigin, document: answer.document });
     return deps.storefrontDocuments({
       tenant: resolved.tenant,
       settings: answer.settings,
@@ -38,6 +39,7 @@ export const surfaceDocumentResponse = async (
       url,
       host: c.req.header('host') ?? url.host,
       nonce: c.get('secureHeadersNonce') ?? '',
+      ifNoneMatch: c.req.header('if-none-match') ?? null,
       checkoutOrigin: answer.checkoutOrigin,
       memberOrigin: answer.memberOrigin,
     });

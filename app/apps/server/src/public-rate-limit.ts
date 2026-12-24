@@ -11,6 +11,8 @@ import {
 } from '#adapters/auth/create-auth.js';
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, TENANT_HEADER } from '#core/contract/index.js';
 import { err, isProductionEnvironment, marketingSignupFormSlugSchema, ok, type AppError } from '#core/domain/index.js';
+import { STOREFRONT_IMAGE_ROOT } from '#core/domain/storefront-image.js';
+import type { BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import {
   claimCheckoutBillingMinute,
   claimRateLimitWindow,
@@ -51,6 +53,7 @@ export interface PublicRateLimitMiddlewareDeps extends ResolveTenantDeps {
   rateLimitBuckets: PublicRateLimitRepository;
   publicRateLimitPolicies: PublicRateLimitPolicies;
   authTrustedProxyHeader: string | null;
+  builtinStorefront: BuiltinStorefrontSwitch;
   clock: Clock;
 }
 
@@ -202,6 +205,9 @@ export const claimCouponPreview = async (c: Context, tenantId: string, deps: Pub
   return perTenant.ok;
 };
 
+const isStorefrontImageRead = (c: Context): boolean =>
+  ['GET', 'HEAD'].includes(c.req.method) && new URL(c.req.url).pathname.startsWith(STOREFRONT_IMAGE_ROOT);
+
 const emailBodySchema = z.object({ email: z.string().trim().toLowerCase().email().max(254) });
 
 const isPublicWritePath = (path: string): boolean =>
@@ -310,6 +316,13 @@ const enforcePublicRateLimit = async (c: Context<AppVars>, deps: PublicRateLimit
   if (c.req.method === 'GET' && c.req.path === API_PATHS.publicCheckoutSessionStatus) {
     const claimed = await claimRateLimitWindow(
       { scope: 'checkout-status:ip', key: clientIp(), window: policies.checkoutStatusPerIp },
+      limiter,
+    );
+    return claimed.ok ? null : rateLimitedResponse(claimed.error);
+  }
+  if (deps.builtinStorefront === 'enabled' && isStorefrontImageRead(c)) {
+    const claimed = await claimRateLimitWindow(
+      { scope: 'storefront-image:ip', key: clientIp(), window: policies.checkoutStatusPerIp },
       limiter,
     );
     return claimed.ok ? null : rateLimitedResponse(claimed.error);

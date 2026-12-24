@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { publicOfferOutputSchema } from '#core/contract/index.js';
 import { err, integrationNotConfigured, tenantSettingsSchema, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
-import type { StorefrontImageDeps } from '#core/server/index.js';
+import { getPublicOffer } from '#core/server/index.js';
 import { createObjectStorageFake, fakeStorageSecrets, type FakeObjectStorage } from '#core/server/testing/object-storage-fake.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
@@ -27,6 +27,7 @@ const request = (overrides: Partial<StorefrontDocumentRequest> = {}): Storefront
   nonce: 'nonce-one',
   checkoutOrigin: 'https://pay.example.net',
   memberOrigin: 'https://members.example.net',
+  ifNoneMatch: null,
   ...overrides,
 });
 const poster: Product = {
@@ -34,10 +35,15 @@ const poster: Product = {
   priceCents: 4900, currency: 'EUR', visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
   published: true, accessItems: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
 };
-const offerDeps = (products: Product[], files: FakeObjectStorage = createObjectStorageFake()): StorefrontImageDeps => ({
+type StorefrontDocumentDeps = Parameters<typeof storefrontDocumentRenderer>[0];
+
+const offerDeps = (products: Product[], files: FakeObjectStorage = createObjectStorageFake()): StorefrontDocumentDeps => ({
   courses: { list: async () => [] },
   lessons: { listPreviews: async () => [] },
-  products: { listPublishedByTenant: vi.fn(async (tenantId: string) => products.filter((candidate) => candidate.tenantId === tenantId)) },
+  products: {
+    listPublishedByTenant: vi.fn(async (tenantId: string) => products.filter((candidate) => candidate.tenantId === tenantId && candidate.published)),
+    findById: vi.fn(async (tenantId: string, id: string) => products.find((candidate) => candidate.tenantId === tenantId && candidate.id === id) ?? null),
+  },
   prices: { listActiveByProducts: async () => [] },
   tenants: { findSettings: async () => null },
   storage: files.storage,
@@ -128,9 +134,9 @@ describe('storefront documents', () => {
   });
 
   it('answers a failed offer read with the error status and no page', async () => {
-    const deps: StorefrontImageDeps = {
+    const deps: StorefrontDocumentDeps = {
       ...offerDeps([poster]),
-      products: { listPublishedByTenant: async () => [Object.assign({ ...poster }, { title: null })] },
+      products: { listPublishedByTenant: async () => [Object.assign({ ...poster }, { title: null })], findById: async () => null },
     };
     const response = await storefrontDocumentRenderer(deps)(request());
 
@@ -158,8 +164,9 @@ describe('storefront documents', () => {
     expect(Object.fromEntries(response.headers)).toEqual({
       'content-type': contentType,
       'content-length': String(bytes.byteLength),
-      'cache-control': 'public, max-age=60',
+      'cache-control': 'public, max-age=30',
       vary: 'Host, x-tenant',
+      etag: expect.stringMatching(/^"[0-9a-f]{64}"$/u),
       'x-content-type-options': 'nosniff',
     });
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
@@ -190,6 +197,85 @@ describe('storefront documents', () => {
     expect(files.calls).toEqual([]);
   });
 
+  it('reads one product of the requested workspace and nothing else of the offer', async () => {
+    const deps = offerDeps([storedCover], filesWith({ [coverKey]: png }));
+    const offerReads = [
+      vi.spyOn(deps.courses, 'list'), vi.spyOn(deps.lessons, 'listPreviews'),
+      vi.spyOn(deps.prices, 'listActiveByProducts'), vi.spyOn(deps.tenants, 'findSettings'),
+    ];
+    const response = await storefrontDocumentRenderer(deps)(coverRequest);
+
+    expect(response.status).toBe(200);
+    expect(deps.products.findById).toHaveBeenCalledExactlyOnceWith('t-acme', 'poster');
+    expect(deps.products.listPublishedByTenant).not.toHaveBeenCalled();
+    for (const read of offerReads) expect(read).not.toHaveBeenCalled();
+  });
+
+  it('answers the not-found page for a product of another workspace without reading a file', async () => {
+    const files = filesWith({ [coverKey]: png, [`image-assets/t-other/product-cover/${file}.png`]: png });
+    const response = await storefrontDocumentRenderer(offerDeps([{ ...storedCover, tenantId: 't-other' }], files))(coverRequest);
+
+    expect(response.status).toBe(404);
+    expect(files.calls).toEqual([]);
+  });
+
+  it.each([true, false].flatMap((published) => (['listed', 'unlisted'] as const).flatMap((visibility) =>
+    (['any', 'sales_links_only'] as const).map((salesChannel) => ({ published, visibility, salesChannel })))))(
+    'answers the cover exactly when the public offer lists the product: %o',
+    async (state) => {
+      const deps = offerDeps([{ ...storedCover, ...state }], filesWith({ [coverKey]: png }));
+      const offer = await getPublicOffer(tenant, deps);
+      const listed = offer.ok && offer.value.products.some(({ id }) => id === 'poster');
+      const response = await storefrontDocumentRenderer(deps)(coverRequest);
+
+      expect(response.status).toBe(listed ? 200 : 404);
+      expect((await storefrontDocumentRenderer(deps)({ ...coverRequest, ifNoneMatch: '*' })).status).toBe(listed ? 304 : 404);
+    },
+  );
+
+  const conditional = (ifNoneMatch: string | null) => ({ ...coverRequest, ifNoneMatch });
+  const otherPng = Uint8Array.of(...png, 4);
+
+  it('changes the entity tag when the product gets another cover and when the stored file changes', async () => {
+    const replacement = '0d2f5c11-7a83-4b6e-8c55-9e4a1f7d3b26';
+    const files = filesWith({ [coverKey]: png, [`image-assets/t-acme/product-cover/${replacement}.png`]: otherPng });
+    const tagOf = async (product: Product) =>
+      (await storefrontDocumentRenderer(offerDeps([product], files))(coverRequest)).headers.get('etag');
+    const first = await tagOf(storedCover);
+
+    expect(await tagOf(storedCover)).toBe(first);
+    expect(await tagOf({ ...storedCover, coverUrl: `/api/public/assets/product-cover/${replacement}.png` })).not.toBe(first);
+    files.objects.set(coverKey, { bytes: otherPng, contentType: 'image/png' });
+    expect(await tagOf(storedCover)).not.toBe(first);
+  });
+
+  it('answers 304 without a body only while the entity tag the client holds matches', async () => {
+    const files = filesWith({ [coverKey]: png });
+    const renderer = storefrontDocumentRenderer(offerDeps([storedCover], files));
+    const etag = (await renderer(coverRequest)).headers.get('etag') ?? '';
+
+    for (const matching of [etag, `W/${etag}`, `"other", ${etag}`, '*']) {
+      const response = await renderer(conditional(matching));
+      expect(response.status, matching).toBe(304);
+      expect(Object.fromEntries(response.headers), matching).toEqual({ etag, 'cache-control': 'public, max-age=30', vary: 'Host, x-tenant' });
+      expect((await response.arrayBuffer()).byteLength, matching).toBe(0);
+    }
+    for (const stale of ['"other"', etag.slice(1, -1), '']) expect((await renderer(conditional(stale))).status, stale).toBe(200);
+    files.objects.set(coverKey, { bytes: otherPng, contentType: 'image/png' });
+    expect((await renderer(conditional(etag))).status).toBe(200);
+  });
+
+  it.each([
+    ['a missing file', 404, filesWith({})],
+    ['a storage failure', 503, Object.assign(filesWith({ [coverKey]: png }), { failReads: () => true })],
+  ])('answers a conditional request for %s with %i, uncached and without an entity tag', async (_name, status, files) => {
+    const response = await storefrontDocumentRenderer(offerDeps([storedCover], files))(conditional('*'));
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('etag')).toBeNull();
+  });
+
   const documentedMaxBytes = 5 * 1024 * 1024;
   const pngOfSize = (sizeBytes: number): Uint8Array => {
     const bytes = new Uint8Array(sizeBytes);
@@ -218,7 +304,7 @@ describe('storefront documents', () => {
   });
 
   it('answers the not-found page for a workspace without file storage', async () => {
-    const deps: StorefrontImageDeps = {
+    const deps: StorefrontDocumentDeps = {
       ...offerDeps([storedCover], filesWith({ [coverKey]: png })),
       secretResolver: { resolve: async () => err(integrationNotConfigured('Storage is not configured')) },
     };

@@ -16,6 +16,8 @@ import {
   type TenantSettings,
 } from '#core/domain/index.js';
 
+import type { AutoInvoiceJob } from '../ports.js';
+import { createAutoInvoiceJobFake } from '../testing/auto-invoice-job-fake.js';
 import type { InvoiceDeps } from './invoices.js';
 import {
   autoIssueOnPayment,
@@ -1097,9 +1099,10 @@ describe('dispatchAutoInvoiceJobs', () => {
             createdAt: now,
           };
         },
-        reschedule: async () => undefined,
+        reschedule: async () => true,
         complete: async (_tenantId, jobId) => {
           completed.push(jobId);
+          return true;
         },
       },
     });
@@ -1140,10 +1143,11 @@ describe('dispatchAutoInvoiceJobs', () => {
             createdAt: now,
           };
         },
-        reschedule: async (_tenantId, _jobId, input) => {
+        reschedule: async (_tenantId, _jobId, _claim, input) => {
           rescheduled.push(input);
+          return true;
         },
-        complete: async () => undefined,
+        complete: async () => true,
       },
     });
 
@@ -1192,11 +1196,13 @@ describe('dispatchAutoInvoiceJobs', () => {
             createdAt: now,
           };
         },
-        reschedule: async (_tenantId, _jobId, input) => {
+        reschedule: async (_tenantId, _jobId, _claim, input) => {
           rescheduled.push(input);
+          return true;
         },
         complete: async (_tenantId, jobId) => {
           completed.push(jobId);
+          return true;
         },
       },
     });
@@ -1212,6 +1218,82 @@ describe('dispatchAutoInvoiceJobs', () => {
         : 'The invoicing configuration changed; retry the operation',
     }]);
     await expect(autoIssueOnPayment('tenant-1', order(), h.deps)).resolves.toBeUndefined();
+  });
+
+  it.each(['complete', 'retry', 'failure'] as const)('leaves a job to its later claim when the write after a %s is refused and goes on to the next job', async (ending) => {
+    const h = harness({ auto: true, scope: 'all' });
+    const queue = createAutoInvoiceJobFake();
+    for (const [index, orderId] of ['order-lost', 'order-next'].entries()) {
+      await queue.repository.enqueue('tenant-1', {
+        id: `job-${orderId}`, tenantId: 'tenant-1', webhookEventId: `event-${orderId}`, orderId, status: 'queued', attempts: 0,
+        nextAttemptAt: now, lockedAt: null, lastError: null, createdAt: new Date(Date.parse(now) + index).toISOString(),
+      });
+    }
+    const afterLease = new Date(Date.parse(now) + 16 * 60_000).toISOString();
+    let laterClaim: AutoInvoiceJob | null = null;
+    h.deps.orderDetails.findById = async (_tenantId, orderId) => {
+      if (orderId === 'order-lost' && laterClaim === null) {
+        h.deps.clock.nowIso = () => afterLease;
+        laterClaim = await queue.repository.claimDue(afterLease);
+        if (ending === 'failure') throw new Error('database unavailable');
+      }
+      return { ...order(), id: orderId };
+    };
+    const baseLock = h.deps.invoices.withInvoiceOrderLock;
+    if (baseLock === undefined) throw new Error('Expected invoice order lock');
+    h.deps.invoices.withInvoiceOrderLock = (tenantId, orderId, work) =>
+      baseLock(tenantId, orderId, (locked) => work(ending === 'retry' && orderId === 'order-lost'
+        ? { ...locked, lockInvoicingSource: async () => 'configuration_changed' }
+        : locked));
+    const writes: Array<{ method: string; jobId: string; held: boolean }> = [];
+    const result = await dispatchAutoInvoiceJobs({
+      ...h.deps,
+      jobs: {
+        ...queue.repository,
+        reschedule: async (tenantId, jobId, claim, input) => {
+          const held = await queue.repository.reschedule(tenantId, jobId, claim, input);
+          writes.push({ method: 'reschedule', jobId, held });
+          return held;
+        },
+        complete: async (tenantId, jobId, claim) => {
+          const held = await queue.repository.complete(tenantId, jobId, claim);
+          writes.push({ method: 'complete', jobId, held });
+          return held;
+        },
+      },
+    });
+
+    expect(result).toEqual(ok({ processed: true, processedCount: 1, orderId: 'order-next' }));
+    expect(writes).toEqual([
+      { method: ending === 'complete' ? 'complete' : 'reschedule', jobId: 'job-order-lost', held: false },
+      { method: 'complete', jobId: 'job-order-next', held: true },
+    ]);
+    expect(laterClaim).toMatchObject({ id: 'job-order-lost', status: 'running', attempts: 2 });
+    expect(queue.jobs[0]).toEqual(laterClaim);
+    expect(queue.jobs[1]).toMatchObject({ status: 'completed' });
+  });
+
+  it('stops after the claim limit when every write is refused', async () => {
+    const h = harness();
+    let claims = 0;
+    const result = await dispatchAutoInvoiceJobs({
+      ...h.deps,
+      jobs: {
+        enqueue: async () => true,
+        claimDue: async () => {
+          claims += 1;
+          return claims > 100 ? null : {
+            id: `job-${String(claims)}`, tenantId: 'tenant-1', webhookEventId: `event-${String(claims)}`, orderId: 'order-1',
+            status: 'running', attempts: 1, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now,
+          };
+        },
+        reschedule: async () => false,
+        complete: async () => false,
+      },
+    });
+
+    expect(result).toEqual(ok({ processed: false, processedCount: 0, orderId: null }));
+    expect(claims).toBe(25);
   });
 });
 

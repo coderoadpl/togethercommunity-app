@@ -21,6 +21,7 @@ import { registerInternalRoutes } from './internal-app.js';
 import type { AppVars } from './app-vars.js';
 import { marketingContactDeps } from '#core/server/testing/marketing-contact-fakes.js';
 import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/marketing-signup-fakes.js';
+import { createAutoInvoiceJobFake } from '#core/server/testing/auto-invoice-job-fake.js';
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
 import { createFreeCheckoutFulfilmentFake } from '#core/server/testing/free-checkout-fulfilment-fake.js';
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
@@ -173,7 +174,6 @@ import {
   CHECKOUT_TEST_TOKEN_REFUSAL,
   CHECKOUT_TEST_TOKEN_SHARED_HOST,
   dispatchAutoInvoiceJobs,
-  type AutoInvoiceJob,
   type CheckoutConsentJob,
   type PaymentWebhookEvent,
   type SmokeTenantReseedPort,
@@ -894,12 +894,7 @@ const deps = (input: {
             createOrderAndClaim: async () => false,
           },
           emailOutbox: appDeps.emailOutbox,
-          autoInvoiceJobs: input.autoInvoiceJobs ?? {
-            enqueue: async () => true,
-            claimDue: async () => null,
-            reschedule: async () => undefined,
-            complete: async () => undefined,
-          },
+          autoInvoiceJobs: input.autoInvoiceJobs ?? createAutoInvoiceJobFake().repository,
           orderRefundJobs: createOrderRefundJobFake().repository,
           checkoutConsentJobs: {
             enqueue: async () => undefined,
@@ -10676,51 +10671,9 @@ describe('checkout consent ordering', () => {
         createdBy: null,
       },
     );
-    const durableJobs: AutoInvoiceJob[] = [];
+    const { repository: autoInvoiceJobs, jobs: durableJobs } = createAutoInvoiceJobFake();
     const consentJobs: CheckoutConsentJob[] = [];
     let captureRestored = false;
-    const autoInvoiceJobs = {
-      enqueue: async (_tenantId: string, job: AutoInvoiceJob) => {
-        if (durableJobs.some((candidate) => candidate.webhookEventId === job.webhookEventId)) {
-          return false;
-        }
-        durableJobs.push(job);
-        return true;
-      },
-      claimDue: async () => {
-        const index = durableJobs.findIndex((job) => job.status === 'queued');
-        const job = durableJobs[index];
-        if (job === undefined) return null;
-        const claimed: AutoInvoiceJob = {
-          ...job,
-          status: 'running',
-          attempts: job.attempts + 1,
-          lockedAt: '1998-07-12T00:00:00.000Z',
-        };
-        durableJobs[index] = claimed;
-        return claimed;
-      },
-      reschedule: async (_tenantId: string, jobId: string, input: { nextAttemptAt: string; error: string }) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = {
-            ...job,
-            status: 'queued',
-            nextAttemptAt: input.nextAttemptAt,
-            lockedAt: null,
-            lastError: input.error,
-          };
-        }
-      },
-      complete: async (_tenantId: string, jobId: string) => {
-        const index = durableJobs.findIndex((job) => job.id === jobId);
-        const job = durableJobs[index];
-        if (job !== undefined) {
-          durableJobs[index] = { ...job, status: 'completed', lockedAt: null, lastError: null };
-        }
-      },
-    };
     const recorded: TermsConsent[] = [];
     const order: Order = {
       mode: 'live',

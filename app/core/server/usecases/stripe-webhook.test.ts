@@ -542,8 +542,8 @@ const harness = (
               return true;
             },
             claimDue: async () => null,
-            reschedule: async () => undefined,
-            complete: async () => undefined,
+            reschedule: async () => false,
+            complete: async () => false,
           },
           orderRefundJobs: refundJobs.repository,
           orderStaffRefunds: {

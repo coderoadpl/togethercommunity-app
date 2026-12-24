@@ -160,7 +160,8 @@ export const buildApp = (deps: AppDeps) => {
     if (policy === null) return;
     const storefrontDocument = c.get('storefrontDocument');
     if (storefrontDocument !== undefined) {
-      c.res.headers.set('content-security-policy', c.res.headers.get('content-type')?.startsWith('image/') === true
+      const unchangedImage = storefrontDocument.document === 'image' && c.res.status === 304;
+      c.res.headers.set('content-security-policy', unchangedImage || c.res.headers.get('content-type')?.startsWith('image/') === true
         ? STOREFRONT_IMAGE_POLICY
         : storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));
       return;

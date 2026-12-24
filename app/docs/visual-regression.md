@@ -186,7 +186,11 @@ same reason, because repeated runs left its alert icons and rounded card corners
 in one of two antialias states. The desktop storefront settings capture
 repaints the sticky panel sidebar after its final scroll: the sidebar kept a
 raster from before the scroll, so its menu labels landed in one of several
-states for the same geometry. Each repaint
+states for the same geometry. The desktop Studio courses capture repaints the
+"New course" tile once the course covers have loaded: covers that finished in
+separate frames left the dashes on the tile's top edge in a different antialias
+state than covers that finished together. The difference was seen only in the
+desktop capture, so that repaint runs from 900 px up. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and

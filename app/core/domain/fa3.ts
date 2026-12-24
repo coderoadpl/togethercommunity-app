@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { basisPointsPercent } from './destination-vat-rates.js';
 import type { LineVatTreatment } from './cross-border-vat.js';
 import { invoiceCurrencySchema, toPlnCents, type ExchangeRateSnapshot, type InvoiceCurrency } from './exchange-rate.js';
+import { escapeXmlText } from './markup-escape.js';
 import type { InvoiceVatTreatment } from './tenant.js';
 
 interface Fa3Party {
@@ -55,14 +56,6 @@ export interface Fa3InvoiceInput {
   exchangeRate?: ExchangeRateSnapshot;
   correction?: Fa3Correction;
 }
-
-const escaped = (value: string): string =>
-  value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&apos;');
 
 const money = (cents: number): string =>
   cents < 0 ? `-${money(-cents)}` : `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
@@ -130,17 +123,17 @@ const buyerOnInvoice = (buyer: Fa3Buyer | null): Fa3InvoiceSummary['buyer'] => (
 });
 
 const buyerIdentifierXml = (nip: string | null, vatId: Fa3Buyer['vatId']): string => {
-  if (nip !== null) return `<NIP>${escaped(nip)}</NIP>`;
-  if (vatId) return `<KodUE>${escaped(vatId.prefix)}</KodUE><NrVatUE>${escaped(vatId.number)}</NrVatUE>`;
+  if (nip !== null) return `<NIP>${escapeXmlText(nip)}</NIP>`;
+  if (vatId) return `<KodUE>${escapeXmlText(vatId.prefix)}</KodUE><NrVatUE>${escapeXmlText(vatId.number)}</NrVatUE>`;
   return '<BrakID>1</BrakID>';
 };
 
 const buyerXml = (buyer: Fa3InvoiceSummary['buyer'], vatId: Fa3Buyer['vatId']): string => {
   const identifier = buyerIdentifierXml(buyer.nip, vatId);
   const address = buyer.addressLine
-    ? `<Adres><KodKraju>${escaped(buyer.country ?? 'PL')}</KodKraju><AdresL1>${escaped(buyer.addressLine)}</AdresL1></Adres>`
+    ? `<Adres><KodKraju>${escapeXmlText(buyer.country ?? 'PL')}</KodKraju><AdresL1>${escapeXmlText(buyer.addressLine)}</AdresL1></Adres>`
     : '';
-  return `<Podmiot2><DaneIdentyfikacyjne>${identifier}<Nazwa>${escaped(buyer.name)}</Nazwa></DaneIdentyfikacyjne>${address}<JST>2</JST><GV>2</GV></Podmiot2>`;
+  return `<Podmiot2><DaneIdentyfikacyjne>${identifier}<Nazwa>${escapeXmlText(buyer.name)}</Nazwa></DaneIdentyfikacyjne>${address}<JST>2</JST><GV>2</GV></Podmiot2>`;
 };
 
 const positionsOnInvoice = (input: Fa3InvoiceInput): InvoicePosition[] => input.positions ?? [{
@@ -271,14 +264,14 @@ const invoiceKindXml = (summary: Fa3InvoiceSummary): string => {
   const { reason, corrected } = summary.correction;
   const ksef = corrected.ksefNumber === null
     ? '<NrKSeFN>1</NrKSeFN>'
-    : `<NrKSeF>1</NrKSeF><NrKSeFFaKorygowanej>${escaped(corrected.ksefNumber)}</NrKSeFFaKorygowanej>`;
-  return `<RodzajFaktury>KOR</RodzajFaktury><PrzyczynaKorekty>${escaped(reason)}</PrzyczynaKorekty><TypKorekty>2</TypKorekty><DaneFaKorygowanej><DataWystFaKorygowanej>${escaped(corrected.issueDate)}</DataWystFaKorygowanej><NrFaKorygowanej>${escaped(corrected.invoiceNumber)}</NrFaKorygowanej>${ksef}</DaneFaKorygowanej>`;
+    : `<NrKSeF>1</NrKSeF><NrKSeFFaKorygowanej>${escapeXmlText(corrected.ksefNumber)}</NrKSeFFaKorygowanej>`;
+  return `<RodzajFaktury>KOR</RodzajFaktury><PrzyczynaKorekty>${escapeXmlText(reason)}</PrzyczynaKorekty><TypKorekty>2</TypKorekty><DaneFaKorygowanej><DataWystFaKorygowanej>${escapeXmlText(corrected.issueDate)}</DataWystFaKorygowanej><NrFaKorygowanej>${escapeXmlText(corrected.invoiceNumber)}</NrFaKorygowanej>${ksef}</DaneFaKorygowanej>`;
 };
 
 const additionalDescriptionXml = (summary: Fa3InvoiceSummary): string => {
   if (summary.exchangeRate === undefined) return '';
   const { tableNumber, effectiveDate, rate } = summary.exchangeRate;
-  return `<DodatkowyOpis><Klucz>Kurs waluty</Klucz><Wartosc>NBP tabela ${escaped(tableNumber)} z dnia ${escaped(effectiveDate)}: 1 ${summary.currency} = ${escaped(rate)} PLN</Wartosc></DodatkowyOpis>`;
+  return `<DodatkowyOpis><Klucz>Kurs waluty</Klucz><Wartosc>NBP tabela ${escapeXmlText(tableNumber)} z dnia ${escapeXmlText(effectiveDate)}: 1 ${summary.currency} = ${escapeXmlText(rate)} PLN</Wartosc></DodatkowyOpis>`;
 };
 
 const sellerPrefixXml = (summary: Fa3InvoiceSummary): string =>
@@ -308,10 +301,10 @@ export const renderFa3Invoice = (input: Fa3InvoiceInput): string => {
   const rowRate = summary.exchangeRate?.rate ?? null;
   const exemption = summary.exemption === null
     ? '<P_19N>1</P_19N>'
-    : `<P_19>1</P_19><${summary.exemption.field}>${escaped(summary.exemption.basis)}</${summary.exemption.field}>`;
-  const rows = summary.positions.map((position, index) => `<FaWiersz><NrWierszaFa>${String(index + 1)}</NrWierszaFa><P_7>${escaped(position.name)}</P_7><P_8A>szt.</P_8A><P_8B>${String(position.quantity)}</P_8B><P_9A>${position.unitNet}</P_9A><P_11>${money(position.netCents)}</P_11>${rowRateXml(position)}${rowExtrasXml(position, rowRate)}</FaWiersz>`).join('');
+    : `<P_19>1</P_19><${summary.exemption.field}>${escapeXmlText(summary.exemption.basis)}</${summary.exemption.field}>`;
+  const rows = summary.positions.map((position, index) => `<FaWiersz><NrWierszaFa>${String(index + 1)}</NrWierszaFa><P_7>${escapeXmlText(position.name)}</P_7><P_8A>szt.</P_8A><P_8B>${String(position.quantity)}</P_8B><P_9A>${position.unitNet}</P_9A><P_11>${money(position.netCents)}</P_11>${rowRateXml(position)}${rowExtrasXml(position, rowRate)}</FaWiersz>`).join('');
   const buyer = buyerXml(summary.buyer, buyerVatIdOf(input));
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/"><Naglowek><KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza><WariantFormularza>3</WariantFormularza><DataWytworzeniaFa>${escaped(input.generatedAt)}</DataWytworzeniaFa><SystemInfo>Together</SystemInfo></Naglowek><Podmiot1>${sellerPrefixXml(summary)}<DaneIdentyfikacyjne><NIP>${escaped(input.seller.nip)}</NIP><Nazwa>${escaped(input.seller.name)}</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>PL</KodKraju><AdresL1>${escaped(input.seller.addressLine)}</AdresL1></Adres></Podmiot1>${buyer}<Fa><KodWaluty>${summary.currency}</KodWaluty><P_1>${escaped(input.issueDate)}</P_1><P_2>${escaped(input.invoiceNumber)}</P_2>${summary.saleDate === null ? '' : `<P_6>${escaped(summary.saleDate)}</P_6>`}${totals}<P_15>${money(input.grossAmountCents)}</P_15><Adnotacje><P_16>2</P_16><P_17>2</P_17><P_18>${summary.reverseCharge ? '1' : '2'}</P_18><P_18A>2</P_18A><Zwolnienie>${exemption}</Zwolnienie><NoweSrodkiTransportu><P_22N>1</P_22N></NoweSrodkiTransportu><P_23>2</P_23><PMarzy><P_PMarzyN>1</P_PMarzyN></PMarzy></Adnotacje>${invoiceKindXml(summary)}${additionalDescriptionXml(summary)}${rows}</Fa></Faktura>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/"><Naglowek><KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza><WariantFormularza>3</WariantFormularza><DataWytworzeniaFa>${escapeXmlText(input.generatedAt)}</DataWytworzeniaFa><SystemInfo>Together</SystemInfo></Naglowek><Podmiot1>${sellerPrefixXml(summary)}<DaneIdentyfikacyjne><NIP>${escapeXmlText(input.seller.nip)}</NIP><Nazwa>${escapeXmlText(input.seller.name)}</Nazwa></DaneIdentyfikacyjne><Adres><KodKraju>PL</KodKraju><AdresL1>${escapeXmlText(input.seller.addressLine)}</AdresL1></Adres></Podmiot1>${buyer}<Fa><KodWaluty>${summary.currency}</KodWaluty><P_1>${escapeXmlText(input.issueDate)}</P_1><P_2>${escapeXmlText(input.invoiceNumber)}</P_2>${summary.saleDate === null ? '' : `<P_6>${escapeXmlText(summary.saleDate)}</P_6>`}${totals}<P_15>${money(input.grossAmountCents)}</P_15><Adnotacje><P_16>2</P_16><P_17>2</P_17><P_18>${summary.reverseCharge ? '1' : '2'}</P_18><P_18A>2</P_18A><Zwolnienie>${exemption}</Zwolnienie><NoweSrodkiTransportu><P_22N>1</P_22N></NoweSrodkiTransportu><P_23>2</P_23><PMarzy><P_PMarzyN>1</P_PMarzyN></PMarzy></Adnotacje>${invoiceKindXml(summary)}${additionalDescriptionXml(summary)}${rows}</Fa></Faktura>\n`;
 };
 
 const requiredFragments = [

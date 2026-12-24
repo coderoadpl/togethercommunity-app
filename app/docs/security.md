@@ -126,7 +126,14 @@ segment (`/panel/%252E%252E/x`), answers `404` on every host. A run of escapes
 that is not valid UTF-8, such as `%FF`, keeps its escapes above `%7F` as written
 while the rest of the path is still decoded, so `/%70anel/%FF` belongs to
 Studio. A document on a host that does not serve it is redirected only to an origin resolved from the workspace's own
-surface assignments, with the request path appended to that origin. These
+surface assignments, with the request path appended to that origin. While the latest scheduled check of
+the Studio override host failed, the platform subdomain
+[serves Studio itself](custom-domains.md#recover-studio-when-its-address-breaks)
+instead of redirecting; sign-in, sessions and capabilities there are the ones the
+platform subdomain always has, no other host changes what it serves, and the
+check never changes a domain's verified state. In that state the anonymous
+surface map of the platform subdomain names the failing address, which its
+`origins` list anyway. These
 redirects and `404` answers carry `Cache-Control: no-store`. API routes are
 outside this rule.
 

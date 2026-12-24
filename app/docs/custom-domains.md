@@ -98,7 +98,9 @@ change when one serves Studio today, and suggests saving one change at a time,
 setting a part to inherit before giving it its new address.
 Staff without `tenant:settings:write` see the assignments and the resolved
 addresses read-only. The card does not check that a new Studio address
-answers before moving there.
+answers before moving there. If it does not, the owner can come back through
+the platform subdomain; see
+[Recover Studio when its address breaks](#recover-studio-when-its-address-breaks).
 
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
@@ -165,6 +167,71 @@ carry a resolved request origin retain it; tenant-header and single-tenant auth
 fallbacks use the canonical origin.
 Existing queued messages and registered SES subscriptions are not rewritten.
 
+### Recover Studio when its address breaks
+
+A `studio` override can stop answering after it was verified, for example when
+its DNS record is removed or its edge no longer forwards requests here. Without
+recovery the owner would be locked out, because every other host redirects
+`/panel` there.
+
+**In DNS mode** the scheduled check (`/api/internal/domain-check`, every 15
+minutes) also checks the host that holds the `studio` override of each workspace. It
+resolves the host and sends the same signed HTTP challenge on
+port 80 as the first verification, without reading the `TXT` record. The latest
+result, reached or not, and its time are stored with the assignment. The check
+never changes the domain's verified state, the assignments or their events.
+Moving `studio` to another domain, or clearing it, discards the result.
+
+- Only a verified domain attached in DNS mode is checked, and only the `studio`
+  override: a Studio that inherits `main` is not checked, and neither is a
+  domain verified in manual or Vercel mode before DNS mode was enabled.
+- Any unsuccessful challenge is a failure: no address, an unsafe address, a
+  refused connection, a redirect or a foreign answer. One failure starts
+  recovery and one success ends it. A challenge that the check itself cut off at
+  its time limit stores nothing.
+- One run checks up to 50 hosts in parallel for at most 8 seconds, the least
+  recently checked first. The route's answer counts them as
+  `studioOverrides: { checked, unreachable }`.
+- The challenge proves plain HTTP on port 80 only. A host with a broken
+  certificate that still answers it counts as reached; use the operator path
+  below.
+
+While the latest result is a failure, the platform subdomain serves Studio
+itself instead of redirecting `/panel`, and the surface map of that host lists
+`studio`. The owner signs in there as usual; a passkey registered on the custom
+domain does not work there, so use a password, a magic link or a passkey of the
+platform address. Studio shows a banner that names the failing address, and the
+owner's banner links the Surfaces card, where `studio` can be cleared or given
+another domain. Every other host keeps redirecting to the assigned address, and
+links in e-mails keep pointing to it. In single-workspace mode the configured
+application address takes the place of the platform subdomain.
+
+A failure shows after at most 15 minutes for the next scheduled check, plus up
+to 60 seconds in server processes other than the one that ran it, whose cached
+assignments expire by then. A recovered address takes the same time. The web app
+reads the surface map when it starts and shared caches keep it for up to 30
+seconds, so reload an open tab to see the change.
+
+**In manual and Vercel modes**, which have no such challenge, the check does not
+run, and the platform subdomain keeps redirecting to a broken Studio address. An
+operator recovers it with a CLI session of the workspace owner on the platform
+address, because clearing a role needs the owner's `tenant:settings:write`:
+
+```bash
+pnpm --silent run cli --tenant <slug> tenant surfaces show
+pnpm --silent run cli --tenant <slug> tenant surfaces clear studio
+```
+
+Studio then resolves to the `main` domain, or to the platform subdomain without
+one. If `main` is broken as well, clear it too with
+`tenant surfaces clear main`. The change shows within 60 seconds. Assign the
+address again with `tenant surfaces set studio <domain>` once it answers. The
+same commands work in DNS mode when waiting for the check is not an option.
+
+A deployment that leaves DNS mode keeps the last stored result, because nothing
+checks the host any more. If that result was a failure, clear the `studio`
+override, or clear it and set it again, to end the recovery.
+
 ## Surface map of a host
 
 `GET /api/public/surfaces` answers anonymously, for the workspace of the
@@ -187,6 +254,10 @@ surface:
 
 A host with a surface override serves its assigned surfaces; the main domain,
 an alias and the platform subdomain serve every surface without an override.
+While [the Studio override is unreachable](#recover-studio-when-its-address-breaks),
+the platform subdomain lists `studio` as well, and only its answer carries
+`unreachableStudioOrigin`, the failing address that Studio's banner names;
+`origins.studio` stays the assigned address.
 Once each of the four surfaces has its own domain, those hosts serve no surface
 and the answer lists none (`"surfaces": []`).
 A request resolved through the tenant header or in single-tenant mode is
@@ -293,7 +364,8 @@ and its limits.
 The `TXT` value is public, unique to this attachment, and changes if the
 owner removes and adds the domain again. A check confirms control over TXT
 publication and that HTTP can reach this installation, even through a proxy;
-HTTPS issuance and later reachability are separate. Studio keeps the records
+HTTPS issuance and later reachability are separate; only the host of a `studio`
+override is [checked again](#recover-studio-when-its-address-breaks). Studio keeps the records
 it showed when the domain was added, even if the configured target changes.
 Verification persists until removal; DNS drift neither expires nor automatically
 unverifies the domain. Removal deletes the attachment, not cached certificates.
@@ -381,7 +453,10 @@ A workspace can assign its surfaces (Studio, Member area, Storefront and
 Checkout) to its verified custom domains. A host with its own assignment (an
 override host) serves exactly its assigned surfaces. The main domain, any other
 verified domain without an assignment (an alias) and the platform subdomain
-serve every surface that has no override host. A workspace without assignments
+serve every surface that has no override host. The platform subdomain also
+serves Studio while
+[the Studio override is unreachable](#recover-studio-when-its-address-breaks).
+A workspace without assignments
 serves every surface on each of its hosts, so its current web and server
 document routes keep their previous answers, with three exceptions: `/shop`,
 `/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
@@ -693,7 +768,9 @@ These keys deliberately avoid the `VERCEL_` prefix: the platform injects its own
 a name collision there would read as half-configured provisioning.
 
 The scheduled check runs at `/api/internal/domain-check` every 15 minutes and
-authenticates with `CRON_SECRET`.
+authenticates with `CRON_SECRET`. In DNS mode it also checks that every Studio
+override host still answers; see
+[Recover Studio when its address breaks](#recover-studio-when-its-address-breaks).
 
 A Vercel token carries every permission its owner has across the whole team —
 it cannot be limited to one project or to domain operations. Anyone who reads

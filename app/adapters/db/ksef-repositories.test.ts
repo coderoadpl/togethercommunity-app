@@ -732,7 +732,7 @@ describe('KSeF submission job claims after a lost lease', () => {
     expect((await repository.findById('tenant-ksef', opened.id))?.ksef)
       .toMatchObject({ state: 'processing', invoiceReference: 'reference-second', attempt: 1 });
     expect(warnings).toEqual([
-      `[ksef] skipped job ${job.id} (tenant tenant-ksef, claim 1): Another worker has already advanced this KSeF invoice`,
+      `[ksef] skipped job ${job.id} (tenant tenant-ksef, claim 1): The stored KSeF invoice is missing or no longer has the version this checkpoint was based on`,
     ]);
   });
 });

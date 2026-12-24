@@ -365,10 +365,22 @@ Each submission call follows an accepted checkpoint that moves the invoice to
 workers never submit on the strength of the same checkpoint. Neither condition
 stops a call that is already due: a worker whose claim has ended can still make
 the KSeF calls that come before its next checkpoint. If it stalls between its
-accepted `submitting` checkpoint and the submission call, a later claim can find
-no invoice in the KSeF session on three checks, close that session, queue the
-invoice again and submit it in a new session; the stalled worker's submission
-call can still go out after that.
+accepted `submitting` checkpoint and the submission call, later claims look for
+the invoice in the KSeF session and can close that session, queue the invoice
+again and submit it in a new session; the stalled worker's submission call can
+still go out after that.
+
+Each claim checks the session at most once, and `correlationChecks` counts the
+checks; a session listing that fails is not counted. A check without a match
+adds one, and if the count is then three or more, it closes the session and
+queues the invoice again. If closing fails, the next check without a match tries
+again. For an invoice that no check has found yet, the third check without a
+match is therefore the first that can queue it again. A check that finds the
+invoice adds one too, unless its status is retryable. The count is kept when
+`poll` returns the invoice to `submitting` on a retryable status and when a
+check without a match queues it again, so after such a requeue a single check
+without a match is enough. Only a check that finds the invoice with a retryable
+status and queues it again sets the count back to zero.
 
 ## Data conventions
 

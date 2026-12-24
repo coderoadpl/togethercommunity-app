@@ -485,7 +485,7 @@ describe('dispatchKsefJob', () => {
       { method: 'complete', jobId: 'job-invoice-next', attempts: 1 },
     ]);
     expect(warnings).toEqual([
-      '[ksef] skipped job job-invoice-overtaken (tenant tenant-1, claim 3): Another worker has already advanced this KSeF invoice',
+      '[ksef] skipped job job-invoice-overtaken (tenant tenant-1, claim 3): The stored KSeF invoice is missing or no longer has the version this checkpoint was based on',
     ]);
   });
 

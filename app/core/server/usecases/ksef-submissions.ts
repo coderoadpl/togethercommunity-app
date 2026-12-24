@@ -39,7 +39,7 @@ const correlationMissLimit = 3;
 const KSEF_CHECKPOINT_REFUSED_REASON = 'ksef_checkpoint_refused';
 
 const ksefCheckpointRefusedError = (): AppError =>
-  appError('conflict', 'Another worker has already advanced this KSeF invoice', { reason: KSEF_CHECKPOINT_REFUSED_REASON });
+  appError('conflict', 'The stored KSeF invoice is missing or no longer has the version this checkpoint was based on', { reason: KSEF_CHECKPOINT_REFUSED_REASON });
 
 export const isKsefCheckpointRefusedError = (error: AppError): boolean =>
   error.code === 'conflict' && typeof error.details === 'object' && error.details !== null

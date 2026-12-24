@@ -1,3 +1,4 @@
+import { hashPassword } from 'better-auth/crypto';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -14,6 +15,7 @@ const { join } = process.getBuiltinModule('node:path');
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const tsxBin = join(process.cwd(), 'node_modules/.bin/tsx');
 const APP_COMMAND = ['node', 'apps/server/src/entry.node.js'];
+const FULL_SEED_DEMO_PASSWORD_ACCOUNTS = 4;
 
 let databaseUrl: string;
 let closeDatabase: () => Promise<void>;
@@ -65,6 +67,20 @@ const addSession = async (): Promise<void> => {
   }
 };
 
+const leaveDemoPasswordOnlyTo = async (email: string): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    await client.query(
+      `UPDATE account SET password = $1
+       FROM "user" u WHERE u.id = account.user_id AND account.password IS NOT NULL AND u.email <> $2`,
+      [await hashPassword('another-example-password'), email],
+    );
+  } finally {
+    await client.end();
+  }
+};
+
 beforeEach(async () => {
   const database = await createTestDatabase('together_demo_password_check', baseDatabaseUrl);
   databaseUrl = database.url;
@@ -86,8 +102,17 @@ describe('the in-pod demo password check', () => {
     const answer = await countDemoPasswordAccountsOfProcess(appProcess(['NODE_ENV=production', `DATABASE_URL=${databaseUrl}`]));
 
     expect(answer.command).toEqual(APP_COMMAND);
-    expect(answer.count).toBeGreaterThan(0);
+    expect(answer.count).toBe(FULL_SEED_DEMO_PASSWORD_ACCOUNTS);
     expect({ account: await rowsOf('account'), session: await rowsOf('session') }).toEqual(before);
+  }, 180_000);
+
+  it('counts one when a single seeded account is left on the demo password', async () => {
+    runSucceeds('seed.ts');
+    await leaveDemoPasswordOnlyTo(SMOKE_TENANT_CREATOR_EMAIL);
+
+    const answer = await countDemoPasswordAccountsOfProcess(appProcess([`DATABASE_URL=${databaseUrl}`]));
+
+    expect(answer).toEqual({ command: APP_COMMAND, count: 1 });
   }, 180_000);
 
   it('counts zero after a smoke-tenant reseed on a publicly reachable deployment', async () => {

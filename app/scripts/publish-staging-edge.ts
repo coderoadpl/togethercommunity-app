@@ -425,7 +425,7 @@ export const trustedHeader = (pod: string, output: string): string => {
   return header;
 };
 
-export const DEMO_PASSWORD_CHECK = ['node', 'adapters/db/demo-password-check.js'] as const;
+export const DEMO_PASSWORD_CHECK = ['node', '--max-old-space-size=48', 'adapters/db/demo-password-check.js'] as const;
 export const DEMO_PASSWORD_REMEDY = 'run the smoke-tenant reseed with configured passwords (see "Reseeding the smoke tenant" in app/docs/observability.md), then publish again';
 const demoPasswordAnswerSchema = z.strictObject({ command: z.array(z.string()), count: z.number().int().nonnegative().nullable() });
 

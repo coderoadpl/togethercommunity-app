@@ -512,8 +512,11 @@ account that still accepts the shared demo password, ends the sessions of
 seeded accounts and refuses if any seeded account still accepts it. The staging
 publication command refuses to apply its public Ingress unless a read-only
 count in each app pod finds no seeded account accepting the shared demo
-password. Sessions created before the deployment became public end only at a
-smoke-tenant reseed, so the operator runs one before the first publication. With
+password. Becoming public does not end existing sessions: they end at sign-out
+or revocation, or when seven days pass without a renewal
+(`AUTH_POLICY.sessionExpiresInSeconds` in `adapters/auth/create-auth.ts`), and
+use renews them. The smoke-tenant reseed ends the sessions of seeded accounts at
+once, so the operator runs one before the first publication. With
 `INTERNAL_ROUTES=unproxied-only`, `/api/internal/*` answers 404 to every request
 carrying the configured proxy header, so operator routes stay reachable only
 around the proxy, for example through a port-forward.

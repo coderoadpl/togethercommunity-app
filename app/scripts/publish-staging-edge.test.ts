@@ -1148,7 +1148,7 @@ describe('publish-staging-edge', () => {
     expect(isPublished(cluster)).toBe(true);
     const checks = calls.filter(isDemoPasswordCheck);
     expect(checks.map((call) => call.args.slice(3).join(' '))).toEqual(['together-app-7d9-abcde', 'together-app-7d9-fghij'].map((pod) =>
-      `-n together exec pod/${pod} -c app -- node adapters/db/demo-password-check.js`));
+      `-n together exec pod/${pod} -c app -- node --max-old-space-size=48 adapters/db/demo-password-check.js`));
     for (const check of checks) {
       const at = calls.indexOf(check);
       const pod = (check.args[6] ?? '').replace(/^pod\//u, '');
@@ -1171,6 +1171,7 @@ describe('publish-staging-edge', () => {
     ['the check prints a negative count', { demoPasswordCheck: demoPasswordAnswer(-1) }, 'gave no readable answer'],
     ['the check does not finish in time', { demoPasswordCheck: { status: TIMED_OUT, stdout: '', stderr: 'kubectl did not finish within 90 s and was stopped' } }, 'the demo password check in pod together-app-7d9-abcde did not finish within 90 s'],
     ['the check exits with an error', { demoPasswordCheck: { status: 1, stdout: '', stderr: 'The demo password check could not count the seeded accounts' } }, 'the demo password check in pod together-app-7d9-abcde exited with status 1'],
+    ['the check runs out of its heap', { demoPasswordCheck: { status: 134, stdout: '', stderr: 'JavaScript heap out of memory' } }, 'the demo password check in pod together-app-7d9-abcde exited with status 134'],
     ['the app process has no database setting', { demoPasswordCheck: demoPasswordAnswer(null) }, 'the app process in pod together-app-7d9-abcde has no DATABASE_URL'],
     ['process 1 is another program during the check', { demoPasswordCheck: { status: 0, stdout: `${JSON.stringify({ command: ['sh'], count: 0 })}\n`, stderr: '' } }, 'process 1 in pod together-app-7d9-abcde was not the app server during the demo password check'],
     ['the app container restarts between the settings and the check', { containers: (read) => [{ name: 'app', containerID: `containerd://app-${String(read)}`, restartCount: read }] }, 'the app container in pod together-app-7d9-abcde changed between its settings and the demo password check'],

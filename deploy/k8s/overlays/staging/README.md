@@ -181,10 +181,11 @@ outside what this overlay and the command can prevent.
 The command cannot establish these. The operator confirms them before the
 first run; they are preconditions, not facts the command has proven:
 
-- sessions created before the deployment became public end only at a
-  smoke-tenant reseed, so the operator runs one reseed with configured
-  passwords before the first publication; the command counts password
-  credentials, not sessions;
+- sessions of seeded accounts from before the deployment became public can
+  outlast it, because each ends only at sign-out or revocation, at the session
+  lifetime, or at a smoke-tenant reseed, so the operator runs one reseed with
+  configured passwords before the first publication; the command counts
+  password credentials, not sessions;
 - the HTTP-01 solver's actual resources are explicitly configured and fit the
   [budget](#budget-including-the-http-01-solver); the command does not read them;
 - nothing writes a demo-password credential into the database outside the
@@ -247,7 +248,7 @@ given. It stops at the first failed step:
 | Check the issuer | ClusterIssuer `letsencrypt` is not Ready |
 | Apply the solver policy and the Certificate, then wait | the Certificate is not Ready for its current generation within ten minutes, or Secret `together-app-tls` holds no readable certificate |
 | Read the app's settings | an app pod has no ready endpoint, does not answer its own health check, its process 1 is not the app server, or that process's environment does not have `DEPLOYMENT_EXPOSURE=public`, `INTERNAL_ROUTES=unproxied-only` and one trusted proxy header shared by every pod |
-| Count demo-password accounts | in an app pod, `node adapters/db/demo-password-check.js`, which counts in a read-only transaction against the `DATABASE_URL` of process 1 with the smoke-tenant reseed's own definition of a seeded account that accepts the shared demo password, reports any such account, gives no readable answer, does not finish (it stops itself after 25 seconds), exits with an error, finds no `DATABASE_URL`, or the pod's UID or app container differs from the one whose settings were read; the run prints only the count, and every refusal names the remedy: run the smoke-tenant reseed with configured passwords, then publish again |
+| Count demo-password accounts | in an app pod, `node --max-old-space-size=48 adapters/db/demo-password-check.js`, which counts in a read-only transaction against the `DATABASE_URL` of process 1 with the smoke-tenant reseed's own definition of a seeded account that accepts the shared demo password, reports any such account, gives no readable answer, does not finish (it stops itself after 25 seconds), exits with an error, finds no `DATABASE_URL`, or the pod's UID or app container differs from the one whose settings were read; the run prints only the count, and every refusal names the remedy: run the smoke-tenant reseed with configured passwords, then publish again. The check's heap is capped at 48 MB because it shares the `app` container's memory limit with the running server |
 | Edge probe | one of its four objects cannot be created under a fresh name, the probe is not ready within three minutes, or is not confirmed removed afterwards; an echo backend behind an Ingress built by the same function as the app's, requested for every host through every resolved Traefik address over verified TLS, without the trusted header, with a forged one, with a forged chain and with repeated headers, does not see exactly the client address in that header each time; or its routers are not enabled, TLS-only on `websecure` with no middleware, identical across hosts and pods |
 | Negative control | a one-off pod in `default`, run from the app image, cannot be created under a fresh name, is replaced under its name by a pod with another UID or is gone at any read up to and including the one after its log is read, does not complete within five minutes, cannot reach cluster DNS, reaches the app Service or any app pod on 48730, or is not confirmed removed afterwards |
 | Policies | the applied NetworkPolicies in `together` differ in name from the rendered set, or `kubectl diff` reports a spec difference |

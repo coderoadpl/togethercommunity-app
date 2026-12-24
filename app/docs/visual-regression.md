@@ -120,24 +120,25 @@ editor left blank below the first viewport); frames taken after the pass matched
 the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
 retried. A full-page capture of a page taller than its viewport starts at the
-document origin, awaits paint, and captures band 0 through the document screenshot
-path with a viewport-sized clip. This settles layout into the recorded geometry;
-the first band is part of the final image, not a discarded warm-up. Its size is
-validated and the page size is checked again before positioned elements are
-frozen. Later bands are scrolled into the real viewport, await paint, and use
-plain viewport screenshots. The final viewport's overlapping rows are trimmed
-before the RGBA bands are joined and encoded into one PNG. No clip extends beyond
-the viewport: those could return a content-less band under pressure.
-After band 0, visible sticky and fixed elements are temporarily pinned to their
+document origin, awaits paint, and takes one document screenshot with a
+viewport-sized clip. This settles layout into the recorded geometry; its picture
+is not used, because Chrome can drop an embedded frame that has already painted
+from a document screenshot. The page size is checked again before positioned
+elements are frozen. Every band, including band 0, is then scrolled into the real
+viewport, awaits paint, and uses a plain viewport screenshot. The final viewport's
+overlapping rows are trimmed before the RGBA bands are joined and encoded into one
+PNG. No clip extends beyond the viewport: those could return a content-less band
+under pressure.
+Before band 0, visible sticky and fixed elements are temporarily pinned to their
 rendered document positions instead of repeating them in later bands. Their CSS
 positioning and stacking contexts remain unchanged: viewport-relative insets
 are offset by the scroll distance, while sticky elements inside nested
 scrollports are untouched. Their exact inline styles and the scroll position at
-band 0 are restored afterwards, including on failure. A positioned box that
+the origin are restored afterwards, including on failure. A positioned box that
 cannot be preserved, or a document whose width differs from the viewport, fails
-with `UnsupportedCaptureLayoutError`. A band 0 of unexpected size, a later
-screenshot too small to hold its band, or a page size change after band 0 or
-after the later bands also fails. Once all bands have been
+with `UnsupportedCaptureLayoutError`. A viewport screenshot too small to hold its
+band, or a page size change after the document screenshot or after the bands also
+fails. Once all bands have been
 captured, visible content geometry is measured once; the content-less band check
 covers every band, including band 0. A band expected to contain controls, images
 or text that is uniformly the page background fails with

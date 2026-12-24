@@ -17,22 +17,33 @@ import {
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '#core/server/context.js';
 import type { TenantRepository } from '#core/server/ports.js';
+import { createObjectStorageFake, fakeStorageSecrets } from '#core/server/testing/object-storage-fake.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
 import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { recordVerifiedMarketingSnsEnvelope } from '#core/server/usecases/marketing-sns-inbox.js';
+import { removeTenantDomain, type TenantDomainDeps } from '#core/server/usecases/tenant-domains.js';
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
 import { createEmailHmac } from '../crypto/email-hmac.js';
 import { createSecretCrypto } from '../crypto/secret-crypto.js';
+import { createManualDomainProvisioner } from '../domains/manual.js';
 import type { Db } from './client.js';
 import { createFurgonetkaSettingsStore } from './furgonetka-settings.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createCampaignRepository, createCampaignSendRepository, createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
-import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
+import {
+  createNotificationRepository,
+  createPublicRateLimitRepository,
+  createSpaceRepository,
+  createTenantAccessReader,
+  createTenantDomainEventRepository,
+  createTenantDomainRepository,
+  createTenantRepository,
+} from './repositories.js';
 import * as schema from './schema.js';
 import {
   campaigns,
@@ -47,6 +58,7 @@ import {
   organizations,
   organizationSecrets,
   products,
+  tenantDomainEvents,
   tenants,
   user,
 } from './schema.js';
@@ -100,6 +112,27 @@ const keyWrite = (patch: UpdateTenantSettingsInput, deps: TenantSettingsDeps) =>
   updateTenantSettings(keyCtx, patch, deps, {
     shopManagementKeyGrant: { operation: 'shop-settings:update', fields: Object.keys(patch) },
   });
+
+const domainDepsFor = (db: Db): TenantDomainDeps => {
+  const tenantDomains = createTenantDomainRepository(db);
+  const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+  return {
+    tenantDomains,
+    routing,
+    customDomainTarget: 'edge.example.org',
+    domainEvents: createTenantDomainEventRepository(db),
+    provisioner: createManualDomainProvisioner(),
+    rateLimit: createPublicRateLimitRepository(db),
+    notifications: createNotificationRepository(db),
+    tenantAccess: createTenantAccessReader(db),
+    realtimeBus: { publish: () => undefined, subscribe: () => () => undefined },
+    ids: { nextId: () => crypto.randomUUID() },
+    clock: { nowIso: () => '2026-11-01T10:00:00.000Z' },
+    storage: createObjectStorageFake().storage,
+    secretResolver: fakeStorageSecrets,
+    surfaceOrigins: { ...routing, tenantDomains, surfaceAssignments: createSurfaceAssignmentRepository(db) },
+  };
+};
 
 const createGate = () => {
   let markReached = (): void => undefined;
@@ -342,6 +375,18 @@ describe.each(['read committed', 'repeatable read'])('concurrent domain and Stud
     expect(second).toBe('blocked');
     expect(results).toEqual([true, true]);
     expect(await storedAssignments()).toEqual([{ role: 'main', domainId: 'third' }]);
+  });
+
+  it('records one removal when a second removal of the same domain waits behind it', async () => {
+    await insertDomain('shop', at);
+    const remove = (target: Db) => removeTenantDomain(ownerSession, { domain: 'shop.example.net' }, domainDepsFor(target));
+
+    const { second, results } = await waitingBehindUncommitted(db, remove, () => remove(db));
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: false, error: { code: 'not_found' } }]);
+    expect(await database.db.select({ kind: tenantDomainEvents.kind, domain: tenantDomainEvents.domain }).from(tenantDomainEvents))
+      .toEqual([{ kind: 'domain_removed', domain: 'shop.example.net' }]);
   });
 
   it('drops a Studio reachability result that waits while Studio moves to another domain', async () => {

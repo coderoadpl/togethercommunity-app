@@ -7,7 +7,7 @@ import { createEmailOutboxRepository, createPlatformAuthSendLog } from '#adapter
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createDevEmailPort } from '#adapters/email/dev.js';
 
-import { locationSafeAddress } from './callback-address.js';
+import { callbackAddressEncoding, locationSafeAddress } from './callback-address.js';
 import { createAuth } from './create-auth.js';
 
 const baseUrl = 'http://localhost:48730';
@@ -124,6 +124,16 @@ describe('locationSafeAddress', () => {
   }, 2_000);
 });
 
+describe('callbackAddressEncoding', () => {
+  it.each(['errorCallbackURL', 'newUserCallbackURL'])('encodes %s next to a null address', async (name) => {
+    const [hook] = callbackAddressEncoding().hooks.before;
+    const context: object = { body: { callbackURL: null, [name]: '/\u017c' } };
+
+    expect(hook?.matcher(context)).toBe(true);
+    expect(await hook?.handler(context)).toEqual({ context: { body: { [name]: '/%C5%BC' } } });
+  });
+});
+
 describe('callback addresses in redirects', () => {
   const addresses = [
     ['a letter outside Latin-1', `${baseUrl}/\u017c?q=\u017c`, `${baseUrl}/%C5%BC?q=%C5%BC`],
@@ -167,6 +177,7 @@ describe('callback addresses in redirects', () => {
     ['0', { callbackURL: '/\u017c', errorCallbackURL: 0 }, '/%C5%BC'],
     ['false', { callbackURL: '/\u017c', errorCallbackURL: false }, '/%C5%BC'],
     ['a new-user address that is null', { callbackURL: '/\u017c', newUserCallbackURL: null }, '/%C5%BC'],
+    ['a repeated address', { callbackURL: '/\u017c', errorCallbackURL: ['/x', '/y'] }, '/%C5%BC'],
     ['null beside a quote', { callbackURL: '/a"b', errorCallbackURL: null }, '/a%22b'],
   ])('encodes the address of a password sign-in next to %s', async (_name, addressFields, location) => {
     const response = await signIn(addressFields);

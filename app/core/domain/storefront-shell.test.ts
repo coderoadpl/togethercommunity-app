@@ -115,6 +115,22 @@ describe('storefront shell', () => {
     expect(JSON.stringify(shell)).not.toContain('help@example.org');
   });
 
+  it('shows a stored logo and favicon through their storefront paths and leaves out a stored file it does not serve', () => {
+    const file = '5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';
+    const stored = (overrides: Partial<TenantSettings>) => storefrontShell({ name: 'Acme', host, settings: settings(overrides) });
+
+    expect(stored({
+      logoUrl: `/api/public/assets/logo/${file}.png`,
+      logoDarkUrl: `https://${host}/api/public/assets/logo-dark/${file}.webp`,
+      faviconUrl: `/api/public/assets/favicon/${file}.ico`,
+    })).toMatchObject({ logo: { light: '/shop/images/logo', dark: '/shop/images/logo-dark' }, faviconPath: '/shop/images/favicon' });
+    expect(stored({ logoUrl: `/api/public/assets/logo/${file}.png` })).toMatchObject({ logo: { light: '/shop/images/logo', dark: '/shop/images/logo' } });
+    expect(stored({ logoUrl: `/api/public/assets/logo/${file}.svg`, logoDarkUrl: `/api/public/assets/logo-dark/${file}.png` }))
+      .toMatchObject({ logo: { light: '/shop/images/logo-dark', dark: '/shop/images/logo-dark' } });
+    expect(stored({ logoUrl: `/api/public/assets/logo/${file}.svg`, faviconUrl: `/api/public/assets/favicon/${file}.svg` }))
+      .toMatchObject({ logo: null, faviconPath: null });
+  });
+
   it('builds a shell without settings', () => {
     expect(storefrontShell({ name: 'Acme', host, settings: null })).toMatchObject({ language: 'en', logo: null, faviconPath: null, socialLinks: [] });
   });

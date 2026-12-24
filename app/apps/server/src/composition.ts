@@ -105,7 +105,7 @@ import type { TelemetryTenantDirectory } from '#core/server/telemetry/ports.js';
 import type { TelemetryStoreDeps } from '#core/server/usecases/telemetry-store.js';
 import { createTelemetryEgressProbe } from './telemetry-egress.js';
 import { createTrustedOrigins } from './trusted-origins.js';
-import { renderStorefrontDocument } from './storefront-pages.js';
+import { storefrontDocumentRenderer } from './storefront-documents.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
 import type { BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { createDownloadCopyRepository, createDownloadCopyOrderReader } from '#adapters/db/download-copies.js';
@@ -2296,7 +2296,10 @@ export const createDeps = (
     marketingContacts,
     surveys: { surveys: createSurveyRepository(db), clock, ids, tokens },
     builtinStorefront: env.BUILTIN_STOREFRONT,
-    storefrontDocuments: renderStorefrontDocument,
+    storefrontDocuments: storefrontDocumentRenderer({
+      courses: createCourseRepository(db), lessons: createCourseLessonRepository(db), products: createProductRepository(db),
+      prices: createProductPriceRepository(db), tenants, stock, storage, secretResolver,
+    }),
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),

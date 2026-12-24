@@ -28,6 +28,7 @@ export type SurfaceDocumentAnswer =
     settings: TenantSettings | null;
     cataloguePath: '/' | '/shop';
     checkoutOrigin: string;
+    memberOrigin: string;
   }
   | { kind: 'redirect'; status: 302; location: string };
 
@@ -69,6 +70,7 @@ export const answerSurfaceDocument = async (
         settings,
         cataloguePath: storefrontCataloguePath(surfaces),
         checkoutOrigin: await resolveSurfaceOrigin(resolved.tenant, 'checkout', deps.surfaceOrigins),
+        memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
       };
     case 'redirect': {
       const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;

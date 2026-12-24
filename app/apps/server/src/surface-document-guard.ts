@@ -15,6 +15,7 @@ export interface StorefrontDocumentRequest {
   host: string;
   nonce: string;
   checkoutOrigin: string;
+  memberOrigin: string;
 }
 
 export type StorefrontDocumentRenderer = (request: StorefrontDocumentRequest) => Promise<Response>;
@@ -38,6 +39,7 @@ export const surfaceDocumentResponse = async (
       host: c.req.header('host') ?? url.host,
       nonce: c.get('secureHeadersNonce') ?? '',
       checkoutOrigin: answer.checkoutOrigin,
+      memberOrigin: answer.memberOrigin,
     });
   }
   c.header('cache-control', 'no-store');

@@ -626,6 +626,12 @@ it keeps the result only when its origin equals the published origin. A public h
 given a Studio origin, so it can link to no Studio address
 ([Links between surfaces](custom-domains.md#links-between-surfaces)).
 
+The address of an external storefront is workspace data. The server publishes it
+only when it is an `https` origin whose host no other workspace has registered,
+and the web app puts it in a link only after the web-address filter of the
+storefront pages, which accepts `http` and `https` addresses and drops any other
+scheme.
+
 ## Account and delivery boundaries
 
 A signed-in account visiting another platform tenant without a staff grant or

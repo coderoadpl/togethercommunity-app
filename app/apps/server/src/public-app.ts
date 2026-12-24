@@ -502,7 +502,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
-    const parsed = publicSurfacesOutputSchema.safeParse(await getPublicSurfaceMap(tenant.value, deps.surfaceOrigins));
+    const parsed = publicSurfacesOutputSchema.safeParse(await getPublicSurfaceMap(tenant.value, deps.surfaceOrigins, deps));
     if (!parsed.success) return respondPublic(err(internal('Public surface map does not match the contract')));
     return respond(ok(parsed.data), { cacheControl: PUBLIC_SURFACES_CACHE_CONTROL, headers: publicHeaders() });
   });

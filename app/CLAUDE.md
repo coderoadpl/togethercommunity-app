@@ -29,7 +29,9 @@ decisions D1–D11 and the proposed D12 of the
 separately deployed storefronts with the Phase 6 closure criterion, and the
 questions still open. The owner approves it on the pull request that promotes
 it to `main`; its status line says whether that has happened. Changing a
-decision needs a new dated owner decision.
+decision needs a new dated owner decision. Analytics on storefront pages:
+[`app/docs/decisions/2026-12-24-storefront-analytics-proposal.md`](docs/decisions/2026-12-24-storefront-analytics-proposal.md)
+is a proposal awaiting the owner; D9 stays in force until it is accepted.
 
 ## The two gates
 

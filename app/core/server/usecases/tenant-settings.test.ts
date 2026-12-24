@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { SpaceRepository } from '../ports.js';
 import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
@@ -569,8 +570,21 @@ describe('storefront setting', () => {
   });
 
   it('refuses an external address when the platform settings are not wired', async () => {
-    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), deps))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: 'The external storefront address cannot be checked here' } });
     expect(await updateTenantSettings(admin, external(null), deps)).toMatchObject({ ok: true });
+  });
+
+  it('refuses to switch to external while the storefront has its own domain, and still lets an external workspace edit its address', async () => {
+    const assignedDeps = (current: TenantSettings) => ({ ...deps, ...platform, tenants: {
+      ...deps.tenants, changeSettings: inMemoryChangeSettings(() => current, undefined, async () => [{ role: 'storefront', domainId: own.id }]),
+    } });
+    expect(await updateTenantSettings(admin, external(null), assignedDeps(settings)))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+
+    const alreadyExternal: TenantSettings = { ...settings, storefront: { mode: 'external', externalOrigin: null } };
+    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), assignedDeps(alreadyExternal)))
+      .toMatchObject({ ok: true, value: { storefront: { externalOrigin: 'https://site.alpha.example.org' } } });
   });
 
   it('is refused for a member', async () => {

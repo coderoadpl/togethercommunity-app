@@ -16,12 +16,13 @@ import {
   type TenantSettings,
   type UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import { checkStorefrontExternalOrigin, type StorefrontExternalOriginCheckDeps } from '../checkout-return-origins.js';
 import type { OrderVatDecisionRepository } from '../cross-border-ports.js';
-import type { Clock, CouponRepository, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
+import type { Clock, CouponRepository, LockedWorkspaceReader, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
@@ -46,6 +47,19 @@ export interface TenantSettingsWriteDeps extends StorefrontExternalOriginCheckDe
   crossBorder?: { decisions: Pick<OrderVatDecisionRepository, 'firstDestinationChoiceSaleDate'> } | undefined;
   clock?: Clock | undefined;
 }
+
+const storefrontModeRefusal = async (
+  tenantId: string,
+  current: TenantSettings,
+  patch: TenantSettingsPatch,
+  locked: LockedWorkspaceReader,
+): Promise<AppError | null> => {
+  if (patch.storefront?.mode !== 'external' || current.storefront?.mode === 'external') return null;
+  const assignments = await locked.listSurfaceAssignments(tenantId);
+  return assignments.some((assignment) => assignment.role === 'storefront')
+    ? validation(SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront)
+    : null;
+};
 
 const destinationTaxationInForce = (settings: TenantSettings): boolean =>
   settings.crossBorderVat?.enabled === true && settings.crossBorderVat.destinationTaxationChosen;
@@ -192,7 +206,7 @@ export const updateTenantSettings = async (
     if (!bindings.ok) return bindings;
     verifiedBindings = bindings.value;
   }
-  const changed = await deps.tenants.changeSettings(tenant.value, async (current) => {
+  const changed = await deps.tenants.changeSettings(tenant.value, async (current, locked) => {
     if (shippingRates !== undefined) {
       if (lacksCouponRead(ctx) && introducesUnlockingCoupon(shippingRates, current.shippingRates)) return err(couponReadRequired());
       const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
@@ -210,6 +224,8 @@ export const updateTenantSettings = async (
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
+    const storefrontRefusal = await storefrontModeRefusal(tenant.value, current, patch, locked);
+    if (storefrontRefusal !== null) return err(storefrontRefusal);
     const merged: TenantSettings = { ...current, ...patch };
     if (merged.invoiceVatMode === null) {
       return err(validation('Select a supported VAT treatment before updating settings'));

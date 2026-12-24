@@ -16,7 +16,7 @@ export const storefrontCopyEn = {
   stockLow: 'Low stock',
   stockSoldOut: 'Sold out',
   buy: 'Buy',
-  salesLinkDescription: '{heading}. Price: {price}.',
+  titleAndPrice: '{title}. Price: {price}.',
   productImage: '{title}, image {number}',
   vatRate: 'VAT rate: {rate}',
   vatExempt: 'Exempt',

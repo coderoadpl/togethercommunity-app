@@ -4,6 +4,7 @@ import type { StorefrontCatalogueProduct } from '#core/domain/storefront-catalog
 import {
   storefrontDescription,
   storefrontLinkPreview,
+  storefrontProductTags,
   storefrontSalesLinkPath,
   type StorefrontAddress,
   type StorefrontPageTags,
@@ -16,7 +17,7 @@ import { storefrontProductPath } from '#core/domain/surface-path.js';
 import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
-import { PRODUCT_PAGE_STYLES, productPageMarkup, type StorefrontProductPage } from './storefront-product-page.js';
+import { PRODUCT_PAGE_STYLES, productPageMarkup, productPreviewImage, type StorefrontProductPage } from './storefront-product-page.js';
 import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
 
 const storefrontCopy = (language: Language): StorefrontMessages => language === 'pl' ? storefrontCopyPl : storefrontCopyEn;
@@ -147,6 +148,9 @@ interface PageContext {
   storefront: StorefrontAddress;
 }
 
+const titleAndPrice = (title: string, price: string, copy: StorefrontMessages): string =>
+  copy.titleAndPrice.replace('{title}', () => title).replace('{price}', () => price);
+
 const cataloguePage = (page: Extract<StorefrontPage, { kind: 'catalogue' }>, { shell, copy, storefront }: PageContext): PageContent => {
   const catalogue = page.products.length === 0
     ? `<div class="panel" data-testid="storefront-catalogue-empty"><p class="lead">${escapeHtml(copy.catalogueEmpty)}</p><a href="${escapeHtml(page.memberAreaUrl)}">${escapeHtml(copy.memberArea)}</a></div>`
@@ -173,7 +177,7 @@ const salesLinkPage = (page: Extract<StorefrontPage, { kind: 'sales_link' }>, { 
       title: salesLink.heading,
       description: storefrontDescription(
         salesLink.descriptionText,
-        copy.salesLinkDescription.replace('{heading}', () => salesLink.heading).replace('{price}', () => price),
+        titleAndPrice(salesLink.heading, price, copy),
       ),
       imagePath: sameHostAssetPath(salesLink.coverUrl, page.host) ?? shell.logo?.light ?? null,
     }, storefront),
@@ -183,17 +187,22 @@ const salesLinkPage = (page: Extract<StorefrontPage, { kind: 'sales_link' }>, { 
   };
 };
 
-const productPage = (page: StorefrontProductPage, { shell, copy, storefront }: PageContext): PageContent => ({
-  tags: storefrontLinkPreview({
-    path: storefrontProductPath(page.product.slug),
-    title: page.product.title,
-    description: page.product.title,
-    imagePath: shell.logo?.light ?? null,
-  }, storefront),
-  main: productPageMarkup(page, copy, shell.language),
-  styles: PRODUCT_PAGE_STYLES,
-  script: STOREFRONT_PRODUCT_SCRIPT,
-});
+const productPage = (page: StorefrontProductPage, { shell, copy, storefront }: PageContext): PageContent => {
+  const { slug, title, descriptionText, price, stock } = page.product;
+  return {
+    tags: storefrontProductTags({
+      slug,
+      title,
+      description: storefrontDescription(descriptionText, titleAndPrice(title, priceLabel(price, copy, shell.language), copy)),
+      imagePath: productPreviewImage(page) ?? shell.logo?.light ?? null,
+      price,
+      stock,
+    }, storefront),
+    main: productPageMarkup(page, copy, shell.language),
+    styles: PRODUCT_PAGE_STYLES,
+    script: STOREFRONT_PRODUCT_SCRIPT,
+  };
+};
 
 const notFoundPage = ({ copy, cataloguePath }: PageContext): PageContent => ({
   tags: { title: copy.notFoundTitle, description: copy.notFoundMessage, canonicalUrl: null, imageUrl: null, structuredData: null },

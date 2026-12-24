@@ -875,12 +875,12 @@ No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
 workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
-carries the request nonce. The product page alone carries one inline script, with
-the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
-of its own origin and never executes scripts from the page it loads. The "Buy now"
-form targets the page itself, and the server builds the address of the redirect to
-the Checkout origin from the product and the workspace's own origins, never from an
-address in the request. The storefront responses never set a cookie, also when the
+carries the request nonce. The product page alone carries one executable inline
+script, with the same nonce, beside its structured data block: the script contains
+no workspace data, requests only `/p/<slug>` addresses of its own origin and never
+executes scripts from the page it loads. The "Buy now" form targets the page itself,
+and the server builds the address of the redirect to the Checkout origin from the
+product and the workspace's own origins, never from an address in the request. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
 product titles and page tags included. The one exception is the description on the
 sales-link page, which is the sanitised Markdown the checkout page shows.

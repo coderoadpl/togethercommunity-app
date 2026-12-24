@@ -226,14 +226,23 @@ is marked `noindex` and names no address.
 | Page | Description | Preview image |
 |---|---|---|
 | Catalogue | a sentence with the workspace name | the workspace logo |
+| Product | the start of its description, up to 200 characters, or its title and price when it has none | the first gallery image the request host serves; otherwise the workspace logo |
 | Sales link | the start of its description, up to 200 characters, or its heading and price when it has none | the link's cover, or the cover of its only product, when the request host serves it; otherwise the workspace logo |
+
+A product page also carries `Product` structured data (schema.org JSON-LD): the
+title, description, address and preview image from the tags above, and an offer
+with the price the page leads with, its currency and `InStock` or `OutOfStock`.
+A recurring price adds its billing interval. The block holds only values the
+public offer answers. An `unlisted` product has the same tags and structured data
+on its own address and is left out of the sitemap. An unpublished or unknown
+product answers the not-found page, without structured data.
 
 The link-preview text and image from the workspace's branding settings are used
 in the Member area only: the public offer does not answer them, and storefront
 pages show no field it does not.
 
 `/sitemap.xml` on a Storefront host lists the catalogue and `/p/<slug>` of every
-product in the public offer, on the Storefront origin, followed by the entries
+product in the catalogue, on the Storefront origin, followed by the entries
 every host lists: the Member area home page, public courses and public spaces on
 the Member area origin. Sales links are not listed. A sitemap holds at most 50,000
 addresses, the limit of the sitemap protocol; addresses above it are left out

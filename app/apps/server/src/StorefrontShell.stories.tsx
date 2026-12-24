@@ -68,6 +68,7 @@ const autumnPrint: StorefrontProduct = {
   slug: 'autumn-print',
   title: 'Autumn print, signed and numbered',
   descriptionHtml: '<p>Printed on <strong>heavyweight cotton paper</strong> in a run of two hundred.</p><ul><li>Signed by the artist</li><li>Packed flat</li></ul>',
+  descriptionText: 'Printed on heavyweight cotton paper in a run of two hundred.',
   images: [{ url: STORED_COVER, alt: 'The print on a wall' }, ...['front', 'side'].map((view) => ({ url: `/api/public/assets/product-gallery/stand-${view}.svg`, alt: '' }))],
   price: price(25000),
   otherPrices: [],

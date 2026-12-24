@@ -18,7 +18,7 @@ export const storefrontCopyPl = {
   stockLow: 'Ostatnie sztuki',
   stockSoldOut: 'Wyprzedane',
   buy: 'Kup',
-  salesLinkDescription: '{heading}. Cena: {price}.',
+  titleAndPrice: '{title}. Cena: {price}.',
   productImage: '{title}, zdjęcie {number}',
   vatRate: 'Stawka VAT: {rate}',
   vatExempt: 'Zwolniony',

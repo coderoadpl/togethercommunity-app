@@ -77,6 +77,11 @@ const fieldPaths = (schema: z.ZodTypeAny, prefix = ''): string[] => {
   return [prefix];
 };
 
+const valuePaths = (value: unknown, prefix = ''): string[] => {
+  const fields = z.record(z.unknown()).safeParse(value);
+  return fields.success ? Object.entries(fields.data).flatMap(([key, field]) => valuePaths(field, `${prefix}.${key}`)) : [prefix];
+};
+
 describe('storefront documents', () => {
   it('can render only product fields the public offer route answers', () => {
     const offered = fieldPaths(publicOfferOutputSchema.shape.products);
@@ -235,6 +240,26 @@ describe('storefront documents', () => {
     });
   };
   const posterReturn = 'return=https%3A%2F%2Fshop.example.net%2Fp%2Fposter';
+
+  it('puts only the documented fields of the public offer into the structured data of a product page', async () => {
+    const response = await storefrontDocumentRenderer({
+      ...offerDeps([{ ...poster, legacyId: 'private-legacy', description: '<p>Heavy paper</p>', coverUrl: '/cover.png' }]),
+      prices: { listActiveByProducts: async () => [{
+        id: 'private-price', tenantId: 't-acme', productId: poster.id, kind: 'recurring', interval: 'month', active: true, amountCents: 900, currency: 'EUR',
+        createdAt: '1998-07-12T00:00:00.000Z',
+      }] },
+    })(productRequest('/p/poster'));
+    const html = await response.text();
+    const block = /<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/su.exec(html)?.[1] ?? 'null';
+
+    expect(valuePaths(JSON.parse(block)).toSorted()).toEqual([
+      '.@context', '.@type', '.description', '.image', '.name',
+      '.offers.@type', '.offers.availability', '.offers.price', '.offers.priceCurrency', '.offers.priceSpecification.@type',
+      '.offers.priceSpecification.billingIncrement', '.offers.priceSpecification.price', '.offers.priceSpecification.priceCurrency',
+      '.offers.priceSpecification.unitCode', '.offers.url', '.url',
+    ]);
+    expect(html).not.toMatch(/private/iu);
+  });
 
   it('answers the product page uncached and an unknown slug with the not-found page', async () => {
     const found = await render(productRequest('/p/poster'));

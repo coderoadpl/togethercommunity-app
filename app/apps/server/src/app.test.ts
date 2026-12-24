@@ -17804,24 +17804,73 @@ describe('surface document guard', () => {
       } satisfies Parameters<typeof guardedApp>[0];
     };
 
-    it('renders the product page with one script the unchanged storefront policy allows, no cookie and no third-party address', async () => {
+    it('renders the product page with one script and its structured data under the unchanged storefront policy, no cookie and no third-party address', async () => {
       const { app } = storefrontApp(storefrontModes[2][1], productInput());
       const response = await app.request('http://localhost/p/poster', { headers: { host: hosts.shop, cookie: 'better-auth.session_token=session-one' } });
       const html = await response.text();
-      const nonce = scriptNonce(parseCsp(response));
+      const nonce = scriptNonce(parseCsp(response)).slice("'nonce-".length, -1);
       const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
 
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
-      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
+      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([
+        `<script type="application/ld+json" nonce="${nonce}">`, `<script nonce="${nonce}">`,
+      ]);
       expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
       expect(html).not.toMatch(/private|cdn\.example/iu);
       for (const { tag, name, value } of referencedAddresses(html)) {
         const { origin } = new URL(value, storefrontOrigin);
         if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
       }
+    });
+
+    const structuredDataOf = (html: string): unknown =>
+      JSON.parse(/<script type="application\/ld\+json"[^>]*>(.*?)<\/script>/su.exec(html)?.[1] ?? 'null');
+
+    it('describes a product with the values the public offer answers for its slug, an unlisted one too', async () => {
+      const input = productInput();
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...input, products: [...input.products, offered('unlisted-id', { slug: 'unlisted', title: 'Unlisted poster', visibility: 'unlisted' })],
+      });
+      const listed = addressesOf((await crawlerFile(app, hosts.shop, '/sitemap.xml')).body);
+
+      for (const slug of ['poster', 'poster-large', 'unlisted']) {
+        const body: unknown = await (await get(app, hosts.shop, `${API_PATHS.publicOffer}?productRef=${slug}`)).json();
+        const offer = z.object({ data: publicOfferOutputSchema }).parse(body).data.products.find((candidate) => candidate.slug === slug);
+        const html = await (await get(app, hosts.shop, `/p/${slug}`)).text();
+        const url = `${storefrontOrigin}/p/${slug}`;
+
+        expect(canonicalOf(html), slug).toBe(url);
+        expect(html, slug).not.toContain('noindex');
+        expect(structuredDataOf(html), slug).toMatchObject({
+          '@type': 'Product', name: offer?.title, url,
+          offers: {
+            url, price: ((offer?.prices[0]?.amountCents ?? offer?.priceCents ?? 0) / 100).toFixed(2), priceCurrency: offer?.currency,
+            availability: `https://schema.org/${offer?.stock.soldOut === true ? 'OutOfStock' : 'InStock'}`,
+          },
+        });
+      }
+      expect(listed).toEqual([`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster`, `${storefrontOrigin}/p/poster-large`, `${memberOrigin}/`]);
+      for (const address of listed.filter((candidate) => candidate?.startsWith(storefrontOrigin))) {
+        expect((await get(app, hosts.shop, new URL(address ?? '').pathname)).status, address).toBe(200);
+      }
+    });
+
+    it('keeps a hostile product inside the structured data and the tags of its page', async () => {
+      const description = '<p>&lt;/script&gt;&lt;!--&lt;script&gt;alert(1)&lt;/script&gt;"</p>';
+      const input = productInput();
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...input, products: [offered('hostile-id', { slug: 'hostile', title: `${hostile}<!--`, description })],
+      });
+      const html = await (await get(app, hosts.shop, '/p/hostile')).text();
+
+      expect(structuredDataOf(html)).toMatchObject({ name: `${hostile}<!--`, description: '</script><!--<script>alert(1)</script>"' });
+      expect(html.match(/<script/giu)).toHaveLength(2);
+      expect(html.match(/<\/script/giu)).toHaveLength(2);
+      expect(html.match(/<\/title>/giu)).toHaveLength(1);
+      expect(html).not.toContain('<!--');
     });
 
     it('shows each variant at its own address with its own price, image and availability', async () => {
@@ -17857,9 +17906,12 @@ describe('surface document guard', () => {
 
     it.each(['/p/unknown', '/p/draft', '/p/links-only', '/p/foreign', `/p/${posterSmallId}`, '/p/poster/extra', '/p/%E0%A4%A'])('answers %s with the not-found page', async (path) => {
       const response = await get(storefrontApp(storefrontModes[2][1], productInput()).app, hosts.shop, path);
+      const html = await response.text();
 
       expect(response.status).toBe(404);
-      expect(await response.text()).toContain(storefrontCopyEn.notFoundTitle);
+      expect(html).toContain(storefrontCopyEn.notFoundTitle);
+      expect(html).toContain('<meta name="robots" content="noindex">');
+      expect(html).not.toMatch(/<script|rel="canonical"|og:url/u);
     });
 
     it('serves product pages on a host that keeps the member area at /', async () => {
@@ -17897,6 +17949,49 @@ describe('surface document guard', () => {
         expect((await (await visit(app, 'unknown.example.org', path)).text()), path).not.toContain('storefront-');
       }
       for (const host of [hosts.platform, hosts.main]) expect((await visit(app, host, '/p/poster')).status, host).toBe(200);
+    });
+
+    it.each([
+      ['/sitemap.xml', '/p/poster</loc>'],
+      ['/robots.txt', null],
+    ] as const)('answers %s of a workspace named only by the tenant header as a deployment without the storefront', async (path, storefrontMark) => {
+      const input = { ...productInput(), assignments: [] };
+      const { app } = storefrontApp(storefrontModes[2][1], input);
+      const visit = async (target: Hono<AppVars>, headers: Record<string, string>) => {
+        const response = await target.request(`http://localhost${path}`, { headers });
+        return { status: response.status, body: await response.text() };
+      };
+      const byHeader = { host: 'unknown.example.org', [TENANT_HEADER]: acme.slug };
+      const answer = await visit(app, byHeader);
+
+      expect(answer.status).toBe(200);
+      expect(answer).toEqual(await visit(guardedApp(input).app, byHeader));
+      if (storefrontMark !== null) expect((await visit(app, { host: hosts.platform })).body).toContain(storefrontMark);
+    });
+
+    it.each([
+      ['the product page', '/p/poster', 'data-storefront-product'],
+      ['the sales-link page', '/offer/bundle', 'storefront-sales-link'],
+      ['the not-found page', '/cart', 'storefront-not-found'],
+      ['the brand stylesheet', '/brand.css', '--brand-accent'],
+      ['a stored image', `/shop/images/products/${posterSmallId}`, 'PNG'],
+    ])('answers %s to a workspace the host names and never to one only the tenant header names', async (_name, path, mark) => {
+      const catalogue = productInput();
+      const input = {
+        ...catalogue, products: [...catalogue.products, ...salesLinkInput.products], prices: [...catalogue.prices, ...salesLinkInput.prices],
+        salesLinks: salesLinkInput.salesLinks,
+      };
+      const visit = async (app: Hono<AppVars>, headers: Record<string, string>) => {
+        const response = await app.request(`http://localhost${path}`, { headers });
+        return { ...await answerOf(response), body: await response.text() };
+      };
+      const { app } = storefrontApp(storefrontModes[2][1], input);
+      const byHeader = { host: 'unknown.example.org', [TENANT_HEADER]: acme.slug };
+      const answer = await visit(app, byHeader);
+
+      expect((await visit(app, { host: hosts.shop })).body).toContain(mark);
+      expect(answer).toEqual(await visit(guardedApp(input).app, byHeader));
+      expect(answer.body).not.toContain(mark);
     });
 
     it('answers the product page on a single-tenant address', async () => {

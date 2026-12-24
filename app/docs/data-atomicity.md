@@ -319,16 +319,30 @@ transaction's level.
   isolation level nor the rollback covers them, and on a pool of one connection
   they cannot get a connection.
   A change that takes neither lock, such as cancelling a campaign, can commit
-  while the operation runs. The automatic pause after a dispatch completion
-  therefore uses `CampaignRepository.pauseRunning`, which sets the status and
-  the reason only while the stored campaign is running, and
-  `CampaignSendRepository.update` does not write the time a rendered body was
-  purged. The pause that a campaign tick makes for a critical reputation runs
-  outside a delivery transaction and uses the same method at an explicit
-  `READ COMMITTED`; the same transaction releases the lease of that tick,
-  whether or not the campaign was still running. Other campaign writes, such as
-  starting a campaign, a staff cancellation or pause and the end of a campaign,
-  still write the whole record they read.
+  while the operation runs, so `CampaignSendRepository.update` does not write
+  the time a rendered body was purged, and the automatic pause after a dispatch
+  completion is conditional, as described in the next entry.
+- Campaign runs and leases: `campaigns.run_number`, where null counts as zero,
+  grows by one when an existing campaign that is not running becomes `running`:
+  in `CampaignRepository.update`, and in
+  `MarketingOutboxRepository.retryUncertain` when it reopens a finished
+  campaign. A campaign created as running keeps null. A dispatch reads the
+  number before it calls the provider, and `CampaignRepository.pauseRunning`
+  then pauses only while the campaign is running under that number, so an
+  answer to a send of an earlier run does not pause a campaign that staff
+  resumed. The pause that a campaign tick makes for a critical reputation runs
+  outside a delivery transaction; the same method then pauses only a running
+  campaign whose lease the tick still holds, and clears that lease in the same
+  statement. `CampaignRepository.finish` and `CampaignRepository.releaseLease`,
+  which end a tick, write only the status, the end time and the lease, and only
+  while the campaign is running and leased to that worker. After every tick,
+  `CampaignRepository.releaseStoppedLease` clears the lease the worker still
+  holds on a campaign that is no longer running. These methods state
+  `READ COMMITTED`; inside a delivery transaction the pause keeps the level of
+  that transaction, which is the same. A tick that stops early while the
+  campaign keeps running, for example because the daily quota is used up, keeps
+  its lease until it expires. The start of a campaign and a staff cancellation,
+  pause or resume still write the whole record they read.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes
@@ -444,6 +458,24 @@ order. Workers claim rows with `FOR UPDATE SKIP LOCKED`; abandoned running rows
 return to the queue after their lease expires. Invoice issuance remains
 idempotent by order, so a worker crash after issuance but before job completion
 is safe to retry.
+
+Every claim of a `ksef_submission_jobs` row adds one to its `attempts`, and no
+other write changes that column, so the count identifies the claim.
+`KsefSubmissionJobRepository.reschedule` and
+`KsefSubmissionJobRepository.complete` are single `UPDATE` statements that match
+the row only while it is `running` with the `attempts` value of the caller's
+claim. They return `false` and change nothing after the claim has ended: when
+its first `reschedule` or `complete` succeeded, when a later `claimDue`
+returned the row to the queue because `locked_at` was more than 15 minutes old,
+or when the row was deleted. The dispatcher does not count a refused job as
+processed, does not return its error and goes on to the next due job.
+
+The condition protects the job row only. A worker whose claim has ended can
+still start further KSeF calls for the invoice, including a submission, until
+the `reschedule` or `complete` that ends its work on the job is refused. Its
+invoice checkpoints are guarded by the invoice's own KSeF `version`, but after a
+refused checkpoint `runKsefSubmission` continues from the stored invoice without
+being told of the refusal, so two workers can still submit the same invoice.
 
 ### Lock takers without their own isolation level
 

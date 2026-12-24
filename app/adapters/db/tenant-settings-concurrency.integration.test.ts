@@ -1,5 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
+import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -237,13 +238,14 @@ const waitingBehindUncommitted = async <First, Second>(
   db: Db,
   first: (tx: Db) => Promise<First>,
   second: () => Promise<Second>,
+  config?: PgTransactionConfig,
 ): Promise<{ second: 'settled' | 'blocked'; results: [First, Second] }> => {
   const gate = createGate();
   const uncommitted = db.transaction(async (tx) => {
     const result = await first(tx);
     await gate.pause();
     return result;
-  });
+  }, config);
   return runWhilePaused(db, gate, uncommitted, second);
 };
 
@@ -576,46 +578,46 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     id: `secret-audit-${isolation}`, actorUserId: 'org-owner', actorEmail: 'org-owner@example.org', actorKeyId: null, at, kind: 'secret.set' as const, subjectTenantId: null, subjectUserId: null,
   } };
 
-  const replaceOrganizationCredential = (target: Db): Promise<unknown> => target.transaction(
-    (tx) => createOrganizationSecretRepository(tx).set('org', { secret: regionRow('second'), ...organizationSecretInput }),
-    { isolationLevel: 'read committed' },
-  );
+  const replaceOrganizationCredential = (target: Db): Promise<unknown> => target.transaction(async (tx) => {
+    expect(await tx.execute(sql`show transaction_isolation`)).toMatchObject({ rows: [{ transaction_isolation: 'read committed' }] });
+    await createOrganizationSecretRepository(tx).set('org', { secret: regionRow('second'), ...organizationSecretInput });
+  }, { isolationLevel: 'read committed' });
 
   const credentialWrites = {
     'the first insertion of a workspace credential': {
-      source: 'workspace', stored: false,
+      source: 'workspace', stored: false, transaction: undefined,
       write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsert(TENANT, { ...regionRow('second'), tenantId: TENANT }),
     },
     'the replacement of a workspace credential': {
-      source: 'workspace', stored: true,
+      source: 'workspace', stored: true, transaction: undefined,
       write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsert(TENANT, { ...regionRow('second'), tenantId: TENANT }),
     },
     'a batch write of workspace credentials': {
-      source: 'workspace', stored: true,
+      source: 'workspace', stored: true, transaction: undefined,
       write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsertMany(TENANT, [{ ...regionRow('second'), tenantId: TENANT }]),
     },
     'the deletion of a workspace credential': {
-      source: 'workspace', stored: true,
+      source: 'workspace', stored: true, transaction: undefined,
       write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).delete(TENANT, 'ses.region'),
     },
     'the deletion of a workspace credential row': {
-      source: 'workspace', stored: true,
+      source: 'workspace', stored: true, transaction: undefined,
       write: (target: Db): Promise<unknown> => createTenantSecretScan(target).deleteById('region-first'),
     },
     'the first insertion of an inherited organization credential': {
-      source: 'organization', stored: false,
+      source: 'organization', stored: false, transaction: { isolationLevel: 'read committed' },
       write: replaceOrganizationCredential,
     },
     'the replacement of an inherited organization credential': {
-      source: 'organization', stored: true,
+      source: 'organization', stored: true, transaction: { isolationLevel: 'read committed' },
       write: replaceOrganizationCredential,
     },
     'the suspension of the organization that owns the inherited credentials': {
-      source: 'organization', stored: true,
+      source: 'organization', stored: true, transaction: undefined,
       write: async (target: Db): Promise<unknown> => target.update(organizations).set({ status: 'suspended' }).where(eq(organizations.id, 'org')),
     },
     'a batch removal of a workspace credential': {
-      source: 'workspace', stored: true,
+      source: 'workspace', stored: true, transaction: undefined,
       write: (target: Db): Promise<unknown> => createTenantSecretRepository(target).upsertMany(
         TENANT, [{ ...regionRow('second'), id: 'sender', key: 'smtp.host', tenantId: TENANT }], { remove: ['ses.region'] },
       ),
@@ -652,13 +654,14 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
   });
 
   it.each(credentialWriteNames)('refuses a quota refresh that waits behind %s', async (name) => {
-    const { write, ...credentials } = credentialWrites[name];
+    const { write, transaction, ...credentials } = credentialWrites[name];
     const expected = await prepareCredentials(credentials);
 
     const { second, results } = await waitingBehindUncommitted(
       db,
       write,
       () => createTenantSesSettingsRepository(db).updateQuotaIfSesStateMatches(TENANT, quota, expected),
+      transaction,
     );
 
     expect(second).toBe('blocked');
@@ -1188,6 +1191,148 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
     }]);
     expect(await createCampaignRepository(fixture.db).findById(tenantId, campaignId))
       .toMatchObject({ ...staffDecisions[decision].outcome, lockedBy: null, lockedUntil: null });
+  });
+
+  const OTHER_LEASE = { lockedBy: 'worker-b', lockedUntil: '2026-09-09T10:05:00.000Z' };
+
+  const resumeAsStaff = async (target: Db) => {
+    const resumed = await pauseCampaign(deliveryCtx(), { campaignId, resume: true }, { ...tickDeps(), campaigns: createCampaignRepository(target) });
+    expect(resumed).toMatchObject({ ok: true, value: { status: 'running' } });
+  };
+
+  const leaseToOtherWorker = async (target: Db) => {
+    const { lockedBy, lockedUntil } = OTHER_LEASE;
+    expect(await createCampaignRepository(target).acquireLease(tenantId, campaignId, { workerId: lockedBy, now: DELIVERY_NOW, lockedUntil })).toBe(true);
+  };
+
+  const restartAndLeaseToOtherWorker = async (target: Db) => {
+    expect(await decideAsStaff(target, 'staff pause')).toMatchObject({ ok: true });
+    await resumeAsStaff(target);
+    await leaseToOtherWorker(target);
+  };
+
+  const storedCampaign = () => createCampaignRepository(fixture.db).findById(tenantId, campaignId);
+
+  it('leaves a campaign that staff restarted and another worker leased when the reputation pause was decided for the earlier run', async () => {
+    const verdict = createGate();
+    const ticking = tickWithCriticalReputation(verdict.pause);
+    await Promise.race([verdict.reached, ticking]);
+
+    const { second, results } = await waitingBehindUncommitted(db, restartAndLeaseToOtherWorker, () => {
+      verdict.release();
+      return ticking;
+    });
+
+    expect(second).toBe('blocked');
+    expect(results[1]).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(await storedCampaign()).toMatchObject({ status: 'running', pausedReason: null, ...OTHER_LEASE });
+  });
+
+  const pausingAnswers = {
+    'a blocked account': { answer: { kind: 'blocked', cause: 'account_paused', detail: 'Sending paused' }, pausedReason: 'ses_blocked:account_paused' },
+    'a rejection at the error threshold': { answer: { kind: 'rejected', detail: 'Message rejected' }, pausedReason: 'Message rejected' },
+  } as const;
+  const pausingAnswerNames = ['a blocked account', 'a rejection at the error threshold'] as const;
+
+  type TickOverrides = Partial<Pick<Parameters<typeof campaignTick>[2], 'ses' | 'campaigns' | 'sends'>>;
+
+  const tickThatSends = async (overrides: TickOverrides): Promise<{ ok: boolean }> => {
+    await fixture.db.update(campaigns).set({ snapshotMaxMemberId: 'member-9' }).where(eq(campaigns.id, campaignId));
+    expect(await send(deliveryDeps())).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+    return campaignTick(deliveryWorkerCtx(), { campaignId, workerId: 'worker', tickSeconds: 50, errorThreshold: 1 }, { ...tickDeps(), ...overrides });
+  };
+
+  const dispatchOutsideTheTick = async (overrides: TickOverrides): Promise<{ ok: boolean }> => {
+    expect(await send(deliveryDeps())).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+    return dispatchMarketingOutbox(
+      deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 1, errorThreshold: 1 }, { ...tickDeps(), ...overrides },
+    );
+  };
+
+  it.each(pausingAnswerNames.flatMap((answer) => [
+    { answer, caller: 'a campaign tick', run: tickThatSends }, { answer, caller: 'the scheduled dispatch', run: dispatchOutsideTheTick },
+  ]))('leaves a restarted campaign running when $answer answers a send that $caller made in the earlier run', async ({ answer, run }) => {
+    const sending = createGate();
+    const running = run({ ses: { send: async () => {
+      await sending.pause();
+      return err(pausingAnswers[answer].answer);
+    } } });
+    await Promise.race([sending.reached, running]);
+
+    const { second, results } = await waitingBehindUncommitted(db, restartAndLeaseToOtherWorker, () => {
+      sending.release();
+      return running;
+    });
+
+    expect(second).toBe('blocked');
+    expect(results[1]).toMatchObject({ ok: true });
+    expect(await storedCampaign()).toMatchObject({ status: 'running', pausedReason: null, ...OTHER_LEASE });
+  });
+
+  it.each(pausingAnswerNames)('leaves no lease on a campaign that %s paused during its own tick', async (answer) => {
+    const ticked = await tickThatSends({ ses: { send: async () => err(pausingAnswers[answer].answer) } });
+
+    expect(ticked).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(await storedCampaign())
+      .toMatchObject({ status: 'paused', pausedReason: pausingAnswers[answer].pausedReason, lockedBy: null, lockedUntil: null });
+  });
+
+  it.each([
+    { holder: 'another worker', lockedBy: 'worker-b', status: 'paused' as const },
+    { holder: 'the same worker', lockedBy: 'worker', status: 'running' as const },
+  ])('keeps the lease of $holder on a $status campaign when a worker releases a stopped lease', async ({ lockedBy, status }) => {
+    const stored = { ...OTHER_LEASE, lockedBy, status };
+    await fixture.db.update(campaigns).set(stored).where(eq(campaigns.id, campaignId));
+
+    await createCampaignRepository(db).releaseStoppedLease(tenantId, campaignId, 'worker');
+
+    expect(await storedCampaign()).toMatchObject(stored);
+  });
+
+  it.each(pausingAnswerNames)('keeps the lease that another worker took after staff resumed a campaign that %s had paused', async (answer) => {
+    const repository = createCampaignRepository(db);
+    let answered = false;
+    const ticked = await tickThatSends({
+      ses: { send: async () => {
+        answered = true;
+        return err(pausingAnswers[answer].answer);
+      } },
+      campaigns: {
+        ...repository,
+        findById: async (...input) => {
+          if (answered) {
+            await resumeAsStaff(fixture.db);
+            await leaseToOtherWorker(fixture.db);
+          }
+          return repository.findById(...input);
+        },
+      },
+    });
+
+    expect(ticked).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
+    expect(await storedCampaign()).toMatchObject({ status: 'running', finishedAt: null, ...OTHER_LEASE });
+  });
+
+  it.each((['cancellation', 'staff pause'] as const).flatMap((decision) => [
+    { decision, end: 'finishes the campaign', pending: false }, { decision, end: 'releases the lease', pending: true },
+  ]))('keeps a $decision that the end of a tick waited for when the tick $end', async ({ decision, pending }) => {
+    const ending = createGate();
+    const deps = tickDeps();
+    const ticking = tickThatSends({ sends: { ...deps.sends, hasPendingByCampaign: async () => {
+      await ending.pause();
+      return pending;
+    } } });
+    await Promise.race([ending.reached, ticking]);
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => decideAsStaff(tx, decision), () => {
+      ending.release();
+      return ticking;
+    });
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: true, value: { leased: true, sent: 1 } }]);
+    expect(await storedCampaign())
+      .toMatchObject({ ...staffDecisions[decision].outcome, finishedAt: null, sent: 1, lockedBy: null, lockedUntil: null });
   });
 
   it('lets feedback that holds the send finish while the expiry of the same uncertain send waits', async () => {

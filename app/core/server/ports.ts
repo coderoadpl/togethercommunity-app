@@ -1834,14 +1834,17 @@ export interface KsefSubmissionJob {
   createdAt: string;
 }
 
+export type KsefSubmissionJobClaim = Pick<KsefSubmissionJob, 'attempts'>;
+
 export interface KsefSubmissionJobRepository {
   claimDue(now: string): Promise<KsefSubmissionJob | null>;
   reschedule(
     tenantId: string,
     jobId: string,
+    claim: KsefSubmissionJobClaim,
     input: { nextAttemptAt: string; error: string | null },
-  ): Promise<void>;
-  complete(tenantId: string, jobId: string): Promise<void>;
+  ): Promise<boolean>;
+  complete(tenantId: string, jobId: string, claim: KsefSubmissionJobClaim): Promise<boolean>;
 }
 
 export interface AutoInvoiceJob {
@@ -2922,7 +2925,11 @@ export interface CampaignRepository {
   list(tenantId: string): Promise<Campaign[]>;
   delete(tenantId: string, campaignId: string): Promise<boolean>;
   update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
-  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, lease?: { workerId: string }): Promise<void>;
+  findRunNumber(tenantId: string, campaignId: string): Promise<number | null>;
+  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void>;
+  releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;
+  releaseStoppedLease(tenantId: string, campaignId: string, workerId: string): Promise<void>;
+  finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean>;
   acquireLease(
     tenantId: string,
     campaignId: string,

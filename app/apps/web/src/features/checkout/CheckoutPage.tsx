@@ -253,16 +253,18 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       onSelect={(href) => changeSelection(href)}
       hrefFor={(variant) => bundleVariantHref(line.baseProductId ?? line.productId, variant.productId)}
     />, [bundle, bundleVariantHref, changeSelection, t]);
+  const referencedProduct = useMemo(() => {
+    const offered = singleOffer.data?.products ?? [];
+    return offered.find((candidate) => candidate.id === productRef) ?? offered.find((candidate) => candidate.slug === productRef);
+  }, [productRef, singleOffer.data]);
   const product = useMemo(() => {
     const emptyPrices: OfferPrice[] = [];
-    return salesLinkSlug === undefined ? singleOffer.data?.products.find(
-    (candidate) => candidate.id === productRef || candidate.slug === productRef,
-  ) : bundle === undefined ? undefined : { id: bundle.lines[0]?.baseProductId ?? bundle.lines[0]?.productId ?? '', title: bundle.salesLink.heading, description: '', coverUrl: null, vatRate: null, vatExemptionBasis: null, priceCents: bundle.totalCents, currency: bundle.currency, prices: emptyPrices, marketingConsents: bundle.marketingConsents };
-  }, [bundle, productRef, salesLinkSlug, singleOffer.data]);
+    return salesLinkSlug === undefined ? referencedProduct : bundle === undefined ? undefined : { id: bundle.lines[0]?.baseProductId ?? bundle.lines[0]?.productId ?? '', title: bundle.salesLink.heading, description: '', coverUrl: null, vatRate: null, vatExemptionBasis: null, priceCents: bundle.totalCents, currency: bundle.currency, prices: emptyPrices, marketingConsents: bundle.marketingConsents };
+  }, [bundle, referencedProduct, salesLinkSlug]);
   const productId = product?.id ?? productRef;
   const offerProduct = salesLinkSlug === undefined ? singleOffer.data?.products.find((candidate) => candidate.id === productId) : undefined;
   const soldOut = salesLinkSlug === undefined
-    ? singleOffer.data?.products.find((candidate) => candidate.id === productRef || candidate.slug === productRef)?.stock.soldOut === true
+    ? referencedProduct?.stock.soldOut === true
     : bundle?.soldOut === true;
   const safetyEntries = salesLinkSlug === undefined
     ? offerProduct?.compliance == null ? [] : [{ productId: offerProduct.id, title: offerProduct.title, coverUrl: offerProduct.coverUrl, compliance: offerProduct.compliance }]

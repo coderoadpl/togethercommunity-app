@@ -10,6 +10,8 @@ interface WorkspaceEmailFakeInput {
   resolver?: TenantSecretResolver;
 }
 
+export const WORKSPACE_SES_STATE = { source: 'workspace', sesStateFingerprint: 'workspace-ses-state' } as const;
+
 export const workspaceEmailTransport = (input: WorkspaceEmailFakeInput = {}): EffectiveEmailTransport => {
   const read = async (tenantId: string): Promise<EmailTransportBundle> => {
     const settings = await (input.sesSettings ?? input.settings)?.findByTenant(tenantId) ?? null;
@@ -29,7 +31,7 @@ export const workspaceEmailTransport = (input: WorkspaceEmailFakeInput = {}): Ef
         secrets['ses.region'] = ok(credentials.value.region);
       }
     }
-    return { source: 'workspace', settings, secrets };
+    return { ...WORKSPACE_SES_STATE, settings, secrets };
   };
   return { read, status: async (tenantId) => emailTransportStatus(await read(tenantId)) };
 };

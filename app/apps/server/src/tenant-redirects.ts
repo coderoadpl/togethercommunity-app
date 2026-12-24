@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 
 import { TENANT_HEADER } from '#core/contract/index.js';
 import { coursePath, normalizeRedirectPath, type TenantRedirect } from '#core/domain/index.js';
+import { storableText } from '#core/domain/storable-text.js';
 import { surfacePathOwner } from '#core/domain/surface-path.js';
 import { claimRateLimitWindow, resolveTenant } from '#core/server/index.js';
 
@@ -78,7 +79,7 @@ export const registerTenantRedirects = (app: Hono<AppVars>, deps: AppDeps): void
       return;
     }
     const requestPath = normalizeRedirectPath(c.req.path);
-    const redirect = asset ? null : await deps.redirects.findByFromPath(
+    const redirect = asset || !storableText(requestPath) ? null : await deps.redirects.findByFromPath(
       tenant.value.tenant.id,
       requestPath,
     );

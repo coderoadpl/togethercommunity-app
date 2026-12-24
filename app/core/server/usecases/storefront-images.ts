@@ -4,6 +4,8 @@ import {
   PROPOSAL_IMAGE_STORAGE_DEADLINES,
   err,
   integrationUnavailable,
+  isCatalogueListed,
+  isStandalonePurchasable,
   notFound,
   ok,
   type AppError,
@@ -20,12 +22,12 @@ import {
 import { sameHostAssetPath } from '#core/domain/storefront-shell.js';
 
 import { imageContentMatches } from '../image-content.js';
-import type { StorageProvider, TenantSecretResolver } from '../ports.js';
+import type { ProductRepository, StorageProvider, TenantSecretResolver } from '../ports.js';
 import { resolveStorageConfiguration } from './storage-assets.js';
-import { getStorefrontCatalogue, type StorefrontCatalogueDeps } from './storefront-catalogue.js';
 import { getStorefrontGallery } from './storefront-product.js';
 
-export interface StorefrontImageDeps extends StorefrontCatalogueDeps {
+export interface StorefrontImageDeps {
+  products: Pick<ProductRepository, 'findById'>;
   storage: Pick<StorageProvider, 'getObject' | 'objectUrl'>;
   secretResolver: TenantSecretResolver;
 }
@@ -42,20 +44,17 @@ const shownAddress = async (
   image: StorefrontImage,
   tenant: Tenant,
   settings: TenantSettings | null,
-  deps: StorefrontCatalogueDeps,
-): Promise<Result<string | null | undefined, AppError>> => {
+  deps: Pick<StorefrontImageDeps, 'products'>,
+): Promise<string | null | undefined> => {
   switch (image.kind) {
-    case 'logo': return ok(settings?.logoUrl);
-    case 'logo_dark': return ok(settings?.logoDarkUrl);
-    case 'favicon': return ok(settings?.faviconUrl);
+    case 'logo': return settings?.logoUrl;
+    case 'logo_dark': return settings?.logoDarkUrl;
+    case 'favicon': return settings?.faviconUrl;
     case 'product_cover': {
-      const products = await getStorefrontCatalogue(tenant, deps);
-      return products.ok ? ok(products.value.find((product) => product.id === image.productId)?.coverUrl) : products;
+      const product = await deps.products.findById(tenant.id, image.productId);
+      return product !== null && isStandalonePurchasable(product) && isCatalogueListed(product) ? product.coverUrl : null;
     }
-    case 'product_page': {
-      const gallery = await getStorefrontGallery(tenant, image.productId, deps);
-      return gallery.ok ? ok(gallery.value[image.position]?.url) : gallery;
-    }
+    case 'product_page': return (await getStorefrontGallery(tenant, image.productId, deps))[image.position]?.url;
   }
 };
 
@@ -67,8 +66,7 @@ export const readStorefrontImage = async (
   const image = parseStorefrontImagePath(input.pathname);
   if (image === null) return missingImage();
   const address = await shownAddress(image, tenant, settings, deps);
-  if (!address.ok) return address;
-  const stored = storedStorefrontImage(image.kind, sameHostAssetPath(address.value, host));
+  const stored = storedStorefrontImage(image.kind, sameHostAssetPath(address, host));
   if (stored === null) return missingImage();
   const configuration = await resolveStorageConfiguration(tenant.id, deps.secretResolver);
   if (!configuration.ok) return configuration.error.code === 'integration_not_configured' ? missingImage() : unavailableImage();

@@ -47,7 +47,7 @@ const fakePage = (width = 1, height = 3, viewportHeight = 1) => {
 };
 const options = { path: 'capture.png', fullPage: true, mask: [] };
 const screenshotOptions = { fullPage: false, animations: 'allow', caret: 'initial', scale: 'css', mask: [] };
-const firstScreenshotOptions = (width: number, height: number) => ({
+const settlingScreenshotOptions = (width: number, height: number) => ({
   ...screenshotOptions, fullPage: true, clip: { x: 0, y: 0, width, height },
 });
 const pngRows = (rows: number[]) => {
@@ -105,17 +105,17 @@ describe('RGBA stitching', () => {
 });
 
 describe('capture screenshot', () => {
-  it('captures band zero through the document path before freezing and later bands through the viewport', async () => {
+  it('settles layout through the document path before freezing and captures every band through the viewport', async () => {
     const { page, measure, content, paint, scrollTo, restore, handle } = fakePage();
     await captureScreenshot(page, options);
-    expect(page.screenshot.mock.calls).toEqual([[firstScreenshotOptions(1, 1)], [screenshotOptions], [screenshotOptions]]);
+    expect(page.screenshot.mock.calls).toEqual([[settlingScreenshotOptions(1, 1)], [screenshotOptions], [screenshotOptions], [screenshotOptions]]);
     expect(page.screenshot.mock.invocationCallOrder[0]).toBeLessThan(page.evaluateHandle.mock.invocationCallOrder[0] ?? 0);
     expect(page.screenshot.mock.invocationCallOrder[0]).toBeLessThan(handle.evaluate.mock.invocationCallOrder[0] ?? 0);
     expect(handle.evaluate.mock.invocationCallOrder[0]).toBeLessThan(page.screenshot.mock.invocationCallOrder[1] ?? 0);
-    expect(scrollTo.mock.calls).toEqual([0, 1, 2, 0].map((top, index) => [{ left: index === 3 ? 7 : 0, top, behavior: 'instant' }]));
+    expect(scrollTo.mock.calls).toEqual([0, 0, 1, 2, 0].map((top, index) => [{ left: index === 4 ? 7 : 0, top, behavior: 'instant' }]));
     expect(measure).toHaveBeenCalledTimes(3);
     expect(content).toHaveBeenCalledTimes(1);
-    expect(paint).toHaveBeenCalledTimes(4);
+    expect(paint).toHaveBeenCalledTimes(5);
     expect(restore).toHaveBeenCalledTimes(1);
     expect(handle.dispose).toHaveBeenCalledTimes(1);
     expect(writeFile).toHaveBeenCalledTimes(1);
@@ -125,7 +125,7 @@ describe('capture screenshot', () => {
     expect(written.readUInt32BE(20)).toBe(3);
   });
 
-  it.each([{ width: 2, height: 3 }, { width: 1, height: 4 }])('fails after band zero without freezing or another capture when page size changes to %o', async (after) => {
+  it.each([{ width: 2, height: 3 }, { width: 1, height: 4 }])('fails after the settling screenshot without freezing or capturing a band when page size changes to %o', async (after) => {
     const { page, measure, restore } = fakePage();
     measure.mockResolvedValueOnce({ width: 1, height: 3 }).mockResolvedValueOnce(after);
     await expect(captureScreenshot(page, options)).rejects.toThrow('Page size changed during clip capture');
@@ -135,12 +135,12 @@ describe('capture screenshot', () => {
     expect(writeFile).not.toHaveBeenCalled();
   });
 
-  it('still rejects a page-size change after the later bands and restores positioned elements', async () => {
+  it('still rejects a page-size change after the bands and restores positioned elements', async () => {
     const { page, measure, restore } = fakePage();
     measure.mockResolvedValueOnce({ width: 1, height: 3 }).mockResolvedValueOnce({ width: 1, height: 3 })
       .mockResolvedValueOnce({ width: 1, height: 4 });
     await expect(captureScreenshot(page, options)).rejects.toThrow('Page size changed during clip capture');
-    expect(page.screenshot).toHaveBeenCalledTimes(3);
+    expect(page.screenshot).toHaveBeenCalledTimes(4);
     expect(restore).toHaveBeenCalledTimes(1);
     expect(writeFile).not.toHaveBeenCalled();
   });
@@ -154,28 +154,29 @@ describe('capture screenshot', () => {
 
   it('trims only the overlap of the final viewport, preserving every row exactly once', async () => {
     const { page } = fakePage(1, 5, 2);
-    page.screenshot.mockResolvedValueOnce(pngRows([1, 2])).mockResolvedValueOnce(pngRows([3, 4])).mockResolvedValueOnce(pngRows([4, 5]));
+    page.screenshot.mockResolvedValueOnce(pixelPng).mockResolvedValueOnce(pngRows([1, 2])).mockResolvedValueOnce(pngRows([3, 4])).mockResolvedValueOnce(pngRows([4, 5]));
     await captureScreenshot(page, options);
-    expect(page.screenshot.mock.calls).toEqual([[firstScreenshotOptions(1, 2)], [screenshotOptions], [screenshotOptions]]);
+    expect(page.screenshot.mock.calls).toEqual([[settlingScreenshotOptions(1, 2)], [screenshotOptions], [screenshotOptions], [screenshotOptions]]);
     const written = vi.mocked(writeFile).mock.calls[0]?.[1];
     if (!Buffer.isBuffer(written)) throw new Error('Missing PNG');
     expect(written).toEqual(pngRows([1, 2, 3, 4, 5]));
   });
 
-  it('rejects a wrong first-band height without trimming or freezing', async () => {
-    const { page, restore } = fakePage(1, 5, 2);
-    await expect(captureScreenshot(page, options)).rejects.toThrow('expected 1x2 RGBA');
-    expect(page.screenshot).toHaveBeenCalledTimes(1);
-    expect(page.evaluateHandle).not.toHaveBeenCalled();
-    expect(restore).not.toHaveBeenCalled();
-    expect(writeFile).not.toHaveBeenCalled();
+  it('writes the first band from the viewport when the document screenshot lost the embedded frame', async () => {
+    const { page } = fakePage(1, 5, 2);
+    const [withoutFrame, withFrame] = [pngRows([4, 5]), pngRows([1, 2])];
+    page.screenshot.mockResolvedValueOnce(withoutFrame).mockResolvedValueOnce(withFrame)
+      .mockResolvedValueOnce(pngRows([3, 4])).mockResolvedValueOnce(pngRows([4, 5]));
+    await captureScreenshot(page, options);
+    expect(vi.mocked(writeFile).mock.calls[0]?.[1]).toEqual(pngRows([1, 2, 3, 4, 5]));
   });
 
-  it('fails and restores on a later viewport screenshot with an unexpected size', async () => {
+  it.each([0, 1])('fails and restores when the viewport screenshot of band %i has an unexpected size', async (band) => {
     const { page, restore } = fakePage(1, 5, 2);
-    page.screenshot.mockResolvedValueOnce(pngRows([1, 2]));
+    page.screenshot.mockResolvedValueOnce(pixelPng);
+    for (let index = 0; index < band; index++) page.screenshot.mockResolvedValueOnce(pngRows([1, 2]));
     await expect(captureScreenshot(page, options)).rejects.toThrow();
-    expect(page.screenshot).toHaveBeenCalledTimes(2);
+    expect(page.screenshot).toHaveBeenCalledTimes(band + 2);
     expect(restore).toHaveBeenCalledTimes(1);
     expect(writeFile).not.toHaveBeenCalled();
   });
@@ -189,9 +190,10 @@ describe('capture screenshot', () => {
 
   it.each([0, 1, 2])('checks content-less band %i, including the first band, after all captures', async (band) => {
     const { page, restore } = fakePage();
+    page.screenshot.mockResolvedValueOnce(pixelPng);
     for (let index = 0; index < 3; index++) page.screenshot.mockResolvedValueOnce(index === band ? pngRows([255]) : pixelPng);
     await expect(captureScreenshot(page, options)).rejects.toMatchObject({ name: 'ContentlessCaptureBandError', message: expect.stringContaining(`band ${band} at y=[${band}, ${band + 1})`) });
-    expect(page.screenshot).toHaveBeenCalledTimes(3);
+    expect(page.screenshot).toHaveBeenCalledTimes(4);
     expect(restore).toHaveBeenCalledTimes(1);
     expect(writeFile).not.toHaveBeenCalled();
   });
@@ -305,7 +307,7 @@ describe('positioned capture layout', () => {
     const target = positionedPage('sticky', 'top', 'color: red', false, true);
     await expect(captureScreenshot(target.page, options)).rejects.toMatchObject({ name: 'UnsupportedCaptureLayoutError' });
     expect(target.setAttribute).toHaveBeenCalledExactlyOnceWith('style', 'color: red');
-    expect(target.page.screenshot).toHaveBeenCalledTimes(1);
+    expect(target.page.screenshot).toHaveBeenCalledTimes(2);
     expect(writeFile).not.toHaveBeenCalled();
   });
 });

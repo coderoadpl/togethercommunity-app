@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
-import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint } from './visual-browser-setup.js';
+import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint, waitForVisibleFramePaints } from './visual-browser-setup.js';
 import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
 import { captureScreenshot } from './storybook-clip-capture.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
@@ -160,19 +160,26 @@ try {
         errors.length = 0;
         const captureStartedAt = Date.now();
         let failure: string | undefined;
+        const unconfirmedFramePaints: string[] = [];
         try {
           const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
           await page.goto(`http://${host}:${address.port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
           await spec.ready(page);
           if (!serverHtmlScreenNames.has(screen) && !componentScreenNames.has(screen)) await page.waitForFunction(() => document.documentElement.dataset['fixtureReady'] === 'true');
-          await settlePage(page, spec.waitForNetworkIdle ?? true);
+          await settlePage(page, {
+            waitForNetworkIdle: spec.waitForNetworkIdle ?? true,
+            fullPage: spec.fullPage ?? false,
+            onUnconfirmedFramePaint: (url) => { unconfirmedFramePaints.push(url); },
+          });
           if (spec.settled) {
             await spec.settled(page);
+            await waitForVisibleFramePaints(page);
             await waitForPaint(page);
           }
           if (spec.fullPage) await rasterizeFullDocument(page);
         } catch (error) { failure = String(error); }
-        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [] });
+        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [] })
+          .catch((error: unknown) => { throw new Error([file, failure, String(error)].filter(Boolean).join(': '), { cause: error }); });
         const size = (await stat(join(shots, `${file}.png`))).size;
         const minBytes = spec.minBytes ?? 10 * 1024;
         if (size <= minBytes) failure = [failure, `${file} is only ${size} bytes (expected > ${minBytes})`].filter(Boolean).join('; ');
@@ -193,7 +200,7 @@ try {
         if (updateMode && !byteIdentical) updates.push({ baseline, current: join(shots, `${file}.png`) });
         const fixturePath = componentScreenNames.has(screen) ? null : resolve(`apps/web/src/stories/fixtures/${spec.fixtureName ?? screen}.json`);
         const fixtureSha256 = fixturePath === null ? null : createHash('sha256').update(await readFile(fixturePath)).digest('hex');
-        const result = { fixturePath, fixtureSha256, baseline, file, id, mode, viewport, milliseconds: Date.now() - captureStartedAt, comparison: comparison?.reason ?? `${String(countedPixels)} px differ`, countedPixels, byteIdentical, failure, missingFixtureCalls: diagnosticFields.missingFixtureCalls, fixtureExpectationIssues: diagnosticFields.fixtureExpectationIssues, unreadableFixtureDiagnostics: diagnosticFields.unreadableFixtureDiagnostics, errorBoundaryRendered: diagnosticFields.errorBoundaryRendered, pageErrors: diagnosticFields.pageErrors, diagnostics };
+        const result = { fixturePath, fixtureSha256, baseline, file, id, mode, viewport, milliseconds: Date.now() - captureStartedAt, comparison: comparison?.reason ?? `${String(countedPixels)} px differ`, countedPixels, byteIdentical, failure, missingFixtureCalls: diagnosticFields.missingFixtureCalls, fixtureExpectationIssues: diagnosticFields.fixtureExpectationIssues, unreadableFixtureDiagnostics: diagnosticFields.unreadableFixtureDiagnostics, errorBoundaryRendered: diagnosticFields.errorBoundaryRendered, pageErrors: diagnosticFields.pageErrors, unconfirmedFramePaints, diagnostics };
         if (spec.isolateCapture) await capture.context.close();
         measurements.push(result);
         writeMeasurements();

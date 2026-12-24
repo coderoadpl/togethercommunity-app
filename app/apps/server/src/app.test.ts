@@ -22,6 +22,7 @@ import type { AppVars } from './app-vars.js';
 import { marketingContactDeps } from '#core/server/testing/marketing-contact-fakes.js';
 import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/marketing-signup-fakes.js';
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
+import { createFreeCheckoutFulfilmentFake } from '#core/server/testing/free-checkout-fulfilment-fake.js';
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
@@ -314,6 +315,7 @@ const deps = (input: {
   dispatchEmails?: AppDeps['dispatchEmails'];
   dispatchAutoInvoices?: AppDeps['dispatchAutoInvoices'];
   dispatchOrderRefundJobs?: AppDeps['dispatchOrderRefundJobs'];
+  dispatchFreeCheckoutFulfilments?: AppDeps['dispatchFreeCheckoutFulfilments'];
   pushDevices?: AppDeps['pushDevices'];
   pushSender?: AppDeps['pushSender'];
   checkTenantDomains?: AppDeps['checkTenantDomains'];
@@ -907,6 +909,7 @@ const deps = (input: {
           processedPaymentEvents: appDeps.processedPaymentEvents,
           enrollmentTransaction: appDeps.enrollmentTransaction,
           stock: appDeps.stock,
+          freeCheckoutFulfilments: { lockStatus: async () => null },
         }),
     },
     dispatchEmails: input.dispatchEmails ?? (async () => ok({ attemptsMade: 0, sentCount: 0, failedCount: 0 })),
@@ -921,6 +924,8 @@ const deps = (input: {
       orderId: null,
     })),
     dispatchOrderRefundJobs: input.dispatchOrderRefundJobs ?? (async () => ok({ processedCount: 0, outcomes: {} })),
+    freeCheckoutFulfilments: createFreeCheckoutFulfilmentFake().repository,
+    dispatchFreeCheckoutFulfilments: input.dispatchFreeCheckoutFulfilments ?? (async () => ok({ processedCount: 0, outcomes: {} })),
     dispatchOrderRefunds: () => undefined,
     notifyOrderPaid: () => undefined,
     dispatchEmail: () => undefined,
@@ -4889,6 +4894,29 @@ describe('email dispatch route', () => {
     expect(dispatchEmails.mock.calls).toEqual([['cron'], ['manual']]);
     expect(logger.error).toHaveBeenCalledTimes(2);
     expect(logger.error).toHaveBeenCalledWith('[stock] expired reservation sweep failed: database unavailable');
+  });
+
+  it('redelivers due free checkout fulfilments before refunds with a deadline 20 seconds after the tick started and keeps dispatching refunds when that fails', async () => {
+    const calls: string[] = [];
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const dispatchFreeCheckoutFulfilments = vi.fn<AppDeps['dispatchFreeCheckoutFulfilments']>(async () => {
+      calls.push('free-checkout');
+      throw new Error('database unavailable');
+    });
+    const dispatchOrderRefundJobs = vi.fn<AppDeps['dispatchOrderRefundJobs']>(async () => {
+      calls.push('refunds');
+      return ok({ processedCount: 0, outcomes: {} });
+    });
+    const app = buildApp(deps({ dispatchFreeCheckoutFulfilments, dispatchOrderRefundJobs, logger }));
+    expect((await app.request(API_PATHS.emailDispatch)).status).toBe(401);
+    expect(dispatchFreeCheckoutFulfilments).not.toHaveBeenCalled();
+    const cron = await app.request(API_PATHS.emailDispatch, { headers: { authorization: 'Bearer test-email-dispatch-cron-secret' } });
+    const manual = await app.request(API_PATHS.emailDispatch, { method: 'POST', headers: { 'x-email-dispatch-secret': 'test-email-dispatch-secret' } });
+    expect([cron.status, manual.status]).toEqual([200, 200]);
+    const deadlineAt = Date.parse('1998-07-12T00:00:00.000Z') + 20_000;
+    expect(dispatchFreeCheckoutFulfilments.mock.calls).toStrictEqual([[{ deadlineAt, maxJobs: 5 }], [{ deadlineAt }]]);
+    expect(calls).toStrictEqual(['free-checkout', 'refunds', 'free-checkout', 'refunds']);
+    expect(logger.error).toHaveBeenCalledWith('[free-checkout] tick dispatch failed: database unavailable');
   });
 
   it('dispatches due order refund jobs on the same tick with a deadline 45 seconds after the tick started and keeps dispatching e-mail when that fails', async () => {
@@ -12760,6 +12788,8 @@ describe('unlisted and free checkout', () => {
     const stock = createStockRepositoryFake();
     stock.track('t-acme', hidden.id, 1);
     base.stock = stock.repository;
+    const fulfilments = createFreeCheckoutFulfilmentFake();
+    base.freeCheckoutFulfilments = fulfilments.repository;
     base.tenants.findSettings = async () => ({
       name: 'Acme', logoUrl: null, logoDarkUrl: null, accentColor: null, accentLight: null,
       faviconUrl: null, socialLinks: [], signInNotice: { enabled: false, text: '' }, billingPortalUrl: null,
@@ -12772,7 +12802,7 @@ describe('unlisted and free checkout', () => {
       method: 'POST', headers,
       body: JSON.stringify({ productId: hidden.id, email, termsAccepted: true }),
     });
-    return { base, stock, start };
+    return { base, stock, fulfilments, start };
   };
 
   it('commits the last tracked piece of a free checkout and refuses the next buyer with sold_out', async () => {
@@ -12799,18 +12829,23 @@ describe('unlisted and free checkout', () => {
     expect(logger.error).toHaveBeenCalledWith('[checkout] cleanup after a failed checkout failed: Stock storage unavailable');
   });
 
-  it('releases the free checkout hold when fulfilment throws', async () => {
-    const { base, stock, start } = trackedFreeCheckout();
+  it('keeps the free checkout hold and a pending fulfilment for redelivery when fulfilment throws', async () => {
+    const { base, stock, fulfilments, start } = trackedFreeCheckout();
     base.checkoutSnapshots = { markProviderPending: async () => undefined, create: async () => undefined, attachProviderSession: async () => undefined, findById: async () => null, findByProviderSession: async () => null };
     base.processedPaymentEvents.claim = async () => { throw new Error('Payment event storage unavailable'); };
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    base.logger = logger;
     const response = await start(buildApp(base), 'first@example.com');
-    expect(response.status).toBe(500);
-    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
-    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { free: true } });
+    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 1 });
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved']);
+    expect(fulfilments.intents).toMatchObject([{ tenantId: 't-acme', status: 'pending', attempts: 1, lastError: 'thrown' }]);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Payment event storage unavailable'));
   });
 
-  it('answers a free fulfilment failure with the generic internal error and logs the cause', async () => {
-    const { base, stock, start } = trackedFreeCheckout();
+  it('answers a transient free fulfilment failure with success, keeps the hold and logs the cause', async () => {
+    const { base, stock, fulfilments, start } = trackedFreeCheckout();
     const snapshots = new Map<string, CheckoutSnapshot>();
     base.checkoutSnapshots = {
       markProviderPending: async () => undefined,
@@ -12823,14 +12858,15 @@ describe('unlisted and free checkout', () => {
     const logger = { error: vi.fn(), warn: vi.fn() };
     base.logger = logger;
     const response = await start(buildApp(base), 'first@example.com');
-    expect(response.status).toBe(500);
+    expect(response.status).toBe(200);
     const text = await response.text();
     expect(text).not.toContain('Order storage unavailable');
-    expect(JSON.parse(text)).toMatchObject({ ok: false, error: { code: 'internal', message: 'Internal error' } });
+    expect(JSON.parse(text)).toMatchObject({ ok: true, data: { free: true } });
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('[stripe-webhook] tenant=t-acme'));
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Order storage unavailable on db-node-7'));
-    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 0 });
-    expect(stock.events.map((event) => event.type)).toEqual(['reserved', 'released']);
+    expect(stock.levels.get('t-acme', hidden.id)).toMatchObject({ onHand: 1, reserved: 1 });
+    expect(stock.events.map((event) => event.type)).toEqual(['reserved']);
+    expect(fulfilments.intents).toMatchObject([{ status: 'pending', lastError: 'internal' }]);
   });
 });
 

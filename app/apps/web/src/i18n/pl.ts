@@ -4881,6 +4881,7 @@ export const pl: Messages = {
   },
   tenantDomains: {
     dnsReasons: {
+      pendingExpired: 'Oczekujące połączenie domeny wygasło. Dodaj domenę ponownie.',
       enterDomain: 'Wpisz domenę',
       domainTooLong: 'Domena nie może mieć więcej niż 253 znaki',
       punycodeRequired: 'Wpisz międzynarodową domenę w formacie punycode (xn--)',
@@ -4896,6 +4897,7 @@ export const pl: Messages = {
       ownershipNameTooLong: 'Domena jest za długa, by dodać rekord TXT potwierdzający własność',
       readdForDns: 'Usuń oczekującą domenę i dodaj ją ponownie, aby sprawdzić ją przez DNS.',
       dnsDisabled: 'Weryfikacja DNS jest wyłączona. Usuń oczekującą domenę i dodaj ją ponownie, aby użyć obecnego dostawcy.',
+      domainBusy: 'Ta domena jest właśnie zmieniana. Spróbuj ponownie za chwilę.',
     },
     heading: 'Adresy',
     intro: 'Pod tymi adresami uczestnicy wchodzą na tę platformę.',
@@ -4917,6 +4919,9 @@ export const pl: Messages = {
     statusPendingDns: 'Czeka na DNS',
     statusProviderVerification: 'Weryfikacja u dostawcy',
     statusError: 'Błąd',
+    statusExpired: 'Wygasła',
+    expiredHint: 'Oczekujące połączenie wygasło po 7 dniach. Dodaj domenę ponownie, aby rozpocząć nową weryfikację.',
+    readd: 'Dodaj ponownie',
     recordsHeading: 'Rekordy DNS',
     recordsSummary: ({ count }) => format('Rekordy DNS ({count}) ✓', { count }),
     recordVerified: 'Zweryfikowany ✓',

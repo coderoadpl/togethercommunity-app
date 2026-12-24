@@ -109,12 +109,12 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `GET /api/internal/dispatch-email` | self-authenticating | platform | read | api internal dispatch-email |
 | `POST /api/internal/dispatch-auto-invoices` | self-authenticating | platform | mutating | auto invoice dispatch |
 | `GET /api/internal/dispatch-auto-invoices` | self-authenticating | platform | read | api internal dispatch-auto-invoices |
-| `POST /api/internal/domain-check` | self-authenticating | platform | mutating | tenant domain dispatch |
+| `POST /api/internal/domain-check` | self-authenticating | platform | mutating | Expire pending custom domains and dispatch bounded verification checks |
 | `POST /api/internal/reseed-acme` | self-authenticating | platform | mutating | smoke tenant reseed |
 | `POST /api/internal/sanitize-staging-secrets` | self-authenticating | platform | mutating | sanitize staging secrets |
 | `GET /api/internal/auth-send-log/latest` | self-authenticating | platform | read | auth send log latest |
 | `GET /api/internal/secret-fingerprints` | self-authenticating | platform | read | secret fingerprints |
-| `GET /api/internal/domain-check` | self-authenticating | platform | read | api internal domain-check |
+| `GET /api/internal/domain-check` | self-authenticating | platform | mutating | Expire pending custom domains and dispatch bounded verification checks |
 | `POST /api/internal/dispatch-ksef` | self-authenticating | platform | mutating | ksef dispatch |
 | `GET /api/internal/dispatch-ksef` | self-authenticating | platform | read | api internal dispatch-ksef |
 | `GET /api/internal/scheduler-runs` | self-authenticating | platform | read | global scheduler runs |

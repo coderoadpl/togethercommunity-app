@@ -4823,6 +4823,7 @@ export const en: Messages = {
   },
   tenantDomains: {
     dnsReasons: {
+      pendingExpired: 'This pending domain has expired. Add it again.',
       enterDomain: 'Enter a domain',
       domainTooLong: 'A domain cannot be longer than 253 characters',
       punycodeRequired: 'Enter the punycode (xn--) form of an international domain',
@@ -4838,6 +4839,7 @@ export const en: Messages = {
       ownershipNameTooLong: 'This domain is too long for its ownership TXT record',
       readdForDns: 'Remove and add this pending domain again to use DNS verification.',
       dnsDisabled: 'DNS verification is not enabled. Remove and add this pending domain again to use the current provider.',
+      domainBusy: 'This domain is being changed right now. Try again in a moment.',
     },
     heading: 'Addresses',
     intro: 'Where members reach this workspace.',
@@ -4859,6 +4861,9 @@ export const en: Messages = {
     statusPendingDns: 'Waiting for DNS',
     statusProviderVerification: 'Provider verification',
     statusError: 'Error',
+    statusExpired: 'Expired',
+    expiredHint: 'This pending connection expired after 7 days. Add the domain again to start a new verification.',
+    readd: 'Add again',
     recordsHeading: 'DNS records',
     recordsSummary: ({ count }) => format('DNS records ({count}) ✓', { count }),
     recordVerified: 'Verified ✓',

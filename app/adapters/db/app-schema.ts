@@ -2270,6 +2270,7 @@ export const tenantDomains = pgTable(
   },
   (table) => [
     uniqueIndex('tenant_domains_domain_uidx').on(table.domain),
+    index('tenant_domains_expiry_idx').on(table.createdAt).where(sql`${table.kind} = 'custom' and ${table.verified} = false`),
     index('tenant_domains_pending_idx').on(table.kind, table.verified, table.lastCheckedAt),
     check('tenant_domains_dns_proofs_check', sql`
       ${table.provider} <> 'dns' OR (

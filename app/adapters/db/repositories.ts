@@ -16,6 +16,8 @@ import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 
+import { CUSTOM_DOMAIN_PENDING_TTL_MS } from '#core/domain/custom-domain.js';
+
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
 
@@ -189,6 +191,7 @@ import type {
 import { oweKeyFileDeletions } from './key-download-files.js';
 import { busyAfterRollback } from './change-proposal-bounds.js';
 import type { Db } from './client.js';
+import { boundedAdvisoryLock, lockWaitMs } from './bounded-advisory-lock.js';
 import { insertEntityVersion } from './entity-versions.js';
 import { undefinedRelation, uniqueViolation } from './pg-errors.js';
 import { appendGrantMemberEvent, appendMemberEvent } from './member-events.js';
@@ -4758,6 +4761,11 @@ const domainWriteCondition = (expected: Parameters<TenantDomainRepository['patch
     eq(tenantDomains.verified, false),
   );
 
+const expiredClaim = (createdBefore: string) => and(
+  eq(tenantDomains.kind, 'custom'), eq(tenantDomains.verified, false),
+  sql`${tenantDomains.createdAt} <= ${createdBefore}::timestamptz`,
+);
+
 export const createTenantDomainRepository = (db: Db): TenantDomainRepository => ({
   findByDomain: async (domain) => {
     const rows = await db
@@ -4784,14 +4792,20 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .from(tenantDomains)
       .where(eq(tenantDomains.tenantId, tenantId))
       .orderBy(tenantDomains.domain)).map(toTenantDomain),
-  insert: async (tenantId, domain) => {
-    const rows = await db
-      .insert(tenantDomains)
-      .values({ ...domain, tenantId })
-      .onConflictDoNothing({ target: tenantDomains.domain })
-      .returning();
+  insert: async (tenantId, domain, replacedClaimTrace) => db.transaction(async (tx) => {
+    const expired = await tx.delete(tenantDomains).where(and(
+      eq(tenantDomains.domain, domain.domain), eq(tenantDomains.kind, 'custom'), eq(tenantDomains.verified, false),
+      sql`${tenantDomains.createdAt} <= ${new Date(Date.parse(domain.createdAt) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString()}::timestamptz`,
+    )).returning();
+    if (expired.length > 0) await tx.insert(tenantDomainEvents).values(expired.map((row) => ({
+      id: sql`gen_random_uuid()::text`, tenantId: row.tenantId, domain: row.domain,
+      kind: 'domain_expired' as const, actorUserId: null,
+      detail: replacedClaimTrace?.providers.includes(row.provider) ? replacedClaimTrace.detail : null,
+      at: domain.createdAt,
+    })));
+    const rows = await tx.insert(tenantDomains).values({ ...domain, tenantId }).onConflictDoNothing().returning();
     return rows[0] === undefined ? null : toTenantDomain(rows[0]);
-  },
+  }),
   patch: async (tenantId, id, { records, ...patch }, expected) => {
     const rows = await db
       .update(tenantDomains)
@@ -4805,13 +4819,19 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
   },
   markVerified: async (tenantId, id, { records, ...patch }, event, expected) => db.transaction(async (tx) => {
     if (!await lockSurfaceWorkspace(tx, tenantId)) return null;
+    const ownRow = and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id));
+    const [locked] = await tx.select({ id: tenantDomains.id }).from(tenantDomains).where(ownRow).for('update');
+    if (locked === undefined) return null;
+    const createdAfter = new Date(Date.parse(patch.verifiedAt) - CUSTOM_DOMAIN_PENDING_TTL_MS).toISOString();
+    // A blocker that rolled back leaves the update's earlier qualification standing, so only a
+    // statement started after the row lock sees how long the wait for it pushed the proof back.
     const rows = await tx
       .update(tenantDomains)
       .set({ ...patch, verified: true, ...(expected === undefined ? { records: mergedRecordsSql(records) } : {}) })
       .where(and(
-        eq(tenantDomains.tenantId, tenantId),
-        eq(tenantDomains.id, id),
+        ownRow,
         eq(tenantDomains.verified, false),
+        sql`${tenantDomains.createdAt} > ${createdAfter}::timestamptz + (statement_timestamp() - transaction_timestamp())`,
         domainWriteCondition(expected),
       ))
       .returning();
@@ -4842,7 +4862,44 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
   }),
-  listOldestPendingPerTenant: async (limit, providers) => {
+  withHostLock: async (domain, waitMs, work) => db.transaction(async (tx) => {
+    if (!await boundedAdvisoryLock(tx, `tenant-domain-host:${domain}`, { lockWaitMs: lockWaitMs(waitMs), lockWaitAfterMs: null })) return null;
+    return { value: await work(createTenantDomainRepository(tx)) };
+  }),
+  expirePending: async (createdBefore, at, limit, providers, eventDetail) => db.transaction(async (tx) => {
+    const candidates = await tx.select({ id: tenantDomains.id }).from(tenantDomains).where(and(
+      expiredClaim(createdBefore), inArray(tenantDomains.provider, providers),
+    )).orderBy(tenantDomains.createdAt, tenantDomains.id).limit(limit).for('update', { skipLocked: true });
+    if (candidates.length === 0) return [];
+    const expired = await tx.delete(tenantDomains).where(inArray(tenantDomains.id, candidates.map((row) => row.id))).returning();
+    await tx.insert(tenantDomainEvents).values(expired.map((row) => ({
+      id: sql`gen_random_uuid()::text`, tenantId: row.tenantId, domain: row.domain,
+      kind: 'domain_expired' as const, actorUserId: null, detail: eventDetail ?? null, at,
+    })));
+    return expired.map(toTenantDomain);
+  }),
+  listExpiredPending: async (createdBefore, limit, providers, rotationSeed) =>
+    (await db.select().from(tenantDomains)
+      .where(and(expiredClaim(createdBefore), inArray(tenantDomains.provider, providers)))
+      .orderBy(sql`md5(${tenantDomains.id} || ${rotationSeed})`, tenantDomains.id)
+      .limit(limit)).map(toTenantDomain),
+  lockExpiredClaim: async (tenantId, id, createdBefore) => {
+    const [row] = await db.select().from(tenantDomains)
+      .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), expiredClaim(createdBefore)))
+      .for('update', { skipLocked: true });
+    return row === undefined ? null : toTenantDomain(row);
+  },
+  expire: async (tenantId, id, createdBefore, at) => db.transaction(async (tx) => {
+    const [row] = await tx.delete(tenantDomains)
+      .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id), expiredClaim(createdBefore)))
+      .returning();
+    if (row === undefined) return false;
+    await tx.insert(tenantDomainEvents).values({
+      id: sql`gen_random_uuid()::text`, tenantId, domain: row.domain, kind: 'domain_expired', actorUserId: null, detail: null, at,
+    });
+    return true;
+  }),
+  listOldestPendingPerTenant: async (limit, createdAfter, providers) => {
     const ranked = db
       .select({
         id: tenantDomains.id,
@@ -4852,6 +4909,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .where(and(
         eq(tenantDomains.kind, 'custom'),
         eq(tenantDomains.verified, false),
+        sql`${tenantDomains.createdAt} > ${createdAfter}::timestamptz`,
         providers === undefined ? undefined : inArray(tenantDomains.provider, providers),
       ))
       .as('ranked');

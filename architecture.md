@@ -135,7 +135,9 @@ inside the application:
   terms-consent helpers, and Stripe webhook processing instead accept explicit
   tenant inputs without `Ctx`.
 - Tenant-scoped repository operations require `tenantId`; named platform
-  exceptions are recorded in `app/scripts/tenant-scope-check.ts`.
+  exceptions are recorded in `app/scripts/tenant-scope-check.ts`. The deliberate
+  cross-workspace delete of expired claims inside `TenantDomainRepository.insert`
+  is described in [Pending attachments and ownership](app/docs/custom-domains.md#pending-attachments-and-ownership).
 - A tenant identifier supplied by a caller never substitutes for the tenant in
   the authenticated identity.
 - Staff-only operations require a staff role; owner-only integration and secret

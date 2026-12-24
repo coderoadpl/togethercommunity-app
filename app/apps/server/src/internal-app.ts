@@ -2731,6 +2731,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   });
 
   const tenantRoutingDeps = {
+    clock: deps.clock,
     tenantDomains: deps.tenantDomains,
     storageCorsCache: deps.storageCorsCache,
     routing: {

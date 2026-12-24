@@ -123,6 +123,11 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   release does not read either, so it keeps working while the migration runs.
   The table holds the stored VAT decisions described in
   [Cross-border VAT](cross-border-vat.md).
+- `0215_pending_domain_claims.sql` is declared `window`, the detected minimum:
+  it builds an index on the existing `tenant_domains` table without
+  `CONCURRENTLY`, which blocks writes to that table while it builds. The
+  previous release keeps working on the migrated schema; see
+  [Migration and rollout](custom-domains.md#migration-and-rollout).
 
 ## Older-release rollback for fixed product prices
 

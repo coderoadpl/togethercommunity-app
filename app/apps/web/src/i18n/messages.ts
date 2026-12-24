@@ -4173,6 +4173,9 @@ export interface Messages {
     statusPendingDns: string;
     statusProviderVerification: string;
     statusError: string;
+    statusExpired: string;
+    expiredHint: string;
+    readd: string;
     recordsHeading: string;
     recordsSummary: (values: { count: number }) => string;
     recordVerified: string;

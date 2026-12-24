@@ -47,6 +47,8 @@ const domainStatusLabel = (t: Messages, status: TenantDomainStatus): string => {
       return t.tenantDomains.statusProviderVerification;
     case 'error':
       return t.tenantDomains.statusError;
+    case 'expired':
+      return t.tenantDomains.statusExpired;
   }
 };
 
@@ -55,6 +57,7 @@ const DOMAIN_STATUS_COLOR: Record<TenantDomainStatus, 'success' | 'warning' | 'i
   'pending-dns': 'warning',
   'provider-verification': 'info',
   error: 'error',
+  expired: 'warning',
 };
 
 const DnsRecordRow = ({ record }: { record: TenantRouting['customDomains'][number]['records'][number] }) => {
@@ -253,7 +256,17 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   label={domainStatusLabel(t, entry.status)}
                   data-testid={`tenant-domain-status-${entry.domain}`}
                 />
-                {entry.status === 'active' ? (
+                {entry.status === 'expired' ? (
+                  <Button
+                    type="button"
+                    size="small"
+                    disabled={!canEdit || pending}
+                    onClick={() => addDomain.mutate({ domain: entry.domain })}
+                    data-testid={`tenant-domain-readd-${entry.domain}`}
+                  >
+                    {t.tenantDomains.readd}
+                  </Button>
+                ) : entry.status === 'active' ? (
                   <QuietActionLink
                     component="button"
                     type="button"
@@ -293,7 +306,10 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                     : t.tenantDomains.remove}
                 </Button>
               </Stack>
-              {entry.lastError === null ? null : (
+              {entry.status === 'expired' ? (
+                <Typography variant="caption">{t.tenantDomains.expiredHint}</Typography>
+              ) : null}
+              {entry.status === 'expired' || entry.lastError === null ? null : (
                 <Typography variant="caption" color="error">{localizeDomainReason(entry.lastError, t)}</Typography>
               )}
               {entry.verified && entry.storageCorsStatus === 'blocked' ? (
@@ -324,8 +340,8 @@ export const TenantDomainsPanel = ({ canEdit }: { canEdit: boolean }) => {
                   </QuietActionLink>
                 </Typography>
               ) : null}
-              <DomainRecords entry={entry} />
-              {entry.lastCheckedAt === null ? null : (
+              {entry.status === 'expired' ? null : <DomainRecords entry={entry} />}
+              {entry.status === 'expired' || entry.lastCheckedAt === null ? null : (
                 <Typography variant="caption">
                   {t.tenantDomains.lastChecked({ at: formatDateTime(entry.lastCheckedAt, language) })}
                 </Typography>

@@ -1,6 +1,6 @@
 {
-  "hash": "61b938ef11eb9d8a8aa355f07a6b2c3a5a380cd6d344cf7a5c7b59289c061ced",
-  "shortId": "61b938ef11eb",
+  "hash": "ae7a877fa5969eee5c7383989a8cbf7e724bd5865feb13cc34e240c878589576",
+  "shortId": "ae7a877fa596",
   "schema": {
     "constraints": [
       {
@@ -4581,6 +4581,11 @@
         "definition": "CREATE INDEX tenant_domain_events_tenant_at_idx ON tenant_domain_events USING btree (tenant_id, at, id)",
         "name": "tenant_domain_events_tenant_at_idx",
         "table": "tenant_domain_events"
+      },
+      {
+        "definition": "CREATE INDEX tenant_domains_expiry_idx ON tenant_domains USING btree (created_at) WHERE ((kind = 'custom'::text) AND (verified = false))",
+        "name": "tenant_domains_expiry_idx",
+        "table": "tenant_domains"
       },
       {
         "definition": "CREATE INDEX tenant_domains_pending_idx ON tenant_domains USING btree (kind, verified, last_checked_at)",

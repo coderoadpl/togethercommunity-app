@@ -25,6 +25,7 @@ const routeNames = new Map(
 );
 
 const routePurposes = new Map([
+  [API_ROUTES.tenantDomainDispatch.path, 'Expire pending custom domains and dispatch bounded verification checks'],
   [OAUTH2_ROUTES.consentRequest.path, 'Bind a pending OAuth authorization request to the browser session'],
   [OAUTH2_ROUTES.consentDecision.path, 'Record OAuth consent with recent authentication'],
   [API_ROUTES.orderTimeline.path, 'Staff session: buyer timeline (order:read)'],
@@ -50,9 +51,10 @@ const purposeFor = (route) => {
 export const collectRuntimeRoutes = () => buildApp(dependency).routes
   .filter((route) => route.method !== 'ALL');
 
-const mutatingAuthenticatedGets = [
+const mutatingGets = [
   API_ROUTES.furgonetkaOAuthCallback,
   API_ROUTES.organizationFurgonetkaOAuthCallback,
+  { method: 'GET', path: API_ROUTES.tenantDomainDispatch.path },
   OAUTH2_ROUTES.consentRequest,
 ];
 
@@ -67,7 +69,7 @@ const rows = () => [...new Set(collectRuntimeRoutes()
         : publicEntry !== undefined ? 'public' : 'authenticated';
     const mutating = publicEntry?.mutating ?? (
       !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
-      || mutatingAuthenticatedGets.some(({ method, path }) => route.method === method && route.path === path)
+      || mutatingGets.some(({ method, path }) => route.method === method && route.path === path)
     );
     const hostClass = routeHostClassEntry(route) ?? '—';
     return `| \`${route.method} ${route.path}\` | ${access} | ${hostClass} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;

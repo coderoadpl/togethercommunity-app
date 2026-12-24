@@ -2663,7 +2663,11 @@ export interface TenantDomainRepository {
   findAnyByDomain(domain: string): Promise<TenantDomain | null>;
   listVerifiedDomains(): Promise<TenantDomain[]>;
   listByTenant(tenantId: string): Promise<TenantDomain[]>;
-  insert(tenantId: string, domain: TenantDomain): Promise<TenantDomain | null>;
+  insert(
+    tenantId: string,
+    domain: TenantDomain,
+    replacedClaimTrace?: { providers: TenantDomainProvider[]; detail: string },
+  ): Promise<TenantDomain | null>;
   patch(
     tenantId: string,
     id: string,
@@ -2681,7 +2685,10 @@ export interface TenantDomainRepository {
   ): Promise<TenantDomain | null>;
   /**
    * Flips an unverified row and returns it, or `null` when another check won the
-   * race, so exactly one verification lands in the audit trail and the inbox.
+   * race, so exactly one verification lands in the audit trail and the inbox. It also
+   * returns `null` for a claim past its deadline at `verifiedAt` plus the time the call
+   * waited for the row lock, so a check queued behind an expiry that rolled back does not
+   * activate the claim that expired meanwhile.
    */
   markVerified(
     tenantId: string,
@@ -2704,8 +2711,45 @@ export interface TenantDomainRepository {
     id: string,
     change?: { id: string; actorUserId: string | null; at: string },
   ): Promise<boolean>;
+  /**
+   * Serializes every caller that attaches or detaches one host at the provider, so a
+   * detach cannot land after another workspace attached the same name while the
+   * transaction holding the lock lives; a lost transaction releases it with a provider call
+   * still in flight. `work` gets a repository whose writes commit when it returns; `null`
+   * when the host stayed held.
+   */
+  withHostLock<T>(
+    domain: string,
+    waitMs: number,
+    work: (domains: TenantDomainRepository) => Promise<T>,
+  ): Promise<{ value: T } | null>;
+  expirePending(
+    createdBefore: string,
+    at: string,
+    limit: number,
+    providers: TenantDomainProvider[],
+    eventDetail?: string,
+  ): Promise<TenantDomain[]>;
+  listExpiredPending(
+    createdBefore: string,
+    limit: number,
+    providers: TenantDomainProvider[],
+    rotationSeed: string,
+  ): Promise<TenantDomain[]>;
+  /**
+   * Row-locks the claim until the enclosing transaction ends, or returns `null` without waiting
+   * when another transaction holds that row or it is no longer an expired claim, so a
+   * verification commits before the read or after the lock.
+   */
+  lockExpiredClaim(tenantId: string, id: string, createdBefore: string): Promise<TenantDomain | null>;
+  /** Deletes the row with its `domain_expired` event, or returns `false` when it is no longer an expired claim. */
+  expire(tenantId: string, id: string, createdBefore: string, at: string): Promise<boolean>;
   /** One row per tenant per pass keeps a tenant with three pending domains from starving the rest. */
-  listOldestPendingPerTenant(limit: number, providers?: TenantDomainProvider[]): Promise<TenantDomain[]>;
+  listOldestPendingPerTenant(
+    limit: number,
+    createdAfter: string,
+    providers?: TenantDomainProvider[],
+  ): Promise<TenantDomain[]>;
 }
 
 export interface TenantDomainEventInput {
@@ -2748,7 +2792,11 @@ export interface DomainProvisioner {
   readonly provider: TenantDomainProvider;
   add(
     domain: string,
-    options?: DomainProvisionerCall & { gitBranch?: string },
+    options?: DomainProvisionerCall & {
+      gitBranch?: string;
+      /** Set only over an expired claim: any other host the project already holds may belong to another deployment sharing it. */
+      reattach?: boolean;
+    },
   ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string }, AppError>>;
   status(
     domain: string,

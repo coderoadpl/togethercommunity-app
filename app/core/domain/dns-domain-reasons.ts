@@ -1,4 +1,5 @@
 export const DNS_DOMAIN_REASONS = {
+  pendingExpired: 'This pending domain has expired. Add it again.',
   enterDomain: 'Enter a domain',
   domainTooLong: 'A domain cannot be longer than 253 characters',
   punycodeRequired: 'Enter the punycode (xn--) form of an international domain',
@@ -14,4 +15,5 @@ export const DNS_DOMAIN_REASONS = {
   ownershipNameTooLong: 'This domain is too long for its ownership TXT record',
   readdForDns: 'Remove and add this pending domain again to use DNS verification.',
   dnsDisabled: 'DNS verification is not enabled. Remove and add this pending domain again to use the current provider.',
+  domainBusy: 'This domain is being changed right now. Try again in a moment.',
 } as const;

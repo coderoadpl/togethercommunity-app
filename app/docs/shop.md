@@ -97,7 +97,9 @@ listed. Each product shows:
   recurring one. When the product's own prices or the prices of its variants of
   the same kind, interval and currency differ, the page shows the lowest one
   with "from". Only variants listed in the public offer count, because the offer
-  carries no price for an unlisted one. A price of zero reads "Free".
+  carries no price for an unlisted one. A price of zero reads "Free", unless it
+  is the lowest of differing prices: then the page shows "from" with the zero
+  amount, for example "from €0".
 - **Stock state.** Available, low or sold out. A product is sold out when it and
   all its variants are; it is low when the product itself is at or below its
   low-stock threshold.
@@ -133,10 +135,12 @@ read from the first bytes of the file, not from its name; a file of another type
 answers `404`. An uploaded SVG is not served, because SVG can carry scripts: the
 product gets the neutral tile and the shell leaves the logo or favicon out.
 
-A response carries `Cache-Control: public, max-age=60` and
-`Vary: Host, x-tenant`. The path is the same for every workspace, so a shared
-cache must keep the answers of different hosts apart, and a replaced cover keeps
-its path, so a cache may show the previous one for at most a minute.
+A successful image response carries `Cache-Control: public, max-age=60` and
+`Vary: Host, x-tenant`; the not-found page and an error carry
+`Cache-Control: no-store` without that `Vary`. The path is the same for every
+workspace, so a shared cache must keep the answers of different hosts apart, and
+a replaced cover keeps its path, so a cache may show the previous one for at
+most a minute.
 
 ## Delivery methods
 

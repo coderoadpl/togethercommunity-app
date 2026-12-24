@@ -190,6 +190,33 @@ describe('storefront documents', () => {
     expect(files.calls).toEqual([]);
   });
 
+  const documentedMaxBytes = 5 * 1024 * 1024;
+  const pngOfSize = (sizeBytes: number): Uint8Array => {
+    const bytes = new Uint8Array(sizeBytes);
+    bytes.set(png);
+    return bytes;
+  };
+
+  it('answers a stored image of exactly the documented size limit', async () => {
+    const deps = offerDeps([storedCover], filesWith({ [coverKey]: pngOfSize(documentedMaxBytes) }));
+    const getObject = vi.spyOn(deps.storage, 'getObject');
+    const response = await storefrontDocumentRenderer(deps)(coverRequest);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe(String(documentedMaxBytes));
+    expect((await response.arrayBuffer()).byteLength).toBe(documentedMaxBytes);
+    expect(getObject).toHaveBeenCalledExactlyOnceWith(expect.anything(), { maxBytes: documentedMaxBytes });
+  });
+
+  it('answers a stored image one byte over the documented size limit with an uncached error', async () => {
+    const files = filesWith({ [coverKey]: pngOfSize(documentedMaxBytes + 1) });
+    const response = await storefrontDocumentRenderer(offerDeps([storedCover], files))(coverRequest);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('vary')).toBeNull();
+  });
+
   it('answers the not-found page for a workspace without file storage', async () => {
     const deps: StorefrontImageDeps = {
       ...offerDeps([storedCover], filesWith({ [coverKey]: png })),

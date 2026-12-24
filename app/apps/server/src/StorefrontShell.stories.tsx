@@ -5,6 +5,7 @@ import type { Language } from '#core/domain/index.js';
 import type { StorefrontCataloguePrice, StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import { storefrontImagePath } from '#core/domain/storefront-image.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
+import type { StorefrontSalesLink } from '#core/domain/storefront-sales-link.js';
 import { storefrontBrandStylesheet, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
@@ -41,6 +42,22 @@ const filledCatalogue = catalogue([
   { id: 'sample-lesson', slug: 'sample-lesson', title: 'Sample lesson', coverUrl: null, price: price(0), stock: 'available' },
 ]);
 
+const salesLinkPage = (stock: StorefrontSalesLink['stock']): StorefrontPage => ({
+  kind: 'sales_link',
+  host: window.location.host,
+  checkoutUrl: 'https://pay.example.com/offer/watercolour-starter-set',
+  salesLink: {
+    slug: 'watercolour-starter-set',
+    heading: 'Watercolour starter set',
+    descriptionHtml: '<p>Everything for the first month of painting, in <strong>one order</strong>.</p><h2>In the set</h2><ul><li><p>The Watercolour basics course</p></li><li><p>A linen sketchbook with cotton paper</p></li></ul>',
+    descriptionText: 'Everything for the first month of painting, in one order.',
+    coverUrl: null,
+    price: price(22900),
+    stock,
+    selections: [],
+  },
+});
+
 const printVariants = [
   { slug: 'autumn-print', label: '30 × 40 cm', soldOut: false },
   { slug: 'autumn-print-large', label: '50 × 70 cm', soldOut: false },
@@ -52,6 +69,7 @@ const autumnPrint: StorefrontProduct = {
   slug: 'autumn-print',
   title: 'Autumn print, signed and numbered',
   descriptionHtml: '<p>Printed on <strong>heavyweight cotton paper</strong> in a run of two hundred.</p><ul><li>Signed by the artist</li><li>Packed flat</li></ul>',
+  descriptionText: 'Printed on heavyweight cotton paper in a run of two hundred.',
   images: [{ url: STORED_COVER, alt: 'The print on a wall' }, ...['front', 'side'].map((view) => ({ url: `/api/public/assets/product-gallery/stand-${view}.svg`, alt: '' }))],
   price: price(25000),
   otherPrices: [],
@@ -82,10 +100,10 @@ const soldOutPrint: StorefrontProduct = {
 
 const storyDocument = (page: StorefrontPage, language: Language, scheme: 'light' | 'dark'): string => {
   const brand = shell(language);
-  return renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: 'story' })
+  return renderStorefrontPage({ shell: brand, page, cataloguePath: '/', storefront: { origin: 'https://shop.example.com', cataloguePath: '/' }, nonce: 'story' })
     .replace('<link rel="stylesheet" href="/brand.css">', `<style>${storefrontBrandStylesheet(brand.accent)}</style>`)
     .replace(storefrontImagePath({ kind: 'product_cover', productId: 'watercolour-basics' }), STORED_COVER_FIXTURE)
-    .replace(storefrontImagePath({ kind: 'product_page', productId: 'autumn-print', position: 0 }), STORED_COVER_FIXTURE)
+    .replaceAll(storefrontImagePath({ kind: 'product_page', productId: 'autumn-print', position: 0 }), STORED_COVER_FIXTURE)
     .replaceAll('@media (prefers-color-scheme: dark)', scheme === 'dark' ? '@media all' : '@media not all');
 };
 
@@ -117,6 +135,8 @@ export const CatalogueProductsLightDesktop: Story = { render: () => frame(filled
 export const CatalogueProductsDarkMobile: Story = { render: () => frame(filledCatalogue, 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const NotFoundLightMobile: Story = { render: () => frame({ kind: 'not_found' }, 'light'), globals: { viewport: { value: 'mobile' } } };
 export const NotFoundPolishDarkDesktop: Story = { render: () => frame({ kind: 'not_found' }, 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };
+export const SalesLinkLightDesktop: Story = { render: () => frame(salesLinkPage('available'), 'light'), globals: { viewport: { value: 'desktop' } } };
+export const SalesLinkSoldOutDarkMobile: Story = { render: () => frame(salesLinkPage('sold_out'), 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const ProductLightDesktop: Story = { render: () => frame(productPage(autumnPrint, 2), 'light'), globals: { viewport: { value: 'desktop' } } };
 export const ProductDarkMobile: Story = { render: () => frame(productPage(autumnPrint), 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const ProductSoldOutLightMobile: Story = { render: () => frame(productPage(soldOutPrint), 'light'), globals: { viewport: { value: 'mobile' } } };

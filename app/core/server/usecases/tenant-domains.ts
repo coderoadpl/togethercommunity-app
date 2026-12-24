@@ -77,7 +77,6 @@ export interface TenantDomainDeps extends TenantRoutingDeps {
 const HOUR_MS = 60 * 60 * 1000;
 /** One message for every rejected attach: a specific one would report what other workspaces hold. */
 const DOMAIN_UNAVAILABLE = 'This domain cannot be connected';
-const DOMAIN_BUSY = 'This domain is being changed right now. Try again in a moment.';
 const MISCONFIGURED_ALERT_AFTER_MS = 24 * HOUR_MS;
 const HOST_LOCK_WAIT_MS = 5_000;
 /** The worker keeps the row and retries on a later tick, so it never waits out a user's add. */
@@ -728,7 +727,7 @@ export const removeTenantDomain = async (
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound(DOMAIN_NOT_CONNECTED));
   const removal = await removeUnderHostLock(deps, row, ctx.identity.userId);
-  if (removal === null) return err(appError('conflict', DOMAIN_BUSY));
+  if (removal === null) return err(appError('conflict', DNS_DOMAIN_REASONS.domainBusy));
   if (!removal.value.ok) return removal.value;
   invalidateSurfaceOrigins(tenant.value, deps.surfaceOrigins);
   if (removal.value.value === 'no-longer-connected') return err(notFound(DOMAIN_NOT_CONNECTED));

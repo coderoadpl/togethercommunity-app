@@ -4839,6 +4839,7 @@ export const en: Messages = {
       ownershipNameTooLong: 'This domain is too long for its ownership TXT record',
       readdForDns: 'Remove and add this pending domain again to use DNS verification.',
       dnsDisabled: 'DNS verification is not enabled. Remove and add this pending domain again to use the current provider.',
+      domainBusy: 'This domain is being changed right now. Try again in a moment.',
     },
     heading: 'Addresses',
     intro: 'Where members reach this workspace.',

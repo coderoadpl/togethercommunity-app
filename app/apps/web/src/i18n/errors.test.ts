@@ -17,6 +17,13 @@ describe.each([['en', en], ['pl', pl]] as const)('DNS messages in %s', (_languag
     }
   });
 
+  it('separates a name that is being changed from every other conflict', () => {
+    const conflict = (message: string) => localizeDomainError({ appError: { code: 'conflict', message } }, t);
+    expect(conflict(DNS_DOMAIN_REASONS.domainBusy)).toBe(t.tenantDomains.dnsReasons.domainBusy);
+    expect(conflict('This domain cannot be connected')).toBe(t.tenantDomains.conflict);
+    expect(conflict(DNS_DOMAIN_REASONS.unavailable)).toBe(t.tenantDomains.conflict);
+  });
+
   it('preserves the existing unknown status and error fallbacks', () => {
     const message = 'Unrecognized provider response';
     expect(localizeDomainReason(message, t)).toBe(message);

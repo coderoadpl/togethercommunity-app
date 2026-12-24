@@ -689,7 +689,8 @@ host whose row is gone stays attached until someone removes it at the provider.
 ### API outcomes
 
 The existing routes and error codes are unchanged. Studio translates the
-`pendingExpired` reason from `DNS_DOMAIN_REASONS` in both supported languages.
+`pendingExpired` and `domainBusy` reasons from `DNS_DOMAIN_REASONS` in both
+supported languages.
 
 | Operation | Outcome | HTTP | CLI exit |
 |---|---|---|---|

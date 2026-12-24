@@ -15,8 +15,10 @@ export const localizeDomainReason = (reason: string, t: Messages): string => {
 
 export const localizeDomainError = (error: unknown, t: Messages): string => {
   const code = errorCodeOf(error);
-  if (code === 'conflict') return t.tenantDomains.conflict;
   const reason = serverMessageOf(error);
+  if (code === 'conflict') {
+    return reason === DNS_DOMAIN_REASONS.domainBusy ? t.tenantDomains.dnsReasons.domainBusy : t.tenantDomains.conflict;
+  }
   if (reason !== null) {
     const translated = localizeDomainReason(reason, t);
     if (translated !== reason || Object.values(DNS_DOMAIN_REASONS).some((value) => value === reason)) return translated;

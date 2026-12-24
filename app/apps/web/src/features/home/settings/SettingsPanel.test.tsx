@@ -842,6 +842,24 @@ describe('SettingsPanel information architecture', () => {
     expect(readRouting).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['en', 'This domain is being changed right now. Try again in a moment.', en.tenantDomains.dnsReasons.domainBusy],
+    ['pl', 'This domain is being changed right now. Try again in a moment.', pl.tenantDomains.dnsReasons.domainBusy],
+    ['en', 'Another conflict', en.tenantDomains.conflict],
+    ['pl', 'Another conflict', pl.tenantDomains.conflict],
+  ] as const)('explains a removal refused with a conflict in %s: %s', async (language, message, shown) => {
+    renderPanel(EMPTY_SETTINGS, true, [], [], null, { language });
+    server.use(http.post('/api/tenant/domains/remove', () => HttpResponse.json(
+      { ok: false, error: { code: 'conflict', message } },
+      { status: 409 },
+    )));
+
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-confirm'));
+
+    expect(await findToast('error')).toHaveTextContent(shown);
+  });
+
   it('sends the retired billing deep link to the integrations stripe tab', async () => {
     window.history.replaceState(null, '', '/panel/settings#billing');
 

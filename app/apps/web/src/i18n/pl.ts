@@ -4897,6 +4897,7 @@ export const pl: Messages = {
       ownershipNameTooLong: 'Domena jest za długa, by dodać rekord TXT potwierdzający własność',
       readdForDns: 'Usuń oczekującą domenę i dodaj ją ponownie, aby sprawdzić ją przez DNS.',
       dnsDisabled: 'Weryfikacja DNS jest wyłączona. Usuń oczekującą domenę i dodaj ją ponownie, aby użyć obecnego dostawcy.',
+      domainBusy: 'Ta domena jest właśnie zmieniana. Spróbuj ponownie za chwilę.',
     },
     heading: 'Adresy',
     intro: 'Pod tymi adresami uczestnicy wchodzą na tę platformę.',

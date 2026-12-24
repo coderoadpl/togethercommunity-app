@@ -135,13 +135,15 @@ Public summaries contain fixed messages, enumerated categories and validated cha
 paths only, never model prose. A category outside the enumerated list appears as
 `unlisted-category`. For each finding a block also prints the category, the path and
 the line number to the job log, as in `deployment: "docs/guide.md":12`. The line number
-is the model's own count in the new version of the file and is not checked against it;
-it is 1 where the input carries no line numbers (transient additions, commit messages,
-pull-request text and pieces of a split hunk), and a value above 999999 appears as
-`<unverified-line>`. A path that is not in the change appears as `<unverified-path>`.
-Neither the matched text nor the model's reason is printed. Each validated change path
-is a quoted string of printable ASCII: `"` and `\` are written as `\"` and
-`\\`, and `#` and every other UTF-16 code unit outside U+0020 to U+007E as `\uXXXX`.
+is the model's own count in the new version of the file and is not checked against it.
+Where the input carries no line numbers (transient additions, commit messages,
+pull-request text and pieces of a split hunk), the prompt asks the model for line 1;
+the script does not check this and prints the number the model gave. A value above
+999999 appears as `<unverified-line>`. A path that is not in the change appears as
+`<unverified-path>`. Neither the matched text nor the model's reason is printed.
+Each validated change path is a quoted string of printable ASCII: `"` and `\` are
+written as `\"` and `\\`, and `#` and every other UTF-16 code unit outside U+0020 to
+U+007E as `\uXXXX`.
 The deterministic job prints its finding paths the same way. Both jobs print fixed
 labels such as `<pull-request>` unquoted and files quoted, so a file literally named
 `<pull-request>` appears quoted in the log. When the model reports a finding on a

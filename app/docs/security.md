@@ -372,6 +372,14 @@ request reads again. How the refusal reaches the client differs by path:
   response, which does not pass through the server error seam; no passkey
   challenge, credential or session cookie is issued.
 
+Only a session holding `tenant:settings:write` (the workspace owner) changes
+surface assignments; the [Surfaces card](custom-domains.md#surfaces-card) in
+Studio shows other staff a read-only view and the routes refuse them with
+`forbidden`. When a change moves Studio off the host in the browser, the card
+leaves with a full document navigation to the new Studio origin, which comes
+from the workspace's own verified domains as listed by the routing view; no
+session or token travels with it, so the owner signs in again there.
+
 Session cookies stay host-only on every verified custom domain (no `Domain`
 attribute). That decision reads only whether the host is a verified custom
 domain and does not depend on surface assignments. The base domain and its
@@ -596,6 +604,17 @@ so a cart page that never went inline sends a hosted request that a server
 running the release before this one, whose cart request schema refuses unknown
 fields, still accepts; the server still accepts a request that names none.
 Stored tokens are removed by the scheduled purge one day after they expire.
+
+### Absolute links between surfaces
+
+The web app builds an absolute link to another surface only from the origin the
+server published for that surface in `GET /api/public/surfaces`, never from user
+input, a query parameter or the page's own host. The helper accepts only a path
+that starts with one `/` followed by neither `/` nor a backslash and that holds
+no tab or line break, which browsers strip from a URL before they read it, and
+it keeps the result only when its origin equals the published origin. A public host is never
+given a Studio origin, so it can link to no Studio address
+([Links between surfaces](custom-domains.md#links-between-surfaces)).
 
 ## Account and delivery boundaries
 

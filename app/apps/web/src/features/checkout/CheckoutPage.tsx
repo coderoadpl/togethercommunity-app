@@ -45,6 +45,7 @@ import { hasGalleryImages, ProductGallery } from '../../components/ui/ProductGal
 import { RichTextContent } from '../../components/ui/RichTextContent.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import {
   CardTitle,
@@ -129,6 +130,9 @@ const TermsFallbackLead = ({ line, children }: { line: string | null; children: 
 };
 
 export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { productRef: string; salesLinkSlug?: string }) => {
+  const surfaceLink = useSurfaceLink();
+  const loginLink = surfaceLink('/login');
+  const homeLink = surfaceLink('/');
   useSuppressGlobalChrome();
   const t = useTranslations();
   const { language } = useLanguage();
@@ -582,10 +586,10 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             </Button>
           ) : null}
           {shopLink === null ? null : <Button href={shopLink} variant="contained" fullWidth>{t.checkout.backToShop}</Button>}
-          {soldOutRefund ? <Button href="/" variant="contained" fullWidth>{t.checkout.backToShop}</Button> : null}
+          {soldOutRefund && homeLink !== null ? <Button href={homeLink} variant="contained" fullWidth>{t.checkout.backToShop}</Button> : null}
           {contactLink}
-          {soldOutRefund ? null : (
-            <Button component={Link} to="/login" variant={shopLink !== null ? 'outlined' : paymentPaid ? 'contained' : 'text'} fullWidth>
+          {soldOutRefund || loginLink === null ? null : (
+            <Button component={Link} to={loginLink} variant={shopLink !== null ? 'outlined' : paymentPaid ? 'contained' : 'text'} fullWidth>
               {t.checkout.goToLogin}
             </Button>
           )}
@@ -656,8 +660,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             kind: 'not-found',
             title: t.checkout.unavailableTitle,
             body: t.checkout.unavailableBody,
-            action: (
-              <Button component={Link} to="/login" variant="contained">
+            action: loginLink === null ? null : (
+              <Button component={Link} to={loginLink} variant="contained">
                 {t.checkout.goToLogin}
               </Button>
             ),
@@ -665,7 +669,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             kind: 'not-found',
             title: t.salesLinks.offerUnavailableTitle,
             body: t.salesLinks.offerUnavailableBody,
-            action: <Button href="/" variant="contained">{t.salesLinks.goHome}</Button>,
+            action: homeLink === null ? null : <Button href={homeLink} variant="contained">{t.salesLinks.goHome}</Button>,
           }}
         />
       </FocusCard>
@@ -680,7 +684,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             kind: 'not-found',
             title: t.salesLinks.offerUnavailableTitle,
             body: t.salesLinks.offerUnavailableBody,
-            action: <Button href="/" variant="contained">{t.salesLinks.goHome}</Button>,
+            action: homeLink === null ? null : <Button href={homeLink} variant="contained">{t.salesLinks.goHome}</Button>,
           }}
         />
       </FocusCard>

@@ -40,7 +40,7 @@ import { PanelContextProvider } from '../panel-context.js';
 import { SettingsPanel } from './SettingsPanel.js';
 import { ShipxSettingsCard } from './ShipxSettingsCard.js';
 
-vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn() }));
+vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn(), currentHostName: () => window.location.hostname }));
 
 const initialBrowserUrl = window.location.href;
 const VALID_PASSWORD = 'x'.repeat(PASSWORD_MIN_LENGTH);

@@ -54,6 +54,52 @@ workspace: `tenant surfaces show`, `tenant surfaces set <role> <domain>` and
 `tenant surfaces clear <role>`; see [Surface assignments](cli.md#surface-assignments)
 in the CLI guide.
 
+### Surfaces card
+
+Studio shows the same assignments in **Settings → Addresses → Surfaces**
+(`/panel/settings#surfaces`), below the custom domains. Each role has a
+selector whose first entry inherits: the workspace address for `main`, the
+main address for the four surfaces. Domains that are not verified, and a
+domain that a surface of the other host class already uses, are listed but
+cannot be chosen.
+
+Before saving, the card shows the resolved address of every surface today and
+after the save, and a **What will happen** list for the pending choice:
+
+- the new Studio address, when the address in the browser stops serving
+  Studio; after the save the browser opens Studio settings there;
+- signing in again and registering passkeys again when Studio or the Member
+  area moves, and that Google sign-in is unavailable when either lands on a
+  custom domain;
+- the new Furgonetka OAuth redirect address when Studio moves while a slot of
+  the workspace's own connection is connected (a connection taken from the
+  organization keeps its redirect address on the platform base address, which
+  surfaces do not move), and that the pickup-point map turns off until
+  it is registered for the new Checkout address when Checkout moves while a
+  map is configured.
+
+Saving sends the changed roles one by one and stops at the first refusal.
+Steps saved before a refusal stay saved: the card shows them as today's
+addresses, shows the refusal and keeps the pending choice, so saving again
+sends only the remaining steps. When an earlier step already moved Studio
+away from the address in the browser, the card links the new Studio address,
+and once saving again finishes the change, the browser opens Studio settings
+at the final Studio address, unless the address in the browser serves Studio
+again.
+
+The server answers the surface routes, like every account route, only on an
+address that serves Studio or the Member area. The card therefore orders the
+steps so that the address in the browser keeps serving one of them until the
+last step, clearing first where that works. It considers only orders made of
+clears and the chosen values. When no such order does, for example when the
+change gives both public surfaces to the address Studio is open on, the card
+does not start the save. It says why, links an address that can save the whole
+change when one serves Studio today, and suggests saving one change at a time,
+setting a part to inherit before giving it its new address.
+Staff without `tenant:settings:write` see the assignments and the resolved
+addresses read-only. The card does not check that a new Studio address
+answers before moving there.
+
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
 validation error.
@@ -447,6 +493,34 @@ host the checkout treats the buyer as signed out and offers the Furgonetka
 points map whenever the payment configuration carries it, because the server
 already leaves it out for staff, impersonation and test-mode sessions; the
 server-side checks for the InPost map are unaffected.
+
+### Links between surfaces
+
+Every link and programmatic navigation in the web app to a path owned by a
+surface the current host may not serve goes through one helper (`surfaceLink` and its hooks in
+`apps/web/src/host-surfaces.ts`). It asks the path-ownership table who owns the
+path on the current host. When the host serves that surface, the link stays an
+in-app transition. Otherwise it becomes a full-document link to the same path on
+that surface's origin, taken from the `origins` of the surface map the app read
+at start-up. The Studio and Member area switches, the account menu, checkout
+and renewal buttons, sales-link offers, the sign-in links on a Checkout host,
+notification targets and the links from Studio to spaces, proposals and messages
+use it. When the map has no origin for the owning surface, which is the case for
+Studio on a public host and for storefront paths while the web app treats the
+storefront as off, the helper builds no link and the control is not shown;
+sales-link offers and the way back to Studio after impersonation fall back to
+the relative document link, which the server answers.
+
+On a host the server answers with every surface, including a host missing from
+the published map and every host off a workspace, each path is served on the
+host, so every link stays in the app as before and none points to an address
+that does not exist.
+
+`apps/web/src/cross-surface-links.test.tsx` builds the route tree for every
+possible surface set, follows each host's route modules to the source files they
+render and fails when one of those files names a literal in-app target that the
+host does not serve. A new page or link is checked without extending a list.
+Targets computed at run time are outside that scan.
 
 ## Redirects for links minted elsewhere
 

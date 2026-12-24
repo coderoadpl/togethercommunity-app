@@ -524,8 +524,9 @@ These are not decided by this record.
    outside the five-entry limit of the listed origins.
 3. **Sign-in handoff between account hosts** (D3). Specified first in a PRD
    addition that needs a security review and owner approval (backlog T-33).
-4. **Analytics on storefront product pages** (D9). A dated decision proposal
-   for the owner (backlog T-34).
+4. **Analytics on storefront product pages** (D9). Backlog T-34. The
+   [proposal of 2026-12-24](2026-12-24-storefront-analytics-proposal.md) awaits
+   the owner's decision; D9 stays in force until then.
 5. **Production switch of each migrated shop.** T-31 rehearses the runbook in a
    test installation; no backlog task runs the switch and the retirement in a
    production installation, which the Phase 6 closure criterion requires. Who

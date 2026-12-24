@@ -814,6 +814,35 @@ describe('SettingsPanel information architecture', () => {
     expect(readRouting).toHaveBeenCalledTimes(1);
   });
 
+  it('closes the dialog and refreshes the list when the domain was already removed', async () => {
+    const { queryClient, readRouting } = renderPanel();
+    const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
+    const routing = initialRouting();
+    server.use(http.post('/api/tenant/domains/remove', () => {
+      readRouting.mockImplementation(() => HttpResponse.json({ ok: true, data: { routing: {
+        ...routing,
+        customDomains: routing.customDomains.filter(({ domain }) => domain !== 'courses.acme.example'),
+      } } }));
+      return HttpResponse.json({
+        ok: false,
+        error: { code: 'not_found', message: 'This domain is not connected to your workspace' },
+      }, { status: 404 });
+    }));
+
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-courses.acme.example'));
+    await userEvent.click(await screen.findByTestId('tenant-domain-remove-confirm'));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('tenant-domain-courses.acme.example')).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('tenant-domain-remove-confirm')).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId('tenant-domain-new.acme.example')).toBeInTheDocument();
+    expect(invalidateQueries).toHaveBeenCalledWith(actions.surfaceAssignmentsInvalidates());
+    expect(await findToast('error')).toBeInTheDocument();
+  });
+
   it('sends the retired billing deep link to the integrations stripe tab', async () => {
     window.history.replaceState(null, '', '/panel/settings#billing');
 

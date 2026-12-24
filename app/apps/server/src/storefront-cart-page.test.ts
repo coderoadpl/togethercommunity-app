@@ -20,6 +20,7 @@ const cartHtml = (cart: StorefrontCart, language: Language = 'en'): string => re
   },
   page: { kind: 'cart', cart, cartOrigin: 'https://shop.example.net' },
   cataloguePath: '/shop',
+  storefront: { origin: 'https://shop.example.net', cataloguePath: '/shop' },
   nonce: 'n',
 });
 const blockedWith = (item: StorefrontCartItem) => cartHtml({ items: [item], handoff: { kind: 'blocked', reason: 'lines' } });
@@ -36,6 +37,13 @@ describe('storefront cart page', () => {
     expect(html).toContain('data-cart-checkout data-cart-handoff="handoff-one"');
     expect(html).toContain('data-storefront-cart data-shop-origin="https://shop.example.net"');
     expect(html).toContain('<a href="/shop">Continue shopping</a>');
+  });
+
+  it.each([['en', 'The cart of the Acme shop.'], ['pl', 'Koszyk sklepu Acme.']] as const)('describes itself in %s at its address on the Storefront origin', (language, description) => {
+    const html = cartHtml({ items: [ready], handoff: open }, language);
+
+    expect(html).toContain(`<meta name="description" content="${description}">`);
+    expect(html).toContain('<link rel="canonical" href="https://shop.example.net/cart">');
   });
 
   it('keeps the cart hidden until the script runs and says without scripts how to buy', () => {

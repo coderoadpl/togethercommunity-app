@@ -7,7 +7,7 @@ import {
   type StorefrontProduct,
 } from '#core/domain/storefront-product.js';
 
-import { sanitizeCommunityHtml } from '../post-content.js';
+import { plainTextFromHtml, sanitizeCommunityHtml } from '../post-content.js';
 import { getPublicOffer } from './public-offer.js';
 import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
 
@@ -38,7 +38,7 @@ export const getStorefrontProduct = async (
   if (offered === undefined) return err(notFound('Product not found'));
   const product = storefrontProductSourceSchema.safeParse(offered);
   const rates = storefrontDeliverySourceSchema.safeParse(offer.value.shippingRates);
-  return product.success && rates.success
-    ? ok(storefrontProduct(product.data, rates.data, sanitizeCommunityHtml(product.data.description)))
-    : err(internal('Public offer does not match the storefront product page'));
+  if (!product.success || !rates.success) return err(internal('Public offer does not match the storefront product page'));
+  const descriptionHtml = sanitizeCommunityHtml(product.data.description);
+  return ok(storefrontProduct(product.data, rates.data, { descriptionHtml, descriptionText: plainTextFromHtml(descriptionHtml) }));
 };

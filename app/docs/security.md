@@ -900,9 +900,12 @@ followed "Go to checkout" there since the cart was last opened and the address
 names that checkout. Every checkout link has a random id, which the return
 address carries in `handoff`. The script records the id of the followed link in
 a second local storage value, compares it with `handoff` and removes it on every
-visit to `/cart`; a link with `status=paid` alone, or with the id of another
-checkout, changes nothing. The id grants no access and the server does not keep
-it. A match proves only that this checkout was opened, not that it was paid. The
+visit to `/cart`. A link with `status=paid` alone, or with the id of another
+checkout, keeps the cart, but like every visit it removes the stored id, so the
+paid return of a checkout that is open at that moment then keeps the cart too.
+The id grants no access. The server keeps it as part of the return address
+stored with the checkout and decides nothing from it.
+A match proves only that this checkout was opened, not that it was paid. The
 product identifiers and quantities of a cart are therefore part of request
 addresses and can appear in request logs. The "Buy now" form targets the page
 itself, and the server builds the address of the redirect to the Checkout origin

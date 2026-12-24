@@ -876,7 +876,20 @@ workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
 carries the request nonce. The product page alone carries one inline script, with
 the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
-of its own origin and never executes scripts from the page it loads. The "Buy now"
+and `GET /api/public/offer` of its own origin, writes what the offer answers as
+text and never executes scripts from the page it loads. The offer state it
+compares with is public offer data in escaped data attributes.
+
+The catalogue and the product page are cacheable for 30 seconds, so the nonce is
+not unique per request there: everyone who receives the same cached copy receives
+the same nonce, and it can be read by requesting the page. Within those 30 seconds
+the nonce does not stop an attacker who can already inject markup into that same
+copy; the protection against injection on these pages is the escaping and the
+HTML sanitizer described below. The nonce comes from the server for every copy it
+renders and the policy itself is not loosened. The entity tag names the copy, and a
+`304` carries no policy, so a cache never joins the body of one copy with the nonce
+of another. The answer to a submitted "Buy now" form, the not-found page and the
+redirects stay `no-store`. The "Buy now"
 form targets the page itself, and the server builds the address of the redirect to
 the Checkout origin from the product and the workspace's own origins, never from an
 address in the request. The storefront responses never set a cookie, also when the

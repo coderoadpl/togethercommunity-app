@@ -47,7 +47,8 @@ a link to the catalogue; the footer shows the workspace's terms, privacy and
 support links, its social links and its name. The pages are plain HTML that
 works without scripts: the layout uses one stylesheet carried inline with the
 request nonce and the workspace's `/brand.css`. Only the product page carries a
-script, and only to change the variant without a full page load. The shell shows the same public
+script, to change the variant without a full page load and to keep the shown
+[stock](#live-stock) current. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
@@ -66,7 +67,17 @@ colours and links; it never shows the support e-mail address.
   `--brand-accent`, `--brand-accent-light-scheme` and
   `--brand-accent-dark-scheme`, with the dark accent applied under
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
-  `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
+  `Host` and `x-tenant`.
+
+The catalogue and the product page are cached the same way:
+`Cache-Control: public, max-age=30`, `Vary: Host, x-tenant` and an entity tag.
+The tag is built from the workspace, its content version, the request host, the
+Checkout origin and the rendered page, because a stock change alone does not
+move the content version. A request whose `If-None-Match` names a copy of the
+current page answers `304` with the same caching headers and no content security
+policy, so the browser keeps the policy its copy came with. The not-found page,
+the redirects, the answer to a submitted "Buy now" form and errors carry
+`Cache-Control: no-store`.
 
 These addresses answer only for a workspace the request host names (a registered
 domain or the platform subdomain) or the workspace of a single-tenant
@@ -129,8 +140,8 @@ listed. Each product shows:
 A workspace with no public product gets an empty page, status `200`, with a link
 to its Member area. There is no search, filter, category tree or comparison.
 
-The page is not cached, so a change to a product, price or stock shows on the
-next page load.
+A change to a product, price or stock shows on a page load at most 30 seconds
+later.
 
 ### Product page
 
@@ -187,7 +198,39 @@ hosted cart address. When the requested quantity is above the highest available
 one, the page comes back with the highest available quantity and a notice instead
 of opening the checkout. A quantity that is not a whole number of at least 1
 brings the page back with quantity 1 and a notice that says so. A sold-out product
-never leads to the checkout. The page and the redirect are not cached.
+never leads to the checkout. The redirect and the page answering the form are not
+cached.
+
+#### Live stock
+
+A cached page can be up to 30 seconds old, so the product page script reads
+`GET /api/public/offer?productRef=<product id>` again when the page opens, when
+the browser brings it back from its history, after a variant change and before
+every "Buy now". That route is revalidated on every read and its entity tag
+covers stock, so the answer is current.
+
+- The script corrects the prices, the stock label, the highest quantity and the
+  sold-out mark of each listed variant. It changes nothing else; a new variant or
+  a new description shows after a reload.
+- A product that sold out, or that the workspace no longer offers, loses its form
+  and shows "Sold out". "Buy now" then does not leave the page.
+- When fewer pieces are left than the buyer chose, "Buy now" stays on the page
+  with the highest available quantity and the notice described above.
+- A price change alone corrects the price and lets "Buy now" continue; the
+  checkout shows the current price before payment.
+- A product that is back in stock gets its form from a fresh copy of the page.
+- When the read fails or takes longer than four seconds, the page stays as it is
+  and "Buy now" continues. The server reads the offer again in every case, and the
+  checkout has the last word on stock.
+
+Without scripts the server's own check at "Buy now" applies.
+
+The rules are pure functions in `core/domain/storefront-live-offer.ts`. The page
+carries them as the generated file
+`apps/server/src/storefront-live-stock-script.ts`; after a change to the rules, to
+`storefront-live-stock-client.ts` or to the shared markup run
+`pnpm run storefront-live-stock-script:generate`. A test fails when the file is
+out of date.
 
 ### Stored images
 

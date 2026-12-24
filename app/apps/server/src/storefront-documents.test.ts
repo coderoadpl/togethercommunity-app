@@ -327,8 +327,10 @@ describe('storefront documents', () => {
     expect(files.calls).toEqual([]);
   });
 
-  it.each([true, false].flatMap((published) => (['listed', 'unlisted'] as const).flatMap((visibility) =>
-    (['any', 'sales_links_only'] as const).map((salesChannel) => ({ published, visibility, salesChannel })))))(
+  const offerStates = [true, false].flatMap((published) => (['listed', 'unlisted'] as const).flatMap((visibility) =>
+    (['any', 'sales_links_only'] as const).map((salesChannel) => ({ published, visibility, salesChannel }))));
+
+  it.each(offerStates)(
     'answers the cover exactly when the public offer lists the product: %o',
     async (state) => {
       const deps = offerDeps([{ ...storedCover, ...state }], filesWith({ [coverKey]: png }));
@@ -340,6 +342,40 @@ describe('storefront documents', () => {
       expect((await storefrontDocumentRenderer(deps)({ ...coverRequest, ifNoneMatch: '*' })).status).toBe(listed ? 304 : 404);
     },
   );
+
+  const side = '1c9e4d27-6b05-4f3a-a8d1-72f0b95e6c14';
+  const sideKey = `image-assets/t-acme/product-image/${side}.png`;
+  const withGallery: Product = { ...storedCover, images: [{ url: `/api/public/assets/product-image/${side}.png`, alt: 'Side' }] };
+  const galleryRequest = (position: number) =>
+    request({ document: 'image', url: new URL(`https://shop.example.net/shop/images/products/poster/${String(position)}`) });
+
+  it('reads one product of the requested workspace for a gallery image and nothing else of the offer', async () => {
+    const files = filesWith({ [coverKey]: png, [sideKey]: png });
+    const deps = offerDeps([withGallery], files);
+    const offerReads = [
+      vi.spyOn(deps.courses, 'list'), vi.spyOn(deps.lessons, 'listPreviews'),
+      vi.spyOn(deps.prices, 'listActiveByProducts'), vi.spyOn(deps.tenants, 'findSettings'),
+    ];
+    const statuses: number[] = [];
+    for (const position of [0, 1, 2]) statuses.push((await storefrontDocumentRenderer(deps)(galleryRequest(position))).status);
+
+    expect(statuses).toEqual([200, 200, 404]);
+    expect(files.calls.map(({ key }) => key)).toEqual([coverKey, sideKey]);
+    expect(vi.mocked(deps.products.findById).mock.calls).toEqual([['t-acme', 'poster'], ['t-acme', 'poster'], ['t-acme', 'poster']]);
+    expect(deps.products.listPublishedByTenant).not.toHaveBeenCalled();
+    for (const read of offerReads) expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ...offerStates.map((state) => ({ ...state, tenantId: 't-acme' })),
+    { published: true, visibility: 'listed' as const, salesChannel: 'any' as const, tenantId: 't-other' },
+  ])('answers a gallery image exactly when the public offer answers for the product: %o', async (state) => {
+    const deps = offerDeps([{ ...withGallery, ...state }], filesWith({ [sideKey]: png }));
+    const offer = await getPublicOffer(tenant, deps, 'poster');
+    const offered = offer.ok && offer.value.products.length === 1;
+
+    expect((await storefrontDocumentRenderer(deps)(galleryRequest(1))).status).toBe(offered ? 200 : 404);
+  });
 
   const conditional = (ifNoneMatch: string | null) => ({ ...coverRequest, ifNoneMatch });
   const otherPng = Uint8Array.of(...png, 4);

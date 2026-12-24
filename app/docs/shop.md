@@ -208,19 +208,29 @@ the product or the branding settings. A product that the public offer does not
 answer, a position outside the gallery, a product of another workspace, an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
 the storefront not-found page with `404`. When the storage does not answer, the
-response is an error with status `503` that names no storage address.
+response is an error with status `503` that names no storage address. For a
+product image the server reads that one product of the workspace, not the whole
+offer, and applies the rules of the public offer to it.
 
 Only PNG, JPEG and WebP images are served, and ICO for the favicon. The type is
 read from the first bytes of the file, not from its name; a file of another type
 answers `404`. An uploaded SVG is not served, because SVG can carry scripts: the
 product gets the neutral tile and the shell leaves the logo or favicon out.
 
-A successful image response carries `Cache-Control: public, max-age=60` and
-`Vary: Host, x-tenant`; the not-found page and an error carry
-`Cache-Control: no-store` without that `Vary`. The path is the same for every
-workspace, so a shared cache must keep the answers of different hosts apart, and
-a replaced cover keeps its path, so a cache may show the previous one for at
-most a minute.
+A successful image response carries `Cache-Control: public, max-age=30`,
+`Vary: Host, x-tenant` and an `ETag` computed from the bytes of the image. A
+request whose `If-None-Match` names that tag gets `304` without a body and with
+the same three headers. The not-found page and an error carry
+`Cache-Control: no-store` without an `ETag` or that `Vary`. The path is the same
+for every workspace, so a shared cache must keep the answers of different hosts
+apart, and a replaced cover keeps its path, so a cache may show the previous one
+for at most 30 seconds.
+
+Each client address can send 600 image requests in five minutes. Above that the
+answer is `429` with `Retry-After`, before the product or the file is read. The
+number is the production default of the checkout status limit, and
+`PUBLIC_RATE_LIMIT_CHECKOUT_STATUS_PER_IP_PER_5_MINUTES` changes both; the two
+are counted separately.
 
 ## Delivery methods
 

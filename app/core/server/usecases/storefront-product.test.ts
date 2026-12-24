@@ -91,11 +91,12 @@ describe('getStorefrontProduct', () => {
 describe('getStorefrontGallery', () => {
   it('reads the images of exactly the named product of the workspace', async () => {
     const images = [{ url: '/images/side.png', alt: 'Side' }];
-    const listPublishedByTenant = vi.fn(async () => [product('poster', { images }), product('mug')]);
-    const gallery = (id: string) => getStorefrontGallery(tenant, id, deps([], { products: { listPublishedByTenant } }));
+    const products = [product('poster', { images }), product('mug')];
+    const findById = vi.fn(async (_tenantId: string, id: string) => products.find((candidate) => candidate.id === id) ?? null);
+    const gallery = (id: string) => getStorefrontGallery(tenant, id, { products: { findById } });
 
-    expect(await gallery('poster')).toEqual({ ok: true, value: [{ url: '/covers/poster.png', alt: '' }, ...images] });
-    expect(listPublishedByTenant).toHaveBeenCalledWith('t-acme');
-    expect(await gallery('unknown')).not.toMatchObject({ ok: true, value: [expect.anything()] });
+    expect(await gallery('poster')).toEqual([{ url: '/covers/poster.png', alt: '' }, ...images]);
+    expect(findById).toHaveBeenCalledExactlyOnceWith('t-acme', 'poster');
+    expect(await gallery('unknown')).toEqual([]);
   });
 });

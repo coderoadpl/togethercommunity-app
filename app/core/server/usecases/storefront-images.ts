@@ -24,11 +24,10 @@ import { sameHostAssetPath } from '#core/domain/storefront-shell.js';
 import { imageContentMatches } from '../image-content.js';
 import type { ProductRepository, StorageProvider, TenantSecretResolver } from '../ports.js';
 import { resolveStorageConfiguration } from './storage-assets.js';
-import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
 import { getStorefrontGallery } from './storefront-product.js';
 
-export interface StorefrontImageDeps extends StorefrontCatalogueDeps {
-  products: StorefrontCatalogueDeps['products'] & Pick<ProductRepository, 'findById'>;
+export interface StorefrontImageDeps {
+  products: Pick<ProductRepository, 'findById'>;
   storage: Pick<StorageProvider, 'getObject' | 'objectUrl'>;
   secretResolver: TenantSecretResolver;
 }
@@ -45,7 +44,7 @@ const shownAddress = async (
   image: StorefrontImage,
   tenant: Tenant,
   settings: TenantSettings | null,
-  deps: StorefrontImageDeps,
+  deps: Pick<StorefrontImageDeps, 'products'>,
 ): Promise<string | null | undefined> => {
   switch (image.kind) {
     case 'logo': return settings?.logoUrl;
@@ -55,10 +54,7 @@ const shownAddress = async (
       const product = await deps.products.findById(tenant.id, image.productId);
       return product !== null && isStandalonePurchasable(product) && isCatalogueListed(product) ? product.coverUrl : null;
     }
-    case 'product_page': {
-      const gallery = await getStorefrontGallery(tenant, image.productId, deps);
-      return gallery.ok ? gallery.value[image.position]?.url : null;
-    }
+    case 'product_page': return (await getStorefrontGallery(tenant, image.productId, deps))[image.position]?.url;
   }
 };
 

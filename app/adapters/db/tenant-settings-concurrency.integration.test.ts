@@ -135,10 +135,7 @@ const sessionsWaitingOnLock = async (): Promise<number> => {
 
 const settledOrBlocked = async (write: Promise<unknown>): Promise<'settled' | 'blocked'> => {
   let settled = false;
-  const settledWrite = write.then(() => {
-    settled = true;
-    return 'settled' as const;
-  });
+  const settledWrite = write.finally(() => { settled = true; }).then(() => 'settled' as const);
   const blocked = (async () => {
     while (!settled) {
       if (await sessionsWaitingOnLock() > 0) return 'blocked' as const;
@@ -147,6 +144,25 @@ const settledOrBlocked = async (write: Promise<unknown>): Promise<'settled' | 'b
     return 'settled' as const;
   })();
   return Promise.race([settledWrite, blocked]);
+};
+
+const runWhilePaused = async <First, Second>(
+  gate: ReturnType<typeof createGate>,
+  first: Promise<First>,
+  second: () => Promise<Second>,
+): Promise<{ second: 'settled' | 'blocked'; results: [First, Second] }> => {
+  const finishedEarly = first.then(() => { throw new Error('The first operation finished without reaching the gate'); });
+  const overlap = async () => {
+    try {
+      await Promise.race([gate.reached, finishedEarly]);
+      const waiting = second();
+      return { waiting, state: await settledOrBlocked(waiting) };
+    } finally {
+      gate.release();
+    }
+  };
+  const { waiting, state } = await overlap();
+  return { second: state, results: await Promise.all([first, waiting]) };
 };
 
 const waitingBehindUncommitted = async <First, Second>(
@@ -160,11 +176,7 @@ const waitingBehindUncommitted = async <First, Second>(
     await gate.pause();
     return result;
   });
-  await gate.reached;
-  const waiting = second();
-  const secondState = await settledOrBlocked(waiting);
-  gate.release();
-  return { second: secondState, results: await Promise.all([uncommitted, waiting]) };
+  return runWhilePaused(gate, uncommitted, second);
 };
 
 const interleave = async (
@@ -174,11 +186,7 @@ const interleave = async (
 ): Promise<{ second: 'settled' | 'blocked'; results: [unknown, unknown] }> => {
   const gate = createGate();
   const first = paused(pausedBetweenReadAndWrite(createTenantRepository(db), gate));
-  await gate.reached;
-  const second = between(createTenantRepository(db));
-  const secondState = await settledOrBlocked(second);
-  gate.release();
-  return { second: secondState, results: await Promise.all([first, second]) };
+  return runWhilePaused(gate, first, () => between(createTenantRepository(db)));
 };
 
 const storedSettings = async () => {
@@ -264,20 +272,15 @@ describe.each(['read committed', 'repeatable read'])('concurrent storefront mode
 
   it('refuses a switch to an external storefront that waits behind an uncommitted storefront assignment', async () => {
     const surfaceAssignments = createSurfaceAssignmentRepository(db);
-    const gate = createGate();
-    const assigned = db.transaction(async (tx) => {
-      const result = await createSurfaceAssignmentRepository(tx).assign(TENANT, 'storefront', 'd-shop', assignment);
-      await gate.pause();
-      return result;
-    });
-    await gate.reached;
-    const switched = updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(createTenantRepository(db)));
-    const switchedState = await settledOrBlocked(switched);
-    gate.release();
 
-    expect(switchedState).toBe('blocked');
-    expect(await assigned).toMatchObject({ ok: true });
-    expect(await switched).toMatchObject({ ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => createSurfaceAssignmentRepository(tx).assign(TENANT, 'storefront', 'd-shop', assignment),
+      () => updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(createTenantRepository(db))),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } }]);
     expect((await storedSettings()).storefront).toMatchObject({ mode: 'builtin' });
     expect(await surfaceAssignments.listByTenant(TENANT)).toMatchObject([{ role: 'storefront', domainId: 'd-shop' }]);
   });

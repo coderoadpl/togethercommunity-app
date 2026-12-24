@@ -166,8 +166,8 @@ describe('antialias repaint', () => {
     expect(probe.trace).toEqual(['waitForTarget', 'hide', 'paint', 'show', 'paint']);
   });
 
-  it('keeps the repainted testids in sync with the components that render them', async () => {
-    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore, appShell] = await Promise.all([
+  it('keeps the repainted selectors in sync with the components that render them', async () => {
+    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore, appShell, coursesPanel] = await Promise.all([
       readFile('apps/web/src/components/ui/ImageAssetField.tsx', 'utf8'),
       readFile('apps/web/src/features/home/courses/CourseDetail.tsx', 'utf8'),
       readFile('apps/web/src/features/member/shell/AnonSidebar.tsx', 'utf8'),
@@ -175,6 +175,7 @@ describe('antialias repaint', () => {
       readFile('apps/web/src/NotificationBell.tsx', 'utf8'),
       readFile('apps/web/src/stories/TelemetryStore.stories.tsx', 'utf8'),
       readFile('apps/web/src/components/layout/AppShell.tsx', 'utf8'),
+      readFile('apps/web/src/features/home/courses/CoursesPanel.tsx', 'utf8'),
     ]);
     expect(imageField).toContain('data-testid={`${testId}-upload`}');
     expect(courseDetail).toContain('testId="course-image"');
@@ -184,6 +185,7 @@ describe('antialias repaint', () => {
     expect(notificationBell).toMatch(/<NotificationCountBadge\b[^>]*\bdata-testid="notification-badge"/u);
     expect(telemetryStore).toContain('render: () => <Box data-testid="telemetry-overview">');
     expect(appShell).toMatch(/<SidebarColumn component="aside">\s*\{brand\}\s*<Box data-testid="navigation-scroll"/u);
+    expect(coursesPanel).toMatch(/<StudioNewCourseLink component=\{Link\}[^>]*>\s*<span className="NewCourseCard-icon"/u);
   });
 
   it.each(['course', 'course-long-curriculum'])('hides and shows the bell wrapper itself in the %s capture', async (name) => {
@@ -227,6 +229,20 @@ describe('antialias repaint', () => {
     if (settled === undefined || !isCapturePage(probe.page)) throw new Error('panel-settings-storefront has no settled hook the recording page can run');
     await settled(probe.page);
     expect(probe.repaints).toEqual([]);
+  });
+
+  it.each([
+    [1440, [
+      { target: 'css:a:has(> .NewCourseCard-icon)', visibility: 'hidden' },
+      { target: 'css:a:has(> .NewCourseCard-icon)', visibility: '' },
+    ]],
+    [390, []],
+  ])('re-rasters the new course tile in the Studio courses capture only on desktop, at %i px', async (width, repaints) => {
+    const probe = recordingPage(width);
+    const settled = SCREENS.find((entry) => entry.name === 'panel-courses')?.settled;
+    if (settled === undefined || !isCapturePage(probe.page)) throw new Error('panel-courses has no settled hook the recording page can run');
+    await settled(probe.page);
+    expect(probe.repaints).toEqual(repaints);
   });
 });
 

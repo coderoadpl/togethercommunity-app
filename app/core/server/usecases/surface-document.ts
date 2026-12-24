@@ -96,10 +96,11 @@ export interface CrawlerHost {
   storefront: StorefrontAddress | null;
 }
 
-const servesBuiltinStorefront = async (tenant: Tenant, surfaces: readonly SurfaceKey[], deps: SurfaceDocumentDeps): Promise<boolean> => {
-  if (deps.builtinStorefront !== 'enabled' || !surfaces.includes('storefront')) return false;
-  const settings = await deps.tenants.findSettings(tenant.id);
-  return effectiveStorefrontMode(deps.builtinStorefront, settings?.storefront) === 'builtin';
+const servesBuiltinStorefront = async (resolved: ResolvedTenant, surfaces: readonly SurfaceKey[], deps: SurfaceDocumentDeps): Promise<boolean> => {
+  const builtinStorefront = storefrontSwitch(resolved, deps);
+  if (builtinStorefront !== 'enabled' || !surfaces.includes('storefront')) return false;
+  const settings = await deps.tenants.findSettings(resolved.tenant.id);
+  return effectiveStorefrontMode(builtinStorefront, settings?.storefront) === 'builtin';
 };
 
 export const describeCrawlerHost = async (resolved: ResolvedTenant, deps: SurfaceDocumentDeps): Promise<CrawlerHost> => {
@@ -107,6 +108,6 @@ export const describeCrawlerHost = async (resolved: ResolvedTenant, deps: Surfac
   const surfaces = await surfacesServedBy(tenant, requestedSurfaceHost(resolved, deps.surfaceOrigins), deps.surfaceOrigins);
   return {
     studioOnly: surfaces.length === 1 && surfaces[0] === 'studio',
-    storefront: await servesBuiltinStorefront(tenant, surfaces, deps) ? await storefrontAddressOf(tenant, deps.surfaceOrigins) : null,
+    storefront: await servesBuiltinStorefront(resolved, surfaces, deps) ? await storefrontAddressOf(tenant, deps.surfaceOrigins) : null,
   };
 };

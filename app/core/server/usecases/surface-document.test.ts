@@ -140,6 +140,19 @@ describe('describeCrawlerHost', () => {
     expect((await crawlerHost('studio', { builtinStorefront: 'disabled' })).host.studioOnly).toBe(true);
   });
 
+  it.each([
+    ['subdomain', { origin: 'https://acme.togethercommunity.app', cataloguePath: '/shop' }],
+    ['single-tenant', { origin: 'https://acme.togethercommunity.app', cataloguePath: '/shop' }],
+    ['tenant-header', null],
+  ] as const)('names the storefront of a workspace resolved from the %s: %o', async (source, storefront) => {
+    const findSettings = vi.fn(async () => settings);
+    const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([]), new Map());
+
+    expect(await describeCrawlerHost({ tenant, source }, { builtinStorefront: 'enabled', tenants: { findSettings }, surfaceOrigins }))
+      .toEqual({ studioOnly: false, storefront });
+    expect(findSettings).toHaveBeenCalledTimes(storefront === null ? 0 : 1);
+  });
+
   it('names no storefront in external mode', async () => {
     expect((await crawlerHost('shop', { storefront: { mode: 'external', externalOrigin: 'https://example.org' } })).host).toEqual(nothing);
   });

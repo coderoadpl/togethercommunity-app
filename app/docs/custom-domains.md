@@ -598,7 +598,9 @@ reach these answers; on Kubernetes deployments every non-API path does.
 The shared rules allow `/` and disallow the signed-in Member area, `/panel`,
 `/api` and `/login`. The Member area entries are its home page, public courses
 and public community spaces, on the Member area origin. A Studio-only host
-disallows everything whether or not the built-in storefront is on. Both files carry
+disallows everything whether or not the built-in storefront is on. A request that
+names its workspace only through the `x-tenant` header gets the answers of a
+deployment without the built-in storefront. Both files carry
 `Cache-Control: public, max-age=300` and `Vary: Host, x-tenant`. The storefront
 entries, the size limit and the time a change takes are described in
 [Shop](shop.md#search-engines-and-link-previews).

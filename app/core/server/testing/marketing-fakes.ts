@@ -607,9 +607,12 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return structuredClone(campaign);
   }
 
-  async pauseRunning(tenantId: string, campaignId: string, pausedReason: string): Promise<void> {
-    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && row.status === 'running');
-    if (campaign !== undefined) Object.assign(campaign, { status: 'paused', pausedReason });
+  async pauseRunning(tenantId: string, campaignId: string, pausedReason: string, lease?: { workerId: string }): Promise<void> {
+    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId);
+    if (campaign?.status === 'running') Object.assign(campaign, { status: 'paused', pausedReason });
+    if (campaign !== undefined && lease !== undefined && campaign.lockedBy === lease.workerId) {
+      Object.assign(campaign, { lockedBy: null, lockedUntil: null });
+    }
   }
 
   async acquireLease(

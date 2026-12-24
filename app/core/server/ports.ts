@@ -2922,7 +2922,7 @@ export interface CampaignRepository {
   list(tenantId: string): Promise<Campaign[]>;
   delete(tenantId: string, campaignId: string): Promise<boolean>;
   update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
-  pauseRunning(tenantId: string, campaignId: string, pausedReason: string): Promise<void>;
+  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, lease?: { workerId: string }): Promise<void>;
   acquireLease(
     tenantId: string,
     campaignId: string,

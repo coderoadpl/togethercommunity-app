@@ -219,7 +219,17 @@ stored paid amount plus the stored discount, without consulting today's price. F
 with one paid order and grants every nonphysical product through the existing
 enrollment behavior. Refunds and reconciliation continue to count one payment.
 
-Opening `/offer/<slug>` serves a live-only server-rendered handoff with the
+What `/offer/<slug>` answers depends on the host. A host that serves Checkout,
+which includes every workspace without separate surface addresses, serves the
+handoff described below. While the [built-in
+storefront](shop.md#built-in-storefront) is on, a Storefront host without
+Checkout shows the [sales-link page](shop.md#sales-link-page) with the same
+variant choices applied, and its "Buy" link
+opens the handoff on the Checkout origin with `return` set to that page. Other
+hosts redirect as the [surface
+table](custom-domains.md#surfaces-a-host-serves) lists.
+
+On a host that serves Checkout, opening `/offer/<slug>` serves a live-only server-rendered handoff with the
 sales-link heading and description in its title and Open Graph tags, plus the
 tenant favicon. A centred card shows the tenant's checkout display name, HTTPS
 logo when configured, accent colour, optional background colour and a CSS spinner.

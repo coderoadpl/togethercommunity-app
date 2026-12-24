@@ -434,10 +434,13 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
     return row === undefined ? null : parseCampaign(row);
   },
-  pauseRunning: async (tenantId, campaignId, pausedReason) => {
-    await db.update(campaigns).set({ status: 'paused', pausedReason })
-      .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'running')));
-  },
+  pauseRunning: async (tenantId, campaignId, pausedReason, lease) => db.transaction(async (tx) => {
+    const target = and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId));
+    await tx.update(campaigns).set({ status: 'paused', pausedReason }).where(and(target, eq(campaigns.status, 'running')));
+    if (lease !== undefined) {
+      await tx.update(campaigns).set({ lockedBy: null, lockedUntil: null }).where(and(target, eq(campaigns.lockedBy, lease.workerId)));
+    }
+  }, { isolationLevel: 'read committed' }),
   acquireLease: async (tenantId, campaignId, input) => (await db.update(campaigns).set({ lockedBy: input.workerId, lockedUntil: input.lockedUntil }).where(and(
     eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
     or(isNull(campaigns.lockedUntil), lte(campaigns.lockedUntil, input.now)),
@@ -846,6 +849,15 @@ const sesQuotaSchema = tenantSesSettingsSchema.pick({
   quotaRatePerSec: true, quotaDaily: true, quotaSentLast24Hours: true, quotaRefreshedAt: true, inSandbox: true,
 });
 
+const shareLinkedOrganizationRow = async (tx: Db, tenantId: string): Promise<string | null> => {
+  const [workspace] = await tx.select({ organizationId: tenants.organizationId }).from(tenants).where(eq(tenants.id, tenantId));
+  const organizationId = workspace?.organizationId ?? null;
+  if (organizationId !== null) {
+    await tx.select({ id: organizations.id }).from(organizations).where(eq(organizations.id, organizationId)).for('share');
+  }
+  return organizationId;
+};
+
 const lockSesSettingsInState = async (
   tx: Db,
   tenantId: string,
@@ -960,7 +972,10 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
     return row === undefined ? null : parseSesSettings(row);
   }, { isolationLevel: 'read committed' }),
   updateQuotaIfSesStateMatches: async (tenantId, quota, expected) => db.transaction(async (tx) => {
-    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+    const linkedOrganizationId = expected.source === 'organization' ? await shareLinkedOrganizationRow(tx, tenantId) : undefined;
+    const [workspace] = await tx.select({ organizationId: tenants.organizationId }).from(tenants)
+      .where(eq(tenants.id, tenantId)).for('no key update');
+    if (linkedOrganizationId !== undefined && workspace?.organizationId !== linkedOrganizationId) return false;
     const locked = await lockSesSettingsInState(tx, tenantId, expected);
     if (!locked.matches || !locked.stored) return false;
     await tx.update(tenantSesSettings).set(sesQuotaSchema.parse(quota)).where(eq(tenantSesSettings.tenantId, tenantId));

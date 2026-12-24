@@ -288,8 +288,21 @@ transaction's level.
   sibling workspaces. `TenantSesSettingsRepository.updateQuotaIfSesStateMatches`
   takes the same workspace lock and makes the same comparison, then writes only
   the rate, the daily quota, the number sent in the last 24 hours, the refresh
-  time and the sandbox flag. It writes nothing when the state differs or no
-  settings are stored.
+  time and the sandbox flag. It writes nothing when, at the comparison, the
+  state differs or no settings are stored, and the compared state then stays as
+  compared until the quota write commits. The sender identity is held by the
+  row lock on the settings, the configuration source by the workspace row lock.
+  Every write and deletion of a workspace `ses.accessKeyId`,
+  `ses.secretAccessKey` or `ses.region` row takes the workspace row
+  `FOR SHARE`, which conflicts with that lock, including the first insertion of
+  a key. When the workspace inherits the organization's e-mail configuration,
+  the quota write also takes the organization row `FOR SHARE` before the
+  workspace row; organization credential writes and a change of the
+  organization's status lock or update that row. A credential change that
+  commits after the quota write is not covered by this comparison.
+  `upsertIfSesStateMatches` takes the organization row only when it requires an
+  organization owner, so without that requirement a change of the
+  organization's status can still commit after its comparison.
 - Marketing delivery: `MarketingDeliveryTransaction.run` locks the workspace row
   with `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, then takes the
   tenant erasure lock and hands the operation repositories bound to that
@@ -304,10 +317,21 @@ transaction's level.
   isolation level nor the rollback covers them, and on a pool of one connection
   they cannot get a connection.
   A change that takes neither lock, such as cancelling a campaign, can commit
-  while the operation runs. The automatic pause therefore uses
-  `CampaignRepository.pauseRunning`, one statement that changes only a campaign
-  still stored as running, and `CampaignSendRepository.update` does not write
-  the time a rendered body was purged.
+  while the operation runs. The automatic pause after a dispatch completion
+  therefore uses `CampaignRepository.pauseRunning`, which sets the status and
+  the reason only while the stored campaign is running, and
+  `CampaignSendRepository.update` does not write the time a rendered body was
+  purged. The pause that a campaign tick makes for a critical reputation runs
+  outside a delivery transaction and uses the same method at an explicit
+  `READ COMMITTED`; the same transaction releases the lease of that tick,
+  whether or not the campaign was still running. Other campaign writes, such as
+  starting a campaign, a staff cancellation or pause and the end of a campaign,
+  still write the whole record they read.
+- Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
+  the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
+  closes the outbox rows, their sends and the campaign counters. Feedback takes
+  the same lock before it locks the send row and the outbox row, so the two
+  cannot wait on each other for these rows.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and
@@ -521,10 +545,10 @@ These transactions take it:
   apply mode.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
 - Marketing: delivery transactions, signup form transactions, imports that
-  write suppressions, suppression `record`, `purgeStalePending`, the
-  marketing-consent batches of the consent evidence purge, the send
-  ownership backfill in apply mode, and the operator's `markNotSent` and
-  `retryUncertain` on uncertain sends.
+  write suppressions, suppression `record`, `purgeStalePending`, the expiry of
+  uncertain outbox rows (`expireUncertain`), the marketing-consent batches of
+  the consent evidence purge, the send ownership backfill in apply mode, and
+  the operator's `markNotSent` and `retryUncertain` on uncertain sends.
 
 Each of these transactions takes the lock before any other lock it takes
 itself, with two exceptions: `PaymentTransactionPort.run` takes the workspace

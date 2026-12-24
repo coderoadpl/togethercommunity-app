@@ -20,6 +20,7 @@ import {
   type StorageProvider,
 } from '#core/server/index.js';
 
+import { boundLockWait } from './change-proposal-bounds.js';
 import { createChangeProposalGroupRepository } from './change-proposal-groups.js';
 import { createQuarantinedImageRepository } from './change-proposal-images.js';
 import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } from './change-proposal-people.js';
@@ -33,6 +34,7 @@ import type { Db } from './client.js';
 import { createCouponProposalRepository } from './coupon-proposals.js';
 import { createCouponRedemptionRepository, createCouponRepository } from './coupon-repositories.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createProductRepository, createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
@@ -94,21 +96,22 @@ const storage: StorageProvider = (() => {
   };
 })();
 
-const deps = (lockWait: { lockWaitMs?: number } = {}, db: Db = database.db) => {
+const deps = (limits: { lockWaitMs?: number } = {}, db: Db = database.db) => {
+  const bounds = { ...PATIENT_BOUNDS, ...limits };
   const logger = { error: vi.fn<(message: string) => void>() };
   return {
     changeProposalTransaction: createChangeProposalTransaction(db, logger, (connection) =>
-      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), lockWait),
-    changeProposals: createChangeProposalRepository(db, lockWait),
-    changeProposalGroups: createChangeProposalGroupRepository(db, lockWait),
+      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), bounds),
+    changeProposals: createChangeProposalRepository(db, bounds),
+    changeProposalGroups: createChangeProposalGroupRepository(db, bounds),
     changeProposalEvents: createChangeProposalEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
     changeProposalTargetLabels: createChangeProposalTargetLabelReader(db),
     changeProposalPeople: createChangeProposalPeopleReader(db),
-    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(db, lockWait),
+    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(db, bounds),
     realtimeBus: { publish: () => undefined },
-    quarantinedImages: createQuarantinedImageRepository(db, lockWait),
-    keyDownloadFiles: createKeyDownloadFileRepository(db, lockWait),
+    quarantinedImages: createQuarantinedImageRepository(db, bounds),
+    keyDownloadFiles: createKeyDownloadFileRepository(db, bounds),
     secretResolver: createTenantSecretResolver(createTenantSecretRepository(db), secretCrypto),
     contentHash: createContentHash(),
     storage,
@@ -119,7 +122,6 @@ const deps = (lockWait: { lockWaitMs?: number } = {}, db: Db = database.db) => {
 };
 
 const brief = { lockWaitMs: 300 };
-const waiting = { lockWaitMs: 10_000 };
 const busy = { ok: false, error: { code: 'unavailable', details: { retryAfterSeconds: 5 } } };
 
 const PERCENT = { code: 'spring10', kind: 'percent', value: 10, scope: { kind: 'all' }, appliesTo: 'one_time' };
@@ -149,16 +151,7 @@ const connectedClient = async (): Promise<pg.Client> => {
   return client;
 };
 
-const untilLockWaiters = async (observer: pg.Client, count: number): Promise<void> => {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const waiters = await observer.query<{ count: number }>(
-      "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-    );
-    if ((waiters.rows[0]?.count ?? 0) >= count) return;
-    if (Date.now() > deadline) throw new Error(`Fewer than ${String(count)} sessions started waiting on a lock`);
-  }
-};
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const INSERT_LIVE_COUPON = `insert into coupons (id, tenant_id, code, kind, value, scope, applies_to, created_at)
   values ($1, $2, $3, 'percent', 5, '{"kind":"all"}'::jsonb, 'one_time', $4)`;
@@ -189,7 +182,7 @@ const holding = async <T>(statement: string, values: unknown[], work: (observer:
 const ADVISORY_TRANSACTION_LOCK = 'select pg_advisory_xact_lock(hashtextextended($1, 0))';
 
 const claimOnOtherCoupon = (couponId: string, productId: string, pause = async (): Promise<void> => undefined) => database.db.transaction(async (tx) => {
-  await tx.execute(sql`set local lock_timeout = '10s'`);
+  await boundLockWait(tx, PATIENT_BOUNDS);
   const claimed = await createCouponRedemptionRepository(tx).createOrderAndClaim(TENANT, {
     order: {
       mode: 'live', id: 'order-other', tenantId: TENANT, memberId: BUYER, productId, priceId: null, kind: 'one_time', status: 'paid',
@@ -206,7 +199,7 @@ const claimOnOtherCoupon = (couponId: string, productId: string, pause = async (
 });
 
 const staffProductEdit = (productId: string, code: string) => database.db.transaction(async (tx) => {
-  await tx.execute(sql`set local lock_timeout = '10s'`);
+  await boundLockWait(tx, PATIENT_BOUNDS);
   const edited = await updateProduct(ownerSession, { id: productId, title: 'Edited by staff' }, {
     products: createProductRepository(tx), ids: { nextId: () => `product-version-${String(++sequence)}` }, clock: { nowIso: () => NOW },
   });
@@ -346,7 +339,7 @@ describe('the scope products an owner reads beside a proposed coupon', () => {
 describe('a coupon proposal racing a coupon with the same code', () => {
   it('refuses the submission with the fixed message when the competing coupon commits while it waits', async () => {
     const result = await holding(INSERT_LIVE_COUPON, ['coupon-race', TENANT, 'save-50', NOW], async (observer, blocker) => {
-      const submission = propose(AMOUNT, waiting);
+      const submission = propose(AMOUNT);
       await untilLockWaiters(observer, 1);
       await blocker.query('commit');
       await blocker.query('begin');
@@ -370,7 +363,7 @@ describe('a coupon proposal racing a coupon with the same code', () => {
     const id = await submitted(AMOUNT);
 
     const result = await holding(INSERT_LIVE_COUPON, ['coupon-race', TENANT, 'save-50', NOW], async (observer, blocker) => {
-      const approval = approve(id, waiting);
+      const approval = approve(id);
       await untilLockWaiters(observer, 1);
       await blocker.query('commit');
       await blocker.query('begin');
@@ -400,7 +393,7 @@ describe('two approvals of proposals for one code', () => {
     const second = await submitted({ ...AMOUNT, code: 'save-50' });
 
     const decided = await holding(ADVISORY_TRANSACTION_LOCK, [`change-proposal-transaction:${TENANT}`], async (observer, blocker) => {
-      const approvals = Promise.all([approve(first, waiting), approve(second, waiting)]);
+      const approvals = Promise.all([approve(first), approve(second)]);
       await untilLockWaiters(observer, 2);
       await blocker.query('commit');
       await blocker.query('begin');
@@ -433,7 +426,7 @@ describe('the scope products of a coupon proposal', () => {
     await insertLiveCoupon('OTHER-5', 'coupon-other');
 
     const outcome = await holding(INSERT_LIVE_COUPON, ['coupon-race', TENANT, 'save-50', NOW], async (observer, blocker) => {
-      const approval = approve(id, waiting);
+      const approval = approve(id);
       await untilLockWaiters(observer, 1);
       const edit = staffProductEdit('bowl', 'save-50');
       await untilLockWaiters(observer, 2);
@@ -505,7 +498,7 @@ describe('a coupon archive proposal over the database', () => {
   };
 
   const pausingArchive = (pause: () => Promise<void>) => {
-    const real = deps(waiting);
+    const real = deps();
     const pausing = (scope: ChangeProposalTransactionScope): ChangeProposalTransactionScope => ({
       ...scope,
       repositories: {
@@ -609,7 +602,7 @@ describe('a coupon archive proposal over the database', () => {
         ? await (async () => {
           const claim = claimOnOtherCoupon('coupon-live', 'mug', gate.pause);
           await gate.arrived;
-          const approval = approve(id, waiting);
+          const approval = approve(id);
           await untilLockWaiters(observer, 1);
           gate.release();
           return { claimed: await claim, approved: await approval };

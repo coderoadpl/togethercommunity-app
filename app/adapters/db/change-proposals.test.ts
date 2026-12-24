@@ -17,6 +17,8 @@ import {
   createChangeProposalTargetLabelReader,
   createChangeProposalTargetLocks,
 } from './change-proposals.js';
+import { PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
+import { lockNotAvailable } from './pg-errors.js';
 import {
   changeProposalEvents,
   changeProposals,
@@ -113,7 +115,7 @@ const bulkInsert = async (count: number, overrides: Partial<ChangeProposal> = {}
   await database.db.insert(changeProposals).values(rows);
 };
 
-const repo = () => createChangeProposalRepository(database.db);
+const repo = () => createChangeProposalRepository(database.db, PATIENT_BOUNDS);
 
 const eventsOf = async (proposalId: string) =>
   createChangeProposalEventRepository(database.db).listByProposal(TENANT, proposalId);
@@ -698,13 +700,12 @@ describe('change proposal target locks', () => {
       await held;
     });
     await lockTaken;
-    const probe = await database.db.transaction(async (tx) => {
-      await tx.execute(sql`set local lock_timeout = '200ms'`);
-      return tx.select({ id: products.id }).from(products).where(eq(products.id, 'product-1')).for('update').then(
-        () => 'acquired',
-        () => 'blocked',
-      );
-    }).catch(() => 'blocked');
+    const probe = await database.db.transaction((tx) =>
+      tx.select({ id: products.id }).from(products).where(eq(products.id, 'product-1')).for('update', { noWait: true }))
+      .then(() => 'acquired', (cause: unknown) => {
+        if (lockNotAvailable(cause)) return 'blocked';
+        throw cause;
+      });
     release();
     await holder;
     expect(probe).toBe('blocked');

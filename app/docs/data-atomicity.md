@@ -223,10 +223,12 @@ transaction's level.
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read which
   workspaces inherit the organization's configuration, so a source switch they
   waited for is visible to them. Clearing the shipping sender and deleting a
-  secret are refused while a workspace inherits that configuration. Setting or
-  deleting an Amazon SES key clears the sender verification and turns off
-  broadcasts in the workspaces that inherit the e-mail configuration. Each
-  commits its change and the organization audit event together.
+  secret are refused while a workspace inherits that configuration. Setting an
+  Amazon SES key clears the sender verification and turns off broadcasts in the
+  workspaces that inherit the e-mail configuration. Deleting one is refused
+  while a workspace inherits that configuration, and otherwise leaves the sender
+  verification and broadcasts of every workspace as they are. Each commits its
+  change and the organization audit event together.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -442,6 +444,37 @@ order. Workers claim rows with `FOR UPDATE SKIP LOCKED`; abandoned running rows
 return to the queue after their lease expires. Invoice issuance remains
 idempotent by order, so a worker crash after issuance but before job completion
 is safe to retry.
+
+### Lock takers without their own isolation level
+
+These places take a lock, read in the same transaction, and set no isolation
+level themselves. They run at the session default or at the level of the
+transaction that calls them. The list comes from reading the code and does not
+rank the entries:
+
+- sales link and survey slugs, and key download limits;
+- the invoicing source read under the invoice order lock, and the invoicing
+  source and series read of the KSeF number allocation;
+- opening an impersonation session;
+- the change-proposal image and upload caps;
+- the creation date of a subscription order and the marketing contact event
+  sequence, both in the caller's transaction;
+- first-workspace creation;
+- payment settlement, including a coupon claim made inside the payment
+  transaction;
+- `OrganizationRepository.createWithOwner`: it creates a new organization with
+  its first owner and changes no existing organization;
+- `findStorageInEffect`: it never waits for a storage switch. It tries the
+  storage lock, answers `switching` when a switch holds it, and writes nothing;
+- `FurgonetkaSettingsStore.readEffective`: it writes nothing and reads the
+  configuration source before it takes a lock;
+- `FurgonetkaSettingsStore.read` and
+  `OrganizationFurgonetkaSettingsStore.read`: they write nothing, and the change
+  methods read the connection again under their own lock;
+- `sanitizeFurgonetkaConnections`: a repeatable cleanup of copied connections,
+  refused in production;
+- `rotateOrganizationWebhook`: it decides on the organization row it locked and
+  on the condition of its one update of the connection, and reads no other row.
 
 ## Data conventions
 

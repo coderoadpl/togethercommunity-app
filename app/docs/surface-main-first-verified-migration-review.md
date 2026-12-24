@@ -12,12 +12,13 @@ The declared class stays `unknown-needs-review`. The detector cannot classify a
 top-level `WITH ... INSERT`.
 
 **Proposed class: `additive-safe`.** The migration changes no schema, blocks no
-ordinary read or write except the removal of a domain it has just assigned, and
-writes at most one row and one event per workspace, into tables the previous
-release does not use. This holds only when `0206` is already applied or runs
-before it in the same transaction. The detector minimum is stronger, so declaring
-this class would first need a tested detector rule. The proposal is not a decision
-and does not authorize execution.
+ordinary read or write except the removal of a workspace or domain it has just
+assigned and organization changes of such a workspace, and writes at most one row
+and one event per workspace, into tables the previous release does not use. This
+holds only when `0206` is already applied or runs before it in the same
+transaction. The detector minimum is stronger, so declaring this class would first
+need a tested detector rule. The proposal is not a decision and does not authorize
+execution.
 
 ## Scheduling conditions
 
@@ -59,10 +60,13 @@ Line numbers refer to the unchanged SQL. Locks persist until transaction end.
 | 12–20 | `surface_assignments` | RowExclusive; inserts, with key-share row locks on the assigned workspaces and domains. |
 | 21–25 | `surface_assignment_events` | RowExclusive; inserts, with a key-share row lock on the workspace. |
 
-Reads and ordinary writes on all four tables continue. Deleting a workspace or a
-domain that has just been assigned waits until the commit. If another transaction
-is deleting such a domain or inserting the same assignment, the migration waits
-for it.
+Reads and ordinary writes on all four tables continue, with exceptions for a
+workspace or domain that has just been assigned. Deleting either waits until the
+commit. So does a `FOR UPDATE` lock on such a workspace, which the previous release
+takes when it links a workspace to an organization or unlinks it. The job that
+claims KSeF submissions takes the same lock but skips such a workspace until the
+commit. If another transaction holds that lock, is deleting such a domain or is
+inserting the same assignment, the migration waits for it.
 
 Nothing is rewritten. The duration depends on the number of rows in
 `tenant_domains` and of workspaces without an assignment, and on such waits.
@@ -101,6 +105,11 @@ insert each for a newly verified domain, a removed `main` domain and a cleared
 took 9 ms. While the migration was open, deleting an assigned domain or its
 workspace waited; updating them and deleting another domain did not. These are
 rehearsal measurements, not forecasts.
+
+A further rehearsal on the same version, with 20 synthetic workspaces and
+hand-written statements, confirmed the `FOR UPDATE` wait in both directions and the
+skipped workspace. That organization changes and the KSeF job take this lock was
+read from the code; the application was not run.
 
 Which deployments applied `0206` before this file is not determined here; read it
 from the journal of the target database.

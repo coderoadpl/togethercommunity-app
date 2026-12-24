@@ -13,7 +13,8 @@ The declared class stays `unknown-needs-review`. The only cause is
 
 **Proposed class: `alone`.** The migration creates one empty table and takes the
 same short lock on `tenants` as `0213` and `0216`, which are declared `alone`. The
-proposal is not a decision and does not authorize execution.
+detector minimum is stronger, so declaring this class would first need a tested
+detector rule. The proposal is not a decision and does not authorize execution.
 
 ## Scheduling conditions
 
@@ -46,8 +47,15 @@ Line numbers refer to the unchanged SQL. Locks persist until transaction end.
 
 While ShareRowExclusive is held on `tenants`, plain reads, row locks and inserts
 into tables that reference a workspace continue. Every insert, update and delete
-on `tenants` waits: workspace creation, settings and branding saves, organization
-changes and sender settings.
+on `tenants` waits. This includes workspace creation, settings and branding saves,
+organization changes, sender settings and saves of public content.
+
+In the previous release a direct staff save of public content raises the content
+version in `tenants` in a separate write after the content. If that write times
+out, the request fails although the content is saved, and the version stays old.
+The [`0206` review](surface-assignments-migration-review.md#lock-and-work-analysis)
+lists the saves concerned and the effect. This was read from the code; the
+application was not run. Avoid such saves until the run has committed.
 
 No existing table is scanned or rewritten, so the duration does not depend on row
 counts. It depends on the wait for open write transactions on `tenants` and on
@@ -86,7 +94,9 @@ A rehearsal on PostgreSQL 16.15 with 5,000 synthetic workspaces confirmed the lo
 the operations that wait and continue, and unchanged heap identifiers; the
 migration took 8 ms. A separate run confirmed that an existing table of another
 shape is accepted without an error. These are rehearsal measurements, not
-forecasts.
+forecasts. A third run, with 20 synthetic workspaces and hand-written statements,
+confirmed that a content version update waits and that row locks, including
+`FOR UPDATE`, continue.
 
 The behavior of the two releases was read from their code, not run side by side.
 Traffic and open transactions of any deployment are not determined.

@@ -14,8 +14,9 @@ The declared class stays `unknown-needs-review`. The detector cannot classify
 **Proposed class: `window`.** The migration holds a lock that stops every write
 to `tenants` and `tenant_domains` while a backfill of data-dependent length
 runs, and a domain verified by the previous release after the backfill gets no
-assignment (see "Compatibility and rollback"). The proposal is not a decision
-and does not authorize execution.
+assignment (see "Compatibility and rollback"). The detector minimum is stronger,
+so declaring this class would first need a tested detector rule. The proposal is
+not a decision and does not authorize execution.
 
 ## Scheduling conditions
 
@@ -56,9 +57,10 @@ SELECT count(*) AS workspaces_with_a_tie FROM (
   Compare the two for each such workspace before the run.
 
 Avoid domain verification, domain removal and workspace changes from the start
-of the run until all processes of the previous release have stopped. Set tested
-lock and statement timeouts, with the lock timeout shorter. On failure verify
-the rollback and the journal; the runner does not retry automatically.
+of the run until all processes of the previous release have stopped. Avoid saves
+of public content until the run has committed; the lock section says why. Set
+tested lock and statement timeouts, with the lock timeout shorter. On failure
+verify the rollback and the journal; the runner does not retry automatically.
 
 ## Lock and work analysis
 
@@ -74,11 +76,30 @@ Line numbers refer to the unchanged SQL. Locks persist until transaction end.
 
 While ShareRowExclusive is held on `tenants` and `tenant_domains`:
 
-- plain reads, row locks and inserts into other tables that reference a
-  workspace continue;
-- every insert, update and delete on the two tables waits: workspace creation,
-  settings and branding saves, organization changes, sender settings, and adding,
-  verifying, checking or removing a domain.
+- plain reads, inserts into other tables that reference a workspace, and row
+  locks continue, with one exception: a `FOR UPDATE` lock on a workspace that the
+  backfill has assigned waits until the commit;
+- every insert, update and delete on the two tables waits. This includes workspace
+  creation, settings and branding saves, organization changes, sender settings,
+  saves of public content, and adding, verifying, checking or removing a domain.
+
+In the previous release, linking a workspace to an organization or unlinking it
+takes that `FOR UPDATE` lock and then updates the workspace. If it takes the lock
+before the backfill reaches the workspace, the two can deadlock: either the run
+rolls back or the organization change fails. The job that claims KSeF submissions
+takes the same lock but skips an assigned workspace until the commit.
+
+**Saves of public content can fail halfway.** In the previous release they also
+raise the content version in `tenants`. This concerns published products and their
+prices, the checkout consents of any product, publicly visible courses, archiving
+or restoring any course, preview lessons and publicly readable spaces. A direct
+staff save raises the version in a separate write after the content. If that write
+times out, the request fails although the content is saved, and the version stays
+old. Public offer, navigation and course responses build their cache tag from it,
+so a client can keep an earlier copy until a later write, such as a settings save,
+raises the version. An approved change proposal writes both in one transaction and
+rolls back as a whole. This paragraph was read from the code; the application was
+not run.
 
 No existing table is rewritten. The duration depends on the number of rows in
 `tenant_domains` and of workspaces with a verified custom domain, on the wait for
@@ -139,6 +160,11 @@ domains, 8,000 of them verified) confirmed the locks, the operations that wait
 and continue, and unchanged heap identifiers. The migration took 205 ms, 176 ms of
 it in the backfill. An existing `surface_assignments` table of another shape made
 the run fail and roll back. These are rehearsal measurements, not forecasts.
+
+A second rehearsal on the same version, with 20 synthetic workspaces and
+hand-written statements instead of the application, confirmed the `FOR UPDATE`
+wait, the skipped workspace, a timed-out version update that left an earlier
+committed row in place, and one deadlock, in which the organization change failed.
 
 The behavior of the two releases was read from their code, not run side by side.
 Row counts, traffic and open transactions of any deployment are not determined.

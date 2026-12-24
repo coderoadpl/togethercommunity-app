@@ -45,6 +45,7 @@ import type { MemberSignIn, MemberSignInBinding } from '#adapters/db/member-even
 import { account, devMagicLinks, passkey as passkeyTable, session, twoFactor as twoFactorTable, user, verification } from '#adapters/db/schema.js';
 
 import { withoutBrowserSessionToken } from './browser-session-token.js';
+import { callbackAddressEncoding } from './callback-address.js';
 import { magicLinkConsumptionRestore } from './magic-link-restore.js';
 import { encodeSessionAuthentication, readSessionAuthentication, SESSION_AUTHENTICATION_COOKIE } from './session-authentication.js';
 import { twoFactorChallengeUrl } from './two-factor-challenge.js';
@@ -1508,6 +1509,7 @@ export const createAuth = (db: Db, settings: AuthSettings) => {
       magicLinkConsumptionRestore((message) => (settings.logger ?? console).warn(message)),
       bearer(),
       resetRedirectConfinement(),
+      callbackAddressEncoding(),
       // Magic-link auto-signup intentionally defers consent until first checkout because enrollment and login share this path.
       magicLink({
         expiresIn: MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS,

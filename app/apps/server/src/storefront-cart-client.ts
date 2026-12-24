@@ -6,7 +6,6 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
-  STOREFRONT_CART_HANDOFF_MARKER,
   STOREFRONT_CART_HANDOFF_STORAGE_KEY,
   STOREFRONT_CART_PATH,
   STOREFRONT_CART_STORAGE_KEY,
@@ -16,7 +15,9 @@ import {
   type StorefrontCartReturn,
 } from '#core/domain/storefront-cart-lines.js';
 
-export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'added' | 'load_failed' | 'storage_refused';
+export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'added' | 'load_failed' | 'storage_refused' | 'other_address';
+
+const MOVED_TO_CART_ORIGIN = '#cart-origin';
 
 const find = (root: ParentNode, selector: string): HTMLElement | null => {
   const element = root.querySelector(selector);
@@ -55,9 +56,9 @@ const saveCart = (lines: readonly StorefrontCartLine[]): boolean => {
   }
 };
 
-const markHandoff = (): void => {
+const markHandoff = (handoffId: string): void => {
   try {
-    localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_HANDOFF_MARKER);
+    localStorage.setItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY, handoffId);
   } catch {
     return;
   }
@@ -169,31 +170,33 @@ const settleReturn = (): void => {
   tell(outcome === 'paid' && !saveCart([]) ? 'storage_refused' : outcome);
 };
 
-document.documentElement.dataset.scripts = '';
+const followedHandoff = (event: Event): string | null => {
+  const link = event.target instanceof Element ? event.target.closest('[data-cart-checkout][href]') : null;
+  return link instanceof HTMLElement ? link.dataset.cartHandoff ?? null : null;
+};
 
-const followsCheckout = (event: Event): boolean =>
-  event.target instanceof Element && event.target.closest('[data-cart-checkout][href]') !== null;
+const listenToControls = (): void => {
+  document.addEventListener('auxclick', (event) => {
+    const handoffId = event.button === 1 ? followedHandoff(event) : null;
+    if (handoffId !== null) markHandoff(handoffId);
+  });
+  document.addEventListener('click', (event) => {
+    const handoffId = followedHandoff(event);
+    if (handoffId !== null) {
+      markHandoff(handoffId);
+      return;
+    }
+    const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
+    if (!(control instanceof HTMLElement)) return;
+    if (control.dataset.cartRemove === undefined) addProduct(control);
+    else removeProduct(control.dataset.cartRemove);
+  });
+  document.addEventListener('change', (event) => {
+    if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== undefined) changeQuantity(event.target);
+  });
+};
 
-document.addEventListener('auxclick', (event) => {
-  if (event.button === 1 && followsCheckout(event)) markHandoff();
-});
-
-document.addEventListener('click', (event) => {
-  if (followsCheckout(event)) {
-    markHandoff();
-    return;
-  }
-  const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
-  if (!(control instanceof HTMLElement)) return;
-  if (control.dataset.cartRemove === undefined) addProduct(control);
-  else removeProduct(control.dataset.cartRemove);
-});
-
-document.addEventListener('change', (event) => {
-  if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== undefined) changeQuantity(event.target);
-});
-
-if (cartSection(document) !== null) {
+const showStoredCart = (): void => {
   settleReturn();
   void refreshCart();
   addEventListener('storage', (event) => {
@@ -204,4 +207,22 @@ if (cartSection(document) !== null) {
     settleReturn();
     void refreshCart();
   });
+};
+
+const start = (): void => {
+  document.documentElement.dataset.scripts = '';
+  listenToControls();
+  if (cartSection(document) !== null) showStoredCart();
+};
+
+const cartOrigin = find(document, '[data-shop-origin]')?.dataset.shopOrigin;
+const alreadyMoved = location.hash === MOVED_TO_CART_ORIGIN;
+
+if (cartOrigin === location.origin) {
+  if (alreadyMoved) history.replaceState(null, '', `${location.pathname}${location.search}`);
+  start();
+} else if (alreadyMoved) {
+  tell('other_address');
+} else if (cartOrigin !== undefined) {
+  location.replace(`${cartOrigin}${location.pathname}${location.search}${MOVED_TO_CART_ORIGIN}`);
 }

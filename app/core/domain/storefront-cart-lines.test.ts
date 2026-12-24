@@ -9,7 +9,6 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
-  STOREFRONT_CART_HANDOFF_MARKER,
   type StorefrontCartLine,
   type StorefrontCartReturn,
 } from './storefront-cart-lines.js';
@@ -116,6 +115,9 @@ describe('stored storefront cart', () => {
 });
 
 describe('storefront cart addresses', () => {
+  const handoffId = '00000000-0000-4000-8000-0000000000c1';
+  const otherHandoffId = '00000000-0000-4000-8000-0000000000c2';
+
   it('asks its own page for the stored lines', () => {
     expect(storefrontCartAddress([])).toBe('/cart');
     const address = new URL(storefrontCartAddress([line(1, 2), line(2)]), 'https://shop.example.net');
@@ -124,7 +126,9 @@ describe('storefront cart addresses', () => {
   });
 
   it.each<[string, StorefrontCartReturn | null]>([
-    ['?checkout_ref=one&status=paid', 'paid'],
+    [`?handoff=${handoffId}&checkout_ref=one&status=paid`, 'paid'],
+    [`?status=paid&handoff=${otherHandoffId}`, 'paid_without_handoff'],
+    ['?checkout_ref=one&status=paid', 'paid_without_handoff'],
     ['?status=pending', 'pending'],
     ['', null],
     ['?status=cancelled', null],
@@ -132,15 +136,20 @@ describe('storefront cart addresses', () => {
     ['?status=paid%20', null],
     ['?paid=status', null],
   ])('reads the outcome of %j', (query, outcome) => {
-    expect(storefrontCartReturn(query, STOREFRONT_CART_HANDOFF_MARKER)).toBe(outcome);
+    expect(storefrontCartReturn(query, handoffId)).toBe(outcome);
   });
 
   it.each([
-    null, '', '1', 'true', 'null', '{}', 'paid',
-    STOREFRONT_CART_HANDOFF_MARKER.toUpperCase(), ` ${STOREFRONT_CART_HANDOFF_MARKER}`, `${STOREFRONT_CART_HANDOFF_MARKER}\n`, JSON.stringify(STOREFRONT_CART_HANDOFF_MARKER),
+    null, '', '1', 'true', 'null', '{}', 'paid', otherHandoffId,
+    handoffId.toUpperCase(), ` ${handoffId}`, `${handoffId}\n`, JSON.stringify(handoffId),
   ])('does not take a paid return for the end of a checkout with the stored marker %j', (marker) => {
-    expect(storefrontCartReturn('?status=paid', marker)).toBe('paid_without_handoff');
+    expect(storefrontCartReturn(`?handoff=${handoffId}&status=paid`, marker)).toBe('paid_without_handoff');
     expect(storefrontCartReturn('?status=pending', marker)).toBe('pending');
     expect(storefrontCartReturn('?status=cancelled', marker)).toBeNull();
+  });
+
+  it.each(['?status=paid', '?handoff=&status=paid'])('does not take %j for the end of a checkout when nothing is stored', (query) => {
+    expect(storefrontCartReturn(query, null)).toBe('paid_without_handoff');
+    expect(storefrontCartReturn(query, '')).toBe('paid_without_handoff');
   });
 });

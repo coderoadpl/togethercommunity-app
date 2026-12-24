@@ -12,13 +12,13 @@ const posterId = '00000000-0000-4000-8000-0000000000a1';
 const address = `https://pay.example.net/checkout/cart/pay?lines=${posterId}.2&return=https%3A%2F%2Fshop.example.net%2Fcart`;
 const poster = { productId: posterId, quantity: 2, slug: 'poster', title: 'Poster' };
 const ready: StorefrontCartItem = { ...poster, state: 'ready', unitPrice: { amountCents: 4900, currency: 'EUR' }, maxQuantity: 5 };
-const open: StorefrontCart['handoff'] = { kind: 'open', address, total: { amountCents: 9800, currency: 'EUR' } };
+const open: StorefrontCart['handoff'] = { kind: 'open', id: 'handoff-one', address, total: { amountCents: 9800, currency: 'EUR' } };
 const cartHtml = (cart: StorefrontCart, language: Language = 'en'): string => renderStorefrontPage({
   shell: {
     name: 'Acme', language, logo: null, faviconPath: null, accent: STOREFRONT_DEFAULT_ACCENT,
     termsUrl: null, privacyUrl: null, supportUrl: null, socialLinks: [],
   },
-  page: { kind: 'cart', cart },
+  page: { kind: 'cart', cart, cartOrigin: 'https://shop.example.net' },
   cataloguePath: '/shop',
   nonce: 'n',
 });
@@ -33,6 +33,8 @@ describe('storefront cart page', () => {
     expect(html).toContain('min="1" max="5" step="1" value="2"');
     expect(html).toContain('data-testid="storefront-cart-total">Total: €98</p>');
     expect(html).toContain(`<a class="checkout" href="${address.replaceAll('&', '&amp;')}"`);
+    expect(html).toContain('data-cart-checkout data-cart-handoff="handoff-one"');
+    expect(html).toContain('data-storefront-cart data-shop-origin="https://shop.example.net"');
     expect(html).toContain('<a href="/shop">Continue shopping</a>');
   });
 
@@ -73,7 +75,7 @@ describe('storefront cart page', () => {
 
   it('escapes hostile product values for their context', () => {
     const hostile = '"><script>alert(1)</script><img src=x onerror=alert(1)>';
-    const html = cartHtml({ items: [{ ...ready, productId: hostile, slug: hostile, title: hostile }], handoff: { kind: 'open', address: hostile, total: { amountCents: 9800, currency: 'EUR' } } });
+    const html = cartHtml({ items: [{ ...ready, productId: hostile, slug: hostile, title: hostile }], handoff: { kind: 'open', id: hostile, address: hostile, total: { amountCents: 9800, currency: 'EUR' } } });
 
     expect(html.match(/<script\b/gu)).toEqual(['<script']);
     expect(html).not.toMatch(/<img\b/u);

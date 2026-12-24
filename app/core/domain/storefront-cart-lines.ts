@@ -3,7 +3,7 @@ import { CART_LINES_PARAM, CART_MAX_LINES, CART_MAX_UNITS, CART_PHYSICAL_LINE_MA
 export const STOREFRONT_CART_PATH = '/cart';
 export const STOREFRONT_CART_STORAGE_KEY = 'storefront-cart';
 export const STOREFRONT_CART_HANDOFF_STORAGE_KEY = 'storefront-cart-handoff';
-export const STOREFRONT_CART_HANDOFF_MARKER = 'checkout-opened';
+export const STOREFRONT_CART_HANDOFF_PARAM = 'handoff';
 const STORED_CART_VERSION = 1;
 const PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
@@ -86,7 +86,9 @@ export const storefrontCartAddress = (lines: readonly StorefrontCartLine[]): str
 export type StorefrontCartReturn = 'paid' | 'paid_without_handoff' | 'pending';
 
 export const storefrontCartReturn = (query: string, storedMarker: string | null): StorefrontCartReturn | null => {
-  const status = new URLSearchParams(query).get('status');
-  if (status === 'paid') return storedMarker === STOREFRONT_CART_HANDOFF_MARKER ? 'paid' : 'paid_without_handoff';
+  const params = new URLSearchParams(query);
+  const status = params.get('status');
+  const endsStoredHandoff = Boolean(storedMarker) && storedMarker === params.get(STOREFRONT_CART_HANDOFF_PARAM);
+  if (status === 'paid') return endsStoredHandoff ? 'paid' : 'paid_without_handoff';
   return status === 'pending' ? 'pending' : null;
 };

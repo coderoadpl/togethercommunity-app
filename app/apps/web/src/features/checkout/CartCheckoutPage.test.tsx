@@ -805,7 +805,7 @@ describe('hosted cart checkout', () => {
     serve({ checkoutReturnOrigins: ['https://shop.example.test'], onSession: (body) => bodies.push(body) });
     const lines = [{ productId: poster, quantity: 2 }, { productId: ebook, quantity: 1 }];
     const { handoff } = storefrontCart({
-      checkoutOrigin: 'https://pay.example.test', storefrontOrigin: 'https://shop.example.test', cartOrigin: 'https://shop.example.test', lines,
+      checkoutOrigin: 'https://pay.example.test', storefrontOrigin: 'https://shop.example.test', cartOrigin: 'https://alias.example.test', handoffId: 'handoff-one', lines,
       products: lines.map(({ productId }) => ({
         id: productId, slug: productId, title: 'Product', type: 'physical', currency: 'PLN', vatRate: 23, personalization: null, maxQuantity: 5,
         prices: [{ kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' }], stock: { soldOut: false, low: false },
@@ -820,7 +820,7 @@ describe('hosted cart checkout', () => {
     await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
     await userEvent.click(screen.getByTestId('checkout-pay-cta'));
     await waitFor(() => expect(bodies).toHaveLength(1));
-    expect(bodies[0]).toMatchObject({ lines, returnUrl: 'https://shop.example.test/cart' });
+    expect(bodies[0]).toMatchObject({ lines, returnUrl: 'https://shop.example.test/cart?host=alias.example.test&handoff=handoff-one' });
   });
 
   it('lets a cart line with gallery images open its photos from the cover thumbnail', async () => {

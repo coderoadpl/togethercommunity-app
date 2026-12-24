@@ -20,6 +20,7 @@ export interface StorefrontProductPage {
   kind: 'product';
   product: StorefrontProduct;
   host: string;
+  cartOrigin: string;
   quantity: number;
   quantityRefusal: StorefrontQuantityRefusal | null;
 }
@@ -181,7 +182,7 @@ export const productPageMarkup = (page: StorefrontProductPage, copy: StorefrontM
   const images = gallery(page, copy);
   const description = product.descriptionHtml.trim() === '' ? ''
     : `<section data-testid="storefront-product-description"><h2>${escapeHtml(copy.description)}</h2><div class="rich-text">${product.descriptionHtml}</div></section>`;
-  return `<article class="product-page${images === '' ? ' without-gallery' : ''}" data-storefront-product data-testid="storefront-product">${images}<div class="product-details"><h1>${
+  return `<article class="product-page${images === '' ? ' without-gallery' : ''}" data-storefront-product data-shop-origin="${escapeHtml(page.cartOrigin)}" data-testid="storefront-product">${images}<div class="product-details"><h1>${
     escapeHtml(product.title)
   }</h1>${offerTerms(product, copy, language)}${variantLinks(page, copy)}${purchase(page, copy)}${description}${deliverySection(product.delivery, copy, language)}${
     safetySection(product.safety, copy)

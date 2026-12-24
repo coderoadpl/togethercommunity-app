@@ -34,6 +34,7 @@ export const storefrontCopyEn = {
   cartPending: 'Your payment is still being confirmed. Do not pay for these products again. Once it is confirmed, remove them from the cart.',
   cartLoadFailed: 'The cart could not be loaded. Check your connection and reload the page.',
   cartStorageRefused: 'This browser does not let the shop keep a cart. You can still choose “Buy now” on a product page.',
+  cartOtherAddress: 'The cart does not work at this address. You can still choose “Buy now” on a product page.',
   cartQuantityInvalid: 'The quantity must be a whole number, at least 1.',
   cartLineMaximum: 'You can have at most {max} of this product in the cart.',
   cartLineLimit: 'A cart holds at most {max} different products.',

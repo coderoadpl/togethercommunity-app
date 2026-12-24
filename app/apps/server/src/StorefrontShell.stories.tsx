@@ -8,7 +8,6 @@ import { storefrontImagePath } from '#core/domain/storefront-image.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
 import { storefrontBrandStylesheet, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
-import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
 
 const shell = (language: Language): StorefrontShell => ({
@@ -73,7 +72,7 @@ const autumnPrint: StorefrontProduct = {
 };
 
 const productPage = (product: StorefrontProduct, quantity = 1): StorefrontPage =>
-  ({ kind: 'product', product, host: window.location.host, quantity, quantityRefusal: null });
+  ({ kind: 'product', product, host: window.location.host, cartOrigin: window.location.origin, quantity, quantityRefusal: null });
 
 const soldOutPrint: StorefrontProduct = {
   ...autumnPrint,
@@ -84,7 +83,7 @@ const soldOutPrint: StorefrontProduct = {
   cartable: false,
 };
 
-const cartPage = (cart: StorefrontCart): StorefrontPage => ({ kind: 'cart', cart });
+const cartPage = (cart: StorefrontCart): StorefrontPage => ({ kind: 'cart', cart, cartOrigin: window.location.origin });
 
 const emptyCart = cartPage({ items: [], handoff: null });
 
@@ -95,7 +94,7 @@ const cartItems: StorefrontCartItem[] = [
 
 const filledCart = cartPage({
   items: cartItems,
-  handoff: { kind: 'open', address: 'https://pay.example.com/checkout/cart/pay', total: { amountCents: 69900, currency: 'PLN' } },
+  handoff: { kind: 'open', id: 'story', address: 'https://pay.example.com/checkout/cart/pay', total: { amountCents: 69900, currency: 'PLN' } },
 });
 
 const blockedCart = cartPage({
@@ -108,16 +107,15 @@ const blockedCart = cartPage({
   handoff: { kind: 'blocked', reason: 'lines' },
 });
 
-const STORY_NONCE = 'story';
-
-const cartAsShownByItsScript = (html: string): string => html
-  .replace(`<script nonce="${STORY_NONCE}">${STOREFRONT_CART_SCRIPT}</script>`, '')
+const asShownByItsScript = (html: string): string => html
+  .replace(/<script nonce="[^"]*">.*<\/script>/su, '')
+  .replace('<html ', '<html data-scripts ')
   .replace('data-testid="storefront-cart" hidden', 'data-testid="storefront-cart"');
 
 const storyDocument = (page: StorefrontPage, language: Language, scheme: 'light' | 'dark'): string => {
   const brand = shell(language);
-  const html = renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: STORY_NONCE });
-  return (page.kind === 'cart' ? cartAsShownByItsScript(html) : html)
+  const html = renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: 'story' });
+  return asShownByItsScript(html)
     .replace('<link rel="stylesheet" href="/brand.css">', `<style>${storefrontBrandStylesheet(brand.accent)}</style>`)
     .replace(storefrontImagePath({ kind: 'product_cover', productId: 'watercolour-basics' }), STORED_COVER_FIXTURE)
     .replace(storefrontImagePath({ kind: 'product_page', productId: 'autumn-print', position: 0 }), STORED_COVER_FIXTURE)

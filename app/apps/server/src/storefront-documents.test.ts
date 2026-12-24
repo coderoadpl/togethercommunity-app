@@ -264,8 +264,10 @@ describe('storefront documents', () => {
     expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('set-cookie')).toBeNull();
-    expect(html).toContain(`href="https://pay.example.net/checkout/cart/pay?lines=${stockedId}.2&amp;return=https%3A%2F%2Fshop.example.net%2Fcart"`);
+    const handoffId = /data-cart-handoff="([0-9a-f-]{36})"/u.exec(html)?.[1] ?? '';
+    expect(html).toContain(`href="https://pay.example.net/checkout/cart/pay?lines=${stockedId}.2&amp;return=https%3A%2F%2Fshop.example.net%2Fcart%3Fhandoff%3D${handoffId}"`);
     expect(html).not.toContain('evil.example');
+    expect(await (await stocked(3)(cartRequest(`?lines=${stockedId}.2`))).text()).not.toContain(handoffId);
   });
 
   it.each([

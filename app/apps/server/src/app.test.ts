@@ -171,6 +171,7 @@ import {
   CHECKOUT_TEST_TOKEN_REFUSAL,
   CHECKOUT_TEST_TOKEN_SHARED_HOST,
   dispatchAutoInvoiceJobs,
+  invalidateSurfaceOrigins,
   type AutoInvoiceJob,
   type CheckoutConsentJob,
   type PaymentWebhookEvent,
@@ -210,7 +211,7 @@ import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 import { CHECKOUT_RETURN_PARAM, checkoutReturnLink, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
-import { STOREFRONT_CART_HANDOFF_MARKER, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
+import { readStoredStorefrontCart, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
 import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
@@ -16773,7 +16774,12 @@ describe('surface document guard', () => {
       },
     });
     app.get('*', (c) => c.html('<main>Web app</main>'));
-    return { app, base, surfaceReads };
+    const assignSurface = async (role: SurfaceAssignment['role'], domainId: string) => {
+      const change = { id: 'reassigned', actorUserId: null, at: '1998-07-12T00:00:00.000Z' };
+      expect(await base.surfaceAssignments.assign(acme.id, role, domainId, change)).toEqual(ok(undefined));
+      invalidateSurfaceOrigins(acme.id, surfaceOrigins);
+    };
+    return { app, base, surfaceReads, assignSurface };
   };
   let buildUnguardedApp: typeof buildApp = buildApp;
   beforeAll(async () => {
@@ -17652,79 +17658,230 @@ describe('surface document guard', () => {
       const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
 
       expect((await get(app, hosts.pay, `${handoff.pathname}${handoff.search}`)).status).toBe(200);
-      expect(resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/cart`);
+      expect(resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/cart?handoff=${/data-cart-handoff="([^"]+)"/u.exec(html)?.[1] ?? ''}`);
     });
 
     interface BuyerWindow { document: Document; location: Location; localStorage: Storage; close(): void }
-    const buyerBrowser = async (app: Hono<AppVars>) => {
+    type Edge = (url: URL) => { host: string } | { location: string };
+    const buyerBrowser = async (app: Hono<AppVars>, edge: Edge = ({ host }) => ({ host })) => {
       const { JSDOM, VirtualConsole } = await vi.importActual<{
         JSDOM: new (html: string, options: object) => { window: BuyerWindow };
         VirtualConsole: new () => object;
       }>('jsdom');
       const stored = new Map<string, Record<string, string>>();
-      const request = (url: URL) => app.request(`http://localhost${url.pathname}${url.search}`, { headers: { host: url.host } });
-      const open = async (address: string) => {
+      const moves: string[] = [];
+      const request = async (url: URL) => {
+        const forwarded = edge(url);
+        return 'location' in forwarded
+          ? new Response(null, { status: 302, headers: { location: forwarded.location } })
+          : app.request(`http://localhost${url.pathname}${url.search}`, { headers: { host: forwarded.host } });
+      };
+      const load = async (address: string) => {
         let url = new URL(address);
         let response = await request(url);
         for (let hops = 0; response.status === 302 && hops < 5; hops += 1) {
+          const { hash } = url;
           url = new URL(response.headers.get('location') ?? '', url);
+          if (url.hash === '') url.hash = hash;
           response = await request(url);
         }
         expect(response.status).toBe(200);
         const { origin } = url;
-        const { window } = new JSDOM(await response.text(), {
+        let movedTo: string | null = null;
+        // jsdom does not implement navigation.
+        const html = (await response.text()).replaceAll('location.replace(', 'moveTo(');
+        const { window } = new JSDOM(html, {
           url: url.href,
           runScripts: 'dangerously',
           virtualConsole: new VirtualConsole(),
           beforeParse: (created: BuyerWindow) => {
             for (const [key, value] of Object.entries(stored.get(origin) ?? {})) created.localStorage.setItem(key, value);
-            Object.assign(created, { fetch: (path: string) => request(new URL(path, url)) });
+            Object.assign(created, {
+              fetch: (path: string) => request(new URL(path, url)),
+              moveTo: (target: string) => { movedTo = target; },
+            });
           },
         });
         const leave = () => {
           stored.set(origin, { ...window.localStorage });
           window.close();
         };
+        return { window, leave, movedTo: () => movedTo };
+      };
+      const open = async (address: string) => {
+        let page = await load(address);
+        for (let target = page.movedTo(); target !== null; target = page.movedTo()) {
+          page.leave();
+          moves.push(target);
+          if (moves.length > 20) throw new Error(`The page keeps moving to ${target}`);
+          page = await load(target);
+        }
+        const { window, leave } = page;
+        const shown = (selector: string) => vi.waitFor(() => {
+          const found = window.document.querySelector<HTMLElement>(selector);
+          if (found === null) throw new Error(`No ${selector} at ${window.location.href}`);
+          return found;
+        }, { timeout: 10_000 });
         const click = async (selector: string) => {
-          const control = await vi.waitFor(() => {
-            const found = window.document.querySelector<HTMLElement>(selector);
-            if (found === null) throw new Error(`No ${selector} at ${window.location.href}`);
-            return found;
-          }, { timeout: 10_000 });
+          const control = await shown(selector);
           control.click();
           return control;
         };
-        return { window, leave, click };
+        return { window, leave, shown, click };
       };
-      return { open, stored };
+      const addPosters = async (origin: string, quantity: number) => {
+        const page = await open(`${origin}/p/poster`);
+        const field = await page.shown('input[name="quantity"]');
+        field.setAttribute('value', String(quantity));
+        await page.click('[data-cart-add]');
+        page.leave();
+      };
+      const openCheckout = async (origin: string): Promise<string> => {
+        const page = await open(`${origin}/cart`);
+        const handoff = new URL((await page.click('[data-cart-checkout][href]')).getAttribute('href') ?? '');
+        page.leave();
+        const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
+        const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
+        return resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins) ?? '';
+      };
+      const returnPaid = async (returnAddress: string) => {
+        const page = await open(checkoutReturnLink(returnAddress, { checkoutRef: 'ref-1', status: 'paid' }) ?? '');
+        await page.shown('[data-storefront-cart]:not([hidden])');
+        const notice = page.window.document.querySelector<HTMLElement>('[data-cart-notice]');
+        const answer = { address: page.window.location.href, message: notice?.hidden === false ? notice.textContent : null };
+        page.leave();
+        return answer;
+      };
+      const pieces = (origin: string): number =>
+        readStoredStorefrontCart(stored.get(origin)?.[STOREFRONT_CART_STORAGE_KEY] ?? null).reduce((sum, line) => sum + line.quantity, 0);
+      return { open, stored, moves, addPosters, openCheckout, returnPaid, pieces };
     };
+    const withoutStorefrontAssignment = () => ({ ...productInput(), assignments: assigned.filter(({ role }) => role !== 'storefront') });
+    const mainOrigin = `https://${hosts.main}`;
+    const aliasOrigin = `https://${hosts.alias}`;
 
     it.each(['main', 'alias', 'platform'] as const)('empties the cart a buyer paid on the %s host of a workspace without a Storefront assignment, and no other', async (kind) => {
-      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: assigned.filter(({ role }) => role !== 'storefront') });
+      const { app } = storefrontApp(storefrontModes[2][1], withoutStorefrontAssignment());
       const buyer = await buyerBrowser(app);
       const cartOrigin = kind === 'platform' ? `http://${hosts.platform}` : `https://${hosts[kind]}`;
-      const otherOrigin = kind === 'main' ? `https://${hosts.alias}` : memberOrigin;
-      const other = { [STOREFRONT_CART_STORAGE_KEY]: 'another cart', [STOREFRONT_CART_HANDOFF_STORAGE_KEY]: STOREFRONT_CART_HANDOFF_MARKER };
-      buyer.stored.set(otherOrigin, other);
+      const otherOrigin = kind === 'main' ? aliasOrigin : mainOrigin;
 
-      const productPage = await buyer.open(`${cartOrigin}/p/poster`);
-      await productPage.click('[data-cart-add]');
-      productPage.leave();
-      const cartPage = await buyer.open(`${cartOrigin}/cart`);
-      const handoff = new URL((await cartPage.click('[data-cart-checkout][href]')).getAttribute('href') ?? '');
-      cartPage.leave();
-      expect(Object.keys(buyer.stored.get(cartOrigin) ?? {}).sort()).toEqual([STOREFRONT_CART_STORAGE_KEY, STOREFRONT_CART_HANDOFF_STORAGE_KEY]);
+      await buyer.addPosters(otherOrigin, 1);
+      await buyer.openCheckout(otherOrigin);
+      await buyer.addPosters(cartOrigin, 2);
+      const returnAddress = await buyer.openCheckout(cartOrigin);
+      const other = buyer.stored.get(otherOrigin);
+      expect([buyer.pieces(otherOrigin), buyer.pieces(cartOrigin)]).toEqual([1, 2]);
+      expect(Object.keys(other ?? {}).sort()).toEqual([STOREFRONT_CART_STORAGE_KEY, STOREFRONT_CART_HANDOFF_STORAGE_KEY]);
 
-      const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
-      const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
-      const accepted = resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins);
-      expect(checkoutReturnOrigins).toEqual([memberOrigin, checkoutOrigin]);
-      const paidPage = await buyer.open(checkoutReturnLink(accepted ?? '', { checkoutRef: 'ref-1', status: 'paid' }) ?? '');
-      expect(paidPage.window.location.href).toBe(`${cartOrigin}/cart`);
-      paidPage.leave();
-
+      expect(await buyer.returnPaid(returnAddress)).toEqual({ address: `${cartOrigin}/cart`, message: storefrontCopyEn.cartPaid });
       expect(buyer.stored.get(cartOrigin)).toEqual({});
       expect(buyer.stored.get(otherOrigin)).toEqual(other);
+      expect(buyer.moves).toEqual([]);
+    });
+
+    it.each([
+      ['a trailing dot', `${aliasOrigin}.`],
+      ['another port', `${aliasOrigin}:8443`],
+      ['another scheme', `http://${hosts.alias}`],
+    ])('empties the paid cart and keeps the unpaid one when the buyer shopped at an alias written with %s', async (_, otherSpelling) => {
+      const { app } = storefrontApp(storefrontModes[2][1], withoutStorefrontAssignment());
+      const buyer = await buyerBrowser(app);
+
+      await buyer.addPosters(mainOrigin, 1);
+      await buyer.openCheckout(mainOrigin);
+      await buyer.addPosters(otherSpelling, 2);
+      const returnAddress = await buyer.openCheckout(otherSpelling);
+      await buyer.returnPaid(returnAddress);
+
+      expect({ unpaid: buyer.pieces(mainOrigin), paid: buyer.pieces(aliasOrigin) + buyer.pieces(otherSpelling) }).toEqual({ unpaid: 1, paid: 0 });
+      expect(buyer.stored.get(otherSpelling)).toEqual({});
+    });
+
+    it.each([
+      ['an alias and its spelling with a trailing dot', withoutStorefrontAssignment, aliasOrigin, `${aliasOrigin}.`],
+      ['an alias and another port of it', withoutStorefrontAssignment, aliasOrigin, `${aliasOrigin}:8443`],
+      ['the assigned Storefront domain and its spelling with a trailing dot', productInput, storefrontOrigin, `${storefrontOrigin}.`],
+      ['the assigned Storefront domain and another port of it', productInput, storefrontOrigin, `${storefrontOrigin}:8443`],
+    ])('keeps one cart for %s, so that paying for it leaves nothing behind', async (_, input, storedSpelling, otherSpelling) => {
+      const { app } = storefrontApp(storefrontModes[2][1], input());
+      const buyer = await buyerBrowser(app);
+
+      await buyer.addPosters(storedSpelling, 1);
+      await buyer.openCheckout(storedSpelling);
+      await buyer.addPosters(otherSpelling, 2);
+      const returnAddress = await buyer.openCheckout(otherSpelling);
+      const beforePayment = [buyer.pieces(storedSpelling), buyer.pieces(otherSpelling)];
+      await buyer.returnPaid(returnAddress);
+
+      expect([buyer.pieces(storedSpelling), buyer.pieces(otherSpelling)]).toEqual([0, 0]);
+      expect(beforePayment).toEqual([3, 0]);
+      expect(buyer.moves).toEqual([`${storedSpelling}/p/poster#cart-origin`, `${storedSpelling}/cart#cart-origin`]);
+    });
+
+    it('keeps the unpaid cart of the main domain when the alias of the paid one stopped serving the shop during the checkout', async () => {
+      const { app, assignSurface } = storefrontApp(storefrontModes[2][1], withoutStorefrontAssignment());
+      const buyer = await buyerBrowser(app);
+
+      await buyer.addPosters(mainOrigin, 1);
+      await buyer.openCheckout(mainOrigin);
+      await buyer.addPosters(aliasOrigin, 2);
+      const returnAddress = await buyer.openCheckout(aliasOrigin);
+      await assignSurface('storefront', 'd-main');
+      const answer = await buyer.returnPaid(returnAddress);
+
+      expect({ unpaid: buyer.pieces(mainOrigin), outOfReach: buyer.pieces(aliasOrigin) }).toEqual({ unpaid: 1, outOfReach: 2 });
+      expect(answer).toEqual({ address: `${mainOrigin}/cart`, message: storefrontCopyEn.cartPaidWithoutHandoff });
+    });
+
+    it('keeps the unpaid cart of an alias that became the Storefront while the cart of the main domain was paid', async () => {
+      const { app, assignSurface } = storefrontApp(storefrontModes[2][1], withoutStorefrontAssignment());
+      const buyer = await buyerBrowser(app);
+
+      await buyer.addPosters(aliasOrigin, 1);
+      await buyer.openCheckout(aliasOrigin);
+      await buyer.addPosters(mainOrigin, 2);
+      const returnAddress = await buyer.openCheckout(mainOrigin);
+      await assignSurface('storefront', 'd-alias');
+      const answer = await buyer.returnPaid(returnAddress);
+
+      expect({ unpaid: buyer.pieces(aliasOrigin), outOfReach: buyer.pieces(mainOrigin) }).toEqual({ unpaid: 1, outOfReach: 2 });
+      expect(answer).toEqual({ address: `${aliasOrigin}/cart`, message: storefrontCopyEn.cartPaidWithoutHandoff });
+    });
+
+    describe('behind a proxy', () => {
+      const publicOrigin = 'https://public.example.org';
+      const platformOrigin = `http://${hosts.platform}`;
+      const rewritingHost: Edge = (url) => ({ host: url.origin === publicOrigin ? hosts.platform : url.host });
+
+      it('moves the buyer once, from a public address the workspace does not know to its platform address, and settles the cart there', async () => {
+        const { app } = storefrontApp(storefrontModes[2][1], withoutStorefrontAssignment());
+        const buyer = await buyerBrowser(app, rewritingHost);
+
+        await buyer.addPosters(publicOrigin, 2);
+        expect(buyer.moves).toEqual([`${platformOrigin}/p/poster#cart-origin`]);
+        const returnAddress = await buyer.openCheckout(publicOrigin);
+        expect(buyer.pieces(platformOrigin)).toBe(2);
+        await buyer.returnPaid(returnAddress);
+
+        expect(buyer.stored.get(publicOrigin)).toEqual({});
+        expect(buyer.stored.get(platformOrigin)).toEqual({});
+      });
+
+      it.each(['/p/poster', '/cart?status=paid'])('moves the buyer once and offers no cart at %s when the proxy sends the stored address back', async (path) => {
+        const { app } = storefrontApp(storefrontModes[2][1], withoutStorefrontAssignment());
+        const buyer = await buyerBrowser(app, (url) => url.origin === platformOrigin
+          ? { location: `${publicOrigin}${url.pathname}${url.search}` } : rewritingHost(url));
+        const page = await buyer.open(`${publicOrigin}${path}`);
+
+        expect(buyer.moves).toEqual([`${platformOrigin}${path}#cart-origin`]);
+        expect(page.window.location.origin).toBe(publicOrigin);
+        expect(page.window.document.querySelector('[data-cart-notice]:not([hidden])')?.textContent).toBe(storefrontCopyEn.cartOtherAddress);
+        expect(page.window.document.documentElement.dataset.scripts).toBeUndefined();
+        page.window.document.querySelector<HTMLElement>('[data-cart-add]')?.click();
+        page.leave();
+        expect(buyer.stored.get(publicOrigin)).toEqual({});
+      });
     });
 
     it('answers the cart without the built-in storefront or a known workspace as a deployment without it', async () => {

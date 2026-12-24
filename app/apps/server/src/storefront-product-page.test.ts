@@ -33,7 +33,7 @@ const pageHtml = (overrides: Partial<StorefrontProduct> = {}, page: Partial<Stor
     name: 'Acme', language, logo: null, faviconPath: null, accent: STOREFRONT_DEFAULT_ACCENT,
     termsUrl: null, privacyUrl: null, supportUrl: null, socialLinks: [],
   },
-  page: { kind: 'product', product: product(overrides), host: 'shop.example.net', quantity: 1, quantityRefusal: null, ...page },
+  page: { kind: 'product', product: product(overrides), host: 'shop.example.net', cartOrigin: 'https://shop.example.net', quantity: 1, quantityRefusal: null, ...page },
   cataloguePath: '/',
   nonce: 'n',
 });

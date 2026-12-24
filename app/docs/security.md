@@ -882,23 +882,32 @@ script keeps only lines whose product id is a UUID and whose quantity is within 
 limits of the hosted cart, and sends them to `/cart`. The server parses them again
 with the hosted cart's own rule, renders the products from the public offer with
 HTML escaping, and builds the checkout and return addresses from the workspace's
-own origins. The return address of a buyer on another host of the workspace names that
-host in the `host` parameter of `/cart` on the Storefront origin. `/cart` answers the
-parameter with a redirect (302) only when it names another host that serves this
-workspace's storefront at that moment, and takes the host of the target from the
-workspace's stored domains or its platform address, never from the parameter as
-written; any other value is ignored, so the parameter cannot send a buyer
-outside the workspace. No address, title or price is stored or read from storage, and
-`status` in the address of the cart only selects a message and, for `paid`, empties
-the cart of that browser when the buyer has followed "Go to checkout" there since
-the cart was last opened. The script records that in a second local storage value,
-which it compares with one constant and removes on every visit to `/cart`; a link
-with `status=paid` alone changes nothing. The marker proves only that the checkout
-was opened, not that it was paid. The product identifiers and quantities of a cart are
-therefore part of request addresses and can appear in request logs. The "Buy now"
-form targets the page itself, and the server builds the address of the redirect to
-the Checkout origin from the product and the workspace's own origins, never from an
-address in the request. The storefront responses never set a cookie, also when the
+own origins. The return address of a buyer on another host of the workspace
+names that host in the `host` parameter of `/cart` on the Storefront origin.
+`/cart` answers the parameter with a redirect (302) only when it names another
+host that serves this workspace's storefront according to its domains and
+surface assignments, which the server can hold for up to 60 seconds after a
+change, and takes the host of the target from the workspace's stored domains or
+its platform address, never from the parameter as written; any other value is
+ignored, so the parameter cannot send a buyer outside the workspace. The script
+itself opens another origin in one case: when the browser is not at the origin
+the server wrote into the page, which comes from the same stored domains or
+platform address and never from the request as written. It moves at most once
+and stores nothing before it is there. No address, title or price is stored or
+read from storage, and `status` in the address of the cart only selects a
+message and, for `paid`, empties the cart of that browser when the buyer has
+followed "Go to checkout" there since the cart was last opened and the address
+names that checkout. Every checkout link has a random id, which the return
+address carries in `handoff`. The script records the id of the followed link in
+a second local storage value, compares it with `handoff` and removes it on every
+visit to `/cart`; a link with `status=paid` alone, or with the id of another
+checkout, changes nothing. The id grants no access and the server does not keep
+it. A match proves only that this checkout was opened, not that it was paid. The
+product identifiers and quantities of a cart are therefore part of request
+addresses and can appear in request logs. The "Buy now" form targets the page
+itself, and the server builds the address of the redirect to the Checkout origin
+from the product and the workspace's own origins, never from an address in the
+request. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
 product titles included; logo, favicon and product cover addresses are kept only
 when they are paths on the request host:

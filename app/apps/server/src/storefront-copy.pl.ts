@@ -36,6 +36,7 @@ export const storefrontCopyPl = {
   cartPending: 'Twoja płatność jest jeszcze potwierdzana. Nie płać ponownie za te produkty. Po potwierdzeniu usuń je z koszyka.',
   cartLoadFailed: 'Nie udało się wczytać koszyka. Sprawdź połączenie i odśwież stronę.',
   cartStorageRefused: 'Ta przeglądarka nie pozwala sklepowi przechować koszyka. Nadal możesz wybrać „Kup teraz” na stronie produktu.',
+  cartOtherAddress: 'Koszyk nie działa pod tym adresem. Nadal możesz wybrać „Kup teraz” na stronie produktu.',
   cartQuantityInvalid: 'Liczba sztuk musi być liczbą całkowitą, co najmniej 1.',
   cartLineMaximum: 'W koszyku możesz mieć najwyżej {max} szt. tego produktu.',
   cartLineLimit: 'Koszyk mieści najwyżej {max} różnych produktów.',

@@ -6,10 +6,10 @@ import {
   storefrontCheckoutAddress,
   storefrontGallery,
   storefrontProduct,
-  storefrontProductPath,
   storefrontQuantity,
   storefrontQuantityRefusal,
 } from './storefront-product.js';
+import { storefrontProductPath } from './surface-path.js';
 
 type Source = Parameters<typeof storefrontProduct>[0];
 type Rates = Parameters<typeof storefrontProduct>[1];

@@ -64,12 +64,17 @@ export const SMOKE_PURCHASE_SALES_LINK = {
 } as const;
 
 /** Every other seeded account lives on this domain; a real tenant never would. */
-const SEED_ACCOUNT_EMAIL_DOMAIN = '@together.dev';
+export const SEED_ACCOUNT_EMAIL_DOMAIN = '@together.dev';
 
-const SMOKE_ACCOUNT_EMAILS: readonly string[] = [
+export const SMOKE_ACCOUNT_EMAILS: readonly string[] = [
   SMOKE_TENANT_MEMBER_EMAIL,
   SMOKE_TENANT_CREATOR_EMAIL,
 ];
+
+export const isSeededAccountEmail = (email: string): boolean => {
+  const normalized = email.trim().toLowerCase();
+  return normalized.endsWith(SEED_ACCOUNT_EMAIL_DOMAIN) || SMOKE_ACCOUNT_EMAILS.includes(normalized);
+};
 
 export const isSmokeTenant = (tenantId: string): boolean => tenantId === SMOKE_TENANT_ID;
 
@@ -88,14 +93,14 @@ type SinglePasswordResolution =
 
 const resolvePassword = (
   variable: string,
-  input: { production: boolean; demoPassword: string; configured: string | undefined },
+  input: { requiredOn: string | null; demoPassword: string; configured: string | undefined },
 ): SinglePasswordResolution => {
   const configured = input.configured?.trim() ?? '';
-  if (!input.production) {
+  if (input.requiredOn === null) {
     return { ok: true, password: configured === '' ? input.demoPassword : configured };
   }
   if (configured === '') {
-    return { ok: false, reason: `${variable} is required to seed the smoke tenant on production` };
+    return { ok: false, reason: `${variable} is required to seed the smoke tenant on ${input.requiredOn}` };
   }
   if (configured === input.demoPassword) {
     return { ok: false, reason: `${variable} must not be the shared demo password` };
@@ -104,18 +109,18 @@ const resolvePassword = (
 };
 
 export const resolveSmokeTenantPasswords = (input: {
-  production: boolean;
+  requiredOn: string | null;
   demoPassword: string;
   configured: { member: string | undefined; creator: string | undefined };
 }): SmokeTenantPasswordResolution => {
   const member = resolvePassword('SMOKE_MEMBER_PASSWORD', {
-    production: input.production,
+    requiredOn: input.requiredOn,
     demoPassword: input.demoPassword,
     configured: input.configured.member,
   });
   if (!member.ok) return member;
   const creator = resolvePassword('SMOKE_CREATOR_PASSWORD', {
-    production: input.production,
+    requiredOn: input.requiredOn,
     demoPassword: input.demoPassword,
     configured: input.configured.creator,
   });
@@ -135,11 +140,7 @@ export interface SmokeTenantReseedSubject {
 }
 
 const foreignEmail = (emails: readonly string[]): string | undefined =>
-  emails.find((email) => {
-    const normalized = email.trim().toLowerCase();
-    return !normalized.endsWith(SEED_ACCOUNT_EMAIL_DOMAIN)
-      && !SMOKE_ACCOUNT_EMAILS.includes(normalized);
-  });
+  emails.find((email) => !isSeededAccountEmail(email));
 
 const outsideSeededAccounts = `outside ${SEED_ACCOUNT_EMAIL_DOMAIN} and the smoke accounts`;
 

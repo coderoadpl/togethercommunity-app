@@ -136,6 +136,7 @@ export * from './member-email-reassignment.js';
 export * from './member-data-export.js';
 export * from './member-erasure-request.js';
 export * from './password.js';
+export * from './deployment-exposure.js';
 export * from './platform-data-reset.js';
 export * from './smoke-tenant.js';
 export * from './color.js';

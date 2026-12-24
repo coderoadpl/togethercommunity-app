@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { validation, type AppError } from './errors.js';
 import { err, ok, type Result } from './result.js';
+import { storefrontSettingSchema } from './storefront-setting.js';
 import type { TenantDomain } from './tenant.js';
 
 export const surfaceKeySchema = z.enum(['studio', 'member', 'storefront', 'checkout']);
@@ -22,6 +23,7 @@ export const publicSurfaceMapSchema = z.object({
     storefront: surfaceOriginSchema,
     checkout: surfaceOriginSchema,
   }).strict(),
+  storefront: storefrontSettingSchema.strict().optional(),
 }).strict();
 
 export type PublicSurfaceMap = z.infer<typeof publicSurfaceMapSchema>;

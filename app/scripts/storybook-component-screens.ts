@@ -4,6 +4,7 @@ import { en } from '../apps/web/src/i18n/en.js';
 import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
+  ['anon-home-builtin-storefront', 'anon-home-tiles--builtin-storefront'],
   ['oauth-consent', 'sign-in-oauth-provider--consent'],
   ['oauth-error', 'sign-in-oauth-provider--authorization-error'],
   ['sign-in-client-activation', 'sign-in-oauth-provider--activation'],
@@ -228,6 +229,11 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
 });
 
 export const componentScreens: readonly ScreenSpec[] = [
+  { name: 'anon-home-builtin-storefront', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
+    await page.getByTestId('anon-home-feed').waitFor(visible);
+    await page.getByTestId('course-cover-course-js').waitFor(visible);
+    await page.getByTestId('anon-offer-shop').waitFor(visible);
+  }, settled: async (page) => { await page.getByTestId('anon-offer-shop').evaluate((element) => element.scrollIntoView({ block: 'center' })); } },
   { name: 'meta-capi-consent', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('dialog').waitFor(visible); } },
   { name: 'meta-capi-expanded', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
     await retapDisclosureOnPhone(page);

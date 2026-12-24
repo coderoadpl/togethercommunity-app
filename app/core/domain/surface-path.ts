@@ -93,6 +93,8 @@ export const surfacePathOwner = (path: string, storedRedirect = false): SurfaceP
 export const storefrontCataloguePath = (surfaces: readonly SurfaceKey[]): '/' | '/shop' =>
   surfaces.includes('member') ? '/shop' : '/';
 
+export const storefrontProductPath = (slug: string): string => `/p/${encodeURIComponent(slug)}`;
+
 export type StorefrontDocument = 'catalogue' | 'product' | 'storefront' | 'offer_page' | 'stylesheet' | 'image';
 
 export type SurfacePathDecision =

@@ -25,7 +25,7 @@ describe('resolveSmokeTenantPasswords', () => {
 
   it('uses the demo password for both accounts off production', () => {
     expect(resolveSmokeTenantPasswords({
-      production: false,
+      requiredOn: null,
       demoPassword: DEMO_PASSWORD,
       configured: configured(undefined),
     })).toEqual({ ok: true, passwords: { member: DEMO_PASSWORD, creator: DEMO_PASSWORD } });
@@ -33,7 +33,7 @@ describe('resolveSmokeTenantPasswords', () => {
 
   it('prefers configured passwords off production', () => {
     expect(resolveSmokeTenantPasswords({
-      production: false,
+      requiredOn: null,
       demoPassword: DEMO_PASSWORD,
       configured: { member: MEMBER_PASSWORD, creator: CREATOR_PASSWORD },
     })).toEqual({ ok: true, passwords: { member: MEMBER_PASSWORD, creator: CREATOR_PASSWORD } });
@@ -44,7 +44,7 @@ describe('resolveSmokeTenantPasswords', () => {
     ['SMOKE_CREATOR_PASSWORD', { member: MEMBER_PASSWORD, creator: '  ' }],
   ])('requires %s on production', (variable, configuredPasswords) => {
     expect(resolveSmokeTenantPasswords({
-      production: true,
+      requiredOn: 'production',
       demoPassword: DEMO_PASSWORD,
       configured: configuredPasswords,
     })).toEqual({ ok: false, reason: expect.stringContaining(`${variable} is required`) });
@@ -55,7 +55,7 @@ describe('resolveSmokeTenantPasswords', () => {
     ['SMOKE_CREATOR_PASSWORD', { member: MEMBER_PASSWORD, creator: DEMO_PASSWORD }],
   ])('refuses to write the demo password as %s to a production database', (variable, configuredPasswords) => {
     expect(resolveSmokeTenantPasswords({
-      production: true,
+      requiredOn: 'production',
       demoPassword: DEMO_PASSWORD,
       configured: configuredPasswords,
     })).toEqual({
@@ -66,7 +66,7 @@ describe('resolveSmokeTenantPasswords', () => {
 
   it('accepts two distinct production passwords', () => {
     expect(resolveSmokeTenantPasswords({
-      production: true,
+      requiredOn: 'production',
       demoPassword: DEMO_PASSWORD,
       configured: { member: ` ${MEMBER_PASSWORD} `, creator: ` ${CREATOR_PASSWORD} ` },
     })).toEqual({ ok: true, passwords: { member: MEMBER_PASSWORD, creator: CREATOR_PASSWORD } });

@@ -1,14 +1,15 @@
 import type { Language, ResponsiblePerson } from '#core/domain/index.js';
 import { storefrontImageSource } from '#core/domain/storefront-image.js';
-import {
-  storefrontProductPath,
-  type StorefrontDelivery,
-  type StorefrontDeliveryRate,
-  type StorefrontProduct,
-  type StorefrontProductSafety,
-  type StorefrontQuantityRefusal,
+import type {
+  StorefrontDelivery,
+  StorefrontDeliveryRate,
+  StorefrontProduct,
+  StorefrontProductSafety,
+  StorefrontQuantityRefusal,
 } from '#core/domain/storefront-product.js';
-import { sameHostAssetPath, webAddress } from '#core/domain/storefront-shell.js';
+import { sameHostAssetPath } from '#core/domain/storefront-shell.js';
+import { storefrontProductPath } from '#core/domain/surface-path.js';
+import { webAddress } from '#core/domain/web-address.js';
 
 import type { StorefrontMessages } from './storefront-copy.en.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';

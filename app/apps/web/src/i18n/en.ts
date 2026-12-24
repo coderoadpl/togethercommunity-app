@@ -4054,6 +4054,7 @@ export const en: Messages = {
     spacesSection: 'Spaces',
     offersSection: 'Offer',
     offerBuyCta: 'Buy now',
+    shopLink: 'Shop',
     guestHeading: 'For visitors',
     readOnlyBanner:
       'You are browsing as a visitor: reading is open, posting and reactions are for community members.',

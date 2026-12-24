@@ -141,13 +141,21 @@ surface:
 
 A host with a surface override serves its assigned surfaces; the main domain,
 an alias and the platform subdomain serve every surface without an override.
+Once each of the four surfaces has its own domain, those hosts serve no surface
+and the answer lists none (`"surfaces": []`).
 A request resolved through the tenant header or in single-tenant mode is
 answered as the platform address. Origins follow the resolution order override,
-main domain, platform address. When the host serves no account surface, the
-answer leaves out the Studio origin, so a public shop address never names the
-Studio address. The answer never contains domain ids, verification state,
-pending domains or another workspace's data. An unknown host gets the same
-uncached `tenant_not_found` envelope as other public routes.
+main domain, platform address. When a host the surface state knows serves no
+account surface, the answer leaves out the Studio origin, so a public shop
+address never names the Studio address. A host that resolves to the workspace
+but is not yet in the cached surface state, such as a domain verified or
+assigned in another process, is answered as a host serving every surface,
+Studio origin included, as the document guard serves the page there. That lasts
+until the workspace's cache entry expires after at most 60 seconds, and the
+answer's own 30-second shared-cache lifetime can keep it for up to 90 seconds
+in all. The answer never contains domain ids, verification state, pending
+domains or another workspace's data. An unknown host gets the same uncached
+`tenant_not_found` envelope as other public routes.
 
 The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
 `Vary: Host, x-tenant`), the same shared-cache lifetime as storefront pages
@@ -407,6 +415,38 @@ composition keeps the storefront off for now.
 On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`
 reach these answers; on Kubernetes deployments every non-API path does.
+
+### What the web app renders on a host
+
+The web app decides with the same path-ownership table as the server
+(`core/domain/surface-path.ts`). On a workspace host it reads the surface map
+(`GET /api/public/surfaces`) before it renders any route, and it keeps a route
+only when the table answers it on that host as a page or the home page. `/` on
+a host that serves Studio but neither the Member area nor the Storefront, which
+the table sends to `/panel` on the same host, moves to `/panel` in the app; a
+signed-in account without a role in the workspace then sees the not-found
+screen at `/panel` instead of being sent back to `/`. Every other path,
+including a path the server would redirect, shows the not-found screen. Typing such a path or following an in-app link to it never renders
+the foreign surface. The not-found screen offers a full-document link to `/` on
+a host with the Member area, otherwise to `/panel` on a host with Studio, and
+no link on a host that serves neither.
+
+The platform host, single-workspace mode, every host of a workspace where no
+surface has its own domain, and a host not yet in the cached surface state are
+answered with every surface, so the web app renders every route there as
+before. A known host that serves no surface is answered with an empty list:
+the web app renders no surface route there, shows the not-found screen without
+a link and, as on a public host, makes no session request.
+
+While the surface map is loading, the boot splash stays. When the request
+fails, the app shows the boot error card with a retry button and renders no
+route; an unknown host shows the workspace not-found page. A host that serves
+neither Studio nor the Member area (a public host) makes no session or sign-in
+request: it reads neither `/api/me` nor the sign-in configuration. On such a
+host the checkout treats the buyer as signed out and offers the Furgonetka
+points map whenever the payment configuration carries it, because the server
+already leaves it out for staff, impersonation and test-mode sessions; the
+server-side checks for the InPost map are unaffected.
 
 ## Redirects for links minted elsewhere
 

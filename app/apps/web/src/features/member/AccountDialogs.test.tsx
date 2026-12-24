@@ -17,7 +17,7 @@ const idle = { pending: false, success: false, error: null };
 const failure = new Error('Service unavailable');
 const enrollment = { totpURI: 'otpauth://totp/Together?secret=DEMO', backupCodes: ['demo-code'] };
 const propsWith = (overrides: Partial<AuthenticationMethodsProps> = {}): AuthenticationMethodsProps => ({
-  passkeys: { data: [{ id: 'demo', name: 'Laptop', createdAt: '2026-08-01' }], pending: false, error: null, retry: vi.fn() },
+  passkeys: { data: [{ id: 'demo', name: 'Laptop', createdAt: '2026-08-01', usable: true }], pending: false, error: null, retry: vi.fn() },
   registerPasskey: { ...idle, run: vi.fn() }, removePasskey: { ...idle, run: vi.fn() }, requestPasswordSetup: { ...idle, run: vi.fn() },
   enableTwoFactor: { ...idle, submittedAt: 0, data: undefined, run: vi.fn() }, verifyTotp: { ...idle, submittedAt: 0, run: vi.fn() },
   disableTwoFactor: { ...idle, submittedAt: 0, run: vi.fn() }, regenerateBackupCodes: { ...idle, submittedAt: 0, data: undefined, run: vi.fn() }, ...overrides,

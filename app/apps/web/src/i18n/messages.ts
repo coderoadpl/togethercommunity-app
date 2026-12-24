@@ -634,6 +634,7 @@ export interface Messages {
     headingNotFound: string;
     headingTenantNotFound: string;
     bootEyebrow: string;
+    pageNotFoundEyebrow: string;
     bootHeading: string;
     backToStart: string;
     headingValidation: string;
@@ -2497,6 +2498,8 @@ export interface Messages {
     noPasskeys: string;
     unnamedPasskey: string;
     passkeyAddedAt: (params: { date: string }) => string;
+    passkeyUnusable: string;
+    passkeyUnusableHint: string;
     addingPasskey: string;
     addPasskey: string;
     passkeyAdded: string;
@@ -2625,7 +2628,7 @@ export interface Messages {
     stripeProbeWrite: string;
     stripeProbeStatuses: { ok: string; missing: string; error: string };
     stripeProbeReasons: { 'coupon-probe-failed': string };
-    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
+    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Invoices: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
     stripeConfigure: string;
     stripeConfiguring: string;
     stripeConfigured: string;

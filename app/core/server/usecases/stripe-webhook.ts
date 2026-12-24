@@ -41,6 +41,7 @@ import {
 } from '#core/domain/index.js';
 
 import type {
+  OrderSettlement,
   PaymentRefundRepository,
   PaymentWebhookEvent,
   ProcessedPaymentEventRepository,
@@ -73,7 +74,9 @@ import {
   appendOrder,
   failSubscriptionPayment,
   renewSubscriptionPeriod,
+  restoreSubscriptionAfterPayment,
   startSubscription,
+  paidPeriodEnd,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
   type SubscriptionLifecycleDeps,
@@ -355,6 +358,7 @@ const providerObjectIdsForCheckout = (
   ...(event.checkoutSession?.paymentIntentId == null
     ? {}
     : { paymentIntent: event.checkoutSession.paymentIntentId }),
+  ...(event.checkoutSession?.chargeId == null ? {} : { charge: event.checkoutSession.chargeId }),
   ...(event.checkoutSession?.subscriptionId == null
     ? {}
     : { subscription: event.checkoutSession.subscriptionId }),
@@ -818,19 +822,46 @@ const applyCheckoutCompleted = async (
   return ok({ processed: true, paidOrder, ...newPaidOrderField, emailsQueued });
 };
 
+const attachMissingPaymentReferences = async (
+  tenantId: string,
+  order: Order,
+  payment: { chargeId?: string | null; paymentIntentId?: string | null },
+  deps: StripeWebhookDeps,
+): Promise<void> => {
+  const stored = order.providerObjectIds;
+  const missing = {
+    ...(payment.paymentIntentId == null || stored['paymentIntent'] !== undefined ? {} : { paymentIntent: payment.paymentIntentId }),
+    ...(payment.chargeId == null || stored['charge'] !== undefined ? {} : { charge: payment.chargeId }),
+  };
+  if (Object.keys(missing).length > 0) await deps.paymentRefunds.attachPaymentReferences(tenantId, order.id, missing);
+};
+
+const settleFailedInvoiceOrder = (
+  order: Order,
+  invoice: NonNullable<PaymentWebhookEvent['invoice']>,
+  deps: StripeWebhookDeps,
+) => async (tenantId: string, settlement: OrderSettlement): Promise<Order> => await deps.paymentRefunds.markOrderPaid(tenantId, order.id, {
+  ...(invoice.paymentIntentId == null ? {} : { paymentIntent: invoice.paymentIntentId }),
+  ...(invoice.chargeId == null ? {} : { charge: invoice.chargeId }),
+}, deps.clock.nowIso(), settlement) ?? order;
+
+const INVOICE_PAID_ORDER_STATUSES: readonly Order['status'][] = ['paid', 'partially_refunded', 'refunded'];
+
 const applyInvoiceEvent = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
   deps: StripeWebhookDeps,
 ): Promise<Result<EventApplication, AppError>> => {
-  const providerSubscriptionId = event.invoice?.subscriptionId ?? null;
-  if (!providerSubscriptionId || !event.objectId) return ok({ processed: false });
+  const invoice = event.invoice;
+  const providerSubscriptionId = invoice?.subscriptionId ?? null;
+  if (!invoice || !providerSubscriptionId || !event.objectId) return ok({ processed: false });
   const subscription = await deps.subscriptions.findByProviderSubscriptionId(
     tenant.id,
     providerSubscriptionId,
   );
   if (!subscription) return ok({ processed: false });
   if (subscription.mode !== (event.mode ?? 'live')) return ignorePaymentMode(tenant, event, deps, 'subscription mode mismatch');
+  if (event.invoiceUnparseable === true) return err(internal('Stripe invoice could not be parsed'));
 
   const cycle = {
     subscription,
@@ -855,14 +886,46 @@ const applyInvoiceEvent = async (
       providerSubscriptionId,
     );
     if (previousOrder !== null && previousOrder.mode !== subscription.mode) return ignorePaymentMode(tenant, event, deps, 'invoice order mode mismatch');
+    if (existingOrder !== null) await attachMissingPaymentReferences(tenant.id, existingOrder, invoice, deps);
+    const failedOrder = existingOrder?.status === 'failed' ? existingOrder : null;
+    const snapshotOrder = failedOrder === null
+      ? previousOrder
+      : await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, undefined, event.objectId);
+    const billing = snapshotOrder?.billing ?? null;
+    const invoiceRequested = snapshotOrder?.invoiceRequested ?? null;
+    if (invoice.renewsSubscription === false) {
+      const settlement: OrderSettlement = {
+        amountCents: invoice.amountCents ?? 0,
+        currency: invoice.currency?.toUpperCase() ?? snapshotOrder?.currency ?? 'PLN',
+        couponId: null,
+        discountCents: 0,
+        billing,
+        invoiceRequested,
+      };
+      if (existingOrder === null) await appendOrder(tenant.id, {
+        mode: subscription.mode, memberId: subscription.memberId, productId: subscription.productId,
+        priceId: subscription.priceId, kind: 'recurring', status: 'paid', provider: subscription.provider,
+        providerObjectIds: cycle.providerObjectIds, ...settlement,
+      }, deps);
+      if (failedOrder !== null) {
+        await settleFailedInvoiceOrder(failedOrder, invoice, deps)(tenant.id, settlement);
+        if (subscription.status === 'past_due') {
+          const otherInvoiceFailed = await deps.paymentRefunds.hasOtherFailedSubscriptionInvoice(tenant.id, providerSubscriptionId, subscription.mode, event.objectId);
+          if (!otherInvoiceFailed) await restoreSubscriptionAfterPayment(tenant.id, subscription, deps);
+        }
+      }
+      return ok({ processed: true });
+    }
     const renewed = await renewSubscriptionPeriod(
       tenant.id,
       {
         ...cycle,
-        ...(existingOrder === null ? {} : { paidOrder: existingOrder }),
-        billing: previousOrder?.billing ?? null,
-        invoiceRequested: previousOrder?.invoiceRequested ?? null,
-        ...(event.invoice?.periodEnd == null ? {} : { periodEnd: event.invoice.periodEnd }),
+        ...(failedOrder !== null
+          ? { settleFailedOrder: settleFailedInvoiceOrder(failedOrder, invoice, deps) }
+          : existingOrder === null ? {} : { paidOrder: existingOrder }),
+        billing,
+        invoiceRequested,
+        ...(invoice.periodEnd == null ? {} : { periodEnd: invoice.periodEnd }),
       },
       deps,
     );
@@ -904,8 +967,10 @@ const applyInvoiceEvent = async (
     }
   } else {
     if (subscription.status === 'canceled') return ok({ processed: true });
+    const invoiceOrder = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { invoice: event.objectId });
+    if (invoiceOrder !== null && INVOICE_PAID_ORDER_STATUSES.includes(invoiceOrder.status)) return ok({ processed: true });
     const previousOrder = await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId, subscription.mode);
-    await failSubscriptionPayment(tenant.id, { ...cycle, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
+    await failSubscriptionPayment(tenant.id, { ...cycle, billing: previousOrder?.billing ?? null, invoiceRequested: previousOrder?.invoiceRequested ?? null }, deps);
     const notified = await enqueueSubscriptionNotice(
       tenant,
       subscription,
@@ -1156,7 +1221,7 @@ const applySubscriptionEvent = async (
   }
 
   const canceled = deleted || event.subscription?.status === 'canceled';
-  const periodEnd = event.subscription?.currentPeriodEnd ?? subscription.currentPeriodEnd;
+  const periodEnd = paidPeriodEnd(subscription, event.subscription?.currentPeriodEnd ?? null);
   const endedAt = event.subscription?.endedAt ?? null;
   const paidThrough = canceled && endedAt !== null && endedAt < periodEnd ? endedAt : periodEnd;
   const grantBefore = deleted
@@ -1377,12 +1442,13 @@ export const validateStripeInvoiceTenant = async (
   tenantId: string,
   event: PaymentWebhookEvent,
   deps: Pick<StripeWebhookDeps, 'subscriptions' | 'paymentRefunds' | 'stripeWebhookOwnership'>,
-): Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict', AppError>> => {
+): Promise<Result<'owned' | 'unknown' | 'foreign' | 'conflict' | 'other-mode', AppError>> => {
   const ownership = await validateStoredStripeWebhookTenant(tenantId, event, deps);
   if (ownership !== 'owned') return ok(ownership);
   const subscriptionId = event.invoice?.subscriptionId;
   const subscription = subscriptionId == null ? null :
     await deps.subscriptions.findByProviderSubscriptionId(tenantId, subscriptionId);
+  if (subscription !== null && subscription.mode !== (event.mode ?? 'live')) return ok('other-mode');
   const order = subscription !== null || event.objectId === null ? null :
     await deps.paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: event.objectId }, event.mode ?? 'live');
   return ok(subscription !== null || order !== null ? 'owned' : 'unknown');
@@ -1400,7 +1466,7 @@ export const validateStoredStripeWebhookTenant = async (
   const invoice = event.checkoutSession?.invoiceId ?? event.adjustment?.invoiceId ??
     (event.type.startsWith('invoice.') ? event.objectId : null);
   const paymentIntent = event.checkoutSession?.paymentIntentId ?? event.invoice?.paymentIntentId ?? event.adjustment?.paymentIntentId;
-  const charge = event.invoice?.chargeId ?? event.adjustment?.chargeId;
+  const charge = event.checkoutSession?.chargeId ?? event.invoice?.chargeId ?? event.adjustment?.chargeId;
   const foreign = await deps.stripeWebhookOwnership.hasForeignOwner(tenantId, {
     ...(event.customerId == null ? {} : { customer: event.customerId }),
     ...(subscription == null ? {} : { subscription }),

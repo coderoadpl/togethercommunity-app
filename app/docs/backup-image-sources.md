@@ -59,6 +59,22 @@ release build without depending on the separate `backup-image` CI job from
 in #722 is separate; an absence of full PR CI is not evidence that these
 checks passed.
 
+The `backup-image` CI job (`pnpm run backup:image:check`) pulls the
+digest-pinned base images anonymously from Amazon ECR Public and Docker Hub on
+every run, with no image cache and no registry sign-in, so each run resolves
+and verifies the same digests again. When a build fails only because a step
+that resolves or pulls one of those pinned base images (or fetches its registry
+token) got a throttling answer (`429 Too Many Requests`, `toomanyrequests`),
+a `500`, `502`, `503` or `504` answer, or a TLS handshake timeout, I/O timeout,
+connection reset or unexpected end of stream, the job waits and runs the same
+build command again. It waits at most five times per job, for 10, 20, 40, 80
+and 120 seconds (270 seconds in total), and logs each wait with the image
+reference, the registry answer and the attempt number. After the fifth wait the
+next such failure fails the job with the last registry answer. Every other
+failure, including a failed build step, a missing digest, an authorisation
+error or a timed-out build, fails the job on its first attempt with its original
+output.
+
 Build from the repository root without publishing an image:
 
 ```sh

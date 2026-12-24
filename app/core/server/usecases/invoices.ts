@@ -18,6 +18,7 @@ import {
   ok,
   orderBillingDataSchema,
   orderLineQuantity,
+  orderSoldAt,
   renderFa3Invoice,
   resolveInvoiceVat,
   resolveOrderVat,
@@ -196,7 +197,7 @@ const assembleFa3Invoice = (
 ): Fa3InvoiceInput => ({
   invoiceNumber,
   issueDate: warsawCalendarDate(generatedAt),
-  saleDate: crossBorder?.decision.taxPointDate ?? warsawCalendarDate(order.paidAt ?? order.createdAt),
+  saleDate: crossBorder?.decision.taxPointDate ?? warsawCalendarDate(orderSoldAt(order)),
   generatedAt,
   seller,
   buyer: billing === null

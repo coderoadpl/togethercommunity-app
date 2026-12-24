@@ -925,8 +925,9 @@ webhooks and the server uses this key for checkout sessions and reconciliation.
 | Charges and Refunds | Read | `charge_read` | `GET /v1/refunds`, `GET /v1/refunds/{id}` (refund reconciliation) |
 | everything else | None | | |
 
-Studio's permission check reports the coupon, promotion-code and refund-write
-permissions as missing for this key. These permissions are not needed here.
+Studio's permission check reports the coupon, promotion-code, Invoices (read,
+`invoice_read`) and refund-write permissions as missing for this key. These
+permissions are not needed here.
 
 **Runner key: `PURCHASE_E2E_PRODUCTION_STRIPE_KEY`.** Only the runner holds
 this key; it never reaches the deployed application.

@@ -610,6 +610,14 @@ export const SCREENS: readonly ScreenSpec[] = [
     ready: (page) => page.locator('[data-state="not-found"]').waitFor(visible),
   },
   {
+    name: 'route-not-found',
+    auth: 'public',
+    path: '/checkout/product-studio-course-101',
+    fixtureName: 'checkout',
+    viewports: ['desktop', 'mobile'],
+    ready: (page) => page.getByTestId('route-not-found-start').waitFor(visible),
+  },
+  {
     name: 'lesson-locked',
     auth: 'member-free',
     path: '/my/courses/course-js/lessons/lesson-js-variables-2',
@@ -809,6 +817,17 @@ export const SCREENS: readonly ScreenSpec[] = [
       await scrollSettingsSectionIntoView(page, 'team-settings');
     },
     settled: (page) => scrollSettingsSectionIntoView(page, 'team-settings'),
+  },
+  {
+    name: 'panel-settings-security-unusable-passkey',
+    auth: 'creator',
+    path: '/panel/settings#security',
+    fixtureName: 'panel-settings-security',
+    ready: async (page) => {
+      await page.getByTestId('passkey-unusable-former-domain').waitFor(visible);
+      await scrollSettingsSectionIntoView(page, 'passkey-laptop');
+    },
+    settled: (page) => scrollSettingsSectionIntoView(page, 'passkey-laptop'),
   },
   {
     name: 'panel-settings-redirects',

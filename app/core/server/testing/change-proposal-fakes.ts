@@ -403,7 +403,7 @@ const catalogRepositoriesOver = (
       changeSettings: async (tenantId, change) => {
         const found = state.settings.find((entry) => entry.tenantId === tenantId);
         if (found === undefined) return null;
-        const changes = await change(structuredClone(found.settings));
+        const changes = await change(structuredClone(found.settings), { listSurfaceAssignments: async () => [] });
         if (!changes.ok) return changes;
         found.settings = { ...found.settings, ...changes.value };
         state.contentVersionBumps += 1;

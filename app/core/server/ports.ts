@@ -225,6 +225,7 @@ import type {
   OrderSortField,
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
+import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { SurfaceAssignmentRepository } from './surface-assignment-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { ShipxSenderStore } from './shipx-sender-ports.js';
@@ -2805,15 +2806,22 @@ export type TenantLookup = { tenantId: string } | { tenantSlug: string };
 
 export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>> & { shippingRates?: ShippingRate[] };
 
+export interface LockedWorkspaceReader {
+  listSurfaceAssignments(tenantId: string): Promise<SurfaceAssignment[]>;
+}
+
 export interface TenantRepository {
   findById(tenantId: string): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
   findSole(): Promise<Tenant | null>;
   findSettings(tenantId: string): Promise<TenantSettings | null>;
-  /** `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values. */
+  /**
+   * `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values.
+   * `locked` reads on the connection that holds the row lock; any other repository would wait for a second one from the same pool.
+   */
   changeSettings(
     tenantId: string,
-    change: (current: TenantSettings) => Promise<Result<TenantSettingsPatch, AppError>>,
+    change: (current: TenantSettings, locked: LockedWorkspaceReader) => Promise<Result<TenantSettingsPatch, AppError>>,
   ): Promise<Result<TenantSettings, AppError> | null>;
   createTenantWithOwnerGrant(
     input: {

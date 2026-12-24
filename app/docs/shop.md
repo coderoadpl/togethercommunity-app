@@ -228,6 +228,9 @@ follows it.
   pay again. Any other return, a cancelled payment included, keeps it. Every visit
   to `/cart` removes the marker, so a buyer who opens the cart again during the
   checkout returns to a cart that is kept.
+  Opening the checkout from the browser's context menu, or with a long press on a
+  phone, stores no marker, so a paid return then keeps the cart and shows the same
+  message.
 
 Without scripts the page says that the cart needs them and names "Buy now" as the
 way to buy.

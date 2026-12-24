@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { settleChildFrames, waitForVisibleFramePaints } from './visual-browser-setup.js';
+import { pinMonospaceFont, settleChildFrames, waitForVisibleFramePaints } from './visual-browser-setup.js';
 
 type FramedPage = Parameters<typeof settleChildFrames>[0];
 type CaptureFrame = ReturnType<FramedPage['frames']>[number];
@@ -157,5 +157,19 @@ describe('child frame paint', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     await failure;
     expect(hidden.evaluate).not.toHaveBeenCalled();
+  });
+});
+
+describe('monospace font pin', () => {
+  it('adds a zero-specificity Courier rule after the sheets the document already adopted', () => {
+    const replaceSync = vi.fn();
+    const document = { adoptedStyleSheets: ['existing sheet'] };
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('CSSStyleSheet', class { replaceSync = replaceSync; });
+
+    pinMonospaceFont();
+
+    expect(document.adoptedStyleSheets).toEqual(['existing sheet', { replaceSync }]);
+    expect(replaceSync).toHaveBeenCalledExactlyOnceWith(':where(code, kbd, pre, samp, textarea, tt) { font-family: Courier; }');
   });
 });

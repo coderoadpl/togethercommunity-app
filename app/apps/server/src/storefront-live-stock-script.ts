@@ -13,7 +13,7 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
   var isPrice = (value) => isRecord(value) && isKeyOf(PRICE_KINDS, value.kind) && (value.interval === null || isKeyOf(PRICE_INTERVALS, value.interval)) && isWholeNumber(value.amountCents) && isCurrency(value.currency);
   var isOfferedVariant = (value) => isRecord(value) && typeof value.slug === "string" && typeof value.soldOut === "boolean";
   var isLiveVariant = (value) => isRecord(value) && typeof value.label === "string" && typeof value.current === "boolean" && isOfferedVariant(value);
-  var isOfferedProduct = (value) => isRecord(value) && typeof value.id === "string" && isWholeNumber(value.priceCents) && isCurrency(value.currency) && isListOf(value.prices, isPrice) && isRecord(value.stock) && typeof value.stock.soldOut === "boolean" && typeof value.stock.low === "boolean" && isWholeNumber(value.maxQuantity) && isListOf(value.variants, isOfferedVariant);
+  var isOfferedProduct = (value) => isRecord(value) && typeof value.id === "string" && typeof value.type === "string" && (value.personalization === null || isRecord(value.personalization)) && isWholeNumber(value.priceCents) && isCurrency(value.currency) && isListOf(value.prices, isPrice) && isRecord(value.stock) && typeof value.stock.soldOut === "boolean" && typeof value.stock.low === "boolean" && isWholeNumber(value.maxQuantity) && isListOf(value.variants, isOfferedVariant);
   var isStorefrontLiveOffer = (value) => isRecord(value) && typeof value.productId === "string" && typeof value.singlePiece === "boolean" && isListOf(value.prices, isPrice) && isKeyOf(STOCK_STATES, value.stock) && isWholeNumber(value.maxQuantity) && isListOf(value.variants, isLiveVariant);
   var basePrice = (product) => ({ kind: "one_time", interval: null, amountCents: product.priceCents, currency: product.currency });
   var storefrontLeadPrice = (product) => product.prices.find((price) => price.kind === "one_time" && price.currency === product.currency) ?? product.prices[0] ?? basePrice(product);
@@ -152,6 +152,11 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     const input = section.querySelector('input[name="quantity"]');
     return input instanceof HTMLInputElement ? input : null;
   };
+  var enteredQuantity = () => {
+    const section = find(document, SECTION);
+    const input = section === null ? null : quantityInput(section);
+    return input === null ? 1 : Number(input.value);
+  };
   var paragraph = (text) => {
     const element = document.createElement("p");
     element.textContent = text;
@@ -228,43 +233,47 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
       return null;
     }
   };
-  var showPurchaseAgain = async (section) => {
+  var lacksControls = (section, { stock, maxQuantity }) => stock !== "sold_out" && (find(section, "form.purchase") === null || maxQuantity > 1 && quantityInput(section) === null);
+  var purchaseButtons = (section) => [...find(section, "form.purchase")?.querySelectorAll("button") ?? []];
+  var showServedControls = async (section, offer) => {
+    const read = latestRead;
     const next = await servedAgain();
-    if (next !== null && section.isConnected && find(next, "form.purchase") !== null) section.replaceWith(next);
+    if (next === null || read !== latestRead || !section.isConnected || find(next, "form.purchase") === null) return;
+    if (find(section, "form.purchase") !== null && lacksControls(next, offer)) return;
+    const focused = purchaseButtons(section).findIndex((button) => button === document.activeElement);
+    section.replaceWith(next);
+    purchaseButtons(next)[focused]?.focus();
   };
   var correct = (shown, fresh) => {
-    const purchasableAgain = shown.offer.stock === "sold_out" && fresh.stock !== "sold_out";
     const { prices, availability, variants } = storefrontCorrections(shown.offer, fresh);
     if (prices !== null) correctPrices(shown, prices);
-    if (purchasableAgain) void showPurchaseAgain(shown.section);
-    else if (availability !== null) correctAvailability(shown, availability);
+    if (availability !== null) correctAvailability(shown, availability);
     variants.forEach(({ position, variant }) => {
       correctVariant(shown, position, variant);
     });
     const live = find(shown.section, "[data-live-offer]");
-    if (live === null) return;
-    live.dataset.liveOffer = JSON.stringify(purchasableAgain ? { ...fresh, stock: "sold_out", maxQuantity: 0 } : fresh);
+    if (live !== null) live.dataset.liveOffer = JSON.stringify(fresh);
+    if (lacksControls(shown.section, fresh)) void showServedControls(shown.section, fresh);
   };
   var readAgain = async () => {
     latestRead += 1;
     const read = latestRead;
     const shown = shownProduct();
-    if (shown === null) return read;
+    if (shown === null) return enteredQuantity();
     const answer = await readOffer(shown.offer.productId, offerReadLimit());
     if (read !== latestRead || !shown.section.isConnected) return null;
-    correct(shown, freshStorefrontOffer(shown.offer, answer));
-    return read;
+    const quantity = enteredQuantity();
+    if (answer.kind !== "unreadable") correct(shown, freshStorefrontOffer(shown.offer, answer));
+    return quantity;
   };
   var handOff = async (form, submitter) => {
-    const section = find(document, SECTION);
-    const input = section === null ? null : quantityInput(section);
-    const quantity = input === null ? 1 : Number(input.value);
+    const quantity = enteredQuantity();
     const reading = readAgain();
     const read = latestRead;
     handoffRead = read;
-    const finished = await reading;
+    const quantityAfterRead = await reading;
     if (handoffRead === read) handoffRead = null;
-    if (finished === null) return;
+    if (quantityAfterRead !== quantity) return;
     const shown = shownProduct();
     if (shown !== null && storefrontHandoffRefusal(shown.offer, quantity) !== null) return;
     confirmedForm = form;

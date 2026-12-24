@@ -1319,6 +1319,7 @@ describe('hosted cart checkout', () => {
       ['came while the storefront is switched off', { returnUrl: `${storefrontCartUrl}?handoff=one`, mode: null, details: { productId: ebook } }],
       ['came from another page of the shop', { returnUrl: 'https://shop.example.net/p/ebook', mode: 'builtin', details: { productId: ebook } }],
       ['came with a parameter the cart does not write', { returnUrl: `${storefrontCartUrl}?host=alias.example.net&handoff=one&order=88`, mode: 'builtin', details: { productId: ebook } }],
+      ['came with a fragment the cart does not write', { returnUrl: `${storefrontCartUrl}?handoff=one#top`, mode: 'builtin', details: { productId: ebook } }],
       ['came from a cart address without the id of a checkout link', { returnUrl: storefrontCartUrl, mode: 'builtin', details: { productId: ebook } }],
       ['came from another shop', { returnUrl: 'https://shop.example.test/cart?handoff=one', mode: 'builtin', details: { productId: ebook } }],
       ['added the product at the checkout', { returnUrl: `${storefrontCartUrl}?handoff=one`, mode: 'builtin', details: { productId: poster } }],

@@ -222,6 +222,19 @@ describe('cart script of the storefront', () => {
     expect(checkout()).toBeNull();
   });
 
+  it.each<[string, Partial<Source>]>([
+    ['its VAT rate', { vatRate: null }],
+    ['its one price in the base currency', { currency: 'USD' }],
+  ])('stops the handoff when a product lost %s and nothing else changed', async (_name, change) => {
+    const prices = [...offer(1).prices, { kind: 'one_time' as const, interval: null, amountCents: 4000, currency: 'PLN' }];
+    const { shop, handoffs, follow } = await openCart({ products: [offer(1, { prices }), offer(2)] });
+    shop.products = [offer(1, { prices, ...change }), offer(2)];
+    await follow();
+
+    expect(handoffs).toEqual([]);
+    expect(states()).toEqual(['unavailable', 'ready']);
+  });
+
   it('continues the handoff after it corrected a price', async () => {
     const { shop, handoffs, follow } = await openCart();
     shop.products = [offer(1, cheaper), offer(2)];
@@ -294,6 +307,27 @@ describe('cart script of the storefront', () => {
 
     expect(states()).toEqual(['ready', state]);
     expect(reads().length > 2).toBe(persisted);
+  });
+
+  it('leaves the checkout closed while the quantity shown is not confirmed yet', async () => {
+    const { hold, release, handoffs, follow } = await openCart();
+    const field = document.querySelector(`[data-cart-quantity="${poster}"]`);
+    if (!(field instanceof HTMLInputElement)) throw new Error('The cart has no quantity field');
+    hold();
+    await follow();
+    field.value = '1';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await release();
+    expect(handoffs).toEqual([]);
+    expect(marker()).toBeNull();
+    expect(checkout()?.hasAttribute('aria-busy')).toBe(false);
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    await settled();
+    await follow();
+    await release();
+
+    expect(handoffs).toHaveLength(1);
+    expect(handoffs[0]?.address).toContain(encodeURIComponent(`${poster}.1`));
   });
 
   it('shows the checkout link as busy only while its own check runs', async () => {

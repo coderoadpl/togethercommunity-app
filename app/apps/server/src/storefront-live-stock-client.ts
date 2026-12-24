@@ -54,6 +54,12 @@ const quantityInput = (section: HTMLElement): HTMLInputElement | null => {
   return input instanceof HTMLInputElement ? input : null;
 };
 
+const enteredQuantity = (): number => {
+  const section = find(document, SECTION);
+  const input = section === null ? null : quantityInput(section);
+  return input === null ? 1 : Number(input.value);
+};
+
 const paragraph = (text: string): HTMLParagraphElement => {
   const element = document.createElement('p');
   element.textContent = text;
@@ -137,44 +143,52 @@ const servedAgain = async (): Promise<HTMLElement | null> => {
   }
 };
 
-const showPurchaseAgain = async (section: HTMLElement): Promise<void> => {
+const lacksControls = (section: HTMLElement, { stock, maxQuantity }: StorefrontAvailability): boolean =>
+  stock !== 'sold_out' && (find(section, 'form.purchase') === null || maxQuantity > 1 && quantityInput(section) === null);
+
+const purchaseButtons = (section: HTMLElement): HTMLButtonElement[] =>
+  [...find(section, 'form.purchase')?.querySelectorAll('button') ?? []];
+
+const showServedControls = async (section: HTMLElement, offer: StorefrontAvailability): Promise<void> => {
+  const read = latestRead;
   const next = await servedAgain();
-  if (next !== null && section.isConnected && find(next, 'form.purchase') !== null) section.replaceWith(next);
+  if (next === null || read !== latestRead || !section.isConnected || find(next, 'form.purchase') === null) return;
+  if (find(section, 'form.purchase') !== null && lacksControls(next, offer)) return;
+  const focused = purchaseButtons(section).findIndex((button) => button === document.activeElement);
+  section.replaceWith(next);
+  purchaseButtons(next)[focused]?.focus();
 };
 
 const correct = (shown: ShownProduct, fresh: StorefrontLiveOffer): void => {
-  const purchasableAgain = shown.offer.stock === 'sold_out' && fresh.stock !== 'sold_out';
   const { prices, availability, variants } = storefrontCorrections(shown.offer, fresh);
   if (prices !== null) correctPrices(shown, prices);
-  if (purchasableAgain) void showPurchaseAgain(shown.section);
-  else if (availability !== null) correctAvailability(shown, availability);
+  if (availability !== null) correctAvailability(shown, availability);
   variants.forEach(({ position, variant }) => { correctVariant(shown, position, variant); });
   const live = find(shown.section, '[data-live-offer]');
-  if (live === null) return;
-  live.dataset.liveOffer = JSON.stringify(purchasableAgain ? { ...fresh, stock: 'sold_out', maxQuantity: 0 } : fresh);
+  if (live !== null) live.dataset.liveOffer = JSON.stringify(fresh);
+  if (lacksControls(shown.section, fresh)) void showServedControls(shown.section, fresh);
 };
 
 const readAgain = async (): Promise<number | null> => {
   latestRead += 1;
   const read = latestRead;
   const shown = shownProduct();
-  if (shown === null) return read;
+  if (shown === null) return enteredQuantity();
   const answer = await readOffer(shown.offer.productId, offerReadLimit());
   if (read !== latestRead || !shown.section.isConnected) return null;
-  correct(shown, freshStorefrontOffer(shown.offer, answer));
-  return read;
+  const quantity = enteredQuantity();
+  if (answer.kind !== 'unreadable') correct(shown, freshStorefrontOffer(shown.offer, answer));
+  return quantity;
 };
 
 const handOff = async (form: HTMLFormElement, submitter: HTMLElement | null): Promise<void> => {
-  const section = find(document, SECTION);
-  const input = section === null ? null : quantityInput(section);
-  const quantity = input === null ? 1 : Number(input.value);
+  const quantity = enteredQuantity();
   const reading = readAgain();
   const read = latestRead;
   handoffRead = read;
-  const finished = await reading;
+  const quantityAfterRead = await reading;
   if (handoffRead === read) handoffRead = null;
-  if (finished === null) return;
+  if (quantityAfterRead !== quantity) return;
   const shown = shownProduct();
   if (shown !== null && storefrontHandoffRefusal(shown.offer, quantity) !== null) return;
   confirmedForm = form;

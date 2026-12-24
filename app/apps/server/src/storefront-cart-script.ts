@@ -76,15 +76,16 @@ export const STOREFRONT_CART_SCRIPT = `
   var isCurrency = (value) => typeof value === "string" && /^[A-Z]{3}$/u.test(value);
   var isPrice = (value) => isRecord(value) && isKeyOf(PRICE_KINDS, value.kind) && (value.interval === null || isKeyOf(PRICE_INTERVALS, value.interval)) && isWholeNumber(value.amountCents) && isCurrency(value.currency);
   var isOfferedVariant = (value) => isRecord(value) && typeof value.slug === "string" && typeof value.soldOut === "boolean";
-  var isOfferedProduct = (value) => isRecord(value) && typeof value.id === "string" && isWholeNumber(value.priceCents) && isCurrency(value.currency) && isListOf(value.prices, isPrice) && isRecord(value.stock) && typeof value.stock.soldOut === "boolean" && typeof value.stock.low === "boolean" && isWholeNumber(value.maxQuantity) && isListOf(value.variants, isOfferedVariant);
+  var isOfferedProduct = (value) => isRecord(value) && typeof value.id === "string" && typeof value.type === "string" && (value.personalization === null || isRecord(value.personalization)) && isWholeNumber(value.priceCents) && isCurrency(value.currency) && isListOf(value.prices, isPrice) && isRecord(value.stock) && typeof value.stock.soldOut === "boolean" && typeof value.stock.low === "boolean" && isWholeNumber(value.maxQuantity) && isListOf(value.variants, isOfferedVariant);
   var storefrontAvailability = (product, singlePiece) => {
     const maxQuantity = singlePiece ? Math.min(product.maxQuantity, 1) : product.maxQuantity;
     if (product.stock.soldOut || maxQuantity < 1) return { stock: "sold_out", maxQuantity: 0 };
     return { stock: product.stock.low ? "low" : "available", maxQuantity };
   };
+  var cartTakesTerms = ({ type, vatRate, personalization }) => type !== "membership" && personalization === null && vatRate != null;
   var storefrontOfferTerms = (product) => {
     const prices = product.prices.map(({ kind, interval, amountCents, currency }) => \`\${kind}.\${interval ?? ""}.\${String(amountCents)}.\${currency}\`);
-    return [String(storefrontAvailability(product, false).maxQuantity), ...prices.sort()].join("~");
+    return [String(storefrontAvailability(product, false).maxQuantity), String(cartTakesTerms(product)), product.currency, ...prices.sort()].join("~");
   };
   var storefrontOfferAddress = (productId) => \`/api/public/offer?productRef=\${encodeURIComponent(productId)}\`;
   var readStorefrontOffer = (answer, productId) => {
@@ -236,7 +237,7 @@ export const STOREFRONT_CART_SCRIPT = `
       handoffRequest = null;
       link?.removeAttribute("aria-busy");
     }
-    if (!isCurrent) return;
+    if (!isCurrent || editingQuantity) return;
     handoffConfirmed = true;
     find(document, "[data-cart-checkout][href]")?.click();
     handoffConfirmed = false;

@@ -8,7 +8,7 @@ import { productVatRateSchema, type ProductVatRate } from './product-vat.js';
 import { productTypeSchema, type ProductImage } from './product.js';
 import { deliveryMethodSchema, publicShippingRateSchema } from './shipping.js';
 import type { StorefrontCataloguePrice } from './storefront-catalogue.js';
-import { storefrontAvailability, storefrontPrices, type StorefrontLiveOffer, type StorefrontLiveVariant, type StorefrontStockState } from './storefront-live-offer.js';
+import { cartTakesTerms, storefrontAvailability, storefrontPrices, type StorefrontLiveOffer, type StorefrontLiveVariant, type StorefrontStockState } from './storefront-live-offer.js';
 import { storefrontProductPath } from './surface-path.js';
 
 const complianceSourceSchema = publicProductComplianceSchema.pick({
@@ -108,9 +108,7 @@ export const storefrontGallery = (product: { coverUrl: string | null; images: re
 };
 
 export const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'type' | 'currency' | 'prices' | 'personalization' | 'vatRate'>): boolean =>
-  product.type !== 'membership'
-  && product.personalization === null
-  && product.vatRate != null
+  cartTakesTerms(product)
   && parseCartLinesParam(formatCartLinesParam([{ productId: product.id, quantity: 1 }])) !== null
   && resolveSellableOneTimePrice(product.prices, undefined, product.currency).kind === 'selected';
 

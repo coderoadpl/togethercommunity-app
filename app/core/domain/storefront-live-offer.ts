@@ -34,7 +34,13 @@ export interface StorefrontLiveOffer extends StorefrontAvailability {
   variants: StorefrontLiveVariant[];
 }
 
-export interface StorefrontOfferedProduct extends PricedProduct {
+export interface StorefrontCartTerms {
+  type: string;
+  vatRate?: unknown;
+  personalization: object | null;
+}
+
+export interface StorefrontOfferedProduct extends PricedProduct, StorefrontCartTerms {
   id: string;
   stock: { soldOut: boolean; low: boolean };
   maxQuantity: number;
@@ -88,6 +94,8 @@ const isLiveVariant = (value: unknown): value is StorefrontLiveVariant => isReco
 
 const isOfferedProduct = (value: unknown): value is StorefrontOfferedProduct => isRecord(value)
   && typeof value.id === 'string'
+  && typeof value.type === 'string'
+  && (value.personalization === null || isRecord(value.personalization))
   && isWholeNumber(value.priceCents)
   && isCurrency(value.currency)
   && isListOf(value.prices, isPrice)
@@ -127,9 +135,12 @@ export const storefrontAvailability = (
   return { stock: product.stock.low ? 'low' : 'available', maxQuantity };
 };
 
-export const storefrontOfferTerms = (product: Pick<StorefrontOfferedProduct, 'prices' | 'stock' | 'maxQuantity'>): string => {
+export const cartTakesTerms = ({ type, vatRate, personalization }: StorefrontCartTerms): boolean =>
+  type !== 'membership' && personalization === null && vatRate != null;
+
+export const storefrontOfferTerms = (product: Omit<StorefrontOfferedProduct, 'id' | 'priceCents' | 'variants'>): string => {
   const prices = product.prices.map(({ kind, interval, amountCents, currency }) => `${kind}.${interval ?? ''}.${String(amountCents)}.${currency}`);
-  return [String(storefrontAvailability(product, false).maxQuantity), ...prices.sort()].join('~');
+  return [String(storefrontAvailability(product, false).maxQuantity), String(cartTakesTerms(product)), product.currency, ...prices.sort()].join('~');
 };
 
 export const storefrontOfferAddress = (productId: string): string => `/api/public/offer?productRef=${encodeURIComponent(productId)}`;

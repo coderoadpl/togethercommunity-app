@@ -288,8 +288,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const search = new URLSearchParams(window.location.search);
   const requestedCurrency = currencyParameterSchema.safeParse(search.getAll('currency')).data;
   const initialCouponCode = search.get('code') ?? '';
-  const returnUrl = resolveHostedCheckoutReturnUrl(search.get(CHECKOUT_RETURN_PARAM), paymentConfig.data?.checkoutReturnOrigins ?? []);
-  const stockReturn = useStorefrontCartStockReturn(returnUrl, initialLines);
+  const requestedReturn = search.get(CHECKOUT_RETURN_PARAM);
+  const returnUrl = resolveHostedCheckoutReturnUrl(requestedReturn, paymentConfig.data?.checkoutReturnOrigins ?? []);
+  const stockReturn = useStorefrontCartStockReturn(returnUrl === null ? null : requestedReturn, initialLines);
   const [checkoutState, dispatchCheckout] = useReducer(reduceCheckoutState, initialCouponCode, createCheckoutState);
   const checkLocker = useLockerCheck(checkoutState, dispatchCheckout);
   const { couponVisible, couponCode } = checkoutState;

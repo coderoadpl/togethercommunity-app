@@ -18,6 +18,9 @@ const oneTime = (amountCents: number): StorefrontPriceTerms => ({ kind: 'one_tim
 const monthly = (amountCents: number): StorefrontPriceTerms => ({ kind: 'recurring', interval: 'month', amountCents, currency: 'EUR' });
 const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontOfferedProduct => ({
   id: 'poster',
+  type: 'physical',
+  vatRate: 23,
+  personalization: null,
   priceCents: 4900,
   currency: 'EUR',
   prices: [oneTime(4900)],
@@ -62,6 +65,8 @@ describe('storefront live offer', () => {
     ['nothing', null],
     ['an error envelope', { ok: false, error: { code: 'internal' } }],
     ['no product list', { data: { products: {} } }],
+    ['a product without a type', answer({ ...offered(), type: undefined })],
+    ['a personalization that is a string', answer({ ...offered(), personalization: 'none' })],
     ['a product without stock', answer({ ...offered(), stock: undefined })],
     ['a stock flag that is a string', answer({ ...offered(), stock: { soldOut: 'no', low: false } })],
     ['a negative limit', answer({ ...offered(), maxQuantity: -1 })],
@@ -149,7 +154,8 @@ describe('storefront live offer', () => {
     const terms = storefrontOfferTerms(offered({ prices: [oneTime(4900), monthly(900)] }));
 
     expect(storefrontOfferTerms(offered({ prices: [monthly(900), oneTime(4900)], stock: { soldOut: false, low: true } }))).toBe(terms);
-    for (const change of [{ maxQuantity: 4 }, { stock: { soldOut: true, low: false } }, { prices: [oneTime(4900)] }, { prices: [oneTime(4800), monthly(900)] }, { prices: [oneTime(4900), { ...monthly(900), currency: 'PLN' }] }]) {
+    expect(storefrontOfferTerms(offered({ prices: [oneTime(4900), monthly(900)], vatRate: 'exempt' }))).toBe(terms);
+    for (const change of [{ vatRate: null }, { personalization: { label: 'Engraving' } }, { type: 'membership' }, { currency: 'PLN' }, { maxQuantity: 4 }, { stock: { soldOut: true, low: false } }, { prices: [oneTime(4900)] }, { prices: [oneTime(4800), monthly(900)] }, { prices: [oneTime(4900), { ...monthly(900), currency: 'PLN' }] }]) {
       expect(storefrontOfferTerms(offered({ prices: [oneTime(4900), monthly(900)], ...change }))).not.toBe(terms);
     }
   });

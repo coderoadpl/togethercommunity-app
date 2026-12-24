@@ -22,7 +22,7 @@ const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct 
   delivery: { kind: 'online' }, safety: null, variants, stock: 'available', maxQuantity: 5, singlePiece: false, cartable: true, ...overrides,
 });
 const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontOfferedProduct => ({
-  id: 'poster-id', priceCents: 4900, currency: 'EUR', prices: [eur(4900)], stock: { soldOut: false, low: false }, maxQuantity: 5,
+  id: 'poster-id', type: 'physical', vatRate: 23, personalization: null, priceCents: 4900, currency: 'EUR', prices: [eur(4900)], stock: { soldOut: false, low: false }, maxQuantity: 5,
   variants: [{ slug: 'poster', soldOut: false }, { slug: 'poster-large', soldOut: false }], ...overrides,
 });
 const soldOut = offered({ stock: { soldOut: true, low: false }, maxQuantity: 0, variants: [{ slug: 'poster', soldOut: true }, { slug: 'poster-large', soldOut: false }] });
@@ -154,6 +154,22 @@ describe('live stock script of the product page', () => {
     expect(handoffs).toEqual(['quantity=2&buy=1']);
   });
 
+  it.each([[1, 2], [2, 2], [1, 9]])('asks for a new click when the quantity %i became 5 during the read with the limit %i', async (quantity, maxQuantity) => {
+    const { handoffs, offer, buy } = openPage(markup({}, quantity));
+    await offer(0, offered());
+    buy();
+    const input = document.querySelector('input');
+    if (input === null) throw new Error('The page has no quantity field');
+    input.value = '5';
+    await offer(1, offered({ maxQuantity }));
+    expect(handoffs).toEqual([]);
+    expect(query('.notice[role="alert"]') !== null).toBe(maxQuantity < 5);
+    buy();
+    await offer(2, offered({ maxQuantity }));
+
+    expect(handoffs).toEqual([`quantity=${String(Math.min(5, maxQuantity))}&buy=1`]);
+  });
+
   it.each<[string, (request: ReturnType<typeof openPage>['requests'][number] | undefined) => Promise<unknown> | undefined]>([
     ['loses the connection', (request) => request?.fail()],
     ['gets an error answer', (request) => request?.answer({ ok: false, error: { code: 'internal' } }, false)],
@@ -233,6 +249,28 @@ describe('live stock script of the product page', () => {
 
     expect(query('form.purchase')).not.toBeNull();
     expect(query(soldOutLabel)).toBeNull();
+  });
+
+  it('loads the quantity field from the page once more than one piece can be bought, and keeps the focus on the pressed button', async () => {
+    const { requests, offer } = openPage(markup({ maxQuantity: 1 }));
+    expect(document.querySelector('input')).toBeNull();
+    query('button[name="buy"]')?.focus();
+    await offer(0, offered());
+    await requests[1]?.answer(`<main>${markup()}</main>`);
+
+    expect(document.querySelector('input')?.max).toBe('5');
+    expect(document.activeElement).toBe(query('button[name="buy"]'));
+  });
+
+  it('does not bring the purchase form back from a page loaded before a newer read found the product sold out', async () => {
+    const { requests, offer } = openPage(markup({ stock: 'sold_out', maxQuantity: 0 }));
+    await offer(0, offered());
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    await offer(2, soldOut);
+    await requests[1]?.answer(`<main>${markup()}</main>`);
+
+    expect(query('form.purchase')).toBeNull();
+    expect(text(soldOutLabel)).toBe(storefrontCopyEn.stockSoldOut);
   });
 
   describe('together with the cart script', () => {

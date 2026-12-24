@@ -174,7 +174,7 @@ const handOff = async (): Promise<void> => {
     handoffRequest = null;
     link?.removeAttribute('aria-busy');
   }
-  if (!isCurrent) return;
+  if (!isCurrent || editingQuantity) return;
   handoffConfirmed = true;
   find(document, '[data-cart-checkout][href]')?.click();
   handoffConfirmed = false;

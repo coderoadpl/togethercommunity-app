@@ -110,13 +110,13 @@ const giveUp = async (
 ): Promise<FreeCheckoutFulfilmentStatus> => {
   const { intent } = claim;
   const closed = await closeIntent(claim, lastError, deps);
-  if (closed === null) return storedStatus(claim, deps);
-  if (closed === 'completed') return closed;
-  if (report) {
+  const status = closed ?? await storedStatus(claim, deps);
+  if (status !== 'failed') return status;
+  if (closed !== null && report) {
     deps.logger.error(`[free-checkout] fulfilment failed for good tenant=${intent.tenantId} event=${intent.eventId} attempts=${String(intent.attempts)} lastError=${lastError}`);
   }
   await releaseHold(intent.tenantId, intent.checkoutSnapshotId, deps);
-  return closed;
+  return status;
 };
 
 const recordAttempt = async (

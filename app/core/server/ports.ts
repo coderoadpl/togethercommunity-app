@@ -1898,7 +1898,6 @@ export interface DueFreeCheckoutFulfilment extends ClaimedFreeCheckoutFulfilment
 
 export interface FreeCheckoutFulfilmentRepository {
   open(tenantId: string, input: { event: FreeCheckoutEvent; now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
-  /** An intent whose last allowed attempt was never settled is leased with `attemptsSpent` and an unchanged attempt count. */
   claimDue(input: { now: string; leaseMs: number }): Promise<DueFreeCheckoutFulfilment | null>;
   countDue(input: { now: string }): Promise<number>;
   lockStatus(tenantId: string, eventId: string): Promise<FreeCheckoutFulfilmentStatus | null>;
@@ -1908,7 +1907,6 @@ export interface FreeCheckoutFulfilmentRepository {
     lease: ClaimedFreeCheckoutFulfilment['lease'],
     update: { status: Exclude<FreeCheckoutFulfilmentStatus, 'failed'>; nextAttemptAt: string | null; lastError: string | null; now: string },
   ): Promise<boolean>;
-  /** Ends the intent as `completed` when its payment event already committed and as `failed` otherwise; null when the lease is no longer held. */
   close(
     tenantId: string,
     eventId: string,

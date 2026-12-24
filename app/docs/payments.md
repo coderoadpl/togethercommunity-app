@@ -482,8 +482,12 @@ and the node ticker redeliver due rows with the same event id, so the order is
 recorded at most once. Retries wait 30 seconds, then double up to 5 minutes.
 When the eighth attempt, about 22 minutes after the first, also fails, the row
 is marked failed, the hold is released and the server logs
-`[free-checkout] fulfilment failed for good`. A refusal marks the row failed,
-releases the hold and keeps its own answer. When the result of an attempt cannot
+`[free-checkout] fulfilment failed for good`. A refusal keeps its own answer,
+marks the row failed and releases the hold, also when erasure closed the row
+during the attempt. The write that marks the row failed is tried up to three
+times; if none succeeds, the row stays pending with its hold and the retry runs
+the fulfilment again, so an order can still be recorded for a refused buyer when
+the cause of the refusal has gone by then. When the result of an attempt cannot
 be written to the row, the server logs `[free-checkout] settlement failed`, the
 buyer still gets the answer of the attempt, and the row is due again when its
 5-minute lease ends, so the attempts can then outlast the 36-minute stock hold.

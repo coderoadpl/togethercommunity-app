@@ -276,7 +276,9 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   open; a line that sold out or has too few pieces left blocks it as described
   above. A line whose read fails or takes too long does not stop the buyer. When an
   offer changed but the section cannot be loaded, the page says so and does not open
-  the checkout. Opening the checkout in a new tab with the middle button or a
+  the checkout. Loading the section fails the same way after ten seconds without a
+  complete answer. "Go to checkout" is shown as busy while the check it started runs.
+  Opening the checkout in a new tab with the middle button or a
   modifier key skips this check.
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<Storefront origin>/cart`. The
@@ -299,11 +301,13 @@ a rate. The button appears once its script runs, and a link to the cart follows 
 - **Sold out at the checkout.** The checkout has the last word on stock. When it
   refuses an order because a product from the cart has too few pieces left, it
   returns the buyer to `<Storefront origin>/cart?status=sold_out&product=<product id>`.
+  The address of a buyer from another host of the workspace keeps its `host`
+  parameter, so `/cart` sends the buyer on to the host that stores their cart.
   The cart is kept, shows the current stock and says the same as the checkout:
   that not enough of that product is left. An address that names a product outside
   the cart shows no message. This applies only when the order came with the
-  `/cart` address of the workspace's own built-in storefront as its return address
-  and the refused product came from that cart. In every other case the checkout
+  `/cart` address of the workspace's own built-in storefront as its return address,
+  with no parameter other than `host`, and the refused product came from that cart. In every other case the checkout
   shows its message on its own page.
 
 Without scripts the page says that the cart needs them and names "Buy now" as the

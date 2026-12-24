@@ -59,21 +59,23 @@ describe('cart script of the storefront', () => {
 
   const openCart = async (input: { lines?: StorefrontCartLine[]; products?: Source[]; address?: string; holdOffers?: boolean } = {}) => {
     const { lines = [{ productId: poster, quantity: 2 }, { productId: mug, quantity: 1 }], address = '/cart' } = input;
-    const shop = { products: input.products ?? [offer(1), offer(2)], offersFail: false, cartFails: false };
+    const shop = { products: input.products ?? [offer(1), offer(2)], offersFail: false, cartFails: false, cartRedirected: false, unreadable: new Set<string>() };
     const held: (() => void)[] = [];
     let holdsOffers = input.holdOffers ?? false;
+    let holdsSections = false;
     const requests: string[] = [];
     const markup = (query: string | null): string => cartPageMarkup({ kind: 'cart', cart: storefrontCart({
       lines: parseCartLinesParam(query) ?? [], products: shop.products, checkoutOrigin: 'https://pay.example.net', storefrontOrigin: 'https://shop.example.net', cartOrigin: 'https://shop.example.net',
     }) }, storefrontCopyEn, 'en', '/shop');
     const respond = (url: URL): Answer => {
       const isOffer = url.pathname === API_PATHS.publicOffer;
-      if (isOffer ? shop.offersFail : shop.cartFails) throw new Error('Connection lost');
-      return answerWith(isOffer
-        ? { ok: true, data: { products: shop.products
-          .filter((product) => product.id === url.searchParams.get('productRef'))
-          .map((product) => ({ priceCents: product.prices[0]?.amountCents, variants: [], ...product })) } }
-        : markup(url.searchParams.get('lines')));
+      const productRef = url.searchParams.get('productRef') ?? '';
+      if (isOffer ? shop.offersFail || shop.unreadable.has(productRef) : shop.cartFails) throw new Error('Connection lost');
+      if (!isOffer) return { ...answerWith(markup(url.searchParams.get('lines'))), redirected: shop.cartRedirected };
+      return answerWith(
+        { ok: true, data: { products: shop.products
+          .filter((product) => product.id === productRef)
+          .map((product) => ({ priceCents: product.prices[0]?.amountCents, variants: [], ...product })) } });
     };
     vi.stubGlobal('fetch', (address: string, init: { signal?: AbortSignal } = {}) => new Promise((resolve, reject) => {
       requests.push(address);
@@ -85,7 +87,7 @@ describe('cart script of the storefront', () => {
           reject(error);
         }
       };
-      if (holdsOffers && address.startsWith(API_PATHS.publicOffer)) held.push(settle);
+      if (address.startsWith(API_PATHS.publicOffer) ? holdsOffers : holdsSections) held.push(settle);
       else settle();
     }));
     localStorage.setItem(STOREFRONT_CART_STORAGE_KEY, storedStorefrontCart(lines));
@@ -103,6 +105,7 @@ describe('cart script of the storefront', () => {
     return {
       shop, handoffs, held,
       hold: () => { holdsOffers = true; },
+      holdSections: () => { holdsSections = true; },
       release: async (count = held.length) => { held.splice(0, count).forEach((settle) => { settle(); }); await settled(); },
       reads: () => requests.filter((request) => request.startsWith(API_PATHS.publicOffer)),
       sections: () => requests.filter((request) => request.startsWith('/cart')),
@@ -232,6 +235,72 @@ describe('cart script of the storefront', () => {
 
     expect(handoffs).toEqual([]);
     expect(notice()).toBe(storefrontCopyEn.cartLoadFailed);
+  });
+
+  it('says so when the section comes from a redirected address', async () => {
+    const { shop, handoffs, follow } = await openCart();
+    shop.products = [offer(1), offer(2, soldOut)];
+    shop.cartRedirected = true;
+    await follow();
+
+    expect(handoffs).toEqual([]);
+    expect(states()).toEqual(['ready', 'ready']);
+    expect(notice()).toBe(storefrontCopyEn.cartLoadFailed);
+  });
+
+  it('gives up on a section that does not arrive within ten seconds', async () => {
+    const { shop, handoffs, holdSections, follow } = await openCart();
+    const limits: { milliseconds: number; limit: AbortController }[] = [];
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
+      const limit = new AbortController();
+      limits.push({ milliseconds, limit });
+      return limit.signal;
+    });
+    shop.products = [offer(1), offer(2, soldOut)];
+    holdSections();
+    await follow();
+    expect(notice()).toBeNull();
+    expect(limits.map(({ milliseconds }) => milliseconds)).toEqual([4000, 10_000]);
+    limits[1]?.limit.abort();
+    await settled();
+
+    expect(notice()).toBe(storefrontCopyEn.cartLoadFailed);
+    expect(handoffs).toEqual([]);
+    expect(checkout()?.hasAttribute('href')).toBe(false);
+  });
+
+  it('reads on after lines that cannot be read', async () => {
+    const numbers = [1, 2, 3, 4, 5];
+    const { shop, handoffs, follow } = await openCart({
+      lines: numbers.map((number) => ({ productId: id(number), quantity: 1 })), products: numbers.map((number) => offer(number)),
+    });
+    shop.unreadable = new Set([1, 2, 3, 4].map(id));
+    shop.products = numbers.map((number) => offer(number, number === 5 ? soldOut : {}));
+    await follow();
+
+    expect(states()).toEqual(['ready', 'ready', 'ready', 'ready', 'sold_out']);
+    expect(handoffs).toEqual([]);
+  });
+
+  it.each([[true, 'reads the cart again', 'sold_out'], [false, 'leaves the cart alone', 'ready']])('with persisted=%s on pageshow %s', async (persisted, _name, state) => {
+    const { shop, reads } = await openCart();
+    shop.products = [offer(1), offer(2, soldOut)];
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }));
+    await settled();
+
+    expect(states()).toEqual(['ready', state]);
+    expect(reads().length > 2).toBe(persisted);
+  });
+
+  it('shows the checkout link as busy only while its own check runs', async () => {
+    const { hold, release, follow } = await openCart();
+    expect(checkout()?.hasAttribute('aria-busy')).toBe(false);
+    hold();
+    await follow();
+    expect(checkout()?.getAttribute('aria-busy')).toBe('true');
+    await release();
+
+    expect(checkout()?.hasAttribute('aria-busy')).toBe(false);
   });
 
   it('leaves a checkout opened in another tab to the browser and marks it', async () => {

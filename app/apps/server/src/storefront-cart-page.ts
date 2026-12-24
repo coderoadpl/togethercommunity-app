@@ -32,6 +32,7 @@ export const CART_PAGE_STYLES = `
 .cart-summary .price { font-size: 24px; line-height: 1.3; }
 .checkout { display: inline-flex; align-items: center; justify-content: center; min-width: 220px; height: 48px; padding: 0 24px; color: var(--surface); background: var(--text); border-radius: 8px; font-weight: 700; text-decoration: none; }
 .checkout:not([href]) { opacity: 0.5; }
+.checkout[aria-busy="true"] { opacity: 0.7; cursor: progress; }
 @media (max-width: 600px) {
   .cart-line { grid-template-columns: minmax(0, 1fr) auto; }
   .cart-line .about { grid-column: 1 / -1; }

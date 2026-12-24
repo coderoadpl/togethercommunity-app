@@ -23,6 +23,7 @@ import { offerReadLimit, readOffer } from './storefront-offer-read.js';
 export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'sold_out_untitled' | 'added' | 'load_failed' | 'storage_refused';
 
 const OFFER_READS_AT_ONCE = 4;
+const SECTION_TIMEOUT_MS = 10_000;
 
 const find = (root: ParentNode, selector: string): HTMLElement | null => {
   const element = root.querySelector(selector);
@@ -80,7 +81,7 @@ const takeHandoffMarker = (): string | null => {
 };
 
 const loadCartSection = async (lines: readonly StorefrontCartLine[]): Promise<HTMLElement | null> => {
-  const response = await fetch(storefrontCartAddress(lines), { credentials: 'same-origin' });
+  const response = await fetch(storefrontCartAddress(lines), { credentials: 'same-origin', signal: AbortSignal.timeout(SECTION_TIMEOUT_MS) });
   if (!response.ok || response.redirected) return null;
   const page = document.createElement('template');
   page.innerHTML = await response.text();
@@ -158,11 +159,16 @@ let handoffRequest: number | null = null;
 let handoffConfirmed = false;
 
 const handOff = async (): Promise<void> => {
+  const link = find(document, '[data-cart-checkout]');
+  link?.setAttribute('aria-busy', 'true');
   const correcting = correctCart();
   const request = latestRequest;
   handoffRequest = request;
   const isCurrent = await correcting;
-  if (handoffRequest === request) handoffRequest = null;
+  if (handoffRequest === request) {
+    handoffRequest = null;
+    link?.removeAttribute('aria-busy');
+  }
   if (!isCurrent) return;
   handoffConfirmed = true;
   find(document, '[data-cart-checkout][href]')?.click();

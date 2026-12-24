@@ -103,6 +103,7 @@ export const STOREFRONT_CART_SCRIPT = `
     }
   };
   var OFFER_READS_AT_ONCE = 4;
+  var SECTION_TIMEOUT_MS = 1e4;
   var find = (root, selector) => {
     const element = root.querySelector(selector);
     return element instanceof HTMLElement ? element : null;
@@ -151,7 +152,7 @@ export const STOREFRONT_CART_SCRIPT = `
     }
   };
   var loadCartSection = async (lines) => {
-    const response = await fetch(storefrontCartAddress(lines), { credentials: "same-origin" });
+    const response = await fetch(storefrontCartAddress(lines), { credentials: "same-origin", signal: AbortSignal.timeout(SECTION_TIMEOUT_MS) });
     if (!response.ok || response.redirected) return null;
     const page = document.createElement("template");
     page.innerHTML = await response.text();
@@ -217,11 +218,16 @@ export const STOREFRONT_CART_SCRIPT = `
   var handoffRequest = null;
   var handoffConfirmed = false;
   var handOff = async () => {
+    const link = find(document, "[data-cart-checkout]");
+    link?.setAttribute("aria-busy", "true");
     const correcting = correctCart();
     const request = latestRequest;
     handoffRequest = request;
     const isCurrent = await correcting;
-    if (handoffRequest === request) handoffRequest = null;
+    if (handoffRequest === request) {
+      handoffRequest = null;
+      link?.removeAttribute("aria-busy");
+    }
     if (!isCurrent) return;
     handoffConfirmed = true;
     find(document, "[data-cart-checkout][href]")?.click();

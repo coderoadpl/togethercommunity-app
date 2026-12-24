@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   capabilitiesForPrincipal,
+  orderSchema,
   shopManagementCapabilities,
   type Identity,
   type UpdateTenantSettingsInput,
@@ -16,10 +17,10 @@ import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
 import type { Db } from './client.js';
-import { createTenantDomainRepository, createTenantRepository } from './repositories.js';
+import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import * as schema from './schema.js';
-import { tenants } from './schema.js';
-import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
+import { members, orders, orderVatDecisions, products, tenants, user } from './schema.js';
+import { createStudioReachabilityRepository, createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -60,16 +61,6 @@ const keyCtx: Ctx = {
 
 const depsFor = (tenantRepository: TenantRepository): TenantSettingsDeps => ({
   tenants: tenantRepository,
-  spaces: {
-    list: async () => [],
-    findById: async () => null,
-    findBySlug: async () => null,
-    create: async () => undefined,
-    update: async () => null,
-    setArchived: async () => null,
-    delete: async () => false,
-    stats: async () => new Map(),
-  },
   products: { bumpContentVersion: async () => undefined },
   personalisationMaxBytes: 1024,
 });
@@ -131,6 +122,24 @@ const settledOrBlocked = async (write: Promise<unknown>): Promise<'settled' | 'b
     return 'settled' as const;
   })();
   return Promise.race([settledWrite, blocked]);
+};
+
+const waitingBehindUncommitted = async <First, Second>(
+  db: Db,
+  first: (tx: Db) => Promise<First>,
+  second: () => Promise<Second>,
+): Promise<{ second: 'settled' | 'blocked'; results: [First, Second] }> => {
+  const gate = createGate();
+  const uncommitted = db.transaction(async (tx) => {
+    const result = await first(tx);
+    await gate.pause();
+    return result;
+  });
+  await gate.reached;
+  const waiting = second();
+  const secondState = await settledOrBlocked(waiting);
+  gate.release();
+  return { second: secondState, results: await Promise.all([uncommitted, waiting]) };
 };
 
 const interleave = async (
@@ -246,6 +255,132 @@ describe.each(['read committed', 'repeatable read'])('concurrent storefront mode
     expect(await switched).toMatchObject({ ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
     expect((await storedSettings()).storefront).toMatchObject({ mode: 'builtin' });
     expect(await surfaceAssignments.listByTenant(TENANT)).toMatchObject([{ role: 'storefront', domainId: 'd-shop' }]);
+  });
+});
+
+describe.each(['read committed', 'repeatable read'])('concurrent domain and Studio reachability writes with %s as the session default', (isolation) => {
+  const at = '2026-11-01T09:00:00.000Z';
+  let pool: pg.Pool;
+  let db: Db;
+
+  beforeAll(() => {
+    pool = new pg.Pool({
+      connectionString: database.url,
+      options: `-c default_transaction_isolation=${isolation.replace(' ', '\\ ')}`,
+    });
+    db = drizzle(pool, { schema });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  const insertDomain = (id: string, verifiedAt: string | null) =>
+    createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
+      id, tenantId: TENANT, domain: `${id}.example.net`, verified: verifiedAt !== null, providerVerified: verifiedAt !== null, verifiedAt, createdAt: at,
+    }));
+
+  const storedAssignments = () => createSurfaceAssignmentRepository(database.db).listByTenant(TENANT);
+
+  it('keeps main on the first verified domain when a second verification waits behind it', async () => {
+    await insertDomain('first', null);
+    await insertDomain('second', null);
+    const verify = (target: Db, id: string) => createTenantDomainRepository(target).markVerified(TENANT, id, {
+      verification: [], records: [], providerVerified: true, verifiedAt: at, lastCheckedAt: at, lastError: null,
+    }, { id: `verified-${id}`, actorUserId: null });
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => verify(tx, 'first'), () => verify(db, 'second'));
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ id: 'first', verified: true }, { id: 'second', verified: true }]);
+    expect(await storedAssignments()).toEqual([{ role: 'main', domainId: 'first' }]);
+  });
+
+  it('moves main to a domain that still exists when a removal waits behind another removal', async () => {
+    await insertDomain('first', '2026-11-01T09:00:00.000Z');
+    await insertDomain('second', '2026-11-02T09:00:00.000Z');
+    await insertDomain('third', '2026-11-03T09:00:00.000Z');
+    await createSurfaceAssignmentRepository(database.db).assign(TENANT, 'main', 'first', { id: 'assign-main', actorUserId: null, at });
+    const remove = (target: Db, id: string) => createTenantDomainRepository(target).remove(TENANT, id, { id: `removed-${id}`, actorUserId: null, at });
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => remove(tx, 'second'), () => remove(db, 'first'));
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([true, true]);
+    expect(await storedAssignments()).toEqual([{ role: 'main', domainId: 'third' }]);
+  });
+
+  it('drops a Studio reachability result that waits while Studio moves to another domain', async () => {
+    await insertDomain('first', at);
+    await insertDomain('second', at);
+    const assignStudio = (target: Db, domainId: string) =>
+      createSurfaceAssignmentRepository(target).assign(TENANT, 'studio', domainId, { id: `assign-${domainId}`, actorUserId: null, at });
+    await assignStudio(database.db, 'first');
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => assignStudio(tx, 'second'),
+      () => createStudioReachabilityRepository(db).record(TENANT, { domainId: 'first', assignmentId: 'assign-first:studio' }, { reachable: false, checkedAt: at }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, false]);
+    expect(await storedAssignments()).toEqual([{ role: 'studio', domainId: 'second' }]);
+  });
+});
+
+describe('settings writes on a pool of one connection', () => {
+  let pool: pg.Pool;
+  let db: Db;
+
+  const singleConnectionDeps = () => ({
+    ...depsFor(createTenantRepository(db)),
+    clock: { nowIso: () => '2027-03-01T10:00:00.000Z' },
+  });
+
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: database.url, max: 1, connectionTimeoutMillis: 3_000 });
+    db = drizzle(pool, { schema });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  it('checks the home space on the connection that holds the workspace row lock', async () => {
+    await createSpaceRepository(database.db).create(TENANT, {
+      id: 'space-open', tenantId: TENANT, slug: 'open', name: 'Open', description: null, visibility: 'members',
+      productIds: [], publicReadOnly: true, position: 0, archivedAt: null, createdAt: '2026-11-01T09:00:00.000Z',
+    });
+
+    expect(await updateTenantSettings(ownerSession, { defaultHomeSpaceId: 'space-open' }, singleConnectionDeps()))
+      .toMatchObject({ ok: true, value: { defaultHomeSpaceId: 'space-open' } });
+    expect(await updateTenantSettings(ownerSession, { defaultHomeSpaceId: 'space-missing' }, singleConnectionDeps()))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect((await storedSettings()).defaultHomeSpaceId).toBe('space-open');
+  });
+
+  it('checks the binding period of taxation at destination on the connection that holds the workspace row lock', async () => {
+    const createdAt = '2026-03-02T10:00:00.000Z';
+    const chosen = {
+      enabled: true, destinationTaxationChosen: true, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true,
+    } as const;
+    await database.db.update(tenants).set({ crossBorderVat: chosen }).where(eq(tenants.id, TENANT));
+    await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
+    await database.db.insert(members).values({ id: 'member', tenantId: TENANT, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt });
+    await database.db.insert(products).values({ id: 'product', tenantId: TENANT, type: 'course', description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt });
+    await database.db.insert(orders).values(orderSchema.parse({
+      id: 'order', tenantId: TENANT, memberId: 'member', productId: 'product', priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
+      provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt, paidAt: createdAt, mode: 'live',
+    }));
+    await database.db.insert(orderVatDecisions).values({
+      orderId: 'order', tenantId: TENANT, mode: 'live', status: 'pending', taxYear: 2026, decidedAt: createdAt, domestic: false, businessBuyer: false,
+      decision: { taxPointDate: '2026-03-02', settings: chosen },
+    });
+
+    expect(await updateTenantSettings(ownerSession, { crossBorderVat: { ...chosen, enabled: false } }, singleConnectionDeps()))
+      .toMatchObject({ ok: false, error: { code: 'conflict', message: expect.stringContaining('binds until 2028-03-02') } });
+    expect((await storedSettings()).crossBorderVat).toEqual(chosen);
   });
 });
 

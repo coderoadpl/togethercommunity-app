@@ -77,6 +77,10 @@ at all.
   move of `main` to the next canonical alias and the assignment events
   together. The lock serializes these methods with verification while allowing
   concurrent foreign-key checks to take `FOR KEY SHARE` on the workspace row.
+  These methods, `TenantDomainRepository.markVerified` and
+  `StudioReachabilityRepository.record` run at an explicit `READ COMMITTED`, so
+  what they read after waiting for the lock includes the change they waited for,
+  whatever the session default is.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in
   one transaction. It takes the same tenant advisory lock as enrollment and
@@ -251,10 +255,14 @@ at all.
   lifecycle event together. `SurveyRepository.submit` validates the locked
   survey and upserts a member's current response in one transaction.
 - Tenant settings: `TenantRepository.changeSettings` locks the tenant row with
-  `FOR UPDATE`, re-reads the settings for the update to validate its patch
-  against, and writes only the patched columns and the VAT fields the
-  coherence rule clears, so an owner session and a shop management key never
-  write back stale values of each other's fields.
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, re-reads the settings for
+  the update to validate its patch against, and writes only the patched columns
+  and the VAT fields the coherence rule clears, so an owner session and a shop
+  management key never write back stale values of each other's fields. The
+  Storefront assignment, the home space and the first sale that binds taxation
+  at destination are read on the connection that holds the lock. An approved
+  `settings.update` proposal runs inside the approval transaction and keeps that
+  transaction's isolation level; its input does not accept `storefront`.
 - Download copies: `DownloadCopyRepository.create` locks the member row with
   `FOR UPDATE`, checks that the member is not erased, and inserts the registry
   row in one transaction to serialize issuance with member erasure.

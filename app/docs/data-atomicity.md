@@ -338,6 +338,30 @@ return to the queue after their lease expires. Invoice issuance remains
 idempotent by order, so a worker crash after issuance but before job completion
 is safe to retry.
 
+Every claim of an `auto_invoice_jobs` row adds one to its `attempts`, and no
+other write changes that column, so the count identifies the claim.
+`AutoInvoiceJobRepository.reschedule` and `AutoInvoiceJobRepository.complete`
+are single `UPDATE` statements that match the row only while it is `running`
+with the `attempts` value of the caller's claim. They return `false` and change
+nothing after the claim has ended: when its first `reschedule` or `complete`
+succeeded, when a later `claimDue` returned the row to the queue because
+`locked_at` was more than 15 minutes old, or when the row was deleted. This
+holds at `READ COMMITTED`: a late write that waits for the row lock of a later
+claim checks the condition again on the committed row. The dispatcher does not
+count a refused job as processed, does not return its error and goes on to the
+next due job. One run claims at most 25 jobs, refused ones included.
+
+The condition protects the job row only. A worker whose claim has ended can
+still issue the invoice and append invoice events until the `reschedule` or
+`complete` that ends its work on the job is refused. The order lock and the
+current invoice of the order keep two workers from requesting two invoices, but
+an iFirma invoice is committed as `requested` before the provider call. When a
+worker stalls or stops between that commit and the provider call, the next
+claim finds the `requested` invoice, returns it without calling iFirma and
+completes the job. If the first worker never resumes, the invoice stays
+`requested` without a provider document, and no automatic invoice job issues it
+again.
+
 Every claim of a `ksef_submission_jobs` row adds one to its `attempts`, and no
 other write changes that column, so the count identifies the claim.
 `KsefSubmissionJobRepository.reschedule` and

@@ -191,6 +191,15 @@ at all.
   `FurgonetkaTrackingRepository.rotateWebhook` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, so a switch of the
   Furgonetka configuration source they waited for is visible to them.
+- Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
+  `FurgonetkaSettingsStore.changeMap` lock the workspace row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the
+  configuration source, so a switch of the source they waited for is visible to
+  them. `change` commits the connection, its credentials and its authorization
+  state together and is refused while the workspace inherits the organization
+  connection. `changeMap` locks the organization row of a linked workspace
+  first, hands the connection in effect to the caller's check and writes only
+  the map of the workspace slot.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -238,6 +247,12 @@ at all.
   requires an organization owner locks the organization row first and also
   checks the ownership, the verified custom domains and the senders of sibling
   workspaces.
+- Marketing delivery: `MarketingDeliveryTransaction.run` locks the workspace row
+  with `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, then takes the
+  tenant erasure lock and runs the whole operation in that transaction, so a
+  change of the sender settings, the configuration source or a campaign that it
+  waited for is visible to the operation. A failed result rolls back everything
+  the operation wrote.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

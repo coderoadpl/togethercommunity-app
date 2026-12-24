@@ -10,21 +10,29 @@ import {
   shopManagementCapabilities,
   tenantSesSettingsSchema,
   type Identity,
+  type TenantSesSettings,
   type UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '#core/server/context.js';
 import type { TenantRepository } from '#core/server/ports.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
+import { recordVerifiedMarketingSnsEnvelope } from '#core/server/usecases/marketing-sns-inbox.js';
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
+import { createContentHash } from '../crypto/content-hash.js';
+import { createEmailHmac } from '../crypto/email-hmac.js';
+import { createSecretCrypto } from '../crypto/secret-crypto.js';
 import type { Db } from './client.js';
+import { createFurgonetkaSettingsStore } from './furgonetka-settings.js';
 import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
+import { createMarketingDeliveryTransaction } from './marketing-delivery-transactions.js';
 import { createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
 import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import * as schema from './schema.js';
 import {
   furgonetkaSlots,
+  marketingSnsInbox,
   members,
   orders,
   orderVatDecisions,
@@ -374,6 +382,15 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     await database.db.update(tenants).set({ organizationId: 'org' }).where(eq(tenants.id, TENANT));
   });
 
+  const sesSettings = (overrides: Partial<TenantSesSettings> = {}) => tenantSesSettingsSchema.parse({
+    tenantId: TENANT, fromAddress: 'news@mail.example.net', fromName: 'Acme', identity: 'mail.example.net', identityVerifiedAt: null,
+    identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null,
+    snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: true, webhookToken: 'example-webhook-token-0001',
+    quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null,
+    footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null,
+    ...overrides,
+  });
+
   const insertConnectedFurgonetkaSlots = async () => {
     const grant = { ciphertext: JSON.stringify({ accessToken: 'access', refreshToken: 'refresh' }), iv: 'iv', authTag: 'tag' };
     await database.db.insert(furgonetkaSlots).values({ tenantId: TENANT, ...binding, grant });
@@ -404,13 +421,7 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
       id: 'd-mail', tenantId: TENANT, domain: 'mail.example.net', verified: true, providerVerified: true, verifiedAt: at, createdAt: at,
     }));
-    const settings = tenantSesSettingsSchema.parse({
-      tenantId: TENANT, fromAddress: 'news@mail.example.net', fromName: 'Acme', identity: 'mail.example.net', identityVerifiedAt: null,
-      identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null,
-      snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: true, webhookToken: 'example-webhook-token-0001',
-      quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null,
-      footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null,
-    });
+    const settings = sesSettings();
     const save = (fromName: string, stored: { identity: string | null; fromAddress: string | null }) =>
       createTenantSesSettingsRepository(db).upsertIfSesStateMatches?.(TENANT, { ...settings, fromName }, {
         source: 'workspace', sesStateFingerprint: sesStateFingerprintOf('workspace', null, []), requireOrganizationOwnerUserId: 'org-owner', ...stored,
@@ -453,6 +464,64 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
     expect(results).toEqual([{ status: 'changed' }, 'inherited']);
     expect(await database.db.select({ nonce: furgonetkaSlots.webhookNonce, hash: furgonetkaSlots.webhookHash }).from(furgonetkaSlots))
       .toEqual([{ nonce: 'nonce-first', hash: 'first' }]);
+  });
+
+  it('refuses a Furgonetka connection change that waits behind a switch to the organization connection', async () => {
+    await insertConnectedFurgonetkaSlots();
+    const connectCompany = (companyId: number) => createFurgonetkaSettingsStore(db, { nextId: () => 'unused-generation' })
+      .change(TENANT, 'sandbox', (connection) => {
+        connection.companyId = companyId;
+        return ok({ value: companyId });
+      });
+    expect(await connectCompany(43)).toEqual(ok(43));
+
+    const { second, results } = await waitingBehindUncommitted(db, switchFurgonetkaToOrganization, () => connectCompany(44));
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ status: 'changed' }, { ok: false, error: { code: 'conflict' } }]);
+    expect(await database.db.select({ companyId: furgonetkaSlots.companyId }).from(furgonetkaSlots)).toEqual([{ companyId: 43 }]);
+  });
+
+  it('checks a Furgonetka map change against the organization connection when it waits behind the switch to it', async () => {
+    await insertConnectedFurgonetkaSlots();
+    const effectiveConnection = async () => createFurgonetkaSettingsStore(db, { nextId: () => 'unused-generation' })
+      .changeMap?.(TENANT, 'sandbox', (_connection, effective) => ok({ value: effective }));
+    expect(await effectiveConnection()).toMatchObject({ ok: true, value: { source: 'workspace', companyId: 42, generation: 'generation-1' } });
+
+    const { second, results } = await waitingBehindUncommitted(db, switchFurgonetkaToOrganization, effectiveConnection);
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([
+      { status: 'changed' },
+      { ok: true, value: { source: 'organization', organizationId: 'org', companyId: 77, generation: 'org-generation' } },
+    ]);
+  });
+
+  it('refuses a delivery notification for a topic that a sender settings change it waited for replaced', async () => {
+    const settings = sesSettings({ snsTopicArn: 'topic-a' });
+    await createTenantSesSettingsRepository(database.db).upsert(TENANT, settings);
+    const encryptionKey = Buffer.alloc(32, 1).toString('base64');
+    const receive = (messageId: string) => recordVerifiedMarketingSnsEnvelope(
+      { identity: owner, capabilities: capabilitiesForPrincipal('webhook') },
+      { envelope: { type: 'Notification', messageId, topicArn: 'topic-a', timestamp: at, message: '{}', subscribeUrl: null } },
+      {
+        delivery: createMarketingDeliveryTransaction(db, createSecretCrypto(encryptionKey)),
+        hash: createContentHash(), hmac: createEmailHmac(encryptionKey), clock: { nowIso: () => at }, ids: { nextId: () => `receipt-${messageId}` },
+      },
+    );
+    expect(await receive('first')).toMatchObject({ ok: true, value: { snsMessageId: 'first' } });
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      async (tx) => createTenantSesSettingsRepository(tx).upsertIfSesStateMatches?.(TENANT, { ...settings, snsTopicArn: 'topic-b' }, {
+        source: 'workspace', sesStateFingerprint: sesStateFingerprintOf('workspace', null, []), identity: settings.identity, fromAddress: settings.fromAddress,
+      }),
+      () => receive('second'),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ snsTopicArn: 'topic-b' }, { ok: false, error: { code: 'forbidden' } }]);
+    expect(await database.db.select({ messageId: marketingSnsInbox.snsMessageId }).from(marketingSnsInbox)).toEqual([{ messageId: 'first' }]);
   });
 });
 

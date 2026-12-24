@@ -181,7 +181,10 @@ resolves the host and sends the same signed HTTP challenge on
 port 80 as the first verification, without reading the `TXT` record. The latest
 result, reached or not, and its time are stored with the assignment. The check
 never changes the domain's verified state, the assignments or their events.
-Moving `studio` to another domain, or clearing it, discards the result.
+Moving `studio` to another domain, or clearing it, discards the result. A
+result that arrives from a check started before that is discarded too, even if
+the same domain has been assigned again since; the new assignment waits for its
+own check.
 
 - Only a verified domain attached in DNS mode is checked, and only the `studio`
   override: a Studio that inherits `main` is not checked, and neither is a
@@ -191,8 +194,9 @@ Moving `studio` to another domain, or clearing it, discards the result.
   recovery and one success ends it. A challenge that the check itself cut off at
   its time limit stores nothing.
 - One run checks up to 50 hosts in parallel for at most 8 seconds, the least
-  recently checked first. The route's answer counts them as
-  `studioOverrides: { checked, unreachable }`.
+  recently checked first. With more hosts than that they take turns: `N` hosts
+  need `ceil(N / 50)` runs for one check each. The route's answer counts the
+  stored results as `studioOverrides: { checked, unreachable }`.
 - The challenge proves plain HTTP on port 80 only. A host with a broken
   certificate that still answers it counts as reached; use the operator path
   below.
@@ -208,9 +212,11 @@ another domain. Every other host answers `/panel` as before the failure, and
 links in e-mails keep pointing to it. In single-workspace mode the configured
 application address takes the place of the platform subdomain.
 
-A failure shows after at most 15 minutes for the next scheduled check, plus up
+A failure shows after the next check of that host that stores a result, plus up
 to 60 seconds in server processes other than the one that ran it, whose cached
-assignments expire by then. A recovered address takes the same time. The web app
+assignments expire by then. The next check comes within 15 minutes while the
+deployment has at most 50 hosts to check, and within `ceil(N / 50)` times 15
+minutes with `N` of them. A recovered address takes the same time. The web app
 reads the surface map when it starts and shared caches keep it for up to 30
 seconds, so reload an open tab to see the change.
 

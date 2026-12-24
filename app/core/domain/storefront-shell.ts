@@ -27,7 +27,8 @@ export const sameHostAssetPath = (value: string | null | undefined, host: string
   if (value === null || value === undefined) return null;
   const url = parsedUrl(value, `https://${host}`);
   if (url === null || url.host !== host || !['http:', 'https:'].includes(url.protocol)) return null;
-  return `${url.pathname}${url.search}`;
+  const path = `${url.pathname}${url.search}`;
+  return /^\/(?![/\\])/u.test(path) ? path : null;
 };
 
 const webAddress = (value: string | null | undefined): string | null => {

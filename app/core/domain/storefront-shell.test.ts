@@ -20,6 +20,16 @@ describe('storefront shell', () => {
     ['javascript:alert(1)', null],
     ['data:image/png;base64,AAAA', null],
     ['/\\cdn.example.org/a.png', null],
+    [`https://${host}//cdn.example.org/a.png`, null],
+    ['/.//cdn.example.org/a.png', null],
+    ['/%2e//cdn.example.org/a.png', null],
+    ['/logo/..//cdn.example.org/a.png', null],
+    ['/.\\\\cdn.example.org/a.png', null],
+    ['/.\\/cdn.example.org/a.png', null],
+    [`https://${host}/\\cdn.example.org/a.png`, null],
+    [`https://${host}/\t/\n/cdn.example.org/a.png`, null],
+    ['/\t/cdn.example.org/a.png', null],
+    ['/logo//a.png', '/logo//a.png'],
     [null, null],
   ])('keeps only same-host assets: %s', (value, expected) => {
     expect(sameHostAssetPath(value, host)).toBe(expected);

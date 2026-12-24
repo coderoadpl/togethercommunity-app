@@ -17131,6 +17131,22 @@ describe('surface document guard', () => {
       expect(referencedAddresses(html).map(({ value }) => value)).toEqual(expect.arrayContaining(['/brand.css', '/api/public/assets/logo/acme.png', ...linkedAddresses]));
     });
 
+    it('renders no logo or favicon whose path on the request host reads as an address on another origin', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        settings: {
+          ...brandedSettings,
+          logoUrl: `https://${hosts.shop}//cdn.example.org/logo.png`,
+          logoDarkUrl: '/.//cdn.example.org/logo-dark.png',
+          faviconUrl: '/.//cdn.example.org/favicon.ico',
+        },
+      });
+      const html = await (await get(app, hosts.shop, '/')).text();
+
+      expect(html).toContain('<span>Acme</span>');
+      expect(html).not.toContain('cdn.example.org');
+      expect(referencedAddresses(html).filter(({ tag }) => tag !== 'a')).toEqual([{ tag: 'link', name: 'href', value: '/brand.css' }]);
+    });
+
     it('serves the not-found page in the shell with 404 and the storefront policy', async () => {
       for (const path of ['/p/one', '/cart', '/shop/extra']) {
         const response = await pageOf(path);

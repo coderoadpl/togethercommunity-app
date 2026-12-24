@@ -619,14 +619,22 @@ itself, with two exceptions: `PaymentTransactionPort.run` takes the workspace
 payment settlement lock first, and `MarketingDeliveryTransaction.run` locks the
 workspace row with `FOR NO KEY UPDATE` first. `markSent` and `markFailed` read
 the outbox row's tenant with a plain `SELECT` first, which takes no row lock.
-After the tenant lock come the narrower locks: per-address advisory locks (seed
-`815` on the address HMAC, seed `0` on the marketing address, seed `3` on an
-import batch, each set taken in sorted key order), then row locks such as
-`SELECT ... FOR UPDATE` on the member row. Within one tenant every holder other
-than those two starts with the same tenant key, unless it runs inside the
-Stripe webhook delivery described below, so two of these other transactions of
-that tenant run one after the other and cannot wait on each other in opposite
-orders.
+
+The narrower locks that follow have no common order. `pseudonymize` locks the
+member row and then the account row with `SELECT ... FOR UPDATE`, and only
+later the advisory locks of the import batches that hold the address (seed `3`,
+in sorted order of the batch ids), of the marketing address (seed `0`) and of
+the address HMACs (seed `815`, in sorted order), one after the other. A signup
+form transaction likewise locks the form row before the marketing address, and
+a backfill page of e-mail events locks the send or outbox rows before the
+address HMACs. An import that writes suppressions takes its batch lock before
+any row lock.
+
+Within one tenant every holder other than `PaymentTransactionPort.run` and
+`MarketingDeliveryTransaction.run` starts with the same tenant key, unless it
+runs inside the Stripe webhook delivery described below, so two of these other
+transactions of that tenant run one after the other and cannot wait on each
+other in opposite orders.
 
 One transaction takes the same key in shared mode, through
 `shareEmailEventErasureLock`: `BuyerConversationRepository.addNote`, before any

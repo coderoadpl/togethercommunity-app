@@ -206,10 +206,12 @@ storefront pages:
 The path names what the image is, never a file: the server finds the file from
 the product or the branding settings. A product that the public offer does not
 answer, a position outside the gallery, a product of another workspace, an
-identifier no product can have (longer than 200 characters or not storable as
-text), an unknown path, an address that is not an
+identifier the database cannot store as text (one with an encoded NUL or an
+unpaired surrogate), an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
-the storefront not-found page with `404`. When the storage does not answer, the
+the storefront not-found page with `404`. The route sets no length limit for the
+identifier: the Node.js server refuses a request whose request line and headers
+together exceed 16 KB with `431` before any route sees it. When the storage does not answer, the
 response is an error with status `503` that names no storage address. For a
 product image the server reads that one product of the workspace, not the whole
 offer, and applies the rules of the public offer to it.

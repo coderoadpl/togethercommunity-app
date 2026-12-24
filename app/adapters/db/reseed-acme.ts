@@ -1,5 +1,7 @@
 import {
   DEMO_SEED_PASSWORD,
+  configuredPasswordsRequiredOn,
+  parseDeploymentExposure,
   resolveSmokeTenantPasswords,
   targetsProductionData,
 } from '#core/domain/index.js';
@@ -12,10 +14,14 @@ const connectionString =
   process.env['DATABASE_URL'] ??
   'postgres://together:together@localhost:48912/together';
 
+const exposure = parseDeploymentExposure(process.env['DEPLOYMENT_EXPOSURE']);
 const resolved = resolveSmokeTenantPasswords({
-  production: targetsProductionData(
-    reseedMarkers({ ...process.env, DATABASE_URL: connectionString }),
-  ),
+  requiredOn: configuredPasswordsRequiredOn({
+    production: targetsProductionData(
+      reseedMarkers({ ...process.env, DATABASE_URL: connectionString }),
+    ),
+    exposure,
+  }),
   demoPassword: DEMO_SEED_PASSWORD,
   configured: {
     member: process.env['SMOKE_MEMBER_PASSWORD'],
@@ -29,7 +35,7 @@ if (!resolved.ok) {
 
 const summary = await runSmokeTenantReseed(
   createDb('node-postgres', connectionString),
-  { passwords: resolved.passwords, nowIso: () => new Date().toISOString() },
+  { passwords: resolved.passwords, nowIso: () => new Date().toISOString(), exposure },
 );
 
 console.log(`Smoke tenant wiped and reseeded (${summary.tenantId}):`);

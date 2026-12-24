@@ -1,6 +1,7 @@
 import { err, internal, notFound, ok, type AppError, type Result, type SupportedCurrency, type Tenant } from '#core/domain/index.js';
-import { storefrontProductPath, type StorefrontAddress } from '#core/domain/storefront-discovery.js';
+import type { StorefrontAddress } from '#core/domain/storefront-discovery.js';
 import { storefrontSalesLink, storefrontSalesLinkSourceSchema, type StorefrontSalesLink } from '#core/domain/storefront-sales-link.js';
+import { storefrontProductPath } from '#core/domain/surface-path.js';
 
 import { renderPostContent } from '../post-content.js';
 import type { SalesLinkDeps } from '../sales-link-ports.js';

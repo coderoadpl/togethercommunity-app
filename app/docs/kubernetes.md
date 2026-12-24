@@ -469,6 +469,9 @@ Required by the chosen configuration:
 - Paid-order push notifications: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (optional `APNS_BUNDLE_ID`; see [shop](shop.md#paid-order-push-notifications))
 - Enabled OpenID Connect provider: `OIDC_SIGNING_KEYS` (see [notes below](#oidc-signing-keys))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
+- A non-production deployment reachable without an access wall in front of it: `DEPLOYMENT_EXPOSURE=public`
+  and `INTERNAL_ROUTES=unproxied-only` (see the
+  [staging cluster overlay](../../deploy/k8s/overlays/staging/README.md))
 
 The packaged production overlay wires the SES settings. Supply the SMTP
 settings in a separate overlay if using SMTP instead.
@@ -562,6 +565,15 @@ fall back to a shared bucket, which is reported once on stderr. Therefore:
   that rewrites the source address sits in front of it;
 - nothing else can reach port `48730`, so no client can supply the header
   itself.
+
+The staging cluster overlay meets these with the cluster's Traefik as the one proxy.
+Its publication command reads Traefik's effective configuration, observes the
+client address an echo backend receives through each public address, and
+probes the app port from one pod outside the namespace before it publishes
+anything; it does not observe the address the app itself sees. See
+[Client address](../../deploy/k8s/overlays/staging/README.md#client-address)
+and [What a run observes](../../deploy/k8s/overlays/staging/README.md#what-a-run-observes)
+there.
 
 ## Scheduled endpoints
 

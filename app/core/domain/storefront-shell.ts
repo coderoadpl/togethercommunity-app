@@ -1,6 +1,7 @@
 import { DEFAULT_LANGUAGE, type Language } from './language.js';
 import { storefrontImageSource } from './storefront-image.js';
 import { accentColorSchema, type TenantSettings, type TenantSocialLink } from './tenant.js';
+import { parsedUrl, webAddress } from './web-address.js';
 
 export const STOREFRONT_DEFAULT_ACCENT = { light: '#4f46e5', dark: '#a5b4fc' } as const;
 
@@ -15,14 +16,6 @@ export interface StorefrontShell {
   supportUrl: string | null;
   socialLinks: TenantSocialLink[];
 }
-
-const parsedUrl = (value: string, base?: string): URL | null => {
-  try {
-    return new URL(value, base);
-  } catch {
-    return null;
-  }
-};
 
 const hostWithOptionalPort = /^(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?$/u;
 
@@ -40,12 +33,6 @@ export const sameHostAssetPath = (value: string | null | undefined, host: string
   if (url.hostname !== address.hostname || effectivePort(url) !== effectivePort(address)) return null;
   const path = `${url.pathname}${url.search}`;
   return /^\/(?![/\\])/u.test(path) ? path : null;
-};
-
-const webAddress = (value: string | null | undefined): string | null => {
-  if (value === null || value === undefined) return null;
-  const url = parsedUrl(value);
-  return url !== null && ['http:', 'https:'].includes(url.protocol) ? url.toString() : null;
 };
 
 const accentOr = (value: string | null | undefined, fallback: string): string => {

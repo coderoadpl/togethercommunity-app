@@ -626,6 +626,12 @@ it keeps the result only when its origin equals the published origin. A public h
 given a Studio origin, so it can link to no Studio address
 ([Links between surfaces](custom-domains.md#links-between-surfaces)).
 
+The address of an external storefront is workspace data. The server publishes it
+only when it is an `https` origin whose host no other workspace has registered,
+and the web app puts it in a link only after the web-address filter of the
+storefront pages, which accepts `http` and `https` addresses and drops any other
+scheme.
+
 ## Account and delivery boundaries
 
 A signed-in account visiting another platform tenant without a staff grant or
@@ -662,6 +668,23 @@ Caddy proxy overwrites `X-Forwarded-For` and uses `x-forwarded-for`; other
 proxies must overwrite the selected header. Vercel uses the platform-written
 `x-vercel-forwarded-for` header. Missing, malformed, and multi-hop configured
 values are not treated as client addresses and emit one diagnostic per process.
+
+A non-production deployment reachable without an access wall in front of it
+sets `DEPLOYMENT_EXPOSURE=public`. Seeding and the demo reseeds then refuse, the
+platform data reset is not composed, and the smoke-tenant reseed requires
+configured non-demo passwords, deletes the password credential of every seeded
+account that still accepts the shared demo password, ends the sessions of
+seeded accounts and refuses if any seeded account still accepts it. The staging
+publication command refuses to apply its public Ingress unless a read-only
+count in each app pod finds no seeded account accepting the shared demo
+password. Becoming public does not end existing sessions: they end at sign-out
+or revocation, or when seven days pass without a renewal
+(`AUTH_POLICY.sessionExpiresInSeconds` in `adapters/auth/create-auth.ts`), and
+use renews them. The smoke-tenant reseed ends the sessions of seeded accounts at
+once, so the operator runs one before the first publication. With
+`INTERNAL_ROUTES=unproxied-only`, `/api/internal/*` answers 404 to every request
+carrying the configured proxy header, so operator routes stay reachable only
+around the proxy, for example through a port-forward.
 
 Unauthenticated write routes carry their own PostgreSQL fixed-window limiter in
 `rate_limit_buckets`: checkout session creation, sales-link checkout, coupon
@@ -850,14 +873,19 @@ without Checkout answers with for `status=success` and `status=cancelled` carrie
 the same policy.
 No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
-workspace's Checkout origin as a form target. The pages carry no executable script, no
+workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
-carries the request nonce. The storefront responses never set a cookie, also when the
+carries the request nonce. The product page alone carries one inline script, with
+the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
+of its own origin and never executes scripts from the page it loads. The "Buy now"
+form targets the page itself, and the server builds the address of the redirect to
+the Checkout origin from the product and the workspace's own origins, never from an
+address in the request. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
 product titles and page tags included. The one exception is the description on the
 sales-link page, which is the sanitised Markdown the checkout page shows.
 Each output format has one escaping function: `escapeHtml` in
-`apps/server/src/storefront-pages.ts` for markup, and `escapeXmlText` for the
+`apps/server/src/storefront-markup.ts` for markup, and `escapeXmlText` for the
 sitemap and `serializeJsonForScript` for the structured data block, both in
 `core/domain/markup-escape.ts`. The last one writes `<`, `>` and `&` as JSON
 escapes, so a value cannot close the script element; the block has the type
@@ -871,14 +899,17 @@ address and as 80 for an `http:` address. `img-src 'self'` also stops an image
 whose address redirects to another origin. Images held in the workspace's file
 storage are answered from the request host by [`/shop/images/*`](shop.md#stored-images),
 so the policy lists no storage origin. That route takes a product identifier or a
-fixed branding name, never a storage key or an address; it reads only the cover of
+fixed branding name, never a storage key or an address, and for a product page image
+its position in the gallery; it reads only the cover and gallery images of
 a product in the public offer of the request host's workspace and that workspace's
 own logo and favicon, within the 5 MB image limit. It serves raster types
 recognised from the file's bytes, never SVG, with `X-Content-Type-Options: nosniff`
 and the policy `default-src 'none'; frame-ancestors 'none'; sandbox`, so an image
 opened directly cannot run anything. A storage failure answers without the storage
-address or key. The catalogue, the sales-link page and the sitemap use only fields that
-the public offer and public sales-link routes answer for the same workspace;
+address or key. The catalogue, the product page, the sales-link page and the
+sitemap use only fields that the public offer and public sales-link routes answer
+for the same workspace; product descriptions and safety warnings pass the
+server's HTML sanitizer, which keeps no script, style, event handler or image;
 legal, support and social links are kept only with an `http:` or `https:`
 scheme and are rendered as plain links; and the accent colours in
 `/brand.css` pass the same `#rrggbb` validation as the settings, falling back

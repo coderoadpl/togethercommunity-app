@@ -18,7 +18,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 
-import { useHostSurfaces, useSurfaceLink } from '../../host-surfaces.js';
+import { useHostSurfaces, useStorefrontLink, useSurfaceLink } from '../../host-surfaces.js';
 import { TenantGate } from './TenantNotFoundPage.js';
 
 const children = <div>APP</div>;
@@ -45,6 +45,8 @@ const hostSurfaces = (surfaces: SurfaceKey[]) =>
 const SurfacesProbe = () => <div data-testid="host-surfaces">{useHostSurfaces().join(',')}</div>;
 
 const SignInLinkProbe = () => <a href={useSurfaceLink()('/login') ?? undefined}>sign in</a>;
+
+const ShopLinkProbe = () => <a href={useStorefrontLink()({ kind: 'catalogue' }) ?? undefined}>shop</a>;
 
 const deferred = () => {
   let release = (): void => undefined;
@@ -224,6 +226,24 @@ describe('TenantGate', () => {
     server.use(okOffer(), anonymousMe());
     renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/panel">{children}</TenantGate>);
     expect(await screen.findByText('APP')).toBeInTheDocument();
+  });
+
+  it('gives the page the storefront of the published map', async () => {
+    server.use(
+      okOffer(),
+      anonymousMe(),
+      emptyNavigation(),
+      http.get('/api/public/surfaces', () =>
+        HttpResponse.json({ ok: true, data: {
+          surfaces: ['member'],
+          origins: { member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org' },
+          storefront: { mode: 'external', externalOrigin: 'https://store.example.org' },
+        } })),
+    );
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/"><ShopLinkProbe /></TenantGate>);
+
+    expect(await screen.findByRole('link', { name: 'shop' })).toHaveAttribute('href', 'https://store.example.org/');
   });
 
   it('starts the surfaces, the session and the home navigation while the offer is still loading', async () => {

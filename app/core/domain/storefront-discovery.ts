@@ -1,5 +1,6 @@
 import type { PriceInterval } from './commerce.js';
 import type { StorefrontCataloguePrice, StorefrontStockState } from './storefront-catalogue.js';
+import { storefrontProductPath } from './surface-path.js';
 
 export interface StorefrontAddress {
   origin: string;
@@ -31,8 +32,6 @@ export interface StorefrontProductPreview {
 }
 
 const DESCRIPTION_MAX_CHARACTERS = 200;
-
-export const storefrontProductPath = (slug: string): string => `/p/${encodeURIComponent(slug)}`;
 
 export const storefrontSalesLinkPath = (slug: string): string => `/offer/${encodeURIComponent(slug)}`;
 

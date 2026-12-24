@@ -23,7 +23,7 @@ let seededTemplateName: string;
 let closeSeededTemplate: (() => Promise<void>) | undefined;
 
 const runDatabaseScript = (
-  script: 'seed.ts' | 'reseed-acme.ts',
+  script: 'seed.ts' | 'reseed-acme.ts' | 'reseed.ts',
   overrides: Record<string, string> = {},
 ) => spawnSync(tsxBin, [`adapters/db/${script}`], {
   cwd: process.cwd(),
@@ -38,7 +38,7 @@ const runDatabaseScript = (
 });
 
 const runSucceeds = (
-  script: 'seed.ts' | 'reseed-acme.ts',
+  script: 'seed.ts' | 'reseed-acme.ts' | 'reseed.ts',
   overrides: Record<string, string> = {},
 ): void => {
   const result = runDatabaseScript(script, overrides);
@@ -263,4 +263,75 @@ describe('smoke tenant reseed', () => {
     await expect(verifyPassword({ hash: creatorHash, password: CREATOR_PASSWORD })).resolves.toBe(true);
     await expect(verifyPassword({ hash: creatorHash, password: MEMBER_PASSWORD })).resolves.toBe(false);
   }, 180_000);
+
+  describe('on a publicly reachable deployment', () => {
+    const PUBLIC = { DEPLOYMENT_EXPOSURE: 'public' };
+
+    const addSession = async (id: string, email: string): Promise<void> => {
+      await client.query(
+        `INSERT INTO session (id, expires_at, token, created_at, updated_at, user_id)
+         SELECT $1, NOW() + INTERVAL '1 day', $1, NOW(), NOW(), u.id FROM "user" u WHERE u.email = $2`,
+        [id, email],
+      );
+    };
+
+    it.each([
+      ['the full demo seed', 'seed.ts'],
+      ['the demo reseed', 'reseed.ts'],
+    ] as const)('refuses %s', async (_name, script) => {
+      const result = runDatabaseScript(script, PUBLIC);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('DEPLOYMENT_EXPOSURE is public');
+    }, 180_000);
+
+    it('refuses the smoke reseed without configured passwords', async () => {
+      const result = runDatabaseScript('reseed-acme.ts', PUBLIC);
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('SMOKE_MEMBER_PASSWORD is required to seed the smoke tenant on a publicly reachable deployment');
+    }, 180_000);
+
+    it('refuses the shared demo password as a configured password', async () => {
+      const result = runDatabaseScript('reseed-acme.ts', {
+        ...PUBLIC,
+        SMOKE_MEMBER_PASSWORD: MEMBER_PASSWORD,
+        SMOKE_CREATOR_PASSWORD: DEMO_PASSWORD,
+      });
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('SMOKE_CREATOR_PASSWORD must not be the shared demo password');
+    }, 180_000);
+
+    it('leaves no seeded account on the demo password and signs every seeded account out', async () => {
+      await client.query(
+        `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+         VALUES ('user-outsider', 'Outsider', 'outsider@example.com', true, NOW(), NOW())`,
+      );
+      await addSession('session-studio', 'creator@together.dev');
+      await addSession('session-smoke', SMOKE_TENANT_CREATOR_EMAIL);
+      await addSession('session-outsider', 'outsider@example.com');
+
+      runSucceeds('reseed-acme.ts', {
+        ...PUBLIC,
+        SMOKE_MEMBER_PASSWORD: MEMBER_PASSWORD,
+        SMOKE_CREATOR_PASSWORD: CREATOR_PASSWORD,
+      });
+
+      expect(await idsOf(`SELECT id FROM session ORDER BY id`)).toEqual(['session-outsider']);
+      const credentials = await client.query<{ email: string; password: string }>(
+        `SELECT u.email, a.password
+         FROM account a
+         JOIN "user" u ON u.id = a.user_id
+         WHERE a.provider_id = 'credential' AND a.password IS NOT NULL
+           AND (lower(u.email) LIKE '%@together.dev' OR lower(u.email) IN ($1, $2))`,
+        [SMOKE_TENANT_MEMBER_EMAIL, SMOKE_TENANT_CREATOR_EMAIL],
+      );
+      expect(credentials.rows.map(({ email }) => email).sort())
+        .toEqual([SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL].sort());
+      for (const { password } of credentials.rows) {
+        await expect(verifyPassword({ hash: password, password: DEMO_PASSWORD })).resolves.toBe(false);
+      }
+    }, 180_000);
+  });
 });

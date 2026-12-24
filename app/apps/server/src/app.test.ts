@@ -72,6 +72,7 @@ import {
   studentLessonOutputSchema,
   TENANT_HEADER,
   publicOfferOutputSchema,
+  publicPaymentConfigOutputSchema,
 } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
@@ -209,6 +210,7 @@ import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CHECKOUT_RETURN_PARAM, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
 import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
@@ -1315,6 +1317,7 @@ const deps = (input: {
     devEndpoints: { simulatedPayments: false, exposeMagicLinks: false },
     authConfig: { googleEnabled: false },
     authTrustedProxyHeader: null,
+    internalRoutesProxyHeader: null,
   };
   return appDeps;
 };
@@ -7699,7 +7702,7 @@ describe('public route manifest', () => {
       'Login, recovery, and magic-link authentication surface',
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
-      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer covers those pages show, all built from workspace settings and the public offer; social previews remain read-only',
+      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only',
       'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
       'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal',
     ]));
@@ -7742,6 +7745,7 @@ describe('platform data reset route', () => {
         ...environment,
         PLATFORM_OWNER_EMAILS: 'user@acme.test',
         PRODUCTION_DATABASE_FINGERPRINT: undefined,
+        DEPLOYMENT_EXPOSURE: 'private',
       },
       () => {
         const { dataReset, audit } = platformReset();
@@ -13293,6 +13297,39 @@ describe('operator provisioning public-surface regression', () => {
     expect((await app.request(API_PATHS.secretFingerprints)).status).toBe(401);
   });
 
+  it('hides every internal route from a request that came through the proxy when internal routes are unproxied-only', async () => {
+    const warn = vi.fn<(message: string) => void>();
+    const app = buildApp({ ...deps({ logger: { error: () => undefined, warn } }), internalRoutesProxyHeader: 'x-forwarded-for' });
+    const internalRoutes = app.routes.filter((route) => route.method !== 'ALL' && route.path.startsWith('/api/internal/'));
+    expect(internalRoutes.length).toBeGreaterThan(10);
+    for (const route of internalRoutes) {
+      const response = await app.request(route.path.replace(/:[^/]+/gu, 'x').replace(/\*/gu, 'x'), {
+        method: route.method, headers: { 'x-forwarded-for': '203.0.113.7' },
+      });
+      expect(response.status, `${route.method} ${route.path}`).toBe(404);
+    }
+    expect(warn).toHaveBeenCalledWith('Refused POST "/api/internal/reseed-acme": internal routes are not served through the proxy');
+    expect(warn.mock.calls.flat().join('\n')).not.toContain('203.0.113.7');
+    const operator = { [SCHEDULER_OPERATOR_SECRET_HEADER]: 'test-operator-secret' };
+    expect(await app.request(API_PATHS.operatorErasureBackfill, { method: 'POST', body: '{}', headers: operator }))
+      .toHaveProperty('status', 200);
+    expect(await app.request(API_PATHS.health, { headers: { 'x-forwarded-for': '203.0.113.7' } }))
+      .toHaveProperty('status', 200);
+  });
+
+  it('answers the edge publication check on the fingerprint route with 404 before any secret check, and a port-forward with 401', async () => {
+    const app = buildApp({ ...deps(), internalRoutesProxyHeader: 'x-forwarded-for' });
+    const asTheEdgeForwardsAClientThatSentNoHeader = { 'x-forwarded-for': '198.51.100.20' };
+    expect(await app.request(API_PATHS.secretFingerprints, { headers: asTheEdgeForwardsAClientThatSentNoHeader })).toHaveProperty('status', 404);
+    expect(await app.request(API_PATHS.secretFingerprints, {
+      headers: { ...asTheEdgeForwardsAClientThatSentNoHeader, [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
+    })).toHaveProperty('status', 404);
+    expect(await app.request(API_PATHS.secretFingerprints)).toHaveProperty('status', 401);
+    expect(await app.request(API_PATHS.secretFingerprints, {
+      headers: { [SECRET_FINGERPRINT_READ_SECRET_HEADER]: 'test-secret-fingerprint-read-secret' },
+    })).toHaveProperty('status', 200);
+  });
+
   it('answers a wrong read secret on the fingerprint route exactly like a wrong secret on the other operator routes', async () => {
     const app = buildApp(deps());
     const readiness = await app.request(API_PATHS.operatorTenantReadiness.replace(':slug', 'acme'), {
@@ -16765,6 +16802,28 @@ describe('surface document guard', () => {
     policy: policyOf(response),
   });
 
+  it.each<{ name: string; input: Parameters<typeof guardedApp>[0]; storefront: object }>([
+    { name: 'nothing about the storefront while it is switched off', input: { builtinStorefront: 'disabled', storefrontSetting: { mode: 'external', externalOrigin: 'https://store.example.org' } }, storefront: {} },
+    { name: 'the built-in mode', input: { builtinStorefront: 'enabled' }, storefront: { storefront: { mode: 'builtin', externalOrigin: null } } },
+    {
+      name: 'the external mode and its address',
+      input: { builtinStorefront: 'enabled', storefrontSetting: { mode: 'external', externalOrigin: 'https://store.example.org' } },
+      storefront: { storefront: { mode: 'external', externalOrigin: 'https://store.example.org' } },
+    },
+  ])('publishes $name in the public surface map and nothing else new', async ({ input, storefront }) => {
+    const response = await get(guardedApp(input).app, hosts.main, API_PATHS.publicSurfaces);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      data: {
+        surfaces: ['member'],
+        origins: { studio: studioOrigin, member: memberOrigin, storefront: storefrontOrigin, checkout: checkoutOrigin },
+        ...storefront,
+      },
+    });
+  });
+
   type Expected = number | string;
   const everyHost = (expected: Expected): Record<HostKind, Expected> =>
     ({ studio: expected, shop: expected, pay: expected, main: expected, alias: expected, platform: expected });
@@ -17033,7 +17092,7 @@ describe('surface document guard', () => {
 
     expect(answers).toEqual([
       [200, 'catalogue /'],
-      [200, 'storefront /p/one?utm_source=mail'],
+      [200, 'product /p/one?utm_source=mail'],
       [200, 'storefront /cart'],
       [200, 'offer_page /offer/bundle'],
       [302, `${storefrontOrigin}/p/one?utm_source=mail`],
@@ -17359,7 +17418,7 @@ describe('surface document guard', () => {
       ]);
       const offeredAddresses = new Set([
         '/', '/brand.css', '#main', `${storefrontOrigin}/`, tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
-        ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl),
+        ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl), ...products.map(({ slug }) => `/p/${slug}`),
       ]);
       const text = [...html.matchAll(/<(\/?\w+)\b[^>]*>([^<]+)/gu)].flatMap(([, tag, value = '']) => tag === 'style' ? [] : [value]);
 
@@ -17715,6 +17774,154 @@ describe('surface document guard', () => {
         { tag: 'img', name: 'src', value: `/api/public/assets/lesson-cover/${storedFile}` },
         { tag: 'img', name: 'src', value: '/lesson-attachments/private.png' },
       ]);
+    });
+
+    const posterSmallId = '6c1f7b4f-3d52-4e9b-8a28-4f7e3c8d9ba1';
+    const posterLargeId = '7d2a8c5a-4e63-4fac-9b39-5a8f4d9eacb2';
+    const productInput = () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, posterSmallId, 3, 5);
+      stock.track(acme.id, posterLargeId, 0);
+      const files = createObjectStorageFake();
+      const store = (key: string, mark: number) => files.objects.set(key, { bytes: imageBytes(mark), contentType: 'image/png' });
+      store(`image-assets/${acme.id}/product-cover/${storedFile}`, 1);
+      store(`image-assets/${acme.id}/product-image/${storedFile}`, 7);
+      store(`image-assets/t-globex/product-image/${storedFile}`, 8);
+      const gallery = [{ url: `/api/public/assets/product-image/${storedFile}`, alt: 'Side view' }, { url: 'https://cdn.example.org/private.png', alt: 'Elsewhere' }];
+      return {
+        files,
+        stock: stock.repository,
+        settings: shopInput.settings,
+        prices: [oneTimePrice(posterSmallId, 4900), oneTimePrice(posterLargeId, 6900)],
+        products: [
+          offered(posterSmallId, { type: 'physical', slug: 'poster', title: 'Poster', description: '<p>Heavy paper</p>', variantGroup: 'poster', variantLabel: 'Small', coverUrl: storedCover, images: gallery, legacyId: 'private-legacy' }),
+          offered(posterLargeId, { type: 'physical', slug: 'poster-large', title: 'Large poster', variantGroup: 'poster', variantLabel: 'Large', coverUrl: '/large.png' }),
+          ...(['draft', 'links-only', 'foreign'] as const).map((slug) => offered(`${slug}-id`, {
+            slug, images: gallery,
+            ...(slug === 'draft' ? { published: false } : slug === 'links-only' ? { salesChannel: 'sales_links_only' } : { tenantId: 't-globex' }),
+          })),
+        ],
+      } satisfies Parameters<typeof guardedApp>[0];
+    };
+
+    it('renders the product page with one script the unchanged storefront policy allows, no cookie and no third-party address', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const response = await app.request('http://localhost/p/poster', { headers: { host: hosts.shop, cookie: 'better-auth.session_token=session-one' } });
+      const html = await response.text();
+      const nonce = scriptNonce(parseCsp(response));
+      const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
+      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
+      expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
+      expect(html).not.toMatch(/private|cdn\.example/iu);
+      for (const { tag, name, value } of referencedAddresses(html)) {
+        const { origin } = new URL(value, storefrontOrigin);
+        if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
+      }
+    });
+
+    it('shows each variant at its own address with its own price, image and availability', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const small = await (await get(app, hosts.shop, '/p/poster')).text();
+      const large = await (await get(app, hosts.shop, '/p/poster-large')).text();
+
+      expect(small).toContain('data-testid="storefront-product-price">PLN\u00a049</p>');
+      expect(small).toContain(`<img src="/shop/images/products/${posterSmallId}/0"`);
+      expect(small).toContain('<a href="/p/poster-large" data-variant class="sold-out">Large · Sold out</a>');
+      expect(small).toContain('max="3"');
+      expect(large).toContain('data-testid="storefront-product-price">PLN\u00a069</p>');
+      expect(large).toContain('<img src="/large.png"');
+      expect(large).toContain('data-testid="storefront-product-sold-out"');
+      expect(large).not.toMatch(/<(?:form|input|button)\b/u);
+    });
+
+    it.each([
+      ['/p/poster?quantity=1&buy=1', `/checkout/${posterSmallId}`],
+      ['/p/poster?quantity=2&buy=1', HOSTED_CART_PATH],
+    ])('hands %s to a Checkout document with a return address the workspace accepts', async (path, checkoutPath) => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const response = await get(app, hosts.shop, path);
+      const location = new URL(response.headers.get('location') ?? '');
+      const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
+      const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
+
+      expect(response.status).toBe(302);
+      expect(`${location.origin}${location.pathname}`).toBe(`${checkoutOrigin}${checkoutPath}`);
+      expect((await get(app, hosts.pay, `${location.pathname}${location.search}`)).status).toBe(200);
+      expect(resolveHostedCheckoutReturnUrl(location.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/p/poster`);
+    });
+
+    it.each(['/p/unknown', '/p/draft', '/p/links-only', '/p/foreign', `/p/${posterSmallId}`, '/p/poster/extra', '/p/%E0%A4%A'])('answers %s with the not-found page', async (path) => {
+      const response = await get(storefrontApp(storefrontModes[2][1], productInput()).app, hosts.shop, path);
+
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain(storefrontCopyEn.notFoundTitle);
+    });
+
+    it('serves product pages on a host that keeps the member area at /', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: assigned.filter(({ role }) => role !== 'storefront') });
+      const response = await get(app, hosts.main, '/p/poster');
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(`<a href="/shop">${storefrontCopyEn.catalogueLink}</a>`);
+    });
+
+    it('answers a product address without the built-in storefront or a known workspace as a deployment without it', async () => {
+      const reference = guardedApp().app;
+      for (const path of ['/p/poster', '/p/poster?buy=1']) {
+        for (const [name, mode] of storefrontModes.slice(0, 2)) {
+          const { app } = storefrontApp(mode, productInput());
+          for (const kind of hostKinds) expect(await answerOf(await get(app, hosts[kind], path)), `${name} ${kind}`).toEqual(await answerOf(await get(reference, hosts[kind], path)));
+        }
+        const { app } = storefrontApp(storefrontModes[2][1], productInput());
+        const unknown = await answerOf(await get(app, 'unknown.example.org', path));
+        expect(unknown).toEqual(await answerOf(await get(reference, 'unknown.example.org', path)));
+        expect(JSON.stringify(unknown)).not.toContain('storefront-');
+        expect((await get(app, hosts.pay, path)).headers.get('location')).toBe(`${storefrontOrigin}${path}`);
+      }
+    });
+
+    it('answers no storefront document for a workspace named only by the tenant header', async () => {
+      const visit = (app: Hono<AppVars>, host: string, path: string) =>
+        app.request(`http://localhost${path}`, { headers: { host, [TENANT_HEADER]: acme.slug } });
+      const reference = guardedApp({ assignments: [] }).app;
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: [] });
+      for (const path of ['/shop', '/p/poster', '/p/poster?buy=1', '/p/unknown', '/cart', '/brand.css', '/shop/images/products/poster', '/offer/bundle', '/']) {
+        const answer = await answerOf(await visit(app, 'unknown.example.org', path));
+
+        expect(answer, path).toEqual(await answerOf(await visit(reference, 'unknown.example.org', path)));
+        expect((await (await visit(app, 'unknown.example.org', path)).text()), path).not.toContain('storefront-');
+      }
+      for (const host of [hosts.platform, hosts.main]) expect((await visit(app, host, '/p/poster')).status, host).toBe(200);
+    });
+
+    it('answers the product page on a single-tenant address', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: [], singleTenantMode: true });
+      const response = await get(app, 'localhost:48730', '/p/poster');
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('data-storefront-product');
+    });
+
+    it('answers the stored gallery images of an offered product only', async () => {
+      const input = productInput();
+      const { app } = storefrontApp(storefrontModes[2][1], input);
+      const image = async (id: string, position: string) => {
+        const response = await get(app, hosts.shop, `/shop/images/products/${id}/${position}`);
+        return response.status === 200 ? new Uint8Array(await response.arrayBuffer()) : response.status;
+      };
+
+      expect(await image(posterSmallId, '0')).toEqual(imageBytes(1));
+      expect(await image(posterSmallId, '1')).toEqual(imageBytes(7));
+      input.files.calls.length = 0;
+      for (const [id, position] of [[posterSmallId, '2'], [posterSmallId, '3'], [posterSmallId, '-1'], [posterSmallId, '01'], ['draft-id', '0'], ['links-only-id', '0'], ['foreign-id', '0'], ['unknown', '0']] as const) {
+        expect(await image(id, position), `${id} ${position}`).toBe(404);
+      }
+      expect(input.files.calls).toEqual([]);
     });
 
     it('renders the shell in the workspace language', async () => {

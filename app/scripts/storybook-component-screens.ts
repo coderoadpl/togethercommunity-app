@@ -4,6 +4,7 @@ import { en } from '../apps/web/src/i18n/en.js';
 import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
+  ['anon-home-builtin-storefront', 'anon-home-tiles--builtin-storefront'],
   ['oauth-consent', 'sign-in-oauth-provider--consent'],
   ['oauth-error', 'sign-in-oauth-provider--authorization-error'],
   ['sign-in-client-activation', 'sign-in-oauth-provider--activation'],
@@ -26,6 +27,10 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['storefront-catalogue-products-dark-mobile', 'pages-storefrontshell--catalogue-products-dark-mobile'],
   ['storefront-sales-link-light-desktop', 'pages-storefrontshell--sales-link-light-desktop'],
   ['storefront-sales-link-sold-out-dark-mobile', 'pages-storefrontshell--sales-link-sold-out-dark-mobile'],
+  ['storefront-product-light-desktop', 'pages-storefrontshell--product-light-desktop'],
+  ['storefront-product-dark-mobile', 'pages-storefrontshell--product-dark-mobile'],
+  ['storefront-product-sold-out-light-mobile', 'pages-storefrontshell--product-sold-out-light-mobile'],
+  ['storefront-product-sold-out-polish-dark-desktop', 'pages-storefrontshell--product-sold-out-polish-dark-desktop'],
   ['storefront-not-found-light-mobile', 'pages-storefrontshell--not-found-light-mobile'],
   ['storefront-not-found-polish-dark-desktop', 'pages-storefrontshell--not-found-polish-dark-desktop'],
   ['sales-link-editor-light-desktop', 'saleslinks-bundle--editor-light-desktop'],
@@ -226,6 +231,11 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
 });
 
 export const componentScreens: readonly ScreenSpec[] = [
+  { name: 'anon-home-builtin-storefront', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
+    await page.getByTestId('anon-home-feed').waitFor(visible);
+    await page.getByTestId('course-cover-course-js').waitFor(visible);
+    await page.getByTestId('anon-offer-shop').waitFor(visible);
+  }, settled: async (page) => { await page.getByTestId('anon-offer-shop').evaluate((element) => element.scrollIntoView({ block: 'center' })); } },
   { name: 'meta-capi-consent', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => { await page.getByRole('dialog').waitFor(visible); } },
   { name: 'meta-capi-expanded', auth: 'public', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, ready: async (page) => {
     await retapDisclosureOnPhone(page);
@@ -247,6 +257,10 @@ export const componentScreens: readonly ScreenSpec[] = [
   storefrontScreen('storefront-catalogue-products-dark-mobile', 'mobile', 'storefront-catalogue-list'),
   storefrontScreen('storefront-sales-link-light-desktop', 'desktop', 'storefront-sales-link'),
   storefrontScreen('storefront-sales-link-sold-out-dark-mobile', 'mobile', 'storefront-sales-link'),
+  storefrontScreen('storefront-product-light-desktop', 'desktop', 'storefront-product-purchase'),
+  storefrontScreen('storefront-product-dark-mobile', 'mobile', 'storefront-product-purchase'),
+  storefrontScreen('storefront-product-sold-out-light-mobile', 'mobile', 'storefront-product-sold-out'),
+  storefrontScreen('storefront-product-sold-out-polish-dark-desktop', 'desktop', 'storefront-product-sold-out'),
   storefrontScreen('storefront-not-found-light-mobile', 'mobile', 'storefront-not-found'),
   storefrontScreen('storefront-not-found-polish-dark-desktop', 'desktop', 'storefront-not-found'),
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },

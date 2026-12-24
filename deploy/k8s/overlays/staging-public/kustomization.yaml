@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: together
+resources:
+  - ../staging
+  - certificate.yaml
+  - acme-solver-policy.yaml
+replacements:
+  - source:
+      kind: ConfigMap
+      name: together-site-config
+      fieldPath: data.APP_BASE_DOMAIN
+    targets:
+      - select:
+          kind: Certificate
+          name: together-app-tls
+        fieldPaths:
+          - spec.dnsNames.0
+      - select:
+          kind: Certificate
+          name: together-app-tls
+        fieldPaths:
+          - spec.dnsNames.1
+          - spec.dnsNames.2
+        options:
+          delimiter: .
+          index: 1

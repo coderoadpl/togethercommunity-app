@@ -14,6 +14,7 @@ import type { PurchaseSmokeDeps } from '#core/server/usecases/purchase-smoke.js'
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
+import { INTERNAL_ROUTE_PATTERN } from './internal-route-source.js';
 import { purchaseSmokeRoutes } from './purchase-smoke-routes.js';
 import { shopCatalogRoutes } from './shop-catalog-routes.js';
 import { shopOrderRoutes } from './shop-order-routes.js';
@@ -471,6 +472,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     ['/*', 'middleware:telemetry'],
     ['/api/*', 'middleware:shop-key-switch'],
     ['/*', 'middleware:body-limit'],
+    [INTERNAL_ROUTE_PATTERN, 'middleware:unproxied-internal-routes'],
     ['/*', 'middleware:sign-in-timing'],
     ['/*', 'middleware:public-rate-limit'],
     ['/api/*', 'middleware:route-existence'],

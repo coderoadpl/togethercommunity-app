@@ -4,11 +4,11 @@ import { serializeJsonForScript } from './markup-escape.js';
 import {
   storefrontDescription,
   storefrontLinkPreview,
-  storefrontProductPath,
   storefrontProductTags,
   storefrontSalesLinkPath,
   type StorefrontProductPreview,
 } from './storefront-discovery.js';
+import { storefrontProductPath } from './surface-path.js';
 
 const storefront = { origin: 'https://shop.example.net', cataloguePath: '/' } as const;
 const product = (overrides: Partial<StorefrontProductPreview> = {}): StorefrontProductPreview => ({

@@ -564,7 +564,7 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     });
   });
 
-  it('puts every refund state change of a cancelled order on the order change feed with the new state', async () => {
+  it('puts every refund state change of a cancelled order on the order change feed with the new state', async ({ signal }) => {
     const h = harness();
     await track('printed-1', 1);
     const snapshotId = await publicCheckout(h, printedRequest);
@@ -575,7 +575,7 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     const feed = createOrderChangeRepository(database.db);
     const orderRepository = createOrderRepository(database.db);
     const changesAfter = async (after: string | undefined) => {
-      await waitForSettledOrderChanges(database.db, legacyTenant.id);
+      await waitForSettledOrderChanges(signal, database.db, legacyTenant.id);
       const read = await feed.listOrderChanges(legacyTenant.id, { limit: 200, ...(after === undefined ? {} : { after }) });
       if (read.kind !== 'changes') throw new Error('Unexpected feed reset');
       return read.changes;

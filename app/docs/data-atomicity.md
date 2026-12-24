@@ -152,7 +152,11 @@ at all.
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
   a failed enqueue rolls back the whole transition. The buyer e-mail goes to the
-  member address read after the tenant erasure lock.
+  member address read after the tenant erasure lock. If that member is deleted,
+  or the order has none (every stored order has one), it goes to the address
+  passed in. For a deleted member the outbox row is marked redacted as it is
+  queued, and the next claim cancels it without sending, unless the address is
+  the workspace support address.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
   one `order_shipments` row per order with a single `INSERT … ON CONFLICT DO
   NOTHING` or a single conditional `UPDATE` that sets a random
@@ -443,15 +447,17 @@ These transactions take it:
   tenant, order shipment with a buyer address, and refund job writes that
   queue a buyer notice or staff alerts.
 - Campaign sends: `claimRecipient`, `recordPreparation` and `update`.
-- Marketing: delivery transactions, signup form transactions, imports that
-  write suppressions, suppression `record`, `purgeStalePending`, the
-  marketing-consent batches of the consent evidence purge, and the send
-  ownership backfill in apply mode.
+- Marketing: delivery transactions, the operator retry `retryUncertain`, signup
+  form transactions, imports that write suppressions, suppression `record`,
+  `purgeStalePending`, the marketing-consent batches of the consent evidence
+  purge, and the send ownership backfill in apply mode.
 
 Each of these transactions takes the lock before any other lock it takes
-itself, except `PaymentTransactionPort.run`. `markSent` and
-`markFailed` read the outbox row's tenant with a plain `SELECT` first, which takes no row
-lock. After the tenant lock come the narrower locks: per-address advisory
+itself, with three exceptions: `PaymentTransactionPort.run` takes the workspace
+payment settlement lock first, and marketing delivery transactions and
+`MarketingOutboxRepository.retryUncertain` take the workspace row lock first.
+`markSent` and `markFailed` read the outbox row's tenant with a plain `SELECT`
+first, which takes no row lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
 seed `3` on an import batch, each set taken in sorted key order), then row locks
 such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
@@ -479,9 +485,6 @@ those events run in the payment transaction, so every holder of a subscription
 lock already holds the settlement and tenant locks of that workspace. Orders
 recorded elsewhere, such as test checkouts, simulated purchases and
 enrollments, carry no subscription ID and take no subscription lock.
-
-`MarketingOutboxRepository.retryUncertain` also takes another lock before the
-tenant lock: the workspace row, in the same order as marketing delivery.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

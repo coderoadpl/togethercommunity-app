@@ -251,29 +251,37 @@ a rate. The button appears once its script runs, and a link to the cart follows 
 - **Coming back.** Following "Go to checkout" stores the id of that link beside the
   cart, as a marker, in place of an earlier one. `status=paid` empties the cart only when
   `handoff` in the address equals the marker; `status=paid` alone never does. Without a
-  marker, or with the id of a link from another rendering of the cart, the cart stays,
-  and if it holds products the page asks a buyer who has already paid to remove them.
-  `status=pending` keeps the cart and asks the buyer not to pay again. Any other return,
-  a cancelled payment included, keeps it. Every visit to `/cart` removes the marker, so a
-  buyer who opens the cart again during the checkout returns to a cart that is kept.
-  Opening the checkout from the browser's context menu, or with a long press on a
-  phone, stores no marker, so its paid return keeps the cart too, unless the same link
-  was also followed with a click.
+  marker, or with an id other than the marker, the cart stays, and if it holds products
+  the page asks a buyer who has already paid to remove them. `status=pending` keeps the
+  cart and asks the buyer not to pay again. Any other return, a cancelled payment
+  included, keeps it. Every visit to `/cart` removes the marker, so a buyer who opens the
+  cart again during the checkout returns to a cart that is kept, unless they follow the
+  link of that checkout once more after that visit. Opening the checkout from the
+  browser's context menu, or with a long press on a phone, stores no marker, so its paid
+  return keeps the cart too, unless the same link was also followed with a click and the
+  marker still holds its id.
 - **One link opened twice.** Two openings of the same link, for example two middle clicks
-  on one page, share its id. Unless the cart was opened in between, the first paid return
-  of either empties the cart, also while the other checkout is still open, and removes
-  the marker. The later return finds no marker and keeps whatever the cart holds by then.
+  on one page, share its id. Unless the cart was opened or another checkout link was
+  followed in between, the first paid return of either empties the cart, also while the
+  other checkout is still open. A changed quantity renders a new link on the same open
+  page, so following that one counts as another link. The first return removes the marker
+  in every case. The later return finds no marker, or that of another link followed since,
+  and keeps whatever the cart holds by then, unless the same link was followed again
+  after the first return.
 - **When the Storefront moves during the checkout.** The return address is stored with
   the checkout, and its origin is checked again when the paid page reads the session
-  status, against the origins accepted at that moment.
+  status, against the origins accepted at that moment. The cases below are about an order
+  with an amount to pay. The paid page of an order with a zero amount never shows "Back to
+  shop" (see [Free checkout](shop-integration.md#free-checkout)), so that checkout
+  empties no cart.
   - The old origin is still accepted, for example because it is listed or is the Checkout
     origin: the paid page shows "Back to shop". While the old host is still a domain of
     the workspace, its `/cart` redirects to the Storefront. When the host that answers is
     not the one the paid cart is kept on, its cart stays, because it does not hold the
     marker of this link; the paid cart stays in the browser on its own host and is not
     shown while that host does not serve the storefront.
-  - The old origin is no longer accepted: the paid page has no "Back to shop" link, and
-    no cart is emptied.
+  - The old origin is no longer accepted: the paid page has no "Back to shop" link, so
+    this checkout empties no cart.
   - The Storefront origin stays, but the host the buyer shopped on no longer serves the
     storefront: the paid page shows "Back to shop", the `host` parameter is ignored, and
     the carts stay as in the first case.

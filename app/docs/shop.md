@@ -235,16 +235,16 @@ checkout do not use this answer.
   and no new notice appears unless the script lowered the field.
 - A click on "Buy now" while the read of an earlier click is still running is not
   taken, also when the buyer changed the quantity between the two clicks. The buyer goes
-  on with the next click after that read has ended; it reads the offer again and takes
-  the quantity then in the field. The one exception is a newer read that started after
+  on with the next click after that read has ended; it reads the offer again and
+  follows the same rules for the quantity then in the field. The one exception is a newer read that started after
   the earlier click, because of a variant change or a return from the browser history:
   the next click then starts a read of its own, and the earlier one leads nowhere.
 - A price change alone corrects the price and does not stop "Buy now"; the
   checkout shows the current price before payment.
 - When a read finds a product back in stock and the page has no form, or finds that more
   than one piece can be bought and the page has no quantity field, the script loads
-  another copy of the page to show its product section. It uses that copy only when no newer read has
-  started since. A page without a form takes any copy that has one, also one without the
+  another copy of the page to show its product section. It uses that copy only when no
+  newer read has started since. A page without a form takes any copy that has one, also one without the
   quantity field; a page with a form takes only a copy that has the field.
 - A shared cache can hand back an older copy for up to 30 seconds after the stock
   changed. When that copy lacks what is needed, or cannot be loaded, the page stays as it

@@ -45,7 +45,7 @@ surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
 
 | Route | Who |
 | --- | --- |
-| `GET /api/tenant/surfaces` | Owner and administrators: each role's host and each surface's origin. |
+| `GET /api/tenant/surfaces` | Owner and administrators: each role's host, each surface's origin and, while the Studio override is unreachable, its address as `unreachableStudioOrigin`. |
 | `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
 | `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
 
@@ -258,19 +258,19 @@ surface:
 A host with a surface override serves its assigned surfaces; the main domain,
 an alias and the platform subdomain serve every surface without an override.
 While [the Studio override is unreachable](#recover-studio-when-its-address-breaks),
-the platform subdomain lists `studio` as well, and only its answer carries
-`unreachableStudioOrigin`, the failing address that Studio's banner names;
-`origins.studio` is the assigned address. Anonymous visitors of the platform
-subdomain therefore see the failing address, also when Studio and the Member
-area both have their own domains and the map leaves the Studio address out while
-it is reachable.
+the platform subdomain lists `studio` as well, which tells the web app to keep
+sign-in and `/panel` on that host. Its `origins` stay as they are while Studio is
+reachable: when Studio and the Member area each have their own domain, they leave
+the Studio address out during the failure too. The answer has no field for the
+failing address; Studio's banner and the Surfaces card read it from the surface
+assignments.
 Once each of the four surfaces has its own domain, those hosts serve no surface
 and the answer lists none (`"surfaces": []`).
 A request resolved through the tenant header or in single-tenant mode is
 answered as the platform address. Origins follow the resolution order override,
 main domain, platform address. When a host the surface state knows serves no
-account surface, the answer leaves out the Studio origin, so a public shop
-address never names the Studio address. A host that resolves to the workspace
+account surface apart from a Studio recovery, the answer leaves out the Studio
+origin, so a public shop address never names the Studio address. A host that resolves to the workspace
 but is not yet in the cached surface state, such as a domain verified or
 assigned in another process, is answered as a host serving every surface,
 Studio origin included, as the document guard serves the page there. That lasts

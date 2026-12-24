@@ -132,11 +132,11 @@ the Studio override host failed, the platform subdomain
 instead of redirecting, or instead of the `404` it answers as a public host when
 the Member area has its own domain too; sign-in, sessions and capabilities there are the ones the
 platform subdomain always has, no other host changes what it serves, and the
-check never changes a domain's verified state. During such a failure the failing
-Studio address is visible to anonymous visitors of the platform subdomain,
-because its surface map names it. When the Member area has its own domain too,
-the map of that host does not name the Studio address while Studio is reachable;
-otherwise its `origins` always list it. These
+check never changes a domain's verified state. During such a failure the anonymous
+surface map of the platform subdomain lists `studio` among its surfaces, but
+still leaves the Studio address out if it does so while Studio is reachable.
+Studio reads the failing address from the surface assignments,
+`GET /api/tenant/surfaces`, which require `tenant:domain:read`. These
 redirects and `404` answers carry `Cache-Control: no-store`. API routes are
 outside this rule.
 

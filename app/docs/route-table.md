@@ -86,7 +86,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /u/:token` | public | — | mutating | Unsubscribe preference changes |
 | `POST /u/:token/confirm` | public | — | mutating | Unsubscribe preference changes |
 | `POST /u/:token/all` | public | — | mutating | Unsubscribe preference changes |
-| `POST /u/:token/preferences` | public | — | mutating | Unsubscribe preference changes |
+| `POST /u/:token/preferences` | public | — | mutating | Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400 |
 | `GET /u/:token` | public | — | read | Unsubscribe preference page |
 | `GET /marketing/confirm/:token` | public | — | read | Double opt-in confirmation page |
 | `POST /marketing/confirm/:token` | public | — | mutating | Double opt-in confirmation |
@@ -705,4 +705,4 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/messages/report` | authenticated | account | mutating | messages report |
 | `GET /api/messages/:conversationId` | authenticated | account | read | messages thread |
 | `GET /api/notifications/stream` | authenticated | account | read | notifications stream |
-| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only |
+| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, with an entity tag (304 when unchanged) and a request limit per client address, all built from workspace settings and the public offer; social previews remain read-only |

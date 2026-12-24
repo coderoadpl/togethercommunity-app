@@ -719,6 +719,7 @@ describe('marketing management use-cases', () => {
         capturedExpectations.push(expected);
         return null;
       },
+      updateQuotaIfSesStateMatches: (tenantId, quota, expected) => settings.updateQuotaIfSesStateMatches(tenantId, quota, expected),
     };
     const pool = {
       usage: async () => ({ sent: 0, reserved: 0 }),

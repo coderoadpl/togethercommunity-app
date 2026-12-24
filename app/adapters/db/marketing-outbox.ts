@@ -6,6 +6,7 @@ import type { MarketingOutboxRepository, MarketingUncertainScope, MarketingUncer
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { nextRunNumber } from './marketing-repositories.js';
 import { campaignSends, campaigns, emailEvents, marketingOutbox, marketingSnsInbox, tenants } from './schema.js';
 
 const iso = (value: string | null): string | null => value === null ? null : new Date(value).toISOString();
@@ -126,6 +127,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     return rows.length;
   }),
   expireUncertain: async (tenantId, input) => db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
     const due = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).where(and(
       eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'uncertain'),
       sql`coalesce(${marketingOutbox.uncertainAt}, ${marketingOutbox.updatedAt}) <= ${input.cutoff}`,
@@ -146,7 +148,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       meta: { error: 'acceptance_unconfirmed', resolution: 'expired' }, occurredAt: input.now, createdAt: input.now,
     })));
     return closed.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
   listTenantIds: async (input) => (await db.select({ tenantId: marketingOutbox.tenantId }).from(marketingOutbox)
     .groupBy(marketingOutbox.tenantId).having(input?.uncertainBefore === undefined
       ? sql`bool_or(${marketingOutbox.status} IN ('pending', 'retry', 'dispatching'))`
@@ -231,6 +233,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       failed: sql`greatest(${campaigns.failed} - ${reopened}, 0)`,
       status: sql`case when ${campaigns.status} = 'finished' then 'running' else ${campaigns.status} end`,
       finishedAt: sql`case when ${campaigns.status} = 'finished' then null else ${campaigns.finishedAt} end`,
+      runNumber: sql`case when ${campaigns.status} = 'finished' then ${nextRunNumber} else ${campaigns.runNumber} end`,
     }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId)));
     await insertEvents(tx, retried.map((row) => ({
       id: `${row.id}:operator-retry:${String(row.claimVersion)}`, tenantId, mailKind: 'marketing', refId: row.campaignSendId, type: 'retried',

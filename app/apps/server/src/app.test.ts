@@ -7669,7 +7669,7 @@ describe('public route manifest', () => {
       'Login, recovery, and magic-link authentication surface',
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
-      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; social previews remain read-only',
+      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page) and the /brand.css stylesheet, both built from workspace settings, the catalogue also from the public offer; social previews remain read-only',
       'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
       'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal',
     ]));
@@ -17279,7 +17279,7 @@ describe('surface document guard', () => {
       const catalogue = await (await get(app, hosts.shop, '/')).text();
 
       expect(html).toContain('<html lang="pl">');
-      expect(html).toContain('Nie znaleziono strony');
+      expect(html).toContain(storefrontCopyPl.notFoundTitle);
       expect(catalogue).toContain('<html lang="pl">');
       expect(catalogue).toContain(storefrontCopyPl.stockAvailable);
     });

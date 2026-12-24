@@ -939,7 +939,7 @@ export const createTenantSesSettingsRepository = (db: Db): TenantSesSettingsRepo
       : await tx.update(tenantSesSettings).set(parsed)
         .where(eq(tenantSesSettings.tenantId, tenantId)).returning();
     return row === undefined ? null : parseSesSettings(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createSnsWebhookDeliveryRepository = (db: Db): SnsWebhookDeliveryRepository => ({

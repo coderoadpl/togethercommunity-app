@@ -5,8 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   capabilitiesForPrincipal,
+  ok,
   orderSchema,
   shopManagementCapabilities,
+  tenantSesSettingsSchema,
   type Identity,
   type UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
@@ -17,11 +19,26 @@ import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
 import type { Db } from './client.js';
+import { createFurgonetkaTrackingRepository } from './furgonetka-tracking.js';
+import { createTenantSesSettingsRepository, sesStateFingerprintOf } from './marketing-repositories.js';
 import { createSpaceRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import * as schema from './schema.js';
-import { members, orders, orderVatDecisions, products, tenants, user } from './schema.js';
+import {
+  furgonetkaSlots,
+  members,
+  orders,
+  orderVatDecisions,
+  organizationFurgonetkaSlots,
+  organizationMembers,
+  organizations,
+  organizationSecrets,
+  products,
+  tenants,
+  user,
+} from './schema.js';
 import { createStudioReachabilityRepository, createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import { createTestDatabase } from './test-database-name.js';
+import { createWorkspaceFurgonetkaSourceRepository } from './workspace-furgonetka-source.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -329,6 +346,116 @@ describe.each(['read committed', 'repeatable read'])('concurrent domain and Stud
   });
 });
 
+describe.each(['read committed', 'repeatable read'])('concurrent SES settings and Furgonetka webhook operations with %s as the session default', (isolation) => {
+  const at = '2026-11-01T09:00:00.000Z';
+  const binding = { slot: 'sandbox' as const, companyId: 42, generation: 'generation-1' };
+  let pool: pg.Pool;
+  let db: Db;
+
+  beforeAll(() => {
+    pool = new pg.Pool({
+      connectionString: database.url,
+      options: `-c default_transaction_isolation=${isolation.replace(' ', '\\ ')}`,
+    });
+    db = drizzle(pool, { schema });
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  beforeEach(async () => {
+    await database.db.delete(organizations);
+    await database.db.insert(organizations).values({ id: 'org', slug: 'holding', name: 'Holding', createdAt: at, updatedAt: at });
+    await database.db.insert(user).values({ id: 'org-owner', email: 'org-owner@example.org', name: 'Owner' }).onConflictDoNothing();
+    await database.db.insert(organizationMembers).values({
+      id: 'org-member', organizationId: 'org', userId: 'org-owner', role: 'owner', createdAt: at, createdByUserId: 'org-owner',
+    });
+    await database.db.update(tenants).set({ organizationId: 'org' }).where(eq(tenants.id, TENANT));
+  });
+
+  const insertConnectedFurgonetkaSlots = async () => {
+    const grant = { ciphertext: JSON.stringify({ accessToken: 'access', refreshToken: 'refresh' }), iv: 'iv', authTag: 'tag' };
+    await database.db.insert(furgonetkaSlots).values({ tenantId: TENANT, ...binding, grant });
+    await database.db.insert(organizationFurgonetkaSlots).values({
+      organizationId: 'org', slot: 'sandbox', companyId: 77, generation: 'org-generation', grant,
+      defaults: {
+        sender: { name: 'Warehouse', email: 'dispatch@example.org', phone: '+48500000000', street: 'Example Road 1', city: 'Example City', postcode: '00-001' },
+        sendingPoints: {}, parcel: { lengthCm: 20, widthCm: 15, heightCm: 10, weightKg: 1 }, labelMode: 'printed', printFormat: 'pdf_a6',
+      },
+    });
+    await database.db.insert(organizationSecrets).values((['clientId', 'clientSecret'] as const).map((field) => ({
+      id: `org-${field}`, organizationId: 'org', key: `furgonetka.sandbox.${field}` as const, ciphertext: field, iv: 'iv', authTag: 'tag', maskedPreview: '***', updatedAt: at,
+    })));
+  };
+
+  const switchFurgonetkaToOrganization = (target: Db) => {
+    const audit = { actorUserId: 'org-owner', actorEmail: 'org-owner@example.org', at, kind: 'config_source.changed' as const };
+    return createWorkspaceFurgonetkaSourceRepository(target, { decrypt: ({ ciphertext }) => ok(ciphertext) }, { nowIso: () => at }).change(TENANT, {
+      organizationId: 'org',
+      source: 'organization',
+      actor: { side: 'organization', userId: 'org-owner' },
+      organizationAudit: { ...audit, id: 'organization-audit', actorKeyId: null, subjectTenantId: TENANT, subjectUserId: null },
+      tenantAudit: { ...audit, id: `tenant-audit-${isolation}`, subjectMemberId: null },
+    });
+  };
+
+  it('refuses a sender that waits while the workspace removes the domain that covers it', async () => {
+    await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
+      id: 'd-mail', tenantId: TENANT, domain: 'mail.example.net', verified: true, providerVerified: true, verifiedAt: at, createdAt: at,
+    }));
+    const settings = tenantSesSettingsSchema.parse({
+      tenantId: TENANT, fromAddress: 'news@mail.example.net', fromName: 'Acme', identity: 'mail.example.net', identityVerifiedAt: null,
+      identityCheckedAt: null, identityCheckError: null, configurationSet: null, snsTopicArn: null, snsSubscriptionEndpoint: null,
+      snsSubscriptionConfirmedAt: null, trackingEnabled: false, autoPauseOnCritical: true, webhookToken: 'example-webhook-token-0001',
+      quotaRatePerSec: 0, quotaDaily: 0, quotaSentLast24Hours: 0, quotaRefreshedAt: null, inSandbox: true, webhookVerifiedAt: null,
+      footerLegalName: '', footerAddress: '', broadcastsEnabled: false, reputationAlertStatus: null, reputationAlertedAt: null,
+    });
+    const save = (fromName: string, stored: { identity: string | null; fromAddress: string | null }) =>
+      createTenantSesSettingsRepository(db).upsertIfSesStateMatches?.(TENANT, { ...settings, fromName }, {
+        source: 'workspace', sesStateFingerprint: sesStateFingerprintOf('workspace', null, []), requireOrganizationOwnerUserId: 'org-owner', ...stored,
+      });
+    expect(await save('Acme', { identity: null, fromAddress: null })).toMatchObject({ fromName: 'Acme' });
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      (tx) => createTenantDomainRepository(tx).remove(TENANT, 'd-mail', { id: 'removed-mail', actorUserId: null, at }),
+      async () => save('Renamed', settings),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([true, null]);
+    expect(await createTenantSesSettingsRepository(database.db).findByTenant(TENANT)).toMatchObject({ fromName: 'Acme' });
+  });
+
+  it('reads the Furgonetka webhook as inherited when the read waits behind a switch to the organization connection', async () => {
+    await insertConnectedFurgonetkaSlots();
+    expect(await createFurgonetkaTrackingRepository(db).readWebhook(TENANT, 'sandbox')).toMatchObject(binding);
+
+    const { second, results } = await waitingBehindUncommitted(
+      db,
+      switchFurgonetkaToOrganization,
+      () => createFurgonetkaTrackingRepository(db).readWebhook(TENANT, 'sandbox'),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([{ status: 'changed' }, 'inherited']);
+  });
+
+  it('keeps the workspace Furgonetka webhook when a rotation waits behind a switch to the organization connection', async () => {
+    await insertConnectedFurgonetkaSlots();
+    const rotate = (hash: string) => createFurgonetkaTrackingRepository(db).rotateWebhook(TENANT, binding, `nonce-${hash}`, hash);
+    expect(await rotate('first')).toBe('rotated');
+
+    const { second, results } = await waitingBehindUncommitted(db, switchFurgonetkaToOrganization, () => rotate('second'));
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([{ status: 'changed' }, 'inherited']);
+    expect(await database.db.select({ nonce: furgonetkaSlots.webhookNonce, hash: furgonetkaSlots.webhookHash }).from(furgonetkaSlots))
+      .toEqual([{ nonce: 'nonce-first', hash: 'first' }]);
+  });
+});
+
 describe('settings writes on a pool of one connection', () => {
   let pool: pg.Pool;
   let db: Db;
@@ -358,6 +485,22 @@ describe('settings writes on a pool of one connection', () => {
     expect(await updateTenantSettings(ownerSession, { defaultHomeSpaceId: 'space-missing' }, singleConnectionDeps()))
       .toMatchObject({ ok: false, error: { code: 'validation' } });
     expect((await storedSettings()).defaultHomeSpaceId).toBe('space-open');
+  });
+
+  it('checks the storefront assignment on the connection that holds the workspace row lock', async () => {
+    const at = '2026-11-01T09:00:00.000Z';
+    expect(await updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, singleConnectionDeps()))
+      .toMatchObject({ ok: true, value: { storefront: { mode: 'external' } } });
+    expect(await updateTenantSettings(ownerSession, { storefront: { mode: 'builtin' } }, singleConnectionDeps())).toMatchObject({ ok: true });
+    await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
+      id: 'd-shop', tenantId: TENANT, domain: 'shop.example.net', verified: true, providerVerified: true, verifiedAt: at, createdAt: at,
+    }));
+    expect(await createSurfaceAssignmentRepository(database.db).assign(TENANT, 'storefront', 'd-shop', { id: 'assign-shop', actorUserId: null, at }))
+      .toMatchObject({ ok: true });
+
+    expect(await updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, singleConnectionDeps()))
+      .toMatchObject({ ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+    expect((await storedSettings()).storefront).toMatchObject({ mode: 'builtin' });
   });
 
   it('checks the binding period of taxation at destination on the connection that holds the workspace row lock', async () => {

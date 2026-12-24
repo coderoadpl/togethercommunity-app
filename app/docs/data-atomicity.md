@@ -187,6 +187,10 @@ at all.
   matched package it commits the refresh schedule and any new notification
   history row together. Duplicate notifications do not duplicate history;
   a callback without a package id can only schedule a bounded batch.
+  `FurgonetkaTrackingRepository.readWebhook` and
+  `FurgonetkaTrackingRepository.rotateWebhook` lock the workspace row with
+  `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, so a switch of the
+  Furgonetka configuration source they waited for is visible to them.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -227,6 +231,13 @@ at all.
   `CampaignSendRepository.claimRecipient`, `CampaignSendRepository.update`,
   `SuppressionRepository.record`, and `UnsubscribeTokenRepository.consume`
   keep projections and audit events consistent.
+- Marketing sender settings: `TenantSesSettingsRepository.upsertIfSesStateMatches`
+  locks the workspace row with `FOR NO KEY UPDATE` at an explicit
+  `READ COMMITTED`, compares the stored sender and credentials state with the
+  expected one and writes the settings in the same transaction. A write that
+  requires an organization owner locks the organization row first and also
+  checks the ownership, the verified custom domains and the senders of sibling
+  workspaces.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

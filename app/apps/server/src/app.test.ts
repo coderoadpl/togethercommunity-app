@@ -16756,6 +16756,28 @@ describe('surface document guard', () => {
     policy: policyOf(response),
   });
 
+  it.each<{ name: string; input: Parameters<typeof guardedApp>[0]; storefront: object }>([
+    { name: 'nothing about the storefront while it is switched off', input: { builtinStorefront: 'disabled', storefrontSetting: { mode: 'external', externalOrigin: 'https://store.example.org' } }, storefront: {} },
+    { name: 'the built-in mode', input: { builtinStorefront: 'enabled' }, storefront: { storefront: { mode: 'builtin', externalOrigin: null } } },
+    {
+      name: 'the external mode and its address',
+      input: { builtinStorefront: 'enabled', storefrontSetting: { mode: 'external', externalOrigin: 'https://store.example.org' } },
+      storefront: { storefront: { mode: 'external', externalOrigin: 'https://store.example.org' } },
+    },
+  ])('publishes $name in the public surface map and nothing else new', async ({ input, storefront }) => {
+    const response = await get(guardedApp(input).app, hosts.main, API_PATHS.publicSurfaces);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      data: {
+        surfaces: ['member'],
+        origins: { studio: studioOrigin, member: memberOrigin, storefront: storefrontOrigin, checkout: checkoutOrigin },
+        ...storefront,
+      },
+    });
+  });
+
   type Expected = number | string;
   const everyHost = (expected: Expected): Record<HostKind, Expected> =>
     ({ studio: expected, shop: expected, pay: expected, main: expected, alias: expected, platform: expected });

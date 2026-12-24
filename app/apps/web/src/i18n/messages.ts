@@ -3450,6 +3450,7 @@ export interface Messages {
     spacesSection: string;
     offersSection: string;
     offerBuyCta: string;
+    shopLink: string;
     guestHeading: string;
     readOnlyBanner: string;
     emptyFeed: string;

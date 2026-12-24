@@ -4110,6 +4110,7 @@ export const pl: Messages = {
     spacesSection: 'Przestrzenie',
     offersSection: 'Oferta',
     offerBuyCta: 'Kup teraz',
+    shopLink: 'Sklep',
     guestHeading: 'Dla gości',
     readOnlyBanner:
       'Przeglądasz jako gość — możesz czytać. Pisanie i reakcje są dla uczestników społeczności.',

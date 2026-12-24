@@ -142,7 +142,10 @@ cached for up to 60 seconds after an assignment changes.
 When the setting was introduced, every workspace that listed return origins
 was set to `external` without an address; every other workspace starts on
 `builtin`. `builtin` serves the [built-in storefront](shop.md#built-in-storefront)
-only while the deployment sets `BUILTIN_STOREFRONT=enabled`.
+only while the deployment sets `BUILTIN_STOREFRONT=enabled`. While it does, the
+mode and the external address also decide where the offer section of the
+anonymous home [links](shop.md#links-from-the-anonymous-home), and both are
+public in the [surface map](custom-domains.md#surface-map-of-a-host).
 
 The owner edits it in **Studio → Settings → Addresses → Storefront** (the
 `#storefront` link opens it), through

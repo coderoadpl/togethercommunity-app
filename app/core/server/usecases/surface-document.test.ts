@@ -106,7 +106,11 @@ describe('Studio and Member each on their own domain', () => {
     const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([studio, member]), new Map([[tenant.id, assignments]]));
     return {
       panel: await answerSurfaceDocument(platform, '/panel', { ...withoutStorefront, surfaceOrigins }),
-      map: await getPublicSurfaceMap(platform, surfaceOrigins),
+      map: await getPublicSurfaceMap(platform, surfaceOrigins, {
+        builtinStorefront: 'disabled',
+        tenants: { findSettings: async () => null },
+        tenantDomains: { findAnyByDomain: async () => null },
+      }),
     };
   };
 

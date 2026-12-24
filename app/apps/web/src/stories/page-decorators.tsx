@@ -20,7 +20,7 @@ import { ToastProvider } from '../components/ui/Toast.js';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher.js';
 import { TenantGate } from '../features/tenant-not-found/TenantNotFoundPage.js';
 import { RouteNotFound } from '../features/tenant-not-found/RouteNotFound.js';
-import { EVERY_SURFACE, hostSurfacesSchema, servedRoutes, type HostSurfaces } from '../host-surfaces.js';
+import { EVERY_SURFACE, hostSurfacesSchema, servedRoutes, type HostStorefront, type HostSurfaces } from '../host-surfaces.js';
 import { AppChromeProvider } from '../components/ui/app-chrome.js';
 import { LanguageProvider } from '../i18n/index.js';
 import { NotificationsTransportProvider } from '../notifications-transport.js';
@@ -47,16 +47,16 @@ const PageRoot = () => <><LanguageSwitcher /><Outlet /></>;
 
 const PanelDashboard = () => { const { tenant, email } = usePanelContext(); const scope = `${tenant.id}:${email}`; return <DashboardPanel setup={<TenantSetupChecklist key={scope} />} gettingStarted={<OnboardingChecklist key={scope} />} />; };
 
-const pageParameters = z.object({ fixture: fixtureSchema, locale: z.enum(['pl', 'en']).default('en'), colorScheme: z.enum(['light', 'dark', 'auto']).default('auto'), preloadFonts: z.boolean().optional(), surfaces: hostSurfacesSchema.optional() });
+const pageParameters = z.object({ fixture: fixtureSchema, locale: z.enum(['pl', 'en']).default('en'), colorScheme: z.enum(['light', 'dark', 'auto']).default('auto'), preloadFonts: z.boolean().optional(), surfaces: hostSurfacesSchema.optional(), storefront: publicSurfacesOutputSchema.shape.storefront });
 const surfacesCall = fixtureKey('publicSurfaces', []);
-const servingFixture = (fixture: Fixture, surfaces: HostSurfaces | undefined): Fixture => {
-  if (surfaces === undefined) return fixture;
+const servingFixture = (fixture: Fixture, surfaces: HostSurfaces | undefined, storefront: HostStorefront): Fixture => {
+  if (surfaces === undefined && storefront === undefined) return fixture;
   const recorded = z.object({ ok: z.literal(true), value: publicSurfacesOutputSchema }).parse(fixture.calls[surfacesCall]);
-  return { ...fixture, calls: { ...fixture.calls, [surfacesCall]: { ...recorded, value: { ...recorded.value, surfaces } } } };
+  return { ...fixture, calls: { ...fixture.calls, [surfacesCall]: { ...recorded, value: { ...recorded.value, surfaces: surfaces ?? recorded.value.surfaces, storefront } } } };
 };
 const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> }) => {
   const [state] = useState(() => {
-    const fixture = selectFixture(servingFixture(parameters.fixture, parameters.surfaces));
+    const fixture = selectFixture(servingFixture(parameters.fixture, parameters.surfaces, parameters.storefront));
     const location = new URL(window.location.href);
     const routeLocation = new URL(fixture.route, location.origin);
     for (const key of ['token', 'error', 'status', 'purchase_kind', 'code', 'lines']) {

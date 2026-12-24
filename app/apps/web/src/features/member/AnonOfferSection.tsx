@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react';
-import { Box, Button, Typography } from '@mui/material';
+import { Box, Button, Link as MuiLink, Typography } from '@mui/material';
 import { Link } from '@tanstack/react-router';
 
 import type { PublicOfferOutput } from '#core/contract/index.js';
@@ -7,7 +7,7 @@ import type { PublicOfferOutput } from '#core/contract/index.js';
 import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
 import { useCheckoutLink } from './checkout-link.js';
-import { useSurfaceLink } from '../../host-surfaces.js';
+import { useStorefrontLink, useSurfaceLink } from '../../host-surfaces.js';
 import { formatOfferPriceTerms, formatPrice, type OfferPriceTerms } from '../../lib/format.js';
 import { htmlToPlainText, markdownToPlainText, plainTextExcerpt } from './plain-text.js';
 import { CourseCardRoot, DataValue, EmberCtaLink } from '../../theme.js';
@@ -93,6 +93,39 @@ const OfferCard = ({
   );
 };
 
+const StorefrontCta = ({ headingId, href, testId }: { headingId: string; href: string; testId: string }) => {
+  const t = useTranslations();
+  return (
+    <EmberCtaLink
+      id={`${headingId}-cta`}
+      aria-labelledby={`${headingId}-cta ${headingId}`}
+      component="a"
+      href={href}
+      variant="contained"
+      size="small"
+      data-testid={testId}
+    >
+      {t.anon.salesCta}
+    </EmberCtaLink>
+  );
+};
+
+const SoldOutLabel = ({ headingId, productId }: { headingId: string; productId: string }) => {
+  const t = useTranslations();
+  return (
+    <Button
+      id={`${headingId}-sold-out`}
+      aria-labelledby={`${headingId}-sold-out ${headingId}`}
+      variant="outlined"
+      size="small"
+      disabled
+      data-testid={`offer-product-sold-out-${productId}`}
+    >
+      {t.checkout.soldOut}
+    </Button>
+  );
+};
+
 const ProductOfferCard = ({ product }: { product: OfferProduct }) => {
   const t = useTranslations();
   const formatTerms = useOfferPriceFormatter();
@@ -100,6 +133,7 @@ const ProductOfferCard = ({ product }: { product: OfferProduct }) => {
   const free = prices.every((price) => price.amountCents === 0);
   const soldOut = offerProductSoldOut(product);
   const checkout = useCheckoutLink()(product.id);
+  const productPage = useStorefrontLink()({ kind: 'product', slug: product.slug });
   return (
     <OfferCard
       testId={`offer-product-${product.id}`}
@@ -109,17 +143,13 @@ const ProductOfferCard = ({ product }: { product: OfferProduct }) => {
       ) : null}
       description={plainTextExcerpt(htmlToPlainText(product.description))}
       price={prices.map(formatTerms).join(' · ')}
-      renderAction={(headingId) => soldOut ? (
-        <Button
-          id={`${headingId}-cta`}
-          aria-labelledby={`${headingId}-cta ${headingId}`}
-          variant="outlined"
-          size="small"
-          disabled
-          data-testid={`offer-product-sold-out-${product.id}`}
-        >
-          {t.checkout.soldOut}
-        </Button>
+      renderAction={(headingId) => productPage !== null ? (
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
+          <StorefrontCta headingId={headingId} href={productPage} testId={`offer-product-cta-${product.id}`} />
+          {soldOut ? <SoldOutLabel headingId={headingId} productId={product.id} /> : null}
+        </Box>
+      ) : soldOut ? (
+        <SoldOutLabel headingId={headingId} productId={product.id} />
       ) : checkout === null ? null : (
         <EmberCtaLink
           id={`${headingId}-cta`}
@@ -142,13 +172,16 @@ const SalesLinkOfferCard = ({ salesLink }: { salesLink: OfferSalesLink }) => {
   const { language } = useLanguage();
   const offerPath = `/offer/${encodeURIComponent(salesLink.slug)}`;
   const offer = useSurfaceLink()(offerPath) ?? offerPath;
+  const storefront = useStorefrontLink()({ kind: 'bundle' });
   return (
     <OfferCard
       testId={`offer-sales-link-${salesLink.id}`}
       heading={salesLink.heading}
       description={plainTextExcerpt(markdownToPlainText(salesLink.description))}
       price={formatPrice(salesLink.totalCents, salesLink.currency, language)}
-      renderAction={(headingId) => (
+      renderAction={(headingId) => storefront !== null ? (
+        <StorefrontCta headingId={headingId} href={storefront} testId={`offer-sales-link-cta-${salesLink.id}`} />
+      ) : (
         <EmberCtaLink
           id={`${headingId}-cta`}
           aria-labelledby={`${headingId}-cta ${headingId}`}
@@ -175,8 +208,14 @@ export const AnonOfferSection = ({
   salesLinks: readonly OfferSalesLink[];
 }) => {
   const t = useTranslations();
+  const shop = useStorefrontLink()({ kind: 'catalogue' });
   return (
-    <TileSection title={t.anon.offersSection} id={id} testId="anon-offer">
+    <TileSection
+      title={t.anon.offersSection}
+      id={id}
+      testId="anon-offer"
+      aside={shop === null ? undefined : <MuiLink href={shop} data-testid="anon-offer-shop">{t.anon.shopLink}</MuiLink>}
+    >
       {products.map((product) => (
         <ProductOfferCard key={product.id} product={product} />
       ))}

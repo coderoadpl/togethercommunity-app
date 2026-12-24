@@ -868,7 +868,7 @@ Storefront documents — the shop pages, the sales-link page, the storefront not
 storefront](shop.md#built-in-storefront) is on — replace the whole policy
 instead of extending it:
 `default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
-The redirects (302) to the Checkout origin carry the same policy: the
+Two redirects (302) to the Checkout origin carry the same policy: the
 `/offer/<slug>` one that a Storefront host without Checkout answers with for
 `status=success` and `status=cancelled`, and the one that answers "Buy now" on the
 product page.

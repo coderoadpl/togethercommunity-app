@@ -675,7 +675,10 @@ A domain moved onto Together usually carries years of links that were minted by
 the site it used to serve: links inside lesson content, bookmarks, and search
 results. Together keeps a redirect table per workspace and answers it on every
 tenant host — custom domains and workspace subdomains alike — so those links
-keep landing on the right page instead of a not-found screen.
+keep landing on the right page instead of a not-found screen. For a shop address
+that an external storefront serves today, the [switch
+runbook](storefront-switch-runbook.md) says when to add the redirects and how to
+check them.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the

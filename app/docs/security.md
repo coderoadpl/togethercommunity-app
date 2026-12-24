@@ -956,7 +956,15 @@ a product in the public offer of the request host's workspace and that workspace
 own logo and favicon, within the 5 MB image limit. It serves raster types
 recognised from the file's bytes, never SVG, with `X-Content-Type-Options: nosniff`
 and the policy `default-src 'none'; frame-ancestors 'none'; sandbox`, so an image
-opened directly cannot run anything. A storage failure answers without the storage
+opened directly cannot run anything; a `304` keeps that policy. An image request
+reads at most one product, scoped to the workspace, and at most one file. The
+`storefront-image:ip` bucket allows 600 of them per five minutes and client address
+in production, the window of the checkout status read. It is spent after the
+workspace, its stored redirects and the surface that owns the path are known, only
+for a path that names an image the built-in storefront answers on that host, and
+answers `429` with `Retry-After` before a product or a file is read. A redirect and
+the not-found page of any other path under `/shop/images/` spend nothing and stay
+the same once the limit is reached. A storage failure answers without the storage
 address or key. The catalogue, the product page, the sales-link page and the
 sitemap use only fields that the public offer and public sales-link routes answer
 for the same workspace; product descriptions and safety warnings pass the

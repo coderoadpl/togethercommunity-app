@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { CART_LINES_PARAM, currencyParameterSchema, parseCartLinesParam } from '#core/domain/index.js';
 import { storefrontSalesLinkPath } from '#core/domain/storefront-discovery.js';
@@ -42,17 +42,26 @@ const stylesheetResponse = (request: StorefrontDocumentRequest): Response =>
     },
   });
 
+const imageEntityTag = (bytes: Uint8Array): string => `"${createHash('sha256').update(bytes).digest('hex')}"`;
+
+const QUOTED_TAG = /"[^"]*"/gu;
+
+const matchesEntityTag = (ifNoneMatch: string | null, etag: string): boolean =>
+  ifNoneMatch?.trim() === '*' || (ifNoneMatch ?? '').match(QUOTED_TAG)?.includes(etag) === true;
+
 const imageResponse = async (request: StorefrontDocumentRequest, deps: StorefrontImageDeps): Promise<Response> => {
   const { tenant, settings, host } = request;
   const image = await readStorefrontImage({ tenant, settings, host, pathname: request.url.pathname }, deps);
   if (!image.ok) return image.error.code === 'not_found' ? pageResponse(request, { kind: 'not_found' }) : respond(image);
+  const etag = imageEntityTag(image.value.bytes);
+  const cacheHeaders = { etag, 'cache-control': 'public, max-age=30', vary: 'Host, x-tenant' };
+  if (matchesEntityTag(request.ifNoneMatch, etag)) return new Response(null, { status: 304, headers: cacheHeaders });
   return new Response(new Uint8Array(image.value.bytes), {
     status: 200,
     headers: {
+      ...cacheHeaders,
       'content-type': image.value.contentType,
       'content-length': String(image.value.bytes.byteLength),
-      'cache-control': 'public, max-age=60',
-      vary: 'Host, x-tenant',
       'x-content-type-options': 'nosniff',
     },
   });
@@ -129,7 +138,7 @@ const cartResponse = async (request: StorefrontDocumentRequest, deps: Storefront
   return cart.ok ? pageResponse(request, { kind: 'cart', cart: cart.value, cartOrigin }) : respond(cart);
 };
 
-export type StorefrontDocumentDeps = StorefrontImageDeps & SalesLinkDeps;
+export type StorefrontDocumentDeps = StorefrontCatalogueDeps & StorefrontImageDeps & SalesLinkDeps;
 
 export const storefrontDocumentRenderer = (deps: StorefrontDocumentDeps): StorefrontDocumentRenderer => async (request) => {
   switch (request.document) {

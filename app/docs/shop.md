@@ -410,22 +410,40 @@ storefront pages:
 
 The path names what the image is, never a file: the server finds the file from
 the product or the branding settings. A product that the public offer does not
-answer, a position outside the gallery, a product of another workspace, an unknown path, an address that is not an
+answer, a position outside the gallery, a product of another workspace, an
+identifier the database cannot store as text (one with an encoded NUL or an
+unpaired surrogate), an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
-the storefront not-found page with `404`. When the storage does not answer, the
-response is an error with status `503` that names no storage address.
+the storefront not-found page with `404`. The route sets no identifier length
+limit. Requests exceeding the Node.js HTTP parser's configured header-size limit
+(16 KiB by default, including the request target) receive `431` before reaching
+the application. When the storage does not answer, the response is an error with
+status `503` that names no storage address. For a product image the server reads
+that one product of the workspace, not the whole offer, and applies the rules of
+the public offer to it.
 
 Only PNG, JPEG and WebP images are served, and ICO for the favicon. The type is
 read from the first bytes of the file, not from its name; a file of another type
 answers `404`. An uploaded SVG is not served, because SVG can carry scripts: the
 product gets the neutral tile and the shell leaves the logo or favicon out.
 
-A successful image response carries `Cache-Control: public, max-age=60` and
-`Vary: Host, x-tenant`; the not-found page and an error carry
-`Cache-Control: no-store` without that `Vary`. The path is the same for every
-workspace, so a shared cache must keep the answers of different hosts apart, and
-a replaced cover keeps its path, so a cache may show the previous one for at
-most a minute.
+A successful image response carries `Cache-Control: public, max-age=30`,
+`Vary: Host, x-tenant` and an `ETag` computed from the bytes of the image. A
+request whose `If-None-Match` lists that tag, as a strong or a weak one, or is
+exactly `*` gets `304` without a body and with the same three headers. The not-found page and an error carry
+`Cache-Control: no-store` without an `ETag` or that `Vary`. The path is the same
+for every workspace, so a shared cache must keep the answers of different hosts
+apart, and a replaced cover keeps its path, so a cache may show the previous one
+for at most 30 seconds.
+
+Each client address can send 600 image requests in five minutes. Above that the
+answer is `429` with `Retry-After`, before a product or a file is read. A request
+counts when its path names an image from the table above and the built-in
+storefront answers it on that host, also when the image turns out to be missing;
+a redirect and the not-found page of any other path do not count and stay available. The
+number is the production default of the checkout status limit, and
+`PUBLIC_RATE_LIMIT_CHECKOUT_STATUS_PER_IP_PER_5_MINUTES` changes both; the two
+are counted separately.
 
 ## Delivery methods
 

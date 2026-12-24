@@ -1,4 +1,5 @@
-import type { TenantSettings } from '#core/domain/index.js';
+import type { Tenant, TenantSettings } from '#core/domain/index.js';
+import type { StorefrontAddress } from '#core/domain/storefront-discovery.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 import {
   decideSurfacePath,
@@ -27,9 +28,9 @@ export type SurfaceDocumentAnswer =
     document: StorefrontDocument;
     settings: TenantSettings | null;
     cataloguePath: '/' | '/shop';
-    storefrontOrigin: string;
     checkoutOrigin: string;
     memberOrigin: string;
+    storefront: StorefrontAddress;
   }
   | { kind: 'redirect'; status: 302; location: string };
 
@@ -48,6 +49,11 @@ const storefrontSettings = async (
   storefrontSwitch(resolved, deps) === 'enabled' && storefrontModeDecides(pathAndQuery, surfaces)
     ? deps.tenants.findSettings(resolved.tenant.id)
     : null;
+
+const storefrontAddressOf = async (tenant: Tenant, deps: SurfaceOriginDeps): Promise<StorefrontAddress> => {
+  const origin = await resolveSurfaceOrigin(tenant, 'storefront', deps);
+  return { origin, cataloguePath: storefrontCataloguePath(await surfacesServedBy(tenant, new URL(origin).hostname, deps)) };
+};
 
 export const answerSurfaceDocument = async (
   resolved: ResolvedTenant,
@@ -73,9 +79,9 @@ export const answerSurfaceDocument = async (
         document: decision.document,
         settings,
         cataloguePath: storefrontCataloguePath(surfaces),
-        storefrontOrigin: await resolveSurfaceOrigin(resolved.tenant, 'storefront', deps.surfaceOrigins),
         checkoutOrigin: await resolveSurfaceOrigin(resolved.tenant, 'checkout', deps.surfaceOrigins),
         memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
+        storefront: await storefrontAddressOf(resolved.tenant, deps.surfaceOrigins),
       };
     case 'redirect': {
       const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;
@@ -83,4 +89,25 @@ export const answerSurfaceDocument = async (
       return { kind: 'redirect', status: decision.status, location: `${origin}${decision.path}` };
     }
   }
+};
+
+export interface CrawlerHost {
+  studioOnly: boolean;
+  storefront: StorefrontAddress | null;
+}
+
+const servesBuiltinStorefront = async (resolved: ResolvedTenant, surfaces: readonly SurfaceKey[], deps: SurfaceDocumentDeps): Promise<boolean> => {
+  const builtinStorefront = storefrontSwitch(resolved, deps);
+  if (builtinStorefront !== 'enabled' || !surfaces.includes('storefront')) return false;
+  const settings = await deps.tenants.findSettings(resolved.tenant.id);
+  return effectiveStorefrontMode(builtinStorefront, settings?.storefront) === 'builtin';
+};
+
+export const describeCrawlerHost = async (resolved: ResolvedTenant, deps: SurfaceDocumentDeps): Promise<CrawlerHost> => {
+  const { tenant } = resolved;
+  const surfaces = await surfacesServedBy(tenant, requestedSurfaceHost(resolved, deps.surfaceOrigins), deps.surfaceOrigins);
+  return {
+    studioOnly: surfaces.length === 1 && surfaces[0] === 'studio',
+    storefront: await servesBuiltinStorefront(resolved, surfaces, deps) ? await storefrontAddressOf(tenant, deps.surfaceOrigins) : null,
+  };
 };

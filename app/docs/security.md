@@ -863,25 +863,39 @@ Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
 
-Storefront documents — the shop pages, the storefront not-found page and
+Storefront documents — the shop pages, the sales-link page, the storefront not-found page and
 `/brand.css` that the server renders while the [built-in
 storefront](shop.md#built-in-storefront) is on — replace the whole policy
 instead of extending it:
 `default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
-The `/offer/<slug>` redirect (302) to the Checkout origin that a Storefront host
-without Checkout answers with carries the same policy.
+Two redirects (302) to the Checkout origin carry the same policy: the
+`/offer/<slug>` one that a Storefront host without Checkout answers with for
+`status=success` and `status=cancelled`, and the one that answers "Buy now" on the
+product page.
 No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
 workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
-carries the request nonce. The product page alone carries one inline script, with
-the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
-of its own origin and never executes scripts from the page it loads. The "Buy now"
-form targets the page itself, and the server builds the address of the redirect to
-the Checkout origin from the product and the workspace's own origins, never from an
-address in the request. The storefront responses never set a cookie, also when the
-request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
-product titles included; logo, favicon and product cover addresses are kept only
+carries the request nonce. The product page alone carries one executable inline
+script, with the same nonce, beside its structured data block: the script contains
+no workspace data, requests only `/p/<slug>` addresses of its own origin and never
+executes scripts from the page it loads. The "Buy now" form targets the page itself,
+and the server builds the address of the redirect to the Checkout origin from the
+product and the workspace's own origins, never from an address in the request.
+The storefront responses never set a cookie, also when the request carries a
+session cookie, and their content does not depend on it. Workspace-controlled text
+is HTML-escaped, product titles and page tags included. The exceptions are the
+description on the sales-link page, which is the sanitised Markdown the checkout
+page shows, and the description and safety warnings on the product page, which
+pass the server's HTML sanitizer.
+Each output format has one escaping function: `escapeHtml` in
+`apps/server/src/storefront-markup.ts` for markup, and `escapeXmlText` for the
+sitemap and `serializeJsonForScript` for the structured data block, both in
+`core/domain/markup-escape.ts`. The last one writes `<`, `>` and `&` as JSON
+escapes, so a value cannot close the script element; the block has the type
+`application/ld+json`, which browsers do not execute, and carries the request
+nonce. Slugs are percent-encoded in addresses. Logo, favicon, cover and product
+gallery addresses, also as preview images, are kept only
 when they are paths on the request host:
 the host name must match without regard to letter case and the port must be the
 same, where a missing port counts as 443 for the request host and an `https:`
@@ -896,11 +910,12 @@ own logo and favicon, within the 5 MB image limit. It serves raster types
 recognised from the file's bytes, never SVG, with `X-Content-Type-Options: nosniff`
 and the policy `default-src 'none'; frame-ancestors 'none'; sandbox`, so an image
 opened directly cannot run anything. A storage failure answers without the storage
-address or key. The catalogue and the product page render only fields that
-the public offer route answers for the same workspace; product descriptions and
-safety warnings pass the server's HTML sanitizer, which keeps no script, style,
-event handler or image;
-legal, support and social links are kept only with an `http:` or `https:`
+address or key. The catalogue, the product page, the sales-link page and the
+sitemap use only fields that the public offer and public sales-link routes answer
+for the same workspace; product descriptions and safety warnings pass the
+server's HTML sanitizer, which keeps no script, style, event handler or image;
+legal, support and social links and the safety instructions link on the product
+page are kept only with an `http:` or `https:`
 scheme and are rendered as plain links; and the accent colours in
 `/brand.css` pass the same `#rrggbb` validation as the settings, falling back
 to the default accent otherwise. The checkout document policies above are

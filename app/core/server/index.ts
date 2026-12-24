@@ -26,6 +26,7 @@ export * from './usecases/public-surface.js';
 export * from './usecases/storefront-catalogue.js';
 export { getStorefrontProduct } from './usecases/storefront-product.js';
 export { readStorefrontImage, type StorefrontImageDeps } from './usecases/storefront-images.js';
+export * from './usecases/storefront-discovery.js';
 export * from './usecases/surface-document.js';
 export * from './usecases/public-surface-map.js';
 export * from './usecases/products.js';

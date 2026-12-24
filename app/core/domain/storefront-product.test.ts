@@ -37,7 +37,7 @@ const source = (overrides: Partial<Source> = {}): Source => ({
 });
 const oneTime = (amountCents: number, currency = 'EUR'): Source['prices'][number] => ({ kind: 'one_time', interval: null, amountCents, currency });
 const monthly = (amountCents: number): Source['prices'][number] => ({ kind: 'recurring', interval: 'month', amountCents, currency: 'EUR' });
-const shown = (overrides: Partial<Source> = {}, rates: Rates = []) => storefrontProduct(source(overrides), rates, '<p>Shown</p>');
+const shown = (overrides: Partial<Source> = {}, rates: Rates = []) => storefrontProduct(source(overrides), rates, { descriptionHtml: '<p>Shown</p>', descriptionText: 'Shown' });
 
 const compliance: NonNullable<Source['compliance']> = {
   manufacturerName: 'Example Works',
@@ -53,7 +53,7 @@ const compliance: NonNullable<Source['compliance']> = {
 
 describe('storefront product', () => {
   it('shows the given description, never the stored source of it', () => {
-    expect(shown()).toMatchObject({ slug: 'poster', title: 'Poster', descriptionHtml: '<p>Shown</p>' });
+    expect(shown()).toMatchObject({ slug: 'poster', title: 'Poster', descriptionHtml: '<p>Shown</p>', descriptionText: 'Shown' });
     expect(JSON.stringify(shown())).not.toContain('raw');
   });
 

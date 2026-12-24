@@ -58,15 +58,19 @@ export const PRODUCT_PAGE_STYLES = `
 }
 `;
 
+const servedImages = ({ product, host }: StorefrontProductPage) => product.images.flatMap((image, position) => {
+  const source = storefrontImageSource({ kind: 'product_page', productId: product.id, position }, sameHostAssetPath(image.url, host));
+  return source === null ? [] : [{ source, alt: image.alt, position }];
+});
+
+export const productPreviewImage = (page: StorefrontProductPage): string | null => servedImages(page)[0]?.source ?? null;
+
 const gallery = (page: StorefrontProductPage, copy: StorefrontMessages): string => {
-  const { product, host } = page;
-  const items = product.images.flatMap((image, position) => {
-    const source = storefrontImageSource({ kind: 'product_page', productId: product.id, position }, sameHostAssetPath(image.url, host));
-    if (source === null) return [];
+  const items = servedImages(page).map(({ position, source, ...image }) => {
     const alt = image.alt === ''
-      ? copy.productImage.replace('{title}', () => product.title).replace(/\{number\}$/u, () => String(position + 1))
+      ? copy.productImage.replace('{title}', () => page.product.title).replace(/\{number\}$/u, () => String(position + 1))
       : image.alt;
-    return [`<li><img src="${escapeHtml(source)}" alt="${escapeHtml(alt)}"></li>`];
+    return `<li><img src="${escapeHtml(source)}" alt="${escapeHtml(alt)}"></li>`;
   });
   return items.length === 0 ? '' : `<ul class="gallery" data-testid="storefront-product-gallery">${items.join('')}</ul>`;
 };

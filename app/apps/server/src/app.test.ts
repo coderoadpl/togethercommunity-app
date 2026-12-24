@@ -10360,6 +10360,24 @@ describe('public auth-resolve route', () => {
     expect(bare.status).toBe(403);
   });
 
+  it.each([
+    ['a quote in a path', 'http://acme.localhost:48730/p"q'],
+    ['a Latin-1 letter in a path', 'http://acme.localhost:48730/\u00e9'],
+    ['user information', 'http://user@acme.localhost:48730'],
+    ['an upper-case host', 'http://ACME.localhost:48730'],
+  ])('answers only the serialised origin when the Origin header holds %s', async (_name, origin) => {
+    const app = buildApp(deps());
+    const answers = await Promise.all([API_PATHS.authResolve, API_PATHS.submitSurvey.replace(':slug', 'feedback')]
+      .flatMap((path) => ['OPTIONS', 'POST'].map((method) => app.request(path, {
+        method,
+        headers: { host: 'acme.localhost:48730', origin, 'content-type': 'application/json' },
+        ...(method === 'POST' ? { body: JSON.stringify({ email: 'student@together.dev' }) } : {}),
+      }))));
+
+    expect(answers.map((answer) => answer.headers.get('access-control-allow-origin')))
+      .toEqual(answers.map(() => 'http://acme.localhost:48730'));
+  });
+
   it('never answers the lookup with a wildcard and withholds it from a foreign origin', async () => {
     const app = buildApp(deps());
 

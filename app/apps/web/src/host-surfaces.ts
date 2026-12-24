@@ -39,6 +39,10 @@ export type HostSurfaceOrigins = PublicSurfaceMap['origins'];
 
 export const HostSurfaceOriginsContext = createContext<HostSurfaceOrigins | null>(null);
 
+export const UnreachableStudioOriginContext = createContext<string | null>(null);
+
+export const useUnreachableStudioOrigin = (): string | null => useContext(UnreachableStudioOriginContext);
+
 const SITE_PATH = /^\/(?![/\\])[^\t\n\r]*$/u;
 
 export const surfaceLink = (surfaces: HostSurfaces, origins: HostSurfaceOrigins | null, path: string): string | null => {

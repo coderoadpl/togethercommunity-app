@@ -13,7 +13,9 @@ import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actions } from '../../api.js';
+import { UnreachableStudioOriginContext } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
+import { pl } from '../../i18n/pl.js';
 import { deterministicHue } from '../../lib/hue.js';
 import { refreshForNotificationKind } from '../../notifications-data.js';
 import { DashboardPanel } from './DashboardPanel.js';
@@ -120,11 +122,12 @@ const mockUnauthorizedSession = () => {
 interface RenderPanelOptions {
   preventNavigation?: boolean;
   renderPanelOnLogin?: boolean;
+  unreachableStudioOrigin?: string | null;
 }
 
 const renderPanelAt = async (
   initialPath: string,
-  { preventNavigation = false, renderPanelOnLogin = false }: RenderPanelOptions = {},
+  { preventNavigation = false, renderPanelOnLogin = false, unreachableStudioOrigin = null }: RenderPanelOptions = {},
 ) => {
   const rootRoute = createRootRoute();
   const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: PanelLayout });
@@ -174,7 +177,9 @@ const renderPanelAt = async (
     navigateSpy,
     ...renderWithProviders(
       <ThemeModeProvider>
-        <RouterProvider router={router} />
+        <UnreachableStudioOriginContext value={unreachableStudioOrigin}>
+          <RouterProvider router={router} />
+        </UnreachableStudioOriginContext>
       </ThemeModeProvider>,
     ),
   };
@@ -211,6 +216,44 @@ describe('Studio route mapping', () => {
     const subsections = studioSubsections(en);
     expect(activeSubsection('/panel/products/sales-links', subsections['products'] ?? [])).toBe('/panel/products/sales-links');
     expect(subsections['marketingCampaigns']).toHaveLength(10);
+  });
+});
+
+describe('Studio recovery banner', () => {
+  const unreachableStudioOrigin = 'https://studio.example.net';
+
+  it('names the failing address and offers the owner the surfaces card', async () => {
+    commonHandlers();
+    await renderPanelAt('/panel', { unreachableStudioOrigin });
+
+    const banner = await screen.findByTestId('studio-recovery-banner');
+    expect(banner).toHaveTextContent(en.studioRecovery.explanation({ origin: unreachableStudioOrigin }));
+    expect(banner).toHaveTextContent(unreachableStudioOrigin);
+    expect(within(banner).getByRole('link', { name: en.studioRecovery.changeAddress })).toHaveAttribute('href', '/panel/settings#surfaces');
+  });
+
+  it('explains the address without the settings link to staff who cannot change it', async () => {
+    commonHandlers();
+    server.use(http.get('/api/me', () =>
+      HttpResponse.json({ ok: true, data: { ...meWithTenant, tenant: { ...meWithTenant.tenant, staffRole: 'admin' } } })));
+    await renderPanelAt('/panel', { unreachableStudioOrigin });
+
+    const banner = await screen.findByTestId('studio-recovery-banner');
+    expect(banner).toHaveTextContent(unreachableStudioOrigin);
+    expect(within(banner).queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('stays away while Studio is not in recovery', async () => {
+    commonHandlers();
+    await renderPanelAt('/panel');
+    await screen.findByTestId('dashboard-tiles');
+    expect(screen.queryByTestId('studio-recovery-banner')).not.toBeInTheDocument();
+  });
+
+  it('has its own Polish copy that names the address', () => {
+    expect(pl.studioRecovery.explanation({ origin: unreachableStudioOrigin })).toContain(unreachableStudioOrigin);
+    expect(pl.studioRecovery.explanation({ origin: unreachableStudioOrigin })).not.toBe(en.studioRecovery.explanation({ origin: unreachableStudioOrigin }));
+    expect(pl.studioRecovery.changeAddress).not.toBe(en.studioRecovery.changeAddress);
   });
 });
 

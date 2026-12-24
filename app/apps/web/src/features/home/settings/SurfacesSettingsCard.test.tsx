@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SurfaceRole } from '#core/domain/surface-domain.js';
 
 import { ToastProvider } from '../../../components/ui/Toast.js';
+import { UnreachableStudioOriginContext } from '../../../host-surfaces.js';
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
 import { currentHostName, navigateFresh } from '../../../lib/navigation.js';
@@ -83,11 +84,13 @@ const refuseOnce = (role: SurfaceRole) => {
   });
 };
 
-const renderCard = (canEdit = true) =>
+const renderCard = (canEdit = true, unreachableStudioOrigin: string | null = null) =>
   renderWithProviders(
     <LanguageProvider>
       <ToastProvider>
-        <SurfacesSettingsCard canEdit={canEdit} />
+        <UnreachableStudioOriginContext value={unreachableStudioOrigin}>
+          <SurfacesSettingsCard canEdit={canEdit} />
+        </UnreachableStudioOriginContext>
       </ToastProvider>
     </LanguageProvider>,
   );
@@ -339,6 +342,31 @@ describe('SurfacesSettingsCard', () => {
     await userEvent.click(screen.getByTestId('surface-save'));
     await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://shop.example.net/panel/settings#surfaces', { replace: true }));
     expect(calls).toEqual(['set studio shop.example.net', 'set checkout learn.example.com']);
+  });
+
+  it('treats this address as Studio while the assigned Studio domain is unreachable', async () => {
+    const { calls } = installBackend(TWO_DOMAINS, { studio: 'learn.example.com' });
+    renderCard(true, 'https://learn.example.com');
+    await screen.findByTestId('surface-select-main');
+    expect(screen.queryByTestId('surface-studio-elsewhere-link')).not.toBeInTheDocument();
+
+    await choose('storefront', /shop\.example\.net/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+    await waitFor(() => expect(calls).toEqual(['set storefront shop.example.net']));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: s.selectLabel({ role: s.roles.storefront }) })).toBeEnabled());
+    expect(screen.queryByTestId('surface-error')).not.toBeInTheDocument();
+    expect(navigateFresh).not.toHaveBeenCalled();
+  });
+
+  it('opens Studio at its new address after replacing the unreachable domain', async () => {
+    const { calls } = installBackend(TWO_DOMAINS, { studio: 'learn.example.com' });
+    renderCard(true, 'https://learn.example.com');
+    await screen.findByTestId('surface-select-main');
+    await choose('studio', /shop\.example\.net/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+
+    await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://shop.example.net/panel/settings#surfaces', { replace: true }));
+    expect(calls).toEqual(['set studio shop.example.net']);
   });
 
   it('names the new Furgonetka redirect address when a connected integration loses its Studio origin', async () => {

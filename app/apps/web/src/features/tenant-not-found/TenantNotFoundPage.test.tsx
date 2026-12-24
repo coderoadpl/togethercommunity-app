@@ -18,7 +18,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 
-import { useHostSurfaces, useSurfaceLink } from '../../host-surfaces.js';
+import { useHostSurfaces, useSurfaceLink, useUnreachableStudioOrigin } from '../../host-surfaces.js';
 import { TenantGate } from './TenantNotFoundPage.js';
 
 const children = <div>APP</div>;
@@ -35,16 +35,19 @@ const emptyNavigation = () =>
   http.get('/api/public/navigation', () =>
     HttpResponse.json({ ok: true, data: { navigation: { defaultHomeSpaceId: null, spaces: [], courses: [], lockedSpaces: [] } } }));
 
-const hostSurfaces = (surfaces: SurfaceKey[]) =>
+const hostSurfaces = (surfaces: SurfaceKey[], recovery: { unreachableStudioOrigin?: string } = {}) =>
   http.get('/api/public/surfaces', () =>
     HttpResponse.json({ ok: true, data: {
       surfaces,
       origins: { member: 'https://acme.example.com', storefront: 'https://shop.example.net', checkout: 'https://pay.example.org' },
+      ...recovery,
     } }));
 
 const SurfacesProbe = () => <div data-testid="host-surfaces">{useHostSurfaces().join(',')}</div>;
 
 const SignInLinkProbe = () => <a href={useSurfaceLink()('/login') ?? undefined}>sign in</a>;
+
+const RecoveryProbe = () => <div data-testid="unreachable-studio">{useUnreachableStudioOrigin() ?? 'none'}</div>;
 
 const deferred = () => {
   let release = (): void => undefined;
@@ -477,6 +480,17 @@ describe('TenantGate', () => {
     renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/checkout/course"><SignInLinkProbe /></TenantGate>);
 
     expect(await screen.findByRole('link', { name: 'sign in' })).toHaveAttribute('href', 'https://acme.example.com/login');
+  });
+
+  it.each([
+    { name: 'the failing Studio address', recovery: { unreachableStudioOrigin: 'https://studio.example.net' }, shown: 'https://studio.example.net' },
+    { name: 'none', recovery: {}, shown: 'none' },
+  ])('hands $name to the app', async ({ recovery, shown }) => {
+    server.use(okOffer(), hostSurfaces(['studio', 'member'], recovery), anonymousMe());
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/panel"><RecoveryProbe /></TenantGate>);
+
+    expect(await screen.findByTestId('unreachable-studio')).toHaveTextContent(shown);
   });
 
   it('holds the first session answer on a host that serves Studio and the Member area', async () => {

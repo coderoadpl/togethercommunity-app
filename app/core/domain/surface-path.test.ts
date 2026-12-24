@@ -68,7 +68,11 @@ describe('path ownership (PRD 4.4)', () => {
       expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'product' });
       expect(storefrontProductSlug(path), path).toBe('one');
     }
-    for (const path of ['/p', '/p/one/two', '/cart', '/shop/extra', '/shop/images']) {
+    for (const path of ['/cart', '/cart/?status=paid', '/Cart']) {
+      expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'cart' });
+      expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'off' }), path).toEqual({ kind: 'not_found' });
+    }
+    for (const path of ['/p', '/p/one/two', '/cart/one', '/shop/extra', '/shop/images']) {
       expect(decideSurfacePath({ path, surfaces: ['storefront'], storefrontMode: 'builtin' }), path).toEqual({ kind: 'storefront', document: 'storefront' });
     }
     for (const path of ['/brand.css', '/BRAND.CSS?v=2']) {

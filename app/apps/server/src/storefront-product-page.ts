@@ -1,4 +1,5 @@
 import type { Language, ResponsiblePerson } from '#core/domain/index.js';
+import { STOREFRONT_CART_PATH } from '#core/domain/storefront-cart-lines.js';
 import { storefrontImageSource } from '#core/domain/storefront-image.js';
 import {
   storefrontProductPath,
@@ -11,6 +12,7 @@ import {
 import { sameHostAssetPath, webAddress } from '#core/domain/storefront-shell.js';
 
 import type { StorefrontMessages } from './storefront-copy.en.js';
+import { cartNotice } from './storefront-cart-page.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
 
 export interface StorefrontProductPage {
@@ -43,6 +45,8 @@ export const PRODUCT_PAGE_STYLES = `
 .purchase label { display: grid; gap: 4px; font-size: 14px; }
 .purchase input { width: 96px; height: 48px; padding: 0 12px; color: var(--text); background: var(--surface); border: 1px solid var(--muted); border-radius: 8px; font: inherit; font-size: 16px; }
 .purchase button { min-width: 180px; height: 48px; padding: 0 24px; color: var(--surface); background: var(--text); border: 0; border-radius: 8px; font: inherit; font-weight: 700; cursor: pointer; }
+.purchase button.secondary { color: var(--text); background: var(--surface); border: 1px solid var(--text); }
+html:not([data-scripts]) .needs-scripts { display: none; }
 .sold-out-label { justify-self: start; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-weight: 700; }
 .notice { padding: 12px 16px; border: 1px solid var(--text); border-radius: 8px; background: var(--surface); }
 .rich-text { overflow-wrap: anywhere; }
@@ -97,6 +101,14 @@ const variantLinks = (page: StorefrontProductPage, copy: StorefrontMessages): st
   return `<nav aria-label="${escapeHtml(copy.variants)}"><h2>${escapeHtml(copy.variants)}</h2><ul class="variants" data-testid="storefront-product-variants">${links}</ul></nav>`;
 };
 
+const addToCart = (product: StorefrontProduct, copy: StorefrontMessages): string => product.cartable
+  ? `<button type="button" class="secondary needs-scripts" data-cart-add="${escapeHtml(product.id)}" data-cart-max="${String(product.maxQuantity)}" data-testid="storefront-add-to-cart">${escapeHtml(copy.addToCart)}</button>`
+  : '';
+
+const cartFeedback = (product: StorefrontProduct, copy: StorefrontMessages): string => product.cartable
+  ? `${cartNotice(copy)}<p class="needs-scripts"><a href="${STOREFRONT_CART_PATH}">${escapeHtml(copy.viewCart)}</a></p>`
+  : '';
+
 const purchase = (page: StorefrontProductPage, copy: StorefrontMessages): string => {
   const { product, quantity, quantityRefusal } = page;
   if (product.maxQuantity < 1) return `<p class="sold-out-label" data-testid="storefront-product-sold-out">${escapeHtml(copy.stockSoldOut)}</p>`;
@@ -109,7 +121,7 @@ const purchase = (page: StorefrontProductPage, copy: StorefrontMessages): string
     : `<label>${escapeHtml(copy.quantity)}<input type="number" name="quantity" min="1" max="${String(product.maxQuantity)}" step="1" value="${String(quantity)}" required inputmode="numeric" autocomplete="off"></label>`;
   return `${notice}<form class="purchase" method="get" action="${escapeHtml(storefrontProductPath(product.slug))}" data-testid="storefront-product-purchase">${
     quantityControl
-  }<button type="submit" name="buy" value="1">${escapeHtml(copy.buyNow)}</button></form>`;
+  }<button type="submit" name="buy" value="1">${escapeHtml(copy.buyNow)}</button>${addToCart(product, copy)}</form>${cartFeedback(product, copy)}`;
 };
 
 const deliveryDays = (estimate: { min: number; max: number }, copy: StorefrontMessages, language: Language): string => {

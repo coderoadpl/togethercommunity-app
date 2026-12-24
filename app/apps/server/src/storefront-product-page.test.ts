@@ -25,6 +25,7 @@ const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct 
   variants: [],
   stock: 'available',
   maxQuantity: 5,
+  cartable: true,
   ...overrides,
 });
 const pageHtml = (overrides: Partial<StorefrontProduct> = {}, page: Partial<StorefrontProductPage> = {}, language: Language = 'en'): string => renderStorefrontPage({
@@ -64,6 +65,23 @@ describe('storefront product page', () => {
     expect(html).toContain('<form class="purchase" method="get" action="/p/poster"');
     expect(html).toContain('<input type="number" name="quantity" min="1" max="5" step="1" value="2" required');
     expect(html).toContain('<button type="submit" name="buy" value="1">Buy now</button>');
+  });
+
+  it('offers the cart beside "Buy now" with the product id and maximum the script needs', () => {
+    const html = pageHtml();
+
+    expect(html).toMatch(/Buy now<\/button><button type="button" class="secondary needs-scripts" data-cart-add="poster" data-cart-max="5"[^>]*>Add to cart<\/button><\/form>/u);
+    expect(html).toContain('<p class="needs-scripts"><a href="/cart">View cart</a></p>');
+    expect(html).toContain('data-testid="storefront-cart-notice" hidden></p>');
+  });
+
+  it.each([
+    ['sold out', { maxQuantity: 0, stock: 'sold_out' }],
+    ['not taken by the hosted cart', { cartable: false }],
+  ] as const)('offers no cart for a product that is %s', (_, overrides) => {
+    const html = pageHtml(overrides);
+
+    expect(html).not.toMatch(/<[^>]*\sdata-cart-|href="\/cart"/u);
   });
 
   it('shows no quantity control where only one piece can be bought', () => {
@@ -183,7 +201,7 @@ describe('storefront product page', () => {
   it.each([['en', storefrontCopyEn], ['pl', storefrontCopyPl]] as const)('renders the %s copy', (language, copy) => {
     const html = pageHtml({ variants, safety, descriptionHtml: '<p>Text</p>' }, {}, language);
 
-    for (const text of [copy.variants, copy.quantity, copy.buyNow, copy.description, copy.delivery, copy.deliveryOnline, copy.safety, copy.safetyManufacturer]) {
+    for (const text of [copy.variants, copy.quantity, copy.buyNow, copy.addToCart, copy.viewCart, copy.description, copy.delivery, copy.deliveryOnline, copy.safety, copy.safetyManufacturer]) {
       expect(html).toContain(text);
     }
     expect(html).toContain('<title>Poster · Acme</title>');

@@ -1,0 +1,172 @@
+import {
+  addStorefrontCartLine,
+  changeStorefrontCartQuantity,
+  readStoredStorefrontCart,
+  removeStorefrontCartLine,
+  storedStorefrontCart,
+  storefrontCartAddress,
+  storefrontCartReturn,
+  STOREFRONT_CART_PATH,
+  STOREFRONT_CART_STORAGE_KEY,
+  type StorefrontCartChange,
+  type StorefrontCartLine,
+  type StorefrontCartRefusal,
+} from '#core/domain/storefront-cart-lines.js';
+
+export type StorefrontCartMessage = StorefrontCartRefusal | 'added' | 'paid' | 'pending' | 'load_failed' | 'storage_refused';
+
+const find = (root: ParentNode, selector: string): HTMLElement | null => {
+  const element = root.querySelector(selector);
+  return element instanceof HTMLElement ? element : null;
+};
+
+const cartSection = (root: ParentNode): HTMLElement | null => find(root, '[data-storefront-cart]');
+
+const hideNotice = (): void => {
+  const notice = find(document, '[data-cart-notice]');
+  if (notice !== null) notice.hidden = true;
+};
+
+const tell = (message: StorefrontCartMessage, maxQuantity = ''): void => {
+  const notice = find(document, '[data-cart-notice]');
+  if (notice === null) return;
+  notice.textContent = (notice.getAttribute(`data-${message}`) ?? '').replace('{max}', () => maxQuantity);
+  notice.hidden = false;
+};
+
+const readCart = (): StorefrontCartLine[] | null => {
+  try {
+    return readStoredStorefrontCart(localStorage.getItem(STOREFRONT_CART_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+};
+
+const saveCart = (lines: readonly StorefrontCartLine[]): boolean => {
+  try {
+    if (lines.length === 0) localStorage.removeItem(STOREFRONT_CART_STORAGE_KEY);
+    else localStorage.setItem(STOREFRONT_CART_STORAGE_KEY, storedStorefrontCart(lines));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const loadCartSection = async (lines: readonly StorefrontCartLine[]): Promise<HTMLElement | null> => {
+  const response = await fetch(storefrontCartAddress(lines), { credentials: 'same-origin' });
+  if (!response.ok || response.redirected) return null;
+  const page = document.createElement('template');
+  page.innerHTML = await response.text();
+  return cartSection(page.content);
+};
+
+const focusedControl = (): string | null =>
+  document.activeElement instanceof HTMLElement ? document.activeElement.dataset.cartControl ?? null : null;
+
+const focusControl = (control: string): void => {
+  const same = [...document.querySelectorAll('[data-cart-control]')]
+    .find((element) => element.getAttribute('data-cart-control') === control);
+  const target = same instanceof HTMLElement ? same : find(document, '[data-cart-heading]');
+  target?.focus();
+};
+
+let latestRequest = 0;
+
+const refreshCart = async (): Promise<void> => {
+  const shown = cartSection(document);
+  if (shown === null) return;
+  latestRequest += 1;
+  const request = latestRequest;
+  const lines = readCart() ?? [];
+  if (lines.length === 0 && shown.dataset.cartLines === '') {
+    shown.hidden = false;
+    return;
+  }
+  const controlBefore = focusedControl();
+  delete shown.dataset.cartLines;
+  find(shown, '[data-cart-checkout]')?.removeAttribute('href');
+  const next = await loadCartSection(lines).catch(() => null);
+  if (request !== latestRequest) return;
+  if (next === null) {
+    tell('load_failed');
+    return;
+  }
+  const control = focusedControl() ?? (document.activeElement === document.body ? controlBefore : null);
+  next.hidden = false;
+  shown.replaceWith(document.adoptNode(next));
+  if (control !== null) focusControl(control);
+};
+
+const applyChange = (change: StorefrontCartChange, maxQuantity: string): boolean => {
+  if (change.kind === 'refused') {
+    tell(change.refusal, maxQuantity);
+    return false;
+  }
+  if (!saveCart(change.lines)) {
+    tell('storage_refused');
+    return false;
+  }
+  hideNotice();
+  return true;
+};
+
+const addProduct = (button: HTMLElement): void => {
+  const lines = readCart();
+  if (lines === null) {
+    tell('storage_refused');
+    return;
+  }
+  const field = document.querySelector('[data-storefront-product] input[name="quantity"]');
+  const quantity = field instanceof HTMLInputElement ? field.valueAsNumber : 1;
+  const maxQuantity = button.dataset.cartMax ?? '';
+  const change = addStorefrontCartLine(lines, { productId: button.dataset.cartAdd ?? '', quantity }, Number(maxQuantity));
+  if (applyChange(change, maxQuantity)) tell('added');
+};
+
+const changeQuantity = (field: HTMLInputElement): void => {
+  const lines = readCart() ?? [];
+  const productId = field.dataset.cartQuantity ?? '';
+  const change = changeStorefrontCartQuantity(lines, { productId, quantity: field.valueAsNumber }, Number(field.max));
+  if (applyChange(change, field.max)) {
+    void refreshCart();
+    return;
+  }
+  const stored = lines.find((line) => line.productId === productId);
+  if (stored !== undefined) field.value = String(stored.quantity);
+};
+
+const removeProduct = (productId: string): void => {
+  const lines = removeStorefrontCartLine(readCart() ?? [], productId);
+  if (applyChange({ kind: 'changed', lines }, '')) void refreshCart();
+};
+
+const settleReturn = (): void => {
+  const outcome = storefrontCartReturn(location.search);
+  if (outcome === null) return;
+  history.replaceState(null, '', STOREFRONT_CART_PATH);
+  tell(outcome === 'paid' && !saveCart([]) ? 'storage_refused' : outcome);
+};
+
+document.documentElement.dataset.scripts = '';
+
+document.addEventListener('click', (event) => {
+  const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
+  if (!(control instanceof HTMLElement)) return;
+  if (control.dataset.cartRemove === undefined) addProduct(control);
+  else removeProduct(control.dataset.cartRemove);
+});
+
+document.addEventListener('change', (event) => {
+  if (event.target instanceof HTMLInputElement && event.target.dataset.cartQuantity !== undefined) changeQuantity(event.target);
+});
+
+if (cartSection(document) !== null) {
+  settleReturn();
+  void refreshCart();
+  addEventListener('storage', (event) => {
+    if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
+  });
+  addEventListener('pageshow', (event) => {
+    if (event.persisted) void refreshCart();
+  });
+}

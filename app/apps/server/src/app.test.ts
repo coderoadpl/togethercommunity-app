@@ -7700,7 +7700,7 @@ describe('public route manifest', () => {
       'Login, recovery, and magic-link authentication surface',
       'Rate-limited public signup recording contacts, consent evidence and confirmation mail requests',
       'Rate-limited survey responses with form token and honeypot checks',
-      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only',
+      'Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages, the cart included (200 or the storefront 404 page; the cart is kept in the browser and never stored), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only',
       'Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace',
       'Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal',
     ]));
@@ -17027,7 +17027,7 @@ describe('surface document guard', () => {
     expect(answers).toEqual([
       [200, 'catalogue /'],
       [200, 'product /p/one?utm_source=mail'],
-      [200, 'storefront /cart'],
+      [200, 'cart /cart'],
       [200, 'offer_page /offer/bundle'],
       [302, `${storefrontOrigin}/p/one?utm_source=mail`],
       [302, `${storefrontOrigin}/?utm_source=mail`],
@@ -17050,7 +17050,7 @@ describe('surface document guard', () => {
       ['/shop', { ...everyHost(`${storefrontOrigin}/shop`), shop: `${storefrontOrigin}/` }],
       ['/shop?utm_source=mail', { ...everyHost(`${storefrontOrigin}/shop?utm_source=mail`), shop: `${storefrontOrigin}/?utm_source=mail` }],
       ['/p/one', storefrontRedirect('/p/one')],
-      ['/cart', storefrontRedirect('/cart')],
+      ['/cart', { ...storefrontRedirect('/cart'), shop: 200 }],
       ['/shop/images/logo', storefrontRedirect('/shop/images/logo')],
       ['/brand.css', { ...everyHost(`${storefrontOrigin}/brand.css`), shop: 200 }],
       ...['/offer/bundle?utm_source=mail', '/offer/bundle?status=success', '/offer/bundle?checkout=together&status=cancelled']
@@ -17251,7 +17251,7 @@ describe('surface document guard', () => {
     });
 
     it('serves the not-found page in the shell with 404 and the storefront policy', async () => {
-      for (const path of ['/p/one', '/cart', '/shop/extra']) {
+      for (const path of ['/p/one', '/cart/one', '/shop/extra']) {
         const response = await pageOf(path);
         const html = await response.text();
 
@@ -17564,6 +17564,50 @@ describe('surface document guard', () => {
       expect(`${location.origin}${location.pathname}`).toBe(`${checkoutOrigin}${checkoutPath}`);
       expect((await get(app, hosts.pay, `${location.pathname}${location.search}`)).status).toBe(200);
       expect(resolveHostedCheckoutReturnUrl(location.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/p/poster`);
+    });
+
+    it('serves the cart in the shell with one script the unchanged storefront policy allows, no cookie and the checkout as its only other origin', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const response = await app.request(`http://localhost/cart?lines=${posterSmallId}.2`, { headers: { host: hosts.shop, cookie: 'better-auth.session_token=session-one' } });
+      const html = await response.text();
+      const nonce = scriptNonce(parseCsp(response));
+      const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
+      const elsewhere = referencedAddresses(html).map(({ value }) => new URL(value, storefrontOrigin))
+        .filter(({ origin }) => origin !== storefrontOrigin && !linkedAddresses.some((linked) => linked.startsWith(origin)));
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('vary')).toBe((await get(app, hosts.shop, '/p/poster')).headers.get('vary'));
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
+      expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
+      expect(html).not.toMatch(/<[^>]*\s(?:style|on\w+)=/iu);
+      expect(html).not.toMatch(/private|cdn\.example/iu);
+      expect(elsewhere.map(({ origin, pathname }) => `${origin}${pathname}`)).toEqual([`${checkoutOrigin}${HOSTED_CART_PATH}`]);
+    });
+
+    it('hands the cart to a Checkout document with a return address the workspace accepts', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const html = await (await get(app, hosts.shop, `/cart?lines=${posterSmallId}.2`)).text();
+      const handoff = new URL(/href="([^"]+)" data-cart-checkout/u.exec(html)?.[1]?.replaceAll('&amp;', '&') ?? '');
+      const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
+      const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
+
+      expect((await get(app, hosts.pay, `${handoff.pathname}${handoff.search}`)).status).toBe(200);
+      expect(resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), checkoutReturnOrigins)).toBe(`${storefrontOrigin}/cart`);
+    });
+
+    it('answers the cart without the built-in storefront or a known workspace as a deployment without it', async () => {
+      const reference = guardedApp().app;
+      const path = `/cart?lines=${posterSmallId}.1`;
+      for (const [name, mode] of storefrontModes.slice(0, 2)) {
+        const { app } = storefrontApp(mode, productInput());
+        for (const kind of hostKinds) expect(await answerOf(await get(app, hosts[kind], path)), `${name} ${kind}`).toEqual(await answerOf(await get(reference, hosts[kind], path)));
+      }
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const unknown = await answerOf(await get(app, 'unknown.example.org', path));
+      expect(unknown).toEqual(await answerOf(await get(reference, 'unknown.example.org', path)));
+      expect(JSON.stringify(unknown)).not.toContain('storefront-');
     });
 
     it.each(['/p/unknown', '/p/draft', '/p/links-only', '/p/foreign', `/p/${posterSmallId}`, '/p/poster/extra', '/p/%E0%A4%A'])('answers %s with the not-found page', async (path) => {

@@ -851,9 +851,18 @@ No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
 workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
-carries the request nonce. The product page alone carries one inline script, with
-the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
-of its own origin and never executes scripts from the page it loads. The "Buy now"
+carries the request nonce. Only the product page and the cart carry a script, one
+inline element with the same nonce: it contains no workspace data, requests only
+`/p/<slug>` and `/cart` addresses of its own origin and never executes scripts from
+the page it loads. The cart in the browser's local storage is untrusted input. The
+script keeps only lines whose product id is a UUID and whose quantity is within the
+limits of the hosted cart, and sends them to `/cart`. The server parses them again
+with the hosted cart's own rule, renders the products from the public offer with
+HTML escaping, and builds the checkout and return addresses from the workspace's
+own origins. No address, title or price is stored or read from storage, and
+`status` in the address of the cart only selects a message and, for `paid`, empties
+the cart of that browser. The product identifiers and quantities of a cart are
+therefore part of request addresses and can appear in request logs. The "Buy now"
 form targets the page itself, and the server builds the address of the redirect to
 the Checkout origin from the product and the workspace's own origins, never from an
 address in the request. The storefront responses never set a cookie, also when the

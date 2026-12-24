@@ -46,8 +46,9 @@ Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and
 support links, its social links and its name. The pages are plain HTML that
 works without scripts: the layout uses one stylesheet carried inline with the
-request nonce and the workspace's `/brand.css`. Only the product page carries a
-script, and only to change the variant without a full page load. The shell shows the same public
+request nonce and the workspace's `/brand.css`. Only the product page and the
+cart carry a script: on the product page it changes the variant without a full
+page load and adds products to the cart, and the cart works only with it. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
@@ -57,8 +58,9 @@ colours and links; it never shows the support e-mail address.
 - `/shop/images/*` answers the stored images the pages show; see
   [Stored images](#stored-images).
 - `/p/<slug>` is the page of one product; see [Product page](#product-page).
-- `/cart`, a deeper path under `/p` and any other path under `/shop` answer the
-  storefront not-found page with status `404`.
+- `/cart` is the cart; see [Cart](#cart).
+- A path below `/cart`, a deeper path under `/p` and any other path under `/shop`
+  answer the storefront not-found page with status `404`.
 - `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
   same path and query on the Checkout origin until the storefront offer page
   exists.
@@ -161,6 +163,48 @@ one, the page comes back with the highest available quantity and a notice instea
 of opening the checkout. A quantity that is not a whole number of at least 1
 brings the page back with quantity 1 and a notice that says so. A sold-out product
 never leads to the checkout. The page and the redirect are not cached.
+
+### Cart
+
+`/cart` collects several products for one checkout. The cart lives in the
+browser's local storage, separately for every storefront origin. The server sets
+no cookie and stores nothing for it.
+
+"Add to cart" stands beside "Buy now" on the page of every product the hosted cart
+takes: one that is not sold out, has a one-time price and is neither personalized
+nor a membership. The button appears once its script runs, and a link to the cart
+follows it.
+
+- **What is stored.** A version number and, for each line, the product id and the
+  quantity. Variants are products of their own, so adding the same variant again
+  raises the quantity of its line. A stored value that is damaged or has another
+  version reads as an empty cart; an unusable line is dropped.
+- **Limits.** 20 lines, 200 items in total, 99 of a product and never more than the
+  product's `maxQuantity`. The first three are the constants of the hosted cart
+  (`core/domain/cart-lines.ts`). A change beyond a limit is refused with a message
+  and leaves the cart as it was.
+- **What the page shows.** The script asks the shop for
+  `/cart?lines=<product id>.<quantity>~…`, the notation of the hosted cart, and
+  shows the section the server renders from the public offer: titles, prices,
+  the total and the availability of each product. The answer is not cached.
+- **What blocks the checkout.** A product that left the offer, sold out or can no
+  longer be bought through a cart is marked and has to be removed. A quantity
+  above the current maximum has to be lowered, and products priced in different
+  currencies cannot be paid for together. Until then the page has no checkout link.
+- **"Go to checkout"** opens
+  `<Checkout origin>/checkout/cart/pay?lines=…&return=<Storefront origin>/cart`. The
+  server builds this address from the origins of the workspace.
+- **Coming back.** `status=paid` empties the cart. `status=pending` keeps it and asks
+  the buyer not to pay again. Any other return, a cancelled payment included, keeps
+  it.
+
+Without scripts the page says that the cart needs them and names "Buy now" as the
+way to buy.
+
+The browser script is `apps/server/src/storefront-cart-client.ts`. After changing it
+or the rules in `core/domain/storefront-cart-lines.ts`, run
+`pnpm run storefront-cart-script:generate`; a test fails while the generated
+`storefront-cart-script.ts` differs.
 
 ### Stored images
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { formatCartLinesParam, parseCartLinesParam, resolveSellableOneTimePrice, CART_LINES_PARAM, HOSTED_CART_PATH } from './checkout-cart.js';
+import { formatCartLinesParam, hostedCartAddress, parseCartLinesParam, resolveSellableOneTimePrice } from './checkout-cart.js';
 import { CHECKOUT_RETURN_PARAM } from './checkout-return.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import { publicProductComplianceSchema, publicProductVariantSchema, shownResponsiblePerson, type ResponsiblePerson } from './product-compliance.js';
@@ -94,6 +94,7 @@ export interface StorefrontProduct {
   variants: { slug: string; label: string; soldOut: boolean; current: boolean }[];
   stock: StorefrontStockState;
   maxQuantity: number;
+  cartable: boolean;
 }
 
 export const storefrontProductPath = (slug: string): string => `/p/${encodeURIComponent(slug)}`;
@@ -104,8 +105,9 @@ export const storefrontGallery = (product: { coverUrl: string | null; images: re
   return [...cover, ...images].filter((image, index, all) => all.findIndex((candidate) => candidate.url === image.url) === index);
 };
 
-const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'currency' | 'prices' | 'personalization'>): boolean =>
-  product.personalization === null
+export const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'type' | 'currency' | 'prices' | 'personalization'>): boolean =>
+  product.type !== 'membership'
+  && product.personalization === null
   && parseCartLinesParam(formatCartLinesParam([{ productId: product.id, quantity: 1 }])) !== null
   && resolveSellableOneTimePrice(product.prices, undefined, product.currency).kind === 'selected';
 
@@ -162,6 +164,7 @@ export const storefrontProduct = (product: SourceProduct, rates: SourceRates, de
     })),
     stock: stockState(product, maxQuantity),
     maxQuantity,
+    cartable: maxQuantity > 0 && cartHandoffTakes(product),
   };
 };
 
@@ -191,6 +194,5 @@ export const storefrontCheckoutAddress = (input: {
   if (quantity === 1) {
     return `${checkoutOrigin}/checkout/${encodeURIComponent(product.slug)}?${new URLSearchParams({ [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;
   }
-  const lines = formatCartLinesParam([{ productId: product.id, quantity }]);
-  return `${checkoutOrigin}${HOSTED_CART_PATH}?${new URLSearchParams({ [CART_LINES_PARAM]: lines, [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;
+  return hostedCartAddress({ checkoutOrigin, lines: [{ productId: product.id, quantity }], returnAddress });
 };

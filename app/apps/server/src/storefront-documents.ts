@@ -1,7 +1,8 @@
+import { CART_LINES_PARAM, parseCartLinesParam } from '#core/domain/index.js';
 import { storefrontCheckoutAddress, storefrontQuantity, storefrontQuantityRefusal } from '#core/domain/storefront-product.js';
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
 import { storefrontProductSlug } from '#core/domain/surface-path.js';
-import { getStorefrontCatalogue, getStorefrontProduct, readStorefrontImage, type StorefrontCatalogueDeps, type StorefrontImageDeps } from '#core/server/index.js';
+import { getStorefrontCart, getStorefrontCatalogue, getStorefrontProduct, readStorefrontImage, type StorefrontCatalogueDeps, type StorefrontImageDeps } from '#core/server/index.js';
 
 import { respond } from './respond.js';
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
@@ -71,11 +72,19 @@ const productResponse = async (request: StorefrontDocumentRequest, deps: Storefr
   return pageResponse(request, { kind: 'product', product, host, quantity, quantityRefusal });
 };
 
+const cartResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
+  const { tenant, url, storefrontOrigin, checkoutOrigin } = request;
+  const lines = parseCartLinesParam(url.searchParams.get(CART_LINES_PARAM)) ?? [];
+  const cart = await getStorefrontCart(tenant, { lines, checkoutOrigin, storefrontOrigin }, deps);
+  return cart.ok ? pageResponse(request, { kind: 'cart', cart: cart.value }) : respond(cart);
+};
+
 export const storefrontDocumentRenderer = (deps: StorefrontImageDeps): StorefrontDocumentRenderer => async (request) => {
   switch (request.document) {
     case 'stylesheet': return stylesheetResponse(request);
     case 'offer_page': return checkoutRedirect(`${request.checkoutOrigin}${request.url.pathname}${request.url.search}`);
     case 'product': return productResponse(request, deps);
+    case 'cart': return cartResponse(request, deps);
     case 'catalogue': return catalogueResponse(request, deps);
     case 'image': return imageResponse(request, deps);
     case 'storefront': return pageResponse(request, { kind: 'not_found' });

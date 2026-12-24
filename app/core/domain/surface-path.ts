@@ -1,3 +1,4 @@
+import { STOREFRONT_CART_PATH } from './storefront-cart-lines.js';
 import { STOREFRONT_IMAGE_ROOT } from './storefront-image.js';
 import type { StorefrontSetting } from './storefront-setting.js';
 import { surfaceHostClass, type SurfaceKey } from './surface-domain.js';
@@ -93,7 +94,7 @@ export const surfacePathOwner = (path: string, storedRedirect = false): SurfaceP
 export const storefrontCataloguePath = (surfaces: readonly SurfaceKey[]): '/' | '/shop' =>
   surfaces.includes('member') ? '/shop' : '/';
 
-export type StorefrontDocument = 'catalogue' | 'product' | 'storefront' | 'offer_page' | 'stylesheet' | 'image';
+export type StorefrontDocument = 'catalogue' | 'product' | 'cart' | 'storefront' | 'offer_page' | 'stylesheet' | 'image';
 
 export type SurfacePathDecision =
   | { kind: 'serve' | 'home' | 'api' | 'not_found' }
@@ -134,6 +135,7 @@ export const decideSurfacePath = (input: {
   if (pathname === '/brand.css') return storefront('stylesheet');
   if (pathname?.startsWith(STOREFRONT_IMAGE_ROOT)) return storefront('image');
   if (storefrontProductSlug(path) !== null) return storefront('product');
+  if (pathname === STOREFRONT_CART_PATH) return storefront('cart');
   if (pathname !== '/shop') return storefront('storefront');
   return surfaces.includes('member') ? storefront('catalogue') : redirect('storefront', `/${query}`);
 };

@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { publicOfferOutputSchema } from '#core/contract/index.js';
 import { err, integrationNotConfigured, tenantSettingsSchema, type Product, type Tenant, type TenantSettings } from '#core/domain/index.js';
+import { storefrontCartSourceSchema } from '#core/domain/storefront-cart.js';
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
 import { storefrontDeliverySourceSchema, storefrontProductSourceSchema } from '#core/domain/storefront-product.js';
 import type { StorefrontImageDeps } from '#core/server/index.js';
@@ -90,6 +91,18 @@ describe('storefront documents', () => {
     expect(rendered.filter((path) => !offered.includes(`[]${path}`))).toEqual([]);
     expect(renderedRates).toEqual(['[].label', '[].amountCents', '[].freeFromCents', '[].deliveryEstimateDays.min', '[].deliveryEstimateDays.max']);
     expect(renderedRates.filter((path) => !offeredRates.includes(path))).toEqual([]);
+  });
+
+  it('can render only product fields the public offer route answers in a cart', () => {
+    const offered = fieldPaths(publicOfferOutputSchema.shape.products);
+    const rendered = fieldPaths(storefrontCartSourceSchema);
+
+    expect(rendered).toEqual([
+      '[].id', '[].slug', '[].title', '[].type', '[].currency',
+      '[].prices[].kind', '[].prices[].interval', '[].prices[].amountCents', '[].prices[].currency',
+      '[].personalization.label', '[].stock.soldOut', '[].stock.low', '[].maxQuantity',
+    ]);
+    expect(rendered.filter((path) => !offered.includes(path))).toEqual([]);
   });
 
   it('answers the catalogue with 200 and every other storefront page with the not-found page and 404', async () => {
@@ -231,6 +244,61 @@ describe('storefront documents', () => {
     expect(response.status).toBe(200);
     expect(html).toContain('data-testid="storefront-product-sold-out"');
     expect(html).not.toMatch(/<(?:form|input|button)\b/u);
+  });
+
+  const cartRequest = (query = '') => request({ document: 'cart', url: new URL(`/cart${query}`, 'https://shop.example.net') });
+
+  it('answers the cart page uncached and offers the products the browser names at the workspace origins only', async () => {
+    const response = await stocked(3)(cartRequest(`?lines=${stockedId}.2&return=https://evil.example&status=paid`));
+    const html = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(html).toContain(`href="https://pay.example.net/checkout/cart/pay?lines=${stockedId}.2&amp;return=https%3A%2F%2Fshop.example.net%2Fcart"`);
+    expect(html).not.toContain('evil.example');
+  });
+
+  it.each([
+    ['sold out', 0, {}, 'sold_out'],
+    ['reduced below the chosen quantity', 1, {}, 'above_maximum'],
+    ['unpublished', 3, { published: false }, 'missing'],
+    ['sold through sales links only', 3, { salesChannel: 'sales_links_only' }, 'missing'],
+    ['offered by another workspace', 3, { tenantId: 't-other' }, 'missing'],
+  ] as const)('marks a product that is %s and opens no checkout', async (_, available, overrides, state) => {
+    const html = await (await stocked(available, overrides)(cartRequest(`?lines=${stockedId}.2`))).text();
+
+    expect(html).toContain(`data-cart-state="${state}"`);
+    expect(html).toContain('data-testid="storefront-cart-blocked"');
+    expect(html).not.toContain('pay.example.net');
+  });
+
+  it('takes a product for the one a line names only by its id', async () => {
+    const other = '7d2a8c5a-4e63-4fac-9b39-5a8f4d9eacb2';
+    const html = await (await stocked(3, { slug: other, title: 'Impostor' })(cartRequest(`?lines=${other}.1`))).text();
+
+    expect(html).toContain('data-cart-state="missing"');
+    expect(html).not.toContain('Impostor');
+  });
+
+  it.each(['', '?lines=', '?lines=poster.1', `?lines=${stockedId}.0`, `?lines=${stockedId}.100`, `?lines=${stockedId}.1~${stockedId}.1`, '?lines=%3Cscript%3E'])(
+    'answers /cart%s as an empty cart without reading the offer',
+    async (query) => {
+      const deps = offerDeps([poster]);
+      const html = await (await storefrontDocumentRenderer(deps)(cartRequest(query))).text();
+
+      expect(html).toContain(storefrontCopyEn.cartEmpty);
+      expect(html).toContain('data-cart-lines=""');
+      expect(deps.products.listPublishedByTenant).not.toHaveBeenCalled();
+    },
+  );
+
+  it('answers a failed offer read of a cart with the error status and no page', async () => {
+    const response = await stocked(3, Object.assign({ title: poster.title }, { title: null }))(cartRequest(`?lines=${stockedId}.1`));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal' } });
   });
 
   it('answers a failed offer read of a product page with the error status and no page', async () => {

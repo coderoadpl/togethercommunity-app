@@ -9967,6 +9967,45 @@ describe('anonymous public surface routes', () => {
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
   });
 
+  it.each([
+    ['a letter outside Latin-1', 'course-\u017c'],
+    ['an emoji', 'course-\u{1f680}'],
+    ['a letter inside Latin-1', 'course-\u00e9'],
+    ['a line break', 'course\r\nx-injected: 1'],
+    ['a quote', 'course"'],
+    ['plain text', 'course-missing'],
+  ])('answers not_found without an ETag for an unknown course id with %s', async (_case, courseId) => {
+    const app = publicApp({ courses: [publicCourse] });
+
+    const response = await anonymousRequest(
+      app,
+      API_PATHS.publicCourseStructure.replace(':courseId', encodeURIComponent(courseId)),
+    );
+
+    expect(response.status).toBe(404);
+    expect(response.headers.has('etag')).toBe(false);
+    expect(response.headers.has('x-injected')).toBe(false);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+  });
+
+  it('revalidates a public course program and never an unknown or hidden one', async () => {
+    const app = publicApp({ courses: [publicCourse, hiddenCourse] });
+    const revalidate = (courseId: string) => anonymousRequest(
+      app,
+      API_PATHS.publicCourseStructure.replace(':courseId', courseId),
+      { 'if-none-match': `W/"pubcourse-${acme.id}-${courseId}-${acme.contentVersion}"` },
+    );
+
+    const known = await revalidate(publicCourse.id);
+    expect(known.status).toBe(304);
+    expect(known.headers.get('etag')).toBe(`W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
+    for (const courseId of [hiddenCourse.id, 'course-missing']) {
+      const refused = await revalidate(courseId);
+      expect(refused.status).toBe(404);
+      expect(refused.headers.has('etag')).toBe(false);
+    }
+  });
+
   it('serves a viewerless feed and thread for a publicly readable space', async () => {
     const post = rootPost('post-open', 'open');
     const app = publicApp({ spaces: [space({ id: 'open', publicReadOnly: true })], posts: [post] });
@@ -10422,6 +10461,24 @@ describe('public auth-resolve route', () => {
       headers: { host: 'acme.localhost:48730', 'access-control-request-method': 'POST' },
     });
     expect(bare.status).toBe(403);
+  });
+
+  it.each([
+    ['a quote in a path', 'http://acme.localhost:48730/p"q'],
+    ['a Latin-1 letter in a path', 'http://acme.localhost:48730/\u00e9'],
+    ['user information', 'http://user@acme.localhost:48730'],
+    ['an upper-case host', 'http://ACME.localhost:48730'],
+  ])('answers only the serialised origin when the Origin header holds %s', async (_name, origin) => {
+    const app = buildApp(deps());
+    const answers = await Promise.all([API_PATHS.authResolve, API_PATHS.submitSurvey.replace(':slug', 'feedback')]
+      .flatMap((path) => ['OPTIONS', 'POST'].map((method) => app.request(path, {
+        method,
+        headers: { host: 'acme.localhost:48730', origin, 'content-type': 'application/json' },
+        ...(method === 'POST' ? { body: JSON.stringify({ email: 'student@together.dev' }) } : {}),
+      }))));
+
+    expect(answers.map((answer) => answer.headers.get('access-control-allow-origin')))
+      .toEqual(answers.map(() => 'http://acme.localhost:48730'));
   });
 
   it('never answers the lookup with a wildcard and withholds it from a foreign origin', async () => {

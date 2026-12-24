@@ -4182,6 +4182,10 @@ export interface Messages {
     readOnly: string;
     unavailableDomain: string;
     mixedClasses: string;
+    strandsHost: (params: { host: string }) => string;
+    strandsHostReason: string;
+    strandsHostElsewhere: string;
+    strandsHostOneAtATime: string;
   };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;

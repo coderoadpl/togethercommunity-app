@@ -6,6 +6,7 @@ import type { TenantRouting } from '#core/domain/index.js';
 import {
   draftOf,
   needsFurgonetka,
+  originOf,
   resolvedOrigins,
   roleOptions,
   savePlan,
@@ -51,8 +52,8 @@ describe('surface catalog', () => {
       customDomains: [domainEntry('learn.example.com')],
     });
     expect(local.platformOrigin).toBe('http://acme.localhost:48730');
-    expect(local.originOf('learn.example.com')).toBe('https://learn.example.com');
-    expect(catalog.originOf('shop.example.net')).toBe('https://shop.example.net');
+    expect(originOf(local, 'learn.example.com')).toBe('https://learn.example.com');
+    expect(originOf(catalog, 'shop.example.net')).toBe('https://shop.example.net');
   });
 
   it('reads the saved draft from the assignments view', () => {
@@ -99,30 +100,75 @@ describe('role options', () => {
 });
 
 describe('save plan', () => {
+  const ready = (steps: unknown[]) => ({ kind: 'ready', steps });
+
   it('clears before it sets', () => {
     expect(savePlan(
       { ...inherit, studio: 'learn.example.com' },
       { ...inherit, main: 'learn.example.com', storefront: 'shop.example.net' },
-    )).toEqual([
+      catalog,
+      'acme.together.test',
+    )).toEqual(ready([
       { role: 'studio', domain: null },
       { role: 'main', domain: 'learn.example.com' },
       { role: 'storefront', domain: 'shop.example.net' },
-    ]);
+    ]));
   });
 
   it('frees a domain held by the other host class before reusing it', () => {
     expect(savePlan(
       { ...inherit, studio: 'learn.example.com', storefront: 'shop.example.net' },
       { ...inherit, studio: 'shop.example.net', storefront: 'learn.example.com' },
-    )).toEqual([
+      catalog,
+      'acme.together.test',
+    )).toEqual(ready([
       { role: 'studio', domain: null },
       { role: 'storefront', domain: 'learn.example.com' },
       { role: 'studio', domain: 'shop.example.net' },
-    ]);
+    ]));
   });
 
   it('is empty when nothing changed', () => {
-    expect(savePlan(inherit, inherit)).toEqual([]);
+    expect(savePlan(inherit, inherit, catalog, 'acme.together.test')).toEqual(ready([]));
+  });
+
+  it('orders a swap so the current address keeps an account part until the last step', () => {
+    expect(savePlan(
+      { ...inherit, studio: 'learn.example.com', checkout: 'shop.example.net' },
+      { ...inherit, studio: 'shop.example.net', checkout: 'learn.example.com' },
+      catalog,
+      'learn.example.com',
+    )).toEqual(ready([
+      { role: 'checkout', domain: null },
+      { role: 'studio', domain: 'shop.example.net' },
+      { role: 'checkout', domain: 'learn.example.com' },
+    ]));
+  });
+
+  it.each([
+    { name: 'moves Studio away and gives two public parts to this address', draft: { studio: 'shop.example.net', storefront: 'learn.example.com', checkout: 'learn.example.com' } },
+    { name: 'gives two public parts to the address Studio inherits', draft: { storefront: 'learn.example.com', checkout: 'learn.example.com' } },
+  ])('refuses a change that $name, and names an address that can save it', ({ draft }) => {
+    expect(savePlan(inherit, { ...inherit, ...draft }, catalog, 'learn.example.com'))
+      .toEqual({ kind: 'strands-host', alternative: 'https://acme.together.test' });
+    expect(savePlan(inherit, { ...inherit, ...draft }, catalog, 'acme.together.test').kind).toBe('ready');
+  });
+
+  it('names no other address when none serves Studio today', () => {
+    expect(savePlan(
+      { ...inherit, studio: 'learn.example.com', member: 'learn.example.com' },
+      { ...inherit, studio: 'shop.example.net', member: 'shop.example.net', storefront: 'learn.example.com', checkout: 'learn.example.com' },
+      catalog,
+      'learn.example.com',
+    )).toEqual({ kind: 'strands-host', alternative: null });
+  });
+
+  it('does not guard an address the workspace does not know', () => {
+    expect(savePlan(inherit, { ...inherit, storefront: 'learn.example.com', checkout: 'learn.example.com' }, catalog, 'localhost'))
+      .toEqual(ready([
+        { role: 'storefront', domain: 'learn.example.com' },
+        { role: 'checkout', domain: 'learn.example.com' },
+      ]));
   });
 });
 
@@ -184,6 +230,13 @@ describe('consequences', () => {
     ]);
     expect(consequences(inherit, studioMove, furgonetka({ status: 'disconnected' })).map((item) => item.kind))
       .not.toContain('furgonetka-redirect');
+  });
+
+  it('leaves the Furgonetka redirect out when the connection comes from the organization', () => {
+    const studioMove = { ...inherit, main: 'learn.example.com' };
+    const inherited: FurgonetkaSettingsView = { ...furgonetka(), source: 'organization', organizationStatus: 'active' };
+    expect(consequences(inherit, studioMove, inherited).map((item) => item.kind)).not.toContain('furgonetka-redirect');
+    expect(consequences(inherit, studioMove, furgonetka()).map((item) => item.kind)).toContain('furgonetka-redirect');
   });
 
   it('has nothing to say about a public surface without Furgonetka', () => {

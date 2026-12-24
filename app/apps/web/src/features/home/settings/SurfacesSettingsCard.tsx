@@ -10,13 +10,14 @@ import { SectionCard, StatusView, type PageState } from '../../../components/lay
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations, type Messages } from '../../../i18n/index.js';
 import { localizeSurfaceError } from '../../../i18n/errors.js';
-import { navigateFresh } from '../../../lib/navigation.js';
+import { currentHostName, navigateFresh } from '../../../lib/navigation.js';
 import { Eyebrow } from '../../../theme.js';
 import { domainStatusLabel } from './domain-status.js';
 import {
   changedRoles,
   draftOf,
   needsFurgonetka,
+  originOf,
   resolvedOrigins,
   roleOptions,
   savePlan,
@@ -44,7 +45,7 @@ const RoleSelect = ({ role, draft, catalog, disabled, onChange }: {
   const value = draft[role] ?? INHERIT;
   const inheritLabel = role === 'main'
     ? s.workspaceAddress({ origin: catalog.platformOrigin })
-    : s.inherit({ origin: draft.main === null ? catalog.platformOrigin : catalog.originOf(draft.main) });
+    : s.inherit({ origin: draft.main === null ? catalog.platformOrigin : originOf(catalog, draft.main) });
   const note = (option: (typeof options)[number]): string | null => {
     if (!option.verified) return s.unavailable({ status: domainStatusLabel(t, option.status) });
     return option.conflict === null ? null : s.conflict({ surface: s.roles[option.conflict] });
@@ -85,7 +86,7 @@ const ReadOnlyRole = ({ role, draft, catalog }: { role: SurfaceRole; draft: Surf
   const domain = draft[role];
   const inherited = role === 'main'
     ? s.workspaceAddress({ origin: catalog.platformOrigin })
-    : s.inherit({ origin: draft.main === null ? catalog.platformOrigin : catalog.originOf(draft.main) });
+    : s.inherit({ origin: draft.main === null ? catalog.platformOrigin : originOf(catalog, draft.main) });
   return <Typography variant="body2" data-testid={`surface-value-${role}`}>{domain ?? inherited}</Typography>;
 };
 
@@ -186,7 +187,9 @@ export const SurfacesSettingsView = ({
   const s = t.surfaceSettings;
   const changed = canEdit && changedRoles(saved, draft).length > 0;
   const shown = changed ? draft : saved;
-  const consequences = changed
+  const plan = changed ? savePlan(saved, draft, catalog, currentHostName) : null;
+  const stranded = plan?.kind === 'strands-host' ? plan : null;
+  const consequences = changed && stranded === null
     ? surfaceConsequences({ saved, draft, catalog, currentHostName, furgonetka })
     : [];
   return (
@@ -196,11 +199,11 @@ export const SurfacesSettingsView = ({
       data-testid="surface-settings"
       onSubmit={(event) => {
         event.preventDefault();
-        if (changed && !saving) onSave();
+        if (changed && stranded === null && !saving) onSave();
       }}
       actions={canEdit ? (
         <Stack direction="row" useFlexGap sx={{ gap: '0.5rem', flexWrap: 'wrap' }}>
-          <Button type="submit" variant="contained" disabled={!changed || saving} data-testid="surface-save">
+          <Button type="submit" variant="contained" disabled={!changed || stranded !== null || saving} data-testid="surface-save">
             {saving ? s.saving : s.save}
           </Button>
           {changed ? (
@@ -250,6 +253,22 @@ export const SurfacesSettingsView = ({
             </Box>
           </Alert>
         ) : null}
+        {stranded === null ? null : (
+          <Alert severity="warning" data-testid="surface-strands-host">
+            <AlertTitle>{s.strandsHost({ host: currentHostName })}</AlertTitle>
+            {`${s.strandsHostReason} `}
+            {stranded.alternative === null ? null : (
+              <>
+                {`${s.strandsHostElsewhere} `}
+                <MuiLink href={`${stranded.alternative}/panel/settings#surfaces`} data-testid="surface-strands-host-alternative">
+                  {stranded.alternative}
+                </MuiLink>
+                {'. '}
+              </>
+            )}
+            {s.strandsHostOneAtATime}
+          </Alert>
+        )}
         {error === null ? null : <Alert severity="error" role="alert" data-testid="surface-error">{error}</Alert>}
       </Stack>
     </SectionCard>
@@ -302,10 +321,13 @@ export const SurfacesSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
     return <SurfacesSettingsStatus state={{ kind: 'loading', label: t.common.loading }} />;
   }
 
+  const hostName = currentHostName();
   const save = () => {
-    const [first, ...rest] = savePlan(saved, current);
+    const plan = savePlan(saved, current, catalog, hostName);
+    if (plan.kind !== 'ready') return;
+    const [first, ...rest] = plan.steps;
     if (first === undefined) return;
-    const destination = studioDestination(saved, current, catalog, window.location.hostname);
+    const destination = studioDestination(saved, current, catalog, hostName);
     apply.mutate([first, ...rest], {
       onSuccess: () => {
         if (destination !== null) {
@@ -323,7 +345,7 @@ export const SurfacesSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
       saved={saved}
       draft={current}
       catalog={catalog}
-      currentHostName={window.location.hostname}
+      currentHostName={hostName}
       furgonetka={furgonetka.data}
       canEdit={canEdit}
       saving={apply.isPending}

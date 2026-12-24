@@ -1,19 +1,19 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SurfaceRole } from '#core/domain/surface-domain.js';
 
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { en } from '../../../i18n/en.js';
 import { LanguageProvider } from '../../../i18n/index.js';
-import { navigateFresh } from '../../../lib/navigation.js';
+import { currentHostName, navigateFresh } from '../../../lib/navigation.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { SurfacesSettingsCard } from './SurfacesSettingsCard.js';
 
-vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn() }));
+vi.mock('../../../lib/navigation.js', () => ({ navigateFresh: vi.fn(), currentHostName: vi.fn() }));
 
 const s = en.surfaceSettings;
 const ROLES: readonly SurfaceRole[] = ['main', 'studio', 'member', 'storefront', 'checkout'];
@@ -86,6 +86,10 @@ const choose = async (role: SurfaceRole, option: string | RegExp) => {
   await userEvent.click(screen.getByRole('combobox', { name: s.selectLabel({ role: s.roles[role] }) }));
   await userEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
 };
+
+beforeEach(() => {
+  vi.mocked(currentHostName).mockReturnValue(window.location.hostname);
+});
 
 afterEach(() => {
   vi.mocked(navigateFresh).mockClear();
@@ -232,6 +236,69 @@ describe('SurfacesSettingsCard', () => {
     await userEvent.click(screen.getByTestId('surface-save'));
     await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://learn.example.com/panel/settings#surfaces', { replace: true }));
     expect(calls).toEqual(['set studio learn.example.com']);
+  });
+
+  it('does not start a save that would leave this address without Studio partway and says what works', async () => {
+    vi.mocked(currentHostName).mockReturnValue('learn.example.com');
+    const { calls } = installBackend(TWO_DOMAINS);
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    await choose('storefront', /learn\.example\.com/);
+    await choose('checkout', /learn\.example\.com/);
+
+    const notice = screen.getByTestId('surface-strands-host');
+    expect(notice).toHaveTextContent(s.strandsHost({ host: 'learn.example.com' }));
+    expect(notice).toHaveTextContent(s.strandsHostOneAtATime);
+    expect(within(notice).getByTestId('surface-strands-host-alternative'))
+      .toHaveAttribute('href', `${window.location.origin}/panel/settings#surfaces`);
+    expect(screen.queryByTestId('surface-consequences')).not.toBeInTheDocument();
+    expect(screen.getByTestId('surface-save')).toBeDisabled();
+    expect(calls).toEqual([]);
+
+    await choose('checkout', s.inherit({ origin: window.location.origin }));
+    expect(screen.queryByTestId('surface-strands-host')).not.toBeInTheDocument();
+    expect(screen.getByTestId('surface-save')).toBeEnabled();
+  });
+
+  it('saves a swap in an order that keeps this address serving an account part until the last step', async () => {
+    vi.mocked(currentHostName).mockReturnValue('learn.example.com');
+    const { calls } = installBackend(TWO_DOMAINS, { studio: 'learn.example.com', checkout: 'shop.example.net' });
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    await choose('checkout', s.inherit({ origin: window.location.origin }));
+    await choose('studio', /shop\.example\.net/);
+    await choose('checkout', /learn\.example\.com/);
+
+    await userEvent.click(screen.getByTestId('surface-save'));
+    await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://shop.example.net/panel/settings#surfaces', { replace: true }));
+    expect(calls).toEqual(['clear checkout', 'set studio shop.example.net', 'set checkout learn.example.com']);
+  });
+
+  it('keeps the draft and shows what was saved when a later step of a save is refused', async () => {
+    const { calls } = installBackend(TWO_DOMAINS);
+    let refused = false;
+    server.use(http.post('/api/tenant/surfaces', async ({ request }) => {
+      const body = await request.clone().json();
+      if (refused || typeof body !== 'object' || body === null || !('role' in body) || body.role !== 'storefront') return undefined;
+      refused = true;
+      return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Surface assignments require a verified custom domain of this workspace' } }, { status: 400 });
+    }));
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    await choose('member', /learn\.example\.com/);
+    await choose('storefront', /shop\.example\.net/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+
+    expect(await screen.findByTestId('surface-error')).toHaveTextContent(s.unavailableDomain);
+    expect(calls).toEqual(['set member learn.example.com']);
+    await waitFor(() => expect(screen.getByTestId('surface-preview-member')).toHaveTextContent(`${s.today}: https://learn.example.com`));
+    expect(screen.getByTestId('surface-preview-storefront')).toHaveTextContent(`${s.today}: ${window.location.origin}`);
+    expect(screen.getByTestId('surface-preview-storefront')).toHaveTextContent(`${s.afterSave}: https://shop.example.net`);
+    expect(screen.getByRole('combobox', { name: s.selectLabel({ role: s.roles.storefront }) })).toHaveTextContent('shop.example.net');
+
+    await userEvent.click(screen.getByTestId('surface-save'));
+    await waitFor(() => expect(calls).toEqual(['set member learn.example.com', 'set storefront shop.example.net']));
+    await waitFor(() => expect(screen.queryByTestId('surface-error')).not.toBeInTheDocument());
   });
 
   it('names the new Furgonetka redirect address when a connected integration loses its Studio origin', async () => {

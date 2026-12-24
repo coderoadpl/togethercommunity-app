@@ -4902,7 +4902,7 @@ export const pl: Messages = {
     whatWillHappen: 'Co się stanie',
     studioMoves: 'Ten adres przestanie obsługiwać Studio. Studio będzie dostępne pod adresem',
     studioMovesAfter: 'Po zapisaniu ta strona otworzy się pod nowym adresem. Zaloguj się ponownie, jeśli pojawi się taka prośba.',
-    signInAgain: ({ surfaces }) => format('Pod nowym adresem ({surfaces}) trzeba zalogować się ponownie.', { surfaces }),
+    signInAgain: ({ surfaces }) => format('Na nowym adresie trzeba zalogować się ponownie: {surfaces}.', { surfaces }),
     passkeys: 'Klucze dostępu trzeba dodać na nowo pod nowym adresem.',
     google: 'Logowanie przez Google nie działa na własnej domenie.',
     furgonetkaRedirect: 'Zmieni się adres przekierowania OAuth Furgonetki. Zarejestruj go ponownie w Furgonetce i połącz konto jeszcze raz:',
@@ -4913,6 +4913,10 @@ export const pl: Messages = {
     readOnly: 'Tylko właściciel platformy może zmieniać adresy części.',
     unavailableDomain: 'Ta domena nie jest zweryfikowaną własną domeną tej platformy. Sprawdź jej stan powyżej i spróbuj ponownie.',
     mixedClasses: 'Jeden adres nie może obsługiwać jednocześnie części dla kont (Studio, strefa uczestnika) i części publicznej (sklep, kasa).',
+    strandsHost: ({ host }) => format('Tej zmiany nie da się zapisać z adresu {host}', { host }),
+    strandsHostReason: 'W trakcie zapisu ten adres przestałby obsługiwać Studio i strefę uczestnika, a pozostałe kroki zostałyby tu odrzucone.',
+    strandsHostElsewhere: 'Tę samą zmianę możesz zapisać z adresu',
+    strandsHostOneAtATime: 'Zadziała zmiana po jednej części naraz: jeśli Studio się przeniesie, ta strona otworzy się pod jego nowym adresem.',
   },
   tenantDomains: {
     dnsReasons: {

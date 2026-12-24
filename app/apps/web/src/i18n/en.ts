@@ -4855,6 +4855,10 @@ export const en: Messages = {
     readOnly: 'Only the workspace owner can change surfaces.',
     unavailableDomain: 'This domain is not a verified custom domain of this workspace. Check its status above and try again.',
     mixedClasses: 'One address cannot serve both an account part (Studio, Member area) and a public part (Storefront, Checkout).',
+    strandsHost: ({ host }) => format('This change cannot be saved from {host}', { host }),
+    strandsHostReason: 'Partway through the save, this address would stop serving Studio and the member area, and the remaining steps would be refused here.',
+    strandsHostElsewhere: 'You can make the same change from',
+    strandsHostOneAtATime: 'Changing one part at a time works: if Studio moves, this page opens at its new address.',
   },
   tenantDomains: {
     dnsReasons: {

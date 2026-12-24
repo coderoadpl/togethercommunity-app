@@ -17,7 +17,7 @@ type CustomDomain = TenantRouting['customDomains'][number];
 export type SurfaceCatalog = {
   platformOrigin: string;
   domains: readonly CustomDomain[];
-  originOf: (domain: string) => string;
+  origins: Readonly<Record<string, string>>;
 };
 
 export type SurfaceOption = {
@@ -50,9 +50,13 @@ export const surfaceCatalog = (
   return {
     platformOrigin: listed((origin) => hostOf(origin) === routing.tenantHost, `https://${routing.tenantHost}`),
     domains: routing.customDomains,
-    originOf: (domain) => listed((origin) => hostNameOf(origin) === domain, `https://${domain}`),
+    origins: Object.fromEntries(routing.customDomains.map(({ domain }) =>
+      [domain, listed((origin) => hostNameOf(origin) === domain, `https://${domain}`)])),
   };
 };
+
+export const originOf = (catalog: SurfaceCatalog, domain: string): string =>
+  catalog.origins[domain] ?? `https://${domain}`;
 
 export const draftOf = (view: SurfaceAssignmentsView): SurfaceDraft => {
   const assigned = (role: SurfaceRole) => view.assignments.find((entry) => entry.role === role)?.domain ?? null;
@@ -82,7 +86,7 @@ export const resolvedOrigins = (draft: SurfaceDraft, catalog: SurfaceCatalog): S
   const roles = effectiveRoles(draft, catalog);
   const originFor = (surface: SurfaceKey) => {
     const domain = roles.get(surface) ?? roles.get('main');
-    return domain === undefined ? catalog.platformOrigin : catalog.originOf(domain);
+    return domain === undefined ? catalog.platformOrigin : originOf(catalog, domain);
   };
   return {
     studio: originFor('studio'),
@@ -123,27 +127,63 @@ export const changedRoles = (saved: SurfaceDraft, draft: SurfaceDraft): SurfaceR
 const mixesClasses = (state: SurfaceDraft): boolean =>
   surfaceKeySchema.options.some((surface) => conflictFor(state, surface, state[surface] ?? '') !== null);
 
-export const savePlan = (saved: SurfaceDraft, draft: SurfaceDraft): SurfaceAssignmentStep[] => {
-  const changed = changedRoles(saved, draft);
-  const steps: SurfaceAssignmentStep[] = changed
-    .filter((role) => draft[role] === null)
-    .map((role) => ({ role, domain: null }));
-  let state: SurfaceDraft = { ...saved, ...Object.fromEntries(steps.map((step) => [step.role, null])) };
-  let pending = changed.filter((role) => draft[role] !== null);
-  while (pending.length > 0) {
-    const next = pending.find((role) => !mixesClasses({ ...state, [role]: draft[role] }));
-    if (next !== undefined) {
-      steps.push({ role: next, domain: draft[next] });
-      state = { ...state, [next]: draft[next] };
-      pending = pending.filter((role) => role !== next);
-      continue;
+export type SavePlan =
+  | { kind: 'ready'; steps: SurfaceAssignmentStep[] }
+  | { kind: 'strands-host'; alternative: string | null };
+
+const servesAccount = (state: SurfaceDraft, catalog: SurfaceCatalog, hostName: string): boolean =>
+  servedSurfaces(state, catalog, hostName).some((surface) => surfaceClass(surface) === 'account');
+
+const draftKey = (state: SurfaceDraft): string => surfaceRoleSchema.options.map((role) => state[role] ?? '').join(' ');
+
+const candidateSteps = (state: SurfaceDraft, draft: SurfaceDraft): SurfaceAssignmentStep[] => {
+  const pending = changedRoles(state, draft);
+  return [
+    ...pending.filter((role) => draft[role] === null).map((role) => ({ role, domain: null })),
+    ...pending.filter((role) => draft[role] !== null).map((role) => ({ role, domain: draft[role] })),
+    ...pending.filter((role) => draft[role] !== null && state[role] !== null).map((role) => ({ role, domain: null })),
+  ];
+};
+
+const stepsFrom = (
+  saved: SurfaceDraft,
+  draft: SurfaceDraft,
+  catalog: SurfaceCatalog,
+  hostName: string,
+): SurfaceAssignmentStep[] | null => {
+  const guarded = servesAccount(saved, catalog, hostName);
+  const queue: { state: SurfaceDraft; steps: SurfaceAssignmentStep[] }[] = [{ state: saved, steps: [] }];
+  const seen = new Set([draftKey(saved)]);
+  for (const { state, steps } of queue) {
+    if (changedRoles(state, draft).length === 0) return steps;
+    if (guarded && !servesAccount(state, catalog, hostName)) continue;
+    for (const step of candidateSteps(state, draft)) {
+      const next = { ...state, [step.role]: step.domain };
+      if (mixesClasses(next) || seen.has(draftKey(next))) continue;
+      seen.add(draftKey(next));
+      queue.push({ state: next, steps: [...steps, step] });
     }
-    const blocking = pending.find((role) => state[role] !== null);
-    if (blocking === undefined) break;
-    steps.push({ role: blocking, domain: null });
-    state = { ...state, [blocking]: null };
   }
-  return steps;
+  return null;
+};
+
+const studioHosts = (state: SurfaceDraft, catalog: SurfaceCatalog): { hostName: string; origin: string }[] =>
+  [
+    { hostName: hostNameOf(catalog.platformOrigin), origin: catalog.platformOrigin },
+    ...[...verifiedDomains(catalog)].map((domain) => ({ hostName: domain, origin: originOf(catalog, domain) })),
+  ].filter(({ hostName }) => servedSurfaces(state, catalog, hostName).includes('studio'));
+
+export const savePlan = (
+  saved: SurfaceDraft,
+  draft: SurfaceDraft,
+  catalog: SurfaceCatalog,
+  currentHostName: string,
+): SavePlan => {
+  const steps = stepsFrom(saved, draft, catalog, currentHostName);
+  if (steps !== null) return { kind: 'ready', steps };
+  const alternative = studioHosts(saved, catalog).find(({ hostName }) =>
+    hostName !== currentHostName && stepsFrom(saved, draft, catalog, hostName) !== null);
+  return { kind: 'strands-host', alternative: alternative?.origin ?? null };
 };
 
 export const studioDestination = (
@@ -158,7 +198,7 @@ export const studioDestination = (
     : null;
 
 const furgonetkaConnected = (furgonetka: FurgonetkaSettingsView): boolean =>
-  Object.values(furgonetka.slots).some((slot) => slot.status === 'connected' || slot.status === 'reconnect_required');
+  furgonetka.source === 'workspace' && Object.values(furgonetka.slots).some((slot) => slot.status === 'connected' || slot.status === 'reconnect_required');
 
 const furgonetkaMapped = (furgonetka: FurgonetkaSettingsView): boolean =>
   Object.values(furgonetka.slots).some((slot) => slot.map !== null);

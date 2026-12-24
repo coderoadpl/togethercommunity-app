@@ -13,6 +13,7 @@ User stories (`US-…`), requirements (`FR-…`) and decisions (`D…`) refer to
   server-rendered page are also verified in the running app and need visual baselines
   from the CI capture.
 - Migration numbers come from the release coordinator.
+- A task marked **Done** is merged into the integration branch.
 - "Owner" in the "Needs" column means a step only the owner can take; everything else
   proceeds without waiting.
 
@@ -90,7 +91,7 @@ storefront integration (built-in and external side by side), sales links.
 
 | # | Task | Done when | After | Needs |
 | --- | --- | --- | --- | --- |
-| T-27 | One link helper for cross-surface navigation; Studio ↔ Member area switch, checkout buttons and "View shop" use it (US-018, FR-10) | A test fails when a route owned by another surface is linked with an in-app transition | T-13 | — |
+| T-27 | **Done.** One link helper for cross-surface navigation; Studio ↔ Member area switch, checkout buttons and "View shop" use it (US-018, FR-10) | A test fails when a route owned by another surface is linked with an in-app transition | T-13 | — |
 | T-28 | Anonymous home offer section links to the storefront by mode (US-018) | Built-in: product page and "Shop"; external with address: that address; external without address: checkout as today | T-27, T-22 | — |
 
 ## Phase 6: migration

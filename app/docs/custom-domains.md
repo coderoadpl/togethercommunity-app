@@ -493,6 +493,34 @@ points map whenever the payment configuration carries it, because the server
 already leaves it out for staff, impersonation and test-mode sessions; the
 server-side checks for the InPost map are unaffected.
 
+### Links between surfaces
+
+Every link and programmatic navigation in the web app to a path owned by a
+surface the current host may not serve goes through one helper (`surfaceLink` and its hooks in
+`apps/web/src/host-surfaces.ts`). It asks the path-ownership table who owns the
+path on the current host. When the host serves that surface, the link stays an
+in-app transition. Otherwise it becomes a full-document link to the same path on
+that surface's origin, taken from the `origins` of the surface map the app read
+at start-up. The Studio and Member area switches, the account menu, checkout
+and renewal buttons, sales-link offers, the sign-in links on a Checkout host,
+notification targets and the links from Studio to spaces, proposals and messages
+use it. When the map has no origin for the owning surface, which is the case for
+Studio on a public host and for storefront paths while the web app treats the
+storefront as off, the helper builds no link and the control is not shown;
+sales-link offers and the way back to Studio after impersonation fall back to
+the relative document link, which the server answers.
+
+On a host the server answers with every surface, including a host missing from
+the published map and every host off a workspace, each path is served on the
+host, so every link stays in the app as before and none points to an address
+that does not exist.
+
+`apps/web/src/cross-surface-links.test.tsx` builds the route tree for every
+possible surface set, follows each host's route modules to the source files they
+render and fails when one of those files names a literal in-app target that the
+host does not serve. A new page or link is checked without extending a list.
+Targets computed at run time are outside that scan.
+
 ## Redirects for links minted elsewhere
 
 A domain moved onto Together usually carries years of links that were minted by

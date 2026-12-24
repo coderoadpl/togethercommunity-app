@@ -8,7 +8,7 @@ import { actions } from '../../api.js';
 import { BootErrorCard } from '../../components/layout/BootErrorCard.js';
 import { BrandLoader } from '../../components/layout/BrandLoader.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
-import { HostSurfacesContext, isAccountHost } from '../../host-surfaces.js';
+import { HostSurfaceOriginsContext, HostSurfacesContext, isAccountHost } from '../../host-surfaces.js';
 import { localizeError, preloadDictionaries, useLanguage, useTranslations } from '../../i18n/index.js';
 import { isTenantHost, tenantUrl } from '../../lib/tenant.js';
 import { CardTitle } from '../../theme.js';
@@ -117,5 +117,9 @@ export const TenantGate = ({
       />
     );
   }
-  return <HostSurfacesContext value={surfaces.data.surfaces}>{children}</HostSurfacesContext>;
+  return (
+    <HostSurfacesContext value={surfaces.data.surfaces}>
+      <HostSurfaceOriginsContext value={surfaces.data.origins}>{children}</HostSurfaceOriginsContext>
+    </HostSurfacesContext>
+  );
 };

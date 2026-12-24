@@ -1,23 +1,31 @@
 import { createAuthMiddleware } from 'better-auth/api';
 import { z } from 'zod';
 
+const addressSchema = z.string().optional().catch(undefined);
 const callbackAddressesSchema = z.object({
-  callbackURL: z.string(),
-  newUserCallbackURL: z.string(),
-  errorCallbackURL: z.string(),
-}).partial();
+  callbackURL: addressSchema,
+  newUserCallbackURL: addressSchema,
+  errorCallbackURL: addressSchema,
+});
 
-const ASCII_CONTROL_CHARACTER = /(?![\u0080-\u009f])\p{Cc}/u;
+const CONTROL_CHARACTER = /\p{Cc}/u;
+const IGNORED_BY_URL_PARSER = /^[\0- ]+|(?<![\0- ])[\0- ]+$|[\t\n\r]/gu;
 const LONE_SURROGATE = /\p{Surrogate}/gu;
 const UNSAFE_IN_LOCATION = /[^!-~]|"/gu;
 
-const isRefusedAsRelativeAddress = (address: string): boolean =>
-  address.startsWith('/') && ASCII_CONTROL_CHARACTER.test(address);
+const isHttpAddress = (address: string): boolean =>
+  URL.canParse(address) && /^https?:$/u.test(new URL(address).protocol);
+
+const isRefusedByOriginCheck = (address: string): boolean =>
+  !isHttpAddress(address) && (!address.startsWith('/') || CONTROL_CHARACTER.test(address));
 
 export const locationSafeAddress = (address: string): string =>
-  isRefusedAsRelativeAddress(address)
+  isRefusedByOriginCheck(address)
     ? address
-    : address.replace(LONE_SURROGATE, '\ufffd').replace(UNSAFE_IN_LOCATION, encodeURIComponent);
+    : address
+      .replace(IGNORED_BY_URL_PARSER, '')
+      .replace(LONE_SURROGATE, '\ufffd')
+      .replace(UNSAFE_IN_LOCATION, encodeURIComponent);
 
 const reencodedAddresses = (input: unknown): Record<string, string> | null => {
   const parsed = callbackAddressesSchema.safeParse(input);

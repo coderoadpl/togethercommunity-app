@@ -167,7 +167,7 @@ describe('callback address of a password sign-in through the server', () => {
     ['a letter outside Latin-1', `${baseUrl}/\u017c?q=\u017c`, `${baseUrl}/%C5%BC?q=%C5%BC`],
     ['an emoji', '/\u{1f680}', '/%F0%9F%9A%80'],
     ['a Latin-1 letter', '/\u00e9', '/%C3%A9'],
-    ['a line break', `${baseUrl}/a\r\nx-injected: 1`, `${baseUrl}/a%0D%0Ax-injected:%201`],
+    ['a line break', `${baseUrl}/a\r\nx-injected: 1`, `${baseUrl}/ax-injected:%201`],
     ['a quote', '/a"b', '/a%22b'],
     ['only safe characters', '/login?verification=verified&next=%2Fmy#top', '/login?verification=verified&next=%2Fmy#top'],
   ])('answers 200 with an encoded Location for %s', async (_name, callbackURL, location) => {

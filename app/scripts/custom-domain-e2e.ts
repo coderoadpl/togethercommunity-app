@@ -1194,10 +1194,26 @@ const failOlderVariantRequest = async (page: Page, input: { olderPath: string; c
   await page.waitForLoadState('networkidle');
 };
 
+const STOREFRONT_ORIGIN = `https://${SURFACE_HOSTS.storefront}`;
+
+// The shop's pages belong to https on the default port, while this server listens over http on its own port.
+const serveStorefrontOverHttps = async (context: BrowserContext, port: number): Promise<void> => {
+  await context.route(`${STOREFRONT_ORIGIN}/**`, async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const response = await route.fetch({
+      url: `http://127.0.0.1:${port}${pathname}${search}`,
+      headers: { ...route.request().headers(), host: SURFACE_HOSTS.storefront },
+      maxRedirects: 0,
+    });
+    await route.fulfill({ response });
+  });
+};
+
 const runStorefrontVariantChoice = async (browser: Browser, input: { port: number; javaScriptEnabled: boolean }): Promise<void> => {
   const { port, javaScriptEnabled } = input;
   const context = await browser.newContext({ javaScriptEnabled });
   await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
   const page = await context.newPage();
   const problems: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
@@ -1206,12 +1222,12 @@ const runStorefrontVariantChoice = async (browser: Browser, input: { port: numbe
   page.on('request', (request) => { if (request.isNavigationRequest()) documentLoads += 1; });
   const variant = (label: string) => page.locator('a[data-variant]').filter({ hasText: label });
 
-  await page.goto(`http://${SURFACE_HOSTS.storefront}:${port}/`, { waitUntil: 'networkidle' });
+  await page.goto(`${STOREFRONT_ORIGIN}/`, { waitUntil: 'networkidle' });
   await page.getByRole('link', { name: 'E2E print A3' }).click();
   await assertShownVariant(page, { slug: 'e2e-print', label: 'A3', price: 'PLN 49', quantity: '1' });
   const loadsBefore = documentLoads;
   if (javaScriptEnabled) await page.locator('input[name="quantity"]').fill('2');
-  else await page.goto(`http://${SURFACE_HOSTS.storefront}:${port}/p/e2e-print?quantity=2`, { waitUntil: 'networkidle' });
+  else await page.goto(`${STOREFRONT_ORIGIN}/p/e2e-print?quantity=2`, { waitUntil: 'networkidle' });
   const chooseLarge = async () => {
     await variant('A2').click();
     await assertShownVariant(page, { slug: 'e2e-print-large', label: 'A2', price: 'PLN 59', quantity: '2' });
@@ -1253,10 +1269,11 @@ const runStorefrontVariantChoice = async (browser: Browser, input: { port: numbe
 const storedCartLines = (page: Page) => page.evaluate((key) => localStorage.getItem(key), STOREFRONT_CART_STORAGE_KEY);
 
 const runStorefrontCart = async (browser: Browser, port: number): Promise<void> => {
-  const shop = `http://${SURFACE_HOSTS.storefront}:${port}`;
+  const shop = STOREFRONT_ORIGIN;
   const [small, large] = VARIANT_PRODUCTS;
   const context = await browser.newContext();
   await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
   const page = await context.newPage();
   const problems: string[] = [];
   const elsewhere: string[] = [];
@@ -1308,14 +1325,16 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   assert(problems.length === 0 && elsewhere.length === 0, `the cart reported: ${[...problems, ...elsewhere].join('; ')}`);
 
   const opened = await goToCheckout();
-  const expected = `https://${SURFACE_HOSTS.checkout}/checkout/cart/pay?${new URLSearchParams({ lines: `${small.id}.3~${large.id}.1`, return: `https://${SURFACE_HOSTS.storefront}/cart` }).toString()}`;
+  const handoffIdOf = (address: URL) => new URL(address.searchParams.get('return') ?? '').searchParams.get('handoff') ?? '';
+  const returnAddress = `${shop}/cart?handoff=${handoffIdOf(opened)}`;
+  const expected = `https://${SURFACE_HOSTS.checkout}/checkout/cart/pay?${new URLSearchParams({ lines: `${small.id}.3~${large.id}.1`, return: returnAddress }).toString()}`;
   assert(opened.toString() === expected, `the cart opened ${opened.toString()} instead of ${expected}`);
   // The handoff names https on the default port; this server listens over http on its own port.
   const checkoutPage = await context.newPage();
   await checkoutPage.goto(`http://${SURFACE_HOSTS.checkout}:${port}${opened.pathname}${opened.search}`, { waitUntil: 'networkidle' });
   for (const { id } of [small, large]) await checkoutPage.getByTestId(`cart-line-${id}`).waitFor({ state: 'visible', timeout: 20000 });
   const back = await checkoutPage.getByRole('link', { name: en.checkout.backToShop }).first().getAttribute('href');
-  assert(back === `https://${SURFACE_HOSTS.storefront}/cart`, `the checkout returns to ${String(back)}`);
+  assert(back === returnAddress, `the checkout returns to ${String(back)}`);
   await checkoutPage.close();
   console.log('custom-domain-e2e: a cart of two products is changed, kept and handed to the checkout OK');
 
@@ -1326,23 +1345,34 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   }
   await openCart();
   await checkout.dispatchEvent('auxclick', { button: 1 });
-  assert(await storedMarker() !== null, 'opening the checkout in a new tab stored no marker');
+  assert(await storedMarker() === await checkout.getAttribute('data-cart-handoff'), 'opening the checkout in a new tab stored no marker of it');
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await assertCartKept('returning through the browser history');
-  for (const marker of [null, 'true', '"checkout-opened"']) {
+  const earlierHandoffId = handoffIdOf(opened);
+  const laterHandoffId = handoffIdOf(await goToCheckout());
+  await openCart();
+  for (const marker of [null, 'true', JSON.stringify(earlierHandoffId), laterHandoffId]) {
     if (marker !== null) await storeMarker(marker);
-    await openCart('?checkout_ref=e2e&status=paid');
+    await openCart(`?handoff=${earlierHandoffId}&checkout_ref=e2e&status=paid`);
     await assertCartKept(`a paid link with the stored marker ${String(marker)}`);
     assert((await notice.innerText()).startsWith('If you have already paid'), `a paid link without a checkout says: ${await notice.innerText()}`);
   }
-  await goToCheckout();
-  await openCart('?checkout_ref=e2e&status=paid');
+  await openCart(`?handoff=${handoffIdOf(await goToCheckout())}&checkout_ref=e2e&status=paid`);
   await page.getByTestId('storefront-cart-empty').waitFor({ state: 'visible', timeout: 20000 });
   assert((await notice.innerText()).startsWith('Thank you.'), `the paid return says: ${await notice.innerText()}`);
   assert(page.url() === `${shop}/cart`, `the paid return left the address ${page.url()}`);
   assert(await storedCartLines(page) === null, 'the paid cart was kept');
   assert(await storedMarker() === null, 'the paid return left the checkout marker');
   console.log('custom-domain-e2e: a paid return from the checkout empties the cart; a paid link alone and any other return keep it OK');
+
+  const otherOrigin = `http://${SURFACE_HOSTS.storefront}:${port}`;
+  await page.goto(`${otherOrigin}/p/${small.slug}?quantity=2`);
+  await page.waitForURL(`${shop}/p/${small.slug}?quantity=2`, { timeout: 20000 });
+  await page.getByTestId('storefront-add-to-cart').click();
+  await notice.filter({ hasText: 'Added to the cart.' }).waitFor({ state: 'visible', timeout: 20000 });
+  const { origins } = await context.storageState();
+  assert(origins.every(({ origin }) => origin === shop), `the shop stored a cart on ${origins.map(({ origin }) => origin).join(', ')}`);
+  console.log('custom-domain-e2e: a buyer at another address of the shop is moved to its stored address before a cart is kept OK');
 
   const unknownLines = Array.from({ length: CART_MAX_LINES }, (_, index) => ({ productId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, quantity: 1 }));
   await storeCart(storedStorefrontCart(unknownLines));
@@ -1377,6 +1407,7 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
 
   const withoutScripts = await browser.newContext({ javaScriptEnabled: false });
   await restrictBrowserToLocalRequests(withoutScripts);
+  await serveStorefrontOverHttps(withoutScripts, port);
   const plainPage = await withoutScripts.newPage();
   await plainPage.goto(`${shop}/cart`, { waitUntil: 'networkidle' });
   await plainPage.getByTestId('storefront-cart-needs-scripts').waitFor({ state: 'visible', timeout: 20000 });

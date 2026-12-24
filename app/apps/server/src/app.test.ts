@@ -17484,6 +17484,35 @@ describe('surface document guard', () => {
       expect(canonicalOf(await (await get(shared, hosts.main, '/shop')).text())).toBe(`${memberOrigin}/shop`);
     });
 
+    it.each([
+      ['its own domain', assigned, storefrontOrigin, '/'],
+      ['the main domain', withoutStorefrontHost, memberOrigin, '/shop'],
+    ])('names the Storefront origin on pages opened on an alias or platform host when the Storefront has %s', async (_name, assignments, origin, cataloguePath) => {
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput, assignments: [...assignments], settings: { ...salesLinkInput.settings, logoUrl: '/api/public/assets/logo/acme.png' },
+      });
+      const openPage = async (host: string, path: string, redirectsLeft: number): Promise<string> => {
+        const response = await get(app, host, path);
+        const location = response.headers.get('location');
+        if (location === null || redirectsLeft === 0) return response.text();
+        const next = new URL(location);
+        return openPage(next.host, `${next.pathname}${next.search}`, redirectsLeft - 1);
+      };
+      const propertyOf = (html: string, property: string) => attributeOf(html, new RegExp(`<meta property="${property}" content="([^"]*)">`, 'u'));
+
+      for (const host of [hosts.alias, hosts.platform]) {
+        for (const [path, address] of [['/shop', `${origin}${cataloguePath}`], ['/offer/bundle', `${origin}/offer/bundle`]] as const) {
+          const html = await openPage(host, path, 2);
+
+          expect(canonicalOf(html), `${host}${path}`).toBe(address);
+          expect(propertyOf(html, 'og:url'), `${host}${path}`).toBe(address);
+          expect(propertyOf(html, 'og:image'), `${host}${path}`).toBe(`${origin}/api/public/assets/logo/acme.png`);
+        }
+        const buy = new URL(buyAddressOf(await openPage(host, '/offer/bundle', 2)) ?? '');
+        expect(buy.searchParams.get('return'), host).toBe(`${origin}/offer/bundle`);
+      }
+    });
+
     const crawlerFile = async (app: Hono<AppVars>, host: string, path: '/robots.txt' | '/sitemap.xml') => {
       const response = await get(app, host, path);
       return { status: response.status, vary: response.headers.get('vary'), cacheControl: response.headers.get('cache-control'), body: await response.text() };

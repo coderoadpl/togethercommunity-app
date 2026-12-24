@@ -1233,7 +1233,7 @@ const deps = (input: {
       findSole: async () => tenants.length === 1 ? tenants[0] ?? null : null,
       hasAny: async () => tenants.length > 0,
       findSettings,
-      changeSettings: inMemoryChangeSettings(findSettings),
+      changeSettings: inMemoryChangeSettings(findSettings, undefined, (tenantId) => surfaceAssignments.listByTenant(tenantId)),
       createTenantWithOwnerGrant: async (tenant) => ({
         id: tenant.tenant.id,
         slug: tenant.tenant.slug,

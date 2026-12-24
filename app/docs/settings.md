@@ -94,6 +94,16 @@ string clears it) or through the shop manifest's `checkoutReturnOrigins`. See
 [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)
 for the request rules and error answers.
 
+## Surfaces
+
+The owner assigns verified custom domains to the workspace's `main` role and
+to Studio, the Member area, the Storefront and the Checkout in **Studio →
+Settings → Addresses → Surfaces** (the `#surfaces` link opens it). The card
+previews each resolved address and lists what the change will do before it is
+saved; administrators see it read-only. The CLI equivalent is
+`tenant surfaces show|set|clear`. See
+[Surfaces card](custom-domains.md#surfaces-card) for the rules.
+
 ## Storefront
 
 `storefront` says where buyers browse the workspace's shop:

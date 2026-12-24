@@ -328,6 +328,8 @@ import {
   publicParcelLockerOutputSchema,
   publicCheckoutSessionStatusOutputSchema,
   stripeTestSessionOutputSchema,
+  checkoutTestTokenMintOutputSchema,
+  checkoutTestTokenRedeemOutputSchema,
   stripeTestRemoveOutputSchema,
   productsCreateOutputSchema,
   productsListOutputSchema,
@@ -900,6 +902,14 @@ export const createApiClient = (options: ApiClientOptions) => ({
     const result = await request(options, API_ROUTES.orderChanges.method, query === '' ? API_ROUTES.orderChanges.path : `${API_ROUTES.orderChanges.path}?${query}`, orderChangeContracts.orderChanges.output, undefined, signal);
     if (result.ok || result.error.code !== 'feed_cursor_reset' || orderChangeContracts.orderChanges.resetDetails.safeParse(result.error.details).success) return result;
     return err(internal(`Response from ${API_ROUTES.orderChanges.path} does not match the contract`));
+  },
+  ossThresholdCounter: async (signal?: AbortSignal) => {
+    const { crossBorderVatContracts } = await import('#core/contract/cross-border-vat.js');
+    return request(options, API_ROUTES.ossThresholdCounter.method, API_ROUTES.ossThresholdCounter.path, crossBorderVatContracts.ossThresholdCounter.output, undefined, signal);
+  },
+  orderVatDecision: async (orderId: string, signal?: AbortSignal) => {
+    const { crossBorderVatContracts } = await import('#core/contract/cross-border-vat.js');
+    return request(options, API_ROUTES.orderVatDecision.method, API_ROUTES.orderVatDecision.path.replace(':orderId', encodeURIComponent(orderId)), crossBorderVatContracts.orderVatDecision.output, undefined, signal);
   },
   issueOrderLine: (input: z.input<typeof orderVerificationContracts.issueOrderLine.input>, signal?: AbortSignal) => request(options, 'POST', API_ROUTES.issueOrderLine.path.replace(':orderId', encodeURIComponent(input.orderId)).replace(':productId', encodeURIComponent(input.productId)), orderVerificationContracts.issueOrderLine.output, input, signal),
   operatorErasureBackfillChunk: (input: ErasureBackfillInput, secret: string) =>
@@ -1630,6 +1640,12 @@ export const createApiClient = (options: ApiClientOptions) => ({
   setStripeTestSession: (input: { enabled: boolean }, signal?: AbortSignal) =>
     request(options, API_ROUTES.stripeTestSession.method, API_ROUTES.stripeTestSession.path,
       stripeTestSessionOutputSchema, input, signal),
+  mintCheckoutTestToken: (input: { productId: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutTestTokenMint.method, API_ROUTES.checkoutTestTokenMint.path,
+      checkoutTestTokenMintOutputSchema, input, signal),
+  redeemCheckoutTestToken: (input: { token: string }, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutTestTokenRedeem.method, API_ROUTES.checkoutTestTokenRedeem.path,
+      checkoutTestTokenRedeemOutputSchema, input, signal),
   createCheckoutSession: (input: CheckoutSessionRequest, signal?: AbortSignal) =>
     request(
       options,

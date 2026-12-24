@@ -19,7 +19,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/oauth2/userinfo` | self-authenticating | account | read | Scope-limited identity claims with an OAuth access token |
 | `GET /api/webhooks/shipx/:capability` | public | platform | read | Capability-scoped InPost ShipX URL verification |
 | `POST /api/webhooks/shipx/:capability` | public | platform | mutating | Capability-scoped InPost ShipX tracking signal |
-| `GET /offer/:slug` | public | — | read | Sales-link metadata and checkout redirect without creating sessions for crawlers |
+| `GET /offer/:slug` | public | — | read | Sales-link metadata and checkout redirect without creating sessions for crawlers; hosts without Checkout redirect to the Checkout origin |
 | `POST /api/public/sales-links/:slug/checkout` | public | checkout | mutating | Rate-limited direct sales-link checkout session creation |
 | `POST /api/public/meta-capi/consent` | public | checkout | mutating | Rate-limited JSON consent decision with an opaque checkout or order credential; no cross-origin writes |
 | `POST /api/public/account/email-change/confirm` | public | any | mutating | Rate-limited single-use address change confirmation with an opaque token bound to the account, the new address and the workspace |
@@ -70,6 +70,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `GET /api/public/payment-config` | public | any | read | Checkout capability discovery |
 | `GET /api/public/parcel-lockers/:code` | public | any | read | Rate-limited same-origin parcel locker lookup at the carrier for a workspace with a locker delivery option; code pattern-checked before the call |
 | `POST /api/public/checkout/inline-retire` | public | any | mutating | Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired |
+| `POST /api/public/checkout/test-purchase` | public | checkout | mutating | Rate-limited single-use exchange of a test purchase token minted in Studio for a host-only test-mode marker of the same workspace and host; one answer for every refusal |
 | `POST /api/public/checkout/billing-lookup` | public | any | read | Rate-limited public JSON lookup of VAT register billing fields; no request-origin check and no changes to checkout |
 | `POST /api/public/checkout/coupon` | public | any | read | Read-only coupon validation |
 | `POST /api/public/checkout/session` | public | any | mutating | Checkout session start |
@@ -366,6 +367,8 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/platform/sign-in-clients/:id/reject` | authenticated | account | mutating | platform sign in client reject |
 | `GET /api/orders/changes` | authenticated | account | read | order changes |
 | `POST /api/me/email-change` | authenticated | account | mutating | account email change request |
+| `GET /api/sales/oss-threshold` | authenticated | account | read | oss threshold counter |
+| `GET /api/orders/:orderId/vat-decision` | authenticated | account | read | order vat decision |
 | `GET /api/orders/:orderId/timeline` | authenticated | account | read | Staff session: buyer timeline (order:read) |
 | `GET /api/marketing/contacts/:contactId/timeline` | authenticated | account | read | Staff session: buyer timeline (order:read and marketing:contact:read) |
 | `POST /api/orders/:orderId/timeline/notes` | authenticated | account | mutating | Staff session: add internal note (order:write) |
@@ -572,6 +575,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/integrations/storage/probe` | authenticated | account | mutating | storage probe |
 | `POST /api/integrations/storage/configure` | authenticated | account | mutating | storage configure |
 | `POST /api/checkout/stripe-test-session` | authenticated | account | mutating | stripe test session |
+| `POST /api/checkout/test-purchase-token` | authenticated | account | mutating | checkout test token mint |
 | `POST /api/integrations/stripe/test-mode/remove` | authenticated | account | mutating | stripe test remove |
 | `POST /api/integrations/stripe/probe` | authenticated | account | mutating | stripe probe permissions |
 | `POST /api/integrations/stripe/configure` | authenticated | account | mutating | stripe configure |
@@ -701,4 +705,4 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/messages/report` | authenticated | account | mutating | messages report |
 | `GET /api/messages/:conversationId` | authenticated | account | read | messages thread |
 | `GET /api/notifications/stream` | authenticated | account | read | notifications stream |
-| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; social previews remain read-only |
+| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; social previews remain read-only |

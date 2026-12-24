@@ -1,3 +1,4 @@
+import { crossBorderPl } from './cross-border.pl.js';
 import { furgonetkaPl } from './furgonetka.pl.js';
 import { oauthPl } from './oauth.pl.js';
 
@@ -300,6 +301,9 @@ export const pl: Messages = {
     danger: 'Strefa zagrożenia', preview: 'Podgląd', edit: 'Edycja', source: 'Źródło', basics: 'Podstawy',
     gives: 'Co daje', priceVat: 'Cena i VAT', sales: 'Sprzedaż', next: 'Następny krok',
     share: 'Udostępnij link', createSalesLink: 'Utwórz link sprzedażowy',
+    testPurchase: 'Otwórz zakup testowy',
+    testPurchaseHint: 'Otwiera płatność w trybie testowym dla Ciebie. Link działa raz, przez 10 minut.',
+    testPurchaseBlocked: 'Przeglądarka zablokowała nową kartę. Zezwól Studio na wyskakujące okna i spróbuj ponownie.',
     vatMissing: 'Ustaw stawkę VAT lub domyślną stawkę platformy.',
     noDelivery: 'Po zakupie nie daje dostępu, przypisanej przestrzeni ani gotowego pliku.',
     deliveryUnknown: 'Nie udało się sprawdzić, co daje produkt.', spaces: 'Przypisane przestrzenie', readyFiles: 'Gotowe pliki',
@@ -345,6 +349,7 @@ export const pl: Messages = {
     },
     home: 'Start',
     reload: 'Odśwież',
+    sectionLoadFailed: 'Nie udało się wczytać tej sekcji.',
     cancel: 'Anuluj',
     remove: 'Usuń',
     save: 'Zapisz',
@@ -527,6 +532,7 @@ export const pl: Messages = {
     headingNotFound: 'Nie ma takiej strony',
     headingTenantNotFound: 'Nie ma takiej społeczności',
     bootEyebrow: 'Błąd wczytywania',
+    pageNotFoundEyebrow: 'Nie znaleziono strony',
     bootHeading: 'Nie udało się otworzyć strony',
     backToStart: 'Wróć na start',
     headingValidation: 'Sprawdź wprowadzone dane',
@@ -567,6 +573,8 @@ export const pl: Messages = {
     messageFulfilmentConflict: 'To zamówienie zostało już oznaczone jako wysłane.',
     messageShipxUnavailable: 'InPost nie odpowiada. Spróbuj ponownie za chwilę.',
     messageShipxRejected: 'InPost odrzucił żądanie.',
+    messageExchangeRateUnavailable: 'Kurs NBP dla tej faktury nie jest jeszcze dostępny. Spróbuj ponownie później.',
+    messageCrossBorderManualHandling: 'To zamówienie wymaga ręcznego rozliczenia VAT. Powody są w decyzji VAT zamówienia.',
     messageSlugReserved: ({ slug }) =>
       format('Adres „{slug}” jest zarezerwowany przez Together. Wybierz inny — np. dodaj nazwę marki.', { slug }),
     messageInternal: 'Coś poszło nie tak po naszej stronie. Spróbuj ponownie za chwilę.',
@@ -1861,6 +1869,7 @@ export const pl: Messages = {
   },
   furgonetka: furgonetkaPl,
   oauth: oauthPl,
+  crossBorder: crossBorderPl,
   furgonetkaOrder: {
     invalid: 'Sprawdź wymiary paczki i nazwę firmy odbiorcy.',
     name: 'Przesyłka Furgonetka', quote: 'Wyceń', buy: 'Kup przesyłkę', label: 'Pobierz etykietę', showCode: 'Pokaż kod nadania',
@@ -2204,6 +2213,8 @@ export const pl: Messages = {
     consumerSalesLoadRange: 'Wczytaj zakres',
     consumerSalesChooseMonth: 'Wybierz miesiąc lub własny zakres i wczytaj podgląd eksportu. Przed zatwierdzeniem nic nie jest pobierane.',
     consumerSalesRange: ({ from, to }) => format('Zakres: {from} – {to}', { from, to }),
+    consumerSalesCrossBorderTitle: 'Zamówienia z transgraniczną decyzją VAT',
+    consumerSalesCrossBorderHint: 'Poza sumami; każde trzeba ująć osobno. Obejmuje zapisane decyzje niekrajowe, wymagające ręcznej obsługi lub oczekujące oraz sprzedaż firmie potwierdzonej w VIES.',
     orderNumber: 'Numer zamówienia',
     copyOrderNumber: 'Kopiuj numer zamówienia',
     inspector: 'Inspektor zamówienia',
@@ -2944,6 +2955,8 @@ export const pl: Messages = {
     noPasskeys: 'Nie masz jeszcze kluczy dostępu.',
     unnamedPasskey: 'Klucz dostępu bez nazwy',
     passkeyAddedAt: ({ date }) => format('Dodano {date}', { date }),
+    passkeyUnusable: 'Już nie działa',
+    passkeyUnusableHint: 'Ten klucz dostępu już nie działa i nie zaloguje Cię. Możesz go tylko usunąć.',
     addingPasskey: 'Dodawanie klucza…',
     addPasskey: 'Dodaj klucz dostępu',
     passkeyAdded: 'Klucz dostępu został dodany.',
@@ -3082,7 +3095,7 @@ export const pl: Messages = {
     stripeProbeWrite: 'zapis',
     stripeProbeStatuses: { ok: 'OK', missing: 'Brak uprawnienia', error: 'Błąd' },
     stripeProbeReasons: { 'coupon-probe-failed': 'Pominięto: sonda kuponu nie powiodła się' },
-    stripeProbeResources: { 'Webhook Endpoints': 'Punkty końcowe webhooków', Subscriptions: 'Subskrypcje', Coupons: 'Kupony', 'Promotion Codes': 'Kody promocyjne', 'Checkout Sessions': 'Sesje płatności', 'Charges and Refunds': 'Obciążenia i zwroty' },
+    stripeProbeResources: { 'Webhook Endpoints': 'Punkty końcowe webhooków', Subscriptions: 'Subskrypcje', Invoices: 'Faktury', Coupons: 'Kupony', 'Promotion Codes': 'Kody promocyjne', 'Checkout Sessions': 'Sesje płatności', 'Charges and Refunds': 'Obciążenia i zwroty' },
     stripeConfigure: 'Zapisz i utwórz webhook',
     stripeConfiguring: 'Tworzenie webhooka…',
     stripeConfigured: 'Klucz Stripe został zapisany, a webhook utworzony.',
@@ -5006,6 +5019,9 @@ export const pl: Messages = {
   },
   checkout: {
     stripeTestMode: 'Tryb testowy Stripe',
+    testPurchaseLinkActive: 'Zakup testowy ze Studio: ta płatność korzysta ze środowiska testowego Stripe i Twojego konta pracownika. Zapłać testową kartą Stripe.',
+    modeChanged: 'Tryb płatności w tym zamówieniu się zmienił, więc płatność nie została rozpoczęta. Sprawdź tryb widoczny na stronie i zapłać ponownie.',
+    testPurchaseLinkRefused: 'Ten link do zakupu testowego jest już nieważny. Otwórz nowy w Studio. Ta płatność działa w trybie produkcyjnym.',
     testPurchase: 'Zakup testowy',
     testPurchaseBody: 'Ten zakup odbył się w środowisku testowym Stripe. Nie wysłaliśmy wiadomości do uczestnika.',
     testModeHint: 'Zakup zostanie przypisany do Twojego konta pracownika. Wybierz płatną ofertę bez kuponu i użyj testowej karty Stripe.',

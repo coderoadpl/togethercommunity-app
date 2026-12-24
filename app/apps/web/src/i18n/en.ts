@@ -1,3 +1,4 @@
+import { crossBorderEn } from './cross-border.en.js';
 import { furgonetkaEn } from './furgonetka.en.js';
 import { oauthEn } from './oauth.en.js';
 
@@ -294,6 +295,9 @@ export const en: Messages = {
     danger: 'Danger zone', preview: 'Preview', edit: 'Edit', source: 'Source', basics: 'Basics',
     gives: 'What it delivers', priceVat: 'Price and VAT', sales: 'Sales', next: 'Next step',
     share: 'Share a link', createSalesLink: 'Create a sales link',
+    testPurchase: 'Open a test purchase',
+    testPurchaseHint: 'Opens the checkout in payment test mode for you. The link works once, for 10 minutes.',
+    testPurchaseBlocked: 'The browser blocked the new tab. Allow pop-ups for Studio and try again.',
     vatMissing: 'Set a VAT rate or the platform default.',
     noDelivery: 'No access, assigned space or ready file after purchase.',
     deliveryUnknown: 'Delivery details could not be checked.', spaces: 'Assigned spaces', readyFiles: 'Ready files',
@@ -339,6 +343,7 @@ export const en: Messages = {
     },
     home: 'Home',
     reload: 'Reload',
+    sectionLoadFailed: 'This section could not be loaded.',
     cancel: 'Cancel',
     remove: 'Remove',
     save: 'Save',
@@ -521,6 +526,7 @@ export const en: Messages = {
     headingNotFound: 'Nothing here',
     headingTenantNotFound: 'No such community',
     bootEyebrow: 'Loading error',
+    pageNotFoundEyebrow: 'Page not found',
     bootHeading: 'We could not open this page',
     backToStart: 'Back to start',
     headingValidation: 'That request was invalid',
@@ -560,6 +566,8 @@ export const en: Messages = {
     messageFulfilmentConflict: 'This order has already been marked as shipped.',
     messageShipxUnavailable: 'InPost is not answering right now. Try again in a moment.',
     messageShipxRejected: 'InPost rejected the request.',
+    messageExchangeRateUnavailable: 'The NBP exchange rate for this invoice is not available yet. Try again later.',
+    messageCrossBorderManualHandling: 'This order needs manual VAT handling. Its VAT decision lists the reasons.',
     messageSlugReserved: ({ slug }) =>
       format('The `{slug}` address is reserved by the platform. Pick another one — adding your brand name usually works.', { slug }),
     messageInternal: 'Something went wrong on our end. Please try again in a moment.',
@@ -1819,6 +1827,7 @@ export const en: Messages = {
   },
   furgonetka: furgonetkaEn,
   oauth: oauthEn,
+  crossBorder: crossBorderEn,
   furgonetkaOrder: {
     invalid: 'Check the parcel dimensions and the recipient company.',
     name: 'Furgonetka shipment', quote: 'Get quote', buy: 'Buy shipment', label: 'Download label', showCode: 'Show sending code',
@@ -2162,6 +2171,8 @@ export const en: Messages = {
     consumerSalesLoadRange: 'Load range',
     consumerSalesChooseMonth: 'Choose a month or a custom range and load the export preview. Nothing is loaded before you confirm.',
     consumerSalesRange: ({ from, to }) => format('Range: {from} – {to}', { from, to }),
+    consumerSalesCrossBorderTitle: 'Orders with a cross-border VAT decision',
+    consumerSalesCrossBorderHint: 'Outside the totals; each needs its own record. Covers stored decisions that are not domestic, need manual handling or are pending, and sales to a business confirmed in VIES.',
     orderNumber: 'Order number',
     copyOrderNumber: 'Copy order number',
     inspector: 'Order inspector',
@@ -2901,6 +2912,8 @@ export const en: Messages = {
     noPasskeys: 'No passkeys registered yet.',
     unnamedPasskey: 'Unnamed passkey',
     passkeyAddedAt: ({ date }) => format('Added {date}', { date }),
+    passkeyUnusable: 'No longer works',
+    passkeyUnusableHint: 'This passkey no longer works and cannot sign you in. You can only remove it.',
     addingPasskey: 'Adding passkey…',
     addPasskey: 'Add passkey',
     passkeyAdded: 'Passkey added.',
@@ -3039,7 +3052,7 @@ export const en: Messages = {
     stripeProbeWrite: 'write',
     stripeProbeStatuses: { ok: 'OK', missing: 'Missing permission', error: 'Error' },
     stripeProbeReasons: { 'coupon-probe-failed': 'Skipped: the coupon probe failed' },
-    stripeProbeResources: { 'Webhook Endpoints': 'Webhook Endpoints', Subscriptions: 'Subscriptions', Coupons: 'Coupons', 'Promotion Codes': 'Promotion Codes', 'Checkout Sessions': 'Checkout Sessions', 'Charges and Refunds': 'Charges and Refunds' },
+    stripeProbeResources: { 'Webhook Endpoints': 'Webhook Endpoints', Subscriptions: 'Subscriptions', Invoices: 'Invoices', Coupons: 'Coupons', 'Promotion Codes': 'Promotion Codes', 'Checkout Sessions': 'Checkout Sessions', 'Charges and Refunds': 'Charges and Refunds' },
     stripeConfigure: 'Save and create webhook',
     stripeConfiguring: 'Creating webhook…',
     stripeConfigured: 'Stripe key saved and webhook created.',
@@ -4947,6 +4960,9 @@ export const en: Messages = {
   },
   checkout: {
     stripeTestMode: 'Stripe test mode',
+    testPurchaseLinkActive: 'Test purchase from Studio: this checkout uses the Stripe sandbox and your staff account. Pay with a Stripe test card.',
+    modeChanged: 'The payment mode of this checkout has changed, so no payment was started. Check the mode shown on the page and pay again.',
+    testPurchaseLinkRefused: 'This test purchase link is no longer valid. Open a new one from Studio. This checkout runs in live mode.',
     testPurchase: 'Test purchase',
     testPurchaseBody: 'This purchase used the Stripe sandbox. No member email was sent.',
     testModeHint: 'This checkout uses your staff account. Use a paid price without a coupon and a Stripe test card.',

@@ -1492,6 +1492,20 @@
       "when": 1798018209876,
       "tag": "0212_tenant_storefront_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1798018209877,
+      "tag": "0213_checkout_test_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 214,
+      "version": "7",
+      "when": 1798018209878,
+      "tag": "0214_cross_border_vat",
+      "breakpoints": true
     }
   ]
 }

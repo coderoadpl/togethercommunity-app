@@ -50,6 +50,12 @@ describe('summarizeUninvoicedConsumerSales', () => {
     } });
   });
 
+  it('dates an order paid after it was created by its payment time', async () => {
+    const settled = orderSchema.parse({ ...order('order-settled', [line(23, 1000, 230)]), createdAt: '2026-08-15T10:00:00.000Z', paidAt: '2026-09-01T22:30:00.000Z' });
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [settled] } });
+    expect(result).toMatchObject({ ok: true, value: { orders: [expect.objectContaining({ id: 'order-settled', date: '2026-09-02' })] } });
+  });
+
   it('emits four rate rows, a distinct-order TOTAL and a second order section in cents', async () => {
     const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => rows } });
     if (!result.ok) throw new Error('Summary failed');
@@ -65,12 +71,13 @@ describe('summarizeUninvoicedConsumerSales', () => {
     expect(consumerSalesToCsv({ ...result.value, orderIds: ['=formula'] })).toContain('"\'=formula"');
   });
 
-  it('matches the six-section CSV snapshot with manual, foreign, reconciliation and manual-handling records', async () => {
+  it('matches the seven-section CSV snapshot with manual, foreign, cross-border, reconciliation and manual-handling records', async () => {
     const manual = { ...order('manual', [line(5, 100, 5), line(23, 100, 23)]), status: 'partially_refunded' as const, refunds: [{ id: 'manual-part', amountCents: 50, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] };
     const foreign = { ...order('euro', [line(5, 100, 5)]), currency: 'EUR' };
     const unrecorded = { ...order('refunded-elsewhere', [line(8, 100, 8)]), status: 'refunded' as const };
+    const crossBorder = { ...order('abroad', [line(23, 100, 23)]), currency: 'EUR', crossBorderVatDecision: true };
     const shipping = { ...order('short-paid', [line(23, 1220, 280)].map((item) => ({ ...item, productType: 'shipping' as const, productId: 'shipping', name: 'Delivery' }))), amountCents: 1000 };
-    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [manual, foreign, unrecorded, shipping] } });
+    const result = await summarizeUninvoicedConsumerSales({ identity }, query, { consumerSales: { listUninvoicedConsumers: async () => [manual, foreign, crossBorder, unrecorded, shipping] } });
     if (!result.ok) throw new Error('Summary failed');
     await expect(consumerSalesToCsv({ ...result.value, generatedAt: '2026-10-01T10:00:00.000Z' })).toMatchFileSnapshot('__snapshots__/consumer-sales.csv');
   });
@@ -342,6 +349,56 @@ describe('summarizeUninvoicedConsumerSales', () => {
     expect(result.value.details).toMatchObject([{ paidDate: '2026-09-01', paidDateSource: 'paidAt' }, { paidDate: '2026-09-02', paidDateSource: 'createdAt' }]);
     expect(consumerSalesToCsv(result.value)).toContain('"2026-09-01","paidAt"');
     expect(consumerSalesToCsv(result.value)).toContain('"2026-09-02","createdAt"');
+  });
+
+  describe('one classification for every selected order', () => {
+    const september = { from: '2026-09-01', to: '2026-09-30' };
+    const october = { from: '2026-10-01', to: '2026-10-31' };
+    const refundOn = (id: string, amountCents: number) => ({ id, amountCents, currency: 'PLN', recordedAt: '2026-10-05T12:00:00.000Z' });
+    const refundStates = [
+      { state: 'paid', status: 'paid' as const, refunds: [] },
+      { state: 'partially refunded on record', status: 'partially_refunded' as const, refunds: [refundOn('part', 50)] },
+      { state: 'refunded on record', status: 'refunded' as const, refunds: [refundOn('full', 123)] },
+      { state: 'refunded at the provider only', status: 'refunded' as const, refunds: [] },
+    ];
+    const kinds = [
+      { kind: 'domestic', expected: 'totals', overrides: {} },
+      { kind: 'foreign without a decision', expected: 'foreign', overrides: { currency: 'EUR' } },
+      { kind: 'non-domestic consumer decision', expected: 'crossBorder', overrides: { currency: 'EUR', billing: { nip: null, companyName: 'Buyer', address: 'Main Street 1', postalCode: '10115', city: 'Berlin', country: 'DE' }, crossBorderVatDecision: true } },
+      { kind: 'registry-confirmed business decision', expected: 'crossBorder', overrides: { billing: { nip: null, companyName: 'Example GmbH', euVatId: 'DE123456789', address: 'Main Street 1', postalCode: '10115', city: 'Berlin', country: 'DE' }, crossBorderVatDecision: true } },
+      { kind: 'manual decision with an unresolved rate', expected: 'crossBorder', overrides: { lines: [line(null, 100, 23)], crossBorderVatDecision: true } },
+    ];
+    const cases = kinds.flatMap((kind) => refundStates.flatMap((refund) => [
+      { ...kind, ...refund, period: september, periodName: 'sale period' },
+      ...(refund.refunds.length === 0 ? [] : [{ ...kind, ...refund, period: october, periodName: 'refund-only period' }]),
+    ]));
+    const placements = (summary: Extract<Awaited<ReturnType<typeof summarizeUninvoicedConsumerSales>>, { ok: true }>['value'], orderId: string) => [
+      ...(summary.orderIds.includes(orderId) || summary.refundsNeedingManualAllocation.rows.some((row) => row.orderId === orderId) ? ['totals'] : []),
+      ...(summary.foreignOrders.some((row) => row.orderId === orderId) ? ['foreign'] : []),
+      ...(summary.crossBorderOrders.some((row) => row.orderId === orderId) ? ['crossBorder'] : []),
+      ...(summary.ordersNeedingManualHandling.some((row) => row.orderId === orderId) ? ['manualHandling'] : []),
+    ];
+
+    it.each(cases.map((item) => [`${item.kind}, ${item.state}, ${item.periodName}`, item] as const))('places a %s order in exactly one place', async (_name, item) => {
+      const sale = { ...order('classified', [line(23, 100, 23)]), status: item.status, ...item.overrides };
+      const paid = { ...sale, refunds: item.refunds.map((refund) => ({ ...refund, currency: sale.currency })) };
+      const result = await summarizeUninvoicedConsumerSales({ identity }, item.period, { consumerSales: { listUninvoicedConsumers: async () => [paid] } });
+      if (!result.ok) throw new Error('Summary failed');
+      expect(placements(result.value, 'classified')).toEqual([item.expected]);
+      if (item.expected !== 'crossBorder') return;
+      expect(result.value.details).toEqual([]);
+      expect(result.value.refundsToReconcile).toEqual([]);
+      const refunded = item.refunds.reduce((total, refund) => total + refund.amountCents, 0);
+      expect(result.value.crossBorderOrders).toEqual([expect.objectContaining({ status: item.status, grossCents: item.period === september ? 123 : -refunded })]);
+    });
+
+    it('lists a cross-border order in its own CSV section and keeps the other orders in their places', async () => {
+      const crossBorder = { ...order('abroad', [line(23, 100, 23)]), currency: 'EUR', crossBorderVatDecision: true };
+      const result = await summarizeUninvoicedConsumerSales({ identity }, september, { consumerSales: { listUninvoicedConsumers: async () => [...rows, crossBorder, { ...order('euro', [line(5, 100, 5)]), currency: 'EUR' }] } });
+      if (!result.ok) throw new Error('Summary failed');
+      expect(result.value).toMatchObject({ orderIds: ['order-a', 'order-b'], foreignOrders: [{ orderId: 'euro' }], crossBorderOrders: [{ orderId: 'abroad', currency: 'EUR', grossCents: 123, status: 'paid' }] });
+      expect(consumerSalesToCsv(result.value)).toContain('"cross_border_vat_decision","abroad","2026-09-02","createdAt","paid","123","EUR"');
+    });
   });
 
   it('refuses unresolved stored rates and missing lines', async () => {

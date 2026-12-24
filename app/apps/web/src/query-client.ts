@@ -7,7 +7,7 @@ import { refreshToastStore } from './refresh-toast.js';
 
 const MAX_RETRIES = 3;
 
-const BOOT_QUERY_KEYS: readonly unknown[] = ['public-offer', 'me', 'public-navigation'];
+const BOOT_QUERY_KEYS: readonly unknown[] = ['public-offer', 'public-surfaces', 'me', 'public-navigation'];
 
 const isExpectedMissingTenant = (error: unknown, queryKey: readonly unknown[]): boolean =>
   error instanceof ApiError &&

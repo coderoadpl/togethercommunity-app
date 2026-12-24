@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HOSTED_CART_PATH, type PublicShippingRate } from '#core/domain/index.js';
 import { actions } from '../../api.js';
+import { HostSurfacesContext, type HostSurfaces } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
 import { anonymousMe, server, staffMe } from '../../test/server.js';
@@ -24,11 +25,17 @@ const script = () => document.querySelector('script[src="https://furgonetka.pl/j
 const mapButton = { name: en.furgonetka.openMap };
 const pointInput = () => screen.getByRole('textbox', { name: en.furgonetka.pointCode });
 
-const serve = ({ mapKey = true, stripeConfigured = true, testEnabled = false, canTest = false, staff = false }: {
-  mapKey?: boolean; stripeConfigured?: boolean; testEnabled?: boolean; canTest?: boolean; staff?: boolean;
+const impersonatedMe = () => http.get('*/api/me', () => HttpResponse.json({ ok: true, data: {
+  userId: 'u2', email: 'member@example.com', emailVerified: true, name: 'Member',
+  tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: null, memberId: 'm1', displayName: null, banned: false },
+  impersonation: { id: 'imp-1', subjectMemberId: 'm1', subjectName: 'Member', actorName: 'Operator', expiresAt: '2026-08-15T09:00:00.000Z' },
+} }));
+
+const serve = ({ mapKey = true, stripeConfigured = true, testEnabled = false, canTest = false, staff = false, impersonated = false }: {
+  mapKey?: boolean; stripeConfigured?: boolean; testEnabled?: boolean; canTest?: boolean; staff?: boolean; impersonated?: boolean;
 } = {}) => {
   server.use(
-    staff ? staffMe() : anonymousMe(),
+    staff ? staffMe() : impersonated ? impersonatedMe() : anonymousMe(),
     http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
       tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
       products: [{ id: productId, type: 'physical', deliveryMethod: 'shipping', slug: 'poster', title: 'Poster', description: '',
@@ -42,16 +49,18 @@ const serve = ({ mapKey = true, stripeConfigured = true, testEnabled = false, ca
   );
 };
 
-const renderCheckout = (checkout: 'single product' | 'hosted cart') => {
+const renderCheckout = (checkout: 'single product' | 'hosted cart', surfaces?: HostSurfaces) => {
   const cart = checkout === 'hosted cart';
   const path = cart ? `${HOSTED_CART_PATH}?lines=${productId}.1` : '/checkout/poster';
   window.history.replaceState(null, '', path);
   const root = createRootRoute({ component: cart ? CartCheckoutPage : () => <CheckoutPage productRef="poster" /> });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: [path] }) });
-  return renderWithProviders(<RouterProvider router={router} />).queryClient;
+  const page = <RouterProvider router={router} />;
+  return renderWithProviders(surfaces === undefined ? page : <HostSurfacesContext value={surfaces}>{page}</HostSurfacesContext>).queryClient;
 };
 
 afterEach(() => {
+  server.events.removeAllListeners('request:start');
   act(() => { script()?.dispatchEvent(new Event('error')); });
   vi.unstubAllGlobals();
 });
@@ -79,18 +88,30 @@ describe.each(['single product', 'hosted cart'] as const)('Furgonetka map in %s 
     expect(pointInput()).toHaveValue('001 DpD-1');
   });
 
+  it('offers the map without reading the session on a host that serves only Checkout', async () => {
+    serve();
+    const sessionReads = vi.fn();
+    server.events.on('request:start', ({ request }) => { if (new URL(request.url).pathname === '/api/me') sessionReads(); });
+    renderCheckout(checkout, ['checkout']);
+
+    await userEvent.click(await screen.findByRole('radio', { name: /^DPD pickup/u }));
+    expect(await screen.findByRole('button', mapButton)).toBeVisible();
+    expect(sessionReads).not.toHaveBeenCalled();
+  });
+
   it.each([
     { context: 'no map key', config: { mapKey: false } },
     { context: 'simulated payments', config: { stripeConfigured: false } },
     { context: 'test mode', config: { testEnabled: true } },
     { context: 'a staff capability in payment config', config: { canTest: true } },
     { context: 'a staff session in checkout identity', config: { staff: true } },
+    { context: 'an impersonated session in checkout identity', config: { impersonated: true } },
   ])('accepts only typed codes with $context', async ({ config }) => {
     serve(config);
     const queryClient = renderCheckout(checkout);
     await userEvent.click(await screen.findByRole('radio', { name: new RegExp(`^${pointLabel}`, 'u') }));
     if (config.mapKey !== false) {
-      await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.status).toBe(config.staff ? 'success' : 'error'));
+      await waitFor(() => expect(queryClient.getQueryState(actions.me.queryKey)?.status).toBe(config.staff || config.impersonated ? 'success' : 'error'));
     }
     expect(screen.queryByRole('button', mapButton)).not.toBeInTheDocument();
     await userEvent.type(pointInput(), '001 DpD-1');

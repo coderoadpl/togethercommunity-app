@@ -11,7 +11,7 @@ import {
 } from './tenant-redirect.js';
 
 const spaRoutePaths = (): string[] => {
-  const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'main.tsx'), 'utf8');
+  const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'app-router.tsx'), 'utf8');
   const literals = [...source.matchAll(/path: '([^']+)'/g)].map(([, path]) => path ?? '');
   return [...literals, ...Object.values(MEMBER_ROUTE_PATHS), EMAIL_CHANGE_CONFIRM_PATH].filter((path) => path.startsWith('/'));
 };

@@ -211,6 +211,7 @@ const isPublicWritePath = (path: string): boolean =>
   || path === API_PATHS.checkoutInlineRetire
   || path === API_PATHS.couponCheckoutValidation
   || path === API_PATHS.accountEmailChangeConfirm
+  || path === API_PATHS.checkoutTestTokenRedeem
   || isPublicFormPath(path)
   || isSurveySubmissionPath(path);
 

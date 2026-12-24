@@ -1,4 +1,5 @@
 import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import type { CrossBorderMessages } from './cross-border.en.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
 import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
@@ -393,6 +394,9 @@ export interface Messages {
     next: string;
     share: string;
     createSalesLink: string;
+    testPurchase: string;
+    testPurchaseHint: string;
+    testPurchaseBlocked: string;
     vatMissing: string;
     noDelivery: string;
     deliveryUnknown: string;
@@ -450,6 +454,7 @@ export interface Messages {
     };
     home: string;
     reload: string;
+    sectionLoadFailed: string;
     cancel: string;
     remove: string;
     save: string;
@@ -629,6 +634,7 @@ export interface Messages {
     headingNotFound: string;
     headingTenantNotFound: string;
     bootEyebrow: string;
+    pageNotFoundEyebrow: string;
     bootHeading: string;
     backToStart: string;
     headingValidation: string;
@@ -665,6 +671,8 @@ export interface Messages {
     messageFulfilmentConflict: string;
     messageShipxUnavailable: string;
     messageShipxRejected: string;
+    messageExchangeRateUnavailable: string;
+    messageCrossBorderManualHandling: string;
     messageSlugReserved: (params: { slug: string }) => string;
     messageInternal: string;
     messageUnknown: string;
@@ -1568,6 +1576,7 @@ export interface Messages {
   };
   furgonetka: typeof furgonetkaEn;
   oauth: OAuthMessages;
+  crossBorder: CrossBorderMessages;
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
@@ -1852,6 +1861,8 @@ export interface Messages {
     consumerSalesLoadRange: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
+    consumerSalesCrossBorderTitle: string;
+    consumerSalesCrossBorderHint: string;
     orderNumber: string;
     copyOrderNumber: string;
     inspector: string;
@@ -2487,6 +2498,8 @@ export interface Messages {
     noPasskeys: string;
     unnamedPasskey: string;
     passkeyAddedAt: (params: { date: string }) => string;
+    passkeyUnusable: string;
+    passkeyUnusableHint: string;
     addingPasskey: string;
     addPasskey: string;
     passkeyAdded: string;
@@ -2615,7 +2628,7 @@ export interface Messages {
     stripeProbeWrite: string;
     stripeProbeStatuses: { ok: string; missing: string; error: string };
     stripeProbeReasons: { 'coupon-probe-failed': string };
-    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
+    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Invoices: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
     stripeConfigure: string;
     stripeConfiguring: string;
     stripeConfigured: string;
@@ -4254,6 +4267,9 @@ export interface Messages {
   };
   checkout: {
     stripeTestMode: string;
+    testPurchaseLinkActive: string;
+    modeChanged: string;
+    testPurchaseLinkRefused: string;
     testPurchase: string;
     testPurchaseBody: string;
     testModeHint: string;

@@ -139,6 +139,7 @@ const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
     }),
     ids: { nextId: () => `invoice-id-${String(++ids)}` },
     clock: { nowIso: () => now },
+    crossBorder: null,
     ksef: {
       environment: 'test',
       credentials: { resolve: async (_tenantId, mode = 'live') => ok({ tenantId: 'tenant-a', credentialSlot: mode, token: 'ksef-token', contextNip: '5555555555' }) },

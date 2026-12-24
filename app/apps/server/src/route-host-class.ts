@@ -337,6 +337,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.storageProbe,
     API_ROUTES.storageConfigure,
     API_ROUTES.stripeTestSession,
+    API_ROUTES.checkoutTestTokenMint,
     API_ROUTES.stripeTestRemove,
     API_ROUTES.stripeProbePermissions,
     API_ROUTES.stripeConfigure,
@@ -364,6 +365,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.consumerSalesSummary,
     API_ROUTES.ordersExport,
     API_ROUTES.order,
+    API_ROUTES.orderVatDecision,
     API_ROUTES.orderBillingLookup,
     API_ROUTES.orderBillingCorrection,
     API_ROUTES.invoiceIssue,
@@ -375,6 +377,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.invoiceUpoDownload,
     API_ROUTES.memberInvoiceDownload,
     API_ROUTES.salesSummary,
+    API_ROUTES.ossThresholdCounter,
     API_ROUTES.couponStatsExport,
     API_ROUTES.couponArchive,
     API_ROUTES.couponOptions,
@@ -470,6 +473,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
   ...classify('checkout', [
     API_ROUTES.directSalesLinkCheckout,
     API_ROUTES.publicMetaCapiConsent,
+    API_ROUTES.checkoutTestTokenRedeem,
   ]),
   ...classify('any', [
     API_ROUTES.accountEmailChangeConfirm,

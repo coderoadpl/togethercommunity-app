@@ -178,19 +178,35 @@ that would loop with `/shop` to `/`. No root-routing mechanism is added in T-20.
 Caddy already proxies every path, including `/`, to Node; its rules are
 regenerated from `vercel.json`.
 
-This proposal also acknowledges FR-11: accepted checkout return origins will
-widen to the workspace's own Storefront and Checkout origins and its stored
-external storefront address. T-20 does not implement that origin policy or the
-storefront pages. Risk proposed for acceptance: the additional forwarded browser
-paths execute server code; old redirect rows retain ownership until removed,
-and the later origin policy will admit these additional workspace destinations.
+This proposal also covers FR-11, implemented by T-19 in
+`core/server/checkout-return-origins.ts`: the accepted checkout return origins
+are the listed `checkoutReturnOrigins` plus the workspace's own Storefront and
+Checkout origins (as `resolveSurfaceOrigin` resolves them) and, only while the
+storefront setting is `external`, its saved external address. Only `https`
+origins are kept. The external address is saved only by the workspace owner
+(`tenant:settings:write` is owner-only, and the shop-management-key settings patch
+does not include `storefront`); on save it must be an `https` origin without a
+port, IP address or local host name, and is refused when it is on the platform
+domain or registered to another workspace, verified or not. On read it is
+dropped once another workspace registers its host. `/offer/<slug>` honours
+`return` on these workspace origins and on its own cancel return address's
+origin, not on the listed origins. Risk proposed for acceptance: the additional
+forwarded browser paths execute server code; old redirect rows retain ownership
+until removed; and every workspace now publishes (in the public payment
+configuration) and accepts its own Storefront and Checkout origins, and in
+`external` mode its saved external address, as checkout return origins without a
+separate opt-in, outside the five-entry limit of the listed origins.
 
 Approval requires the repository owner's personal approving review on the later
 promotion pull request to `main`. Integration merge, AI review and passing checks
 are not owner approval. Until that review, this decision remains proposed.
 Revert: remove the T-20 forwarding and new reservations together,
 regenerate Caddy, and restore the preceding Studio presentation; do not delete
-stored redirects. FR-11 remains subject to its later implementation review.
+stored redirects. Reverting FR-11 separately means making
+`workspaceReturnOrigins` return no origins, so checkout and the public payment
+configuration fall back to the listed origins and `/offer/<slug>` again honours
+`return` only on its own cancel return address's origin; the stored storefront
+setting stays.
 
 Checkout analytics (owner decision 2026-10-14, approved and implemented): a
 workspace owner may

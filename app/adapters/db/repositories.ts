@@ -4,7 +4,7 @@ import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-era
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
-import { normalizeOrderDates } from './order-dates.js';
+import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
 import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
@@ -21,6 +21,8 @@ import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' wi
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  crossBorderVatSettingsSchema,
+  type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
   SUBSCRIPTION_GRACE_DAYS,
   computeCourseModuleName,
@@ -3711,7 +3713,7 @@ export const createOrderRepository = (
           fulfilmentStatus: order.fulfilmentStatus ?? null,
           cancelReason: order.cancelReason ?? null,
           ...(order.verificationToken === undefined ? {} : { verificationToken: order.verificationToken }),
-          createdAt: order.createdAt,
+          createdAt: await subscriptionOrderCreatedAt(tx, tenantId, order),
         })
         .onConflictDoNothing()
         .returning();
@@ -3891,7 +3893,7 @@ export const createOrderRepository = (
             eq(orders.mode, 'live'),
             eq(orders.status, 'paid'),
             isNull(orders.cancelReason),
-            sql`${orders.createdAt}::timestamptz >= ${sinceIso}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${sinceIso}::timestamptz`,
           ),
         )
         .groupBy(orders.currency),
@@ -3903,7 +3905,7 @@ export const createOrderRepository = (
           and(
             eq(orders.tenantId, tenantId),
             eq(orders.mode, 'live'),
-            sql`${orders.createdAt}::timestamptz >= ${sinceIso}::timestamptz`,
+            sql`${orderSoldAtSql} >= ${sinceIso}::timestamptz`,
           ),
         );
       return rows[0]?.value ?? 0;
@@ -3946,10 +3948,10 @@ export const createOrderRepository = (
               eq(orders.mode, 'live'),
               eq(orders.status, 'paid'),
               isNull(orders.cancelReason),
-              sql`${orders.createdAt} <= ${query.paidBefore}`,
+              sql`${orderSoldAtSql} <= ${query.paidBefore}::timestamptz`,
             ),
           )
-          .orderBy(desc(orders.createdAt), desc(orders.id))
+          .orderBy(desc(orderSoldAtSql), desc(orders.id))
           .limit(query.limit)
       ).map((row) => paidWithoutGrantRowSchema.parse(row)),
   };
@@ -3977,7 +3979,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
-  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode) => {
+  findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId, mode, exceptInvoiceId) => {
     const rows = await db
       .select()
       .from(orders)
@@ -3986,12 +3988,24 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
           eq(orders.tenantId, tenantId),
           sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
           ...(mode === undefined ? [] : [eq(orders.mode, mode)]),
+          ...(exceptInvoiceId === undefined ? [] : [sql`${orders.providerObjectIds} ->> 'invoice' IS DISTINCT FROM ${exceptInvoiceId}`]),
         ),
       )
       .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(1);
     const row = rows[0];
     return row ? parseOrder(row) : null;
+  },
+  hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) => {
+    const [row] = await db.select({ id: orders.id }).from(orders).where(and(
+      eq(orders.tenantId, tenantId),
+      eq(orders.mode, mode),
+      eq(orders.provider, 'stripe'),
+      eq(orders.status, 'failed'),
+      sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+      sql`${orders.providerObjectIds} ->> 'invoice' IS DISTINCT FROM ${paidInvoiceId}`,
+    )).limit(1);
+    return row !== undefined;
   },
   listAccessRetainingOrdersForMemberProduct: async (tenantId, memberId, productId) => {
     const rows = await db
@@ -4020,6 +4034,38 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
           sql`${orders.status} <> 'refunded'`,
         ),
       )
+      .returning();
+    const row = rows[0];
+    return row ? parseOrder(row) : null;
+  },
+  attachPaymentReferences: async (tenantId, orderId, references) => {
+    if (Object.keys(references).length === 0) return;
+    const additions = JSON.stringify(references);
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`${additions}::jsonb || ${orders.providerObjectIds}` })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
+      ));
+  },
+  markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
+    const additions = JSON.stringify(references);
+    const rows = await db
+      .update(orders)
+      .set({
+        status: 'paid',
+        paidAt,
+        providerObjectIds: sql`(${orders.providerObjectIds} - 'paymentIntent' - 'charge') || ${additions}::jsonb`,
+        ...settlement,
+        lines: sql`order_single_product_line(${orders.tenantId}, ${orders.productId}, ${settlement.amountCents + settlement.discountCents}::integer)`,
+      })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        eq(orders.status, 'failed'),
+      ))
       .returning();
     const row = rows[0];
     return row ? parseOrder(row) : null;
@@ -4836,6 +4882,11 @@ const tenantColumnsWithoutOrganization = (): Omit<typeof tenants._.columns, 'org
   return columns;
 };
 
+const storedCrossBorderVat = (value: unknown): CrossBorderVatSettings | null => {
+  const parsed = crossBorderVatSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+
 const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   name: changes.name,
   defaultLanguage: changes.defaultLanguage,
@@ -4887,6 +4938,7 @@ const tenantSettingsColumns = (changes: TenantSettingsPatch) => ({
   invoicingProvider: changes.invoicingProvider,
   invoiceSellerName: changes.invoiceSellerName,
   invoiceSellerAddress: changes.invoiceSellerAddress,
+  crossBorderVat: changes.crossBorderVat,
 });
 
 export const createTenantRepository = (
@@ -4959,6 +5011,7 @@ export const createTenantRepository = (
         invoicingProvider: tenants.invoicingProvider,
         invoiceSellerName: tenants.invoiceSellerName,
         invoiceSellerAddress: tenants.invoiceSellerAddress,
+        crossBorderVat: tenants.crossBorderVat,
       })
       .from(tenants)
       .where(eq(tenants.id, tenantId))
@@ -5030,6 +5083,7 @@ export const createTenantRepository = (
           invoicingProvider: row.invoicingProvider,
           invoiceSellerName: row.invoiceSellerName,
           invoiceSellerAddress: row.invoiceSellerAddress,
+          crossBorderVat: storedCrossBorderVat(row.crossBorderVat),
         }
       : null;
   },

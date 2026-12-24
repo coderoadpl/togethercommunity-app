@@ -7,6 +7,7 @@ const emptyTimeline = () => HttpResponse.json({ ok: true, data: { entries: [], n
 
 export const server = setupServer(
   http.get('*/api/orders/:orderId/timeline', emptyTimeline),
+  http.get('*/api/orders/:orderId/vat-decision', () => HttpResponse.json({ ok: true, data: null })),
   http.get('*/api/tenant/settings', () => HttpResponse.json({ ok: true, data: {
     settings: { name: 'Workspace', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: null },
   } })),
@@ -26,6 +27,13 @@ export const server = setupServer(
   http.get('*/api/student/lessons/:lessonId/editions', () =>
     HttpResponse.json({ ok: true, data: { editions: [], currentEdition: null } }),
   ),
+  http.get('*/api/public/surfaces', () => {
+    const origin = window.location.origin;
+    return HttpResponse.json({ ok: true, data: {
+      surfaces: ['studio', 'member', 'storefront', 'checkout'],
+      origins: { studio: origin, member: origin, storefront: origin, checkout: origin },
+    } });
+  }),
   http.get('*/api/change-proposals/summary', () =>
     HttpResponse.json({ ok: true, data: { pending: 0, pendingGroups: 0, hasProposals: false } }),
   ),

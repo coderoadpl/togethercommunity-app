@@ -392,8 +392,26 @@
         "simulatedPaymentsEnabled": true,
         "stripeConfigured": false,
         "stripePublishableKey": null,
+        "testBuyerEmail": null,
         "testConfigured": false,
         "testEnabled": false
+      }
+    },
+    "publicSurfaces:[]": {
+      "ok": true,
+      "value": {
+        "origins": {
+          "checkout": "http://studio.localhost:63871",
+          "member": "http://studio.localhost:63871",
+          "storefront": "http://studio.localhost:63871",
+          "studio": "http://studio.localhost:63871"
+        },
+        "surfaces": [
+          "studio",
+          "member",
+          "storefront",
+          "checkout"
+        ]
       }
     }
   },

@@ -4,7 +4,7 @@ import { Box, CssBaseline, ThemeProvider } from '@mui/material';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterContextProvider, RouterProvider } from '@tanstack/react-router';
 import { z } from 'zod';
-import { MEMBER_ROUTE_PATHS } from '#core/contract/index.js';
+import { MEMBER_ROUTE_PATHS, publicSurfacesOutputSchema } from '#core/contract/index.js';
 import { createThemeForMode } from '../theme.js';
 import { RegisterRoute } from '../routes/register.js';
 import { LoginRoute } from '../routes/login.js';
@@ -19,13 +19,15 @@ import { TenantBrandingBoundary } from '../branding.js';
 import { ToastProvider } from '../components/ui/Toast.js';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher.js';
 import { TenantGate } from '../features/tenant-not-found/TenantNotFoundPage.js';
+import { RouteNotFound } from '../features/tenant-not-found/RouteNotFound.js';
+import { EVERY_SURFACE, hostSurfacesSchema, servedRoutes, type HostSurfaces } from '../host-surfaces.js';
 import { AppChromeProvider } from '../components/ui/app-chrome.js';
 import { LanguageProvider } from '../i18n/index.js';
 import { NotificationsTransportProvider } from '../notifications-transport.js';
 import { colorSchemePreference, languagePreference, ThemeModeProvider } from '../theme-mode.js';
 import { fixtureCalls, fixtureErrors, fixtureExpectationErrors, fixturePendingCalls, fixtureQueriesReady, selectFixture } from './fixture-client.js';
 import { installStoryClock } from '../../../../scripts/story-clock.js';
-import { fixtureSchema } from './fixture-key.js';
+import { fixtureKey, fixtureSchema, type Fixture } from './fixture-key.js';
 
 import { PanelLayout } from '../features/home/PanelLayout.js';
 import { DashboardPanel } from '../features/home/DashboardPanel.js';
@@ -45,10 +47,16 @@ const PageRoot = () => <><LanguageSwitcher /><Outlet /></>;
 
 const PanelDashboard = () => { const { tenant, email } = usePanelContext(); const scope = `${tenant.id}:${email}`; return <DashboardPanel setup={<TenantSetupChecklist key={scope} />} gettingStarted={<OnboardingChecklist key={scope} />} />; };
 
-const pageParameters = z.object({ fixture: fixtureSchema, locale: z.enum(['pl', 'en']).default('en'), colorScheme: z.enum(['light', 'dark', 'auto']).default('auto'), preloadFonts: z.boolean().optional() });
+const pageParameters = z.object({ fixture: fixtureSchema, locale: z.enum(['pl', 'en']).default('en'), colorScheme: z.enum(['light', 'dark', 'auto']).default('auto'), preloadFonts: z.boolean().optional(), surfaces: hostSurfacesSchema.optional() });
+const surfacesCall = fixtureKey('publicSurfaces', []);
+const servingFixture = (fixture: Fixture, surfaces: HostSurfaces | undefined): Fixture => {
+  if (surfaces === undefined) return fixture;
+  const recorded = z.object({ ok: z.literal(true), value: publicSurfacesOutputSchema }).parse(fixture.calls[surfacesCall]);
+  return { ...fixture, calls: { ...fixture.calls, [surfacesCall]: { ...recorded, value: { ...recorded.value, surfaces } } } };
+};
 const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> }) => {
   const [state] = useState(() => {
-    const fixture = selectFixture(parameters.fixture);
+    const fixture = selectFixture(servingFixture(parameters.fixture, parameters.surfaces));
     const location = new URL(window.location.href);
     const routeLocation = new URL(fixture.route, location.origin);
     for (const key of ['token', 'error', 'status', 'purchase_kind', 'code', 'lines']) {
@@ -60,10 +68,11 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
     languagePreference.save(parameters.locale);
     colorSchemePreference.save(parameters.colorScheme);
     Object.defineProperty(window, 'EventSource', { configurable: true, value: undefined });
+    const served = servedRoutes(parameters.surfaces ?? EVERY_SURFACE);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false, refetchOnWindowFocus: false, refetchOnReconnect: false, refetchInterval: false }, mutations: { retry: false } } });
     const root = createRootRoute({ component: PageRoot });
     const home = createRoute({ getParentRoute: () => root, path: '/', component: HomeRoute });
-    const publicRoutes = [
+    const publicRoutes = served('', [home,
       createRoute({ getParentRoute: () => root, path: '/register', component: RegisterRoute }),
       createRoute({ getParentRoute: () => root, path: '/login', component: LoginRoute }),
       createRoute({ getParentRoute: () => root, path: '/forgot-password', component: ForgotPasswordRoute }),
@@ -71,9 +80,9 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => root, path: '/checkout/cart/pay', component: CartCheckoutRoute }),
       createRoute({ getParentRoute: () => root, path: '/checkout/$productRef', component: CheckoutRoute }),
       createRoute({ getParentRoute: () => root, path: '/offer/$slug', component: SalesLinkOfferRoute }),
-    ];
+    ]);
     const shell = createRoute({ getParentRoute: () => root, id: 'member-shell', component: MemberShellRoute });
-    const memberRoutes = [
+    const memberRoutes = served('', [
       createRoute({ getParentRoute: () => shell, path: '/start', component: StartRoute }),
       createRoute({
         getParentRoute: () => shell,
@@ -95,9 +104,9 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => shell, path: '/my/products', component: MyProductsRoute }),
       createRoute({ getParentRoute: () => shell, path: '/my/course/$productId', component: CourseRoute }),
       createRoute({ getParentRoute: () => shell, path: '/search', component: SearchRoute }),
-    ];
+    ]);
     const panel = createRoute({ getParentRoute: () => root, path: '/panel', component: PanelLayout });
-    const panelRoutes = [
+    const panelRoutes = served('/panel/', [
       createRoute({ getParentRoute: () => panel, path: 'members', component: PanelMembersRoute }),
       createRoute({ getParentRoute: () => panel, path: 'members/$memberId', component: PanelMemberDetailRoute }),
       createRoute({ getParentRoute: () => panel, path: '/', component: PanelDashboard }),
@@ -133,11 +142,16 @@ const PageStory = ({ parameters }: { parameters: z.infer<typeof pageParameters> 
       createRoute({ getParentRoute: () => panel, path: 'marketing/consents', component: ConsentsPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/documents', component: DocumentsPanel }),
       createRoute({ getParentRoute: () => panel, path: 'marketing/layouts', component: LayoutsPanel }),
-    ];
+    ]);
     const router = createRouter({
-      routeTree: root.addChildren([home, ...publicRoutes, panel.addChildren(panelRoutes), shell.addChildren(memberRoutes)]),
+      routeTree: root.addChildren([
+        ...publicRoutes,
+        ...(panelRoutes.length === 0 ? [] : [panel.addChildren(panelRoutes)]),
+        ...(memberRoutes.length === 0 ? [] : [shell.addChildren(memberRoutes)]),
+      ]),
       history: createMemoryHistory({ initialEntries: [fixture.route] }),
       defaultPendingMs: 0,
+      defaultNotFoundComponent: RouteNotFound,
     });
     return { queryClient, router };
   });

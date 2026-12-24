@@ -1,5 +1,5 @@
 import {
-  allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, SALES_LINK_TIME_ZONE, splitProductGross, validation,
+  allocatePaidOrderLineGross, consumerSalesQuerySchema, err, ok, orderSoldAt, SALES_LINK_TIME_ZONE, splitProductGross, validation,
   type AppError, type ConsumerSalesDetail, type ConsumerSalesForeignReason, type ConsumerSalesRate, type ConsumerSalesReconciliationReason,
   type ConsumerSalesRefusalReason, type ConsumerSalesSummary, type Order, type OrderLine, type Result,
 } from '#core/domain/index.js';
@@ -115,7 +115,7 @@ const isForeign = (order: Order): boolean => foreignReasons(order).length > 0;
 const recordedRefundCents = (order: ConsumerSalesOrder): number => (order.refunds ?? []).reduce((total, refund) => total + refund.amountCents, 0);
 
 const paymentDay = (order: Order): { paidDate: string; paidDateSource: 'paidAt' | 'createdAt' } => ({
-  paidDate: calendarDay(order.paidAt ?? order.createdAt),
+  paidDate: calendarDay(orderSoldAt(order)),
   paidDateSource: order.paidAt == null ? 'createdAt' : 'paidAt',
 });
 
@@ -175,8 +175,20 @@ type OrderRecord = {
   details: ConsumerSalesDetail[];
   manual: ConsumerSalesSummary['refundsNeedingManualAllocation']['rows'];
   foreign: ConsumerSalesSummary['foreignOrders'][number] | null;
+  crossBorder: ConsumerSalesSummary['crossBorderOrders'][number] | null;
   manualHandling: ConsumerSalesSummary['ordersNeedingManualHandling'][number] | null;
 };
+
+const excludedRecord = (excluded: Partial<Pick<OrderRecord, 'foreign' | 'crossBorder' | 'manualHandling'>>): OrderRecord => ({
+  details: [], manual: [], foreign: null, crossBorder: null, manualHandling: null, ...excluded,
+});
+
+const isCrossBorder = (order: ConsumerSalesOrder): boolean => order.crossBorderVatDecision === true;
+
+const outsideDomesticTotals = (order: ConsumerSalesOrder): boolean => isCrossBorder(order) || isForeign(order);
+
+const crossBorderStatus = (status: Order['status']): ConsumerSalesSummary['crossBorderOrders'][number]['status'] =>
+  status === 'partially_refunded' || status === 'refunded' ? status : 'paid';
 
 const refundsInRange = (refunds: readonly ConsumerSalesRefund[], range: { from: string; to: string }): ConsumerSalesRefund[] =>
   refunds.filter((refund) => dateInRange(calendarDay(refund.recordedAt), range));
@@ -185,24 +197,17 @@ const orderDetails = (order: ConsumerSalesOrder, query: { from: string; to: stri
   const { paidDate, paidDateSource } = paymentDay(order);
   const refunds = order.refunds ?? [];
   const refundedInPeriodCents = refundsInRange(refunds, query).reduce((total, refund) => total + refund.amountCents, 0);
+  const grossInPeriodCents = (dateInRange(paidDate, query) ? order.amountCents : 0) - refundedInPeriodCents;
+  if (isCrossBorder(order)) {
+    return excludedRecord({ crossBorder: { orderId: order.id, paidDate, paidDateSource, status: crossBorderStatus(order.status), currency: order.currency, grossCents: grossInPeriodCents } });
+  }
   if (isForeign(order)) {
-    const saleGross = dateInRange(paidDate, query) ? order.amountCents : 0;
-    return {
-      details: [],
-      manual: [],
-      foreign: { orderId: order.id, paidDate, paidDateSource, currency: order.currency, grossCents: saleGross - refundedInPeriodCents, reasons: foreignReasons(order) },
-      manualHandling: null,
-    };
+    return excludedRecord({ foreign: { orderId: order.id, paidDate, paidDateSource, currency: order.currency, grossCents: grossInPeriodCents, reasons: foreignReasons(order) } });
   }
   const lines = effectiveLines(order);
   const lineGrossCents = lines.reduce((total, line) => total + line.grossCents, 0);
   if (lineGrossCents !== order.amountCents) {
-    return {
-      details: [],
-      manual: [],
-      foreign: null,
-      manualHandling: { orderId: order.id, paidDate, paidDateSource, paidGrossCents: order.amountCents, lineGrossCents, refundedInPeriodCents, reason: 'line_total_differs_from_payment' },
-    };
+    return excludedRecord({ manualHandling: { orderId: order.id, paidDate, paidDateSource, paidGrossCents: order.amountCents, lineGrossCents, refundedInPeriodCents, reason: 'line_total_differs_from_payment' } });
   }
   const details: ConsumerSalesDetail[] = dateInRange(paidDate, query)
     ? lines.flatMap((line) => line.grossCents === 0 ? [] : [{
@@ -221,7 +226,7 @@ const orderDetails = (order: ConsumerSalesOrder, query: { from: string; to: stri
     }])
     : [];
   const refundsResult = manualRefundRows(order, lines, refunds, paidDate, paidDateSource, query);
-  return { details: [...details, ...refundsResult.details], manual: refundsResult.rows, foreign: null, manualHandling: null };
+  return { ...excludedRecord({}), details: [...details, ...refundsResult.details], manual: refundsResult.rows };
 };
 
 const orderSummary = (details: readonly ConsumerSalesDetail[], order: ConsumerSalesOrder) => {
@@ -246,11 +251,11 @@ export const summarizeUninvoicedConsumerSales = async (
   const parsed = consumerSalesQuerySchema.safeParse(query);
   if (!parsed.success) return err(validation('Invalid consumer sales date range', parsed.error.flatten()));
   const selected = (await deps.consumerSales.listUninvoicedConsumers(tenant.value, parsed.data)).filter((order) => order.amountCents > 0);
-  const incomplete = selected.filter((order) => !isForeign(order) && (!order.lines?.length || order.lines.some((line) => line.vatRate === null)));
+  const incomplete = selected.filter((order) => !outsideDomesticTotals(order) && (!order.lines?.length || order.lines.some((line) => line.vatRate === null)));
   if (incomplete.length > 0) return refusal('Orders have missing stored VAT rates or lines', 'missing_lines_or_rates', incomplete);
   const invalidRefunds = selected.filter(hasInvalidRefundRecords);
   if (invalidRefunds.length > 0) return refusal('Refund records have invalid amounts or currencies, or exceed the payment', 'invalid_refund_records', invalidRefunds);
-  const unallocatable = selected.filter((order) => !isForeign(order) && order.lines?.every((line) => line.grossCents === 0));
+  const unallocatable = selected.filter((order) => !outsideDomesticTotals(order) && order.lines?.every((line) => line.grossCents === 0));
   if (unallocatable.length > 0) return refusal('Orders have no stored gross amount to allocate', 'no_line_gross', unallocatable);
   const generatedAt = new Date().toISOString();
   const records = selected.map((order) => ({ order, ...orderDetails(order, parsed.data) }));
@@ -279,7 +284,8 @@ export const summarizeUninvoicedConsumerSales = async (
       rows: manualRows,
     },
     foreignOrders: records.flatMap((record) => record.foreign === null ? [] : [record.foreign]),
-    refundsToReconcile: selected.flatMap((order) => refundToReconcile(order) ?? []),
+    crossBorderOrders: records.flatMap((record) => record.crossBorder === null ? [] : [record.crossBorder]),
+    refundsToReconcile: selected.filter((order) => !isCrossBorder(order)).flatMap((order) => refundToReconcile(order) ?? []),
     ordersNeedingManualHandling: records.flatMap((record) => record.manualHandling === null ? [] : [record.manualHandling]),
   });
 };
@@ -303,6 +309,9 @@ export const consumerSalesToCsv = (summary: ConsumerSalesSummary): string => {
     '',
     row(['foreign_currency_or_billing_outside_poland', 'order_number', 'paid_date', 'paid_date_source', 'gross_cents', 'currency', 'reasons']),
     ...summary.foreignOrders.map((order) => row(['foreign_currency_or_billing_outside_poland', order.orderId, order.paidDate, order.paidDateSource, order.grossCents, order.currency, order.reasons.join('|')])),
+    '',
+    row(['cross_border_vat_decision', 'order_number', 'paid_date', 'paid_date_source', 'status', 'gross_cents', 'currency']),
+    ...summary.crossBorderOrders.map((order) => row(['cross_border_vat_decision', order.orderId, order.paidDate, order.paidDateSource, order.status, order.grossCents, order.currency])),
     '',
     row(['refunds_to_reconcile_with_payment_provider', 'order_number', 'paid_date', 'paid_date_source', 'status', 'paid_gross_cents', 'recorded_refund_cents', 'unrecorded_refund_cents', 'currency', 'reason']),
     ...summary.refundsToReconcile.map((refund) => row(['refunds_to_reconcile_with_payment_provider', refund.orderId, refund.paidDate, refund.paidDateSource, refund.status, refund.paidGrossCents, refund.recordedRefundCents, refund.unrecordedRefundCents ?? 'unknown', refund.currency, refund.reason])),

@@ -217,9 +217,12 @@ export const createLegacyCheckoutHarness = (options: {
       (mode === undefined || order.mode === mode) && (provider === undefined || order.provider === provider) &&
       Object.entries(ids).some(([key, value]) => order.providerObjectIds[key] === value)) ?? null,
     findLatestSubscriptionOrder: async () => null,
+    hasOtherFailedSubscriptionInvoice: async () => false,
     listAccessRetainingOrdersForMemberProduct: async () => [],
     markOrderRefunded: async () => null,
     markOrderPartiallyRefunded: async () => null,
+    markOrderPaid: async () => null,
+    attachPaymentReferences: async () => undefined,
     revokeTransferredAccess: async () => 0,
   };
   const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();

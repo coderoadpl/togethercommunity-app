@@ -331,3 +331,26 @@ it('documents linked-workspace webhook admission and the limits of payment accou
   expect(requiresVerifiedEmail('tenant:config-source:write')).toBe(true);
   expect(doc('cli.md')).toContain('direct owner with a verified e-mail address may');
 });
+
+it('documents the single-use test purchase token for a separate Checkout host', () => {
+  const doc = (name: string) => readFileSync(join(appRoot, 'docs', name), 'utf8').replace(/\s+/g, ' ');
+  const security = doc('security.md');
+  expect(security).toContain('a request whose `Origin` is not the host it arrived on is refused with the origin guard\'s `403`, whatever its credential. A verified bearer session without an `Origin` still mints.');
+  expect(security).toContain('The token is valid for 10 minutes and can be redeemed once.');
+  expect(security).toContain('The database stores only its SHA-256 digest; the plain value appears in no log line, telemetry attribute or error text.');
+  expect(security).toContain('The token travels in the URL fragment of the Checkout link');
+  expect(security).toContain('A request body is acceptable for the same reason as a password form');
+  expect(security).toContain('so of two concurrent exchanges exactly one succeeds');
+  expect(security).toContain('The marker and the staff test-mode cookie are both cleared when a redirect test checkout session is created; for an inline payment form it stays until the test payment is confirmed as paid, and otherwise it lapses after its hour.');
+  expect(security).toContain('only where the Checkout host the workspace resolves differs from the Studio host the request arrived on; on a shared host, and for a request whose `Host` is missing or unreadable, it refuses with a `validation` error');
+  expect(security).toContain('turning the switch off clears the marker too, so selecting live runs live.');
+  expect(security).toContain('a server that resolves another mode refuses it with `Checkout mode changed` and creates no session, and the page reads the mode again.');
+  expect(security).toContain('Without a valid marker a public host always runs live mode');
+  expect(security).toContain('Where Studio and Checkout share a host, the staff switch works as before and needs no token.');
+  const payments = doc('payments.md');
+  expect(payments).toContain('a single-use link valid for 10 minutes');
+  expect(payments).toContain('The token is stored only as a hash and travels in the link\'s fragment, never in a query string');
+  expect(payments).toContain('is refused with one answer and does not itself enable test mode; a marker already valid on that host or the staff switch still decides the mode.');
+  expect(payments).toContain('a test-purchase marker established from a staff member\'s link (for that staff member only)');
+  expect(doc('migration-release-classes.md')).toContain('the scheduled purge deletes each row one day after it expires');
+});

@@ -2,6 +2,7 @@ import type { CheckoutPersonalizationRequest, CheckoutSessionInput, CheckoutSnap
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  CHECKOUT_MODE_CHANGED_MESSAGE,
   COUPON_CODE_MAX_LENGTH,
   err,
   integrationUnavailable,
@@ -2064,6 +2065,18 @@ it('pins the verified tenant credential, never projects live into test and rejec
   expect(create).not.toHaveBeenCalled();
   expect(await createCheckoutSession(tenant, 'https://shop.example.test', inlineInput, deps)).toMatchObject({ value: { clientSecret: 'client' } });
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ inline: true, successUrl: expect.stringContaining('session_id={CHECKOUT_SESSION_ID}') }), { restrictedKey: 'rk_live_example' });
+});
+
+it('refuses a hosted checkout that expects test mode where the session resolves live and accepts one that names no mode', async () => {
+  const { createCheckoutSession } = await import('./checkout.js');
+  const deps = checkoutDeps();
+  const create = vi.spyOn(deps.payment, 'createCheckoutSession').mockResolvedValue(ok({ url: 'https://checkout.stripe.test/live', sessionId: 'cs_live_one' }));
+  const hosted = { productId: product.id, email: 'buyer@example.test' };
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', { ...hosted, expectedMode: 'test' }, deps))
+    .toEqual({ ok: false, error: expect.objectContaining({ code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE }) });
+  expect(create).not.toHaveBeenCalled();
+  expect(await createCheckoutSession(tenant, 'https://shop.example.test', hosted, deps)).toMatchObject({ ok: true });
+  expect(create).toHaveBeenCalledOnce();
 });
 
 describe('inline checkout attempts', () => {

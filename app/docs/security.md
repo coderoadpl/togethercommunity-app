@@ -36,9 +36,16 @@ party: in the sign-in adapter the passkey registration and sign-in ceremonies
 and the passkey list answer `403` with `PASSKEY_UNAVAILABLE_ON_HOST`. On a
 public host a request never gets that far: at the application boundary every
 `/api/auth/*` path is an account route, which answers `404` there before the
-adapter runs (see [API host classes](#api-host-classes)). Renaming and deleting a passkey are not scoped to
-a relying party; they act on one of the signed-in member's own passkeys by its
-ID on any host.
+adapter runs (see [API host classes](#api-host-classes)). The application's
+request-origin check also runs before the sign-in adapter and refuses a
+state-changing request from a host and origin it does not admit with its own
+`403` and `forbidden` code, so on a removed custom domain verifying a
+registration or a sign-in, renaming and deleting never reach the sign-in
+adapter. Renaming and deleting a passkey are not scoped to a relying party;
+they act on one of the signed-in member's own passkeys by its ID on any host
+the application admits. Deleting, like registering, also needs a signed proof
+cookie that the password check sets for five minutes, and every passkey change
+is refused in an impersonated view.
 
 Passkey registration and sign-in check the origin together with the relying
 party. On the shared relying party they accept the configured platform origin
@@ -54,27 +61,74 @@ origins a passkey ceremony expects in the credential; the general origin check
 of auth requests uses the unchanged trusted-origin list on every route.
 
 Each passkey records the relying party it was registered under (`rp_id`).
-Registration excludes, and sign-in and the passkey list offer, only passkeys
-of the current relying party, and a sign-in that presents a passkey of another
-relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
-Passkeys registered before the column existed have no recorded relying party;
-WebAuthn still binds each of them to the relying party it was created for, and
-its first successful sign-in records that relying party. No existing passkey
-is invalidated. A new passkey is stored with its relying party in the same
-insert that creates it; a registration whose request has no relying party
-stores nothing.
+Registration excludes, and sign-in offers, only passkeys of the current
+relying party, and a sign-in that presents a passkey of another relying party
+answers `401` with `PASSKEY_NOT_FOUND` before any verification. Passkeys
+registered before the column existed have no recorded relying party; WebAuthn
+still binds each of them to the relying party it was created for, and its
+first successful sign-in records that relying party. A new passkey is stored
+with its relying party in the same insert that creates it; a registration
+whose request has no relying party stores nothing.
 
-When a custom domain is removed, stops being verified or its workspace becomes
-inactive, the passkeys registered under it keep that relying party. They no
-longer appear in any Security panel, because the list shows only passkeys of
-the relying party being served, so a member cannot delete them in the
-interface. They cannot sign anyone in while no host has that relying party, and
-they work again if the same domain becomes a verified account host again.
-That can happen under a different workspace, because a removed domain can be
-added and verified by another workspace: the passkeys bound to it then sign in
-the accounts that hold them on that workspace's host again.
-Deleting them from another address is tracked in
-[backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
+A custom domain's relying party also accepts only passkeys registered while
+its current domain record existed: a passkey whose creation time is earlier
+than the creation time of the verified domain record serving the host, or
+unknown, is treated like a passkey of another relying party. Removing a domain
+deletes its record, and adding the domain again, by the same workspace or by
+another one, creates a new record, so a passkey registered under the earlier
+record never signs in again, and never signs in to a workspace that verifies
+the domain after another workspace removed it. Members register a new passkey
+on that host instead. When this rule is first deployed, it stops every passkey
+on a custom domain whose creation time is earlier than the creation time of
+that domain's current record, both after a domain was removed and added again
+and where a domain record's creation time was written later than the record
+really came into being; such a member signs in another way and registers a new
+passkey on that host.
+
+When a custom domain is removed, its record loses its verification through a
+change made outside the application, the domain no longer serves Studio or the
+Member area, or its workspace becomes inactive, the passkeys registered under it keep that relying party and cannot
+sign anyone in, because no host serves that relying party. A passkey that no
+host can use any more stays in its holder's passkey list on every host that
+serves the list, marked as no longer working; deleting it is the only action
+the Security panel offers for it. The list holds at most 100 passkeys of an
+account, the page size the sign-in library applies when it reads them in no
+defined order, and the marking applies to those rows only; a member with more
+passkeys sees further ones after removing listed ones. The list shows a
+passkey of a relying party that another host can still use only on that
+host. If the same domain record
+becomes a verified account host of an active workspace again, its passkeys work
+again; a domain that was removed and added again keeps its earlier passkeys
+unusable, as described above.
+
+A passkey without a recorded relying party is never marked as no longer
+working, even when it was registered on a custom domain that has since been
+removed. The platform host and hosts one label under the base domain list it
+as working, and its holder can delete it there after a fresh password check.
+The host of a verified custom domain that is an account host of an active
+workspace lists it as working only when its creation time is not earlier than the creation time of
+that host's domain record, and does not list it otherwise. A host without a
+relying party, such as the removed domain itself, serves no list.
+
+A custom domain serves only the surfaces assigned to it, as listed in
+[Surfaces a host serves](custom-domains.md#surfaces-a-host-serves). When the
+request reaches the server, a public host, one that serves neither Studio nor
+the Member area, answers `/panel` and paths below it, including encoded and
+mixed-case forms, with `404` and no `Location` header, so the answer does not
+reveal or link to the Studio address. On legacy Vercel deployments only the
+paths that `app/vercel.json` forwards reach the server; for other paths, `/panel`
+among them, the web app answers there instead of this rule. Dot segments that
+the URL itself resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved
+first. The path is then percent-decoded up to three times, with `\` read as `/`;
+a path that still holds a `..` segment, for example through an encoded
+separator (`/panel/..%2Flegal`, `/panel/..%5Clegal`) or a doubly encoded dot
+segment (`/panel/%252E%252E/x`), answers `404` on every host. A run of escapes
+that is not valid UTF-8, such as `%FF`, keeps its escapes above `%7F` as written
+while the rest of the path is still decoded, so `/%70anel/%FF` belongs to
+Studio. A document on a host that does not serve it is redirected only to an origin resolved from the workspace's own
+surface assignments, with the request path appended to that origin. These
+redirects and `404` answers carry `Cache-Control: no-store`. API routes are
+outside this rule.
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
@@ -386,7 +440,7 @@ The [route table](route-table.md) lists the class of each route.
 | Class | Answers on | Routes |
 | --- | --- | --- |
 | `any` | Every host | Public reads, the public checkout routes, survey submission, the marketing signup submission and its preflight, the e-mail change confirmation, the free lesson reader, health, and the machine-key routes under `/api/m2m/` and `/api/reports/` |
-| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision |
+| `checkout` | Hosts that serve Checkout | Direct sales-link checkout, the analytics consent decision, the [test purchase link](#test-purchases-on-a-separate-checkout-host) exchange |
 | `account` | Account hosts | Every path under `/api/auth/`, every session route, sign-in discovery (`/api/public/auth-config`, `/api/public/auth-resolve`), terms consent, workspace creation |
 | `platform` | Every host | Provider webhooks, `/api/internal/*` operator and scheduler routes, local development routes |
 
@@ -439,21 +493,28 @@ On a public host:
   except the issuer host, because that check runs before the guard, and the
   six sign-in client routes answer the same way while the provider is off;
 - the request reaches every other route without its `Cookie` header, so the
-  session cookie, the impersonation cookie and the checkout test-mode cookie
-  are not seen, and every route that is not `platform` also loses its
+  session cookie, the impersonation cookie and the staff checkout test-mode
+  cookie are not seen, and every route that is not `platform` also loses its
   `Authorization` header, a `checkout` route answered on a public host
   included, so a bearer session is not seen; optional-session routes run as
-  anonymous;
+  anonymous; on a host whose surface set contains Checkout, the
+  [test-purchase marker](#test-purchases-on-a-separate-checkout-host) is the
+  one cookie that stays;
 - a `platform` route keeps `Authorization` for operator and scheduler secrets,
   and every route keeps `x-api-key`, so tenant API keys, shop management keys,
   application keys and the purchase smoke key work as on other hosts; because
   the browser credentials are already removed, their refusal of a request that
   also carries a cookie or `Authorization` does not apply there;
 - the response, an error answer included, leaves without `Set-Cookie` and
-  `set-auth-token`.
+  `set-auth-token`, except the test-purchase marker's own `Set-Cookie` on a
+  host whose surface set contains Checkout.
 
 A `checkout` route answers the same `404` on a verified custom domain whose
-surface set does not contain Checkout.
+surface set does not contain Checkout. On a verified custom domain whose surface
+set contains Studio or the member area but not Checkout, only the test-purchase
+marker is removed, from the request's `Cookie` header and, as its own
+`Set-Cookie`, from the response, and every other credential is kept in both
+directions.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
 and never reaches its handler. An `any` or `platform` route that needs the
@@ -466,6 +527,75 @@ assignment change, a verification or a removal, the process that commits it
 sees the new host classes at once; other processes see them within 60 seconds.
 In another process, a domain verified after that process filled its cache
 entry is a public host until the entry expires.
+
+### Test purchases on a separate Checkout host
+
+When Studio and Checkout are on different hosts, the staff test-mode cookie,
+which belongs only to the host where it was set, never reaches the Checkout
+host. The staff session reaches it only where it is valid there: a session
+signed in on a platform host of a multi-tenant installation is scoped to the
+platform's base domain and also
+reaches a Checkout host that is the workspace's platform subdomain, a session
+signed in on a verified custom domain is host-only, and a custom domain that
+serves Checkout without Studio or the member area receives no cookie but the
+test-purchase marker. Where the staff session reaches the Checkout host, a
+staff test-mode cookie set on that host decides the mode before the marker. A staff member starts a
+test purchase from the product editor instead. The `account` route
+`POST /api/checkout/test-purchase-token` requires a signed-in owner or admin
+with `product:write`, refuses impersonation and every key, and mints a random
+256-bit token only where the Checkout host the workspace resolves differs from
+the Studio host the request arrived on; on a shared host, and for a request
+whose `Host` is missing or unreadable, it refuses with a `validation` error,
+and on a shared host the product editor offers no **Test purchase** button.
+The token is bound to the workspace, to the name of the Checkout host the
+workspace resolves at that moment and to the minting account. Like any
+same-origin session write, the request must come from the Studio page's own
+origin: a request whose `Origin` is not the host it arrived on is refused with
+the origin guard's `403`, whatever its credential. A verified bearer session
+without an `Origin` still mints. The token is valid for 10
+minutes and can be redeemed once. The database stores only its SHA-256 digest;
+the plain value appears in no log line, telemetry attribute or error text.
+
+The token travels in the URL fragment of the Checkout link
+(`#test_purchase_token=…`). Browsers never send a fragment to a server, so the
+token does not reach access logs, the edge, the `Referer` header or analytics.
+The web app removes the token from the address bar and history when it starts,
+before error telemetry and the router read the address, and the checkout page
+then sends it once, in the JSON body of a same-origin
+`POST /api/public/checkout/test-purchase`. A request body is acceptable for the
+same reason as a password form: it is encrypted in transit and request bodies
+are not logged.
+
+The exchange route is a `checkout` route, rate-limited like the other public
+writes, and requires an `Origin` equal to the request host. It marks the row
+redeemed in one conditional database update, so of two concurrent exchanges
+exactly one succeeds. An expired, used, unknown, malformed, other-workspace or
+other-host token and a cross-origin request all get the same `404` answer.
+
+A successful exchange sets the test-purchase marker: an encrypted, host-only
+cookie (`__Host-together_checkout_test` over HTTPS) that is `HttpOnly`,
+`SameSite=Strict` and `Path=/`, has no `Domain` and lasts one hour. It names the
+workspace, the host and the minting account and grants payment test mode for
+that workspace's checkout on that host and nothing else: it is not a session
+and signs nobody in. Every use checks again that the minting account still holds
+a staff grant. The marker and the staff test-mode cookie are both cleared when a redirect
+test checkout session is created; for an inline payment form it stays until the test payment is
+confirmed as paid, and otherwise it lapses after its hour. Without a valid marker a public host always
+runs live mode; a live purchase neither needs nor accepts the token, and a
+token cannot turn a live checkout into a test one by itself. Where Studio and
+Checkout share a host, the staff switch works as before and needs no token.
+A marker can still sit on such a host, for example one set before the
+workspace moved Checkout onto the Studio host; turning the switch off clears
+the marker too, so selecting live runs live. Every hosted single-product and
+sales-link checkout request names the mode the page displays
+(`expectedMode`); a server that resolves another mode refuses it with
+`Checkout mode changed` and creates no session, and the page reads the mode
+again. A cart request names the mode only when it is inline or names an
+inline attempt, a hosted retry after the inline form failed to start included,
+so a cart page that never went inline sends a hosted request that a server
+running the release before this one, whose cart request schema refuses unknown
+fields, still accepts; the server still accepts a request that names none.
+Stored tokens are removed by the scheduled purge one day after they expire.
 
 ## Account and delivery boundaries
 

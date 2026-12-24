@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { userEvent, within } from 'storybook/test';
 import { AuthenticationMethods, type AuthenticationMethodsProps } from '../components/ui/AuthenticationMethods.js';
-import { accountPasskeys } from './account-fixtures.js';
+import { accountPasskeys, formerDomainPasskey } from './account-fixtures.js';
 import { withAccountPreview, idleOperation, previewFailure } from './page-decorators.js';
 const enrollment = { totpURI: 'otpauth://totp/Together:demo@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Together', backupCodes: ['demo-once-1111', 'demo-once-2222'] };
 const AuthenticationMethodsStory = ({ state, args }: { state: string; args: AuthenticationMethodsProps }) => {
@@ -53,7 +53,7 @@ const stateStory = (state: string, colorScheme: 'light' | 'dark', viewport: 'des
     Card: AccountCard,
     twoFactorEnabled: ['ReplacementCodes', 'LaterDisable', 'RegenerateDialog', 'DisableDialog'].includes(state),
     hasPassword: !state.startsWith('Passwordless'),
-    passkeys: { data: state === 'PasskeysLoading' || state === 'PasskeysError' ? undefined : state === 'PasskeysEmpty' || state === 'ProofAbsent' ? [] : accountPasskeys, pending: state === 'PasskeysLoading', error: state === 'PasskeysError' ? previewFailure : null, retry: () => undefined },
+    passkeys: { data: state === 'PasskeysLoading' || state === 'PasskeysError' ? undefined : state === 'PasskeysEmpty' || state === 'ProofAbsent' ? [] : state === 'PasskeysUnusable' ? [...accountPasskeys, formerDomainPasskey] : accountPasskeys, pending: state === 'PasskeysLoading', error: state === 'PasskeysError' ? previewFailure : null, retry: () => undefined },
     registerPasskey: { ...idleOperation, pending: state === 'AddPending', error: state === 'AddError' ? previewFailure : null },
     removePasskey: { ...idleOperation, pending: state === 'RemovalPending' },
     requestPasswordSetup: { ...idleOperation, pending: state === 'PasswordlessLinkPending', success: state === 'PasswordlessLinkSent', error: state.endsWith('LinkError') ? previewFailure : null },
@@ -104,6 +104,10 @@ export const PasskeysItemsLightDesktop1440: Story = stateStory('PasskeysItems', 
 export const PasskeysItemsLightMobile390: Story = stateStory('PasskeysItems', 'light', 'mobile');
 export const PasskeysItemsDarkDesktop1440: Story = stateStory('PasskeysItems', 'dark', 'desktop');
 export const PasskeysItemsDarkMobile390: Story = stateStory('PasskeysItems', 'dark', 'mobile');
+export const PasskeysUnusableLightDesktop1440: Story = stateStory('PasskeysUnusable', 'light', 'desktop');
+export const PasskeysUnusableLightMobile390: Story = stateStory('PasskeysUnusable', 'light', 'mobile');
+export const PasskeysUnusableDarkDesktop1440: Story = stateStory('PasskeysUnusable', 'dark', 'desktop');
+export const PasskeysUnusableDarkMobile390: Story = stateStory('PasskeysUnusable', 'dark', 'mobile');
 export const PasskeysErrorLightDesktop1440: Story = stateStory('PasskeysError', 'light', 'desktop');
 export const PasskeysErrorLightMobile390: Story = stateStory('PasskeysError', 'light', 'mobile');
 export const PasskeysErrorDarkDesktop1440: Story = stateStory('PasskeysError', 'dark', 'desktop');

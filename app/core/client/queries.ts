@@ -257,6 +257,7 @@ const publicOfferScopes = {
 };
 
 const publicSurfaceScopes = {
+  hostSurfaces: () => ['public-surfaces'] as const,
   navigation: () => ['public-navigation'] as const,
   courseStructure: (courseId: string) => ['public-course-structure', courseId] as const,
   spaceFeed: (spaceId: string, limit?: number) =>
@@ -662,6 +663,12 @@ export const publicOfferQuery = (api: ApiClient, productRef?: string) =>
 
 export const publicOfferInvalidates = () => ({ queryKey: publicOfferScopes.all() });
 
+export const publicSurfacesQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: publicSurfaceScopes.hostSurfaces(),
+    call: ({ signal }) => api.publicSurfaces(signal),
+  });
+
 export const publicNavigationQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: publicSurfaceScopes.navigation(),
@@ -713,11 +720,15 @@ export const publicCheckoutSessionStatusQuery = (api: ApiClient, sessionId: stri
     call: ({ signal }) => api.publicCheckoutSessionStatus(sessionId, signal, locale),
   });
 
+const PAYMENT_CONFIG_KEY = ['payment-config'] as const;
+
 export const publicPaymentConfigQuery = (api: ApiClient) =>
   defineQuery({
-    queryKey: ['payment-config'] as const,
+    queryKey: PAYMENT_CONFIG_KEY,
     call: ({ signal }) => api.publicPaymentConfig(signal),
   });
+
+export const publicPaymentConfigInvalidates = () => ({ queryKey: PAYMENT_CONFIG_KEY });
 
 export const publicParcelLockerQuery = (api: ApiClient, code: string) =>
   defineQuery({
@@ -735,6 +746,18 @@ export const stripeTestSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['stripe-test-session'] as const,
     call: (input: { enabled: boolean }) => api.setStripeTestSession(input),
+  });
+
+export const checkoutTestTokenMintMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-mint'] as const,
+    call: (input: { productId: string }) => api.mintCheckoutTestToken(input),
+  });
+
+export const checkoutTestTokenRedeemMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-test-token-redeem'] as const,
+    call: (input: { token: string }) => api.redeemCheckoutTestToken(input),
   });
 
 export const createCheckoutSessionMutation = (api: ApiClient) =>
@@ -989,6 +1012,19 @@ export const orderQuery = (api: ApiClient, id: string) =>
   defineQuery({
     queryKey: salesScopes.order(id),
     call: ({ signal }) => api.getOrder(id, signal),
+  });
+
+export const orderVatDecisionQuery = (api: ApiClient, orderId: string) =>
+  defineQuery({
+    queryKey: [...salesScopes.order(orderId), 'vat-decision'],
+    call: ({ signal }) => api.orderVatDecision(orderId, signal),
+  });
+
+export const ossThresholdCounterQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: [...salesScopes.all(), 'oss-threshold'],
+    staleTime: 0,
+    call: ({ signal }) => api.ossThresholdCounter(signal),
   });
 
 export const orderRefundPreviewQuery = (api: ApiClient, orderId: string) =>

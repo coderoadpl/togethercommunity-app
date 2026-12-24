@@ -711,15 +711,105 @@ behavior instead of adopting Clover's new flexible default. Subscription and
 invoice webhook handling continues to use item billing periods and invoice
 subscription references.
 
-For `invoice.paid` and `invoice.payment_failed`, Clover payment correlation comes
-from `payments.data`, which is not included by default. For an invoice matched to
-a local subscription or order, when that list is missing or empty, Together
+For `invoice.paid`, Clover payment correlation comes from `payments.data`, which
+is not included by default. `invoice.payment_failed` uses any references already
+included in the signed event, without a payment lookup, so a lookup failure cannot
+block the subscription's past-due transition or the member's payment-failed notice.
+For a paid invoice matched to a local subscription or order, when that list is
+missing or empty, Together
 retrieves the invoice with `expand: ['payments']` using the tenant's restricted
 key for the webhook's live or test slot. The key needs read
-access to Invoices. Only the payment references are taken from the lookup; the
-original event supplies the invoice amounts, currency and billing period.
+access to Invoices. The original event supplies the invoice amounts and currency.
+Payment-reference lookup alone preserves its signed billing period. The
+embedded line list counts as complete only when it carries `has_more: false`.
+Whether Together decides from the embedded list or from the complete list it
+reads, it extends the period only from a line it identifies as a non-proration
+subscription line: a line whose parent is a subscription item that is not a
+proration or, for a line without a parent, a line of type `subscription` that is
+not a proration. Known prorations, invoice items and other typed lines never
+extend it. When the embedded list holds no such line and is either not known to
+be complete or holds a line with neither a parent nor a type (both missing)
+that is not marked as a proration (`proration` not true), Together also reads the complete paginated invoice line list, after the
+ownership check, before deciding whether the payment renews the subscription.
+A renewal line on a later page supplies the paid period; a
+complete list containing only prorations, unrelated items or no lines does not
+extend the subscription period or its access grant. The invoice's own
+`period_end` is used only together with a non-proration subscription line.
+A read list with no non-proration subscription line that holds a line with
+neither a parent nor a type and not marked as a proration is not decided either way: the event stays
+unconsumed for retry with the invoice-lookup-failure rejection.
+A line lookup failure leaves the event unconsumed for retry and records the
+invoice-lookup-failure rejection that staff see, rather than treating an
+incomplete list as a non-renewal. An invoice event whose object does not match
+the expected shape but names a subscription this workspace holds in the
+event's payment mode also stays unconsumed for retry and records its own
+invoice-parse-failure rejection. One that names no subscription or a
+subscription no workspace holds is acknowledged without changes, and so is one
+whose own mode differs from the endpoint's or that names a subscription this
+workspace stores in the other payment mode.
+
+A paid non-renewing invoice records a paid recurring order without extending
+access. If the same invoice previously failed, its existing failed order becomes
+paid with the settlement time and only the successful payment references;
+failed-attempt payment references are removed and no second order is created.
+In the same update the order takes what an immediately paid invoice would have
+recorded: the amount and currency of the paid invoice, the order lines for that
+amount, the billing snapshot and invoice request of the subscription's latest
+other order, and, for a renewal, the forever coupon and its discount.
+Its creation time is not changed: it stays the time of the earliest recorded
+failure of that invoice, because the first failure event creates the order and
+later failure events of the same invoice leave it as it is. That failure time is
+stored in the `created_at` column of the invoice's row in `orders`, taken from
+the application clock when the first failure event inserts the row. The order
+change log also gets a row in `order_changes` at that insert, whose `changed_at`
+is the database time of the insert, but it has no change kind and no rows for
+orders created before the log existed; Together never reads the failure time
+from it, so when that row is absent the order's `created_at` is still the
+failure time. The latest order of a subscription is its most recently created
+order, so settling an older failed invoice never makes it the latest order, and
+refunds, access revocation and the billing snapshot copied to the next order
+keep following the newer order. Order IDs are random, so creation times alone
+order the orders of one subscription: when an order of a subscription is
+recorded, its creation time is moved to one millisecond after the latest
+existing order of that subscription if it would not otherwise be later, under a
+lock held per subscription until the recording transaction ends. Every path
+that records an order goes through that step: the checkout completion with and
+without a coupon, the renewal with and without a forever coupon, the failed
+invoice and the paid non-renewing invoice, as well as simulated purchases,
+enrollments and test checkouts, because the database records every order in one
+of two ways and both apply it.
+A paid sale is dated by its payment time (`paid_at`), falling back to the
+creation time for an order paid before payment times were recorded. The
+uninvoiced consumer sales summary, the invoice sale date, the revenue total and
+the order count of the 30-day sales summary, the paid-without-grant
+reconciliation and the coupon statistics all use that sale time, so a payment
+made in a later month than the failure is reported once, in the month of
+payment. The date column of the general orders CSV export and the date on the
+rows of the paid-without-grant reconciliation show the creation time, not the
+sale time. A report exported before sale times were used can differ from the same
+period computed now.
+A past-due subscription becomes active only when no other failed invoice for
+that subscription still requires past-due status. Paying a proration therefore
+does not clear an independent unpaid renewal. Neither recovery nor redelivery
+changes the paid period or the grant window. A failed renewal invoice that is
+paid later settles its failed order the same way and extends the period once.
+
+Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
+in either order. A payment failure for an invoice whose order is already paid,
+partially refunded or refunded is acknowledged without changes: no status
+change, no order and no payment-failed notice. All invoice events of one
+workspace are applied under one transaction-scoped payment settlement lock, so
+two failed invoices of one subscription paid at the same time each see the
+other's settlement and the subscription ends active.
+
 Payment-intent or charge IDs are stored on renewal orders so later refunds and
-disputes can find them. Lookup failures fail webhook processing for retry instead
+disputes can find them. A subscription Checkout Session carries no payment
+intent in Clover, so for a paid subscription checkout Together retrieves the
+session's first invoice the same way and stores its paid payment's references on
+the first order. The first `invoice.paid`, matched to that order by invoice ID,
+adds any payment-intent or charge ID the order still lacks and never replaces one
+it holds, so a refund or dispute of the first payment finds the order in either
+delivery order. Lookup failures fail webhook processing for retry instead
 of acknowledging an event without its payment references. Existing pre-Clover
 top-level payment references remain supported for older events, and every
 Checkout Session delivery address location is read for the same reason (see
@@ -743,11 +833,13 @@ The buyer fills in the form and submits it once; only then does the server
 create a custom-mode Checkout Session and the page load Stripe.js. Each page
 holds one purchase attempt. A request for the inline form names the attempt; a
 request for the hosted page names it only after the page has received an inline
-session for it (for example when the inline form then failed to start). The
-expected mode travels only with a request that is inline or names an attempt, so
-a page that never went inline, for a buyer or a staff session, sends the same
-hosted request as before this feature, and the server touches no attempt storage
-for it. The attempt id is chosen by the page: a caller in the same workspace who
+session for it (for example when the inline form then failed to start). Every
+single-product and sales-link request names the mode the page shows. A cart
+request names it only when it is inline or names an attempt, so a cart page that
+never went inline, for a buyer or a staff session, sends the hosted request a
+server running the release before this one accepts, although that server's cart
+request schema refuses unknown fields. The server touches no attempt storage
+for a request that names no attempt. The attempt id is chosen by the page: a caller in the same workspace who
 knows it can replace or retire that attempt, which exposes no secret, no session
 URL and nothing in another workspace.
 
@@ -990,7 +1082,8 @@ mode through `org stripe configure` or
 for the selected mode and probed before registration, including a read-only
 invoice-list check for `invoice_read`. Missing invoice-read access returns the
 same `validation` error and `stripe_permissions_missing` reason as other missing
-permissions. The workspace permission probe is unchanged.
+permissions. The workspace permission probe includes the same Invoices (read)
+row and requires it to be `ok`.
 The destination uses the
 origin of `APP_BASE_URL`, not a workspace host:
 `/api/webhooks/stripe-organization/:organizationId`, with `?mode=test` for test.
@@ -1682,7 +1775,12 @@ failed refusal write returns 500; it is not silently acknowledged. These refusal
 send no staff e-mail. Owners and admins see unresolved rows in the existing
 Studio Sales alert and through `orders rejected-payments`; a proper copy that
 processes or terminally consumes the same event resolves the row, including a
-stale subscription update. A proper duplicate retries resolution after a failed
+stale subscription update. A successful provider invoice lookup can separately
+resolve a rejection with the fixed invoice-lookup-failure cause, even when later
+fulfillment has no subscription or fails. The adapter must confirm that the
+lookup actually completed: unknown or conflicting ownership skips the lookup
+and leaves the rejection open. Lookup-only recovery never closes an inactive-source
+or business rejection. A proper duplicate retries resolution after a failed
 resolution write; an inactive duplicate cannot reopen it. Resolution failure is
 logged and does not undo fulfillment. The list excludes rows with an existing
 live order. Every refusal row, including resolved and test-mode rows,
@@ -1881,13 +1979,15 @@ is diagnostic only: the refund decision does not depend on it.
 
 ## Test mode for staff
 
-A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
+A tenant owner can configure an independent Stripe sandbox in Studio → Integrations → Payments → Test mode. Create a restricted key in the tenant's Stripe sandbox and enter the `rk_test_` key in this card. Grant the same checkout, subscription, invoice-read and webhook permissions shown for the live integration. The live card accepts only `rk_live_` keys; the test card accepts only `rk_test_` keys, including when credentials are saved through the API.
 
 An installation whose live card already holds an `rk_test_` key predates the two slots. The live card now refuses it, the checkout page reports the tenant as not configured, and Studio marks the live card as holding a sandbox key. The live webhook endpoint also now discards every delivery from that sandbox account (a signed `livemode:false` event on the live slot), so renewals stop renewing and cancellations stop revoking until the key is moved. Paste that key into the **Test mode** card, then remove it from the live card and save an `rk_live_` key there. Orders already recorded through the sandbox key stay `mode=live`; the payment-mode filter will not separate them.
 
 Configuration registers a separate webhook endpoint at `/api/webhooks/stripe/<tenantId>?mode=test`. The restricted key, webhook signing secret and webhook endpoint ID are written atomically for each Stripe slot. The card shows whether its signing secret is configured and the time of the last recorded receipt of a signature-verified test event accepted by an endpoint allowed to apply it. A receipt that fails to write is only logged, and the card keeps the earlier time. Removing test mode unregisters that endpoint and removes the sandbox credentials and status. Live credentials and existing purchases remain intact.
 
 Sign in as an owner or admin on the tenant's own domain, open a public product checkout, and enable **Stripe test mode**. The switch starts off, appears only once the sandbox key is saved, and is hidden from members and anonymous visitors. The server binds an encrypted, one-hour flag to the staff account and tenant and checks staff membership again when checkout starts. The flag is cleared after checkout creation. Impersonation cannot enable test checkout, and a `mode` field in the checkout body cannot select test mode.
+
+When the workspace serves Checkout on a host separate from Studio, the switch does not reach that host, because its cookie belongs only to the host where it was turned on. The staff session reaches it only where it is valid there: a session signed in on a platform host of a multi-tenant installation belongs to the platform's base domain and also reaches a Checkout host that is the workspace's platform subdomain, a session signed in on a verified custom domain stays on that domain, and a custom domain that serves Checkout without Studio or the member area receives no session at all. Where the staff session does reach the Checkout host, the switch turned on there decides the mode as on a shared host, and otherwise a valid test-purchase marker does. Use **Test purchase** in the product editor instead; the button appears, and a link can be created, only where the Checkout host differs from the Studio host: it opens the product's checkout on the Checkout host with a single-use link valid for 10 minutes. The checkout page exchanges the link once for a host-only, one-hour test-mode marker for that workspace, and the purchase then runs in test mode for the staff account that opened it, under the same rules as the switch. A used, expired or foreign link is refused with one answer and does not itself enable test mode; a marker already valid on that host or the staff switch still decides the mode. Where Studio and Checkout share a host, turning the switch off or creating a redirect test checkout session clears both the switch and any marker, so choosing live always runs live. Every hosted single-product and sales-link checkout names the mode the page shows; if the server resolves another mode, it refuses with `Checkout mode changed` and creates no session, and the page reads the mode again and tells the buyer. The token is stored only as a hash and travels in the link's fragment, never in a query string; see [Test purchases on a separate Checkout host](security.md#test-purchases-on-a-separate-checkout-host).
 
 Select a paid one-time or recurring price. The coupon field and the free-purchase action are disabled while the switch is on, and the server refuses a coupon or a zero price before it creates anything. The purchase is assigned to the signed-in staff account. Complete Stripe Checkout with a [Stripe test card](https://docs.stripe.com/testing), for example `4242 4242 4242 4242`, a future expiry date and a three-digit CVC. The return page identifies the purchase as a test for staff of the same tenant only. This banner confirms the checkout mode; webhook delivery completes fulfilment.
 
@@ -1897,7 +1997,7 @@ A pre-existing unique index still constrains `product_grants` to one row per ten
 
 Each endpoint verifies its own signing secret and checks Stripe's signed `livemode` value. Every correlated order and subscription must match the endpoint mode. Test checkout events additionally require a recorded test checkout session; unknown test events and all cross-mode correlations are acknowledged with `processed:false` and a logged reason. Staff test checkout stores a pending order for the signed-in staff account before returning the URL. A test event for one tenant cannot fulfill a checkout for another tenant.
 
-Test mode never creates a member except for the verified staff user who starts the test checkout, and never creates a sign-in account. Only a verified staff session of the same tenant (or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member) can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
+Test mode never creates a member except for the verified staff user who starts the test checkout, and never creates a sign-in account. Only a verified staff session of the same tenant, a test-purchase marker established from a staff member's link (for that staff member only), or the [purchase smoke key](shop-management-keys.md#purchase-smoke-purpose) for its seeded member can start a test checkout, and a `?test` query, a `mode` field, a return URL or a sandbox event cannot. Fulfilment of a test checkout grants only to a member that already exists and refuses to provision one, so an unknown buyer email in a test event leaves no member, account, grant or email behind.
 
 ### Audit members with test orders
 
@@ -1942,7 +2042,8 @@ that mode's stored restricted key and returns each resource's permission, status
 Stripe diagnostic, an `allOk` flag and the check timestamp. Results are not saved.
 
 The checks run in order: Webhook Endpoints list (labelled write, following the
-configuration requirement), Subscriptions list (read only), Coupons create,
+configuration requirement), Subscriptions list (read only), Invoices list (read
+only), Coupons create,
 Promotion Codes create and deactivate, then Checkout Sessions create and expire.
 Subscription write access cannot be checked without a customer. The coupon is a
 single-use 1% discount and is deleted in cleanup, including after a promotion-code
@@ -2024,8 +2125,9 @@ body keeps the full order id on the order-number line so the seller can match
 it. The payment-failed, direct-message and community notification subjects end
 with " — <workspace>".
 
-When a subscription payment fails, the e-mail says the access ends on the period
-end unless the payment goes through. It links the workspace billing portal when
+When a subscription payment fails, the e-mail says the access ends at the end of
+the last paid period plus the grace days unless the payment goes through; a
+`past_due` or `unpaid` subscription update never moves that date forward. It links the workspace billing portal when
 one is configured. Otherwise it asks the member to contact the workspace to
 settle the payment and links, in this order, the account page with its support
 form open (`/account?support=open`) when the workspace has a support e-mail, the

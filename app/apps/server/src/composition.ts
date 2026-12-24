@@ -80,6 +80,10 @@ import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
 import { createFakeVatRegister } from '#adapters/invoicing/vat-register-fake.js';
+import { createFakeVies, createVies } from '#adapters/invoicing/vies.js';
+import { createFakeNbpInvoiceRates, createNbpInvoiceRates } from '#adapters/currency-rates/nbp-invoice-rate.js';
+import { createOrderVatDecisionRepository } from '#adapters/db/order-vat-decisions.js';
+import { createStripePaymentCountryReader } from '#adapters/payment/stripe-payment-country.js';
 import { createVatRegister } from '#adapters/invoicing/vat-register.js';
 import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
@@ -102,6 +106,8 @@ import type { TelemetryStoreDeps } from '#core/server/usecases/telemetry-store.j
 import { createTelemetryEgressProbe } from './telemetry-egress.js';
 import { selectInternalRoutesProxyHeader } from './internal-route-source.js';
 import { createTrustedOrigins } from './trusted-origins.js';
+import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
+import type { StorefrontMode } from '#core/domain/surface-path.js';
 import { createDownloadCopyRepository, createDownloadCopyOrderReader } from '#adapters/db/download-copies.js';
 import { createDownloadCopyCrypto } from '#adapters/crypto/download-copy.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -285,7 +291,9 @@ import {
 } from '#adapters/db/repositories.js';
 import { createAccountEmailChangeAuthPort, createAuth, createSessionAuthenticationReader, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
 import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
+import { createCheckoutTestTokenCodec } from '#adapters/crypto/checkout-test-token-codec.js';
 import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
+import { createCheckoutTestTokenRepository } from '#adapters/db/checkout-test-tokens.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createHostControlDns } from '#adapters/auth/host-control-dns.js';
 import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
@@ -347,6 +355,8 @@ import type {
   AccountIdentityReader,
   AccountSecurityReader,
   EmailChangeTokenCodec,
+  CheckoutTestTokenCodec,
+  CheckoutTestTokenRepository,
   AppErrorTelemetry,
   ApiKeyCrypto,
   AuthPort,
@@ -445,6 +455,7 @@ import type {
   OrderRepository,
   OrderDetailRepository,
   OrderRefundJobRepository,
+  InvoiceCrossBorderDeps,
   ListLayoutRepository,
   PaymentEventRejectionRepository,
   OrderStaffRefundRepository,
@@ -504,7 +515,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, servesCustomAccountHost, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -783,6 +794,7 @@ export interface AppDeps extends SignInClientDeps {
   invoices: InvoiceRepository;
   invoicing: InvoicingPort;
   ksef?: KsefAppDeps;
+  crossBorder?: InvoiceCrossBorderDeps;
   coupons?: CouponManagementRepository;
   couponRedemptions?: CouponRedemptionRepository;
   couponCheckoutSessions?: CouponCheckoutSessionRepository;
@@ -845,6 +857,8 @@ export interface AppDeps extends SignInClientDeps {
   accountSecurity: AccountSecurityReader;
   accountIdentities: AccountIdentityReader;
   accountEmailChange: AccountEmailChangeAppDeps;
+  checkoutTestTokens: CheckoutTestTokenRepository;
+  checkoutTestTokenCodec: CheckoutTestTokenCodec;
   health: HealthPort;
   ksefValidatorHealth(): Promise<'ok' | 'unavailable'>;
   appVersion: string;
@@ -876,6 +890,8 @@ export interface AppDeps extends SignInClientDeps {
   marketingContacts?: MarketingContactDeps;
   surveys?: SurveyDeps;
   salesLinkManagement?: SalesLinkDeps;
+  storefrontMode: StorefrontMode;
+  storefrontDocuments?: StorefrontDocumentRenderer;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
   checkoutInlineAttempts?: CheckoutInlineAttemptRepository;
@@ -1303,6 +1319,14 @@ export const createDeps = (
   const ksefNumbers = createKsefNumberRepository(db);
   const fiscalArtifacts = createFiscalArtifactRepository(db);
   const ksefJobs = createKsefSubmissionJobRepository(db);
+  const liveTaxAuthorities = !isLocalDevelopmentEnvironment(env) && env.NODE_ENV !== 'test' && env.PAYMENT_PROVIDER !== 'fake';
+  const crossBorder: InvoiceCrossBorderDeps = {
+    settings: tenants,
+    decisions: createOrderVatDecisionRepository(db),
+    exchangeRates: liveTaxAuthorities ? createNbpInvoiceRates() : createFakeNbpInvoiceRates(),
+    vies: liveTaxAuthorities ? createVies() : createFakeVies({ valid: new Map([['DE123456789', 'Example GmbH']]) }),
+    paymentCountry: createStripePaymentCountryReader({ resolver: paymentSecretResolvers.effective }),
+  };
   const contentHash = createContentHash();
   const importUsers = createImportUsersRepository(db);
   const importUsersReader: ImportUsersReader = {
@@ -1491,6 +1515,7 @@ export const createDeps = (
       pdf: ksefPdf,
       client: ksefClient,
     },
+    crossBorder,
   });
   const emailTransport = deliveryRepos.emailTransport;
   const tenantMarketingCredentials = createMarketingSesCredentialResolver(emailTransport);
@@ -1845,7 +1870,7 @@ export const createDeps = (
       )));
     },
     isVerifiedCustomHost: verifiedCustomHostCheck(tenantDomains),
-    isCustomAccountHost: (host) => servesCustomAccountHost(host, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins }),
+    customAccountDomainAddedAt: (host) => customAccountDomainAddedAt(host, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins }),
     validateSignUpConsent: async ({ request, accepted }) => {
       const resolved = await resolveTenant(
         request.headers.get('host') ?? new URL(request.url).host,
@@ -2153,6 +2178,7 @@ export const createDeps = (
       dispatchSecret: env.CRON_SECRET ?? env.MARKETING_TICK_SECRET,
       dispatch: dispatchKsef,
     },
+    crossBorder,
     coupons: createCouponRepository(db),
     couponRedemptions: createCouponRedemptionRepository(db),
     couponCheckoutSessions: createCouponCheckoutSessionRepository(db),
@@ -2231,6 +2257,8 @@ export const createDeps = (
       requests: createAccountEmailChangeRepository(db),
       tokens: createEmailChangeTokenCodec(),
     },
+    checkoutTestTokens: createCheckoutTestTokenRepository(db),
+    checkoutTestTokenCodec: createCheckoutTestTokenCodec(),
     health: createHealthPort(db),
     ksefValidatorHealth: getFa3ValidatorHealth,
     appVersion: APP_VERSION,
@@ -2260,6 +2288,7 @@ export const createDeps = (
     internalRoutesProxyHeader: selectInternalRoutesProxyHeader(env),
     marketingContacts,
     surveys: { surveys: createSurveyRepository(db), clock, ids, tokens },
+    storefrontMode: 'off',
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),

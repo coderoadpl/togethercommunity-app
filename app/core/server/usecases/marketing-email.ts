@@ -1346,6 +1346,21 @@ const campaignTickExecution = async (
   return ok({ leased: true, yieldedToTransactional: transactionalPending, sent: metrics.sent, failed: metrics.failed, skipped: metrics.skipped });
 };
 
+const campaignTickReleasingStoppedLease = async (
+  tenantId: string,
+  ...[ctx, input, deps, metrics]: Parameters<typeof campaignTickExecution>
+): ReturnType<typeof campaignTickExecution> => {
+  const release = () => deps.campaigns.releaseStoppedLease(tenantId, input.campaignId, input.workerId);
+  try {
+    const result = await campaignTickExecution(ctx, input, deps, metrics);
+    await release();
+    return result;
+  } catch (cause) {
+    await Promise.allSettled([release()]);
+    throw cause;
+  }
+};
+
 export const campaignTick = async (
   ctx: Ctx,
   input: { campaignId: string; workerId: string; tickSeconds: number; errorThreshold?: number; trigger?: 'cron' | 'dev' | 'manual' },
@@ -1393,7 +1408,7 @@ export const campaignTick = async (
   let result: Awaited<ReturnType<typeof campaignTickExecution>> | undefined;
   let thrown: unknown;
   try {
-    result = await campaignTickExecution(ctx, input, { ...deps, runId }, metrics);
+    result = await campaignTickReleasingStoppedLease(tenantId.value, ctx, input, { ...deps, runId }, metrics);
   } catch (cause) {
     thrown = cause;
   } finally {

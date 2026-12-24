@@ -6,6 +6,7 @@ import type { MarketingOutboxRepository, MarketingUncertainScope, MarketingUncer
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { nextRunNumber } from './marketing-repositories.js';
 import { campaignSends, campaigns, emailEvents, marketingOutbox, marketingSnsInbox, tenants } from './schema.js';
 
 const iso = (value: string | null): string | null => value === null ? null : new Date(value).toISOString();
@@ -232,6 +233,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       failed: sql`greatest(${campaigns.failed} - ${reopened}, 0)`,
       status: sql`case when ${campaigns.status} = 'finished' then 'running' else ${campaigns.status} end`,
       finishedAt: sql`case when ${campaigns.status} = 'finished' then null else ${campaigns.finishedAt} end`,
+      runNumber: sql`case when ${campaigns.status} = 'finished' then ${nextRunNumber} else ${campaigns.runNumber} end`,
     }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId)));
     await insertEvents(tx, retried.map((row) => ({
       id: `${row.id}:operator-retry:${String(row.claimVersion)}`, tenantId, mailKind: 'marketing', refId: row.campaignSendId, type: 'retried',

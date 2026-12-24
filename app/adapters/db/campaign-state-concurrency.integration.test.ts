@@ -235,7 +235,7 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
 
     expect(await storedCampaign()).toMatchObject({ ...expected, sent: 1 });
     expect(waited).toBe(true);
-    expectAfterWaiting(outcome, { ok: true, value: { leased: true, sent: 1 } });
+    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
     expect(ticks).toEqual([]);
   });
 
@@ -245,13 +245,14 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
     const { ticks, scheduler } = recordingScheduler();
     const lockedUntil = '2026-09-09T10:05:00.000Z';
 
-    const { waited } = await overlappedBy(async (deps) => {
+    const { waited, outcome } = await overlappedBy(async (deps) => {
       await deps.campaigns.addDeliveryCounts(TENANT, CAMPAIGN, { sent: 0, failed: 1 });
       return { ok: await deps.campaigns.acquireLease(TENANT, CAMPAIGN, { workerId: 'other-worker', now: lockedUntil, lockedUntil }) };
     }, (interrupt) => tick({ batchCap: 1, scheduler, campaigns: interruptedAfterRead(interrupt, readAfterSending(1)) }));
 
     expect(await storedCampaign()).toMatchObject({ status: 'running', sent: 1, failed: 1, lockedBy: 'other-worker', lockedUntil });
     expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
     expect(ticks).toEqual([]);
   });
 
@@ -266,18 +267,19 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
 
     expect(await storedCampaign()).toMatchObject({ ...expected, sent: 2, finishedAt: null });
     expect(waited).toBe(true);
-    expectAfterWaiting(outcome, { ok: true, value: { leased: true, sent: 2 } });
+    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 2 } });
   });
 
   it('keeps a cancellation while the tick finishes a campaign without recipients', async () => {
     await seedCampaign({ ...running, snapshotMaxMemberId: null, toSend: 0 });
 
-    const { waited } = await overlappedBy(cancel, (interrupt) => tick({
+    const { waited, outcome } = await overlappedBy(cancel, (interrupt) => tick({
       emailTransport: { ...fixture.deps.emailTransport, read: async (tenantId) => { await interrupt(); return fixture.deps.emailTransport.read(tenantId); } },
     }));
 
     expect(await storedCampaign()).toMatchObject({ status: 'cancelled', finishedAt: null });
     expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 0 } });
   });
 });
 
@@ -408,17 +410,48 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
   });
 
   it.each([
-    ['pauses a running campaign and releases the lease of the worker', leased, { workerId: WORKER }, { status: 'paused', pausedReason: 'Reputation', lockedBy: null, lockedUntil: null }],
-    ['pauses a running campaign and keeps the lease of another worker', { ...leased, lockedBy: 'other-worker' }, { workerId: WORKER }, { status: 'paused', pausedReason: 'Reputation', lockedBy: 'other-worker', lockedUntil: LEASED_UNTIL }],
-    ['pauses a running campaign and keeps the lease that it was not given', leased, undefined, { status: 'paused', pausedReason: 'Reputation', lockedBy: WORKER, lockedUntil: LEASED_UNTIL }],
-    ['keeps a cancelled campaign and releases the lease of the worker', { ...leased, status: 'cancelled' as const }, { workerId: WORKER }, { status: 'cancelled', pausedReason: null, lockedBy: null, lockedUntil: null }],
-  ])('%s', async (_effect, stored, lease, expected) => {
+    ['pauses', 'a running campaign for the worker that holds its lease', leased, { workerId: WORKER }, { status: 'paused', pausedReason: 'Reputation', lockedBy: null, lockedUntil: null }],
+    ['does not pause', 'a running campaign for a worker without its lease', { ...leased, lockedBy: 'other-worker' }, { workerId: WORKER }, {}],
+    ['does not pause', 'a cancelled campaign for the worker that holds its lease', { ...leased, status: 'cancelled' as const }, { workerId: WORKER }, {}],
+    ['pauses', 'a running campaign for its run and keeps the lease', leased, { runNumber: 0 }, { status: 'paused', pausedReason: 'Reputation' }],
+    ['does not pause', 'a running campaign for another run', leased, { runNumber: 1 }, {}],
+    ['does not pause', 'a cancelled campaign for its run', { ...leased, status: 'cancelled' as const }, { runNumber: 0 }, {}],
+  ])('%s %s', async (_verb, _campaign, stored, decidedFor, expected) => {
     const repository = await repositoryWith(stored);
 
-    await repository.pauseRunning('delivery-b', CAMPAIGN, 'Reputation', lease);
+    await repository.pauseRunning('delivery-b', CAMPAIGN, 'Reputation', decidedFor);
     expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, pausedReason: null });
-    await repository.pauseRunning(TENANT, CAMPAIGN, 'Reputation', lease);
-    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject(expected);
+    await repository.pauseRunning(TENANT, CAMPAIGN, 'Reputation', decidedFor);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, pausedReason: null, ...expected });
+  });
+
+  it.each(['draft', 'scheduled', 'paused'] as const)('raises the run number once when a %s campaign enters running', async (status) => {
+    const repository = await repositoryWith({ status });
+    const read = { sendAt: null, audienceVersion: 1 as const };
+
+    expect(await repository.transition('delivery-b', CAMPAIGN, { ...read, status }, { status: 'running' })).toBeNull();
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...read, status: 'cancelled' }, { status: 'running' })).toBeNull();
+    expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(0);
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...read, status }, { status: 'running' })).toMatchObject({ status: 'running' });
+    expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(1);
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...read, status: 'running' }, { status: 'running', startedAt: DELIVERY_NOW }))
+      .toMatchObject({ startedAt: DELIVERY_NOW });
+    expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(1);
+  });
+
+  it('raises the run number of a campaign created as running only when it runs again', async () => {
+    const repository = await repositoryWith({});
+    const stored = await repository.findById(TENANT, CAMPAIGN);
+    if (stored === null) throw new Error('The campaign was not stored');
+    const created = { ...stored, id: 'campaign-created-running', status: 'running' as const };
+    const read = { sendAt: null, audienceVersion: 1 as const };
+
+    await repository.create(TENANT, created);
+    expect(await repository.findRunNumber(TENANT, created.id)).toBe(0);
+    await repository.transition(TENANT, created.id, { ...read, status: 'running' }, { status: 'paused' });
+    expect(await repository.findRunNumber(TENANT, created.id)).toBe(0);
+    await repository.transition(TENANT, created.id, { ...read, status: 'paused' }, { status: 'running' });
+    expect(await repository.findRunNumber(TENANT, created.id)).toBe(1);
   });
 
   it('deletes only a draft of the same workspace', async () => {

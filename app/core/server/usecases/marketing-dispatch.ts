@@ -66,7 +66,7 @@ interface DispatchOutcome {
   stopTick?: boolean;
 }
 
-const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, deps: MarketingDispatchDeps, outcome: DispatchOutcome & {
+const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, runNumber: number | null, deps: MarketingDispatchDeps, outcome: DispatchOutcome & {
   errorThreshold?: number | undefined;
 }) => deps.delivery.run(tenantId, async (repos) => {
   const now = deps.clock.nowIso();
@@ -101,7 +101,9 @@ const finish = (tenantId: string, row: MarketingOutbox, send: CampaignSend, deps
   const pausedReason = outcome.pausedReason ?? (campaign.errorCount >= (outcome.errorThreshold ?? 3)
     ? status === 'uncertain' ? 'ses_acceptance_uncertain' : outcome.error ?? 'Consecutive SES failures'
     : undefined);
-  if (pausedReason !== undefined) await repos.campaigns.pauseRunning(tenantId, campaign.id, pausedReason);
+  if (pausedReason !== undefined && runNumber !== null) {
+    await repos.campaigns.pauseRunning(tenantId, campaign.id, pausedReason, { runNumber });
+  }
   return ok(undefined);
 });
 
@@ -153,16 +155,17 @@ export const dispatchMarketingOutbox = async (
     const payload = row.payload;
     const send = await deps.sends.findById(tenantId.value, row.campaignSendId);
     if (payload === null || send === null) return err(appError('internal', 'Marketing outbox payload or send is missing'));
+    const campaign = send.campaignId === null ? null : await deps.campaigns.findById(tenantId.value, send.campaignId);
+    const runNumber = campaign === null ? null : await deps.campaigns.findRunNumber(tenantId.value, campaign.id);
     if (await deps.sends.isErasedForDispatch(tenantId.value, send.id)) {
-      const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', error: 'Recipient erased' });
+      const completed = await finish(tenantId.value, row, send, runNumber, deps, { status: 'skipped', error: 'Recipient erased' });
       if (!completed.ok) return completed;
       totals.skipped += 1;
       continue;
     }
-    const campaign = send.campaignId === null ? null : await deps.campaigns.findById(tenantId.value, send.campaignId);
     if (send.campaignId !== null && campaign?.status !== 'running' && !(send.source === 'api' && campaign?.status === 'finished')) {
       if (campaign === null || campaign.status === 'cancelled' || campaign.status === 'finished') {
-        const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', error: campaign?.status === 'finished' ? 'campaign_finished' : 'Campaign cancelled' });
+        const completed = await finish(tenantId.value, row, send, runNumber, deps, { status: 'skipped', error: campaign?.status === 'finished' ? 'campaign_finished' : 'Campaign cancelled' });
         if (!completed.ok) return completed;
         totals.skipped += 1;
       } else {
@@ -173,13 +176,13 @@ export const dispatchMarketingOutbox = async (
     const settings = await deps.sesSettings.findByTenant(tenantId.value);
     const credentials = await deps.credentials.resolve(tenantId.value);
     if (settings === null || !tenantSesBroadcastsReady(settings) || !credentials.ok || settings.quotaRefreshedAt === null) {
-      const deferred = await finish(tenantId.value, row, send, deps, { status: 'retry', error: 'Tenant SES is not ready' });
+      const deferred = await finish(tenantId.value, row, send, runNumber, deps, { status: 'retry', error: 'Tenant SES is not ready' });
       if (!deferred.ok) return deferred;
       if (!credentials.ok) return ok({ ...totals, credentialsError: credentials.error });
       break;
     }
     if (payload.from.address.trim().toLowerCase() !== settings.fromAddress.trim().toLowerCase()) {
-      const completed = await finish(tenantId.value, row, send, deps, { status: 'failed', error: 'Sender address changed after enqueue' });
+      const completed = await finish(tenantId.value, row, send, runNumber, deps, { status: 'failed', error: 'Sender address changed after enqueue' });
       if (!completed.ok) return completed;
       totals.failed += 1;
       continue;
@@ -188,7 +191,7 @@ export const dispatchMarketingOutbox = async (
       const contact = await deps.contacts?.findById(tenantId.value, send.contactId);
       const reason = contact == null || contact.archivedAt !== null ? 'contact_archived' : contact.email !== payload.to || contact.emailHmac !== deps.hmac.compute(tenantId.value, payload.to) ? 'contact_address_changed' : null;
       if (reason !== null) {
-        const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', reason });
+        const completed = await finish(tenantId.value, row, send, runNumber, deps, { status: 'skipped', reason });
         if (!completed.ok) return completed;
         totals.skipped += 1;
         continue;
@@ -201,14 +204,14 @@ export const dispatchMarketingOutbox = async (
     const suppressed = await deps.suppressions.isSuppressed(tenantId.value, deps.hmac.compute(tenantId.value, payload.to));
     const eligibility = deriveMarketingEligibility({ consent, suppressed });
     if (!eligibility.eligible) {
-      const completed = await finish(tenantId.value, row, send, deps, { status: 'skipped', reason: eligibility.reason });
+      const completed = await finish(tenantId.value, row, send, runNumber, deps, { status: 'skipped', reason: eligibility.reason });
       if (!completed.ok) return completed;
       totals.skipped += 1;
       continue;
     }
     if (!await deps.throttle.claim(tenantId.value, { requested: 1, now: deps.clock.nowIso(), ratePerSecond: settings.quotaRatePerSec,
       dailyQuota: settings.quotaDaily, sentLast24Hours: settings.quotaSentLast24Hours, quotaSnapshotAt: settings.quotaRefreshedAt })) {
-      const deferred = await finish(tenantId.value, row, send, deps, { status: 'retry', error: 'SES capacity exhausted' });
+      const deferred = await finish(tenantId.value, row, send, runNumber, deps, { status: 'retry', error: 'SES capacity exhausted' });
       if (!deferred.ok) return deferred;
       break;
     }
@@ -231,7 +234,7 @@ export const dispatchMarketingOutbox = async (
     } catch (cause) {
       outcome = sesOutcome({ kind: 'ambiguous', cause: 'unknown', detail: classifySesSendError(cause).detail }, dispatching, policy);
     }
-    const completed = await finish(tenantId.value, dispatching, send, deps, { ...outcome, errorThreshold: input.errorThreshold });
+    const completed = await finish(tenantId.value, dispatching, send, runNumber, deps, { ...outcome, errorThreshold: input.errorThreshold });
     if (!completed.ok) return completed;
     if (outcome.status !== 'retry') totals[outcome.status] += 1;
     if (outcome.stopTick === true) break;

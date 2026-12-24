@@ -1133,11 +1133,11 @@ return to its own cart.
 
 When nothing is to be paid (a free one-time price, or a coupon that removes the
 whole price, in an order without delivery), there is no payment step and no
-return trip. The request must carry `email`. The platform records the order
-before it answers, so the answer to the session request itself says the
+return trip. The request must carry `email`. The platform normally records the
+order before it answers, so the answer to the session request itself says the
 checkout is complete. When recording hits a temporary server failure, the
-answer is the same and the platform records the order on a later retry, usually
-within minutes:
+answer is the same and the platform retries, usually recording the order within
+minutes; if every retry fails, no order is recorded:
 
 - `data.free` is `true` (a checkout that goes to payment answers `false`);
 - `data.url` is the workspace confirmation page (`/checkout/<product-id>`,

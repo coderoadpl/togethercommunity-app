@@ -86,8 +86,9 @@ const setup = async (options: { existingUser: boolean }) => {
   const token = links.at(-1);
   if (token === undefined) throw new Error('Magic link was not issued');
   const verify = () => auth.handler(new Request(`${BASE_URL}/api/auth/magic-link/verify?token=${encodeURIComponent(token)}`));
+  const verifyDirectly = () => auth.api.magicLinkVerify({ query: { token }, headers: new Headers({ origin: BASE_URL }) });
   const sessionCount = async () => (await context.adapter.findMany({ model: 'session' })).length;
-  return { faults, afterSessionFailure, warnings, token, verify, sessionCount };
+  return { faults, afterSessionFailure, warnings, token, verify, verifyDirectly, sessionCount };
 };
 
 const signedInEmail = async (response: Response): Promise<string> => {
@@ -171,5 +172,18 @@ describe('magic-link consumption restore', () => {
     expect(harness.warnings[0]).not.toContain(harness.token);
     expect(harness.warnings[0]).not.toContain(EMAIL);
     await expectInvalidToken(harness.verify());
+  });
+
+  it('logs only the name and code of a failed restore, never a value its causes carry, and rethrows the original error', async () => {
+    const harness = await setup({ existingUser: true });
+    const original = new Error('connection timeout');
+    const marker = 'synthetic-link-identifier';
+    const constraint = Object.assign(new TypeError(`Key (identifier)=(magic-link:${marker}) already exists`), { code: '23505' });
+    const untrusted = Object.assign(new Error(`Failed query for ${marker}`, { cause: constraint }), { name: marker, code: marker });
+    harness.faults.set('findUserByEmail', original);
+    harness.faults.set('createVerificationValue', untrusted);
+
+    await expect(harness.verifyDirectly()).rejects.toBe(original);
+    expect(harness.warnings).toEqual(['[auth] magic-link reason=restore_failed name=TypeError code=23505']);
   });
 });

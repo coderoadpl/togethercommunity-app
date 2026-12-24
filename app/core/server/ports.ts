@@ -1892,17 +1892,29 @@ export interface ClaimedFreeCheckoutFulfilment {
   lease: { lockedAt: string };
 }
 
+export interface DueFreeCheckoutFulfilment extends ClaimedFreeCheckoutFulfilment {
+  attemptsSpent: boolean;
+}
+
 export interface FreeCheckoutFulfilmentRepository {
   open(tenantId: string, input: { event: FreeCheckoutEvent; now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
-  claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
+  /** An intent whose last allowed attempt was never settled is leased with `attemptsSpent` and an unchanged attempt count. */
+  claimDue(input: { now: string; leaseMs: number }): Promise<DueFreeCheckoutFulfilment | null>;
   countDue(input: { now: string }): Promise<number>;
   lockStatus(tenantId: string, eventId: string): Promise<FreeCheckoutFulfilmentStatus | null>;
   settle(
     tenantId: string,
     eventId: string,
     lease: ClaimedFreeCheckoutFulfilment['lease'],
-    update: { status: FreeCheckoutFulfilmentStatus; nextAttemptAt: string | null; lastError: string | null; now: string },
+    update: { status: Exclude<FreeCheckoutFulfilmentStatus, 'failed'>; nextAttemptAt: string | null; lastError: string | null; now: string },
   ): Promise<boolean>;
+  /** Ends the intent as `completed` when its payment event already committed and as `failed` otherwise; null when the lease is no longer held. */
+  close(
+    tenantId: string,
+    eventId: string,
+    lease: ClaimedFreeCheckoutFulfilment['lease'],
+    input: { lastError: string; now: string },
+  ): Promise<Exclude<FreeCheckoutFulfilmentStatus, 'pending'> | null>;
 }
 
 export interface RefundJobQueue {

@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 export const FREE_CHECKOUT_FULFILMENT_STATUSES = ['pending', 'completed', 'failed'] as const;
 
+export const FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS = 8;
+
 export const freeCheckoutFulfilmentStatusSchema = z.enum(FREE_CHECKOUT_FULFILMENT_STATUSES);
 
 export type FreeCheckoutFulfilmentStatus = z.output<typeof freeCheckoutFulfilmentStatusSchema>;

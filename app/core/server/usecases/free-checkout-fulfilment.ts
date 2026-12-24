@@ -1,4 +1,5 @@
 import {
+  FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS,
   appError,
   err,
   internal,
@@ -47,7 +48,6 @@ type Attempt =
   | { kind: 'deterministic'; error: AppError }
   | { kind: 'closed'; error: AppError };
 
-export const FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS = 8;
 export const FREE_CHECKOUT_DISPATCH_BUDGET_MS = 30_000;
 export const FREE_CHECKOUT_TICK_BUDGET_MS = 20_000;
 export const FREE_CHECKOUT_CRON_TICK_MAX_JOBS = 5;
@@ -56,6 +56,7 @@ const MAX_JOBS_PER_DISPATCH = 25;
 const LEASE_MS = 5 * 60_000;
 const RETRY_BASE_MS = 30_000;
 const RETRY_CAP_MS = 5 * 60_000;
+const CLOSE_WRITE_TRIES = 3;
 
 const isTransient = (error: AppError): boolean =>
   error.code === 'internal' || (error.code === 'conflict' && error.message === PAYMENT_EVENT_IN_PROGRESS);
@@ -81,24 +82,44 @@ const releaseHold = (tenantId: string, checkoutSnapshotId: string | null, deps: 
     deps.logger,
   );
 
-const giveUp = async (
+const settlementFailed = ({ intent }: ClaimedFreeCheckoutFulfilment, cause: unknown, deps: FreeCheckoutFulfilmentDeps): void =>
+  deps.logger.error(`[free-checkout] settlement failed tenant=${intent.tenantId} event=${intent.eventId} attempts=${String(intent.attempts)}: ${safeErrorMessage(cause)}`);
+
+const storedStatus = async ({ intent }: ClaimedFreeCheckoutFulfilment, deps: FreeCheckoutFulfilmentDeps): Promise<FreeCheckoutFulfilmentStatus> =>
+  await deps.freeCheckoutFulfilments.lockStatus(intent.tenantId, intent.eventId) ?? 'failed';
+
+const closeIntent = async (
   { intent, lease }: ClaimedFreeCheckoutFulfilment,
+  lastError: string,
+  deps: FreeCheckoutFulfilmentDeps,
+  triesLeft = CLOSE_WRITE_TRIES,
+): Promise<Exclude<FreeCheckoutFulfilmentStatus, 'pending'> | null> => {
+  try {
+    return await deps.freeCheckoutFulfilments.close(intent.tenantId, intent.eventId, lease, { lastError, now: deps.clock.nowIso() });
+  } catch (cause) {
+    if (triesLeft <= 1) throw cause;
+    return closeIntent({ intent, lease }, lastError, deps, triesLeft - 1);
+  }
+};
+
+const giveUp = async (
+  claim: ClaimedFreeCheckoutFulfilment,
   lastError: string,
   deps: FreeCheckoutFulfilmentDeps,
   report: boolean,
 ): Promise<FreeCheckoutFulfilmentStatus> => {
-  const settled = await deps.freeCheckoutFulfilments.settle(intent.tenantId, intent.eventId, lease, {
-    status: 'failed', nextAttemptAt: null, lastError, now: deps.clock.nowIso(),
-  });
-  if (!settled) return 'pending';
+  const { intent } = claim;
+  const closed = await closeIntent(claim, lastError, deps);
+  if (closed === null) return storedStatus(claim, deps);
+  if (closed === 'completed') return closed;
   if (report) {
     deps.logger.error(`[free-checkout] fulfilment failed for good tenant=${intent.tenantId} event=${intent.eventId} attempts=${String(intent.attempts)} lastError=${lastError}`);
   }
   await releaseHold(intent.tenantId, intent.checkoutSnapshotId, deps);
-  return 'failed';
+  return closed;
 };
 
-const settleAttempt = async (
+const recordAttempt = async (
   claim: ClaimedFreeCheckoutFulfilment,
   attempt: Attempt,
   deps: FreeCheckoutFulfilmentDeps,
@@ -123,9 +144,32 @@ const settleAttempt = async (
       lastError: attempt.lastError,
       now,
     };
-  await deps.freeCheckoutFulfilments.settle(intent.tenantId, intent.eventId, lease, update);
-  return update.status;
+  const settled = await deps.freeCheckoutFulfilments.settle(intent.tenantId, intent.eventId, lease, update);
+  return settled ? update.status : storedStatus(claim, deps);
 };
+
+const pendingWhenUnsettled = async (
+  claim: ClaimedFreeCheckoutFulfilment,
+  settle: () => Promise<FreeCheckoutFulfilmentStatus>,
+  deps: FreeCheckoutFulfilmentDeps,
+): Promise<FreeCheckoutFulfilmentStatus> => {
+  try {
+    return await settle();
+  } catch (cause) {
+    settlementFailed(claim, cause, deps);
+    return 'pending';
+  }
+};
+
+const settleAttempt = (
+  claim: ClaimedFreeCheckoutFulfilment,
+  attempt: Attempt,
+  deps: FreeCheckoutFulfilmentDeps,
+  report: boolean,
+): Promise<FreeCheckoutFulfilmentStatus> => pendingWhenUnsettled(claim, () => recordAttempt(claim, attempt, deps, report), deps);
+
+const closeSpentIntent = (claim: ClaimedFreeCheckoutFulfilment, deps: FreeCheckoutFulfilmentDeps): Promise<FreeCheckoutFulfilmentStatus> =>
+  pendingWhenUnsettled(claim, () => giveUp(claim, 'exhausted:unsettled', deps, true), deps);
 
 const openIntent = async (
   tenantId: string,
@@ -150,6 +194,7 @@ export const fulfilFreeCheckout = async (
   const attempt = await attemptFulfilment(tenant, event, deps);
   const status = await settleAttempt(claim, attempt, deps, false);
   if (attempt.kind === 'deterministic' || attempt.kind === 'closed') return err(attempt.error);
+  if (attempt.kind === 'completed') return ok('completed');
   return status === 'failed' ? err(internal()) : ok(status);
 };
 
@@ -189,7 +234,7 @@ export const dispatchFreeCheckoutFulfilments = async (
     }
     const claim = await deps.freeCheckoutFulfilments.claimDue({ now: deps.clock.nowIso(), leaseMs: LEASE_MS });
     if (claim === null) break;
-    const status = await redeliver(claim, deps);
+    const status = await (claim.attemptsSpent ? closeSpentIntent(claim, deps) : redeliver(claim, deps));
     outcomes[status] = (outcomes[status] ?? 0) + 1;
     processedCount += 1;
   }

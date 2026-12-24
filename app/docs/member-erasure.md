@@ -120,7 +120,10 @@ order after erasure.
   stored checkout or member e-mail matches the member's address under the
   application's e-mail normalisation becomes `failed` with `member_erased`,
   loses its lease and retry time, and has both buyer e-mails removed from its
-  stored event, so no redelivery recreates the member (see
+  stored event. The checkout stores these rows under the same tenant erasure
+  lock, so when the erasure commits no matching row is left pending and no
+  redelivery of an earlier checkout recreates the member; a checkout stored
+  after the erasure is a new purchase (see
   [Terms acceptance on the Together checkout page](payments.md#terms-acceptance-on-the-together-checkout-page)).
   A pending row opened under an address the member no longer had is not
   matched. Completed and failed rows keep the tenant, product, price,

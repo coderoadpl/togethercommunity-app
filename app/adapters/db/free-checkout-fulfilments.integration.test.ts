@@ -1,11 +1,11 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import type { FreeCheckoutEvent } from '#core/domain/index.js';
+import { FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS, type FreeCheckoutEvent } from '#core/domain/index.js';
 
 import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { createFreeCheckoutFulfilmentRepository } from './free-checkout-fulfilments.js';
-import { freeCheckoutFulfilments, tenants } from './schema.js';
+import { freeCheckoutFulfilments, processedPaymentEvents, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -49,7 +49,10 @@ beforeAll(async () => {
   ]);
 }, 60_000);
 afterAll(async () => { await database?.close(); });
-beforeEach(async () => { await database.db.delete(freeCheckoutFulfilments); });
+beforeEach(async () => {
+  await database.db.delete(freeCheckoutFulfilments);
+  await database.db.delete(processedPaymentEvents);
+});
 
 describe('free checkout fulfilments', () => {
   it('opens an intent once per event, already leased, and keeps it from the dispatcher until the lease runs out', async () => {
@@ -171,5 +174,39 @@ describe('free checkout fulfilments', () => {
 
     expect(await database.db.select({ status: freeCheckoutFulfilments.status, lastError: freeCheckoutFulfilments.lastError }).from(freeCheckoutFulfilments))
       .toEqual([{ status: 'failed', lastError: 'member_erased' }]);
+  });
+
+  it('leases an intent with no attempts left as spent and leaves its attempt count alone', async () => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    await repository.open('tenant-a', { event: freeEvent('tenant-a', 'capture-1'), now, leaseMs });
+    await database.db.update(freeCheckoutFulfilments).set({ attempts: FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS - 1 });
+    const last = { attempts: FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS };
+    expect(await repository.claimDue({ now: later, leaseMs })).toMatchObject({ intent: last, attemptsSpent: false });
+    const afterTheLastLease = '2026-12-22T10:20:00.000Z';
+    expect(await repository.claimDue({ now: afterTheLastLease, leaseMs })).toMatchObject({
+      intent: last, attemptsSpent: true, lease: { lockedAt: afterTheLastLease },
+    });
+    expect(await repository.claimDue({ now: afterTheLastLease, leaseMs })).toBeNull();
+  });
+
+  it.each([
+    ['its event was processed', 'tenant-a', 'processed', { status: 'completed', lastError: null }],
+    ['its event is only claimed', 'tenant-a', 'processing', { status: 'failed', lastError: 'exhausted:unsettled' }],
+    ['only another workspace processed the same event id', 'tenant-b', 'processed', { status: 'failed', lastError: 'exhausted:unsettled' }],
+  ] as const)('closes an intent by its payment event when %s', async (_label, eventTenantId, eventStatus, closed) => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    const opened = await repository.open('tenant-a', { event: freeEvent('tenant-a', 'capture-1'), now, leaseMs });
+    if (opened === null) throw new Error('intent not opened');
+    await database.db.insert(processedPaymentEvents).values({
+      id: 'event_free_capture-1', tenantId: eventTenantId, type: 'checkout.session.completed', objectId: 'free_capture-1', processedAt: now, status: eventStatus,
+    });
+    const input = { lastError: 'exhausted:unsettled', now: later };
+    expect(await repository.close('tenant-a', 'event_free_capture-1', { lockedAt: later }, input)).toBeNull();
+    expect(await repository.close('tenant-b', 'event_free_capture-1', opened.lease, input)).toBeNull();
+    expect(await repository.close('tenant-a', 'event_free_capture-1', opened.lease, input)).toBe(closed.status);
+    const [row] = await database.db.select().from(freeCheckoutFulfilments);
+    expect(row).toMatchObject({
+      ...closed, lockedAt: null, nextAttemptAt: null, event: { checkoutSession: { email: null, metadata: { memberEmail: null } } },
+    });
   });
 });

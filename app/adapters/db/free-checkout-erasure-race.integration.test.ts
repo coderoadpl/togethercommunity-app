@@ -2,7 +2,7 @@ import { and, eq, ne } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { appError, DELETED_MEMBER_DISPLAY, err, memberTombstone, ok, type FreeCheckoutEvent } from '#core/domain/index.js';
+import { appError, DELETED_MEMBER_DISPLAY, err, FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS, memberTombstone, ok, type FreeCheckoutEvent } from '#core/domain/index.js';
 import {
   dispatchFreeCheckoutFulfilments,
   FREE_CHECKOUT_FULFILMENT_CLOSED,
@@ -15,6 +15,7 @@ import {
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyProducts, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
+import type { Db } from './client.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createFreeCheckoutFulfilmentRepository } from './free-checkout-fulfilments.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
@@ -70,7 +71,7 @@ const freeEvent: FreeCheckoutEvent = {
   },
 };
 
-const erase = () => createMemberErasureRepository(database.db, { compute: (_, value) => value }).pseudonymize(tenantId, {
+const erase = (db: Db = database.db) => createMemberErasureRepository(db, { compute: (_, value) => value }).pseudonymize(tenantId, {
   memberId,
   deletedAt: erasedAt,
   tombstoneEmail: memberTombstone(memberId).email,
@@ -78,12 +79,24 @@ const erase = () => createMemberErasureRepository(database.db, { compute: (_, va
   postAuthorDisplay: DELETED_MEMBER_DISPLAY,
 });
 
+const lockWaiters = async (): Promise<number> => {
+  const waiting = await observer.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+  );
+  return waiting.rows[0]?.count ?? 0;
+};
+
 const waitForLockWaiters = async (count: number) => {
+  while (await lockWaiters() < count);
+};
+
+const waitsForLock = async (operation: Promise<unknown>): Promise<boolean> => {
+  let settled = false;
+  const markSettled = () => { settled = true; };
+  void operation.then(markSettled, markSettled);
   for (;;) {
-    const waiting = await observer.query<{ count: number }>(
-      "SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-    );
-    if ((waiting.rows[0]?.count ?? 0) >= count) return;
+    if (settled) return false;
+    if (await lockWaiters() > 0) return true;
   }
 };
 
@@ -260,5 +273,60 @@ describe('zero-value checkout fulfilment racing member erasure', () => {
     expect(await dispatchFreeCheckoutFulfilments(setup({ paymentTransaction, intents }))).toMatchObject({ ok: true, value: { processedCount: 1 } });
     await expectErasedBuyerWithoutAccess();
     expect(await dispatchFreeCheckoutFulfilments(setup())).toEqual(ok({ processedCount: 0, outcomes: {} }));
+  });
+
+  it('erase uncommitted, open waiting: the intent is stored only after the erasure committed, as a new purchase', async () => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    const { opening, waited } = await database.db.transaction(async (tx) => {
+      expect(await erase(tx)).not.toBeNull();
+      const pendingOpen = repository.open(tenantId, { event: freeEvent, now: openedAt, leaseMs });
+      return { opening: [pendingOpen], waited: await waitsForLock(pendingOpen) };
+    });
+    expect(waited).toBe(true);
+    expect((await Promise.all(opening))[0]).not.toBeNull();
+    expect(await dispatchFreeCheckoutFulfilments(setup())).toEqual(ok({ processedCount: 1, outcomes: { completed: 1 } }));
+    const state = await buyerState();
+    expect(state.liveMembers).toHaveLength(1);
+    expect(state.liveMembers[0]?.id).not.toBe(memberId);
+  });
+
+  it('open uncommitted, erase waiting: erasure scans after the insert committed and closes the intent', async () => {
+    const { erasing, waited } = await database.db.transaction(async (tx) => {
+      expect(await createFreeCheckoutFulfilmentRepository(tx).open(tenantId, { event: freeEvent, now: openedAt, leaseMs })).not.toBeNull();
+      const pendingErasure = erase();
+      return { erasing: [pendingErasure], waited: await waitsForLock(pendingErasure) };
+    });
+    expect(waited).toBe(true);
+    expect((await Promise.all(erasing))[0]).not.toBeNull();
+    expect(await dispatchFreeCheckoutFulfilments(setup())).toEqual(ok({ processedCount: 0, outcomes: {} }));
+    await expectErasedBuyerWithoutAccess();
+  });
+
+  it('last attempt still committing, close waiting: the spent intent ends completed with the order it recorded', async () => {
+    const repository = createFreeCheckoutFulfilmentRepository(database.db);
+    expect(await repository.open(tenantId, { event: freeEvent, now: openedAt, leaseMs })).not.toBeNull();
+    await database.db.update(freeCheckoutFulfilments).set({ attempts: FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS });
+    const real = createPaymentTransactionPort(database.db);
+    const waited: boolean[] = [];
+    const closeDuringThePayment: FreeCheckoutFulfilmentRepository['close'] = async (...input) => {
+      const closing: Array<ReturnType<FreeCheckoutFulfilmentRepository['close']>> = [];
+      const paymentTransaction: PaymentTransactionPort = {
+        run: (operation, lockTenantId) => real.run(async (transaction) => {
+          const result = await operation(transaction);
+          const pendingClose = repository.close(...input);
+          closing.push(pendingClose);
+          waited.push(await waitsForLock(pendingClose));
+          return result;
+        }, lockTenantId),
+      };
+      expect(await setup({ paymentTransaction }).fulfil(legacyTenant, freeEvent)).toEqual(ok({ processed: true }));
+      return (await Promise.all(closing))[0] ?? null;
+    };
+    expect(await dispatchFreeCheckoutFulfilments(setup({ intents: { ...repository, close: closeDuringThePayment } })))
+      .toEqual(ok({ processedCount: 1, outcomes: { completed: 1 } }));
+    expect(waited).toEqual([true]);
+    const state = await buyerState();
+    expect(state.intent).toMatchObject({ status: 'completed', lastError: null });
+    expect(state.activeGrants).toHaveLength(1);
   });
 });

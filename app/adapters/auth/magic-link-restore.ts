@@ -1,7 +1,7 @@
 import type { AuthContext } from 'better-auth';
 import { createAuthMiddleware, isAPIError } from 'better-auth/api';
 
-import { serializeErrorChain } from '#core/server/log-safety.js';
+import { errorChainEntrySchema } from '#core/domain/index.js';
 
 type InternalAdapter = AuthContext['internalAdapter'];
 
@@ -12,6 +12,21 @@ interface ConsumedMagicLink {
 }
 
 const MAGIC_LINK_IDENTIFIER_PREFIX = 'magic-link:';
+
+const LOGGABLE_ERROR_NAME = /^[a-z]{0,40}error$/iu;
+const LOGGABLE_ERROR_CODE = /^(?:[0-9A-Z]{5}|E[A-Z]{3,20})$/u;
+const MAX_CAUSE_DEPTH = 5;
+
+const errorDiagnostics = (error: unknown, depth = 0): { name?: string; code?: string } => {
+  const parsed = errorChainEntrySchema.safeParse(error);
+  if (!parsed.success || depth >= MAX_CAUSE_DEPTH) return {};
+  const { name, code, cause } = parsed.data;
+  return {
+    ...errorDiagnostics(cause, depth + 1),
+    ...(name !== undefined && LOGGABLE_ERROR_NAME.test(name) ? { name } : {}),
+    ...(code !== undefined && LOGGABLE_ERROR_CODE.test(code) ? { code } : {}),
+  };
+};
 
 const isMagicLinkIdentifier = (identifier: string): boolean => identifier.startsWith(MAGIC_LINK_IDENTIFIER_PREFIX);
 
@@ -26,7 +41,8 @@ const restorableMagicLinkAdapter = (adapter: InternalAdapter, warn: (message: st
     try {
       await adapter.createVerificationValue(link);
     } catch (error) {
-      warn(`[auth] magic-link reason=restore_failed errors=${serializeErrorChain(error)}`);
+      const { name = 'unknown', code = 'none' } = errorDiagnostics(error);
+      warn(`[auth] magic-link reason=restore_failed name=${name} code=${code}`);
     }
   };
 

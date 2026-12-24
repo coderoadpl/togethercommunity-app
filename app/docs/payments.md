@@ -473,23 +473,33 @@ An order with nothing to pay (a zero price, or a coupon that covers a one-time
 order without delivery) never reaches Stripe: it still needs the email and the
 terms acceptance from the page. Before it records the order, the checkout stores
 its synthetic completion event in `free_checkout_fulfilments`, keyed by the
-workspace and the event id. A failure that may pass (a server error, a thrown error, or the same
-event still being processed) keeps the stock hold and the row pending, and the
-buyer gets the normal success answer. The e-mail dispatch tick and the node
-ticker redeliver due rows with the same event id, so the order is recorded at
-most once. Retries wait 30 seconds, then double up to 5 minutes; after 8
-attempts, about 22 minutes and within the 36-minute stock hold, the row is
-marked failed, the hold is released and the server logs
-`[free-checkout] fulfilment failed for good`. A refusal marks the row failed, releases the hold
-and keeps its own answer. The row keeps only the error code; the reason is in
-the server log. Once the row is final, the buyer e-mail is removed from its
-stored event. Member erasure marks the member's pending rows failed with
-`member_erased` and removes the e-mail in the same transaction, so no retry
-recreates an erased buyer. Each attempt checks the row under the same tenant
-erasure lock inside the payment transaction and refuses a failed row, so an
-attempt already claimed or in flight when erasure commits records nothing; it
-logs `[free-checkout] fulfilment refused, intent closed` and releases the hold.
-A pending row with no attempt in flight keeps its hold until it expires.
+workspace and the event id; if that write fails, the checkout answers with an
+error and releases the hold. A failure that may pass (a server error, a thrown
+error, or the same event still being processed) keeps the stock hold and the row
+pending, and the buyer gets the normal success answer, unless erasure closed the
+row during the attempt: then the answer is an error. The e-mail dispatch tick
+and the node ticker redeliver due rows with the same event id, so the order is
+recorded at most once. Retries wait 30 seconds, then double up to 5 minutes.
+When the eighth attempt, about 22 minutes after the first, also fails, the row
+is marked failed, the hold is released and the server logs
+`[free-checkout] fulfilment failed for good`. A refusal marks the row failed,
+releases the hold and keeps its own answer. When the result of an attempt cannot
+be written to the row, the server logs `[free-checkout] settlement failed`, the
+buyer still gets the answer of the attempt, and the row is due again when its
+5-minute lease ends, so the attempts can then outlast the 36-minute stock hold.
+A row whose eighth attempt ended this way gets no ninth: it becomes completed
+and keeps the hold when its payment event was already recorded, and failed
+otherwise. The row keeps only the error code; the reason is in the server log.
+Once the row is final, the buyer e-mail is removed from its stored event. Member
+erasure marks the member's pending rows failed with `member_erased` and removes
+the e-mail in the same transaction. The checkout stores a row under the same
+tenant erasure lock, so a row is either closed by the erasure or stored after it
+as a new purchase. Each attempt checks the row under that lock inside the
+payment transaction. An attempt that takes the lock first commits its order
+before the erasure, which then covers that order too. An attempt that takes it
+after the erasure finds the row failed, records nothing, logs
+`[free-checkout] fulfilment refused, intent closed` and releases the hold. A
+pending row with no attempt in flight keeps its hold until it expires.
 A coupon without a per-member limit no longer needs an email before a
 paid order. A workspace with only one legal URL, or none,
 keeps the earlier behaviour: the page asks for the terms when one URL is set, and

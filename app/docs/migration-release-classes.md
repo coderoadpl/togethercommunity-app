@@ -111,6 +111,15 @@ neither the detector nor the validation strength. `0177` detects as `window` and
 
 ## Declared classes and reasons
 
+Written reviews exist for the unresolved migrations
+[`0206`](surface-assignments-migration-review.md),
+[`0207`](checkout-inline-attempts-migration-review.md),
+[`0209`](surface-main-first-verified-migration-review.md) and
+[`0210`](oidc-migration-review.md). The
+[release preparation](release-preparation-0212-0216.md) covers `0212`, `0213`,
+`0214` and `0216`, including their locks and pre-checks. These documents change no
+declared class.
+
 - `0213_checkout_test_tokens.sql` is declared `alone`, the detected minimum: it
   creates the new `checkout_test_tokens` table with indexes on that table only
   and touches no existing table, so the previous release keeps working while

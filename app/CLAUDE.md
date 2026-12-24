@@ -172,9 +172,9 @@ identity and normalized source, but never recreated or moved to a reserved sourc
 
 On the static edge, `/` still serves the static web-app document: the filesystem
 has precedence over rewrites. A root rewrite alone cannot route a dedicated
-Storefront host to the server. T-22 must settle that host's root mechanism before
-implementing the catalogue at `/` (D5 and FR-25), without a `/` to `/shop` redirect
-that would loop with `/shop` to `/`. No root-routing mechanism is added in T-20.
+Storefront host to the server. A `/` to `/shop` redirect would loop with
+`/shop` to `/` (D5 and FR-25). Neither T-20 nor T-22 adds a root-routing mechanism:
+server environment validation refuses the built-in storefront on the static edge.
 Caddy already proxies every path, including `/`, to Node; its rules are
 regenerated from `vercel.json`.
 

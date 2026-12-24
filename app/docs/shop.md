@@ -39,9 +39,8 @@ to `disabled`, so a release does not make storefront pages public for any
 workspace; the custom-domain end-to-end run and the server tests turn it on.
 Server environment validation refuses `enabled` on the static edge (when
 `VERCEL_URL` is set): there `/` is answered by the static web-app document, so
-a dedicated Storefront host could not reach its catalogue until its [root
-mechanism](kubernetes.md) is settled. Behind Caddy every path, `/` included,
-reaches the server.
+a dedicated Storefront host could not reach its catalogue. Behind Caddy every
+path, `/` included, reaches the server.
 
 Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and
@@ -51,8 +50,9 @@ request nonce and the workspace's `/brand.css`. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
-- The catalogue at `/`, or at `/shop` on a host that also serves the Member
-  area, shows an empty state until products are listed there.
+- The catalogue is at `/`, or at `/shop` on a host that also serves the Member
+  area; where it is at `/`, `/shop` answers `302` to `/` with the query. See
+  [Catalogue](#catalogue).
 - `/p/*`, `/cart` and any other path under `/shop` answer the storefront
   not-found page with status `404` until those pages exist.
 - `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
@@ -63,6 +63,34 @@ colours and links; it never shows the support e-mail address.
   `--brand-accent-dark-scheme`, with the dark accent applied under
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
   `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
+
+### Catalogue
+
+The catalogue lists every product of the public offer (`GET /api/public/offer`)
+in the same order, read through the same use-case. A test compares the fields
+the page reads with the response shape of that route, so the page cannot start
+reading a field the route does not answer. Sales links in the offer are not
+listed. Each product shows:
+
+- **Cover image.** The product's cover, only when its address is a path on the
+  request host; otherwise a neutral tile. The storefront policy also applies to
+  redirects, so a cover whose address redirects to another origin is not loaded.
+- **Title.** Not a link until the product page exists.
+- **Price.** The one-time price in the product's currency, or the first active
+  price when there is none, with a day, week, month or year suffix for a
+  recurring one. When the product's own prices or the prices of its variants of
+  the same kind, interval and currency differ, the page shows the lowest one
+  with "from". Only variants listed in the public offer count, because the offer
+  carries no price for an unlisted one. A price of zero reads "Free".
+- **Stock state.** Available, low or sold out. A product is sold out when it and
+  all its variants are; it is low when the product itself is at or below its
+  low-stock threshold.
+
+A workspace with no public product gets an empty page, status `200`, with a link
+to its Member area. There is no search, filter, category tree or comparison.
+
+The page is not cached, so a change to a product, price or stock shows on the
+next page load.
 
 The page language follows the workspace's default language: English, or
 Polish for a workspace whose default language is Polish. The copy lives in

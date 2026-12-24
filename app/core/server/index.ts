@@ -23,6 +23,7 @@ export * from './usecases/impersonation.js';
 export * from './usecases/resolve-tenant.js';
 export * from './usecases/public-offer.js';
 export * from './usecases/public-surface.js';
+export * from './usecases/storefront-catalogue.js';
 export * from './usecases/surface-document.js';
 export * from './usecases/public-surface-map.js';
 export * from './usecases/products.js';

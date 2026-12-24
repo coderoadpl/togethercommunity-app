@@ -1,0 +1,48 @@
+import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
+import { getStorefrontCatalogue, type StorefrontCatalogueDeps } from '#core/server/index.js';
+
+import { respond } from './respond.js';
+import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
+import type { StorefrontDocumentRenderer, StorefrontDocumentRequest } from './surface-document-guard.js';
+
+const shellOf = (request: StorefrontDocumentRequest) =>
+  storefrontShell({ name: request.tenant.name, settings: request.settings, host: request.host });
+
+const pageResponse = (request: StorefrontDocumentRequest, page: StorefrontPage): Response =>
+  new Response(renderStorefrontPage({ shell: shellOf(request), page, cataloguePath: request.cataloguePath, nonce: request.nonce }), {
+    status: page.kind === 'not_found' ? 404 : 200,
+    headers: { 'content-type': 'text/html; charset=UTF-8', 'cache-control': 'no-store' },
+  });
+
+const stylesheetResponse = (request: StorefrontDocumentRequest): Response =>
+  new Response(storefrontBrandStylesheet(shellOf(request).accent), {
+    status: 200,
+    headers: {
+      'content-type': 'text/css; charset=utf-8',
+      'cache-control': 'public, max-age=30',
+      vary: 'Host, x-tenant',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+
+const checkoutRedirect = (request: StorefrontDocumentRequest): Response => new Response(null, {
+  status: 302,
+  headers: { location: `${request.checkoutOrigin}${request.url.pathname}${request.url.search}`, 'cache-control': 'no-store' },
+});
+
+const catalogueResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
+  const products = await getStorefrontCatalogue(request.tenant, deps);
+  if (!products.ok) return respond(products);
+  return pageResponse(request, {
+    kind: 'catalogue', products: products.value, host: request.host, memberAreaUrl: `${request.memberOrigin}/`,
+  });
+};
+
+export const storefrontDocumentRenderer = (deps: StorefrontCatalogueDeps): StorefrontDocumentRenderer => async (request) => {
+  switch (request.document) {
+    case 'stylesheet': return stylesheetResponse(request);
+    case 'offer_page': return checkoutRedirect(request);
+    case 'catalogue': return catalogueResponse(request, deps);
+    case 'storefront': return pageResponse(request, { kind: 'not_found' });
+  }
+};

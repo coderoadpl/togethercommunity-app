@@ -69,6 +69,7 @@ import {
   SIGN_IN_CLIENT_ACTIVATION_ROUTES,
   studentLessonOutputSchema,
   TENANT_HEADER,
+  publicOfferOutputSchema,
 } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
@@ -205,7 +206,10 @@ import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
-import { renderStorefrontDocument } from './storefront-pages.js';
+import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
+import { storefrontCopyEn } from './storefront-copy.en.js';
+import { storefrontCopyPl } from './storefront-copy.pl.js';
+import { storefrontDocumentRenderer } from './storefront-documents.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
 import type * as coreServer from '#core/server/index.js';
 
@@ -16626,7 +16630,10 @@ describe('surface document guard', () => {
     builtinStorefront?: BuiltinStorefrontSwitch;
     storefrontSetting?: StorefrontSetting;
     settings?: Partial<TenantSettings>;
-    storefrontDocuments?: StorefrontDocumentRenderer;
+    storefrontDocuments?: (base: AppDeps) => StorefrontDocumentRenderer;
+    products?: Product[];
+    prices?: ProductPrice[];
+    stock?: AppDeps['stock'];
     rows?: TenantRedirect[];
     singleTenantMode?: boolean;
     domains?: TenantDomain[];
@@ -16635,9 +16642,15 @@ describe('surface document guard', () => {
   } = {}, build: typeof buildApp = buildApp) => {
     const base = deps({
       ...(input.singleTenantMode === true ? { tenants: [acme], singleTenantMode: true } : {}),
+      ...(input.products === undefined ? {} : { products: input.products }),
       domains: input.domains ?? surfaceDomains,
       surfaceAssignments: input.assignments ?? assigned,
     });
+    if (input.stock !== undefined) base.stock = input.stock;
+    const { prices } = input;
+    if (prices !== undefined) {
+      base.prices = { ...base.prices, listActiveByProducts: async (_, productIds) => prices.filter((price) => productIds.includes(price.productId)) };
+    }
     const rows = input.rows ?? [];
     const surfaceReads = { domains: 0, assignments: 0 };
     const surfaceOrigins: AppDeps['surfaceOrigins'] = {
@@ -16675,7 +16688,7 @@ describe('surface document guard', () => {
           },
         },
       }),
-      ...(input.storefrontDocuments === undefined ? {} : { storefrontDocuments: input.storefrontDocuments }),
+      ...(input.storefrontDocuments === undefined ? {} : { storefrontDocuments: input.storefrontDocuments(base) }),
       redirects: {
         ...base.redirects,
         findByFromPath: async (tenantId, fromPath) =>
@@ -16961,7 +16974,7 @@ describe('surface document guard', () => {
   it('hands built-in storefront documents to the storefront seam and answers 404 without one', async () => {
     const storefrontDocuments = vi.fn<StorefrontDocumentRenderer>(async ({ document, url }) =>
       new Response(`${document} ${url.pathname}${url.search}`, { status: 200, headers: { 'content-type': 'text/html' } }));
-    const { app } = guardedApp({ builtinStorefront: 'enabled', storefrontDocuments });
+    const { app } = guardedApp({ builtinStorefront: 'enabled', storefrontDocuments: () => storefrontDocuments });
     const answers = await Promise.all([
       [hosts.shop, '/'], [hosts.shop, '/p/one?utm_source=mail'], [hosts.shop, '/cart'], [hosts.shop, '/offer/bundle'],
       [hosts.main, '/p/one?utm_source=mail'], [hosts.shop, '/shop?utm_source=mail'],
@@ -17005,7 +17018,7 @@ describe('surface document guard', () => {
         }]),
     ]);
     const storefrontApp = (mode: (typeof storefrontModes)[number][1], input: Parameters<typeof guardedApp>[0] = {}) =>
-      guardedApp({ ...input, ...mode, storefrontDocuments: renderStorefrontDocument });
+      guardedApp({ ...input, ...mode, storefrontDocuments: storefrontDocumentRenderer });
 
     it.each(storefrontModes.flatMap(([name, mode]) => pathTable.flatMap(([path, expected]) =>
       hostKinds.map((kind) => [name, kind, path, mode.builtinStorefront === 'enabled' && mode.storefrontSetting.mode === 'builtin'
@@ -17081,11 +17094,11 @@ describe('surface document guard', () => {
       supportEmail: 'help@example.org',
       socialLinks: [{ label: 'Video', url: 'https://video.example.org/acme' }],
     };
-    const linkedAddresses = ['https://example.org/terms', 'https://example.org/support', 'https://video.example.org/acme'];
+    const linkedAddresses = [`${memberOrigin}/`, 'https://example.org/terms', 'https://example.org/support', 'https://video.example.org/acme'];
     const referencedAddresses = (html: string) => [...html.matchAll(/<(\w+)\b([^>]*)>/gu)].flatMap(([, tag = '', attributes = '']) =>
       [...attributes.matchAll(/\b(src|srcset|href|action|data|poster)="([^"]*)"/gu)].map(([, name = '', value = '']) => ({ tag, name, value })));
     const pageOf = async (path: string, init: { cookie?: string } = {}) => {
-      const { app } = storefrontApp(storefrontModes[2][1], { settings: brandedSettings });
+      const { app } = storefrontApp(storefrontModes[2][1], { settings: brandedSettings, products: [] });
       return app.request(`http://localhost${path}`, { headers: { host: hosts.shop, ...(init.cookie === undefined ? {} : { cookie: init.cookie }) } });
     };
 
@@ -17171,12 +17184,104 @@ describe('surface document guard', () => {
       expect(await response.text()).toContain('--brand-accent-dark-scheme: #22aa66;');
     });
 
+    const offered = (id: string, overrides: Partial<Product> = {}): Product => ({ ...product({ id, tenantId: acme.id, title: `Title ${id}`, published: true }), ...overrides });
+    const oneTimePrice = (productId: string, amountCents: number): ProductPrice => ({
+      id: `price-${productId}`, tenantId: acme.id, productId, kind: 'one_time', interval: null, active: true, amountCents, currency: 'PLN',
+      createdAt: '1998-07-12T00:00:00.000Z',
+    });
+    const shopStock = createStockRepositoryFake();
+    shopStock.track(acme.id, 'poster-small', 5, 5);
+    shopStock.track(acme.id, 'mug', 0);
+    const shopInput = {
+      settings: {
+        ...brandedSettings, ogTitle: 'Private sharing title', ogDescription: 'Private sharing text', billingPortalUrl: 'https://billing.example.org/private',
+        bunnyStreamLibraryId: 'private-library',
+      },
+      products: [
+        offered('poster-small', { variantGroup: 'poster', variantLabel: 'Small', coverUrl: '/api/public/assets/cover/poster.png', legacyId: 'private-legacy' }),
+        offered('poster-large', { variantGroup: 'poster', variantLabel: 'Large', coverUrl: 'https://cdn.example.org/poster.png' }),
+        offered('mug', { priceCents: 3950 }),
+        offered('draft', { published: false }),
+        offered('unlisted', { visibility: 'unlisted' }),
+        offered('links-only', { salesChannel: 'sales_links_only' }),
+        product({ id: 'foreign', tenantId: 't-globex', title: 'Title foreign', published: true }),
+      ],
+      prices: [oneTimePrice('poster-small', 4900), oneTimePrice('poster-large', 6900)],
+      stock: shopStock.repository,
+    } satisfies Parameters<typeof guardedApp>[0];
+    const cardsOf = (html: string) => [...html.matchAll(/<li class="product">(.*?)<\/li>/gu)].map(([, card = '']) =>
+      [...card.matchAll(/>([^<]+)</gu)].map(([, text]) => text));
+
+    it.each([
+      ['/ on a dedicated shop host', assigned, hosts.shop, '/'],
+      ['/shop on a host that also serves the member area', assigned.filter(({ role }) => role !== 'storefront'), hosts.main, '/shop'],
+    ] as const)('lists the products of the public offer at %s', async (_name, assignments, host, path) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...shopInput, assignments: [...assignments] });
+      const response = await get(app, host, path);
+      const html = await response.text();
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(cardsOf(html)).toEqual([
+        ['Title poster-small', 'from PLN\u00a049', 'Low stock'],
+        ['Title poster-large', 'from PLN\u00a049', 'Available'],
+        ['Title mug', 'PLN\u00a039.50', 'Sold out'],
+      ]);
+      expect(html).toContain('<img src="/api/public/assets/cover/poster.png" alt="" loading="lazy">');
+      expect(html).toContain(`<a href="${path}">${storefrontCopyEn.catalogueLink}</a>`);
+      expect(html).not.toMatch(/<script|\sstyle="|\son\w+=/iu);
+    });
+
+    it('keeps the member area home at / on a host that serves the catalogue at /shop', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...shopInput, assignments: assigned.filter(({ role }) => role !== 'storefront') });
+
+      expect(await (await get(app, hosts.main, '/')).text()).toBe('<main>Web app</main>');
+    });
+
+    it('shows no value on the catalogue that the public offer does not answer', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], shopInput);
+      const html = await (await get(app, hosts.shop, '/')).text();
+      const body: unknown = await (await get(app, hosts.shop, API_PATHS.publicOffer)).json();
+      const { tenant, products } = z.object({ data: publicOfferOutputSchema }).parse(body).data;
+      const amounts = products.flatMap(({ priceCents, currency, prices }) => [{ amountCents: priceCents, currency }, ...prices])
+        .map(({ amountCents, currency }) => formatDirectSalesLinkMoney('en', amountCents, currency));
+      const offeredText = new Set([
+        ...Object.values(storefrontCopyEn), `${storefrontCopyEn.catalogueTitle} · ${tenant.name}`, tenant.name,
+        ...tenant.socialLinks.map(({ label }) => label), ...products.map(({ title }) => title),
+        ...amounts, ...amounts.map((amount) => storefrontCopyEn.priceFrom.replace('{price}', amount)),
+      ]);
+      const offeredAddresses = new Set([
+        '/', '/brand.css', '#main', tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
+        ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl),
+      ]);
+      const text = [...html.replace(/<style.*?<\/style>/su, '').matchAll(/>([^<]+)</gu)].map(([, value = '']) => value);
+
+      expect(text.filter((value) => !offeredText.has(value))).toEqual([]);
+      expect(referencedAddresses(html).map(({ value }) => value).filter((value) => !offeredAddresses.has(value))).toEqual([]);
+      expect(cardsOf(html).map(([title]) => title)).toEqual(products.map(({ title }) => title));
+      expect(html).not.toMatch(/private|unlisted|draft|links-only|foreign/iu);
+    });
+
+    it('renders no catalogue for a host of no known workspace', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], shopInput);
+      const reference = guardedApp().app;
+      for (const path of ['/', '/shop', '/brand.css']) {
+        const answer = await answerOf(await get(app, 'unknown.example.org', path));
+
+        expect(answer, path).toEqual(await answerOf(await get(reference, 'unknown.example.org', path)));
+        expect(JSON.stringify(answer), path).not.toContain('storefront-');
+      }
+    });
+
     it('renders the shell in the workspace language', async () => {
       const { app } = storefrontApp(storefrontModes[2][1], { settings: { ...brandedSettings, defaultLanguage: 'pl' } });
       const html = await (await get(app, hosts.shop, '/p/one')).text();
+      const catalogue = await (await get(app, hosts.shop, '/')).text();
 
       expect(html).toContain('<html lang="pl">');
       expect(html).toContain('Nie znaleziono strony');
+      expect(catalogue).toContain('<html lang="pl">');
+      expect(catalogue).toContain(storefrontCopyPl.stockAvailable);
     });
   });
 

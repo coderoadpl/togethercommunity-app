@@ -26,7 +26,7 @@ import {
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
 import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
-import { SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_COURSE_TITLE, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
 
 import {
   bootServer,
@@ -1091,7 +1091,10 @@ const assertStorefrontShell = async (
   const shell = await requestWithHost(connectUrl, '/', input.host, { headers: { cookie: input.cookiePair } });
   assert(shell.status === 200, `the Storefront host did not serve the shop shell at / (HTTP ${shell.status}): ${shell.body}`);
   assert(String(shell.headers['content-type']).startsWith('text/html'), `the shop shell was not HTML: ${String(shell.headers['content-type'])}`);
-  assert(shell.body.includes('data-testid="storefront-catalogue-empty"'), `the shop shell did not render the catalogue page: ${shell.body}`);
+  assert(shell.body.includes('data-testid="storefront-catalogue-list"'), `the shop shell did not render the catalogue page: ${shell.body}`);
+  assert(shell.body.includes(`<h2 class="product-title">${SMOKE_TENANT_COURSE_TITLE}</h2>`), `the catalogue did not list the fixture product: ${shell.body}`);
+  const shopPath = await requestWithHost(connectUrl, '/shop?utm_source=e2e', input.host);
+  assert(shopPath.status === 302 && shopPath.headers.location === '/?utm_source=e2e', `/shop did not redirect to the catalogue at / (HTTP ${shopPath.status}, ${String(shopPath.headers.location)})`);
   assert(!/<script/i.test(shell.body), 'the shop shell contained a script');
   assert(setCookieValues(shell.headers).length === 0, 'the shop shell set a cookie');
   const policy = String(shell.headers['content-security-policy']).replace(/'nonce-[^']+'/g, "'nonce'");

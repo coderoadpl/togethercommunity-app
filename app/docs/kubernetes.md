@@ -631,11 +631,11 @@ platform. Every other unmatched `GET` serves the web app document on Node.
 
 On the static edge, `/` is still answered by the static web-app document: the
 [filesystem takes precedence over rewrites](https://vercel.com/docs/project-configuration/vercel-json#rewrites).
-A root rewrite alone cannot deliver the dedicated Storefront host's catalogue.
-Its root mechanism remains open for T-22; redirecting `/` to `/shop` would loop
-with that host's required `/shop` to `/` redirect. Until then, server
-environment validation refuses `BUILTIN_STOREFRONT=enabled` when `VERCEL_URL`
-is set. Caddy already proxies every
+A root rewrite alone cannot deliver the dedicated Storefront host's catalogue,
+and redirecting `/` to `/shop` would loop with that host's required `/shop` to
+`/` redirect. The built-in storefront is therefore not available on the static
+edge: server environment validation refuses `BUILTIN_STOREFRONT=enabled` when
+`VERCEL_URL` is set. Caddy already proxies every
 request, including `/`, to Node and needs no root or storefront rewrite.
 Regenerate its output rather than adding a second SPA fallback.
 

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -69,7 +69,7 @@ describe('AuthenticationMethods', () => {
   it('keeps passkey add and removal confirmation disabled without a password', async () => {
     const props = propsWith({
       passkeys: {
-        data: [{ id: 'passkey-1', name: 'Laptop', createdAt: '2026-08-01T10:00:00.000Z' }],
+        data: [{ id: 'passkey-1', name: 'Laptop', createdAt: '2026-08-01T10:00:00.000Z', usable: true }],
         pending: false,
         error: null,
         retry: vi.fn(),
@@ -98,7 +98,7 @@ describe('AuthenticationMethods', () => {
     const remove = vi.fn();
     const props = propsWith({
       passkeys: {
-        data: [{ id: 'passkey-1', name: 'Laptop', createdAt: '2026-08-01T10:00:00.000Z' }],
+        data: [{ id: 'passkey-1', name: 'Laptop', createdAt: '2026-08-01T10:00:00.000Z', usable: true }],
         pending: false,
         error: null,
         retry: vi.fn(),
@@ -115,6 +115,33 @@ describe('AuthenticationMethods', () => {
       id: 'passkey-1',
       password: 'current-password',
     });
+  });
+
+  it('marks a passkey that no longer works and offers only its removal', async () => {
+    const remove = vi.fn();
+    renderMethods(propsWith({
+      passkeys: {
+        data: [
+          { id: 'laptop', name: 'Laptop', createdAt: '2026-08-01T10:00:00.000Z', usable: true },
+          { id: 'former-domain', name: 'Course site', createdAt: '2026-05-02T10:00:00.000Z', usable: false },
+        ],
+        pending: false,
+        error: null,
+        retry: vi.fn(),
+      },
+      removePasskey: { ...idle, run: remove },
+    }));
+
+    const orphan = within(screen.getByTestId('passkey-former-domain'));
+    expect(orphan.getByText(en.security.passkeyUnusable)).toBeVisible();
+    expect(orphan.getByText(en.security.passkeyUnusableHint)).toBeVisible();
+    expect(orphan.getAllByRole('button').map((button) => button.textContent)).toEqual([en.security.removePasskey]);
+    expect(screen.queryByTestId('passkey-unusable-laptop')).toBeNull();
+
+    await userEvent.type(screen.getByLabelText(en.security.passkeyPasswordLabel), 'current-password');
+    await userEvent.click(orphan.getByRole('button', { name: en.security.removePasskey }));
+    await userEvent.click(screen.getByRole('button', { name: en.security.confirmRemovePasskey }));
+    expect(remove).toHaveBeenCalledExactlyOnceWith({ id: 'former-domain', password: 'current-password' });
   });
 
   it('shows replacement backup codes and states that old codes are invalidated', () => {

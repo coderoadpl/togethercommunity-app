@@ -49,6 +49,7 @@
           "bunnyStreamLibraryId": null,
           "checkoutAppearance": null,
           "checkoutReturnOrigins": [],
+          "crossBorderVat": null,
           "defaultHomeSpaceId": "space-studio-community",
           "defaultLanguage": "en",
           "directMessagesEnabled": true,
@@ -76,6 +77,10 @@
             "text": ""
           },
           "socialLinks": [],
+          "storefront": {
+            "externalOrigin": null,
+            "mode": "builtin"
+          },
           "supportConfigured": false,
           "supportEmail": null,
           "supportUrl": null,
@@ -157,6 +162,28 @@
         ],
         "nextCursor": null,
         "openCount": 1
+      }
+    },
+    "listTenants:[]": {
+      "ok": true,
+      "value": {
+        "canCreateTenant": true,
+        "dataResetEnvironment": null,
+        "memberTenants": [],
+        "tenants": [
+          {
+            "source": "direct",
+            "staffRole": "owner",
+            "tenant": {
+              "contentVersion": 1,
+              "id": "tenant-studio",
+              "name": "Studio Demo",
+              "plan": "self_hosted",
+              "slug": "studio",
+              "status": "active"
+            }
+          }
+        ]
       }
     },
     "listTenantTeam:[]": {
@@ -498,6 +525,23 @@
             "url": null
           }
         }
+      }
+    },
+    "publicSurfaces:[]": {
+      "ok": true,
+      "value": {
+        "origins": {
+          "checkout": "http://studio.localhost:63871",
+          "member": "http://studio.localhost:63871",
+          "storefront": "http://studio.localhost:63871",
+          "studio": "http://studio.localhost:63871"
+        },
+        "surfaces": [
+          "studio",
+          "member",
+          "storefront",
+          "checkout"
+        ]
       }
     },
     "tenantAuditEvents:[{}]": {

@@ -165,7 +165,7 @@ export const OrdersToPack: Story = {
         ...fixture.calls,
         'consumerSalesSummary:[{"from":"2026-06-01","to":"2026-06-30"}]': { ok: true, value: {
           from: '2026-06-01', to: '2026-06-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [],
-          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [],
+          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
         } },
         'listProducts:[]': { ok: true, value: { products: [] } },
         'listCouponOptions:[]': { ok: true, value: { coupons: [] } },

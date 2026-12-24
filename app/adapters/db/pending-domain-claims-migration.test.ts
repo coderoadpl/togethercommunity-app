@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createTestDatabase } from './test-database-name.js';
 
 const databaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
-const migration = readFileSync(join(process.cwd(), 'drizzle/0206_pending_domain_claims.sql'), 'utf8');
+const migration = readFileSync(join(process.cwd(), 'drizzle/0215_pending_domain_claims.sql'), 'utf8');
 const statements = migration.split('--> statement-breakpoint').map((statement) => statement.trim()).filter(Boolean);
 const createdIndexes = statements.flatMap((statement) =>
   [...statement.matchAll(/CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"?([a-z_]+)"?/giu)].map((match) => match[1] ?? ''));

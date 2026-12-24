@@ -14,35 +14,35 @@ header @vercel_header_1_0 {
 
 @vercel_header_2_0 expression `(({path}.matches(r'^/checkout/(.*)$')) && (!({query.status}.matches(r'^(?:success)$')))) && (!(({path}.matches(r'^/checkout/(.*)$')) && ({query.status}.matches(r'^(?:success)$'))))`
 header @vercel_header_2_0 {
-	?Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	?Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl https://js.stripe.com https://*.js.stripe.com; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https: https://api.stripe.com; font-src 'self' data:; img-src 'self' data: https:; frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	>X-Content-Type-Options "nosniff"
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
 
 @vercel_header_3_0 expression `((({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$')) && (!({query.status}.matches(r'^(?:success)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:cancelled)$')) && (!({query.status}.matches(r'^(?:success)$'))))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success)$'))))) && !(((({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))) || ((({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))))`
 header @vercel_header_3_0 {
-	?Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	?Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl https://js.stripe.com https://*.js.stripe.com; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https: https://api.stripe.com; font-src 'self' data:; img-src 'self' data: https:; frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	>X-Content-Type-Options "nosniff"
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
 
 @vercel_header_3_0_rewritten expression `((({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$')) && (!({query.status}.matches(r'^(?:success)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:cancelled)$')) && (!({query.status}.matches(r'^(?:success)$'))))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success)$'))))) && (((({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))) || ((({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))))`
 header @vercel_header_3_0_rewritten {
-	>Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	>Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl https://js.stripe.com https://*.js.stripe.com; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https: https://api.stripe.com; font-src 'self' data:; img-src 'self' data: https:; frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	>X-Content-Type-Options "nosniff"
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
 
 @vercel_header_4_0 expression `((({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:cancelled)$')) && (!({query.status}.matches(r'^(?:success)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success)$'))))) && !(((({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))) || ((({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))))`
 header @vercel_header_4_0 {
-	?Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	?Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl https://js.stripe.com https://*.js.stripe.com; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https: https://api.stripe.com; font-src 'self' data:; img-src 'self' data: https:; frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	>X-Content-Type-Options "nosniff"
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
 
 @vercel_header_4_0_rewritten expression `((({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:cancelled)$')) && (!({query.status}.matches(r'^(?:success)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success)$'))))) && (((({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))) || ((({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))))`
 header @vercel_header_4_0_rewritten {
-	>Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https:; font-src 'self' data:; img-src 'self' data: https:; frame-src https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+	>Content-Security-Policy "default-src 'self'; script-src 'self' https://geowidget.inpost.pl https://js.stripe.com https://*.js.stripe.com; style-src 'self' 'unsafe-inline' https://geowidget.inpost.pl; connect-src 'self' https: https://api.stripe.com; font-src 'self' data:; img-src 'self' data: https:; frame-src https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 	>X-Content-Type-Options "nosniff"
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
@@ -68,8 +68,8 @@ header @vercel_header_6_0 {
 	>Referrer-Policy "strict-origin-when-cross-origin"
 }
 
-@vercel_rewrite_11 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))`
-rewrite @vercel_rewrite_11 /index.html
+@vercel_rewrite_18 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$'))))`
+rewrite @vercel_rewrite_18 /index.html
 
-@vercel_rewrite_12 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))`
-rewrite @vercel_rewrite_12 /index.html
+@vercel_rewrite_19 expression `(({path}.matches(r'^/offer/(.*)$')) && ({query.status}.matches(r'^(?:success|cancelled)$'))) && (!(({path}.matches(r'^/(.*)$')) && ({header.user-agent}.matches(r'^(?:.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*)$')))) && (!(({path}.matches(r'^/offer/(.*)$')) && ({query.checkout}.matches(r'^(?:together)$'))))`
+rewrite @vercel_rewrite_19 /index.html

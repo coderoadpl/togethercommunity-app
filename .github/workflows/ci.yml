@@ -30,6 +30,7 @@ jobs:
       run-visual: ${{ steps.plan.outputs.run-visual }}
       run-smoke: ${{ steps.plan.outputs.run-smoke }}
       run-e2e: ${{ steps.plan.outputs.run-e2e }}
+      run-backup-image: ${{ steps.plan.outputs.run-backup-image }}
       matrix-e2e: ${{ steps.plan.outputs.matrix-e2e }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -576,10 +577,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  backup-image:
+    needs: [plan]
+    if: needs.plan.outputs.run-backup-image == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+        timeout-minutes: 10
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        timeout-minutes: 10
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        timeout-minutes: 10
+      - run: pnpm install --frozen-lockfile
+        timeout-minutes: 10
+      - run: pnpm run backup:image:check
+        timeout-minutes: 30
+
   dispatch-ci:
     name: dispatch-ci
     if: always()
-    needs: [plan, check, dependency-audit, telemetry-mongodb, visual, smoke, e2e]
+    needs: [plan, check, dependency-audit, telemetry-mongodb, visual, smoke, e2e, backup-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

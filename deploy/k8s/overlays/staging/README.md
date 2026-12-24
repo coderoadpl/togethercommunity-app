@@ -14,6 +14,10 @@ First deployment remains owner-only.
 - A fresh PostgreSQL 17 StatefulSet and a 2 GiB PVC. It has no import, restore,
   seed, production connection or external database egress. The image digest is
   deliberately unresolved, not a claim that a particular PostgreSQL image works.
+  The read-only root filesystem keeps `/tmp` on a 32 MiB `emptyDir` and the
+  default socket directory `/var/run/postgresql` on a separate 1 MiB `emptyDir`.
+  The image entrypoint's initialization client expects that default socket path;
+  the server must not redirect its socket to `/tmp`.
 - A separate `migrate/` overlay, using the same staging app image digest but a
   separate migration Secret. It is not included in the workload bundle.
 - Default-deny networking with explicit allowances for cluster DNS and

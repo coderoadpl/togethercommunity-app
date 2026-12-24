@@ -1,4 +1,5 @@
 import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import type { CrossBorderMessages } from './cross-border.en.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
 import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
@@ -8,6 +9,9 @@ import type {
   ChangeProposalReferenceKind,
   ChangeProposalRefusal,
   ChangeProposalTargetKind,
+  ConsumerSalesForeignReason,
+  ConsumerSalesReconciliationReason,
+  ConsumerSalesRefusalReason,
   ImportAuditAction,
   ImportAuditResourceType,
   LessonBlockKind,
@@ -28,6 +32,7 @@ import type {
   StaffRefundReason,
   StripeAdoptionRefusal,
   TenantAuditEventKind,
+  MemberEmailReassignmentRefusal,
   VersionPreviewFieldName,
 } from '#core/domain/index.js';
 
@@ -60,6 +65,72 @@ export const format = (template: string, params: MessageParams): string =>
   template.replace(/\{(\w+)\}/g, (_match, key: string) =>
     Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : `{${key}}`,
   );
+
+export interface OAuthMessages {
+  requestTitle: (params: { name: string }) => string;
+  eyebrow: string;
+  redirectHost: string;
+  workspace: string;
+  disclosureTitle: string;
+  disclosureId: string;
+  disclosureProfile: string;
+  disclosureEmail: string;
+  signedInAs: string;
+  switchAccount: string;
+  allow: string;
+  deny: string;
+  errorTitle: string;
+  consentDeniedDescription: string;
+  continueToClient: string;
+  actionFailed: string;
+  restartTitle: string;
+  restartDescription: string;
+  restart: string;
+  reauthTitle: string;
+  reauthDescription: string;
+  identityConfirmed: string;
+  verify: string;
+  password: string;
+  totp: string;
+  signInAgain: string;
+  workspaceClients: string;
+  manageClients: string;
+  requestActivation: string;
+  replaceChallenge: string;
+  checkDns: string;
+  txtInstruction: string;
+  txtName: string;
+  txtValue: string;
+  txtExpiry: string;
+  clientId: string;
+  noClients: string;
+  previous: string;
+  next: string;
+  providerDisabled: string;
+  dnsNotFound: string;
+  challengeExpired: string;
+  operatorEyebrow: string;
+  emptyPending: string;
+  dnsProof: string;
+  operatorProof: string;
+  approve: string;
+  reject: string;
+  attest: string;
+  attestReason: string;
+  attestDescription: string;
+  approveDescription: string;
+  rejectDescription: string;
+  selfApprovalForbidden: string;
+  attestationDisabled: string;
+  attestationSessionReused: string;
+  backToWorkspaces: string;
+  activationStatus: {
+    pending_activation: string;
+    awaitingApproval: string;
+    active: string;
+    retired: string;
+  };
+}
 
 export interface Messages {
   metaCapi: {
@@ -323,6 +394,9 @@ export interface Messages {
     next: string;
     share: string;
     createSalesLink: string;
+    testPurchase: string;
+    testPurchaseHint: string;
+    testPurchaseBlocked: string;
     vatMissing: string;
     noDelivery: string;
     deliveryUnknown: string;
@@ -380,6 +454,7 @@ export interface Messages {
     };
     home: string;
     reload: string;
+    sectionLoadFailed: string;
     cancel: string;
     remove: string;
     save: string;
@@ -559,6 +634,7 @@ export interface Messages {
     headingNotFound: string;
     headingTenantNotFound: string;
     bootEyebrow: string;
+    pageNotFoundEyebrow: string;
     bootHeading: string;
     backToStart: string;
     headingValidation: string;
@@ -595,6 +671,8 @@ export interface Messages {
     messageFulfilmentConflict: string;
     messageShipxUnavailable: string;
     messageShipxRejected: string;
+    messageExchangeRateUnavailable: string;
+    messageCrossBorderManualHandling: string;
     messageSlugReserved: (params: { slug: string }) => string;
     messageInternal: string;
     messageUnknown: string;
@@ -710,6 +788,7 @@ export interface Messages {
   };
   tenant: {
     visitorNotice: (params: { email: string }) => string;
+    signInClientApprovals: string;
     visitorOwnCommunity: string;
     choose: string;
     eachOwnDomain: string;
@@ -1496,6 +1575,8 @@ export interface Messages {
     memberBeingPrepared: string;
   };
   furgonetka: typeof furgonetkaEn;
+  oauth: OAuthMessages;
+  crossBorder: CrossBorderMessages;
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
@@ -1772,9 +1853,16 @@ export interface Messages {
     exportFilterScope: string;
     consumerSalesMenu: string;
     consumerSalesMonth: string;
+    consumerSalesPreset: string;
+    consumerSalesPreviousMonth: string;
+    consumerSalesCurrentMonth: string;
+    consumerSalesCustomRange: string;
     consumerSalesLoad: string;
+    consumerSalesLoadRange: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
+    consumerSalesCrossBorderTitle: string;
+    consumerSalesCrossBorderHint: string;
     orderNumber: string;
     copyOrderNumber: string;
     inspector: string;
@@ -1834,6 +1922,34 @@ export interface Messages {
     consumerSalesTotal: string;
     consumerSalesExempt: string;
     consumerSalesDownload: string;
+    consumerSalesGeneratedAt: string;
+    consumerSalesTimezone: string;
+    consumerSalesOrderNumbers: string;
+    consumerSalesManualRefunds: string;
+    consumerSalesManualRefundsHint: (values: { count: number; gross: string }) => string;
+    consumerSalesForeignTitle: string;
+    consumerSalesForeignHint: string;
+    consumerSalesForeignReason: string;
+    consumerSalesForeignReasons: Record<ConsumerSalesForeignReason, string>;
+    consumerSalesNoRows: string;
+    consumerSalesEmpty: string;
+    consumerSalesPaidDate: string;
+    consumerSalesRefundDate: string;
+    consumerSalesPossibleRates: string;
+    consumerSalesManualRefundsRowsHint: string;
+    consumerSalesReconcileTitle: string;
+    consumerSalesReconcileHint: string;
+    consumerSalesRecordedRefunds: string;
+    consumerSalesUnrecordedRefunds: string;
+    consumerSalesUnknownAmount: string;
+    consumerSalesReconcileReasons: Record<ConsumerSalesReconciliationReason, string>;
+    consumerSalesManualHandlingTitle: string;
+    consumerSalesManualHandlingHint: string;
+    consumerSalesAmountPaid: string;
+    consumerSalesLineTotal: string;
+    consumerSalesRefundedInPeriod: string;
+    consumerSalesRefusals: Record<ConsumerSalesRefusalReason, string>;
+    consumerSalesRefusalOrders: (values: { orderIds: string }) => string;
     mode: string;
     testChip: string;
     loading: string;
@@ -2382,6 +2498,8 @@ export interface Messages {
     noPasskeys: string;
     unnamedPasskey: string;
     passkeyAddedAt: (params: { date: string }) => string;
+    passkeyUnusable: string;
+    passkeyUnusableHint: string;
     addingPasskey: string;
     addPasskey: string;
     passkeyAdded: string;
@@ -2501,13 +2619,16 @@ export interface Messages {
     stripeHeading: string;
     stripeDescription: string;
     restrictedKeyLabel: string;
+    publishableKeyLabel: string;
+    publishableKeyPlaceholder: string;
+    stripePairProbeNote: string;
     stripeProbePermissions: string;
     stripeProbeNote: string;
     stripeProbeRead: string;
     stripeProbeWrite: string;
     stripeProbeStatuses: { ok: string; missing: string; error: string };
     stripeProbeReasons: { 'coupon-probe-failed': string };
-    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
+    stripeProbeResources: { 'Webhook Endpoints': string; Subscriptions: string; Invoices: string; Coupons: string; 'Promotion Codes': string; 'Checkout Sessions': string; 'Charges and Refunds': string };
     stripeConfigure: string;
     stripeConfiguring: string;
     stripeConfigured: string;
@@ -3154,6 +3275,7 @@ export interface Messages {
     auditLogEmpty: string;
     auditLogKind: Record<TenantAuditEventKind, string>;
     auditLogEntry: (params: { actor: string; subject: string }) => string;
+    auditLogTransferEntry: (params: { actor: string; subject: string; related: string }) => string;
     erasureRequestsEmpty: string;
     erasureRequestStatus: Record<'open' | 'cancelled' | 'rejected' | 'completed', string>;
     erasureRejectNote: string;
@@ -3249,6 +3371,29 @@ export interface Messages {
     unbanConfirm: (params: { email: string }) => string;
     bannedSince: (params: { date: string }) => string;
     banVsRemoval: string;
+    reassignAction: string;
+    reassignModeLabel: string;
+    reassignModeChange: string;
+    reassignModeTransfer: string;
+    reassignEmailLabel: string;
+    reassignReasonLabel: string;
+    reassignReasonAddress: string;
+    reassignConsequencesHeading: string;
+    reassignChangeMoves: (params: { from: string; to: string }) => string;
+    reassignChangeLocksOut: string;
+    reassignChangeKeepsAccount: string;
+    reassignTransferMoves: (params: { from: string; to: string }) => string;
+    reassignTransferKeepsMember: string;
+    reassignTransferSubscriptions: string;
+    reassignNotices: string;
+    reassignAuditNote: string;
+    reassignConfirmChange: string;
+    reassignConfirmTransfer: string;
+    reassignEmailTaken: string;
+    reassignOfferTransfer: string;
+    reassignRefusal: Record<MemberEmailReassignmentRefusal, string>;
+    reassignChanged: (params: { email: string }) => string;
+    reassignTransferred: (params: { email: string }) => string;
   };
   shell: {
     navigationAria: string;
@@ -3999,6 +4144,16 @@ export interface Messages {
     actions: string;
     rowActions: (input: { email: string }) => string;
   };
+  storefrontSetting: {
+    heading: string;
+    intro: string;
+    builtin: string;
+    external: string;
+    addressLabel: string;
+    addressHint: string;
+    invalid: string;
+    save: string;
+  };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
     heading: string;
@@ -4068,6 +4223,8 @@ export interface Messages {
     originImport: string;
     originManual: string;
     locked: string;
+    sourceConflict: string;
+    sourceConflictHint: string;
     neverHit: string;
     lockedLabel: string;
     lockedHint: string;
@@ -4113,6 +4270,9 @@ export interface Messages {
   };
   checkout: {
     stripeTestMode: string;
+    testPurchaseLinkActive: string;
+    modeChanged: string;
+    testPurchaseLinkRefused: string;
     testPurchase: string;
     testPurchaseBody: string;
     testModeHint: string;
@@ -4209,6 +4369,12 @@ export interface Messages {
     cancelledBody: string;
     retry: string;
     paymentUnavailable: string;
+    inlineLoading: string;
+    inlineFailure: string;
+    inlineMismatch: string;
+    inlineReady: string;
+    inlineWalletDivider: string;
+    inlineUnavailable: string;
     termsOnPageFallbackEmail: string;
     termsOnPageFallbackTerms: string;
     soldOut: string;

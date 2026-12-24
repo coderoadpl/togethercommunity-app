@@ -167,6 +167,23 @@
         }
       }
     },
+    "publicSurfaces:[]": {
+      "ok": true,
+      "value": {
+        "origins": {
+          "checkout": "http://acme.localhost:63871",
+          "member": "http://acme.localhost:63871",
+          "storefront": "http://acme.localhost:63871",
+          "studio": "http://acme.localhost:63871"
+        },
+        "surfaces": [
+          "studio",
+          "member",
+          "storefront",
+          "checkout"
+        ]
+      }
+    },
     "studentCourseStructure:[\"course-acme\"]": {
       "ok": true,
       "value": {

@@ -2,9 +2,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
 import { API_ROUTES } from '#core/contract/index.js';
+import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { publicRouteManifestEntry } from '../apps/server/src/public-route-manifest.js';
+import { routeHostClassEntry } from '../apps/server/src/route-host-class.js';
 import { selfAuthenticatingRouteManifestEntry } from '../apps/server/src/self-authenticating-route-manifest.js';
 
 const dependency = new Proxy(
@@ -24,6 +26,8 @@ const routeNames = new Map(
 
 const routePurposes = new Map([
   [API_ROUTES.tenantDomainDispatch.path, 'Expire pending custom domains and dispatch bounded verification checks'],
+  [OAUTH2_ROUTES.consentRequest.path, 'Bind a pending OAuth authorization request to the browser session'],
+  [OAUTH2_ROUTES.consentDecision.path, 'Record OAuth consent with recent authentication'],
   [API_ROUTES.orderTimeline.path, 'Staff session: buyer timeline (order:read)'],
   [API_ROUTES.contactTimeline.path, 'Staff session: buyer timeline (order:read and marketing:contact:read)'],
   [API_ROUTES.orderNoteAdd.path, 'Staff session: add internal note (order:write)'],
@@ -51,37 +55,38 @@ const mutatingGets = [
   API_ROUTES.furgonetkaOAuthCallback,
   API_ROUTES.organizationFurgonetkaOAuthCallback,
   { method: 'GET', path: API_ROUTES.tenantDomainDispatch.path },
+  OAUTH2_ROUTES.consentRequest,
 ];
 
 const rows = () => [...new Set(collectRuntimeRoutes()
   .map((route) => {
     const publicEntry = publicRouteManifestEntry(route);
     const selfAuthenticatingEntry = selfAuthenticatingRouteManifestEntry(route);
-    const access = publicEntry !== undefined
-      ? 'public'
-      : route.path.startsWith('/api/dev/')
-        ? 'local-development-only'
-        : selfAuthenticatingEntry !== undefined
-          ? 'self-authenticating'
-          : 'authenticated';
+    const access = route.path.startsWith('/api/dev/')
+      ? 'local-development-only'
+      : selfAuthenticatingEntry !== undefined
+        ? 'self-authenticating'
+        : publicEntry !== undefined ? 'public' : 'authenticated';
     const mutating = publicEntry?.mutating ?? (
       !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
       || mutatingGets.some(({ method, path }) => route.method === method && route.path === path)
     );
-    return `| \`${route.method} ${route.path}\` | ${access} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;
+    const hostClass = routeHostClassEntry(route) ?? '—';
+    return `| \`${route.method} ${route.path}\` | ${access} | ${hostClass} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;
   }))];
 
 const document = () => [
   '# Server route table',
   '',
   'Generated from the Hono route table by `pnpm exec tsx scripts/generate-route-table.mjs`.',
-  'Self-authenticating routes enforce a session, API key, or operator secret before the shared tenant identity middleware.',
+  'Self-authenticating routes enforce their own session or credential before the shared tenant identity middleware.',
   'Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.',
   'The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.',
   'Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.',
+  'Host class says which hosts of a workspace answer an API route; [API host classes](security.md#api-host-classes) defines the classes. Routes outside `/api/` have no host class and show `—`.',
   '',
-  '| Route | Access | Operation | Purpose |',
-  '|---|---|---|---|',
+  '| Route | Access | Host class | Operation | Purpose |',
+  '|---|---|---|---|---|',
   ...rows(),
   '',
 ].join('\n');

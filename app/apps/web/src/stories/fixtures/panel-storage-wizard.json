@@ -49,6 +49,7 @@
           "bunnyStreamLibraryId": null,
           "checkoutAppearance": null,
           "checkoutReturnOrigins": [],
+          "crossBorderVat": null,
           "defaultHomeSpaceId": "space-studio-community",
           "defaultLanguage": "en",
           "directMessagesEnabled": true,
@@ -76,6 +77,10 @@
             "text": ""
           },
           "socialLinks": [],
+          "storefront": {
+            "externalOrigin": null,
+            "mode": "builtin"
+          },
           "supportConfigured": false,
           "supportEmail": null,
           "supportUrl": null,
@@ -483,6 +488,23 @@
             "url": null
           }
         }
+      }
+    },
+    "publicSurfaces:[]": {
+      "ok": true,
+      "value": {
+        "origins": {
+          "checkout": "http://studio.localhost:63871",
+          "member": "http://studio.localhost:63871",
+          "storefront": "http://studio.localhost:63871",
+          "studio": "http://studio.localhost:63871"
+        },
+        "surfaces": [
+          "studio",
+          "member",
+          "storefront",
+          "checkout"
+        ]
       }
     },
     "unreadNotificationCount:[]": {

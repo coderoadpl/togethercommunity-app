@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 import {
   impersonationSessionSchema,
@@ -14,6 +15,8 @@ import type {
 
 import type { Db } from './client.js';
 import { members, impersonationSessions, tenantAuditEvents, user } from './schema.js';
+
+const relatedMember = alias(members, 'related_member');
 
 const parseSession = (row: ImpersonationSession & { tokenHash: string }): ImpersonationSession =>
   impersonationSessionSchema.parse({
@@ -147,6 +150,9 @@ export const createTenantAuditEventRepository = (db: Db): TenantAuditEventReposi
         subjectDisplayName: members.displayName,
         subjectEmail: members.email,
         subjectDeletedAt: members.deletedAt,
+        relatedDisplayName: relatedMember.displayName,
+        relatedEmail: relatedMember.email,
+        relatedDeletedAt: relatedMember.deletedAt,
       })
       .from(tenantAuditEvents)
       .leftJoin(
@@ -154,6 +160,13 @@ export const createTenantAuditEventRepository = (db: Db): TenantAuditEventReposi
         and(
           eq(members.tenantId, tenantAuditEvents.tenantId),
           eq(members.id, tenantAuditEvents.subjectMemberId),
+        ),
+      )
+      .leftJoin(
+        relatedMember,
+        and(
+          eq(relatedMember.tenantId, tenantAuditEvents.tenantId),
+          eq(relatedMember.id, tenantAuditEvents.relatedMemberId),
         ),
       )
       .where(and(
@@ -170,6 +183,9 @@ export const createTenantAuditEventRepository = (db: Db): TenantAuditEventReposi
         ...row.event,
         subjectLabel: row.subjectDeletedAt === null
           ? row.subjectDisplayName ?? row.subjectEmail
+          : null,
+        relatedLabel: row.relatedDeletedAt === null
+          ? row.relatedDisplayName ?? row.relatedEmail
           : null,
       }) satisfies TenantAuditEvent,
     );

@@ -5,6 +5,7 @@ import { analyticsTagIdSchema, analyticsMetaPixelIdSchema, analyticsConsentCooki
 
 import { checkoutAppearanceSchema } from './checkout-appearance.js';
 import { checkoutReturnOriginsSchema } from './checkout-return.js';
+import { crossBorderVatSettingsSchema } from './cross-border-settings.js';
 
 import {
   domainDnsRecordStatusSchema,
@@ -17,6 +18,7 @@ import { staffGrantSourceSchema, staffRoleSchema } from './identity.js';
 import { languageSchema } from './language.js';
 import { inpostGeowidgetTokenSchema, shippingRatesSchema, storedShippingRatesSchema } from './shipping.js';
 import { storageCorsStatusSchema } from './storage.js';
+import { storefrontSettingInputSchema, storefrontSettingSchema } from './storefront-setting.js';
 
 export const TENANT_NAME_MAX_LENGTH = 100;
 const tenantStatusSchema = z.enum(['active', 'suspended']);
@@ -130,7 +132,7 @@ const exemptionBasisKindSchema = z.enum([
 const EXEMPTION_BASIS_MAX_LENGTH = 256;
 
 export type ExemptionBasisKind = z.infer<typeof exemptionBasisKindSchema>;
-const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
+export const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('rate'),
     percent: z.union([z.literal(5), z.literal(8), z.literal(23)]),
@@ -190,9 +192,11 @@ export const tenantSettingsSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).nullable().optional(),
   invoiceSellerName: z.string().nullable().optional(),
   invoiceSellerAddress: z.string().nullable().optional(),
+  crossBorderVat: crossBorderVatSettingsSchema.nullable().optional(),
   shippingRates: storedShippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.nullable().optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
+  storefront: storefrontSettingSchema.optional(),
 }).extend(tenantSocialSchema.shape);
 
 export type TenantSettings = z.output<typeof tenantSettingsSchema>;
@@ -290,9 +294,11 @@ export const updateTenantSettingsInputSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).optional(),
   invoiceSellerName: z.string().trim().min(1).nullable().optional(),
   invoiceSellerAddress: z.string().trim().min(1).nullable().optional(),
+  crossBorderVat: crossBorderVatSettingsSchema.nullable().optional(),
   shippingRates: shippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.or(z.literal('')).nullable().transform((value) => value === '' ? null : value).optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
+  storefront: storefrontSettingInputSchema.optional(),
 });
 
 export type UpdateTenantSettingsInput = z.input<typeof updateTenantSettingsInputSchema>;

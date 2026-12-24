@@ -12,6 +12,7 @@ export type FurgonetkaWebhookDeps = {
   repository: FurgonetkaTrackingRepository;
   purchase: FurgonetkaPurchaseDeps;
   limiter: PublicRateLimitDeps;
+  webhookOrigin(tenantId: string): Promise<string>;
 };
 
 const inheritedWebhookError = () => appError(
@@ -26,7 +27,7 @@ const webhookToken = (tenantId: string, binding: FurgonetkaTrackingBinding, nonc
 const orgWebhookToken = (organizationId: string, binding: FurgonetkaTrackingBinding, nonce: string, deps: FurgonetkaWebhookDeps) =>
   deps.purchase.signer.fingerprint(JSON.stringify(['org-tracking-webhook-v1', organizationId, binding.slot, binding.companyId, binding.generation, nonce]));
 
-const webhookUrl = async (tenantId: string, origin: string, slot: FurgonetkaSlot, urlPrefix: string, rotate: boolean,
+const webhookUrl = async (tenantId: string, slot: FurgonetkaSlot, urlPrefix: string, rotate: boolean,
   deps: FurgonetkaWebhookDeps): Promise<Result<{ url: string | null }, AppError>> => {
   const { settings } = deps.purchase;
   const row = await deps.repository.readWebhook(tenantId, slot);
@@ -44,7 +45,7 @@ const webhookUrl = async (tenantId: string, origin: string, slot: FurgonetkaSlot
   } else if (hash !== row.hash) {
     return ok({ url: null });
   }
-  return ok({ url: `${origin}${urlPrefix}${token}` });
+  return ok({ url: `${await deps.webhookOrigin(tenantId)}${urlPrefix}${token}` });
 };
 
 const organizationWebhookUrl = async (
@@ -88,12 +89,12 @@ const organizationWebhookUrl = async (
 
 export const readFurgonetkaWebhook = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, urlPrefix: string, deps: FurgonetkaWebhookDeps) => {
   const owner = await verifyFurgonetkaOwner(ctx, browser, deps.purchase.settings, authorizeTenant(ctx, 'tenant:secret:write'));
-  return owner.ok ? webhookUrl(owner.value.tenantId, owner.value.origin, slot, urlPrefix, false, deps) : owner;
+  return owner.ok ? webhookUrl(owner.value.tenantId, slot, urlPrefix, false, deps) : owner;
 };
 
 export const rotateFurgonetkaWebhook = async (ctx: Ctx, browser: FurgonetkaBrowser, slot: FurgonetkaSlot, urlPrefix: string, deps: FurgonetkaWebhookDeps) => {
   const owner = await verifyFurgonetkaOwner(ctx, browser, deps.purchase.settings, authorizeTenant(ctx, 'tenant:secret:write'));
-  return owner.ok ? webhookUrl(owner.value.tenantId, owner.value.origin, slot, urlPrefix, true, deps) : owner;
+  return owner.ok ? webhookUrl(owner.value.tenantId, slot, urlPrefix, true, deps) : owner;
 };
 
 export const readOrganizationFurgonetkaWebhook = async (

@@ -12,6 +12,7 @@ import { z } from 'zod';
 import {
   AUTH_POLICY,
   BETTER_AUTH_MAGIC_LINK_PATH,
+  BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_TWO_FACTOR_TOTP_PATH,
 } from '#adapters/auth/create-auth.js';
@@ -24,8 +25,8 @@ import {
   AUTH_PASSKEY_REGISTRATION_PATH,
 } from '#adapters/auth/e2e-http.js';
 import { uniqueTestDatabaseName } from '#adapters/db/test-database-name.js';
-import { API_PATHS } from '#core/contract/index.js';
-import { SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
+import { API_PATHS, API_ROUTES } from '#core/contract/index.js';
+import { SMOKE_TENANT_COURSE_PRODUCT_ID, SMOKE_TENANT_CREATOR_EMAIL, SMOKE_TENANT_MEMBER_EMAIL } from '#core/domain/index.js';
 
 import {
   bootServer,
@@ -39,6 +40,7 @@ import {
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import { GOOGLE_FAKE_SERVER_ENTRY, createGoogleSigner, googleFakeEnv } from './google-fake.js';
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
+import { webhookSignatureHeader } from './purchase-e2e-provider.js';
 import { prepareWelcomePurchases, restrictBrowserToLocalRequests, runWelcomePurchases } from './purchase-welcome-e2e.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
@@ -83,6 +85,11 @@ const devMagicLinkSchema = z.object({
 });
 
 const authErrorSchema = z.object({ code: z.string() });
+
+const originRefusalSchema = z.object({
+  ok: z.literal(false),
+  error: z.object({ code: z.literal('forbidden'), message: z.literal('Request origin is not allowed') }),
+});
 
 const devEmailSchema = z.object({
   ok: z.literal(true),
@@ -138,22 +145,42 @@ const dropDatabase = async (adminUrl: string): Promise<void> => {
   }
 };
 
+const approveManualDomain = async (client: pg.Client, domain: string): Promise<void> => {
+  await client.query(
+    `WITH approved AS (
+       UPDATE tenant_domains SET verified = true, verified_at = date_trunc('milliseconds', now())
+       WHERE domain = $1 AND kind = 'custom' AND provider = 'manual' AND verified = false
+       RETURNING id, tenant_id, verified_at
+     ), assigned AS (
+       INSERT INTO surface_assignments (tenant_id, role, domain_id, updated_at)
+       SELECT tenant_id, 'main', id, verified_at FROM approved
+       WHERE NOT EXISTS (
+         SELECT 1 FROM tenant_domains other
+         WHERE other.tenant_id = approved.tenant_id AND other.kind = 'custom' AND other.verified AND other.id <> approved.id
+       )
+       ON CONFLICT (tenant_id, role) DO NOTHING
+       RETURNING tenant_id, domain_id, updated_at
+     )
+     INSERT INTO surface_assignment_events (id, tenant_id, role, previous_domain_id, new_domain_id, actor_user_id, at)
+     SELECT 'manual-approval:' || domain_id || ':main', tenant_id, 'main', NULL, domain_id, NULL, updated_at FROM assigned`,
+    [domain],
+  );
+};
+
 const attachCustomDomain = async (databaseUrl: string): Promise<void> => {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    await client.query(
-      `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified)
-       VALUES ($1, $2, $3, 'custom', true)
-       ON CONFLICT (domain) DO UPDATE SET verified = true`,
+    for (const [id, tenantId, domain] of [
       ['domain-acme-custom', 'tenant-acme', CUSTOM_HOST],
-    );
-    await client.query(
-      `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified)
-       VALUES ($1, $2, $3, 'custom', true)
-       ON CONFLICT (domain) DO UPDATE SET verified = true`,
       ['domain-studio-custom', 'tenant-studio', STUDIO_CUSTOM_HOST],
-    );
+    ] as const) {
+      await client.query(
+        `INSERT INTO tenant_domains (id, tenant_id, domain, kind) VALUES ($1, $2, $3, 'custom') ON CONFLICT (domain) DO NOTHING`,
+        [id, tenantId, domain],
+      );
+      await approveManualDomain(client, domain);
+    }
   } finally {
     await client.end();
   }
@@ -814,10 +841,7 @@ const verifyDomainRow = async (databaseUrl: string, domain: string): Promise<voi
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    await client.query(
-      'UPDATE tenant_domains SET verified = true, verified_at = now() WHERE domain = $1',
-      [domain],
-    );
+    await approveManualDomain(client, domain);
   } finally {
     await client.end();
   }
@@ -983,6 +1007,261 @@ const runActiveDomainRemoval = async (customBaseUrl: string, tenantBaseUrl: stri
   }
 };
 
+const SURFACE_HOSTS = {
+  studio: `team.acme.${PLATFORM_BASE_DOMAIN}`,
+  storefront: `store.acme.${PLATFORM_BASE_DOMAIN}`,
+  checkout: `pay.acme.${PLATFORM_BASE_DOMAIN}`,
+} as const;
+
+const writeSurfaceDomains = async (databaseUrl: string, present: boolean): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    for (const [surface, domain] of Object.entries(SURFACE_HOSTS)) {
+      await client.query(
+        present
+          ? `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified, verified_at)
+             VALUES ($1, 'tenant-acme', $2, 'custom', true, now())`
+          : 'DELETE FROM tenant_domains WHERE id = $1 AND domain = $2',
+        [`domain-acme-surface-${surface}`, domain],
+      );
+    }
+  } finally {
+    await client.end();
+  }
+};
+
+const fetchInPage = (page: Page, path: string, body?: unknown) =>
+  page.evaluate(async ({ path: target, body: payload }) => {
+    const response = await fetch(target, payload === undefined
+      ? { credentials: 'same-origin' }
+      : {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+    return { status: response.status, body: await response.text() };
+  }, { path, body });
+
+const assertAnonymousOnPublicHost = async (
+  connectUrl: string,
+  host: string,
+  cookiePair: string,
+): Promise<void> => {
+  const unknownGet = await requestWithHost(connectUrl, '/api/zz-unregistered', host);
+  const unknownPost = await requestWithHost(connectUrl, '/api/zz-unregistered', host, { method: 'POST' });
+  assert(unknownGet.status === 404 && unknownPost.status === 404, `an unknown API path did not answer 404 on ${host}`);
+  const origin = `http://${host}`;
+  const probes = [
+    { path: BETTER_AUTH_SESSION_PATH, method: 'GET', unknown: unknownGet },
+    { path: API_PATHS.me, method: 'GET', unknown: unknownGet },
+    { path: AUTH_EMAIL_SIGN_IN_PATH, method: 'POST', unknown: unknownPost },
+  ] as const;
+  for (const probe of probes) {
+    const response = await requestWithHost(connectUrl, probe.path, host, {
+      method: probe.method,
+      headers: probe.method === 'POST'
+        ? { cookie: cookiePair, origin, 'content-type': 'application/json' }
+        : { cookie: cookiePair },
+      ...(probe.method === 'POST'
+        ? { body: JSON.stringify({ email: SMOKE_TENANT_CREATOR_EMAIL, password: CREATOR_PASSWORD }) }
+        : {}),
+    });
+    assert(
+      response.status === 404 && response.body === probe.unknown.body,
+      `${probe.method} ${probe.path} on ${host} did not answer like an unknown route: HTTP ${response.status} ${response.body}`,
+    );
+    assert(setCookieValues(response.headers).length === 0, `${probe.path} on ${host} set a cookie`);
+  }
+  const withSession = await requestWithHost(connectUrl, API_PATHS.publicSurfaces, host, { headers: { cookie: cookiePair } });
+  const anonymous = await requestWithHost(connectUrl, API_PATHS.publicSurfaces, host);
+  assert(
+    withSession.status === 200 && withSession.body === anonymous.body,
+    `the public surface map on ${host} changed with a Studio session: HTTP ${withSession.status} ${withSession.body}`,
+  );
+  assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
+};
+
+const TEST_PURCHASE_WEBHOOK_SECRET = 'whsec_custom_domain_e2e_test_purchase';
+const CHECKOUT_TEST_MARKER = 'together_checkout_test';
+const testPurchaseMintSchema = z.object({ ok: z.literal(true), data: z.object({ url: z.string().url(), expiresAt: z.string() }) });
+const paymentConfigSchema = z.object({ ok: z.literal(true), data: z.object({ testEnabled: z.boolean(), testBuyerEmail: z.string().nullable() }) });
+const testOrdersSchema = z.object({ ok: z.literal(true), data: z.object({ orders: z.array(z.object({ mode: z.string(), status: z.string(), memberEmail: z.string(), providerObjectIds: z.record(z.string()) })) }) });
+const webhookResultSchema = z.object({ ok: z.literal(true), data: z.object({ processed: z.boolean() }) });
+
+const markerCookies = async (context: BrowserContext, baseUrl: string) =>
+  (await context.cookies(baseUrl)).filter((cookie) => cookie.name === CHECKOUT_TEST_MARKER);
+
+const deliverTestCheckoutCompleted = async (connectUrl: string, sessionId: string): Promise<void> => {
+  const payload = JSON.stringify({
+    id: `evt_${sessionId}`,
+    livemode: false,
+    type: 'checkout.session.completed',
+    data: { object: {
+      id: sessionId, payment_intent: `pi_${sessionId}`, payment_status: 'paid', amount_total: 9900,
+      customer_email: SMOKE_TENANT_CREATOR_EMAIL, currency: 'pln',
+      metadata: { tenantId: 'tenant-acme', productId: SMOKE_TENANT_COURSE_PRODUCT_ID, priceId: `price-${SMOKE_TENANT_COURSE_PRODUCT_ID}`, language: 'en' },
+    } },
+  });
+  const path = API_PATHS.stripeWebhook.replace(':tenantId', 'tenant-acme');
+  const response = await requestWithHost(connectUrl, `${path}?mode=test`, TENANT_HOST, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'stripe-signature': webhookSignatureHeader(payload, TEST_PURCHASE_WEBHOOK_SECRET, Math.floor(Date.now() / 1000)) },
+    body: payload,
+  });
+  assert(response.status === 200, `the sandbox webhook answered HTTP ${response.status}: ${response.body}`);
+  assert(webhookResultSchema.parse(parseJson(response.body)).data.processed, `the sandbox webhook did not fulfil the test purchase: ${response.body}`);
+};
+
+const runSeparateHostTestPurchase = async (input: { context: BrowserContext; page: Page; connectUrl: string; port: number }): Promise<void> => {
+  const { context, page, connectUrl, port } = input;
+  const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${port}`;
+  const checkoutBaseUrl = `http://${SURFACE_HOSTS.checkout}:${port}`;
+  const storefrontBaseUrl = `http://${SURFACE_HOSTS.storefront}:${port}`;
+  for (const [key, value] of [['stripe.testRestrictedKey', 'rk_test_custom_domain_e2e'], ['stripe.testWebhookSecret', TEST_PURCHASE_WEBHOOK_SECRET]] as const) {
+    const saved = await fetchInPage(page, API_ROUTES.tenantSecretSet.path, { key, value });
+    assert(saved.status === 200, `saving ${key} failed (HTTP ${saved.status}): ${saved.body}`);
+  }
+  // Studio mints an https link on the default port; this server listens over http on its own port, and the redirect keeps the fragment.
+  await context.route(`https://${SURFACE_HOSTS.checkout}/**`, async (route) => {
+    const target = new URL(route.request().url());
+    await route.fulfill({ status: 302, headers: { location: `${checkoutBaseUrl}${target.pathname}${target.search}` } });
+  });
+
+  await page.goto(`${studioBaseUrl}/panel/products/${SMOKE_TENANT_COURSE_PRODUCT_ID}`, { waitUntil: 'networkidle' });
+  const mintedInStudio = page.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.checkoutTestTokenMint);
+  const [tab] = await Promise.all([context.waitForEvent('page'), page.getByTestId('studio-test-purchase').click()]);
+  const studioMint = await mintedInStudio;
+  assert(studioMint.status() === 200, `Studio could not mint a test purchase link (HTTP ${studioMint.status()}): ${await studioMint.text()}`);
+  const exchanged = tab.waitForResponse((response) => new URL(response.url()).pathname === API_PATHS.checkoutTestTokenRedeem);
+  await tab.waitForURL(`${checkoutBaseUrl}/checkout/**`, { timeout: 20000 });
+  const exchange = await exchanged;
+  assert(exchange.status() === 200, `the Checkout host refused the Studio test purchase link (HTTP ${exchange.status()})`);
+  await tab.getByTestId('checkout-test-purchase-link').waitFor({ state: 'visible', timeout: 20000 });
+  assert(!tab.url().includes('test_purchase_token'), 'the test purchase token stayed in the Checkout address');
+  const [marker, ...extraMarkers] = await markerCookies(context, checkoutBaseUrl);
+  assert(
+    marker !== undefined && extraMarkers.length === 0 && marker.domain === SURFACE_HOSTS.checkout && marker.httpOnly && marker.sameSite === 'Strict' && marker.path === '/',
+    `the test-mode marker was not a host-only, HttpOnly, SameSite=Strict cookie: ${JSON.stringify(marker)}`,
+  );
+  assert((await markerCookies(context, storefrontBaseUrl)).length === 0, 'the test-mode marker reached the Storefront host');
+  await tab.getByText(SMOKE_TENANT_CREATOR_EMAIL).first().waitFor({ state: 'visible', timeout: 10000 });
+  console.log('custom-domain-e2e: a Studio test purchase link becomes a host-only test-mode marker on the Checkout host OK');
+
+  const terms = tab.getByTestId('terms-consent');
+  if (await terms.count() > 0) await terms.click();
+  const hostedCheckout = tab.waitForRequest((request) => request.url().startsWith('https://fake.checkout.local/'));
+  await tab.getByTestId('checkout-pay-cta').click();
+  const sessionId = new URL((await hostedCheckout).url()).pathname.slice(1);
+  assert(sessionId.startsWith('cs_fake_'), `the test purchase did not open the fake provider: ${sessionId}`);
+  assert((await markerCookies(context, checkoutBaseUrl)).length === 0, 'the test-mode marker outlived the test checkout session');
+  await deliverTestCheckoutCompleted(connectUrl, sessionId);
+  const orders = await fetchInPage(page, `${API_PATHS.orders}?mode=test&productId=${encodeURIComponent(SMOKE_TENANT_COURSE_PRODUCT_ID)}`);
+  assert(orders.status === 200, `the Studio sales ledger failed (HTTP ${orders.status}): ${orders.body}`);
+  const order = testOrdersSchema.parse(parseJson(orders.body)).data.orders.find((candidate) => Object.values(candidate.providerObjectIds).includes(sessionId));
+  assert(order?.mode === 'test' && order.status === 'paid' && order.memberEmail === SMOKE_TENANT_CREATOR_EMAIL, `the Studio test purchase was not recorded as a paid test order: ${JSON.stringify(order)}`);
+  console.log('custom-domain-e2e: the test purchase started in Studio completes in test mode on the Checkout host OK');
+
+  const minted = await fetchInPage(page, API_PATHS.checkoutTestTokenMint, { productId: SMOKE_TENANT_COURSE_PRODUCT_ID });
+  assert(minted.status === 200, `minting a second test purchase link failed (HTTP ${minted.status}): ${minted.body}`);
+  const link = new URL(testPurchaseMintSchema.parse(parseJson(minted.body)).data.url);
+  assert(link.origin === `https://${SURFACE_HOSTS.checkout}` && link.search === '', `the test purchase link did not target the Checkout origin: ${link.origin}${link.search}`);
+  const token = new URLSearchParams(link.hash.slice(1)).get('test_purchase_token') ?? '';
+  const redeem = (host: string, origin: string) => requestWithHost(connectUrl, API_PATHS.checkoutTestTokenRedeem, host, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ token }),
+  });
+  const onStorefront = await redeem(`${SURFACE_HOSTS.storefront}:${port}`, storefrontBaseUrl);
+  const first = await redeem(`${SURFACE_HOSTS.checkout}:${port}`, checkoutBaseUrl);
+  const second = await redeem(`${SURFACE_HOSTS.checkout}:${port}`, checkoutBaseUrl);
+  const unknown = await requestWithHost(connectUrl, API_PATHS.checkoutTestTokenRedeem, `${SURFACE_HOSTS.checkout}:${port}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: checkoutBaseUrl }, body: JSON.stringify({ token: `ctt_${'A'.repeat(43)}` }),
+  });
+  assert(onStorefront.status === 404, `the Storefront host accepted a test purchase link (HTTP ${onStorefront.status})`);
+  assert(first.status === 200 && setCookieValues(first.headers).some((cookie) => cookie.startsWith(`${CHECKOUT_TEST_MARKER}=`)), `the Checkout host refused a fresh link (HTTP ${first.status}): ${first.body}`);
+  assert(second.status === 404 && second.body === unknown.body, `a second redemption was not refused like an unknown link (HTTP ${second.status}): ${second.body}`);
+  assert(!first.body.includes(token) && !second.body.includes(token), 'a redemption answer echoed the token');
+  console.log('custom-domain-e2e: a test purchase link is redeemed once, only on the Checkout host OK');
+
+  const live = await requestWithHost(connectUrl, API_PATHS.publicPaymentConfig, `${SURFACE_HOSTS.checkout}:${port}`);
+  const liveConfig = paymentConfigSchema.parse(parseJson(live.body)).data;
+  assert(!liveConfig.testEnabled && liveConfig.testBuyerEmail === null, `the Checkout host ran test mode without a marker: ${live.body}`);
+  console.log('custom-domain-e2e: the Checkout host runs live mode without a marker OK');
+  await tab.close();
+};
+
+const signedInPage = async (
+  browser: Browser,
+  baseUrl: string,
+  landing: '**/start' | '**/panel',
+): Promise<{ context: BrowserContext; page: Page }> => {
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${baseUrl}/login`, { waitUntil: 'networkidle' });
+  await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+  await page.waitForURL(landing, { timeout: 20000 });
+  return { context, page };
+};
+
+const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Promise<void> => {
+  const { context, page } = await signedInPage(browser, tenantBaseUrl, '**/start');
+  for (const [role, domain] of Object.entries(SURFACE_HOSTS)) {
+    const assigned = await fetchInPage(page, API_PATHS.surfaceAssignmentSet, { role, domain });
+    assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
+  }
+  await context.close();
+};
+
+const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
+  await writeSurfaceDomains(input.databaseUrl, true);
+  const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
+  const browser = await launchBrowser();
+  try {
+    await assignSurfaceHosts(browser, input.tenantBaseUrl);
+    const { context, page } = await signedInPage(browser, studioBaseUrl, '**/panel');
+
+    const me = await fetchInPage(page, API_PATHS.me);
+    assert(me.status === 200, `the Studio host refused an account request (HTTP ${me.status}): ${me.body}`);
+    assert(meSchema.parse(parseJson(me.body)).data.email === SMOKE_TENANT_CREATOR_EMAIL, 'the Studio host returned another account');
+    console.log('custom-domain-e2e: sign-in and an account request on the Studio host OK');
+
+    const reassign = (origin: string) => page.request.post(`${studioBaseUrl}${API_PATHS.surfaceAssignmentSet}`, {
+      headers: { origin },
+      data: { role: 'studio', domain: SURFACE_HOSTS.studio },
+    });
+    const accepted = await reassign(studioBaseUrl);
+    assert(accepted.status() === 200, `the Studio host refused its own origin (HTTP ${accepted.status()}): ${await accepted.text()}`);
+    const rejected = await reassign(`http://${SURFACE_HOSTS.storefront}:${input.port}`);
+    const rejectedBody = await rejected.text();
+    assert(rejected.status() === 403, `the Studio host accepted the Storefront origin (HTTP ${rejected.status()}): ${rejectedBody}`);
+    assert(originRefusalSchema.safeParse(parseJson(rejectedBody)).success, `the Storefront origin was refused by something other than the request-origin check: ${rejectedBody}`);
+    console.log('custom-domain-e2e: a signed-in account request accepts the Studio origin and refuses the Storefront origin OK');
+
+    const [cookie, ...others] = await sessionCookies(context);
+    assert(cookie !== undefined && others.length === 0 && cookie.domain === SURFACE_HOSTS.studio, 'the Studio host session cookie was not host-only');
+    const cookiePair = `${cookie.name}=${cookie.value}`;
+    for (const host of [SURFACE_HOSTS.storefront, SURFACE_HOSTS.checkout]) {
+      await assertAnonymousOnPublicHost(input.connectUrl, `${host}:${input.port}`, cookiePair);
+    }
+    console.log('custom-domain-e2e: a Studio session is anonymous and account routes answer 404 on the Storefront and Checkout hosts OK');
+
+    await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
+
+    for (const role of Object.keys(SURFACE_HOSTS)) {
+      const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });
+      assert(cleared.status === 200, `clearing ${role} failed (HTTP ${cleared.status}): ${cleared.body}`);
+    }
+    const restored = await requestWithHost(input.connectUrl, BETTER_AUTH_SESSION_PATH, `${SURFACE_HOSTS.storefront}:${input.port}`);
+    assert(restored.status === 200, `a cleared Storefront host did not answer like an account host (HTTP ${restored.status}): ${restored.body}`);
+    console.log('custom-domain-e2e: clearing the assignments makes the hosts account hosts again OK');
+    await context.close();
+  } finally {
+    await browser.close();
+    await writeSurfaceDomains(input.databaseUrl, false);
+  }
+};
+
 const runGoogleAccountLinking = async (databaseUrl: string): Promise<void> => {
   const port = await ephemeralPort();
   const connectUrl = `http://127.0.0.1:${port}`;
@@ -1110,6 +1389,7 @@ try {
       SIMULATED_PAYMENTS: 'true',
     },
   });
+  await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
   await runCrossTenantVisitor(tenantBaseUrl);
   await runCustomHostSignIn(customBaseUrl, tenantBaseUrl);
   await runCustomHostPasskey(customBaseUrl);

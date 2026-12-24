@@ -14,6 +14,7 @@ import {
   extended,
   formDocuments,
   geowidget,
+  stripeOrigins,
   hostedCartFormDocuments,
   hostedCartSuccessDocuments,
   nearSuccessDocument,
@@ -135,6 +136,13 @@ describe('Vercel platform entry boundary', () => {
       { source: '/sitemap.xml', destination: '/api/index' },
       { source: '/courses/(.*)', destination: '/api/index' },
       { source: '/link/(.*)', destination: '/api/index' },
+      { source: '/shop', destination: '/api/index' },
+      { source: '/shop/(.*)', destination: '/api/index' },
+      { source: '/p', destination: '/api/index' },
+      { source: '/p/(.*)', destination: '/api/index' },
+      { source: '/cart', destination: '/api/index' },
+      { source: '/cart/(.*)', destination: '/api/index' },
+      { source: '/brand.css', destination: '/api/index' },
       { source: '/(.*)', has: [{ type: 'header', key: 'user-agent', value: '.*(facebookexternalhit|Twitterbot|LinkedInBot|Slackbot|Discordbot|WhatsApp|TelegramBot|Googlebot|redditbot|Applebot).*' }], destination: '/api/index' },
       { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }], destination: '/index.html' },
       { source: '/offer/(.*)', has: [{ type: 'query', key: 'status', value: 'success|cancelled' }], destination: '/index.html' },
@@ -195,11 +203,22 @@ describe('Vercel platform entry boundary', () => {
       }));
       const form = directives(checkoutForm);
       const base = directives(baseline);
-      expect(form.get('connect-src')).toBe("'self' https:");
+      expect(form.get('connect-src')).toBe("'self' https: https://api.stripe.com");
+      expect(form.get('frame-src')).toBe('https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com');
       expect([...form.keys()]).toEqual([...base.keys()]);
       for (const [name, sources] of base) {
-        if (!['script-src', 'style-src'].includes(name)) expect(form.get(name), name).toBe(sources);
+        if (!['script-src', 'style-src', 'connect-src', 'frame-src'].includes(name)) expect(form.get(name), name).toBe(sources);
       }
+    });
+
+    it('lists the payment provider origins only in the checkout form entries', () => {
+      const stripeOrigins = ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://api.stripe.com', 'https://hooks.stripe.com'];
+      const withStripe = vercel.headers.filter(({ headers }) => headers.some(({ value }) => value.split(/[;\s]+/).some((source) => stripeOrigins.includes(source))));
+      expect(withStripe.map(({ source, has, missing }) => ({ source, has, missing }))).toEqual([
+        { source: '/checkout/(.*)', has: undefined, missing: notSuccess },
+        { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }], missing: notSuccess },
+        { source: '/offer/(.*)', has: [{ type: 'query', key: 'status', value: 'cancelled' }], missing: notSuccess },
+      ]);
     });
 
     it.each(Object.entries(queryMatchers))('gives every document at most one policy whichever entry wins (%s query matching)', (_label, matchQuery) => {
@@ -212,6 +231,7 @@ describe('Vercel platform entry boundary', () => {
       for (const path of [...successDocuments, ...signedInOrSignInDocuments, '/offer/workbook']) {
         for (const policy of matchingPolicies(path, matchQuery)) {
           expect(policy, path).not.toContain(geowidget);
+          for (const origin of stripeOrigins) expect(policy, path).not.toContain(origin);
         }
       }
     });
@@ -246,7 +266,7 @@ describe('Vercel platform entry boundary', () => {
 
     it('routes the hosted cart below a product reference segment so no product id or slug can reach it', () => {
       expect(HOSTED_CART_PATH).toMatch(/^\/checkout\/[^/]+\/[^/]+$/u);
-      const main = readFileSync(join(appRoot, 'apps', 'web', 'src', 'main.tsx'), 'utf8');
+      const main = readFileSync(join(appRoot, 'apps', 'web', 'src', 'app-router.tsx'), 'utf8');
       const checkoutPaths = [...main.matchAll(/\bpath: ('[^']*'|[A-Z_]+),/gu)]
         .map((match) => match[1])
         .filter((path) => path === 'HOSTED_CART_PATH' || path?.startsWith("'/checkout") === true);

@@ -1,6 +1,8 @@
 import { mergeDomainRecords, pendingDomainExpired, type TenantDomain } from '#core/domain/index.js';
+import { assignmentsAfterRemoval, assignmentsAfterVerification, type SurfaceAssignmentEvent } from '#core/domain/surface-domain.js';
 
 import type { TenantDomainEventInput, TenantDomainRepository } from '../ports.js';
+import { writeFakeAssignments, type SurfaceAssignmentStore } from './surface-assignment-fakes.js';
 
 export const tenantDomainFixture = (
   overrides: Partial<TenantDomain> & Pick<TenantDomain, 'id' | 'tenantId' | 'domain'>,
@@ -63,6 +65,7 @@ const hostLocks = () => {
 export const createInMemoryTenantDomainRepository = (
   rows: TenantDomain[] = [],
   events: TenantDomainEventInput[] = [],
+  surfaces: { store: SurfaceAssignmentStore; events: SurfaceAssignmentEvent[] } | undefined = undefined,
 ): TenantDomainRepository => {
   const lockHost = hostLocks();
   const repository: TenantDomainRepository = {
@@ -104,11 +107,19 @@ export const createInMemoryTenantDomainRepository = (
       const next = { ...existing, ...patch, records: expected === undefined ? mergeDomainRecords(existing.records, records) : existing.records, verified: true };
       events.push({ ...event, tenantId, domain: existing.domain, kind: 'domain_verified', detail: null, at: patch.verifiedAt });
       rows[index] = next;
+      if (surfaces !== undefined) {
+        const planned = assignmentsAfterVerification(tenantId, surfaces.store.get(tenantId) ?? [], rows, id);
+        writeFakeAssignments(surfaces.store, surfaces.events, tenantId, planned, { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt });
+      }
       return next;
     },
-    remove: async (tenantId, id) => {
+    remove: async (tenantId, id, change) => {
       const index = rows.findIndex((row) => row.tenantId === tenantId && row.id === id);
       if (index === -1) return false;
+      if (surfaces !== undefined) {
+        const planned = assignmentsAfterRemoval(tenantId, surfaces.store.get(tenantId) ?? [], rows, id);
+        writeFakeAssignments(surfaces.store, surfaces.events, tenantId, planned, change ?? { id: `removal-${id}`, actorUserId: null, at: new Date(0).toISOString() });
+      }
       rows.splice(index, 1);
       return true;
     },

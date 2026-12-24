@@ -15,7 +15,7 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 252 captures in Shadcn, including the contact
+The catalogue currently covers 254 captures in Shadcn, including the contact
 detail screen and KSeF invoice preview at desktop and mobile widths. Shadcn is
 the maintained base theme described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
@@ -157,12 +157,19 @@ that bar, and repeated runs left its outlined previous-lesson button one pixel
 apart. The differences were seen only in the mobile captures, so the repaint runs
 below 900 px. The telemetry overview story repaints its whole container for the
 same reason, because repeated runs left its alert icons and rounded card corners
-in one of two antialias states. Each repaint
+in one of two antialias states. The desktop storefront settings capture
+repaints the sticky panel sidebar after its final scroll: the sidebar kept a
+raster from before the scroll, so its menu labels landed in one of several
+states for the same geometry. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.
+The redirect edit capture waits until the dialog's course and lesson selects show
+a value and its anchor select shows the lesson heading option; the dialog opens
+before the course, module and lesson queries resolve, and a capture that fired
+earlier recorded empty selects and the raw stored anchor.
 The email integration story preserves the initial font-loading sequence used
 by its recorded tab-underline measurement through `preloadFonts: false`.
 The Meta settings capture fires a window resize and waits until the autosized

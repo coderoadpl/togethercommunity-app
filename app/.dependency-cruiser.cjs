@@ -8,9 +8,9 @@ const coreServerTestExternal = 'node_modules/vitest(/|$)';
 const adapterDbExternal = 'node_modules/(@neondatabase/serverless|drizzle-orm|pg)(/|$)';
 const adapterDbTestExternal =
   'node_modules/(@neondatabase/serverless|better-auth|drizzle-orm|pg|vitest)(/|$)';
-const adapterAuthExternal = 'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|pg|zod)(/|$)';
+const adapterAuthExternal = 'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|jose|pg|zod)(/|$)';
 const adapterAuthTestExternal =
-  'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|pg|vitest|zod)(/|$)';
+  'node_modules/(@better-auth/passkey|better-auth|drizzle-orm|jose|pg|vitest|zod)(/|$)';
 const adapterEmailExternal = 'node_modules/(@aws-sdk/client-ses|@aws-sdk/client-sns|parse5|nodemailer)(/|$)';
 const adapterEmailTestExternal = 'node_modules/(@aws-sdk/client-ses|@aws-sdk/client-sns|parse5|nodemailer|vitest)(/|$)';
 const adapterCryptoExternal = 'node_modules/zod(/|$)';
@@ -38,7 +38,7 @@ const appCliTestExternal = 'node_modules/vitest(/|$)';
 const appServerExternal =
   'node_modules/(@hono/node-server|@opentelemetry/(api|exporter-trace-otlp-http|resources|sdk-trace-base|sdk-trace-node|semantic-conventions)|@vercel/functions|hono|vitest|zod)(/|$)';
 const webExternal =
-  'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
+  'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@stripe/(react-stripe-js|stripe-js)|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
 const cliExternal = 'node_modules/(commander|zod)(/|$)';
 const scriptsExternal =
   'node_modules/(drizzle-orm|otplib|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';

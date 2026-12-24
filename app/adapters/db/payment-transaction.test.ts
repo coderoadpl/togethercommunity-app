@@ -47,12 +47,15 @@ const expectedChain = JSON.stringify([
   },
 ]);
 
-it.each(['payment', 'enrollment'] as const)('takes the tenant erasure lock before the %s operation', async (kind) => {
+it.each([
+  { kind: 'payment', locks: 2 },
+  { kind: 'enrollment', locks: 1 },
+] as const)('takes the tenant locks before the $kind operation', async ({ kind, locks }) => {
   const { db, port, tx } = setup();
   const transaction = kind === 'payment' ? port : createEnrollmentTransactionPort(db);
   const execute = vi.spyOn(tx, 'execute').mockResolvedValue({ command: 'SELECT', rowCount: 1, oid: 0, rows: [], fields: [] });
   const operation = vi.fn(async () => {
-    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledTimes(locks);
     return ok(undefined);
   });
   expect(await transaction.run(operation, 'workspace-a')).toEqual(ok(undefined));

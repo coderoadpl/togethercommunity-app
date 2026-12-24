@@ -12,12 +12,58 @@ export type SurfaceKey = z.infer<typeof surfaceKeySchema>;
 export type SurfaceRole = z.infer<typeof surfaceRoleSchema>;
 export type SurfaceHostClass = z.infer<typeof surfaceHostClassSchema>;
 
+const surfaceOriginSchema = z.string().url();
+
+export const publicSurfaceMapSchema = z.object({
+  surfaces: z.array(surfaceKeySchema),
+  origins: z.object({
+    studio: surfaceOriginSchema.optional(),
+    member: surfaceOriginSchema,
+    storefront: surfaceOriginSchema,
+    checkout: surfaceOriginSchema,
+  }).strict(),
+}).strict();
+
+export type PublicSurfaceMap = z.infer<typeof publicSurfaceMapSchema>;
+
 export const surfaceAssignmentSchema = z.object({
   role: surfaceRoleSchema,
   domainId: z.string().min(1),
 }).strict();
 
 export type SurfaceAssignment = z.infer<typeof surfaceAssignmentSchema>;
+
+export const surfaceAssignmentEventSchema = z.object({
+  id: z.string().min(1),
+  sequence: z.number().int().positive(),
+  tenantId: z.string().min(1),
+  role: surfaceRoleSchema,
+  previousDomainId: z.string().nullable(),
+  newDomainId: z.string().nullable(),
+  actorUserId: z.string().nullable(),
+  at: z.string().datetime(),
+}).strict();
+
+export type SurfaceAssignmentEvent = z.infer<typeof surfaceAssignmentEventSchema>;
+
+export const surfaceAssignmentSetInputSchema = z.object({
+  role: surfaceRoleSchema,
+  domain: z.string().trim().min(1).max(253),
+}).strict();
+
+export const surfaceAssignmentClearInputSchema = z.object({
+  role: surfaceRoleSchema,
+}).strict();
+
+export type SurfaceAssignmentSetInput = z.infer<typeof surfaceAssignmentSetInputSchema>;
+export type SurfaceAssignmentClearInput = z.infer<typeof surfaceAssignmentClearInputSchema>;
+
+export const surfaceAssignmentsViewSchema = z.object({
+  assignments: z.array(z.object({ role: surfaceRoleSchema, domain: z.string().nullable() }).strict()),
+  origins: z.array(z.object({ surface: surfaceKeySchema, origin: z.string().url() }).strict()),
+}).strict();
+
+export type SurfaceAssignmentsView = z.infer<typeof surfaceAssignmentsViewSchema>;
 
 export const surfaceClass = (surface: SurfaceKey): SurfaceHostClass =>
   surface === 'studio' || surface === 'member' ? 'account' : 'public';
@@ -48,4 +94,55 @@ export const validateSurfaceAssignments = (
     overrideClasses.set(assignment.domainId, hostClass);
   }
   return ok(undefined);
+};
+
+type CanonicalCandidate = Pick<TenantDomain, 'domain' | 'kind' | 'verified' | 'verifiedAt' | 'createdAt'>;
+
+const utf8Encoder = new TextEncoder();
+
+const compareUtf8 = (left: string, right: string): number => {
+  const leftBytes = utf8Encoder.encode(left);
+  const rightBytes = utf8Encoder.encode(right);
+  const length = Math.min(leftBytes.length, rightBytes.length);
+  for (let index = 0; index < length; index += 1) {
+    const difference = (leftBytes[index] ?? 0) - (rightBytes[index] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return leftBytes.length - rightBytes.length;
+};
+
+export const canonicalTenantDomain = <T extends CanonicalCandidate>(domains: readonly T[]): T | null =>
+  domains.filter((domain) => domain.kind === 'custom' && domain.verified)
+    .toSorted((left, right) =>
+      new Date(left.verifiedAt ?? left.createdAt).getTime() - new Date(right.verifiedAt ?? right.createdAt).getTime()
+      || compareUtf8(left.domain, right.domain))[0] ?? null;
+
+type PolicyDomain = Pick<TenantDomain, 'id' | 'tenantId'> & CanonicalCandidate;
+
+export const assignmentsAfterVerification = (
+  tenantId: string,
+  assignments: readonly SurfaceAssignment[],
+  domains: readonly PolicyDomain[],
+  verifiedDomainId: string,
+): SurfaceAssignment[] => {
+  const verified = domains.filter((domain) => domain.tenantId === tenantId && domain.kind === 'custom' && domain.verified);
+  const first = verified.length === 1 && verified[0]?.id === verifiedDomainId;
+  return first && !assignments.some((assignment) => assignment.role === 'main')
+    ? [...assignments, { role: 'main', domainId: verifiedDomainId }]
+    : [...assignments];
+};
+
+export const assignmentsAfterRemoval = (
+  tenantId: string,
+  assignments: readonly SurfaceAssignment[],
+  domains: readonly PolicyDomain[],
+  removedDomainId: string,
+): SurfaceAssignment[] => {
+  const kept = assignments.filter((assignment) => assignment.domainId !== removedDomainId);
+  const heldMain = assignments.some((assignment) => assignment.role === 'main' && assignment.domainId === removedDomainId);
+  if (!heldMain) return kept;
+  const overrideHosts = new Set(kept.map((assignment) => assignment.domainId));
+  const next = canonicalTenantDomain(domains.filter((domain) =>
+    domain.tenantId === tenantId && domain.id !== removedDomainId && !overrideHosts.has(domain.id)));
+  return next === null ? kept : [...kept, { role: 'main', domainId: next.id }];
 };

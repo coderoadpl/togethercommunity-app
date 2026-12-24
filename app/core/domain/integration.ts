@@ -18,6 +18,12 @@ export const stripeModeFromKey = (restrictedKey: string): StripeMode | null => {
   return null;
 };
 
+export const stripePublishableKeyMode = (publishableKey: string): StripeMode | null => {
+  if (/^pk_test_[A-Za-z0-9_]+$/u.test(publishableKey)) return 'test';
+  if (/^pk_live_[A-Za-z0-9_]+$/u.test(publishableKey)) return 'live';
+  return null;
+};
+
 // A stored key may carry no recognisable prefix, so only a positively
 // identified opposite mode counts as a conflict when the key is read back.
 export const stripeKeyModeConflicts = (restrictedKey: string, mode: StripeMode): boolean => {
@@ -28,6 +34,7 @@ export const stripeKeyModeConflicts = (restrictedKey: string, mode: StripeMode):
 export const configureStripeInputSchema = z.object({
   mode: stripeModeSchema.default('live'),
   restrictedKey: z.string().trim().min(1),
+  publishableKey: z.string().trim().min(1).max(255).optional(),
 });
 
 export type ConfigureStripeInput = z.input<typeof configureStripeInputSchema>;
@@ -56,7 +63,7 @@ export const stripeProbePermissionsInputSchema = z.object({ mode: stripeModeSche
 export type StripeProbePermissionsInput = z.infer<typeof stripeProbePermissionsInputSchema>;
 
 const stripePermissionCheckSchema = z.object({
-  resource: z.enum(['Webhook Endpoints', 'Subscriptions', 'Coupons', 'Promotion Codes', 'Checkout Sessions', 'Charges and Refunds']),
+  resource: z.enum(['Webhook Endpoints', 'Subscriptions', 'Coupons', 'Promotion Codes', 'Checkout Sessions', 'Charges and Refunds', 'Invoices']),
   permission: z.enum(['write', 'read']),
   status: z.enum(['ok', 'missing', 'error']),
   reason: z.enum(['coupon-probe-failed']).optional(),

@@ -133,14 +133,15 @@ dialog open and shows the refusal inline rather than as a toast, so the owner ca
 correct the confirmation and retry without reopening the dialog.
 
 `SIGN_IN_CLIENT_HOSTS` is a comma-separated list of exact `workspace-id=host`
-pairs, for example `workspace-id=callback.example.test`. Use workspace IDs,
-not slugs, and lowercase ASCII DNS hosts without schemes, ports, or paths.
-Malformed entries prevent startup. An empty or unset setting blocks creating a
-sign-in client and rotating its secret. Removing a pair blocks rotation for that
-client; verified direct owners can still list and disable clients. Allowing a
-pair permits management only: no client can be activated by this setting.
-Approve pairs before adding them: a successful creation reserves its host
-permanently, even after disable or workspace deletion.
+pairs used for registration, secret rotation, activation and OIDC. If the ID
+is `tenant-example` and the slug is `example`, configure only
+`tenant-example=callback.example.test`. Use lowercase ASCII DNS hosts without
+schemes, ports, or paths. Malformed entries prevent startup. Removing the pair
+blocks rotation and suspends OIDC use without a database change. Verified direct
+owners can still list and retire clients. Adding a pair does not verify control,
+approve a client, or enable the [OIDC provider](oidc-provider.md), which is
+disabled by default. Approve pairs before adding them: a successful creation
+reserves its host permanently, even after retirement or workspace deletion.
 
 ## Migration journal
 
@@ -602,12 +603,17 @@ pnpm run smoke:remote
 
 The command checks the health/database/SHA attestation, the public offer API
 using the tenant header, and the public web page. It does not mutate deployed
-data. The `prod-smoke` workflow invokes `smoke:remote` on manual `workflow_dispatch`
-(the supported Kubernetes path, passing the full 40-character `expected_sha`)
-and also listens to `deployment_status` if an external delivery step publishes
-a GitHub `Production` deployment status. Deployment-status runs use the
-deployment SHA; manual dispatch permits an empty expected SHA, which skips the
-match and is not sufficient promotion evidence. The workflow may
+data. With `PROD_SMOKE_DELIVERY` unset or `hosting`, `prod-smoke` keeps successful
+GitHub `Production` deployment statuses and manual `workflow_dispatch` as its
+triggers; scheduled ticks skip both jobs before credentials. Hosting dispatch
+still permits an empty expected SHA, which skips the match and is not promotion
+evidence. With `PROD_SMOKE_DELIVERY=cluster`, provider events skip and ten-minute
+polling measures verified served commits until a current pass marker exists.
+Manual cluster dispatch requires the full lower-case `expected_sha`; use `main`
+and the canonical tenant origin for a production measurement. Neither publishing
+a release nor approving a rollback starts smoke or deploys anything. See
+[trigger semantics and limits](observability.md#post-deploy-remote-smoke).
+The workflow may
 reseed the demo tenant before the probe when its operator-secret and host
 checks pass, so the workflow as a whole is not read-only.
 

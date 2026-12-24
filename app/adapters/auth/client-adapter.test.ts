@@ -101,6 +101,33 @@ describe('browser password change', () => {
   });
 });
 
+describe('browser password confirmation', () => {
+  const redirectTarget = 'https://elsewhere.example/collect';
+
+  const serveRepeatingRedirect = () => {
+    const requests: { url: string; body: unknown }[] = [];
+    const fetch = async (input: URL | string, init?: RequestInit): Promise<Response> => {
+      requests.push({ url: String(input), body: init?.body });
+      if (String(input) === redirectTarget) return Response.json({ status: true });
+      if (init?.redirect === 'error') throw new TypeError('Failed to fetch');
+      return fetch(redirectTarget, init);
+    };
+    vi.stubGlobal('fetch', vi.fn(fetch));
+    return requests;
+  };
+
+  it('refuses a redirect instead of repeating the password at its target', async () => {
+    const requests = serveRepeatingRedirect();
+    const auth = createBetterAuthClientAdapter('https://api.example');
+
+    expect(await auth.verifyPassword('password-for-test')).toEqual({
+      ok: false,
+      error: { code: 'internal', message: expect.stringContaining('Network error verifying password') },
+    });
+    expect(requests).toEqual([{ url: 'https://api.example/api/auth/verify-password', body: JSON.stringify({ password: 'password-for-test' }) }]);
+  });
+});
+
 describe('browser rate limit', () => {
   it('carries the server retry delay of a rate-limited sign-in', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
@@ -712,11 +739,13 @@ describe('authenticated passkey recording', () => {
   it('forwards the supplied session and normalizes the provider response', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify([
       { id: 'studio-passkey', name: null, createdAt: '2026-07-01T12:00:00Z' },
+      { id: 'former-domain-passkey', name: 'Course site', createdAt: '2026-05-01T12:00:00Z', usable: false },
     ]), { headers: { 'content-type': 'application/json' } }));
     vi.stubGlobal('fetch', fetch);
     const auth = createBetterAuthClientAdapter('https://studio.example', { Authorization: 'Bearer studio-session' });
     expect(await auth.listPasskeys()).toEqual({ ok: true, value: [
-      { id: 'studio-passkey', name: '', createdAt: '2026-07-01T12:00:00.000Z' },
+      { id: 'studio-passkey', name: '', createdAt: '2026-07-01T12:00:00.000Z', usable: true },
+      { id: 'former-domain-passkey', name: 'Course site', createdAt: '2026-05-01T12:00:00.000Z', usable: false },
     ] });
     const [url, init] = fetch.mock.calls[0] ?? [];
     expect(String(url)).toBe('https://studio.example/api/auth/passkey/list-user-passkeys');

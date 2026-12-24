@@ -5,6 +5,8 @@ import { consumerSalesSummaryQuery, consumerSalesExportQuery } from '#core/clien
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import { correctOrderDeliveryMutation, correctOrderPersonalizationMutation, orderVerificationQuery, issueOrderLineMutation, ordersInvalidates, orderVerificationInvalidates, packingListQuery, shipOrderMutation } from '#core/client/index.js';
 import { furgonetkaActions } from '#core/client/furgonetka.js';
+import { signInClientActions } from '#core/client/sign-in-client-actions.js';
+import type { SignInClientApi } from '#core/client/sign-in-clients.js';
 
 import { configureShipxMutation, createShipxShipmentMutation, discardShipxAttemptMutation, downloadShipxLabelMutation, refreshedShipxShipmentQuery, shipmentTrackingHistoryQuery, shipxSettingsInvalidates, shipxSettingsQuery, shipxShipmentInvalidates, shipxShipmentQuery, shipxWebhookMutation } from '#core/client/index.js';
 import { salesLinkActions } from '#core/client/index.js';
@@ -54,12 +56,14 @@ import {
   coursesQuery,
   createApiClient,
   type ApiClient,
+  type ApiClientOptions,
   type AuthClientPort,
   createApiKeyMutation,
   createCourseMutation,
   archiveCourseMutation,
   restoreCourseMutation,
   createCheckoutSessionMutation,
+  retireInlineCheckoutMutation,
   createCartCheckoutSessionMutation,
   changePasswordMutation,
   createCouponMutation,
@@ -117,6 +121,8 @@ import {
   sendSupportMessageMutation,
   resetPlatformDataMutation,
   setMemberBannedMutation,
+  changeMemberEmailMutation,
+  transferMemberAccessMutation,
   startImpersonationMutation,
   stopImpersonationMutation,
   tenantAuditEventsQuery,
@@ -176,6 +182,7 @@ import {
   startMarketingSesIdentityMutation,
   testMarketingSesSimulatorMutation,
   meInvalidates,
+  publicPaymentConfigInvalidates,
   meQuery,
   updateMyProfileMutation,
   uploadAvatarMutation,
@@ -241,10 +248,13 @@ import {
   publicCourseStructureQuery,
   publicNavigationQuery,
   publicOfferQuery,
+  publicSurfacesQuery,
   publicPaymentConfigQuery,
   publicCheckoutSessionStatusQuery,
   publicParcelLockerQuery,
   stripeTestSessionMutation,
+  checkoutTestTokenMintMutation,
+  checkoutTestTokenRedeemMutation,
   removeStripeTestModeMutation,
   publicSpaceEventQuery,
   publicSpaceEventsQuery,
@@ -256,6 +266,8 @@ import {
   ordersQuery,
   orderQuery,
   orderRefundPreviewQuery,
+  orderVatDecisionQuery,
+  ossThresholdCounterQuery,
   createOrderRefundMutation,
   shipOrderAnywayMutation,
   issueInvoiceMutation,
@@ -297,6 +309,7 @@ import {
   promptGoogleOneTapMutation,
   signInWithPasskeyMutation,
   signOutMutation,
+  verifyPasswordMutation,
   signUpMutation,
   simulatePurchaseMutation,
   setTenantSecretMutation,
@@ -388,15 +401,30 @@ const traceparent = (): string | undefined => {
 };
 
 /** Same-origin: the SPA is always served from the tenant's own domain. */
-const apiClient = createApiClient({ baseUrl: '', traceparent });
+const apiClientOptions: ApiClientOptions = { baseUrl: '', traceparent };
+const apiClient = createApiClient(apiClientOptions);
 const authClient = createBetterAuthClientAdapter('');
+
+const loadOnce = <T>(load: () => Promise<T>) => {
+  let loaded: Promise<T> | undefined;
+  return () => (loaded ??= load().catch((error: unknown) => {
+    loaded = undefined;
+    throw error;
+  }));
+};
+
+const loadSignInClientApi = loadOnce(async () => (await import('#core/client/sign-in-clients.js')).createSignInClientApi(apiClientOptions));
 
 /**
  * The one binding site. Core/client action factories are bound to their
  * transport (ApiClient, AuthClientPort) exactly once here; features import
  * these ready actions and never see a client, a port or an adapter.
  */
-export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClientPort, 'listPasskeys'> = authClient) => ({
+export const bindActions = (
+  apiClient: ApiClient,
+  authOverrides: Pick<AuthClientPort, 'listPasskeys'> = authClient,
+  signInClientApi: () => Promise<SignInClientApi> = loadSignInClientApi,
+) => ({
   metaCapi: metaCapiActions(apiClient),
   salesLinks: salesLinkActions(apiClient),
   surveys: surveyActions(apiClient),
@@ -409,6 +437,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   health: healthQuery(apiClient),
   me: meQuery(apiClient),
   meInvalidates,
+  publicPaymentConfigInvalidates,
   updateMyProfile: updateMyProfileMutation(apiClient),
   uploadAvatar: uploadAvatarMutation(apiClient),
   removeAvatar: removeAvatarMutation(apiClient),
@@ -417,6 +446,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   checkoutOffer: (productRef: string) => publicOfferQuery(apiClient, productRef),
   publicOfferInvalidates,
   publicNavigation: publicNavigationQuery(apiClient),
+  publicSurfaces: publicSurfacesQuery(apiClient),
   publicCourseStructure: (courseId: string) => publicCourseStructureQuery(apiClient, courseId),
   publicSpaceFeed: (input: SpaceFeedGetInput) => publicSpaceFeedQuery(apiClient, input),
   publicSpaceFeedPages: (spaceId: string) => publicSpaceFeedPagesQuery(apiClient, spaceId),
@@ -427,8 +457,11 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   publicCheckoutSessionStatus: (sessionId: string, locale?: Language) => publicCheckoutSessionStatusQuery(apiClient, sessionId, locale),
   publicParcelLocker: (code: string) => publicParcelLockerQuery(apiClient, code),
   stripeTestSession: stripeTestSessionMutation(apiClient),
+  checkoutTestTokenMint: checkoutTestTokenMintMutation(apiClient),
+  checkoutTestTokenRedeem: checkoutTestTokenRedeemMutation(apiClient),
   removeStripeTestMode: removeStripeTestModeMutation(apiClient),
   createCheckoutSession: createCheckoutSessionMutation(apiClient),
+  retireInlineCheckout: retireInlineCheckoutMutation(apiClient),
   validateCouponForCheckout: validateCouponForCheckoutMutation(apiClient),
   lookupCheckoutBilling: lookupCheckoutBillingMutation(apiClient),
   lookupOrderBilling: lookupOrderBillingMutation(apiClient),
@@ -492,6 +525,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   orderVerificationInvalidates,
   order: (id: string) => orderQuery(apiClient, id),
   orderRefundPreview: (id: string) => orderRefundPreviewQuery(apiClient, id),
+  orderVatDecision: (id: string) => orderVatDecisionQuery(apiClient, id),
+  ossThresholdCounter: ossThresholdCounterQuery(apiClient),
   createOrderRefund: createOrderRefundMutation(apiClient),
   shipOrderAnyway: shipOrderAnywayMutation(apiClient),
   issueInvoice: issueInvoiceMutation(apiClient),
@@ -544,6 +579,8 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   memberLearningSummaryInvalidates,
   membersInvalidates,
   setMemberBanned: setMemberBannedMutation(apiClient),
+  changeMemberEmail: changeMemberEmailMutation(apiClient),
+  transferMemberAccess: transferMemberAccessMutation(apiClient),
   startImpersonation: startImpersonationMutation(apiClient),
   stopImpersonation: stopImpersonationMutation(apiClient),
   tenantAuditEvents: (input: TenantAuditEventsQueryInput) =>
@@ -647,6 +684,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   changePassword: changePasswordMutation(authClient),
   devMagicLink: (email: string) => devMagicLinkQuery(apiClient, email),
   signOut: signOutMutation(authClient),
+  verifyPassword: verifyPasswordMutation(authClient),
   registerPasskey: registerPasskeyMutation(authClient),
   passkeys: passkeysQuery({ ...authClient, ...authOverrides }),
   passkeysInvalidates,
@@ -772,6 +810,7 @@ export const bindActions = (apiClient: ApiClient, authOverrides: Pick<AuthClient
   probeTelemetry: probeTelemetryMutation(apiClient),
   disconnectTelemetry: disconnectTelemetryMutation(apiClient),
   marketingInvalidates,
+  signInClients: signInClientActions(apiClient, signInClientApi),
 });
 
 export const actions = bindActions(apiClient);

@@ -572,7 +572,7 @@ describe('checkout state kept across neighbouring edits', () => {
     await tickEngraving();
     await fillInvoice();
     const email = screen.getByLabelText(en.checkout.emailLabel);
-    await userEvent.type(email, 'buyer@example.org');
+    fireEvent.change(email, { target: { value: 'buyer@example.org' } });
     await userEvent.click(within(screen.getByTestId('terms-consent')).getByRole('checkbox'));
 
     const everythingKept = async () => {

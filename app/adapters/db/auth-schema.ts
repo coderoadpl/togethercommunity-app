@@ -100,6 +100,7 @@ export const passkey = pgTable(
     transports: text("transports"),
     createdAt: timestamp("created_at"),
     aaguid: text("aaguid"),
+    rpId: text("rp_id"),
   },
   (table) => [
     index("passkey_userId_idx").on(table.userId),

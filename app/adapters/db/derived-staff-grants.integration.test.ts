@@ -39,6 +39,7 @@ import {
   createTenantRepository,
   createTenantTeamRepository,
 } from './repositories.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   organizationMembers,
   organizations,
@@ -252,12 +253,12 @@ describe('derived workspace roles', () => {
       team: createTenantTeamRepository(database.db),
       authPort,
       tenants: createTenantRepository(database.db),
-      tenantDomains: createTenantDomainRepository(database.db),
       ids,
       clock,
-      appBaseUrl: 'https://example.com',
-      baseDomain: 'example.com',
-      singleTenantMode: false,
+      surfaceOrigins: {
+        appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false,
+        tenantDomains: createTenantDomainRepository(database.db), surfaceAssignments: createSurfaceAssignmentRepository(database.db),
+      },
     });
 
     const workspaceDeps = () => ({ organizationWorkspaces: createOrganizationWorkspaceRepository(database.db), ids, clock });

@@ -38,15 +38,20 @@ Production is promoted through a pull request from `staging` to `main`.
    `main` is not production delivery evidence.
    See the [release contract](kubernetes.md#release-workflows).
 
-7. Once `/api/health` reports the promoted commit, dispatch `prod-smoke` with
-   the full 40-character commit and confirm it passes:
+7. Once `/api/health` reports the promoted commit, confirm a measuring
+   `prod-smoke` job passes for it. With `PROD_SMOKE_DELIVERY=cluster`, ten-minute
+   polling measures verified served commits until a current pass marker exists;
+   a green skipped tick is not smoke evidence. Manual dispatch repeats a passed
+   commit in the active delivery mode. Use `main`, the canonical tenant origin
+   and the full 40-character commit:
 
    ```bash
    gh workflow run prod-smoke.yml --ref main -f expected_sha=<commit>
    ```
 
    A merge alone does not dispatch the signed release or update the cluster
-   manifest digest.
+   manifest digest. Release publication and rollback approval do not start smoke.
+   See [trigger semantics and limits](observability.md#post-deploy-remote-smoke).
    If the merge has no CI push run, follow
    [the recovery below](#recovery-the-merge-commit-is-on-main-but-nothing-ran).
    Then clear the freeze:

@@ -51,6 +51,8 @@ order after erasure.
   orders' attribution also removes the click identifier from which fbc is built.
   The order locks serialize erasure with dispatch; after erasure commits no
   queued conversion can send. New grants and dispatch also reject deleted members;
+- deletes the linked auth user's OAuth authorization requests, authorization
+  codes, access tokens, grants, and per-workspace subject identifiers in the current workspace;
 - deletes all tenant-scoped `download_copies` for the member;
 - deletes all tenant-scoped `survey_responses` linked to the member;
 - deletes pending `tenant_admin_invitations` for the member's auth user in the
@@ -165,6 +167,15 @@ the `reason` inside a `member_events.payload` and `post_reports.note` keep
 their original values.
 Pseudonymization changes the member projection and reporter display, but it
 does not minimize these event and report fields.
+Team activity entries keep the erased member's id as subject or related
+member, and the activity log then labels it as removed; the e-mail change and
+access transfer entries store no address of the affected members, so nothing
+about them needs rewriting. Erasure does not rewrite team activity entries:
+when the erased member is also a staff member who changed an address or
+transferred access, the entries keep the account id and e-mail address
+recorded for them as the actor. A grant moved by an access transfer keeps the id of the member it
+was first transferred away from after either member is erased, so a later
+refund of that member's order still revokes it.
 
 Within the tenant, erasure sets `redacted_at` only where it is null. It
 marks sends attributed to the erased member or a contact erased in that

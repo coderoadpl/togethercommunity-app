@@ -14,6 +14,7 @@ export interface PasskeyInfo {
   id: string;
   name: string;
   createdAt: string;
+  usable: boolean;
 }
 
 /** @public */
@@ -57,6 +58,7 @@ export interface AuthClientPort {
     newPassword: string;
     revokeOtherSessions: boolean;
   }): Promise<WriteResult<void>>;
+  verifyPassword(password: string): Promise<WriteResult<void>>;
   signOut(): Promise<WriteResult<void>>;
   registerPasskey(input: { name: string; password: string }): Promise<WriteResult<void>>;
   listPasskeys(): Promise<ReadResult<PasskeyInfo[]>>;

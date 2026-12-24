@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { userEvent, within } from 'storybook/test';
+import { fireEvent, userEvent, within } from 'storybook/test';
 import fixture from '../fixtures/panel-order-detail.json';
 import { fixtureKey } from '../fixture-key.js';
 import { withPage } from '../page-decorators.js';
@@ -119,7 +119,7 @@ const meta = {
         ...fixture.calls,
         'consumerSalesSummary:[{"from":"2026-06-01","to":"2026-06-30"}]': { ok: true, value: {
           from: '2026-06-01', to: '2026-06-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [],
-          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [],
+          totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], crossBorderOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
         } },
         'listProducts:[]': { ok: true, value: { products: [] } },
         'listCouponOptions:[]': { ok: true, value: { coupons: [] } },
@@ -165,6 +165,45 @@ export const FilterPopoverOpen: Story = {
     await userEvent.click(await within(document.body).findByRole('menuitem', { name: 'Filter' }));
   },
 };
+export const ConsumerSalesDialogOpen: Story = {
+  name: 'Uninvoiced consumer sales',
+  parameters: {
+    locale: 'en',
+    fixture: {
+      ...meta.parameters.fixture,
+      calls: {
+        ...meta.parameters.fixture.calls,
+        'consumerSalesSummary:[{"from":"2026-06-01","to":"2026-06-30"}]': { ok: true, value: {
+          from: '2026-06-01', to: '2026-06-30', generatedAt: '2026-07-01T12:00:00.000Z', timezone: 'Europe/Warsaw', currency: 'PLN',
+          rates: [{ rate: 5, orderCount: 1, lineCount: 1, netCents: 10000, vatCents: 500, grossCents: 10500, orderIds: ['order-demo-bundle'] }, { rate: 23, orderCount: 1, lineCount: 1, netCents: -1000, vatCents: -230, grossCents: -1230, orderIds: ['order-demo-refund'] }],
+          totals: { orderCount: 2, lineCount: 2, netCents: 9000, vatCents: 270, grossCents: 9270 }, orderIds: ['order-demo-bundle', 'order-demo-refund'], orders: [],
+          details: [
+            { orderId: 'order-demo-bundle', paidDate: '2026-06-10', paidDateSource: 'paidAt', refundDate: null, product: 'Printed workbook', quantity: 1, rate: 5, netCents: 10000, vatCents: 500, grossCents: 10500, currency: 'PLN', kind: 'sale' },
+            { orderId: 'order-demo-refund', paidDate: '2026-05-10', paidDateSource: 'createdAt', refundDate: '2026-06-12', product: 'Refund', quantity: 1, rate: 23, netCents: -1000, vatCents: -230, grossCents: -1230, currency: 'PLN', kind: 'refund' },
+          ],
+          refundsNeedingManualAllocation: { count: 1, grossCents: 2500, rows: [{ orderId: 'order-demo-manual', refundDate: '2026-06-15', refundedGrossCents: 2500, rates: [5, 23] }] },
+          foreignOrders: [{ orderId: 'order-demo-euro', paidDate: '2026-06-16', paidDateSource: 'paidAt', currency: 'EUR', grossCents: 3500, reasons: ['foreign_currency'] }],
+          crossBorderOrders: [{ orderId: 'order-demo-abroad', paidDate: '2026-06-17', paidDateSource: 'paidAt', status: 'paid', currency: 'EUR', grossCents: 4200 }],
+          refundsToReconcile: [{ orderId: 'order-demo-provider-refund', paidDate: '2026-06-18', paidDateSource: 'paidAt', status: 'partially_refunded', currency: 'PLN', paidGrossCents: 20000, recordedRefundCents: 2000, unrecordedRefundCents: null, reason: 'provider_refunds_unverified' }],
+          ordersNeedingManualHandling: [{ orderId: 'order-demo-short-paid', paidDate: '2026-06-20', paidDateSource: 'paidAt', paidGrossCents: 1000, lineGrossCents: 1500, refundedInPeriodCents: 0, reason: 'line_total_differs_from_payment' }],
+        } },
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    await ready(canvasElement);
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Export' }));
+    await userEvent.click(await within(document.body).findByRole('menuitem', { name: 'Consumer sales without invoice (WEW)' }));
+    const page = within(document.body);
+    await userEvent.click(await page.findByRole('combobox', { name: 'Period preset' }));
+    await userEvent.click(await page.findByRole('option', { name: 'Custom range' }));
+    await fireEvent.change(page.getByLabelText('from'), { target: { value: '2026-06-01' } });
+    await fireEvent.change(page.getByLabelText('to'), { target: { value: '2026-06-30' } });
+    await userEvent.click(page.getByRole('button', { name: 'Load range' }));
+    await page.findByRole('table', { name: 'Total' });
+  },
+};
+
 export const ActiveFilterChips: Story = {
   name: 'Active filter chips',
   parameters: { locale: 'en', fixture: { ...meta.parameters.fixture, route: '/panel/sales?invoiceRequested=yes&status=paid' } },

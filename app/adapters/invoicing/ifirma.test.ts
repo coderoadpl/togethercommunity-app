@@ -92,6 +92,11 @@ describe('ifirmaAuthenticationHeader', () => {
 });
 
 describe('ifirmaInvoicePayload', () => {
+  it('dates the sale of an order paid after it was created by its payment time', () => {
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt: '2026-08-03T09:00:00.000Z' } }, '2026-08-03'))
+      .toMatchObject({ DataSprzedazy: '2026-08-03' });
+  });
+
   it('maps the fiscal buyer and coupon-discounted ledger amount', () => {
     expect(ifirmaInvoicePayload(input, '2026-07-27')).toMatchObject({
       Zaplacono: 79,

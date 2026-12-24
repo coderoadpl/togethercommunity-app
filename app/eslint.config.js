@@ -96,9 +96,21 @@ const HTTP_IMPORT_BANS = ['axios', 'ky', 'got'].map((name) => ({ name, message: 
 const CLIENT_CONSTRUCTION_BANS = [
   {
     name: '#core/client/index.js',
-    importNames: ['createApiClient'],
+    importNames: ['createApiClient', 'request'],
     message:
-      'createApiClient is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/http.js',
+    importNames: ['createApiClient', 'request'],
+    message:
+      'createApiClient and request are bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
+  },
+  {
+    name: '#core/client/sign-in-clients.js',
+    importNames: ['createSignInClientApi'],
+    message:
+      'createSignInClientApi is bound once in apps/web/src/api.ts: import bound actions from api.ts, never construct a client.',
   },
   {
     name: '#adapters/auth/client-adapter.js',
@@ -143,6 +155,7 @@ const ISLAND_CORE_PORTABILITY_PATTERN = {
   message:
     'Island cores are portable and DOM-free: inject web dependencies outside core instead of using parent-relative imports.',
 };
+const AUTH_ADAPTER_EXTERNALS = ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'jose', 'node:crypto', 'pg', 'zod'];
 
 /**
  * Layer boundaries (PRD §3.2). `boundaries/element-types` denies everything by
@@ -278,7 +291,8 @@ export default tseslint.config(
         { type: 'web-fixture', pattern: ['apps/web/src/stories/fixture-client.ts', 'apps/web/src/stories/fixture-key.ts'], mode: 'full' },
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
-        { type: 'web-main', pattern: 'apps/web/src/main.tsx', mode: 'full' },
+        { type: 'web-main-test', pattern: 'apps/web/src/app-router.test.tsx', mode: 'full' },
+        { type: 'web-main', pattern: ['apps/web/src/main.tsx', 'apps/web/src/app-router.tsx'], mode: 'full' },
         { type: 'web-api', pattern: 'apps/web/src/api.ts', mode: 'full' },
         { type: 'web-routes', pattern: 'apps/web/src/routes/**', mode: 'full' },
         {
@@ -314,6 +328,7 @@ export default tseslint.config(
         },
         { type: 'web-preferences', pattern: 'apps/web/src/EmailLanguageSwitcher*', mode: 'full' },
         { type: 'web-branding', pattern: 'apps/web/src/branding*', mode: 'full' },
+        { type: 'web-host-surfaces', pattern: 'apps/web/src/host-surfaces*', mode: 'full' },
         { type: 'app-web', pattern: 'apps/web/**', mode: 'full' },
         { type: 'app-cli', pattern: 'apps/cli/**', mode: 'full' },
         { type: 'config', pattern: '*.config.ts', mode: 'full' },
@@ -340,7 +355,7 @@ export default tseslint.config(
           default: 'disallow',
           message: '${file.type} is not allowed to import ${dependency.type} (see PRD §3.2)',
           rules: [
-            { from: ['web-page-decorator'], allow: ['core-contract', 'web-routes', 'visual-support', 'web-fixture', 'web-theme', 'web-i18n', 'web-ui', 'web-notifications', 'web-branding', 'web-features'] },
+            { from: ['web-page-decorator'], allow: ['core-contract', 'web-routes', 'visual-support', 'web-fixture', 'web-theme', 'web-i18n', 'web-ui', 'web-notifications', 'web-branding', 'web-host-surfaces', 'web-features'] },
             { from: ['visual-support'], allow: ['visual-support', 'core-client', 'core-contract'] },
             { from: ['web-fixture'], allow: ['visual-support', 'web-fixture', 'core-client', 'core-contract'] },
             { from: ['web-fixture-api'], allow: ['web-api', 'web-fixture'] },
@@ -451,6 +466,7 @@ export default tseslint.config(
                 'web-notifications',
                 'web-preferences',
                 'web-branding',
+                'web-host-surfaces',
                 'app-web',
                 'core-domain',
                 'core-contract',
@@ -489,11 +505,20 @@ export default tseslint.config(
                 'web-notifications',
                 'web-preferences',
                 'web-branding',
+                'web-host-surfaces',
                 'web-test',
                 'core-domain',
                 'core-contract',
                 'core-client',
               ],
+            },
+            {
+              from: ['web-main-test'],
+              allow: ['web-main', 'web-host-surfaces', 'web-i18n', 'web-theme', 'web-test', 'core-domain'],
+            },
+            {
+              from: ['web-host-surfaces'],
+              allow: ['web-host-surfaces', 'web-api', 'web-test', 'core-domain', 'core-contract', 'core-client'],
             },
             {
               from: ['web-notifications'],
@@ -599,7 +624,7 @@ export default tseslint.config(
             },
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'zod'],
+              allow: AUTH_ADAPTER_EXTERNALS,
             },
             {
               from: ['adapter-crypto'],
@@ -794,6 +819,14 @@ export default tseslint.config(
               ],
             },
             {
+              from: ['web-main-test'],
+              allow: ['@tanstack/react-router', '@testing-library/react', 'vitest'],
+            },
+            {
+              from: ['web-host-surfaces'],
+              allow: ['@tanstack/react-query', '@testing-library/react', 'msw', 'react', 'vitest'],
+            },
+            {
               from: ['web-branding'],
               allow: [
                 '@mui/material',
@@ -865,7 +898,33 @@ export default tseslint.config(
     },
   },
   {
+    files: ['adapters/auth/host-control-dns.ts'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-auth'], allow: [...AUTH_ADAPTER_EXTERNALS, 'node:dns'] }],
+        },
+      ],
+    },
+  },
+  {
     files: ['adapters/auth/**/*.test.{ts,tsx}'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [{ from: ['adapter-auth'], allow: [...AUTH_ADAPTER_EXTERNALS, 'vitest'] }],
+        },
+      ],
+    },
+  },
+  {
+    files: ['adapters/auth/create-auth.ts'],
     rules: {
       'boundaries/external': [
         'error',
@@ -875,7 +934,7 @@ export default tseslint.config(
           rules: [
             {
               from: ['adapter-auth'],
-              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:crypto', 'pg', 'vitest', 'zod'],
+              allow: ['@better-auth/passkey', 'better-auth', 'drizzle-orm', 'node:async_hooks', 'node:crypto', 'pg', 'zod'],
             },
           ],
         },
@@ -1167,6 +1226,24 @@ export default tseslint.config(
         ...QUERY_HOOK_BANS,
         NEW_QUERY_CLIENT_BAN,
         QUERY_KEY_BAN,
+      ],
+    },
+  },
+  {
+    files: ['apps/web/src/features/checkout/InlineStripePayment.tsx'],
+    rules: {
+      'boundaries/external': [
+        'error',
+        {
+          default: 'disallow',
+          message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
+          rules: [
+            {
+              from: ['web-features'],
+              allow: ['@mui/material', '@stripe/react-stripe-js', '@stripe/stripe-js', 'react'],
+            },
+          ],
+        },
       ],
     },
   },

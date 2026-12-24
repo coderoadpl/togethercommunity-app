@@ -25,6 +25,7 @@ import {
 } from '#core/domain/index.js';
 
 import { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
@@ -42,7 +43,8 @@ import type {
   StorageProvider,
   TenantSecretResolver,
 } from '../ports.js';
-import { canonicalTenantDomain, customDomainOrigin, tenantOriginUrl, tenantUrl, type TenantUrlDeps } from '../tenant-url.js';
+import { invalidateSurfaceOrigins, type SurfaceOriginDeps } from '../surface-origin.js';
+import { customDomainOrigin, tenantOriginUrl, tenantUrl, type TenantUrlDeps } from '../tenant-url.js';
 import { resolveStorageConfiguration } from './storage-assets.js';
 
 export interface TenantRoutingDeps {
@@ -64,6 +66,7 @@ export interface TenantDomainDeps extends TenantRoutingDeps {
   ids: IdGenerator;
   storage: StorageProvider;
   secretResolver: TenantSecretResolver;
+  surfaceOrigins: SurfaceOriginDeps;
   logger?: { warn(message: string): void } | undefined;
   resubscribeSesWebhookAfterDomainRemoval?: ((
     tenantId: string,
@@ -467,6 +470,7 @@ export const addTenantDomain = async (
 };
 
 const afterDomainVerified = async (row: TenantDomain, deps: TenantDomainDeps): Promise<void> => {
+  invalidateSurfaceOrigins(row.tenantId, deps.surfaceOrigins);
   await notifyOwners(deps, {
     tenantId: row.tenantId,
     domainId: row.id,
@@ -674,6 +678,7 @@ const detachAndRemove = async (
   domains: TenantDomainRepository,
   deps: TenantDomainDeps,
   row: TenantDomain,
+  actorUserId: string,
   onDetached: () => void,
 ): Promise<Result<DomainRemoval, AppError>> => {
   if ((await domains.findAnyByDomain(row.domain))?.id !== row.id) return ok('no-longer-connected');
@@ -684,14 +689,17 @@ const detachAndRemove = async (
     if (!removed.ok) return removed;
     if (deps.provisioner.provider === 'vercel') onDetached();
   }
-  return ok(await domains.remove(row.tenantId, row.id) ? 'removed' : 'no-longer-connected');
+  const removed = await domains.remove(row.tenantId, row.id, {
+    id: deps.ids.nextId(), actorUserId, at: deps.clock.nowIso(),
+  });
+  return ok(removed ? 'removed' : 'no-longer-connected');
 };
 
-const removeUnderHostLock = async (deps: TenantDomainDeps, row: TenantDomain) => {
+const removeUnderHostLock = async (deps: TenantDomainDeps, row: TenantDomain, actorUserId: string) => {
   let detached = false;
   try {
     return await withHostLockForAttachment(
-      deps, row.domain, (domains) => detachAndRemove(domains, deps, row, () => { detached = true; }),
+      deps, row.domain, (domains) => detachAndRemove(domains, deps, row, actorUserId, () => { detached = true; }),
     );
   } catch (cause) {
     if (detached) {
@@ -718,9 +726,10 @@ export const removeTenantDomain = async (
   if (!tenant.ok) return tenant;
   const row = await findCustomDomain(tenant.value, input.domain, deps);
   if (row === null) return err(notFound(DOMAIN_NOT_CONNECTED));
-  const removal = await removeUnderHostLock(deps, row);
+  const removal = await removeUnderHostLock(deps, row, ctx.identity.userId);
   if (removal === null) return err(appError('conflict', DOMAIN_BUSY));
   if (!removal.value.ok) return removal.value;
+  invalidateSurfaceOrigins(tenant.value, deps.surfaceOrigins);
   if (removal.value.value === 'no-longer-connected') return err(notFound(DOMAIN_NOT_CONNECTED));
   const attachmentLeft = leavesAttachment(row, deps);
   if (attachmentLeft) warnAttachmentLeft(deps, row);

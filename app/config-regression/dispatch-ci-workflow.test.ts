@@ -1,7 +1,8 @@
+import type * as ChildProcess from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import { z } from 'zod';
 
@@ -11,6 +12,12 @@ import {
   readWorkflowSources,
   ungatedCheckViolations,
 } from '../scripts/rulesets-required-checks.js';
+
+const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof ChildProcess>(),
+  spawnSync: spawn,
+}));
 
 const stepSchema = z.object({
   name: z.string().optional(),
@@ -162,6 +169,81 @@ describe('dispatch-ci workflow binding', () => {
       'fail-fast': false,
       matrix: { include: `\${{ fromJSON(${planOutput(`matrix-${entry.id}`)}) }}` },
     });
+  });
+
+  it('builds and checks the backup image with bounded read-only CI access', () => {
+    const backup = job('backup-image');
+    expect(Object.keys(backup).sort()).toEqual(['needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'defaults', 'steps'].sort());
+    expect(backup['runs-on']).toBe('ubuntu-24.04');
+    expect(backup['timeout-minutes']).toBe(45);
+    expect(backup.permissions).toEqual({ contents: 'read' });
+    expect(backup.defaults?.run['working-directory']).toBe('app');
+    expect(backup.steps.map((step) => step.uses?.split('@')[0] ?? step.run)).toEqual([
+      'actions/checkout', 'pnpm/action-setup', 'actions/setup-node', 'docker/setup-buildx-action',
+      'pnpm install --frozen-lockfile', 'pnpm run backup:image:check',
+    ]);
+    expect(backup.steps[0]?.with?.['persist-credentials']).toBe(false);
+    expect(backup.steps[1]?.with).toEqual({ package_json_file: 'app/package.json' });
+    expect(backup.steps[2]?.with).toEqual({ 'node-version': 24, cache: 'pnpm', 'cache-dependency-path': 'app/pnpm-lock.yaml' });
+    for (const step of backup.steps) {
+      expect(step['timeout-minutes']).toBeGreaterThan(0);
+      expect(step['timeout-minutes']).toBeLessThanOrEqual(30);
+      expect(step.if).toBeUndefined();
+      expect(step['continue-on-error']).toBeUndefined();
+      if (step.uses !== undefined) expect(step.uses).toMatch(pinned);
+    }
+    expect(JSON.stringify(backup)).not.toContain('secrets.');
+    expect(packageJson.scripts['backup:image:check']).toBe('tsx scripts/backup-image-ci.ts');
+    expect(manifest.jobs.find((entry) => entry.id === 'backup-image')).toEqual({
+      id: 'backup-image', mode: 'required', matrix: null,
+      runOn: { events: ['pull_request', 'push'], branches: ['staging', 'main'] },
+    });
+  });
+
+  it('validates the release backup Dockerfile, build context and platform with the same buildx setup', async () => {
+    const release = workflowSchema.parse(parse(readFileSync(join(workflowsDir, 'release-production.yml'), 'utf8')));
+    const publish = release.jobs['publish'];
+    const releaseBuilds = (publish?.steps.find((step) => step.name === 'Publish and sign by digest')?.run ?? '')
+      .replace(/\\\r?\n\s*/gu, ' ').split('\n').map((line) => line.trim())
+      .filter((line) => line.startsWith('docker buildx build ') && line.includes('"$BACKUP_IMAGE:$tag"'));
+    expect(releaseBuilds).toHaveLength(1);
+    const releaseArgs = (releaseBuilds[0] ?? '').split(/\s+/u);
+    const option = (args: string[], name: string) => {
+      const index = args.indexOf(name);
+      const value = index < 0 ? undefined : args[index + 1];
+      if (value === undefined) throw new Error(`Missing build option: ${name}`);
+      return value;
+    };
+    const buildx = (steps: z.infer<typeof stepSchema>[]) => steps.find((step) => step.uses?.startsWith('docker/setup-buildx-action@'));
+    const validationBuildx = buildx(job('backup-image').steps);
+    const releaseBuildx = buildx(publish?.steps ?? []);
+    expect(validationBuildx?.uses).toBeDefined();
+    expect(validationBuildx?.uses).toBe(releaseBuildx?.uses);
+    expect(validationBuildx?.with?.['version']).toBe(releaseBuildx?.with?.['version']);
+    expect(ciText).toContain(`${validationBuildx?.uses ?? ''} # v4.4.1`);
+
+    const calls: string[][] = [];
+    spawn.mockImplementation((_command: string, args: string[]) => {
+      calls.push(args);
+      return { status: args.includes('--load') ? 1 : 0, stdout: '', stderr: 'synthetic build stop' };
+    });
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const exitCode = process.exitCode;
+    try {
+      await import('../scripts/backup-image-ci.js');
+      expect(process.exitCode).toBe(1);
+      const builds = calls.filter((args) => args[0] === 'buildx' && args[1] === 'build');
+      expect(builds).toHaveLength(1);
+      const validationArgs = builds[0] ?? [];
+      const repo = join(workflowsDir, '..', '..');
+      expect(relative(repo, option(validationArgs, '--file'))).toBe(option(releaseArgs, '--file'));
+      expect(relative(repo, validationArgs.at(-1) ?? '')).toBe(releaseArgs.at(-1));
+      expect(option(validationArgs, '--platform')).toBe(option(releaseArgs, '--platform'));
+    } finally {
+      process.exitCode = exitCode;
+      write.mockRestore();
+      spawn.mockReset();
+    }
   });
 
   it('marks a job advisory in the manifest exactly when ci.yml lets it continue on error', () => {

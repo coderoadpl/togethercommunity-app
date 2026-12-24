@@ -11,7 +11,7 @@ import {
 } from './tenant-redirect.js';
 
 const spaRoutePaths = (): string[] => {
-  const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'main.tsx'), 'utf8');
+  const source = readFileSync(join(process.cwd(), 'apps', 'web', 'src', 'app-router.tsx'), 'utf8');
   const literals = [...source.matchAll(/path: '([^']+)'/g)].map(([, path]) => path ?? '');
   return [...literals, ...Object.values(MEMBER_ROUTE_PATHS), EMAIL_CHANGE_CONFIRM_PATH].filter((path) => path.startsWith('/'));
 };
@@ -53,6 +53,13 @@ describe('isReservedRedirectPath', () => {
     expect(isReservedRedirectPath('/My/courses/course-js')).toBe(true);
     expect(isReservedRedirectPath('/paneller')).toBe(false);
     expect(isReservedRedirectPath('/course/javascript')).toBe(false);
+  });
+
+  it.each(['shop', 'p', 'cart'])('reserves %s as a whole root, including normalised descendants', (root) => {
+    for (const path of [`/${root}`, `/${root}/`, `/${root}/old-product`, `/${root.toUpperCase()}//old-product/?ref=x#part`]) {
+      expect(isReservedRedirectPath(path)).toBe(true);
+    }
+    expect(isReservedRedirectPath(`/${root}-archive`)).toBe(false);
   });
 
   it('reserves every top-level path the single-page app routes itself', () => {

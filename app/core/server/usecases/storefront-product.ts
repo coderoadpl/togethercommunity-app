@@ -1,4 +1,4 @@
-import { err, internal, notFound, ok, type AppError, type ProductImage, type Result, type Tenant } from '#core/domain/index.js';
+import { err, internal, isStandalonePurchasable, notFound, ok, type AppError, type ProductImage, type Result, type Tenant } from '#core/domain/index.js';
 import {
   storefrontDeliverySourceSchema,
   storefrontGallery,
@@ -7,6 +7,7 @@ import {
   type StorefrontProduct,
 } from '#core/domain/storefront-product.js';
 
+import type { ProductRepository } from '../ports.js';
 import { plainTextFromHtml, sanitizeCommunityHtml } from '../post-content.js';
 import { getPublicOffer } from './public-offer.js';
 import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
@@ -19,12 +20,12 @@ const offerOf = (tenant: Tenant, productRef: string, deps: StorefrontCatalogueDe
 export const getStorefrontGallery = async (
   tenant: Tenant,
   productId: string,
-  deps: StorefrontCatalogueDeps,
-): Promise<Result<ProductImage[], AppError>> => {
-  const offer = await offerOf(tenant, productId, deps);
-  if (!offer.ok) return offer;
-  const product = offer.value.products.find((candidate) => candidate.id === productId);
-  return ok(product === undefined ? [] : storefrontGallery(product));
+  deps: { products: Pick<ProductRepository, 'findById'> },
+): Promise<ProductImage[]> => {
+  const product = await deps.products.findById(tenant.id, productId);
+  return product !== null && isStandalonePurchasable(product)
+    ? storefrontGallery({ coverUrl: product.coverUrl, images: product.images ?? [] })
+    : [];
 };
 
 export const getStorefrontProduct = async (

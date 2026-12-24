@@ -230,7 +230,9 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   stored origin before it reads or stores anything. It does this at most once, marked
   by `#cart-origin` in the address. If the browser is then still at another origin,
   because a proxy sent it back, no cart is offered there: the page says that the cart
-  does not work at this address and names "Buy now".
+  does not work at this address and names "Buy now". The page of a product that cannot go
+  in the cart, for example a sold-out one, has no place for cart messages and says nothing
+  about it; the message appears once the buyer chooses a variant that can.
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<return address>`. The server
   builds both addresses from the origins of the workspace. The checkout link carries an
@@ -254,26 +256,30 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   marker, or with an id other than the marker, the cart stays, and if it holds products
   the page asks a buyer who has already paid to remove them. `status=pending` keeps the
   cart and asks the buyer not to pay again. Any other return, a cancelled payment
-  included, keeps it. Every visit to `/cart` removes the marker, so a buyer who opens the
-  cart again during the checkout returns to a cart that is kept, unless they follow the
-  link of that checkout once more after that visit. Opening the checkout from the
-  browser's context menu, or with a long press on a phone, stores no marker, so its paid
-  return keeps the cart too, unless the same link was also followed with a click and the
-  marker still holds its id.
+  included, keeps it. Every visit to `/cart` on the host that keeps the cart removes the
+  marker, so a buyer who opens that cart again during the checkout returns to a cart that
+  is kept, unless they follow the link of that checkout once more after that visit.
+  Opening the checkout from the browser's context menu, or with a long press on a phone,
+  stores no marker, so its paid return keeps the cart too, unless the same link was also
+  followed with a click and the marker still holds its id.
 - **One link opened twice.** Two openings of the same link, for example two middle clicks
   on one page, share its id. Unless the cart was opened or another checkout link was
   followed in between, the first paid return of either empties the cart, also while the
   other checkout is still open. A changed quantity renders a new link on the same open
-  page, so following that one counts as another link. The first return removes the marker
-  in every case. The later return finds no marker, or that of another link followed since,
-  and keeps whatever the cart holds by then, unless the same link was followed again
-  after the first return.
+  page, so following that one counts as another link. When the first return is answered by
+  the host that keeps the cart, it removes the marker, also when it keeps the cart. The
+  later return then finds no marker, or that of another link followed since, and keeps
+  whatever the cart holds by then, unless the same link was followed again after the first
+  return. A return answered by another host leaves this marker and this cart as they are.
 - **When the Storefront moves during the checkout.** The return address is stored with
   the checkout, and its origin is checked again when the paid page reads the session
-  status, against the origins accepted at that moment. The cases below are about an order
-  with an amount to pay. The paid page of an order with a zero amount never shows "Back to
-  shop" (see [Free checkout](shop-integration.md#free-checkout)), so that checkout
-  empties no cart.
+  status, against the origins accepted at that moment. The cases below are about a paid
+  order with an amount to pay. The confirmation page of an order with a zero amount never
+  offers the return link to the cart (see
+  [Free checkout](shop-integration.md#free-checkout)), so that checkout empties no cart.
+  When the page finds an order cancelled because a product sold out, also one with a zero
+  amount, its "Back to shop" opens the workspace home without `status=paid`, which empties
+  no cart either.
   - The old origin is still accepted, for example because it is listed or is the Checkout
     origin: the paid page shows "Back to shop". While the old host is still a domain of
     the workspace, its `/cart` redirects to the Storefront. When the host that answers is

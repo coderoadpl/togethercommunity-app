@@ -907,14 +907,15 @@ share it, and unless the cart was opened or another checkout link was followed i
 between, the first paid return of either empties the cart, also while the other
 checkout is still open. The script records the id of the followed link in a second
 local storage value, in place of an earlier one, compares it with `handoff` and
-removes it on every visit to `/cart`. A link with `status=paid` alone, or with an
-id other than the stored one, keeps the cart, but like every visit it removes the
-stored id, so the paid return of a checkout that is open at that moment then keeps
-the cart too, unless the link of that checkout is followed again after that
-visit. The id grants no access. The server keeps it as part of the return
-address stored with the checkout and decides nothing from it. The origin of that
-stored address is checked again when the paid page reads the session status: once
-the workspace no longer accepts it, the buyer gets no return link.
+removes it on every visit to `/cart` on the host that keeps the cart. A link with
+`status=paid` alone, or with an id other than the stored one, keeps the cart, but
+like every such visit it removes the stored id, so the paid return of a checkout
+that is open at that moment then keeps the cart too, unless the link of that
+checkout is followed again after that visit. The id grants no access. The server
+keeps it as part of the return address stored with the checkout and decides
+nothing from it. The origin of that stored address is checked again when the paid
+page reads the session status: once the workspace no longer accepts it, the buyer
+gets no return link.
 A match proves only that this checkout link was followed in this browser, not
 that a checkout opened from it was paid. The
 product identifiers and quantities of a cart are therefore part of request

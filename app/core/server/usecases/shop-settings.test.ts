@@ -77,16 +77,6 @@ const harness = (initial: TenantSettings = stored) => {
         throw new Error('not used');
       },
     },
-    spaces: {
-      list: async () => [],
-      findById: async () => null,
-      findBySlug: async () => null,
-      create: async () => undefined,
-      update: async () => null,
-      setArchived: async () => null,
-      delete: async () => false,
-      stats: async () => new Map(),
-    },
     products: { bumpContentVersion: async () => undefined },
     personalisationMaxBytes: 1024,
   };

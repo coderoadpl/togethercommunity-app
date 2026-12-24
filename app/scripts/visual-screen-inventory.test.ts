@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '../apps/web/src/i18n/en.js';
 import { componentScreenNames, componentScreens, releaseOfferDetailsToggle, retapDisclosureOnPhone, type FocusProbe } from './storybook-component-screens.js';
@@ -339,5 +339,35 @@ describe('sales link offer capture', () => {
     const offerCaptures = componentScreens.filter((spec) => spec.name.startsWith('sales-link-offer-'));
     expect(offerCaptures.map((spec) => spec.name)).toEqual(['sales-link-offer-light-desktop', 'sales-link-offer-light-mobile', 'sales-link-offer-dark-desktop', 'sales-link-offer-dark-mobile']);
     for (const spec of offerCaptures) expect(spec.settled).toBe(releaseOfferDetailsToggle);
+  });
+});
+
+describe('storefront capture', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const storefrontCaptures = componentScreens.filter((spec) => spec.name.startsWith('storefront-'));
+  const settleStorefront = async (spec: ScreenSpec) => {
+    const page = { ...recordingPage().page, frameLocator: () => ({ locator: () => ({ evaluate: (run: () => Promise<void>) => run() }) }) };
+    if (spec.settled === undefined || !isCapturePage(page)) throw new Error(`${spec.name} has no settled hook the recording page can run`);
+    await spec.settled(page);
+  };
+
+  it('covers every capture that shows the stored cover', () => {
+    expect(storefrontCaptures.map((spec) => spec.name)).toEqual(expect.arrayContaining([
+      'storefront-product-light-desktop', 'storefront-product-dark-mobile',
+      'storefront-product-sold-out-light-mobile', 'storefront-product-sold-out-polish-dark-desktop',
+      'storefront-catalogue-products-light-desktop', 'storefront-catalogue-products-dark-mobile',
+    ]));
+  });
+
+  it.each(storefrontCaptures.map((spec) => [spec.name, spec] as const))('decodes every picture of %s from a copy that arrived whole', async (_name, spec) => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, index) => index);
+    const decoded: string[] = [];
+    const picture = (src: string) => ({ src, loading: 'lazy', async decode() { decoded.push(this.src); } });
+    vi.stubGlobal('document', { fonts: { ready: Promise.resolve() }, images: [picture('http://studio.localhost/cover.webp'), picture('http://studio.localhost/front.svg')] });
+    vi.stubGlobal('fetch', async (address: string) => new Response(bytes, { headers: { 'content-type': address.endsWith('.svg') ? 'image/svg+xml' : 'image/webp' } }));
+    await settleStorefront(spec);
+    const content = Buffer.from(bytes).toString('base64');
+    expect(decoded.toSorted()).toEqual([`data:image/svg+xml;base64,${content}`, `data:image/webp;base64,${content}`]);
   });
 });

@@ -22,8 +22,7 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import { checkStorefrontExternalOrigin, type StorefrontExternalOriginCheckDeps } from '../checkout-return-origins.js';
 import type { OrderVatDecisionRepository } from '../cross-border-ports.js';
-import type { Clock, CouponRepository, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
-import type { SurfaceAssignmentRepository } from '../surface-assignment-ports.js';
+import type { Clock, CouponRepository, LockedWorkspaceReader, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
@@ -45,22 +44,17 @@ export interface TenantSettingsWriteDeps extends StorefrontExternalOriginCheckDe
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   spaces: Pick<SpaceRepository, 'findById'>;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
-  surfaceAssignments?: Pick<SurfaceAssignmentRepository, 'listByTenant'> | undefined;
   crossBorder?: { decisions: Pick<OrderVatDecisionRepository, 'firstDestinationChoiceSaleDate'> } | undefined;
   clock?: Clock | undefined;
 }
 
 const storefrontModeRefusal = async (
-  tenantId: string,
   current: TenantSettings,
   patch: TenantSettingsPatch,
-  surfaceAssignments: TenantSettingsWriteDeps['surfaceAssignments'],
+  locked: LockedWorkspaceReader,
 ): Promise<AppError | null> => {
   if (patch.storefront?.mode !== 'external' || current.storefront?.mode === 'external') return null;
-  if (surfaceAssignments === undefined) {
-    return validation('The storefront mode cannot be changed to external here because the storefront assignment cannot be checked');
-  }
-  const assignments = await surfaceAssignments.listByTenant(tenantId);
+  const assignments = await locked.listSurfaceAssignments();
   return assignments.some((assignment) => assignment.role === 'storefront')
     ? validation(SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront)
     : null;
@@ -211,7 +205,7 @@ export const updateTenantSettings = async (
     if (!bindings.ok) return bindings;
     verifiedBindings = bindings.value;
   }
-  const changed = await deps.tenants.changeSettings(tenant.value, async (current) => {
+  const changed = await deps.tenants.changeSettings(tenant.value, async (current, locked) => {
     if (shippingRates !== undefined) {
       if (lacksCouponRead(ctx) && introducesUnlockingCoupon(shippingRates, current.shippingRates)) return err(couponReadRequired());
       const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
@@ -229,7 +223,7 @@ export const updateTenantSettings = async (
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
-    const storefrontRefusal = await storefrontModeRefusal(tenant.value, current, patch, deps.surfaceAssignments);
+    const storefrontRefusal = await storefrontModeRefusal(current, patch, locked);
     if (storefrontRefusal !== null) return err(storefrontRefusal);
     const merged: TenantSettings = { ...current, ...patch };
     if (merged.invoiceVatMode === null) {

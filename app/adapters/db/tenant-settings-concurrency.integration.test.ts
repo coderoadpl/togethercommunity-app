@@ -104,9 +104,9 @@ const pausedBetweenReadAndWrite = (
     await gate.pause();
     return settings;
   },
-  changeSettings: async (tenantId, change) => repository.changeSettings(tenantId, async (current) => {
+  changeSettings: async (tenantId, change) => repository.changeSettings(tenantId, async (current, locked) => {
     await gate.pause();
-    return change(current);
+    return change(current, locked);
   }),
 });
 
@@ -190,21 +190,46 @@ beforeEach(async () => {
 });
 
 describe('concurrent storefront mode and storefront assignment', () => {
-  it('refuses an assignment that waits while the workspace switches to an external storefront', async () => {
-    const at = '2026-11-01T09:00:00.000Z';
-    const surfaceAssignments = createSurfaceAssignmentRepository(database.db);
+  const at = '2026-11-01T09:00:00.000Z';
+  const assignment = { id: 'assign-shop', actorUserId: null, at };
+
+  beforeEach(async () => {
     await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
       id: 'd-shop', tenantId: TENANT, domain: 'shop.example.net', verified: true, providerVerified: true, verifiedAt: at, createdAt: at,
     }));
+  });
+
+  it('refuses an assignment that waits while the workspace switches to an external storefront', async () => {
+    const surfaceAssignments = createSurfaceAssignmentRepository(database.db);
 
     const { second, results } = await interleave(
-      (repository) => updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, { ...depsFor(repository), surfaceAssignments }),
-      () => surfaceAssignments.assign(TENANT, 'storefront', 'd-shop', { id: 'assign-shop', actorUserId: null, at }),
+      (repository) => updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(repository)),
+      () => surfaceAssignments.assign(TENANT, 'storefront', 'd-shop', assignment),
     );
 
     expect(second).toBe('blocked');
     expect(results).toMatchObject([{ ok: true }, { ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.externalStorefront } }]);
     expect(await surfaceAssignments.listByTenant(TENANT)).toEqual([]);
+  });
+
+  it('refuses a switch to an external storefront that waits behind an uncommitted storefront assignment', async () => {
+    const surfaceAssignments = createSurfaceAssignmentRepository(database.db);
+    const gate = createGate();
+    const assigned = database.db.transaction(async (tx) => {
+      const result = await createSurfaceAssignmentRepository(tx).assign(TENANT, 'storefront', 'd-shop', assignment);
+      await gate.pause();
+      return result;
+    });
+    await gate.reached;
+    const switched = updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, depsFor(createTenantRepository(database.db)));
+    const switchedState = await settledOrBlocked(switched);
+    gate.release();
+
+    expect(switchedState).toBe('blocked');
+    expect(await assigned).toMatchObject({ ok: true });
+    expect(await switched).toMatchObject({ ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+    expect((await storedSettings()).storefront).toMatchObject({ mode: 'builtin' });
+    expect(await surfaceAssignments.listByTenant(TENANT)).toMatchObject([{ role: 'storefront', domainId: 'd-shop' }]);
   });
 });
 

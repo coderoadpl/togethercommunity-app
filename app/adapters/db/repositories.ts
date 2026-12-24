@@ -1,4 +1,4 @@
-import { lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
+import { createSurfaceAssignmentRepository, lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
 import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
@@ -5095,7 +5095,7 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current);
+    const changes = await change(current, { listSurfaceAssignments: () => createSurfaceAssignmentRepository(tx).listByTenant(tenantId) });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { closeDb, createDb, type Db } from '#adapters/db/client.js';
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { FURGONETKA_PATHS, FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
@@ -42,14 +43,14 @@ const createBrowserSession = async (tenantId: string, name: string, role: 'owner
   return { token: z.object({ token: z.string().min(1) }).parse(await signin.json()).token, cookie };
 };
 
-const call = (path: string, bearer: string, origin = acmeOrigin, body?: unknown) => app.request(`${origin}${path}`, {
+const call = (path: string, bearer: string, origin = acmeOrigin, body?: unknown, target = app) => target.request(`${origin}${path}`, {
   method: body === undefined ? 'GET' : 'POST',
   headers: { host: new URL(origin).host, origin, authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
-const setStorefront = (storefront: { mode: 'builtin' } | { mode: 'external'; externalOrigin: string }) =>
-  call(API_PATHS.tenantSettingsUpdate, acmeOwner, acmeOrigin, { storefront });
+const setStorefront = (storefront: { mode: 'builtin' } | { mode: 'external'; externalOrigin: string }, target = app) =>
+  call(API_PATHS.tenantSettingsUpdate, acmeOwner, acmeOrigin, { storefront }, target);
 
 const surfaces = async (response: Response) => {
   expect(response.status).toBe(200);
@@ -61,12 +62,23 @@ const surfaces = async (response: Response) => {
 const verified = (id: string, tenantId: string, domain: string, verifiedAt: string) =>
   tenantDomainFixture({ id, tenantId, domain, verified: true, providerVerified: true, verifiedAt, createdAt: verifiedAt });
 
+const depsOver = (db: Db) => createDeps(envSchema.parse({
+  NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
+  APP_BASE_DOMAIN: 'localhost', AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
+}), { db, clock: { nowIso: () => fixedTime } });
+
+const withSingleConnectionApp = async (operation: (singleConnectionApp: typeof app) => Promise<void>): Promise<void> => {
+  const singleConnection = createDb('node-postgres', database.url, { max: 1, connectionTimeoutMillis: 2_000 });
+  try {
+    await operation(buildApp(depsOver(singleConnection)));
+  } finally {
+    await closeDb(singleConnection);
+  }
+};
+
 beforeAll(async () => {
   database = await createTestDatabase('together_surface_routes_it', z.string().url().parse(process.env['DATABASE_URL']));
-  deps = createDeps(envSchema.parse({
-    NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
-    APP_BASE_DOMAIN: 'localhost', AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
-  }), { db: database.db, clock: { nowIso: () => fixedTime } });
+  deps = depsOver(database.db);
   app = buildApp(deps);
   await database.db.insert(tenants).values([
     { id: 'acme', slug: 'acme', name: 'Workspace', createdAt: fixedTime },
@@ -143,6 +155,26 @@ describe('surface assignment routes', () => {
     await surfaces(await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'storefront' }));
     expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' })).status).toBe(200);
     expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('switches to an external storefront with a database pool of one connection', async () => {
+    await withSingleConnectionApp(async (singleConnectionApp) => {
+      expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' }, singleConnectionApp)).status).toBe(200);
+    });
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('refuses the switch for an assigned storefront with a database pool of one connection', async () => {
+    await deps.surfaceAssignments.assign('acme', 'storefront', 'd-shop', { id: 'assign-storefront', actorUserId: null, at: fixedTime });
+    try {
+      await withSingleConnectionApp(async (singleConnectionApp) => {
+        const refused = await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' }, singleConnectionApp);
+        expect(refused.status).toBe(400);
+        expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+      });
+    } finally {
+      await deps.surfaceAssignments.assign('acme', 'storefront', null, { id: 'clear-storefront', actorUserId: null, at: fixedTime });
+    }
   });
 
   it('never lets a member of one workspace read or change another workspace assignments', async () => {

@@ -128,10 +128,12 @@ case.
 
 `external` and a domain assigned to the Storefront [surface](#surfaces) exclude
 each other. Switching the mode to `external` while such an assignment exists is
-a `validation` error (400), and so is assigning a domain to the Storefront while
-the mode is `external`; nothing is written in either case. Clear the assignment
-or switch the mode to `builtin` first. A workspace that already holds both
-keeps working, can edit its external address and can clear the assignment.
+a `validation` error (400), and so is assigning a new or different domain to the
+Storefront while the mode is `external`; nothing is written in either case.
+Clear the assignment or switch the mode to `builtin` first. A workspace that
+already holds both keeps working, can edit its external address, can set the
+Storefront to the domain it already has without a change and can clear the
+assignment.
 
 Implicit return origins: besides the listed `checkoutReturnOrigins`, a checkout
 `returnUrl` or `cancelUrl`, the hosted forms' `?return=` parameter and

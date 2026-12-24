@@ -6,6 +6,17 @@ import type { MarketingContactAudienceDeps } from '../marketing-audience-ports.j
 import type { CampaignRepository } from '../ports.js';
 import { prepareMarketingContactAudience, prepareValidatedMarketingContactAudience } from './marketing-contact-audience.js';
 
+export type CampaignWithRun = Campaign & { runNumber: number };
+
+// The run number is read first, so a run that starts between the two reads makes the later transition fail.
+export const findCampaignWithRun = async (
+  campaigns: Pick<CampaignRepository, 'findById' | 'findRunNumber'>, tenantId: string, campaignId: string,
+): Promise<CampaignWithRun | null> => {
+  const runNumber = await campaigns.findRunNumber(tenantId, campaignId);
+  const campaign = await campaigns.findById(tenantId, campaignId);
+  return runNumber === null || campaign === null ? null : { ...campaign, runNumber };
+};
+
 export const campaignChanged = (): AppError => appError('conflict', 'The campaign changed; retry the operation');
 
 export const setMarketingCampaignAudience = async (ctx: Ctx, input: { campaignId: string; audience: ContactCampaignAudience }, deps: MarketingContactAudienceDeps & { campaigns: CampaignRepository }): Promise<Result<{ campaign: Campaign }, AppError>> => {
@@ -39,7 +50,7 @@ export const scheduleMarketingContactCampaign = async (ctx: Ctx, input: { campai
 export const returnMarketingCampaignToDraft = async (ctx: Ctx, input: { campaignId: string }, deps: { campaigns: CampaignRepository }): Promise<Result<Campaign, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:campaign:write');
   if (!tenant.ok) return tenant;
-  const campaign = await deps.campaigns.findById(tenant.value, input.campaignId);
+  const campaign = await findCampaignWithRun(deps.campaigns, tenant.value, input.campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (campaign.status !== 'scheduled') return err(validation('Only a scheduled campaign can return to draft'));
   const updated = await deps.campaigns.transition(tenant.value, campaign.id, campaign, { status: 'draft', sendAt: null, audienceSnapshotId: null, snapshotMaxContactId: null, cursorContactId: null, snapshotMaxMemberId: null, cursorMemberId: null, toSend: 0, candidateCount: 0, skipped: 0 });

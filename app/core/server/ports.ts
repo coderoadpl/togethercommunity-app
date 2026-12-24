@@ -2918,7 +2918,7 @@ export interface ConsentDefinitionRepository {
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;
 }
 
-export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion'>;
+export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion' | 'consentDefinitionId' | 'audienceFilter'> & { runNumber: number };
 export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Omit<Campaign, 'id' | 'tenantId'>>;
 export type CampaignContentChanges = Partial<Pick<Campaign,
   | 'name' | 'subject' | 'bodyHtml' | 'bodySource' | 'bodyText' | 'replyTo' | 'layoutId' | 'consentDefinitionId'

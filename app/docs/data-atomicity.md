@@ -308,7 +308,11 @@ transaction's level.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
   starts, schedules, pauses, resumes and cancels a campaign and returns it to
   draft, writes only the columns it changes, and only while the status, the
-  send time and the audience version are the ones that were read.
+  send time, the audience version and the run number are the ones that were
+  read. A resume that read a pause of an earlier run therefore does not lift
+  the automatic pause of the next one. Scheduling also needs the product filter
+  and the consent definition that were read, because the recipient snapshot was
+  taken for them; other changes ignore an edit of these two.
   `updateContent` needs a status that allows the edit, and `deleteDraft` a
   draft. No method stores a whole campaign record after its creation. A staff
   change that loses such a race answers `conflict`, and a tick that loses the
@@ -317,6 +321,16 @@ transaction's level.
   of the campaign fails with a serialization error instead and writes nothing.
   Scheduling a contact campaign calls `transition` in its own
   `REPEATABLE READ` transaction and answers that error with `conflict`.
+  Two limits remain. A scheduled campaign that does not use a contact audience
+  can still be edited, and `updateContent` then stores a new product filter or
+  consent definition without taking a new snapshot: the tick reads recipients
+  with the new values, but only up to the last member of the old snapshot, and
+  a campaign whose old snapshot was empty finishes without sending.
+  `CampaignRepository.acquireLease` checks only that no lease is in force, not
+  the status, so a campaign cancelled or paused just after the tick read it as
+  running can be leased for a moment; `advanceCursor` then refuses the first
+  recipient, whose delivery transaction rolls back, and the lease is cleared at
+  the end of the tick.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

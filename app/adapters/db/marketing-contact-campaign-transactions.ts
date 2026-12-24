@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { err, normalizeStoredContactCampaignAudience, notFound, ok, validation, type AppError } from '#core/domain/index.js';
-import { campaignChanged, type MarketingContactCampaignTransaction } from '#core/server/index.js';
+import { campaignChanged, findCampaignWithRun, type MarketingContactCampaignTransaction } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { serializationFailure } from './pg-errors.js';
@@ -18,7 +18,7 @@ export const createMarketingContactCampaignTransaction = (db: Db, deps: Director
       return await db.transaction(async (tx) => {
         await tx.select({ id: campaigns.id }).from(campaigns).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, input.campaignId))).for('update');
         const repo = createCampaignRepository(tx);
-        const campaign = await repo.findById(tenantId, input.campaignId);
+        const campaign = await findCampaignWithRun(repo, tenantId, input.campaignId);
         if (campaign === null) return err(notFound('Campaign was not found'));
         if (campaign.status !== 'draft' || campaign.audienceVersion !== 2 || campaign.audience === null) return err(validation('A contact campaign must be a draft before scheduling'));
         const audience = normalizeStoredContactCampaignAudience(campaign.audience);

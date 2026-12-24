@@ -571,6 +571,10 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
   }
 }
 
+const sameAudienceSource = (campaign: Campaign, read: CampaignReadState): boolean =>
+  campaign.consentDefinitionId === read.consentDefinitionId
+  && JSON.stringify(campaign.audienceFilter) === JSON.stringify(read.audienceFilter);
+
 export class InMemoryCampaignRepository implements CampaignRepository {
   async addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void> {
     const row = this.rows.find((item) => item.tenantId === tenantId && item.id === campaignId);
@@ -617,7 +621,9 @@ export class InMemoryCampaignRepository implements CampaignRepository {
 
   async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
     const campaign = this.stored(tenantId, campaignId, (row) =>
-      row.status === read.status && row.audienceVersion === read.audienceVersion && row.sendAt === read.sendAt);
+      row.status === read.status && row.audienceVersion === read.audienceVersion && row.sendAt === read.sendAt
+      && this.runNumberOf(row.id) === read.runNumber
+      && (changes.status !== 'scheduled' || sameAudienceSource(row, read)));
     if (campaign === undefined) return null;
     if (changes.status === 'running' && campaign.status !== 'running') this.runNumbers.set(campaign.id, this.runNumberOf(campaign.id) + 1);
     return structuredClone(Object.assign(campaign, structuredClone(changes)));

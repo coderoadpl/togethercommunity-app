@@ -42,6 +42,7 @@ import {
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import type {
   AutomationIdempotencyRepository,
+  CampaignReadState,
   CampaignRepository,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
@@ -411,6 +412,11 @@ export const nextRunNumber = sql`${runNumber} + 1`;
 
 const runNumberOnceRunning = sql`case when ${campaigns.status} = 'running' then ${campaigns.runNumber} else ${nextRunNumber} end`;
 
+const sameAudienceSource = (read: CampaignReadState) => and(
+  eq(campaigns.consentDefinitionId, read.consentDefinitionId),
+  read.audienceFilter === null ? isNull(campaigns.audienceFilter) : eq(campaigns.audienceFilter, read.audienceFilter),
+);
+
 const leasedTo = (tenantId: string, campaignId: string, workerId: string) => and(
   eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.lockedBy, workerId),
 );
@@ -449,6 +455,8 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
         eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
         eq(campaigns.status, read.status), eq(campaigns.audienceVersion, read.audienceVersion),
         read.sendAt === null ? isNull(campaigns.sendAt) : eq(campaigns.sendAt, read.sendAt),
+        eq(runNumber, read.runNumber),
+        values.status === 'scheduled' ? sameAudienceSource(read) : undefined,
       )).returning();
       return row === undefined ? null : parseCampaign(row);
     };

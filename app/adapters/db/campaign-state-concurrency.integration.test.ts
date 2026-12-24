@@ -11,7 +11,9 @@ import {
   scheduleCampaign,
   setMarketingCampaignAudience,
   updateMarketingCampaign,
+  type CampaignReadState,
   type CampaignRepository,
+  type CampaignTransitionChanges,
 } from '#core/server/index.js';
 import { InMemoryCampaignRepository } from '#core/server/testing/marketing-fakes.js';
 
@@ -27,6 +29,9 @@ const CAMPAIGN = 'campaign-a';
 const WORKER = 'worker';
 const TOMORROW = '2026-09-10T10:00:00.000Z';
 const EMPTY_AUDIENCE = { version: 2 as const, includeLists: [], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: true };
+
+const PRODUCT_FILTER = { audienceFilter: { productIds: ['product-a'] } };
+const firstRun = { sendAt: null, audienceVersion: 1 as const, consentDefinitionId: 'consent', audienceFilter: null, runNumber: 0 };
 
 const SESSION_DEFAULTS = ['read committed', 'repeatable read'] as const;
 const SERIALIZATION_FAILURE = 'serialization failure';
@@ -62,9 +67,17 @@ const returnToDraft: StaffChange = (deps) => returnMarketingCampaignToDraft(deli
 const changeAudience: StaffChange = (deps) => setMarketingCampaignAudience(
   deliveryCtx(), { campaignId: CAMPAIGN, audience: EMPTY_AUDIENCE }, { ...deps.contactAudienceDeps, campaigns: deps.campaigns },
 );
-const edit: StaffChange = (deps) => updateMarketingCampaign(deliveryCtx(), {
-  campaignId: CAMPAIGN, name: 'Edited', subject: 'Edited', bodyHtml: '<p>Edited</p>', consentDefinitionId: 'consent', productIds: [], layoutId: null,
+const editWith = (productIds: string[]): StaffChange => (deps) => updateMarketingCampaign(deliveryCtx(), {
+  campaignId: CAMPAIGN, name: 'Edited', subject: 'Edited', bodyHtml: '<p>Edited</p>', consentDefinitionId: 'consent', productIds, layoutId: null,
 }, deps);
+const edit = editWith([]);
+const narrowToProduct = editWith(PRODUCT_FILTER.audienceFilter.productIds);
+const pauseAutomatically: StaffChange = async (deps) => {
+  const runNumber = await deps.campaigns.findRunNumber(TENANT, CAMPAIGN);
+  if (runNumber === null) throw new Error('The campaign has no run number');
+  await deps.campaigns.pauseRunning(TENANT, CAMPAIGN, 'Reputation', { runNumber });
+  return { ok: true };
+};
 const inOrder = (...changes: StaffChange[]): StaffChange => async (deps) => {
   for (const change of changes) {
     const result = await change(deps);
@@ -209,7 +222,7 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
     const lockedUntil = '2026-09-09T10:00:50.000Z';
 
     const { waited, outcome } = await overlappedBy(async (deps) => {
-      const read = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 1 as const };
+      const read = { ...firstRun, status: 'scheduled' as const, sendAt: DELIVERY_NOW };
       const started = await deps.campaigns.transition(TENANT, CAMPAIGN, read, { status: 'running', startedAt: DELIVERY_NOW });
       const leased = await deps.campaigns.acquireLease(TENANT, CAMPAIGN, { workerId: 'other-worker', now: DELIVERY_NOW, lockedUntil });
       return { ok: started !== null && leased };
@@ -302,6 +315,11 @@ describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed ch
     ['edit of a scheduled campaign', 'cancellation', edit, cancel, scheduled, { status: 'cancelled', subject: 'News' }],
     ['audience change', 'cancellation', changeAudience, cancel, draft, { status: 'cancelled', audienceVersion: 1 }],
     ['audience change', 'schedule', changeAudience, schedule, draft, { status: 'scheduled', sendAt: TOMORROW, audienceVersion: 1 }],
+    ['resumption', 'automatic pause of the next run', resume, inOrder(resume, pauseAutomatically), paused, { status: 'paused', pausedReason: 'Reputation' }],
+    ['pause', 'start of the next run', pause, inOrder(pause, resume), running, { status: 'running', pausedReason: null }],
+    ['cancellation', 'start of the next run', cancel, inOrder(pause, resume), running, { status: 'running' }],
+    ['cancellation', 'automatic pause of the next run', cancel, inOrder(resume, pauseAutomatically), paused, { status: 'paused', pausedReason: 'Reputation' }],
+    ['schedule', 'edit of the product filter', schedule, narrowToProduct, draft, { status: 'draft', sendAt: null, ...PRODUCT_FILTER, toSend: 0 }],
     ['deletion', 'schedule', remove, schedule, draft, { status: 'scheduled', sendAt: TOMORROW }],
     ['deletion', 'cancellation', remove, cancel, draft, { status: 'cancelled' }],
   ])('refuses the %s that lost to the %s', async (_operation, _change, operation, change, before, after) => {
@@ -322,6 +340,19 @@ describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed ch
     expect(await storedCampaign()).toMatchObject({ status: 'cancelled', sendAt: null, audienceSnapshotId: null });
     expect(waited).toBe(true);
     expect(outcome).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+
+  it('schedules a draft whose text changed after the schedule read it', async () => {
+    await seedRecipients();
+    await seedCampaign(draft);
+
+    const { waited, outcome } = await staffOverlap(schedule, edit);
+
+    expect(await storedCampaign()).toMatchObject(isolation === 'read committed'
+      ? { status: 'scheduled', sendAt: TOMORROW, subject: 'Edited', toSend: 2 }
+      : { status: 'draft', sendAt: null, subject: 'Edited', toSend: 0 });
+    expect(waited).toBe(true);
+    expectAfterWaiting(outcome, { ok: true });
   });
 
   it('keeps a schedule that the edit of the same draft waited for', async () => {
@@ -349,21 +380,60 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     return kind === 'database' ? createCampaignRepository(fixture.db) : new InMemoryCampaignRepository([stored]);
   };
 
+  const changedAfterRead = async (repository: CampaignRepository, change: StaffChange, operation: StaffChange) => {
+    const readStored = repository.findById.bind(repository);
+    const deps = { ...fixture.deps, campaigns: repository };
+    vi.spyOn(repository, 'findById').mockImplementationOnce(async (tenantId, campaignId) => {
+      const read = await readStored(tenantId, campaignId);
+      expect(await change(deps)).toMatchObject({ ok: true });
+      return read;
+    });
+    return operation(deps);
+  };
+
+  it.each<[string, string, StaffChange, StaffChange, Partial<typeof campaigns.$inferInsert>, Partial<Campaign>]>([
+    ['resumption', 'the next run was paused automatically', resume, inOrder(resume, pauseAutomatically), { status: 'paused', pausedReason: 'Paused by staff' }, { status: 'paused', pausedReason: 'Reputation' }],
+    ['pause', 'the next run started', pause, inOrder(pause, resume), { status: 'running' }, { status: 'running', pausedReason: null }],
+    ['cancellation', 'the next run started', cancel, inOrder(pause, resume), { status: 'running' }, { status: 'running' }],
+    ['schedule', 'an edit changed the product filter', schedule, narrowToProduct, { status: 'draft' }, { status: 'draft', sendAt: null, ...PRODUCT_FILTER, toSend: 0 }],
+  ])('refuses a %s when %s after its read', async (_operation, _change, operation, change, before, after) => {
+    await seedRecipients();
+    const repository = await repositoryWith(before);
+
+    expect(await changedAfterRead(repository, change, operation)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject(after);
+  });
+
   it.each([
     ['status', { status: 'cancelled' as const }],
     ['send time', { status: 'scheduled' as const, sendAt: TOMORROW }],
     ['audience version', { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 2 as const }],
   ])('refuses a transition when the %s is not the one that was read', async (_field, stored) => {
     const repository = await repositoryWith(stored);
-    const read = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 1 as const };
+    const read = { ...firstRun, status: 'scheduled' as const, sendAt: DELIVERY_NOW };
 
     expect(await repository.transition(TENANT, CAMPAIGN, read, { status: 'running', startedAt: DELIVERY_NOW })).toBeNull();
     expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, startedAt: null });
   });
 
+  it.each<[string, string, string, Partial<Campaign>, Partial<CampaignReadState>, CampaignTransitionChanges, boolean]>([
+    ['refuses', 'a cancellation', 'of another run', {}, { runNumber: 1 }, { status: 'cancelled' }, false],
+    ['refuses', 'a schedule', 'of another run', {}, { runNumber: 1 }, { status: 'scheduled' }, false],
+    ['refuses', 'a schedule', 'read before a product filter was set', PRODUCT_FILTER, {}, { status: 'scheduled' }, false],
+    ['refuses', 'a schedule', 'read before the product filter was removed', {}, PRODUCT_FILTER, { status: 'scheduled' }, false],
+    ['refuses', 'a schedule', 'read with another consent definition', {}, { consentDefinitionId: 'other-consent' }, { status: 'scheduled' }, false],
+    ['accepts', 'a schedule', 'read with the stored product filter', PRODUCT_FILTER, PRODUCT_FILTER, { status: 'scheduled' }, true],
+    ['accepts', 'a cancellation', 'read before a product filter was set', PRODUCT_FILTER, {}, { status: 'cancelled' }, true],
+  ])('%s %s %s', async (_verb, _operation, _read, stored, read, changes, accepted) => {
+    const repository = await repositoryWith({ status: 'draft', ...stored });
+
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...firstRun, status: 'draft', ...read }, changes) !== null).toBe(accepted);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: accepted ? changes.status : 'draft' });
+  });
+
   it('writes only the named columns of a transition', async () => {
     const repository = await repositoryWith({ status: 'scheduled', sendAt: DELIVERY_NOW, sent: 3 });
-    const read = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 1 as const };
+    const read = { ...firstRun, status: 'scheduled' as const, sendAt: DELIVERY_NOW };
 
     expect(await repository.transition('delivery-b', CAMPAIGN, read, { status: 'cancelled' })).toBeNull();
     expect(await repository.transition(TENANT, CAMPAIGN, read, { status: 'cancelled' }))
@@ -427,14 +497,13 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
 
   it.each(['draft', 'scheduled', 'paused'] as const)('raises the run number once when a %s campaign enters running', async (status) => {
     const repository = await repositoryWith({ status });
-    const read = { sendAt: null, audienceVersion: 1 as const };
 
-    expect(await repository.transition('delivery-b', CAMPAIGN, { ...read, status }, { status: 'running' })).toBeNull();
-    expect(await repository.transition(TENANT, CAMPAIGN, { ...read, status: 'cancelled' }, { status: 'running' })).toBeNull();
+    expect(await repository.transition('delivery-b', CAMPAIGN, { ...firstRun, status }, { status: 'running' })).toBeNull();
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...firstRun, status: 'cancelled' }, { status: 'running' })).toBeNull();
     expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(0);
-    expect(await repository.transition(TENANT, CAMPAIGN, { ...read, status }, { status: 'running' })).toMatchObject({ status: 'running' });
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...firstRun, status }, { status: 'running' })).toMatchObject({ status: 'running' });
     expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(1);
-    expect(await repository.transition(TENANT, CAMPAIGN, { ...read, status: 'running' }, { status: 'running', startedAt: DELIVERY_NOW }))
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...firstRun, status: 'running', runNumber: 1 }, { status: 'running', startedAt: DELIVERY_NOW }))
       .toMatchObject({ startedAt: DELIVERY_NOW });
     expect(await repository.findRunNumber(TENANT, CAMPAIGN)).toBe(1);
   });
@@ -444,13 +513,12 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     const stored = await repository.findById(TENANT, CAMPAIGN);
     if (stored === null) throw new Error('The campaign was not stored');
     const created = { ...stored, id: 'campaign-created-running', status: 'running' as const };
-    const read = { sendAt: null, audienceVersion: 1 as const };
 
     await repository.create(TENANT, created);
     expect(await repository.findRunNumber(TENANT, created.id)).toBe(0);
-    await repository.transition(TENANT, created.id, { ...read, status: 'running' }, { status: 'paused' });
+    await repository.transition(TENANT, created.id, { ...firstRun, status: 'running' }, { status: 'paused' });
     expect(await repository.findRunNumber(TENANT, created.id)).toBe(0);
-    await repository.transition(TENANT, created.id, { ...read, status: 'paused' }, { status: 'running' });
+    await repository.transition(TENANT, created.id, { ...firstRun, status: 'paused' }, { status: 'running' });
     expect(await repository.findRunNumber(TENANT, created.id)).toBe(1);
   });
 
@@ -458,7 +526,7 @@ describe.each(['database', 'in-memory'] as const)('campaign writes of the %s rep
     const repository = await repositoryWith({ status: 'draft' });
 
     expect(await repository.deleteDraft('delivery-b', CAMPAIGN)).toBe(false);
-    expect(await repository.transition(TENANT, CAMPAIGN, { status: 'draft', sendAt: null, audienceVersion: 1 }, { status: 'cancelled' })).not.toBeNull();
+    expect(await repository.transition(TENANT, CAMPAIGN, { ...firstRun, status: 'draft' }, { status: 'cancelled' })).not.toBeNull();
     expect(await repository.deleteDraft(TENANT, CAMPAIGN)).toBe(false);
     expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'cancelled' });
   });

@@ -17,7 +17,8 @@ storefront and every other admitted name to Together. Two people are involved:
 The examples use the workspace `acme`, its main address
 `https://main.example.com` and its shop address `https://shop.example.com`. Run
 the commands from `app/`. The CLI commands need `--api-url` with the main address
-and an owner's session (`login --email <email>`, see [CLI](cli.md)).
+and an owner's session (`login --email <email> --password <password>`, see
+[CLI](cli.md)).
 
 ## What cannot be done yet
 
@@ -86,8 +87,9 @@ prerequisites say what to do with it.
   `tenant surfaces clear storefront` before step 2: with it, the main address
   would send the shop to the external storefront and step 3 could not compare.
   You can assign the address again only after step 2.
-- **Terms and privacy addresses** are set in Settings. Without them the checkout
-  handoff at `/offer/<slug>` answers `503`.
+- **Terms and privacy addresses** are set. Check them in Studio under **Settings →
+  Legal**: the commands below do not print them. Without them the checkout handoff
+  at `/offer/<slug>` answers `503`.
 - **Payment test mode** is configured in **Integrations → Payments → Test mode**
   ([Payments](payments.md#test-mode-for-staff)). The check is
   `stripe test-mode status`. Pick a paid product for the test purchases: a coupon
@@ -117,29 +119,45 @@ From `tenant settings` you need the lines `checkout return origins:` and
 
 Each server process keeps the surface addresses for up to 60 seconds, and the
 [surface map](custom-domains.md#surface-map-of-a-host) can stay in a shared cache
-for 30 seconds more. Wait 90 seconds after steps 2 and 4, and after undoing them,
-before you run the check.
+for 30 seconds more. Wait 90 seconds after steps 1, 2 and 4, and after undoing
+them, before you run the check.
+
+The approval of a domain, by hand too, also takes up to 60 seconds to reach every
+server process. This covers the shop address in step 1 and a main address that you
+have just connected: until then a sign-in there can fail with `Authentication failed`.
 
 ## Step 1: Prepare
 
-**Who:** the owner. The operator, if the edge answers the challenge path itself.
+**Who:** the owner. The operator, if the edge answers the challenge path itself or
+custom domains are in manual mode.
 
 **Before:** the prerequisites hold and the external storefront serves the shop
 address.
 
 **Action:**
 
-1. Operator: make sure `http://shop.example.com/.well-known/together-domain-check`
-   reaches Together on public HTTP, with the original Host, path and query
+1. Operator, in DNS mode only, because manual mode does not use this path: make sure
+   `http://shop.example.com/.well-known/together-domain-check` reaches Together on
+   public HTTP, with the original Host, path and query
    ([routing](kubernetes.md#routing)). If the route of the shop address answers
    that path itself, send this one path to Together. Leave the rest of the route
-   alone.
+   alone. To check it, send any 32 hexadecimal digits as the `nonce`:
+
+   ```sh
+   curl -s -w '\n%{http_code}\n' 'http://shop.example.com/.well-known/together-domain-check?nonce=00000000000000000000000000000000'
+   ```
+
+   Together answers with 64 hexadecimal digits and `200`. Any other answer means that
+   the path does not reach it.
 2. Owner: in **Settings → Addresses**, enter `shop.example.com` under **Add a
    domain** and press **Add domain**. There is no CLI command for this.
-3. Publish the `TXT` record that Studio shows. The address record stays as it is
-   when it already points at the same edge.
-4. Press **Check now**. A scheduled check runs every 15 minutes and can verify the
-   domain without you. In manual mode the operator approves the domain instead.
+3. In DNS mode, publish the `TXT` record that Studio shows. The address record stays
+   as it is when it already points at the same edge. In manual mode there is no `TXT`
+   record and DNS stays as it is.
+4. In DNS mode, press **Check now**. A scheduled check runs every 15 minutes and can
+   verify the domain without you. In manual mode **Check now** does not verify the
+   domain: the operator approves it with the [statement for manual
+   mode](custom-domains.md#manual-mode).
 5. Only if this was the workspace's first verified custom domain: it has just
    become `main`, and links to Studio, the Member area and the checkout now lead to
    an address that the external storefront serves. Clear it at once on the platform
@@ -277,8 +295,14 @@ leaves the origin as no answer.
    **Permanent redirect (301)** off. For many addresses use the `redirect` kind of
    the [import API](import-api.md#redirect) with `"permanent": false`.
 
-4. Repeat 2 and 3 until only addresses you accept to lose are left, then save the
-   result. Step 6 needs this file:
+   A redirect does not help a sales link that opens the workspace's own checkout
+   page: one with a shipped product, a choice of variants, or extra consents or
+   details to collect. While the main address also serves the checkout, its row stays
+   `NO ANSWER` with `made-up address page` until step 5. Open it on the main address
+   and check it by eye.
+
+4. Repeat 2 and 3 until only those sales links and addresses you accept to lose are
+   left, then save the result. Step 6 needs this file:
 
    ```sh
    pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --paths paths.txt --json > before.json
@@ -305,12 +329,12 @@ leaves the origin as no answer.
   redirect, so it would outlive a rollback.
 
 **Check:** the last run ends with exit status `0`, or with `1` and only the rows
-the owner accepted.
+the owner accepted and the sales links you checked by eye.
 
 | Exit status | Meaning | What to do |
 |---|---|---|
 | `0` | every path that answers on the shop address answers on the main address | read the counts below |
-| `1` | at least one path has no answer on the main address | add a redirect, or put the path on the owner's list |
+| `1` | at least one path has no answer on the main address | add a redirect, check a sales link by eye (point 3), or put the path on the owner's list |
 | `2` | the comparison is incomplete: wrong arguments, an unusable list, a failed request for the made-up address, no path that answers on the first origin, or a path whose request failed there | fix the cause and run it again; a `2` proves nothing |
 
 When one path calls for `1` and another for `2`, the status is `1`, so look for
@@ -331,6 +355,9 @@ product or price: 2 differ, 3 could not be compared
   `curl -s https://main.example.com/p/bundle | grep -c 'application/ld+json'`. With
   `0`, expect `could not compare` for every price, and for the product as well when
   the page has no `og:title`.
+- The row `/` says nothing about the shop's first page: on the main address `/` is the
+  workspace's home, and the catalogue is at `/shop`. Check `/` on the shop address
+  after step 5.
 - `NO ANSWER` with `429` or `5xx` in the `SECOND` column can be a passing failure.
   The script does not try again, so run it once more before you treat the path as
   missing.
@@ -392,6 +419,14 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.
 ```
 
 The first answers `200`, the second `302` to the row's destination, the third `200`.
+The command prints the destination as a full address on the upstream:
+
+```text
+200
+302 http://app:48730/p/bundle
+200
+```
+
 Do not go on to step 5 without all three. The `Host` header is what selects the
 workspace: a request that names it only with `x-tenant` gets `404` from every shop
 page and proves nothing.
@@ -464,8 +499,8 @@ route from your saved configuration.
    ```
 
    `--saved` replaces `--first`, `--paths` and `--sitemap`; giving one of them too
-   is refused with exit status `2`. Expected: the exit status of step 3, with no new
-   `NO ANSWER` row. A path that failed on the first origin in step 3 is still
+   is refused with exit status `2`. Expected: the exit status of step 3 or `0`, with
+   no new `NO ANSWER` row. A path that failed on the first origin in step 3 is still
    `first failed` here, so save a file without such rows.
 2. Read the same two numbers as in step 3. `PASS` does not say that products and
    prices match. The rows that differ or could not be compared must be the ones you

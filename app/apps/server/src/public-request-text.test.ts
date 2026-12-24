@@ -1,16 +1,27 @@
 import { describe, expect, it } from 'vitest';
 
-import { publicRequestPath, storableParameter, withStorableQuery } from './public-request-text.js';
+import { storableParameter, storableRequestPath, withStorableQuery } from './public-request-text.js';
 
-const pathOf = (path: string) => publicRequestPath(new Request(`https://example.com${path}`));
+const routes = [
+  '/*',
+  '/courses',
+  '/offer/:slug',
+  '/api/public/spaces/:spaceId/posts/:postId',
+  '/api/webhooks/ses/:tenantId',
+  '/api/orders/:orderId',
+  '/api/m2m/shop/courses/:id',
+].map((path) => ({ path }));
 
-describe('public request text', () => {
+const pathOf = (path: string) => storableRequestPath(new Request(`https://example.com${path}`), routes);
+
+describe('request text', () => {
   it.each([
     ['/offer/%00', '/offer/%2500'],
     ['/offer/x%00y%00', '/offer/x%2500y%2500'],
     ['/api/public/spaces/%00/posts/%00', '/api/public/spaces/%2500/posts/%2500'],
     ['/api/webhooks/ses/%00', '/api/webhooks/ses/%2500'],
-  ])('keeps an encoded NUL in the parameter of the public path %s encoded', (path, expected) => {
+    ['/api/orders/order%00id', '/api/orders/order%2500id'],
+  ])('keeps an encoded NUL in the parameter of the path %s encoded', (path, expected) => {
     expect(pathOf(path)).toBe(expected);
   });
 
@@ -20,14 +31,15 @@ describe('public request text', () => {
     ['/offer/%2500', '/offer/%2500'],
     ['/offer/%ED%A0%80', '/offer/%ED%A0%80'],
     ['/offer/live?code=%00', '/offer/live'],
-  ])('reads the public path %s as the framework does', (path, expected) => {
+  ])('reads the path %s as the framework does', (path, expected) => {
     expect(pathOf(path)).toBe(expected);
   });
 
   it.each([
     ['/courses/%00', '/courses/\u0000'],
     ['/shop/images/products/%00', '/shop/images/products/\u0000'],
-    ['/api/orders/order%00id', '/api/orders/order\u0000id'],
+    ['/api/orders/%00/unknown', '/api/orders/\u0000/unknown'],
+    ['/api/m2m/shop/courses/%00', '/api/m2m/shop/courses/\u0000'],
   ])('leaves %s to the check of its own route', (path, expected) => {
     expect(pathOf(path)).toBe(expected);
   });

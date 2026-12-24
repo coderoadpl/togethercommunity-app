@@ -1117,7 +1117,9 @@ const assertStorefrontShell = async (
     "frame-ancestors 'none'",
   ].join('; ');
   assert(policy === expectedPolicy, `the shop shell policy was not the storefront policy: ${policy}`);
-  const loadedAddresses = [...shell.body.matchAll(/<(?!a\s)[a-z]+\s[^>]*?\b(?:src|srcset|href|action)="([^"]*)"/g)]
+  const canonicalLink = `<link rel="canonical" href="${input.storefrontOrigin}/">`;
+  assert(shell.body.includes(canonicalLink), `the shop shell did not name its canonical address: ${shell.body}`);
+  const loadedAddresses = [...shell.body.replace(canonicalLink, '').matchAll(/<(?!a\s)[a-z]+\s[^>]*?\b(?:src|srcset|href|action)="([^"]*)"/g)]
     .map((match) => match[1] ?? '');
   assert(loadedAddresses.includes('/brand.css'), 'the shop shell did not link its stylesheet');
   for (const address of loadedAddresses) {
@@ -1127,6 +1129,11 @@ const assertStorefrontShell = async (
   assert(stylesheet.status === 200 && String(stylesheet.headers['content-type']).startsWith('text/css'), `/brand.css did not answer with a stylesheet (HTTP ${stylesheet.status})`);
   assert(stylesheet.body.includes('--brand-accent'), `/brand.css had no accent: ${stylesheet.body}`);
   assert(setCookieValues(stylesheet.headers).length === 0, '/brand.css set a cookie');
+  const sitemap = await requestWithHost(connectUrl, '/sitemap.xml', input.host);
+  assert(sitemap.status === 200 && sitemap.body.includes(`<loc>${input.storefrontOrigin}/</loc>`), `the sitemap did not list the catalogue (HTTP ${sitemap.status}): ${sitemap.body}`);
+  assert(sitemap.body.includes(`<loc>${input.storefrontOrigin}/p/`), `the sitemap listed no product page: ${sitemap.body}`);
+  const robots = await requestWithHost(connectUrl, '/robots.txt', input.host);
+  assert(robots.body.includes(`Sitemap: ${input.storefrontOrigin}/sitemap.xml\n`), `the Storefront host did not point crawlers at its sitemap: ${robots.body}`);
   const missing = await requestWithHost(connectUrl, '/p/zz-unknown', input.host);
   assert(missing.status === 404 && missing.body.includes('data-testid="storefront-not-found"'), `an unknown shop path did not answer with the shop not-found page (HTTP ${missing.status})`);
   assert(setCookieValues(missing.headers).length === 0, 'the shop not-found page set a cookie');
@@ -1301,6 +1308,10 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
       cookiePair,
     });
     console.log('custom-domain-e2e: the Storefront host serves the shop shell, its stylesheet and its not-found page without scripts or cookies OK');
+
+    const studioRobots = await requestWithHost(input.connectUrl, '/robots.txt', `${SURFACE_HOSTS.studio}:${input.port}`);
+    assert(studioRobots.body === 'User-agent: *\nDisallow: /\n', `the Studio host did not close itself to crawlers: ${studioRobots.body}`);
+    console.log('custom-domain-e2e: the sitemap and robots answers of the Storefront and Studio hosts OK');
 
     await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
 

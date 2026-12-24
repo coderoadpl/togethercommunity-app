@@ -82,7 +82,7 @@ addresses. Docs to update with T-17: custom domains, settings, security.
 | T-23 | Product page `/p/<slug>` with gallery, variants, quantity, "Buy now" and the sold-out state (US-014) | Variant choice works with and without scripts; handoff address matches the hosted checkout's parameters | T-22 | — |
 | T-24 | Cart in browser storage and handoff to the hosted cart checkout (US-015) | Limits of 20 lines and 200 units enforced; return with `status=paid` empties the cart | T-23 | — |
 | T-25 | Live stock: shared cache, entity tag from `contentVersion`, browser re-read (US-016) | A stock change in Studio shows on an open product page after a reload within 30 seconds and blocks the handoff at once | T-23 | — |
-| T-26 | Sales-link page on a shop host, sitemap, robots, structured data and link previews (US-017, FR-24) | `/offer/<slug>` renders the presentation page on a host without Checkout and keeps the handoff on a host with it; sitemap lists storefront pages on the Storefront origin | T-22 | — |
+| T-26 | **In review; remaining: product-page tags and structured data wired into `/p/<slug>` once T-23 lands, visual baselines pass in CI.** Sales-link page on a shop host, sitemap, robots, structured data and link previews (US-017, FR-24) | `/offer/<slug>` renders the presentation page on a host without Checkout and keeps the handoff on a host with it; sitemap lists storefront pages on the Storefront origin | T-22 | — |
 
 After T-26 every workspace in `builtin` mode has a shop. Docs to update with T-26: shop,
 storefront integration (built-in and external side by side), sales links.

@@ -1,8 +1,9 @@
 import type { Hono } from 'hono';
 
 import { TENANT_HEADER } from '#core/contract/index.js';
-import { communitySpacePath, coursePath, err, tenantNotFound } from '#core/domain/index.js';
-import { getPublicNavigation, resolveSurfaceOrigin, resolveTenant } from '#core/server/index.js';
+import { communitySpacePath, coursePath, err, ok, tenantNotFound } from '#core/domain/index.js';
+import { escapeXmlText } from '#core/domain/markup-escape.js';
+import { describeCrawlerHost, getPublicNavigation, listStorefrontAddresses, resolveSurfaceOrigin, resolveTenant } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
@@ -13,6 +14,9 @@ const crawlerHeaders = (): Record<string, string> => ({
   vary: `Host, ${TENANT_HEADER}`,
 });
 
+// The sitemaps.org protocol refuses a file with more addresses.
+const SITEMAP_MAX_ADDRESSES = 50_000;
+
 export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void => {
   app.get('/robots.txt', async (c) => {
     const resolved = await resolveTenant(
@@ -22,7 +26,10 @@ export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void =>
     );
     if (!resolved.ok) return respond(resolved);
     if (resolved.value === null) return respond(err(tenantNotFound()));
+    const host = await describeCrawlerHost(resolved.value, deps);
+    if (host.studioOnly) return c.text('User-agent: *\nDisallow: /\n', 200, crawlerHeaders());
     const origin = await resolveSurfaceOrigin(resolved.value.tenant, 'member', deps.surfaceOrigins);
+    const sitemapOrigins = new Set([origin, host.storefront?.origin ?? origin]);
     return c.text([
       'User-agent: *',
       'Allow: /',
@@ -35,7 +42,7 @@ export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void =>
       'Disallow: /panel',
       'Disallow: /api',
       'Disallow: /login',
-      `Sitemap: ${origin}/sitemap.xml`,
+      ...[...sitemapOrigins].map((sitemapOrigin) => `Sitemap: ${sitemapOrigin}/sitemap.xml`),
       '',
     ].join('\n'), 200, crawlerHeaders());
   });
@@ -50,13 +57,18 @@ export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (resolved.value === null) return respond(err(tenantNotFound()));
     const navigation = await getPublicNavigation(resolved.value.tenant, deps);
     if (!navigation.ok) return respond(navigation);
+    const { storefront } = await describeCrawlerHost(resolved.value, deps);
+    const storefrontAddresses = storefront === null ? ok([]) : await listStorefrontAddresses(resolved.value.tenant, storefront, deps);
+    if (!storefrontAddresses.ok) return respond(storefrontAddresses);
     const origin = await resolveSurfaceOrigin(resolved.value.tenant, 'member', deps.surfaceOrigins);
     const paths = [
       '/',
       ...navigation.value.courses.map((course) => coursePath(encodeURIComponent(course.id))),
       ...navigation.value.spaces.map((space) => communitySpacePath(encodeURIComponent(space.id))),
     ];
-    const urls = paths.map((path) => `  <url><loc>${new URL(path, origin).toString()}</loc></url>`);
+    const urls = [...storefrontAddresses.value, ...paths.map((path) => new URL(path, origin).toString())]
+      .slice(0, SITEMAP_MAX_ADDRESSES)
+      .map((address) => `  <url><loc>${escapeXmlText(address)}</loc></url>`);
     return c.body([
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',

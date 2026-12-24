@@ -1,4 +1,5 @@
-import type { TenantSettings } from '#core/domain/index.js';
+import type { Tenant, TenantSettings } from '#core/domain/index.js';
+import type { StorefrontAddress } from '#core/domain/storefront-discovery.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 import {
   decideSurfacePath,
@@ -29,6 +30,7 @@ export type SurfaceDocumentAnswer =
     cataloguePath: '/' | '/shop';
     checkoutOrigin: string;
     memberOrigin: string;
+    storefront: StorefrontAddress;
   }
   | { kind: 'redirect'; status: 302; location: string };
 
@@ -44,6 +46,11 @@ const storefrontSettings = async (
   deps.builtinStorefront === 'enabled' && storefrontModeDecides(pathAndQuery, surfaces)
     ? deps.tenants.findSettings(resolved.tenant.id)
     : null;
+
+const storefrontAddressOf = async (tenant: Tenant, deps: SurfaceOriginDeps): Promise<StorefrontAddress> => {
+  const origin = await resolveSurfaceOrigin(tenant, 'storefront', deps);
+  return { origin, cataloguePath: storefrontCataloguePath(await surfacesServedBy(tenant, new URL(origin).hostname, deps)) };
+};
 
 export const answerSurfaceDocument = async (
   resolved: ResolvedTenant,
@@ -71,6 +78,7 @@ export const answerSurfaceDocument = async (
         cataloguePath: storefrontCataloguePath(surfaces),
         checkoutOrigin: await resolveSurfaceOrigin(resolved.tenant, 'checkout', deps.surfaceOrigins),
         memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
+        storefront: await storefrontAddressOf(resolved.tenant, deps.surfaceOrigins),
       };
     case 'redirect': {
       const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;
@@ -78,4 +86,24 @@ export const answerSurfaceDocument = async (
       return { kind: 'redirect', status: decision.status, location: `${origin}${decision.path}` };
     }
   }
+};
+
+export interface CrawlerHost {
+  studioOnly: boolean;
+  storefront: StorefrontAddress | null;
+}
+
+const servesBuiltinStorefront = async (tenant: Tenant, surfaces: readonly SurfaceKey[], deps: SurfaceDocumentDeps): Promise<boolean> => {
+  if (deps.builtinStorefront !== 'enabled' || !surfaces.includes('storefront')) return false;
+  const settings = await deps.tenants.findSettings(tenant.id);
+  return effectiveStorefrontMode(deps.builtinStorefront, settings?.storefront) === 'builtin';
+};
+
+export const describeCrawlerHost = async (resolved: ResolvedTenant, deps: SurfaceDocumentDeps): Promise<CrawlerHost> => {
+  const { tenant } = resolved;
+  const surfaces = await surfacesServedBy(tenant, requestedSurfaceHost(resolved, deps.surfaceOrigins), deps.surfaceOrigins);
+  return {
+    studioOnly: surfaces.length === 1 && surfaces[0] === 'studio',
+    storefront: await servesBuiltinStorefront(tenant, surfaces, deps) ? await storefrontAddressOf(tenant, deps.surfaceOrigins) : null,
+  };
 };

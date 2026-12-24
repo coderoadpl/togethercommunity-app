@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import type { Language } from '#core/domain/index.js';
 import type { StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
+import { storefrontProductTags } from '#core/domain/storefront-discovery.js';
+import type { StorefrontSalesLink } from '#core/domain/storefront-sales-link.js';
 import { STOREFRONT_DEFAULT_ACCENT, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
-import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
+import { renderStorefrontPage, storefrontHeadTags, type StorefrontPage } from './storefront-pages.js';
 
 const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
   name: 'Acme',
@@ -20,6 +22,7 @@ const shell = (overrides: Partial<StorefrontShell> = {}): StorefrontShell => ({
   socialLinks: [],
   ...overrides,
 });
+const storefront = { origin: 'https://shop.example.net', cataloguePath: '/' } as const;
 const product = (overrides: Partial<StorefrontCatalogueProduct> = {}): StorefrontCatalogueProduct => ({
   id: 'poster',
   title: 'Poster',
@@ -31,7 +34,7 @@ const product = (overrides: Partial<StorefrontCatalogueProduct> = {}): Storefron
 const cataloguePage = (...products: StorefrontCatalogueProduct[]): StorefrontPage =>
   ({ kind: 'catalogue', products, host: 'shop.example.net', memberAreaUrl: 'https://members.example.net/' });
 const catalogueHtml = (page: StorefrontPage, language: Language = 'en'): string =>
-  renderStorefrontPage({ shell: shell({ language }), page, cataloguePath: '/', nonce: 'n' });
+  renderStorefrontPage({ shell: shell({ language }), page, cataloguePath: '/', storefront, nonce: 'n' });
 
 describe('storefront pages', () => {
   it('escapes every workspace-controlled value for its context', () => {
@@ -45,6 +48,7 @@ describe('storefront pages', () => {
       }),
       page: cataloguePage(),
       cataloguePath: '/',
+      storefront,
       nonce: '"><script>',
     });
 
@@ -63,6 +67,7 @@ describe('storefront pages', () => {
       shell: Object.assign(shell(), { language: 'en"><script>' }),
       page: cataloguePage(),
       cataloguePath: '/',
+      storefront,
       nonce: 'n',
     });
 
@@ -74,8 +79,8 @@ describe('storefront pages', () => {
     ['en', storefrontCopyEn],
     ['pl', storefrontCopyPl],
   ] as const)('renders the %s copy and language', (language, copy) => {
-    const catalogue = renderStorefrontPage({ shell: shell({ language }), page: cataloguePage(), cataloguePath: '/shop', nonce: 'n' });
-    const notFound = renderStorefrontPage({ shell: shell({ language }), page: { kind: 'not_found' }, cataloguePath: '/shop', nonce: 'n' });
+    const catalogue = renderStorefrontPage({ shell: shell({ language }), page: cataloguePage(), cataloguePath: '/shop', storefront, nonce: 'n' });
+    const notFound = renderStorefrontPage({ shell: shell({ language }), page: { kind: 'not_found' }, cataloguePath: '/shop', storefront, nonce: 'n' });
 
     expect(catalogue).toContain(`<html lang="${language}">`);
     expect(catalogue).toContain(copy.catalogueEmpty);
@@ -98,6 +103,7 @@ describe('storefront pages', () => {
       }),
       page: cataloguePage(),
       cataloguePath: '/',
+      storefront,
       nonce: 'n',
     });
 
@@ -124,7 +130,7 @@ describe('storefront pages', () => {
       coverUrl: `/cover.png?a="><img src=x onerror='alert(1)'>`,
     })));
     const empty = renderStorefrontPage({
-      shell: shell(), cataloguePath: '/', nonce: 'n',
+      shell: shell(), cataloguePath: '/', storefront, nonce: 'n',
       page: { kind: 'catalogue', products: [], host: 'shop.example.net', memberAreaUrl: 'https://members.example.net/"><script>' },
     });
 
@@ -199,5 +205,90 @@ describe('storefront pages', () => {
 
   it('offers no search, filter or sorting control', () => {
     expect(catalogueHtml(cataloguePage(product(), product({ title: 'Mug' })))).not.toMatch(/<(?:form|input|select|button)\b/u);
+  });
+});
+
+const salesLink = (overrides: Partial<StorefrontSalesLink> = {}): StorefrontSalesLink => ({
+  slug: 'bundle', heading: 'Complete bundle', descriptionHtml: '<p>Both <strong>items</strong></p>', descriptionText: 'Both items', coverUrl: null,
+  price: { kind: 'one_time', interval: null, amountCents: 8800, currency: 'EUR', from: false }, stock: 'available',
+  ...overrides,
+});
+const salesLinkHtml = (overrides: Partial<StorefrontSalesLink> = {}, shellOverrides: Partial<StorefrontShell> = {}): string => renderStorefrontPage({
+  shell: shell(shellOverrides), cataloguePath: '/', storefront, nonce: 'n',
+  page: { kind: 'sales_link', salesLink: salesLink(overrides), host: 'shop.example.net', checkoutUrl: 'https://pay.example.net/offer/bundle?a=1&return="><script>' },
+});
+const headOf = (html: string) => ({
+  title: /<title>([^<]*)<\/title>/u.exec(html)?.[1],
+  canonical: /<link rel="canonical" href="([^"]*)">/u.exec(html)?.[1],
+  ...Object.fromEntries([...html.matchAll(/<meta (?:name|property)="(description|robots|og:[a-z_]+)" content="([^"]*)">/gu)].map(([, name, content]) => [name, content])),
+});
+
+describe('storefront sales-link page', () => {
+  it('shows the heading, the sanitised description, the price, the availability and a link to the checkout', () => {
+    const html = salesLinkHtml();
+
+    expect(html).toContain('<h1>Complete bundle</h1><div class="description"><p>Both <strong>items</strong></p></div>');
+    expect(html).toContain('<span class="price">€88</span><span class="stock">Available</span>');
+    expect(html).toContain('href="https://pay.example.net/offer/bundle?a=1&amp;return=&quot;&gt;&lt;script&gt;" data-testid="storefront-buy">Buy</a>');
+    expect(html).not.toMatch(/<script/iu);
+  });
+
+  it('shows no link to the checkout when it is sold out and no empty description', () => {
+    const html = salesLinkHtml({ stock: 'sold_out', descriptionHtml: '' });
+
+    expect(html).toContain('<span class="stock">Sold out</span>');
+    expect(html).not.toContain('storefront-buy');
+    expect(html).not.toContain('pay.example.net');
+    expect(html).not.toContain('<div class="description">');
+  });
+});
+
+describe('storefront head tags', () => {
+  it('describes the catalogue with its canonical address and the public logo', () => {
+    const html = renderStorefrontPage({
+      shell: shell({ logo: { light: '/shop/images/logo', dark: '/shop/images/logo-dark' } }), page: cataloguePage(), cataloguePath: '/shop',
+      storefront: { origin: 'https://example.net', cataloguePath: '/shop' }, nonce: 'n',
+    });
+
+    expect(headOf(html)).toEqual({
+      title: 'Shop · Acme', description: 'Products and prices in the Acme shop.', canonical: 'https://example.net/shop',
+      'og:url': 'https://example.net/shop', 'og:type': 'website', 'og:site_name': 'Acme', 'og:title': 'Shop · Acme',
+      'og:description': 'Products and prices in the Acme shop.', 'og:image': 'https://example.net/shop/images/logo',
+    });
+  });
+
+  it('describes a sales link with its cover, or with the logo when the cover is on another host', () => {
+    const logo = { logo: { light: '/logo.png', dark: '/logo.png' } };
+
+    expect(headOf(salesLinkHtml({ coverUrl: 'https://shop.example.net/cover.png' }, logo))).toMatchObject({
+      title: 'Complete bundle · Acme', description: 'Both items', canonical: 'https://shop.example.net/offer/bundle',
+      'og:url': 'https://shop.example.net/offer/bundle', 'og:image': 'https://shop.example.net/cover.png',
+    });
+    expect(headOf(salesLinkHtml({ coverUrl: 'https://cdn.example.org/cover.png' }, logo))).toMatchObject({ 'og:image': 'https://shop.example.net/logo.png' });
+    expect(headOf(salesLinkHtml())).not.toHaveProperty('og:image');
+    expect(headOf(salesLinkHtml({ descriptionText: ' ' }))).toMatchObject({ description: 'Complete bundle. Price: €88.' });
+  });
+
+  it('keeps the not-found page out of search results and gives it no address', () => {
+    const head = headOf(catalogueHtml({ kind: 'not_found' }));
+
+    expect(head).toMatchObject({ title: 'Page not found · Acme', description: storefrontCopyEn.notFoundMessage, robots: 'noindex' });
+    expect(head.canonical).toBeUndefined();
+    expect(head).not.toHaveProperty('og:url');
+  });
+
+  it('keeps a hostile product inside its title, its attributes and its structured data', () => {
+    const hostile = '</title></script><script>alert(1)</script>"\'&\u2028';
+    const html = storefrontHeadTags(storefrontProductTags({
+      slug: '"></script>', title: hostile, description: hostile, imagePath: '/cover.png?"><script>', stock: 'available',
+      price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
+    }, storefront), { name: hostile }, '"><script>');
+    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script>/gsu)];
+
+    expect(html.match(/<script/giu)).toHaveLength(1);
+    expect(html.match(/<\/script/giu)).toHaveLength(1);
+    expect(html.match(/<\/title>/giu)).toHaveLength(1);
+    expect(scripts[0]?.[1]).toBe(' type="application/ld+json" nonce="&quot;&gt;&lt;script&gt;"');
+    expect(JSON.parse(scripts[0]?.[2] ?? '')).toMatchObject({ '@type': 'Product', name: hostile, url: 'https://shop.example.net/p/%22%3E%3C%2Fscript%3E' });
   });
 });

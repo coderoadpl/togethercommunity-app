@@ -1,5 +1,15 @@
+import { currencyParameterSchema } from '#core/domain/index.js';
+import { storefrontSalesLinkPath } from '#core/domain/storefront-discovery.js';
+import { storefrontCheckoutUrl } from '#core/domain/storefront-sales-link.js';
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
-import { getStorefrontCatalogue, readStorefrontImage, type StorefrontCatalogueDeps, type StorefrontImageDeps } from '#core/server/index.js';
+import {
+  getStorefrontCatalogue,
+  getStorefrontSalesLink,
+  readStorefrontImage,
+  type SalesLinkDeps,
+  type StorefrontCatalogueDeps,
+  type StorefrontImageDeps,
+} from '#core/server/index.js';
 
 import { respond } from './respond.js';
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
@@ -9,7 +19,7 @@ const shellOf = (request: StorefrontDocumentRequest) =>
   storefrontShell({ name: request.tenant.name, settings: request.settings, host: request.host });
 
 const pageResponse = (request: StorefrontDocumentRequest, page: StorefrontPage): Response =>
-  new Response(renderStorefrontPage({ shell: shellOf(request), page, cataloguePath: request.cataloguePath, nonce: request.nonce }), {
+  new Response(renderStorefrontPage({ shell: shellOf(request), page, cataloguePath: request.cataloguePath, storefront: request.storefront, nonce: request.nonce }), {
     status: page.kind === 'not_found' ? 404 : 200,
     headers: { 'content-type': 'text/html; charset=UTF-8', 'cache-control': 'no-store' },
   });
@@ -54,10 +64,41 @@ const catalogueResponse = async (request: StorefrontDocumentRequest, deps: Store
   });
 };
 
-export const storefrontDocumentRenderer = (deps: StorefrontImageDeps): StorefrontDocumentRenderer => async (request) => {
+const salesLinkSlug = (pathname: string): string | null => {
+  const encoded = /^\/offer\/([^/]+)$/u.exec(pathname)?.[1];
+  if (encoded === undefined) return null;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+};
+
+const isCheckoutReturn = (url: URL): boolean => ['success', 'cancelled'].includes(url.searchParams.get('status') ?? '');
+
+const salesLinkResponse = async (request: StorefrontDocumentRequest, deps: SalesLinkDeps): Promise<Response> => {
+  const { url, tenant, storefront, checkoutOrigin } = request;
+  if (isCheckoutReturn(url)) return checkoutRedirect(request);
+  const slug = salesLinkSlug(url.pathname);
+  const currency = currencyParameterSchema.safeParse(url.searchParams.getAll('currency'));
+  if (slug === null || !currency.success) return pageResponse(request, { kind: 'not_found' });
+  const salesLink = await getStorefrontSalesLink(tenant, { slug, currency: currency.data }, deps);
+  if (!salesLink.ok) return salesLink.error.code === 'not_found' ? pageResponse(request, { kind: 'not_found' }) : respond(salesLink);
+  const salesLinkPath = storefrontSalesLinkPath(salesLink.value.slug);
+  return pageResponse(request, {
+    kind: 'sales_link',
+    salesLink: salesLink.value,
+    host: request.host,
+    checkoutUrl: storefrontCheckoutUrl({ checkoutOrigin, pageUrl: `${storefront.origin}${salesLinkPath}`, salesLinkPath, query: url.searchParams }),
+  });
+};
+
+export type StorefrontDocumentDeps = StorefrontImageDeps & SalesLinkDeps;
+
+export const storefrontDocumentRenderer = (deps: StorefrontDocumentDeps): StorefrontDocumentRenderer => async (request) => {
   switch (request.document) {
     case 'stylesheet': return stylesheetResponse(request);
-    case 'offer_page': return checkoutRedirect(request);
+    case 'offer_page': return salesLinkResponse(request, deps);
     case 'catalogue': return catalogueResponse(request, deps);
     case 'image': return imageResponse(request, deps);
     case 'storefront': return pageResponse(request, { kind: 'not_found' });

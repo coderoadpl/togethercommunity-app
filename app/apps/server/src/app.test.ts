@@ -161,6 +161,7 @@ import {
   type TenantSesSettings,
   type TermsConsent,
   type TenantApiKeyScope,
+  type SalesLink,
 } from '#core/domain/index.js';
 import {
   orderVatDecisionSchema,
@@ -16662,6 +16663,10 @@ describe('surface document guard', () => {
   const withoutSalesLinks: SalesLinkRepository = {
     list: async () => [], findById: async () => null, findBySlug: async () => null, save: async (_, next) => ok(next), delete: async () => ok(undefined),
   };
+  const salesLinkRepository = (links: SalesLink[]): SalesLinkRepository => ({
+    ...withoutSalesLinks,
+    findBySlug: async (tenantId, slug) => links.find((link) => link.tenantId === tenantId && link.slug === slug) ?? null,
+  });
   const guardedApp = (input: {
     assignments?: Array<SurfaceAssignment & { tenantId: string }>;
     builtinStorefront?: BuiltinStorefrontSwitch;
@@ -16671,6 +16676,7 @@ describe('surface document guard', () => {
     products?: Product[];
     prices?: ProductPrice[];
     stock?: AppDeps['stock'];
+    salesLinks?: SalesLink[];
     files?: FakeObjectStorage;
     rows?: TenantRedirect[];
     singleTenantMode?: boolean;
@@ -16712,7 +16718,10 @@ describe('surface document guard', () => {
     const app = build({
       ...base,
       surfaceOrigins,
-      salesLinkManagement: { salesLinks: withoutSalesLinks, products: base.products, prices: base.prices, tenants: base.tenants, clock: base.clock, ids: base.ids },
+      salesLinkManagement: {
+        salesLinks: salesLinkRepository(input.salesLinks ?? []), products: base.products, prices: base.prices, tenants: base.tenants, clock: base.clock, ids: base.ids,
+        ...(input.stock === undefined ? {} : { stock: input.stock }),
+      },
       builtinStorefront: input.builtinStorefront ?? base.builtinStorefront,
       ...(input.settings === undefined && input.storefrontSetting === undefined ? {} : {
         tenants: {
@@ -17051,14 +17060,21 @@ describe('surface document guard', () => {
       ['/cart', storefrontRedirect('/cart')],
       ['/shop/images/logo', storefrontRedirect('/shop/images/logo')],
       ['/brand.css', { ...everyHost(`${storefrontOrigin}/brand.css`), shop: 200 }],
-      ...['/offer/bundle?utm_source=mail', '/offer/bundle?status=success', '/offer/bundle?checkout=together&status=cancelled']
-        .map((path): [string, Partial<Record<HostKind, Expected>>] => [path, {
-          studio: `${storefrontOrigin}${path}`, shop: `${checkoutOrigin}${path}`, main: `${storefrontOrigin}${path}`,
+      ...([
+        ['/offer/bundle?utm_source=mail', 404],
+        ['/offer/bundle?status=success', `${checkoutOrigin}/offer/bundle?status=success`],
+        ['/offer/bundle?checkout=together&status=cancelled', `${checkoutOrigin}/offer/bundle?checkout=together&status=cancelled`],
+      ] as const)
+        .map(([path, shop]): [string, Partial<Record<HostKind, Expected>>] => [path, {
+          studio: `${storefrontOrigin}${path}`, shop, main: `${storefrontOrigin}${path}`,
           alias: `${storefrontOrigin}${path}`, platform: `${storefrontOrigin}${path}`,
         }]),
     ]);
     const storefrontApp = (mode: (typeof storefrontModes)[number][1], input: Parameters<typeof guardedApp>[0] = {}) =>
-      guardedApp({ ...input, ...mode, storefrontDocuments: storefrontDocumentRenderer });
+      guardedApp({
+        ...input, ...mode,
+        storefrontDocuments: (base) => storefrontDocumentRenderer({ ...base, salesLinks: salesLinkRepository(input.salesLinks ?? []) }),
+      });
 
     it.each(storefrontModes.flatMap(([name, mode]) => pathTable.flatMap(([path, expected]) =>
       hostKinds.map((kind) => [name, kind, path, mode.builtinStorefront === 'enabled' && mode.storefrontSetting.mode === 'builtin'
@@ -17245,7 +17261,10 @@ describe('surface document guard', () => {
 
       expect(html).toContain('<span>Acme</span>');
       expect(html).not.toContain('cdn.example.org');
-      expect(referencedAddresses(html).filter(({ tag }) => tag !== 'a')).toEqual([{ tag: 'link', name: 'href', value: '/brand.css' }]);
+      expect(referencedAddresses(html).filter(({ tag }) => tag !== 'a')).toEqual([
+        { tag: 'link', name: 'href', value: `${storefrontOrigin}/` },
+        { tag: 'link', name: 'href', value: '/brand.css' },
+      ]);
     });
 
     it('serves the not-found page in the shell with 404 and the storefront policy', async () => {
@@ -17339,7 +17358,7 @@ describe('surface document guard', () => {
         ...amounts, ...amounts.map((amount) => storefrontCopyEn.priceFrom.replace('{price}', amount)),
       ]);
       const offeredAddresses = new Set([
-        '/', '/brand.css', '#main', tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
+        '/', '/brand.css', '#main', `${storefrontOrigin}/`, tenant.branding.logoUrl, tenant.legal.termsUrl, tenant.support.url,
         ...tenant.socialLinks.map(({ url }) => url), ...products.map(({ coverUrl }) => coverUrl),
       ]);
       const text = [...html.matchAll(/<(\/?\w+)\b[^>]*>([^<]+)/gu)].flatMap(([, tag, value = '']) => tag === 'style' ? [] : [value]);
@@ -17348,6 +17367,189 @@ describe('surface document guard', () => {
       expect(referencedAddresses(html).map(({ value }) => value).filter((value) => !offeredAddresses.has(value))).toEqual([]);
       expect(cardsOf(html).map(([title]) => title)).toEqual(products.map(({ title }) => title));
       expect(html).not.toMatch(/private|unlisted|draft|links-only|foreign/iu);
+    });
+
+    const bundleLink = salesLinkSchema.parse({
+      id: 'link', tenantId: acme.id, slug: 'bundle', title: 'Private internal title', heading: 'Complete bundle', description: '**Both** items',
+      productIds: ['print', 'mug'], active: true, revision: 1, createdAt: '1998-07-12T00:00:00.000Z', updatedAt: '1998-07-12T00:00:00.000Z',
+    });
+    const salesLinkInput = {
+      settings: { defaultLanguage: 'en' },
+      products: [
+        offered('print', { visibility: 'unlisted', vatRate: 23 }), offered('mug', { salesChannel: 'sales_links_only', vatRate: 23 }), offered('poster & frame'),
+        offered('draft', { published: false }),
+      ],
+      prices: [oneTimePrice('print', 4900), oneTimePrice('mug', 3950)],
+      salesLinks: [bundleLink],
+    } satisfies Parameters<typeof guardedApp>[0];
+    const withoutStorefrontHost = assigned.filter(({ role }) => role !== 'storefront');
+    const onlyMainAndShop = assigned.filter(({ role }) => role === 'main' || role === 'storefront');
+    const attributeOf = (html: string, pattern: RegExp) => pattern.exec(html)?.[1]?.replaceAll('&amp;', '&') ?? null;
+    const canonicalOf = (html: string) => attributeOf(html, /<link rel="canonical" href="([^"]*)">/u);
+    const buyAddressOf = (html: string) => attributeOf(html, /<a class="buy" href="([^"]*)"/u);
+
+    it.each([
+      ['a dedicated Checkout host', assigned, checkoutOrigin],
+      ['the main host that serves the checkout', onlyMainAndShop, memberOrigin],
+    ])('renders the sales link on the shop host and opens it on %s', async (_name, assignments, origin) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, assignments: [...assignments] });
+      const response = await get(app, hosts.shop, '/offer/bundle?utm_source=mail');
+      const html = await response.text();
+      const buy = new URL(buyAddressOf(html) ?? '');
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(html).toContain('<h1>Complete bundle</h1>');
+      expect(html).toContain('<strong>Both</strong> items');
+      expect(html).toContain('PLN\u00a088.50');
+      expect(html).toContain(storefrontCopyEn.stockAvailable);
+      expect(html).toContain('data-testid="storefront-header"');
+      expect(html).not.toMatch(/<script|\sstyle="|\son\w+=|private|draft/iu);
+      expect(canonicalOf(html)).toBe(`${storefrontOrigin}/offer/bundle`);
+      expect(`${buy.origin}${buy.pathname}`).toBe(`${origin}/offer/bundle`);
+      expect([...buy.searchParams]).toEqual([['utm_source', 'mail'], ['return', `${storefrontOrigin}/offer/bundle`]]);
+      expect(policyOf(response)).toBe(policyOf(await get(app, hosts.shop, '/')));
+    });
+
+    it('keeps the handoff to the checkout on every host that serves it', async () => {
+      for (const [assignments, host] of [[assigned, hosts.pay], [withoutStorefrontHost, hosts.pay], [onlyMainAndShop, hosts.main], [[], hosts.main]] as const) {
+        const input = { ...salesLinkInput, assignments: [...assignments] };
+        const answers = await Promise.all([storefrontApp(storefrontModes[2][1], input).app, storefrontApp(storefrontModes[0][1], input).app].map(async (app) => {
+          const response = await get(app, host, '/offer/bundle?utm_source=mail');
+          return { ...await answerOf(response), body: (await response.text()).replaceAll(/nonce="[^"]+"/gu, 'nonce=""') };
+        }));
+
+        expect(answers[0], host).toEqual(answers[1]);
+        expect(answers[0]?.location, host).toBeNull();
+        expect(answers[0]?.body, host).not.toContain('storefront-sales-link');
+        expect(answers[0]?.body, host).toContain('Complete bundle');
+      }
+    });
+
+    it('answers the not-found page for an unknown sales link and for one of another workspace', async () => {
+      const foreign = { ...bundleLink, id: 'foreign', tenantId: 't-globex', slug: 'foreign' };
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, salesLinks: [bundleLink, foreign] });
+      for (const path of ['/offer/missing', '/offer/foreign', '/offer/bundle/extra', '/offer/bundle?currency=EUR']) {
+        const response = await get(app, hosts.shop, path);
+        const html = await response.text();
+
+        expect(response.status, path).toBe(404);
+        expect(html, path).toContain(storefrontCopyEn.notFoundMessage);
+        expect(html, path).toContain('<meta name="robots" content="noindex">');
+        expect(canonicalOf(html), path).toBeNull();
+      }
+    });
+
+    it('shows a sold-out sales link without a way to buy it', async () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, 'mug', 0);
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, stock: stock.repository });
+      const response = await get(app, hosts.shop, '/offer/bundle');
+      const html = await response.text();
+
+      expect(response.status).toBe(200);
+      expect(html).toContain('Complete bundle');
+      expect(html).toContain(storefrontCopyEn.stockSoldOut);
+      expect(buyAddressOf(html)).toBeNull();
+      expect(html).not.toContain(`href="${checkoutOrigin}`);
+    });
+
+    const hostile = '</title></script><script>alert(1)</script>"\'&';
+    it('escapes hostile workspace values in the pages and in the sitemap', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        products: [...salesLinkInput.products, offered('hostile', { title: hostile, slug: `</loc><x>&'"` })],
+        salesLinks: [{ ...bundleLink, heading: hostile, description: hostile }],
+      });
+      for (const path of ['/', '/offer/bundle']) {
+        const html = await (await get(app, hosts.shop, path)).text();
+
+        expect(html, path).not.toMatch(/<script/iu);
+        expect(html.match(/<\/title>/gu), path).toHaveLength(1);
+        expect(html, path).toContain('&lt;/title&gt;&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;&#39;&amp;');
+      }
+      const xml = await (await get(app, hosts.shop, '/sitemap.xml')).text();
+      expect(xml).toContain('/p/%3C%2Floc%3E%3Cx%3E%26&apos;%22</loc>');
+      expect(xml.replaceAll(/<\/?(?:urlset|url|loc)\b[^>]*>|<\?xml[^>]*\?>/gu, '')).not.toMatch(/[<>"']/u);
+    });
+
+    it('names the canonical address of the catalogue on the Storefront origin for every host that serves it', async () => {
+      const dedicated = storefrontApp(storefrontModes[2][1], shopInput).app;
+      const shared = storefrontApp(storefrontModes[2][1], { ...shopInput, assignments: withoutStorefrontHost }).app;
+      const crawler = { headers: { host: hosts.shop, 'user-agent': 'Googlebot/2.1' } };
+
+      expect(canonicalOf(await (await get(dedicated, hosts.shop, '/?utm_source=mail')).text())).toBe(`${storefrontOrigin}/`);
+      expect(canonicalOf(await (await dedicated.request('http://localhost/', crawler)).text())).toBe(`${storefrontOrigin}/`);
+      expect(canonicalOf(await (await get(shared, hosts.main, '/shop')).text())).toBe(`${memberOrigin}/shop`);
+    });
+
+    const crawlerFile = async (app: Hono<AppVars>, host: string, path: '/robots.txt' | '/sitemap.xml') => {
+      const response = await get(app, host, path);
+      return { status: response.status, vary: response.headers.get('vary'), cacheControl: response.headers.get('cache-control'), body: await response.text() };
+    };
+    const addressesOf = (xml: string) => [...xml.matchAll(/<loc>([^<]*)<\/loc>/gu)].map(([, address]) => address);
+    const studioRobots = 'User-agent: *\nDisallow: /\n';
+    const memberOnlySitemap = [`${memberOrigin}/`];
+
+    it.each(storefrontModes.map(([name, mode]) => [name, mode, mode.builtinStorefront === 'enabled' && mode.storefrontSetting.mode === 'builtin'] as const))(
+      'answers robots and the sitemap per host class with %s',
+      async (_name, mode, builtin) => {
+        const { app } = storefrontApp(mode, salesLinkInput);
+        const memberRobots = (await crawlerFile(app, hosts.main, '/robots.txt')).body;
+        expect(memberRobots.match(/^Sitemap: .*$/gmu)).toEqual([`Sitemap: ${memberOrigin}/sitemap.xml`]);
+        expect(memberRobots).toContain('Allow: /\n');
+        for (const kind of hostKinds) {
+          const robots = await crawlerFile(app, hosts[kind], '/robots.txt');
+          const sitemap = await crawlerFile(app, hosts[kind], '/sitemap.xml');
+          const servesShop = builtin && kind === 'shop';
+
+          expect(robots, kind).toEqual({
+            status: 200, vary: 'Host, x-tenant', cacheControl: 'public, max-age=300',
+            body: kind === 'studio' ? studioRobots : `${memberRobots}${servesShop ? `Sitemap: ${storefrontOrigin}/sitemap.xml\n` : ''}`,
+          });
+          expect(sitemap, kind).toMatchObject({ status: 200, vary: 'Host, x-tenant', cacheControl: 'public, max-age=300' });
+          expect(addressesOf(sitemap.body), kind).toEqual(servesShop
+            ? [`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster%20%26%20frame`, ...memberOnlySitemap]
+            : memberOnlySitemap);
+        }
+      },
+    );
+
+    it('lists the storefront at /shop in the sitemap of a host shared with the member area', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, assignments: withoutStorefrontHost });
+
+      expect(addressesOf((await crawlerFile(app, hosts.main, '/sitemap.xml')).body)).toEqual([
+        `${memberOrigin}/shop`, `${memberOrigin}/p/poster%20%26%20frame`, `${memberOrigin}/`,
+      ]);
+      expect((await crawlerFile(app, hosts.main, '/robots.txt')).body.match(/^Sitemap: .*$/gmu)).toEqual([`Sitemap: ${memberOrigin}/sitemap.xml`]);
+    });
+
+    it('answers robots and the sitemap of a host of no known workspace as a deployment without the storefront', async () => {
+      const { app } = storefrontApp(storefrontModes[2][1], salesLinkInput);
+      const reference = guardedApp().app;
+      for (const path of ['/robots.txt', '/sitemap.xml'] as const) {
+        const answer = await crawlerFile(app, 'unknown.example.org', path);
+
+        expect(answer).toEqual(await crawlerFile(reference, 'unknown.example.org', path));
+        expect(answer.body).not.toContain(storefrontOrigin);
+      }
+    });
+
+    it('keeps the storefront addresses and leaves out the rest above 50,000 sitemap addresses', async () => {
+      const course: Course = {
+        id: 'course', tenantId: acme.id, name: 'Course', description: '', imageUrl: null, moduleOrder: [], publiclyVisible: true, legacyId: null,
+        createdAt: '1998-07-12T00:00:00.000Z', archivedAt: null,
+      };
+      const { app } = guardedApp({ ...salesLinkInput, ...storefrontModes[2][1] }, (appDeps) => buildApp({
+        ...appDeps,
+        courses: { ...appDeps.courses, list: async () => Array.from({ length: 50_000 }, (_, index) => ({ ...course, id: `course-${index}` })) },
+      }));
+      const addresses = addressesOf((await crawlerFile(app, hosts.shop, '/sitemap.xml')).body);
+
+      expect(addresses).toHaveLength(50_000);
+      expect(addresses.slice(0, 3)).toEqual([`${storefrontOrigin}/`, `${storefrontOrigin}/p/poster%20%26%20frame`, `${memberOrigin}/`]);
+      expect(addresses.at(-1)).toBe(`${memberOrigin}/my/courses/course-49996`);
     });
 
     it('renders no catalogue for a host of no known workspace', async () => {
@@ -17477,6 +17679,7 @@ describe('surface document guard', () => {
       const html = await (await get(app, hosts.shop, '/')).text();
 
       expect(referencedAddresses(html).filter(({ tag, value }) => tag !== 'a' && value !== '/brand.css')).toEqual([
+        { tag: 'link', name: 'href', value: `${storefrontOrigin}/` },
         { tag: 'link', name: 'href', value: '/shop/images/favicon' },
         { tag: 'img', name: 'src', value: '/shop/images/logo' },
         { tag: 'img', name: 'src', value: '/shop/images/products/poster' },

@@ -57,9 +57,11 @@ colours and links; it never shows the support e-mail address.
   [Stored images](#stored-images).
 - `/p/*`, `/cart` and any other path under `/shop` answer the storefront
   not-found page with status `404` until those pages exist.
-- `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
-  same path and query on the Checkout origin until the storefront offer page
-  exists.
+- `/offer/<slug>` on a Storefront host without Checkout is the
+  [sales-link page](#sales-link-page). On a host that serves Checkout the path
+  keeps the checkout handoff described in [Sales links](sales-links.md).
+- `/sitemap.xml` and `/robots.txt` name the storefront addresses; see
+  [Search engines and link previews](#search-engines-and-link-previews).
 - `/brand.css` holds the accent colours as the custom properties
   `--brand-accent`, `--brand-accent-light-scheme` and
   `--brand-accent-dark-scheme`, with the dark accent applied under
@@ -109,6 +111,71 @@ to its Member area. There is no search, filter, category tree or comparison.
 
 The page is not cached, so a change to a product, price or stock shows on the
 next page load.
+
+### Sales-link page
+
+A Storefront host without Checkout shows an active sales link as a page: its
+heading, description, total price, availability and a "Buy" link. It reads the
+same use-case as `GET /api/public/sales-links/<slug>`, and a test compares the
+fields the page reads with that route's response shape.
+
+- **Buy** opens `/offer/<slug>` on the Checkout origin, where the handoff
+  continues. The link carries the query of the page, so `currency` and
+  `checkout=together` are kept, and sets `return` to the sales-link page on the
+  Storefront origin. A `return` already in the page's query is replaced.
+- **Description** is the sanitised Markdown the checkout page shows. An image in
+  it is displayed only when the request host serves it.
+- **Price** is the total of the link in the requested `currency`, or in the
+  default currency without one.
+- **Availability** is available or sold out. A sold-out link has no "Buy" link.
+  A link whose products need a variant choice is sold out only when some
+  product has no variant left to choose; the checkout asks for the choice.
+
+An unknown, inactive or expired link, a link of another workspace and an
+unknown or repeated `currency` answer the storefront not-found page with `404`.
+`/offer/<slug>?status=success` and `?status=cancelled` are the checkout's own
+return pages, so they answer `302` to the same path and query on the Checkout
+origin. The page is not cached.
+
+### Search engines and link previews
+
+Every storefront page has a title and a description. Every page except the
+not-found page also has a canonical address and Open Graph tags on the
+Storefront origin, whichever host or query the request used. The not-found page
+is marked `noindex` and names no address.
+
+| Page | Description | Preview image |
+|---|---|---|
+| Catalogue | a sentence with the workspace name | the workspace logo |
+| Sales link | the start of its description, up to 200 characters, or its heading and price when it has none | the link's cover, or the cover of its only product, when the request host serves it; otherwise the workspace logo |
+
+The link-preview text and image from the workspace's branding settings are used
+in the Member area only: the public offer does not answer them, and storefront
+pages show no field it does not.
+
+`Product` structured data with price and availability is ready as a function
+(`storefrontProductTags` in `core/domain/storefront-discovery.ts`) and appears
+on product pages once `/p/<slug>` exists.
+
+`/sitemap.xml` on a Storefront host lists the catalogue and `/p/<slug>` of every
+product in the public offer, on the Storefront origin, followed by the entries
+every host lists: the Member area home page, public courses and public spaces on
+the Member area origin. Sales links are not listed. Until the product page
+exists, the listed product addresses answer `404`. A sitemap holds at most 50,000
+addresses, the limit of the sitemap protocol; addresses above it are left out
+from the end, so storefront addresses are kept first. The answers of other hosts
+are in [Custom domains](custom-domains.md#robots-and-sitemap-per-host).
+
+How long a change takes to show:
+
+- on the pages, in their tags and in the structured data: the next page load;
+- in `/sitemap.xml`: up to 5 minutes, because it carries
+  `Cache-Control: public, max-age=300`;
+- after a change of the workspace's surface addresses: up to 60 seconds more,
+  because each server process keeps the assignments that long.
+
+Search engines and preview services keep their own copies and decide themselves
+when to read the page again.
 
 ### Stored images
 

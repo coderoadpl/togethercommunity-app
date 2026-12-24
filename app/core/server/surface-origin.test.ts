@@ -14,8 +14,9 @@ import {
   createSurfaceOriginResolver,
   invalidateSurfaceOrigins,
   resolveSurfaceOrigin,
-  studioRecoveryOf,
+  studioRecoveryOriginOf,
   surfacesServedBy,
+  surfacesServedWithoutRecovery,
   surfaceStateKnowsHost,
 } from './surface-origin.js';
 import { tenantDomainFixture } from './testing/tenant-domain-fakes.js';
@@ -219,16 +220,15 @@ describe('Studio recovery on the platform subdomain', () => {
   it('serves Studio there while the latest check of the override failed', async () => {
     const { deps } = fixture([assignment('main', 'example.net'), studioOn('studio.example.net', false)], hosts);
     expect(await surfacesServedBy(tenant, platform, deps)).toEqual(allSurfaces);
-    expect(await studioRecoveryOf(tenant, platform, deps)).toEqual({
-      unreachableOrigin: 'https://studio.example.net', recoveryOrigin: `https://${platform}`,
-    });
+    expect(await surfacesServedWithoutRecovery(tenant, platform, deps)).toEqual(['member', 'storefront', 'checkout']);
+    expect(await studioRecoveryOriginOf(tenant, platform, deps)).toBe(`https://${platform}`);
   });
 
   it('keeps every other host and the assigned Studio origin as they were', async () => {
     const { deps } = fixture([assignment('main', 'example.net'), studioOn('studio.example.net', false)], hosts);
     for (const host of ['example.net', 'alias.example.net']) {
       expect(await surfacesServedBy(tenant, host, deps)).toEqual(['member', 'storefront', 'checkout']);
-      expect(await studioRecoveryOf(tenant, host, deps)).toBeNull();
+      expect(await studioRecoveryOriginOf(tenant, host, deps)).toBeNull();
     }
     expect(await surfacesServedBy(tenant, 'studio.example.net', deps)).toEqual(['studio']);
     expect(await resolveSurfaceOrigin(tenant, 'studio', deps)).toBe('https://studio.example.net');
@@ -240,7 +240,7 @@ describe('Studio recovery on the platform subdomain', () => {
     { name: 'points at a domain that is no longer verified', assigned: studioOn('pending.example.net', false) },
   ])('does not start when the override $name', async ({ assigned }) => {
     const { deps } = fixture([assignment('main', 'example.net'), assigned], [...hosts, domain('pending.example.net', { verified: false })]);
-    expect(await studioRecoveryOf(tenant, platform, deps)).toBeNull();
+    expect(await studioRecoveryOriginOf(tenant, platform, deps)).toBeNull();
     expect(await surfacesServedBy(tenant, platform, deps))
       .toEqual(assigned.domainId === 'pending.example.net' ? allSurfaces : ['member', 'storefront', 'checkout']);
   });

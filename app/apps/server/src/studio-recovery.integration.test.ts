@@ -5,7 +5,7 @@ import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#ad
 import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createDnsDomainProvisioner } from '#adapters/domains/dns.js';
-import { API_PATHS, envelopeSchema, publicSurfacesOutputSchema } from '#core/contract/index.js';
+import { API_PATHS, envelopeSchema, publicSurfacesOutputSchema, surfaceAssignmentsOutputSchema } from '#core/contract/index.js';
 import { DOMAIN_ROUTING_CHECK_PATH } from '#core/domain/domain-routing-challenge.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
@@ -16,6 +16,9 @@ import { envSchema } from './env.js';
 const base = 'http://localhost:48730';
 const platformHost = 'acme.localhost:48730';
 const studioHost = 'studio.example.net';
+const memberHost = 'learn.example.net';
+const ownerEmail = 'owner@example.net';
+const outsiderEmail = 'outsider@example.net';
 const routingKey = 'synthetic-routing-key-'.repeat(2);
 const cronKey = 'synthetic-scheduler-key-'.repeat(2);
 const start = Date.parse('2026-12-24T00:00:00.000Z');
@@ -32,13 +35,39 @@ const runScheduledCheck = async () => {
   expect(response.status).toBe(200);
   return z.object({ data: z.object({ studioOverrides: z.unknown() }) }).parse(await response.json()).data.studioOverrides;
 };
-const openPanel = (host: string) => app.request(`http://${host}/panel`, { headers: { host } });
-const surfaceMap = async (host: string) => {
-  const body = envelopeSchema(publicSurfacesOutputSchema).parse(
-    await (await app.request(`http://${host}${API_PATHS.publicSurfaces}`, { headers: { host } })).json(),
-  );
+const openDocument = (host: string, path: string) => app.request(`http://${host}${path}`, { headers: { host } });
+const openPanel = (host: string) => openDocument(host, '/panel');
+const surfaceMapText = async (host: string) =>
+  (await app.request(`http://${host}${API_PATHS.publicSurfaces}`, { headers: { host } })).text();
+const surfacesOn = async (host: string) => {
+  const body = envelopeSchema(publicSurfacesOutputSchema).parse(JSON.parse(await surfaceMapText(host)));
   if (!body.ok) throw new Error('Expected a surface map');
-  return body.data;
+  return body.data.surfaces;
+};
+
+const platformHeaders = { host: platformHost, origin: `http://${platformHost}`, 'content-type': 'application/json', 'x-test-client-ip': '192.0.2.1' };
+const postToPlatform = (path: string, body: object, headers: Record<string, string> = {}) =>
+  app.request(`http://${platformHost}${path}`, { method: 'POST', headers: { ...platformHeaders, ...headers }, body: JSON.stringify(body) });
+const password = 'synthetic-account-password';
+const registerVerified = async (email: string) => {
+  const signUp = await postToPlatform(BETTER_AUTH_SIGN_UP_PATH, { email, password, name: 'Person' });
+  const { user } = z.object({ user: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]+$/) }) }).parse(await signUp.json());
+  await database.db.execute(`update "user" set email_verified = true where id = '${user.id}'`);
+  return user.id;
+};
+const signInOnPlatform = async (email: string) => {
+  const signIn = await postToPlatform(BETTER_AUTH_PASSWORD_SIGN_IN_PATH, { email, password });
+  expect(signIn.status).toBe(200);
+  const { token } = z.object({ token: z.string().min(1) }).parse(await signIn.json());
+  return { authorization: `Bearer ${token}` };
+};
+const readAssignments = (session: Record<string, string> = {}) =>
+  app.request(`http://${platformHost}${API_PATHS.surfaceAssignments}`, { headers: { host: platformHost, ...session } });
+const unreachableStudioHostFor = async (session: Record<string, string>) => {
+  const body = envelopeSchema(surfaceAssignmentsOutputSchema).parse(await (await readAssignments(session)).json());
+  if (!body.ok) throw new Error('Expected the surface assignments');
+  const { unreachableStudioOrigin } = body.data.surfaces;
+  return unreachableStudioOrigin === undefined ? null : new URL(unreachableStudioOrigin).hostname;
 };
 
 beforeAll(async () => {
@@ -62,11 +91,15 @@ beforeAll(async () => {
   vi.spyOn(deps.domainProvisioner, 'reaches').mockImplementation(fakeDns.reaches);
   const verifiedAt = new Date(start).toISOString();
   await database.db.insert(tenants).values({ id: 'acme', slug: 'acme', name: 'Workspace', createdAt: verifiedAt });
-  await deps.tenantDomains.insert('acme', tenantDomainFixture({
-    id: 'd-studio', tenantId: 'acme', domain: studioHost, provider: 'dns', ownershipToken: 'example-token', verified: true, providerVerified: true,
-    ownershipVerifiedAt: verifiedAt, routingVerifiedAt: verifiedAt, verifiedAt, createdAt: verifiedAt,
-  }));
+  for (const [id, host] of [['d-studio', studioHost], ['d-member', memberHost]] as const) {
+    await deps.tenantDomains.insert('acme', tenantDomainFixture({
+      id, tenantId: 'acme', domain: host, provider: 'dns', ownershipToken: `example-token-${id}`, verified: true, providerVerified: true,
+      ownershipVerifiedAt: verifiedAt, routingVerifiedAt: verifiedAt, verifiedAt, createdAt: verifiedAt,
+    }));
+  }
   await deps.surfaceAssignments.replace('acme', [{ role: 'studio', domainId: 'd-studio' }], { id: 'seed', actorUserId: null, at: verifiedAt });
+  await database.db.insert(tenantAdmins).values({ id: 'acme-owner', tenantId: 'acme', userId: await registerVerified(ownerEmail), role: 'owner' });
+  await registerVerified(outsiderEmail);
 });
 
 afterAll(async () => {
@@ -81,41 +114,63 @@ describe('Studio recovery in the composed server', () => {
     const healthy = await openPanel(platformHost);
     expect(healthy.status).toBe(302);
     expect(new URL(healthy.headers.get('location') ?? '').hostname).toBe(studioHost);
-    expect(await surfaceMap(platformHost)).not.toHaveProperty('unreachableStudioOrigin');
+    const owner = await signInOnPlatform(ownerEmail);
+    expect(await unreachableStudioHostFor(owner)).toBeNull();
 
     studioAnswers = false;
     expect(await runScheduledCheck()).toEqual({ checked: 1, unreachable: 1 });
     expect((await openPanel(platformHost)).headers.get('location')).toBeNull();
-    const recovering = await surfaceMap(platformHost);
-    expect(recovering.surfaces).toContain('studio');
-    expect(new URL(recovering.unreachableStudioOrigin ?? '').hostname).toBe(studioHost);
+    expect(await surfacesOn(platformHost)).toContain('studio');
+    expect(await unreachableStudioHostFor(owner)).toBe(studioHost);
     expect(await deps.tenantDomains.findAnyByDomain(studioHost)).toEqual(domainRow);
 
     studioAnswers = true;
     expect(await runScheduledCheck()).toEqual({ checked: 1, unreachable: 0 });
     expect((await openPanel(platformHost)).status).toBe(302);
-    expect(await surfaceMap(platformHost)).not.toHaveProperty('unreachableStudioOrigin');
+    expect(await unreachableStudioHostFor(owner)).toBeNull();
   });
 
   it('lets the owner sign in on the platform subdomain and move Studio off the failing host', async () => {
-    const headers = { host: platformHost, origin: `http://${platformHost}`, 'content-type': 'application/json', 'x-test-client-ip': '192.0.2.1' };
-    const credentials = { email: 'owner@example.net', password: 'synthetic-owner-password' };
-    const signUp = await app.request(`http://${platformHost}${BETTER_AUTH_SIGN_UP_PATH}`, { method: 'POST', headers, body: JSON.stringify({ ...credentials, name: 'Owner' }) });
-    const { user } = z.object({ user: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]+$/) }) }).parse(await signUp.json());
-    await database.db.execute(`update "user" set email_verified = true where id = '${user.id}'`);
-    await database.db.insert(tenantAdmins).values({ id: 'acme-owner', tenantId: 'acme', userId: user.id, role: 'owner' });
     studioAnswers = false;
     await runScheduledCheck();
 
-    const signIn = await app.request(`http://${platformHost}${BETTER_AUTH_PASSWORD_SIGN_IN_PATH}`, { method: 'POST', headers, body: JSON.stringify(credentials) });
-    expect(signIn.status).toBe(200);
-    const { token } = z.object({ token: z.string().min(1) }).parse(await signIn.json());
-    const cleared = await app.request(`http://${platformHost}${API_PATHS.surfaceAssignmentClear}`, {
-      method: 'POST', headers: { ...headers, authorization: `Bearer ${token}` }, body: JSON.stringify({ role: 'studio' }),
-    });
+    const owner = await signInOnPlatform(ownerEmail);
+    const cleared = await postToPlatform(API_PATHS.surfaceAssignmentClear, { role: 'studio' }, owner);
 
     expect(cleared.status).toBe(200);
     expect((await openPanel(platformHost)).headers.get('location')).toBeNull();
-    expect(await surfaceMap(platformHost)).not.toHaveProperty('unreachableStudioOrigin');
+    expect(await unreachableStudioHostFor(owner)).toBeNull();
+  });
+
+  it('names the failing address only to staff when Studio and the Member area each have their own domain', async () => {
+    const setup = await signInOnPlatform(ownerEmail);
+    for (const [role, domain] of [['studio', studioHost], ['member', memberHost]]) {
+      expect((await postToPlatform(API_PATHS.surfaceAssignments, { role, domain }, setup)).status).toBe(200);
+    }
+    studioAnswers = true;
+    await runScheduledCheck();
+    expect(await surfacesOn(platformHost)).toEqual(['storefront', 'checkout']);
+    expect(await surfaceMapText(platformHost)).not.toContain(studioHost);
+    expect((await openPanel(platformHost)).status).toBe(404);
+    expect(new URL((await openDocument(platformHost, '/login')).headers.get('location') ?? '').hostname).toBe(memberHost);
+
+    studioAnswers = false;
+    expect(await runScheduledCheck()).toEqual({ checked: 1, unreachable: 1 });
+    expect(await surfacesOn(platformHost)).toEqual(['studio', 'storefront', 'checkout']);
+    expect(await surfaceMapText(platformHost)).not.toContain(studioHost);
+
+    for (const path of ['/login', '/panel']) {
+      const served = await openDocument(platformHost, path);
+      expect(served.headers.get('cache-control')).not.toBe('no-store');
+      expect(served.headers.get('location')).toBeNull();
+    }
+
+    const anonymous = await readAssignments();
+    expect(anonymous.status).toBe(401);
+    expect(await anonymous.text()).not.toContain(studioHost);
+    const outsider = await readAssignments(await signInOnPlatform(outsiderEmail));
+    expect(outsider.status).toBe(403);
+    expect(await outsider.text()).not.toContain(studioHost);
+    expect(await unreachableStudioHostFor(await signInOnPlatform(ownerEmail))).toBe(studioHost);
   });
 });

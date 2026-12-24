@@ -12,8 +12,10 @@ import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { surfaceKeySchema } from '#core/domain/surface-domain.js';
+
 import { actions } from '../../api.js';
-import { UnreachableStudioOriginContext } from '../../host-surfaces.js';
+import { HostSurfaceOriginsContext, HostSurfacesContext, type HostSurfaceOrigins, type HostSurfaces } from '../../host-surfaces.js';
 import { en } from '../../i18n/en.js';
 import { pl } from '../../i18n/pl.js';
 import { deterministicHue } from '../../lib/hue.js';
@@ -122,12 +124,12 @@ const mockUnauthorizedSession = () => {
 interface RenderPanelOptions {
   preventNavigation?: boolean;
   renderPanelOnLogin?: boolean;
-  unreachableStudioOrigin?: string | null;
+  host?: { surfaces: HostSurfaces; origins: HostSurfaceOrigins | null };
 }
 
 const renderPanelAt = async (
   initialPath: string,
-  { preventNavigation = false, renderPanelOnLogin = false, unreachableStudioOrigin = null }: RenderPanelOptions = {},
+  { preventNavigation = false, renderPanelOnLogin = false, host = { surfaces: surfaceKeySchema.options, origins: null } }: RenderPanelOptions = {},
 ) => {
   const rootRoute = createRootRoute();
   const loginRoute = createRoute({ getParentRoute: () => rootRoute, path: '/login', component: PanelLayout });
@@ -177,9 +179,11 @@ const renderPanelAt = async (
     navigateSpy,
     ...renderWithProviders(
       <ThemeModeProvider>
-        <UnreachableStudioOriginContext value={unreachableStudioOrigin}>
-          <RouterProvider router={router} />
-        </UnreachableStudioOriginContext>
+        <HostSurfacesContext value={host.surfaces}>
+          <HostSurfaceOriginsContext value={host.origins}>
+            <RouterProvider router={router} />
+          </HostSurfaceOriginsContext>
+        </HostSurfacesContext>
       </ThemeModeProvider>,
     ),
   };
@@ -222,9 +226,27 @@ describe('Studio route mapping', () => {
 describe('Studio recovery banner', () => {
   const unreachableStudioOrigin = 'https://studio.example.net';
 
-  it('names the failing address and offers the owner the surfaces card', async () => {
+  const publicOrigins = { member: 'https://learn.example.net', storefront: window.location.origin, checkout: window.location.origin };
+  const shopHostInRecovery = { surfaces: ['studio', 'storefront', 'checkout'], origins: publicOrigins } satisfies RenderPanelOptions['host'];
+  const memberHostInRecovery = {
+    surfaces: surfaceKeySchema.options, origins: { ...publicOrigins, studio: unreachableStudioOrigin },
+  } satisfies RenderPanelOptions['host'];
+
+  const answerAssignments = (answer: () => Response) => {
+    const requested = vi.fn(answer);
+    server.use(http.get('/api/tenant/surfaces', requested));
+    return requested;
+  };
+  const assignmentsWith = (failure: { unreachableStudioOrigin?: string }) => () =>
+    HttpResponse.json({ ok: true, data: { surfaces: { assignments: [], origins: [], ...failure } } });
+
+  it.each([
+    { name: 'does not publish the Studio address', host: shopHostInRecovery },
+    { name: 'publishes the Studio address', host: memberHostInRecovery },
+  ])('names the failing address and offers the owner the surfaces card on a host that $name', async ({ host }) => {
     commonHandlers();
-    await renderPanelAt('/panel', { unreachableStudioOrigin });
+    answerAssignments(assignmentsWith({ unreachableStudioOrigin }));
+    await renderPanelAt('/panel', { host });
 
     const banner = await screen.findByTestId('studio-recovery-banner');
     expect(banner).toHaveTextContent(en.studioRecovery.explanation({ origin: unreachableStudioOrigin }));
@@ -236,17 +258,35 @@ describe('Studio recovery banner', () => {
     commonHandlers();
     server.use(http.get('/api/me', () =>
       HttpResponse.json({ ok: true, data: { ...meWithTenant, tenant: { ...meWithTenant.tenant, staffRole: 'admin' } } })));
-    await renderPanelAt('/panel', { unreachableStudioOrigin });
+    answerAssignments(assignmentsWith({ unreachableStudioOrigin }));
+    await renderPanelAt('/panel', { host: shopHostInRecovery });
 
     const banner = await screen.findByTestId('studio-recovery-banner');
     expect(banner).toHaveTextContent(unreachableStudioOrigin);
     expect(within(banner).queryByRole('link')).not.toBeInTheDocument();
   });
 
-  it('stays away while Studio is not in recovery', async () => {
+  it.each([
+    { name: 'report no failure', answer: assignmentsWith({}) },
+    {
+      name: 'are refused to the session',
+      answer: () => HttpResponse.json({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } }, { status: 403 }),
+    },
+  ])('stays away when the surface assignments $name', async ({ answer }) => {
     commonHandlers();
-    await renderPanelAt('/panel');
+    const requested = answerAssignments(answer);
+    await renderPanelAt('/panel', { host: shopHostInRecovery });
     await screen.findByTestId('dashboard-tiles');
+    await waitFor(() => expect(requested).toHaveBeenCalled());
+    expect(screen.queryByTestId('studio-recovery-banner')).not.toBeInTheDocument();
+  });
+
+  it('stays away on the assigned Studio host itself and asks for nothing', async () => {
+    commonHandlers();
+    const requested = answerAssignments(assignmentsWith({ unreachableStudioOrigin: window.location.origin }));
+    await renderPanelAt('/panel', { host: { surfaces: ['studio'], origins: { ...publicOrigins, studio: window.location.origin } } });
+    await screen.findByTestId('dashboard-tiles');
+    expect(requested).not.toHaveBeenCalled();
     expect(screen.queryByTestId('studio-recovery-banner')).not.toBeInTheDocument();
   });
 

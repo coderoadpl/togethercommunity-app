@@ -8,7 +8,6 @@ import { surfaceKeySchema, surfaceRoleSchema, type SurfaceRole } from '#core/dom
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView, type PageState } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
-import { useUnreachableStudioOrigin } from '../../../host-surfaces.js';
 import { localizePanelError, useTranslations, type Messages } from '../../../i18n/index.js';
 import { localizeSurfaceError } from '../../../i18n/errors.js';
 import { currentHostName, navigateFresh } from '../../../lib/navigation.js';
@@ -296,12 +295,13 @@ export const SurfacesSettingsStatus = ({ state }: { state: PageState }) => {
 export const SurfacesSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
-  const unreachableStudioOrigin = useUnreachableStudioOrigin();
   const surfaces = useQuery(actions.surfaceAssignments);
   const routing = useQuery(actions.tenantRouting);
   const [draft, setDraft] = useState<SurfaceDraft | null>(null);
   const saved = surfaces.data === undefined ? null : draftOf(surfaces.data.surfaces);
-  const catalog = routing.data === undefined ? null : surfaceCatalog(routing.data.routing, unreachableStudioOrigin);
+  const catalog = routing.data === undefined || surfaces.data === undefined
+    ? null
+    : surfaceCatalog(routing.data.routing, surfaces.data.surfaces.unreachableStudioOrigin ?? null);
   const current = draft ?? saved;
   const furgonetka = useQuery({
     ...actions.furgonetka.settings,

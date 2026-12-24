@@ -1,6 +1,6 @@
 import { decideSurfacePath, type StorefrontDocument, type StorefrontMode } from '#core/domain/surface-path.js';
 
-import { resolveSurfaceOrigin, studioRecoveryOf, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
+import { resolveSurfaceOrigin, studioRecoveryOriginOf, surfacesServedBy, surfaceStateKnowsHost, type SurfaceOriginDeps } from '../surface-origin.js';
 import { tenantUrl } from '../tenant-url.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
 
@@ -36,8 +36,8 @@ export const answerSurfaceDocument = async (
     case 'storefront':
       return decision;
     case 'redirect': {
-      const recovery = decision.surface === 'studio' ? await studioRecoveryOf(resolved.tenant, host, deps.surfaceOrigins) : null;
-      const origin = recovery?.recoveryOrigin ?? await resolveSurfaceOrigin(resolved.tenant, decision.surface, deps.surfaceOrigins);
+      const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;
+      const origin = recoveryOrigin ?? await resolveSurfaceOrigin(resolved.tenant, decision.surface, deps.surfaceOrigins);
       return { kind: 'redirect', status: decision.status, location: `${origin}${decision.path}` };
     }
   }

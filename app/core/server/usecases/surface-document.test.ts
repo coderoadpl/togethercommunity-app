@@ -62,13 +62,10 @@ describe('Studio and Member each on their own domain', () => {
     expect(JSON.stringify(map)).not.toContain(studio.domain);
   });
 
-  it('serves Studio on the platform subdomain and names the unreachable address in its map', async () => {
+  it('serves Studio on the platform subdomain without naming the unreachable address in its map', async () => {
     const { panel, map } = await visitPlatform(false);
     expect(panel).toEqual({ kind: 'serve' });
-    expect(map).toMatchObject({
-      surfaces: ['studio', 'storefront', 'checkout'],
-      origins: { studio: 'https://studio.example.net' },
-      unreachableStudioOrigin: 'https://studio.example.net',
-    });
+    expect(map.surfaces).toEqual(['studio', 'storefront', 'checkout']);
+    expect(JSON.stringify(map)).not.toContain(studio.domain);
   });
 });

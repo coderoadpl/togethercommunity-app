@@ -156,19 +156,36 @@ describe('getPublicSurfaceMap', () => {
     }
   });
 
+  const studioOn = (host: string, reachable: boolean): SurfaceAssignment =>
+    ({ role: 'studio', domainId: host, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } });
+
   it.each([
-    { reachable: false, surfaces: ['studio', 'member'], unreachable: { unreachableStudioOrigin: 'https://alias.example.net' } },
-    { reachable: true, surfaces: ['member'], unreachable: {} },
-  ])('names the Studio override to the platform subdomain only while it is unreachable: $reachable', async ({ reachable, surfaces, unreachable }) => {
-    const deps = surfaceDeps({ assignments: { [acme.id]: [
-      ...acmeAssignments,
-      { role: 'studio', domainId: 'alias.example.net', reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
-    ] } });
+    { reachable: false, surfaces: ['studio', 'member'] },
+    { reachable: true, surfaces: ['member'] },
+  ])('answers a Member area host with the same origins whether or not the Studio override is reachable: $reachable', async ({ reachable, surfaces }) => {
+    const deps = surfaceDeps({ assignments: { [acme.id]: [...acmeAssignments, studioOn('alias.example.net', reachable)] } });
     const origins = { ...accountOrigins, studio: 'https://alias.example.net' };
 
-    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({ surfaces, origins, ...unreachable });
+    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({ surfaces, origins });
     expect(await getPublicSurfaceMap(viaDomain(acme, 'example.net'), deps)).toEqual({ surfaces: ['member'], origins });
-    expect(await getPublicSurfaceMap(viaDomain(acme, 'shop.example.net'), deps)).not.toHaveProperty('unreachableStudioOrigin');
+  });
+
+  it.each<{ name: string; publicRoles: SurfaceAssignment[]; surfaces: string[] }>([
+    { name: 'the shop', publicRoles: [], surfaces: ['studio', 'storefront', 'checkout'] },
+    {
+      name: 'no surface',
+      publicRoles: [{ role: 'storefront', domainId: 'shop.example.net' }, { role: 'checkout', domainId: 'shop.example.net' }],
+      surfaces: ['studio'],
+    },
+  ])('never names the unreachable Studio address on a platform subdomain that otherwise serves $name', async ({ publicRoles, surfaces }) => {
+    const deps = surfaceDeps({ assignments: { [acme.id]: [
+      studioOn('alias.example.net', false), { role: 'member', domainId: 'example.net' }, ...publicRoles,
+    ] } });
+
+    const map = await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps);
+
+    expect(map.surfaces).toEqual(surfaces);
+    expect(JSON.stringify(map)).not.toContain('alias.example.net');
   });
 
   it('serves every surface from the instance origin in single-tenant mode', async () => {

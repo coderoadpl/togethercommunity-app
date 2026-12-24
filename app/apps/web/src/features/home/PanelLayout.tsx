@@ -36,7 +36,7 @@ import { NotificationBell } from '../../NotificationBell.js';
 import { useChangeProposalSummary } from '../../notifications-data.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
 import { actions } from '../../api.js';
-import { hostRootRedirect, useHostSurfaces, useSurfaceLink, useSurfaceNavigate, useUnreachableStudioOrigin } from '../../host-surfaces.js';
+import { hostRootRedirect, useHostSurfaces, useSurfaceLink, useSurfaceNavigate } from '../../host-surfaces.js';
 import { AppShell, BrandLoader, StatusView } from '../../components/layout/index.js';
 import { PageTabsProvider } from '../../components/layout/page-tabs.js';
 import { localizePanelError, useTranslations, type Messages } from '../../i18n/index.js';
@@ -59,6 +59,7 @@ import {
 import { MenuIcon, MessagesIcon, ProductsIcon, SignOutIcon } from './panel-icons.js';
 import { studioNavIcons } from './studio-nav-icons.js';
 import { StudioRecoveryBanner } from './StudioRecoveryBanner.js';
+import { useUnreachableStudioOrigin } from './studio-recovery.js';
 import { CommandPalette } from './CommandPalette.js';
 import { activeSubsection, groupedSubsections, studioDestinations, studioSection, studioSubsections } from './studio-navigation.js';
 import { PanelContextProvider, usePanelContext, type PanelTenant } from './panel-context.js';

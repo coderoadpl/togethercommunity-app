@@ -603,7 +603,8 @@ reach these answers; on Kubernetes deployments every non-API path does.
 
 The shared rules allow `/` and disallow the signed-in Member area, `/panel`,
 `/api` and `/login`. Under `/api` they allow only `/api/public/assets/`, the
-uploaded images that public pages name as their link-preview image, and keep
+images uploaded to the workspace (course and product covers, product images,
+logos, favicons and share images), including those link previews name, and keep
 member avatars (`/api/public/assets/avatar/`) disallowed. A crawler that follows
 the robots standard applies the longest matching rule, so the order of the lines
 does not matter to it. The Member area entries are its home page, public courses

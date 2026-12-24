@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ok, salesLinkSchema, type Product, type ProductPrice, type SalesLink, type Tenant } from '#core/domain/index.js';
+import { ok, salesLinkSchema, type Product, type ProductPrice, type SalesLink, type SalesLinkVariantSelection, type Tenant } from '#core/domain/index.js';
 
 import type { SalesLinkDeps } from '../sales-link-ports.js';
+import { validateCheckoutSelection } from './checkout.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import type { StorefrontCatalogueDeps } from './storefront-catalogue.js';
 import { getStorefrontSalesLink, listStorefrontAddresses } from './storefront-discovery.js';
@@ -38,7 +39,7 @@ const salesLinkDeps = (overrides: Partial<SalesLinkDeps> = {}): SalesLinkDeps =>
   };
 };
 const read = (deps: SalesLinkDeps, input: Partial<Parameters<typeof getStorefrontSalesLink>[1]> = {}, workspace = tenant) =>
-  getStorefrontSalesLink(workspace, { slug: 'bundle', currency: undefined, ...input }, deps);
+  getStorefrontSalesLink(workspace, { slug: 'bundle', currency: undefined, selections: [], ...input }, deps);
 
 describe('getStorefrontSalesLink', () => {
   it('answers the public link with its sanitised description, its plain text and its total', async () => {
@@ -72,6 +73,85 @@ describe('getStorefrontSalesLink', () => {
     expect(await read(inactive)).toMatchObject(notFound);
     expect(await read(deps, {}, { ...tenant, id: 't-globex' })).toMatchObject(notFound);
     expect(deps.salesLinks.findBySlug).toHaveBeenLastCalledWith('t-globex', 'bundle');
+  });
+});
+
+describe('getStorefrontSalesLink with variants', () => {
+  const colours = [
+    product('blue', { variantGroup: 'colour' }), product('red', { variantGroup: 'colour', priceCents: 9900 }), product('green', { variantGroup: 'colour', priceCents: 2900 }),
+  ];
+  const variantShop = (input: { linked: string[]; offered: string[]; stock: Record<string, number> }) => {
+    const products = colours.filter(({ id }) => input.offered.includes(id));
+    const stock = createStockRepositoryFake();
+    for (const [productId, onHand] of Object.entries(input.stock)) stock.track(tenant.id, productId, onHand);
+    const variantLink: SalesLink = { ...link, productIds: input.linked };
+    const deps = salesLinkDeps({
+      salesLinks: { ...salesLinkDeps().salesLinks, findBySlug: async () => variantLink },
+      products: { findByIds: async (_, ids) => products.filter(({ id }) => ids.includes(id)), listPublishedByTenant: async () => products },
+      prices: { listActiveByProducts: async (_, ids) => products.filter(({ id }) => ids.includes(id)).map(priceOf) },
+      stock: stock.repository,
+    });
+    const checkoutDeps = {
+      salesLinks: deps.salesLinks,
+      products: {
+        listByTenant: async () => products, listPublishedByTenant: async () => products, findById: async (_: string, id: string) => products.find((item) => item.id === id) ?? null,
+        create: async () => 'created' as const, updateAccessItems: async () => null, setPublished: async () => undefined, bumpContentVersion: async () => undefined,
+      },
+      prices: {
+        listActiveByProducts: deps.prices.listActiveByProducts, listByProduct: async () => [], findById: async () => null, create: async () => undefined, setActive: async () => null,
+      },
+      clock: deps.clock,
+      stock: stock.repository,
+    };
+    const checkout = async (variantSelections: SalesLinkVariantSelection[]) => {
+      const result = await validateCheckoutSelection(tenant.id, { productId: input.linked[0] ?? '', salesLinkSlug: 'bundle', variantSelections }, checkoutDeps);
+      return result.ok ? (result.value.productPrices ?? []).reduce((sum, price) => sum + price.amountCents, 0) : result.error.code;
+    };
+    return { deps, checkout };
+  };
+  const chosen = (productId: string, variantProductId: string): SalesLinkVariantSelection => ({ productId, variantProductId });
+
+  it.each([
+    ['the saved product', [], 4900],
+    ['the selected variant', [chosen('blue', 'red')], 9900],
+  ])('shows for %s the price the checkout charges', async (_name, selections, amountCents) => {
+    const { deps, checkout } = variantShop({ linked: ['blue'], offered: ['blue', 'red'], stock: {} });
+
+    expect(await read(deps, { selections })).toMatchObject({ ok: true, value: { price: { amountCents }, stock: 'available', selections } });
+    expect(await checkout(selections)).toBe(amountCents);
+  });
+
+  it('shows a selected variant without stock as sold out while another one is in stock', async () => {
+    const { deps, checkout } = variantShop({ linked: ['blue'], offered: ['blue', 'red'], stock: { blue: 1, red: 0 } });
+    const selections = [chosen('blue', 'red')];
+
+    expect(await read(deps, { selections })).toMatchObject({ ok: true, value: { price: { amountCents: 9900 }, stock: 'sold_out' } });
+    expect(await checkout(selections)).toBe('sold_out');
+    expect(await read(deps)).toMatchObject({ ok: true, value: { price: { amountCents: 4900 }, stock: 'available' } });
+  });
+
+  it('shows the saved products for a selection the public link ignores', async () => {
+    const { deps } = variantShop({ linked: ['blue', 'red'], offered: ['blue', 'red'], stock: {} });
+
+    for (const selections of [[chosen('blue', 'unknown')], [chosen('other', 'red')], [chosen('blue', 'red')]]) {
+      expect(await read(deps, { selections })).toMatchObject({ ok: true, value: { price: { amountCents: 14_800 }, stock: 'available', selections: [] } });
+    }
+  });
+
+  it('shows a set as sold out when no choice of distinct products is in stock', async () => {
+    const { deps, checkout } = variantShop({ linked: ['blue', 'red'], offered: ['blue', 'red'], stock: { blue: 0, red: 1 } });
+    const refusals = await Promise.all(['blue', 'red'].flatMap((first) => ['blue', 'red'].map((second) =>
+      checkout([chosen('blue', first), chosen('red', second)]))));
+
+    expect(await read(deps)).toMatchObject({ ok: true, value: { stock: 'sold_out' } });
+    expect(refusals).toEqual(['validation', 'sold_out', 'sold_out', 'validation']);
+  });
+
+  it('shows a set as available when distinct products in stock can be chosen', async () => {
+    const { deps, checkout } = variantShop({ linked: ['blue', 'red'], offered: ['blue', 'red', 'green'], stock: { blue: 0, red: 1, green: 1 } });
+
+    expect(await read(deps)).toMatchObject({ ok: true, value: { stock: 'available' } });
+    expect(await checkout([chosen('blue', 'green')])).toBe(12_800);
   });
 });
 

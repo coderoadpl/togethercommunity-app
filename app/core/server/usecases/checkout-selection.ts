@@ -1,4 +1,4 @@
-import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, distinctProductChoiceExists, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
@@ -271,7 +271,7 @@ export const selectSalesLinkVariants = (
     } else chosen.set(selection.productId, product);
   }
   const products = bases.map((base) => chosen.get(base.id) ?? base);
-  if (new Set(products.map((product) => product.id)).size !== products.length) {
+  if (!distinctProductChoiceExists(products.map((product) => [product.id]))) {
     return strict ? err(validation('Invalid sales link selection')) : ok(bases);
   }
   return ok(products);

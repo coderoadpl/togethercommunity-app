@@ -223,7 +223,8 @@ What `/offer/<slug>` answers depends on the host. A host that serves Checkout,
 which includes every workspace without separate surface addresses, serves the
 handoff described below. While the [built-in
 storefront](shop.md#built-in-storefront) is on, a Storefront host without
-Checkout shows the [sales-link page](shop.md#sales-link-page), whose "Buy" link
+Checkout shows the [sales-link page](shop.md#sales-link-page) with the same
+variant choices applied, and its "Buy" link
 opens the handoff on the Checkout origin with `return` set to that page. Other
 hosts redirect as the [surface
 table](custom-domains.md#surfaces-a-host-serves) lists.

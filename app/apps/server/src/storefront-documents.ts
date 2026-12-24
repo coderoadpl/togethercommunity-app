@@ -1,6 +1,7 @@
 import { currencyParameterSchema } from '#core/domain/index.js';
 import { storefrontSalesLinkPath } from '#core/domain/storefront-discovery.js';
 import { storefrontCheckoutAddress, storefrontQuantity, storefrontQuantityRefusal } from '#core/domain/storefront-product.js';
+import { parseSalesLinkVariantParams, SALES_LINK_VARIANT_PARAM } from '#core/domain/sales-link-variants.js';
 import { storefrontCheckoutUrl } from '#core/domain/storefront-sales-link.js';
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
 import { storefrontProductSlug } from '#core/domain/surface-path.js';
@@ -85,14 +86,21 @@ const salesLinkResponse = async (request: StorefrontDocumentRequest, deps: Sales
   const slug = salesLinkSlug(url.pathname);
   const currency = currencyParameterSchema.safeParse(url.searchParams.getAll('currency'));
   if (slug === null || !currency.success) return pageResponse(request, { kind: 'not_found' });
-  const salesLink = await getStorefrontSalesLink(tenant, { slug, currency: currency.data }, deps);
+  const selections = parseSalesLinkVariantParams(url.searchParams.getAll(SALES_LINK_VARIANT_PARAM));
+  const salesLink = await getStorefrontSalesLink(tenant, { slug, currency: currency.data, selections }, deps);
   if (!salesLink.ok) return salesLink.error.code === 'not_found' ? pageResponse(request, { kind: 'not_found' }) : respond(salesLink);
   const salesLinkPath = storefrontSalesLinkPath(salesLink.value.slug);
   return pageResponse(request, {
     kind: 'sales_link',
     salesLink: salesLink.value,
     host: request.host,
-    checkoutUrl: storefrontCheckoutUrl({ checkoutOrigin, pageUrl: `${storefront.origin}${salesLinkPath}`, salesLinkPath, query: url.searchParams }),
+    checkoutUrl: storefrontCheckoutUrl({
+      checkoutOrigin,
+      pageUrl: `${storefront.origin}${salesLinkPath}`,
+      salesLinkPath,
+      query: url.searchParams,
+      selections: salesLink.value.selections,
+    }),
   });
 };
 

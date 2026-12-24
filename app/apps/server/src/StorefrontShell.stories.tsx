@@ -54,6 +54,7 @@ const salesLinkPage = (stock: StorefrontSalesLink['stock']): StorefrontPage => (
     coverUrl: null,
     price: price(22900),
     stock,
+    selections: [],
   },
 });
 

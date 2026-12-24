@@ -16,7 +16,9 @@ change in the same review.
 ## MUST-ATOMIC operations
 
 Each named operation is one port method. Its writes must commit together or not
-at all.
+at all. An isolation level named below applies to a top-level transaction: a
+call nested in another transaction runs as a savepoint and keeps the outer
+transaction's level.
 
 <!-- MUST-ATOMIC:begin -->
 
@@ -77,10 +79,10 @@ at all.
   move of `main` to the next canonical alias and the assignment events
   together. The lock serializes these methods with verification while allowing
   concurrent foreign-key checks to take `FOR KEY SHARE` on the workspace row.
-  These methods, `TenantDomainRepository.markVerified` and
-  `StudioReachabilityRepository.record` run at an explicit `READ COMMITTED`, so
-  what they read after waiting for the lock includes the change they waited for,
-  whatever the session default is.
+  Called outside another transaction, these methods,
+  `TenantDomainRepository.markVerified` and `StudioReachabilityRepository.record`
+  run at an explicit `READ COMMITTED`, so what they read after waiting for the
+  lock includes the change they waited for, whatever the session default is.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in
   one transaction. It takes the same tenant advisory lock as enrollment and

@@ -287,7 +287,7 @@ describe('Creator panel routing', () => {
     const { navigateSpy } = await renderPanelAt('/panel', { preventNavigation: true });
 
     expect(await screen.findByRole('status', { name: en.tenant.openingWorkspace })).toBeInTheDocument();
-    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({ to: destination }));
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith({ href: destination, replace: false }));
     expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
   });

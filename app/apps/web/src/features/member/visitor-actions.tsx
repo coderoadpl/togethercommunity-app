@@ -7,6 +7,7 @@ import type { PublicNavigation } from '#core/domain/index.js';
 
 import { actions } from '../../api.js';
 import { useTranslations } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { EmberCtaLink } from '../../theme.js';
 import { anonHomePath } from './shell/member-nav.js';
 import { offerProductPrices, uniqueOfferProducts, useOfferPriceFormatter } from './AnonOfferSection.js';
@@ -84,10 +85,12 @@ export const VisitorJoinButton = ({
   sx?: SxProps<Theme>;
 }) => {
   const t = useTranslations();
+  const checkout = useCheckoutLink()(target.kind === 'checkout' ? target.productId : undefined);
   if (target.kind === 'none' || target.kind === 'pending') return null;
-  const link = target.kind === 'checkout'
-    ? { to: `/checkout/${encodeURIComponent(target.productId)}` }
-    : { to: anonHomePath(), hash: PUBLIC_OFFER_ANCHOR };
+  const link = target.kind !== 'checkout'
+    ? { to: anonHomePath(), hash: PUBLIC_OFFER_ANCHOR }
+    : checkout === null ? null : { to: checkout };
+  if (link === null) return null;
   return (
     <EmberCtaLink component={Link} {...link} variant="contained" data-testid={testId} sx={sx}>
       {target.kind === 'checkout' ? t.anon.unlockCta : t.anon.salesCta}

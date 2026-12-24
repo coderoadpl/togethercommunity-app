@@ -597,6 +597,17 @@ running the release before this one, whose cart request schema refuses unknown
 fields, still accepts; the server still accepts a request that names none.
 Stored tokens are removed by the scheduled purge one day after they expire.
 
+### Absolute links between surfaces
+
+The web app builds an absolute link to another surface only from the origin the
+server published for that surface in `GET /api/public/surfaces`, never from user
+input, a query parameter or the page's own host. The helper accepts only a path
+that starts with one `/` followed by neither `/` nor a backslash and that holds
+no tab or line break, which browsers strip from a URL before they read it, and
+it keeps the result only when its origin equals the published origin. A public host is never
+given a Studio origin, so it can link to no Studio address
+([Links between surfaces](custom-domains.md#links-between-surfaces)).
+
 ## Account and delivery boundaries
 
 A signed-in account visiting another platform tenant without a staff grant or

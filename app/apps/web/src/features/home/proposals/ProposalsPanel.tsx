@@ -15,6 +15,7 @@ import { actions } from '../../../api.js';
 import { PanelPage, StatusView } from '../../../components/layout/index.js';
 import { PanelListRow } from '../../../components/ui/PanelListRow.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
+import { useSurfaceLink } from '../../../host-surfaces.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { EntryDate, FinePrint, WrapAnywhereText } from '../../../theme.js';
 import { usePanelContext } from '../panel-context.js';
@@ -386,6 +387,7 @@ const HistoryTab = () => {
 export const ProposalsPanel = () => {
   const { tenant, emailVerified, impersonating = false } = usePanelContext();
   const t = useTranslations();
+  const account = useSurfaceLink()('/account');
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
   const tab: ProposalTab = hash === 'history' ? 'history' : 'pending';
@@ -417,7 +419,7 @@ export const ProposalsPanel = () => {
           kind: 'empty',
           title: t.changeProposals.unverifiedTitle,
           body: t.changeProposals.unverifiedBody,
-          action: <Button variant="outlined" component={Link} to="/account">{t.panel.myAccount}</Button>,
+          action: account === null ? null : <Button variant="outlined" component={Link} to={account}>{t.panel.myAccount}</Button>,
         }}
       />
     );

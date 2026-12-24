@@ -18,7 +18,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 
-import { useHostSurfaces } from '../../host-surfaces.js';
+import { useHostSurfaces, useSurfaceLink } from '../../host-surfaces.js';
 import { TenantGate } from './TenantNotFoundPage.js';
 
 const children = <div>APP</div>;
@@ -43,6 +43,8 @@ const hostSurfaces = (surfaces: SurfaceKey[]) =>
     } }));
 
 const SurfacesProbe = () => <div data-testid="host-surfaces">{useHostSurfaces().join(',')}</div>;
+
+const SignInLinkProbe = () => <a href={useSurfaceLink()('/login') ?? undefined}>sign in</a>;
 
 const deferred = () => {
   let release = (): void => undefined;
@@ -467,6 +469,14 @@ describe('TenantGate', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(me).not.toHaveBeenCalled();
     expect(authConfig).not.toHaveBeenCalled();
+  });
+
+  it('hands the published origins to the app so links to an unserved surface leave for its origin', async () => {
+    server.use(okOffer(), hostSurfaces(['checkout']));
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/checkout/course"><SignInLinkProbe /></TenantGate>);
+
+    expect(await screen.findByRole('link', { name: 'sign in' })).toHaveAttribute('href', 'https://acme.example.com/login');
   });
 
   it('holds the first session answer on a host that serves Studio and the Member area', async () => {

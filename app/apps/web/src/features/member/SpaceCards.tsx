@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router';
 import type { SpaceProductSummary, SpaceVisibility } from '#core/domain/index.js';
 
 import { useTranslations } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { CourseCardRoot, EmberCtaLink, SHELL_ANCHOR_TARGET_STYLE, UnreadDot } from '../../theme.js';
 import { LockClosed } from './tree-icons.js';
 
@@ -186,7 +187,7 @@ export const LockedSpaceCard = ({
   anchorId?: string | undefined;
 }) => {
   const t = useTranslations();
-  const productId = space.productIds[0];
+  const unlock = useCheckoutLink()(space.productIds[0]);
   return (
     <CourseCardRoot
       id={anchorId}
@@ -232,10 +233,10 @@ export const LockedSpaceCard = ({
               </Typography>
             ) : null}
           </Box>
-          {productId === undefined ? null : (
+          {unlock === null ? null : (
             <EmberCtaLink
               component={Link}
-              to={`/checkout/${encodeURIComponent(productId)}`}
+              to={unlock}
               size="small"
               variant="contained"
               data-testid={`locked-space-cta-${space.id}`}

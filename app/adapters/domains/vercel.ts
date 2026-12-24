@@ -35,6 +35,8 @@ const projectDomainSchema = z.object({
   verification: z.array(verificationRecordSchema).default([]),
 });
 
+const attachedProjectDomainSchema = projectDomainSchema.extend({ name: z.string() });
+
 const domainConfigSchema = z.object({
   misconfigured: z.boolean(),
 });
@@ -100,6 +102,7 @@ export const createVercelDomainProvisioner = (
       body?: unknown;
       missingIsOk?: boolean;
       unmetChallengeIsOk?: boolean;
+      onConflict?: ((conflict: AppError) => Promise<Result<unknown, AppError>>) | undefined;
       deadline?: AbortSignal | undefined;
     },
   ): Promise<Result<unknown, AppError>> => {
@@ -122,19 +125,35 @@ export const createVercelDomainProvisioner = (
     }
     if (response.status === 404 && init.missingIsOk === true) return ok(null);
     if (response.status === 400 && init.unmetChallengeIsOk === true) return ok(null);
+    if (response.status === 409 && init.onConflict !== undefined) return init.onConflict(await describeFailure(response));
     if (!response.ok) return err(await describeFailure(response));
     const payload: unknown = await response.json().catch(() => null);
     return ok(payload);
+  };
+
+  const fetchProjectDomain = (
+    domain: string,
+    deadline: AbortSignal | undefined,
+  ): Promise<Result<unknown, AppError>> =>
+    call(`/v9/projects/${project}/domains/${encodeURIComponent(domain)}`, { method: 'GET', deadline });
+
+  /** The same 409 also covers a name another project holds, so only this project's own record settles it. */
+  const readAttachedDomain = async (
+    domain: string,
+    conflict: AppError,
+    deadline: AbortSignal | undefined,
+  ): Promise<Result<unknown, AppError>> => {
+    const payload = await fetchProjectDomain(domain, deadline);
+    if (!payload.ok) return err(conflict);
+    const attached = attachedProjectDomainSchema.safeParse(payload.value);
+    return attached.success && attached.data.name === domain ? payload : err(conflict);
   };
 
   const readProjectDomain = async (
     domain: string,
     deadline: AbortSignal | undefined,
   ): Promise<Result<{ verified: boolean; verification: DnsRecord[]; records: DomainDnsRecord[] }, AppError>> => {
-    const payload = await call(`/v9/projects/${project}/domains/${encodeURIComponent(domain)}`, {
-      method: 'GET',
-      deadline,
-    });
+    const payload = await fetchProjectDomain(domain, deadline);
     if (!payload.ok) return payload;
     const parsed = projectDomainSchema.safeParse(payload.value);
     return parsed.success
@@ -180,6 +199,9 @@ export const createVercelDomainProvisioner = (
         method: 'POST',
         body: { name: domain, ...(gitBranch === undefined ? {} : { gitBranch }) },
         deadline: options?.signal,
+        onConflict: options?.reattach === true
+          ? (conflict) => readAttachedDomain(domain, conflict, options.signal)
+          : undefined,
       });
       if (!created.ok) return created;
       const parsed = projectDomainSchema.safeParse(created.value);

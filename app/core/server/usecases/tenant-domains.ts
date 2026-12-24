@@ -347,6 +347,7 @@ const claimDomain = async (
   }
   const added = await deps.provisioner.add(domain, {
     signal: AbortSignal.timeout(TENANT_DOMAIN_REFRESH_BUDGET_MS),
+    reattach: expiredHolder && attachesAtProvider(holder, deps),
   });
   if (!added.ok) return added;
   onAttached();

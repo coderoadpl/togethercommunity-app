@@ -2792,7 +2792,11 @@ export interface DomainProvisioner {
   readonly provider: TenantDomainProvider;
   add(
     domain: string,
-    options?: DomainProvisionerCall & { gitBranch?: string },
+    options?: DomainProvisionerCall & {
+      gitBranch?: string;
+      /** Set only over an expired claim: any other host the project already holds may belong to another deployment sharing it. */
+      reattach?: boolean;
+    },
   ): Promise<Result<{ verification: DnsRecord[]; records: DomainDnsRecord[]; verified: boolean; ownershipToken?: string }, AppError>>;
   status(
     domain: string,

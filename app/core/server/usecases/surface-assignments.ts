@@ -18,7 +18,7 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type { Clock, IdGenerator, TenantDomainRepository } from '../ports.js';
 import type { SurfaceAssignmentRepository } from '../surface-assignment-ports.js';
-import { invalidateSurfaceOrigins, surfaceOriginsOf, type SurfaceOriginDeps } from '../surface-origin.js';
+import { invalidateSurfaceOrigins, surfaceOriginsOf, unreachableStudioOriginOf, type SurfaceOriginDeps } from '../surface-origin.js';
 import type { TenantUrlDeps } from '../tenant-url.js';
 
 export interface SurfaceAssignmentDeps {
@@ -40,12 +40,14 @@ const readView = async (
     deps.tenantDomains.listByTenant(tenantId),
   ]);
   const hosts = new Map(domains.filter((domain) => domain.tenantId === tenantId).map((domain) => [domain.id, domain.domain]));
+  const unreachableStudioOrigin = unreachableStudioOriginOf(tenantId, domains, assignments, deps.routing);
   return {
     assignments: surfaceRoleSchema.options.map((role) => {
       const domainId = assignments.find((assignment) => assignment.role === role)?.domainId;
       return { role, domain: domainId === undefined ? null : hosts.get(domainId) ?? null };
     }),
     origins: surfaceOriginsOf({ id: tenantId, slug: tenantSlug }, domains, assignments, deps.routing),
+    ...(unreachableStudioOrigin === null ? {} : { unreachableStudioOrigin }),
   };
 };
 

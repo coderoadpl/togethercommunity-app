@@ -26,9 +26,17 @@ export const publicSurfaceMapSchema = z.object({
 
 export type PublicSurfaceMap = z.infer<typeof publicSurfaceMapSchema>;
 
+const surfaceReachabilitySchema = z.object({
+  reachable: z.boolean(),
+  checkedAt: z.string().datetime(),
+}).strict();
+
+export type SurfaceReachability = z.infer<typeof surfaceReachabilitySchema>;
+
 export const surfaceAssignmentSchema = z.object({
   role: surfaceRoleSchema,
   domainId: z.string().min(1),
+  reachability: surfaceReachabilitySchema.optional(),
 }).strict();
 
 export type SurfaceAssignment = z.infer<typeof surfaceAssignmentSchema>;
@@ -61,6 +69,7 @@ export type SurfaceAssignmentClearInput = z.infer<typeof surfaceAssignmentClearI
 export const surfaceAssignmentsViewSchema = z.object({
   assignments: z.array(z.object({ role: surfaceRoleSchema, domain: z.string().nullable() }).strict()),
   origins: z.array(z.object({ surface: surfaceKeySchema, origin: z.string().url() }).strict()),
+  unreachableStudioOrigin: surfaceOriginSchema.optional(),
 }).strict();
 
 export type SurfaceAssignmentsView = z.infer<typeof surfaceAssignmentsViewSchema>;

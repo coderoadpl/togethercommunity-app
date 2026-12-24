@@ -758,5 +758,8 @@
   },
   "0214_cross_border_vat.sql": {
     "class": "alone"
+  },
+  "0215_studio_reachability.sql": {
+    "class": "additive-safe"
   }
 }

@@ -44,7 +44,7 @@ const event = (overrides: Partial<PublicSpaceEvent> = {}): PublicSpaceEvent => (
   tenantId: 't1',
   spaceId: 's1',
   title: 'Live Q&A',
-  description: 'Pytania i odpowiedzi.',
+  description: 'Questions and answers.',
   startsAt: '2099-09-10T16:00:00.000Z',
   endsAt: '2099-09-10T17:30:00.000Z',
   location: 'Online',
@@ -206,7 +206,7 @@ describe('space events panel', () => {
         {
           eventId: 'e1',
           title: 'Live Q&A vol. 2',
-          description: 'Pytania i odpowiedzi.',
+          description: 'Questions and answers.',
           startsAt: '2099-09-10T16:00:00.000Z',
           endsAt: '2099-09-10T17:30:00.000Z',
           location: 'Online',

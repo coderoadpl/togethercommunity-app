@@ -17540,6 +17540,23 @@ describe('surface document guard', () => {
       expect(await open('?variant=blue.unknown')).toEqual({ totalCents: 4900, variants: [] });
     });
 
+    it('keeps the way to buy and carries no variant when the requested choices are refused as a whole', async () => {
+      const stock = createStockRepositoryFake();
+      stock.track(acme.id, 'blue', 0);
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        products: ['blue', 'red', 'green'].map((id) => offered(id, { variantGroup: 'colour', vatRate: 23 })),
+        prices: [oneTimePrice('blue', 4900), oneTimePrice('red', 9900), oneTimePrice('green', 2900)],
+        salesLinks: [{ ...bundleLink, productIds: ['blue', 'red'] }],
+        stock: stock.repository,
+      });
+      const html = await (await get(app, hosts.shop, '/offer/bundle?variant=blue.red&variant=red.red')).text();
+
+      expect(html).toContain(storefrontCopyEn.stockAvailable);
+      expect(html).toContain(`<span class="price">${formatDirectSalesLinkMoney('en', 14_800, 'PLN')}</span>`);
+      expect(new URL(buyAddressOf(html) ?? '').searchParams.has('variant')).toBe(false);
+    });
+
     const hostile = '</title></script><script>alert(1)</script>"\'&';
     it('escapes hostile workspace values in the pages and in the sitemap', async () => {
       const { app } = storefrontApp(storefrontModes[2][1], {

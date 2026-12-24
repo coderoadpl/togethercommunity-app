@@ -6,7 +6,7 @@ type Source = Parameters<typeof storefrontSalesLink>[0];
 type Line = Source['lines'][number];
 
 const line = (overrides: Partial<Line> = {}): Line => ({
-  baseProductId: 'poster', productId: 'poster', coverUrl: null, maxQuantity: 1, variants: [], ...overrides,
+  productId: 'poster', coverUrl: null, maxQuantity: 1, variants: [], ...overrides,
 });
 const source = (overrides: Partial<Source> = {}): Source => ({
   salesLink: { slug: 'bundle', heading: 'Complete bundle', description: '**Both** items', coverUrl: null },
@@ -53,8 +53,8 @@ describe('storefront sales link', () => {
   });
 
   const blueAndRed = (stock: Record<string, boolean>) => [
-    line({ baseProductId: 'blue', productId: 'blue', maxQuantity: stock.blue === true ? 0 : 1, variants: variants(stock) }),
-    line({ baseProductId: 'red', productId: 'red', maxQuantity: stock.red === true ? 0 : 1, variants: variants(stock) }),
+    line({ productId: 'blue', maxQuantity: stock.blue === true ? 0 : 1, variants: variants(stock) }),
+    line({ productId: 'red', maxQuantity: stock.red === true ? 0 : 1, variants: variants(stock) }),
   ];
 
   it('is available only when every line can take a product of its own', () => {
@@ -64,12 +64,12 @@ describe('storefront sales link', () => {
   });
 
   it('judges a selected variant by its own stock, not by the variants left to choose', () => {
-    const lines = [line({ baseProductId: 'blue', productId: 'red', maxQuantity: 0, variants: variants({ blue: false, red: true }) })];
-    const selected = (soldOut: boolean, productId = 'red') => storefrontSalesLink(source({ soldOut, lines }), '', [{ productId: 'blue', variantProductId: productId }]);
+    const lines = [line({ productId: 'red', maxQuantity: 0, variants: variants({ blue: false, red: true }) })];
+    const applied = [{ productId: 'blue', variantProductId: 'red' }];
 
-    expect(selected(true)).toMatchObject({ stock: 'sold_out', selections: [{ productId: 'blue', variantProductId: 'red' }] });
-    expect(selected(false)).toMatchObject({ stock: 'available' });
-    expect(selected(true, 'unknown')).toMatchObject({ stock: 'available', selections: [] });
+    expect(storefrontSalesLink(source({ soldOut: true, lines }), '', applied)).toMatchObject({ stock: 'sold_out', selections: applied });
+    expect(storefrontSalesLink(source({ soldOut: false, lines }), '', applied)).toMatchObject({ stock: 'available', selections: applied });
+    expect(storefrontSalesLink(source({ soldOut: true, lines }), '', [])).toMatchObject({ stock: 'available', selections: [] });
   });
 });
 

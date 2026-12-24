@@ -252,12 +252,17 @@ export const salesLinkVariantEligible = (
   return resolved.ok && resolved.value[0]?.currency === currency && resolveProductVat(candidate, settings) !== null;
 };
 
+interface SelectedSalesLinkVariants {
+  products: Product[];
+  appliedSelections: SalesLinkVariantSelection[];
+}
+
 export const selectSalesLinkVariants = (
   bases: Product[],
   selections: readonly SalesLinkVariantSelection[],
   eligible: (base: Product, chosenId: string) => Product | undefined,
   strict: boolean,
-): Result<Product[], AppError> => {
+): Result<SelectedSalesLinkVariants, AppError> => {
   const chosen = new Map<string, Product>();
   const seen = new Set<string>();
   for (const selection of selections) {
@@ -272,7 +277,11 @@ export const selectSalesLinkVariants = (
   }
   const products = bases.map((base) => chosen.get(base.id) ?? base);
   if (!distinctProductChoiceExists(products.map((product) => [product.id]))) {
-    return strict ? err(validation('Invalid sales link selection')) : ok(bases);
+    return strict ? err(validation('Invalid sales link selection')) : ok({ products: bases, appliedSelections: [] });
   }
-  return ok(products);
+  const appliedSelections = bases.flatMap((base) => {
+    const product = chosen.get(base.id);
+    return product === undefined ? [] : [{ productId: base.id, variantProductId: product.id }];
+  });
+  return ok({ products, appliedSelections });
 };

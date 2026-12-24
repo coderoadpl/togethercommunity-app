@@ -147,7 +147,7 @@ describe('storefront documents', () => {
 
     expect(rendered).toEqual([
       '.salesLink.slug', '.salesLink.heading', '.salesLink.description', '.salesLink.coverUrl', '.descriptionHtml',
-      '.lines[].baseProductId', '.lines[].productId', '.lines[].coverUrl', '.lines[].maxQuantity',
+      '.lines[].productId', '.lines[].coverUrl', '.lines[].maxQuantity',
       '.lines[].variants[].productId', '.lines[].variants[].soldOut', '.currency', '.totalCents', '.soldOut',
     ]);
     expect(rendered.filter((path) => !offered.includes(path))).toEqual([]);

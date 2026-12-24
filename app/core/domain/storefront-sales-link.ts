@@ -7,7 +7,6 @@ export const storefrontSalesLinkSourceSchema = z.object({
   salesLink: z.object({ slug: z.string(), heading: z.string(), description: z.string(), coverUrl: z.string().nullable() }),
   descriptionHtml: z.string(),
   lines: z.array(z.object({
-    baseProductId: z.string(),
     productId: z.string(),
     coverUrl: z.string().nullable(),
     maxQuantity: z.number(),
@@ -32,12 +31,6 @@ export interface StorefrontSalesLink {
   selections: SalesLinkVariantSelection[];
 }
 
-const appliedSelections = (source: SalesLinkSource, requested: readonly SalesLinkVariantSelection[]): SalesLinkVariantSelection[] =>
-  source.lines
-    .map((line) => ({ productId: line.baseProductId, variantProductId: line.productId }))
-    .filter((applied) => requested.some((selection) =>
-      selection.productId === applied.productId && selection.variantProductId === applied.variantProductId));
-
 const inStockChoices = (line: SalesLinkLine): string[] => {
   if (line.variants.length === 0) return line.maxQuantity > 0 ? [line.productId] : [];
   return line.variants.filter((variant) => !variant.soldOut).map((variant) => variant.productId);
@@ -52,20 +45,17 @@ const onlyLineCover = (source: SalesLinkSource): string | null =>
 export const storefrontSalesLink = (
   source: SalesLinkSource,
   descriptionText: string,
-  requestedSelections: readonly SalesLinkVariantSelection[],
-): StorefrontSalesLink => {
-  const selections = appliedSelections(source, requestedSelections);
-  return {
-    slug: source.salesLink.slug,
-    heading: source.salesLink.heading,
-    descriptionHtml: source.descriptionHtml,
-    descriptionText,
-    coverUrl: source.salesLink.coverUrl ?? onlyLineCover(source),
-    price: { kind: 'one_time', interval: null, amountCents: source.totalCents, currency: source.currency, from: false },
-    stock: purchasable(source, selections) ? 'available' : 'sold_out',
-    selections,
-  };
-};
+  selections: SalesLinkVariantSelection[],
+): StorefrontSalesLink => ({
+  slug: source.salesLink.slug,
+  heading: source.salesLink.heading,
+  descriptionHtml: source.descriptionHtml,
+  descriptionText,
+  coverUrl: source.salesLink.coverUrl ?? onlyLineCover(source),
+  price: { kind: 'one_time', interval: null, amountCents: source.totalCents, currency: source.currency, from: false },
+  stock: purchasable(source, selections) ? 'available' : 'sold_out',
+  selections,
+});
 
 export const storefrontCheckoutUrl = (input: {
   checkoutOrigin: string;

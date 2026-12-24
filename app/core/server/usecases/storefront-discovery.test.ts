@@ -153,6 +153,45 @@ describe('getStorefrontSalesLink with variants', () => {
     expect(await read(deps)).toMatchObject({ ok: true, value: { stock: 'available' } });
     expect(await checkout([chosen('blue', 'green')])).toBe(12_800);
   });
+
+  it.each([
+    ['two lines asking for one product', [chosen('blue', 'red'), chosen('red', 'red')], [], 'available', 14_800],
+    ['a valid choice next to an unknown one', [chosen('blue', 'green'), chosen('red', 'unknown')], [chosen('blue', 'green')], 'available', 12_800],
+    ['a valid choice next to one that repeats its line', [chosen('blue', 'green'), chosen('blue', 'blue')], [chosen('blue', 'green')], 'available', 12_800],
+    ['the saved product after an unknown choice for its line', [chosen('blue', 'unknown'), chosen('blue', 'blue')], [], 'available', 14_800],
+    ['the saved product of a line', [chosen('red', 'red')], [chosen('red', 'red')], 'sold_out', 14_800],
+  ] as const)('applies only the choices the public link accepts for %s', async (_name, requested, applied, stock, amountCents) => {
+    const { deps } = variantShop({ linked: ['blue', 'red'], offered: ['blue', 'red', 'green'], stock: { blue: 0, red: 1, green: 1 } });
+
+    expect(await read(deps, { selections: [...requested] })).toMatchObject({ ok: true, value: { selections: applied, stock, price: { amountCents } } });
+  });
+
+  it('offers a set exactly when the checkout sells the applied choices, or some choice when none is applied', async () => {
+    const productIds = ['blue', 'red', 'green'];
+    const choicesFor = (base: string) => [[], ...[...productIds, 'unknown'].map((id) => [chosen(base, id)])];
+    const requests = choicesFor('blue').flatMap((first) => choicesFor('red').map((second) => [...first, ...second]));
+    const appliedOf = (selections: SalesLinkVariantSelection[]) => {
+      const known = selections.filter((selection) => selection.variantProductId !== 'unknown');
+      const shown = ['blue', 'red'].map((base) => known.find((selection) => selection.productId === base)?.variantProductId ?? base);
+      return new Set(shown).size === shown.length ? known : [];
+    };
+    const everySet = productIds.flatMap((first) => productIds.map((second) => [chosen('blue', first), chosen('red', second)]));
+
+    for (const units of Array.from({ length: 8 }, (_, bits) => [bits & 1, (bits >> 1) & 1, (bits >> 2) & 1])) {
+      const stock = Object.fromEntries(productIds.map((id, index) => [id, units[index] ?? 0]));
+      const { deps, checkout } = variantShop({ linked: ['blue', 'red'], offered: productIds, stock });
+      const sells = async (selections: SalesLinkVariantSelection[]) => typeof await checkout(selections) === 'number';
+      const someSetSells = (await Promise.all(everySet.map(sells))).includes(true);
+      for (const selections of requests) {
+        const page = await read(deps, { selections });
+        if (!page.ok) throw new Error(page.error.message);
+        const applied = appliedOf(selections);
+        const sellable = applied.length > 0 ? await sells(applied) : someSetSells;
+        expect({ selections: page.value.selections, stock: page.value.stock }, JSON.stringify({ stock, selections }))
+          .toEqual({ selections: applied, stock: sellable ? 'available' : 'sold_out' });
+      }
+    }
+  });
 });
 
 describe('listStorefrontAddresses', () => {

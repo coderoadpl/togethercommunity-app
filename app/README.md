@@ -205,6 +205,13 @@ retains both driver branches, but `apps/server/src/env.ts` accepts only
   the **static** gate.
 - `pnpm run smoke` is the runtime gate: a fresh isolated database, real server
   boot, and CLI roundtrips.
+- `pnpm run language-lint` checks tracked files outside its language allowlist for
+  Polish diacritics and, in TypeScript and JavaScript, for string literals,
+  template text and JSX text that equal or contain a phrase from a Polish
+  dictionary (`pl.ts`, `*.pl.ts`). It names the dictionary key to reference
+  instead. Single words, very short phrases, product names and phrases built
+  only from words the English dictionaries also use are not reported; a failing
+  run prints the exact criteria. It does not detect other Polish text.
 
 ```bash
 pnpm run check
@@ -247,7 +254,7 @@ network failures.
 constraints for every SQL migration. The existing migration lint validates them;
 they do not change the runner or authorize execution.
 
-The Vitest projects discover <!--count:test-files-->1152<!--/count-->
+The Vitest projects discover <!--count:test-files-->1153<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,

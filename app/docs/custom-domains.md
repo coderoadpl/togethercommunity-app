@@ -483,7 +483,8 @@ serves Studio while
 A workspace without assignments
 serves every surface on each of its hosts, so its current web and server
 document routes keep their previous answers, with three exceptions: `/shop`,
-`/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
+`/p/*`, `/cart` and `/brand.css` answer as the built-in storefront rows below
+say (`404` while it is off); a path that still holds a `..`
 segment after percent-decoding answers `404`; and when reading the surface
 assignments fails, the documents that reach this rule answer `500`, as described
 below.
@@ -497,12 +498,17 @@ and the surfaces the request host serves:
 | `/panel` or `/panel/*` on another host without Studio | `302` to the same path and query on the Studio origin |
 | a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
 | `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
-| `/checkout/*` or `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin |
-| `/shop`, `/p/*`, `/cart` or `/brand.css` | `404` on every host while the built-in storefront is off |
+| `/checkout/*` on a host without Checkout | `302` to the same path and query on the Checkout origin |
+| `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin while the built-in storefront is off; while it is on, `302` to the Storefront origin, and a Storefront host without Checkout answers `302` to the same path and query on the Checkout origin |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` while the built-in storefront is off | `404` on every host |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` on a host without the Storefront while it is on | `302` to the same path and query on the Storefront origin |
+| `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
+| `/p/*`, `/cart` or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
+| `/brand.css` on a Storefront host while it is on | the workspace's brand stylesheet |
 | `/` on a host with the Member area | the home page as before |
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
-| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
-| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query, while the built-in storefront is off; `302` to `/` on the Storefront origin while it is on |
+| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off; the catalogue page while it is on |
 | `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
@@ -552,10 +558,20 @@ so a change becomes visible within that time. The process that writes a change
 drops its own cache entry; every other server process can keep answering from
 the previous assignments for up to 60 seconds, so during that window two
 processes can redirect the same path in opposite directions. A domain verified
-within that window keeps its previous answers until the cache refreshes. With
-the built-in storefront on, the catalogue, product, cart and storefront offer documents are
-rendered by the storefront document seam of the server composition; the
-composition keeps the storefront off for now.
+within that window keeps its previous answers until the cache refreshes.
+
+The built-in storefront is on for a workspace when the deployment sets
+`BUILTIN_STOREFRONT=enabled` and the workspace's [storefront
+setting](settings.md#storefront) is `builtin`. The deployment setting defaults
+to `disabled`, which keeps every answer above at its storefront-off value for
+every workspace. A workspace whose storefront setting is `external` keeps the
+storefront-off answers as well; the redirect to its external address is not
+built yet. The server reads the storefront setting for these answers only while
+the deployment setting is on, and only where the setting can change the answer:
+for the Storefront paths on every host, for `/` on a Storefront host without the
+Member area and on a host serving only Checkout, and for `/offer/*` on a host
+without Checkout. The storefront pages are described in
+[Shop](shop.md#built-in-storefront).
 
 On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`

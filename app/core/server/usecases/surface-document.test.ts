@@ -1,19 +1,74 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
-import type { Tenant } from '#core/domain/tenant.js';
+import { tenantSettingsSchema, type Tenant, type TenantSettings } from '#core/domain/tenant.js';
 
 import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
 import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { getPublicSurfaceMap } from './public-surface-map.js';
 import type { ResolvedTenant } from './resolve-tenant.js';
-import { answerSurfaceDocument } from './surface-document.js';
+import { answerSurfaceDocument, type SurfaceDocumentDeps } from './surface-document.js';
 
-const acme: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
-const main = tenantDomainFixture({ id: 'd-main', tenantId: acme.id, domain: 'example.net', verified: true });
-const studio = tenantDomainFixture({ id: 'd-studio', tenantId: acme.id, domain: 'studio.example.net', verified: true });
-const member = tenantDomainFixture({ id: 'd-member', tenantId: acme.id, domain: 'learn.example.net', verified: true });
-const platform: ResolvedTenant = { tenant: acme, source: 'subdomain' };
+const tenant: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
+const hosts = { main: 'example.net', studio: 'studio.example.net', shop: 'shop.example.net', pay: 'pay.example.net' } as const;
+const roles: Record<keyof typeof hosts, SurfaceAssignment['role']> = { main: 'main', studio: 'studio', shop: 'storefront', pay: 'checkout' };
+const kinds = ['main', 'studio', 'shop', 'pay'] as const;
+const domains = kinds.map((kind) => tenantDomainFixture({ id: kind, tenantId: tenant.id, domain: hosts[kind], verified: true }));
+const settings: TenantSettings = tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null });
+
+const answerWith = async (
+  findSettings: SurfaceDocumentDeps['tenants']['findSettings'],
+  kind: keyof typeof hosts,
+  path: string,
+) => {
+  const domain = tenantDomainFixture({ id: kind, tenantId: tenant.id, domain: hosts[kind], verified: true });
+  return answerSurfaceDocument({ tenant, source: 'custom-domain', domain }, path, {
+    builtinStorefront: 'enabled',
+    tenants: { findSettings },
+    surfaceOrigins: {
+      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      tenantDomains: { listByTenant: async () => domains },
+      surfaceAssignments: { listByTenant: async () => kinds.map((id) => ({ role: roles[id], domainId: id })) },
+      clock: { nowIso: () => '2026-12-23T00:00:00.000Z' },
+    },
+  });
+};
+
+describe('storefront settings read of a surface document', () => {
+  it.each([
+    ['main', '/', { kind: 'serve' }],
+    ['studio', '/', { kind: 'redirect', status: 302, location: `https://${hosts.studio}/panel` }],
+    ['pay', '/offer/x', { kind: 'serve' }],
+    ['pay', '/offer/x?status=success', { kind: 'serve' }],
+    ['pay', '/offer/x?status=cancelled', { kind: 'serve' }],
+  ] as const)('answers %s %s without the settings the storefront mode cannot change', async (kind, path, expected) => {
+    const findSettings = vi.fn(async () => { throw new Error('Settings lookup failed'); });
+
+    expect(await answerWith(findSettings, kind, path)).toEqual(expected);
+    expect(findSettings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['shop', '/', { kind: 'storefront', document: 'catalogue', settings }],
+    ['shop', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/` }],
+    ['shop', '/p/missing', { kind: 'storefront', document: 'storefront', settings }],
+    ['shop', '/brand.css', { kind: 'storefront', document: 'stylesheet', settings }],
+    ['shop', '/offer/x', { kind: 'storefront', document: 'offer_page', settings }],
+    ['main', '/shop', { kind: 'redirect', location: `https://${hosts.shop}/shop` }],
+    ['pay', '/', { kind: 'redirect', location: `https://${hosts.shop}/` }],
+  ] as const)('reads the settings once for %s %s', async (kind, path, expected) => {
+    const findSettings = vi.fn(async () => settings);
+
+    expect(await answerWith(findSettings, kind, path)).toMatchObject(expected);
+    expect(findSettings).toHaveBeenCalledExactlyOnceWith(tenant.id);
+  });
+});
+
+const main = tenantDomainFixture({ id: 'd-main', tenantId: tenant.id, domain: 'example.net', verified: true });
+const studio = tenantDomainFixture({ id: 'd-studio', tenantId: tenant.id, domain: 'studio.example.net', verified: true });
+const member = tenantDomainFixture({ id: 'd-member', tenantId: tenant.id, domain: 'learn.example.net', verified: true });
+const platform: ResolvedTenant = { tenant, source: 'subdomain' };
+const withoutStorefront = { builtinStorefront: 'disabled', tenants: { findSettings: async () => settings } } as const;
 
 const answer = (resolved: ResolvedTenant, path: string, reachable: boolean) => {
   const assignments: SurfaceAssignment[] = [
@@ -21,8 +76,8 @@ const answer = (resolved: ResolvedTenant, path: string, reachable: boolean) => {
     { role: 'studio', domainId: studio.id, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
   ];
   return answerSurfaceDocument(resolved, path, {
-    storefrontMode: 'off',
-    surfaceOrigins: surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([main, studio]), new Map([[acme.id, assignments]])),
+    ...withoutStorefront,
+    surfaceOrigins: surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([main, studio]), new Map([[tenant.id, assignments]])),
   });
 };
 
@@ -37,7 +92,7 @@ describe('Studio documents with a Studio override', () => {
   });
 
   it('keeps redirecting the panel from the main domain to the assigned host', async () => {
-    expect(await answer({ tenant: acme, source: 'custom-domain', domain: main }, '/panel', false))
+    expect(await answer({ tenant, source: 'custom-domain', domain: main }, '/panel', false))
       .toEqual({ kind: 'redirect', status: 302, location: 'https://studio.example.net/panel' });
   });
 });
@@ -48,9 +103,9 @@ describe('Studio and Member each on their own domain', () => {
       { role: 'studio', domainId: studio.id, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
       { role: 'member', domainId: member.id },
     ];
-    const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([studio, member]), new Map([[acme.id, assignments]]));
+    const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([studio, member]), new Map([[tenant.id, assignments]]));
     return {
-      panel: await answerSurfaceDocument(platform, '/panel', { storefrontMode: 'off', surfaceOrigins }),
+      panel: await answerSurfaceDocument(platform, '/panel', { ...withoutStorefront, surfaceOrigins }),
       map: await getPublicSurfaceMap(platform, surfaceOrigins),
     };
   };

@@ -1088,6 +1088,47 @@ const assertAnonymousOnPublicHost = async (
   assert(setCookieValues(withSession.headers).length === 0, `the public surface map on ${host} set a cookie`);
 };
 
+const assertStorefrontShell = async (
+  connectUrl: string,
+  input: { host: string; checkoutOrigin: string; cookiePair: string },
+): Promise<void> => {
+  const origin = `http://${input.host}`;
+  const shell = await requestWithHost(connectUrl, '/', input.host, { headers: { cookie: input.cookiePair } });
+  assert(shell.status === 200, `the Storefront host did not serve the shop shell at / (HTTP ${shell.status}): ${shell.body}`);
+  assert(String(shell.headers['content-type']).startsWith('text/html'), `the shop shell was not HTML: ${String(shell.headers['content-type'])}`);
+  assert(shell.body.includes('data-testid="storefront-catalogue-empty"'), `the shop shell did not render the catalogue page: ${shell.body}`);
+  assert(!/<script/i.test(shell.body), 'the shop shell contained a script');
+  assert(setCookieValues(shell.headers).length === 0, 'the shop shell set a cookie');
+  const policy = String(shell.headers['content-security-policy']).replace(/'nonce-[^']+'/g, "'nonce'");
+  const expectedPolicy = [
+    "default-src 'self'",
+    "script-src 'self' 'nonce'",
+    "style-src 'self' 'nonce'",
+    "img-src 'self'",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    `form-action 'self' ${input.checkoutOrigin}`,
+    "frame-ancestors 'none'",
+  ].join('; ');
+  assert(policy === expectedPolicy, `the shop shell policy was not the storefront policy: ${policy}`);
+  const loadedAddresses = [...shell.body.matchAll(/<(?!a\s)[a-z]+\s[^>]*?\b(?:src|srcset|href|action)="([^"]*)"/g)]
+    .map((match) => match[1] ?? '');
+  assert(loadedAddresses.includes('/brand.css'), 'the shop shell did not link its stylesheet');
+  for (const address of loadedAddresses) {
+    assert(new URL(address, origin).origin === origin, `the shop shell loads ${address} from outside ${origin}`);
+  }
+  const stylesheet = await requestWithHost(connectUrl, '/brand.css', input.host);
+  assert(stylesheet.status === 200 && String(stylesheet.headers['content-type']).startsWith('text/css'), `/brand.css did not answer with a stylesheet (HTTP ${stylesheet.status})`);
+  assert(stylesheet.body.includes('--brand-accent'), `/brand.css had no accent: ${stylesheet.body}`);
+  assert(setCookieValues(stylesheet.headers).length === 0, '/brand.css set a cookie');
+  const missing = await requestWithHost(connectUrl, '/p/zz-unknown', input.host);
+  assert(missing.status === 404 && missing.body.includes('data-testid="storefront-not-found"'), `an unknown shop path did not answer with the shop not-found page (HTTP ${missing.status})`);
+  assert(setCookieValues(missing.headers).length === 0, 'the shop not-found page set a cookie');
+};
+
 const TEST_PURCHASE_WEBHOOK_SECRET = 'whsec_custom_domain_e2e_test_purchase';
 const CHECKOUT_TEST_MARKER = 'together_checkout_test';
 const testPurchaseMintSchema = z.object({ ok: z.literal(true), data: z.object({ url: z.string().url(), expiresAt: z.string() }) });
@@ -1250,6 +1291,12 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
       await assertAnonymousOnPublicHost(input.connectUrl, `${host}:${input.port}`, cookiePair);
     }
     console.log('custom-domain-e2e: a Studio session is anonymous and account routes answer 404 on the Storefront and Checkout hosts OK');
+    await assertStorefrontShell(input.connectUrl, {
+      host: `${SURFACE_HOSTS.storefront}:${input.port}`,
+      checkoutOrigin: `https://${SURFACE_HOSTS.checkout}`,
+      cookiePair,
+    });
+    console.log('custom-domain-e2e: the Storefront host serves the shop shell, its stylesheet and its not-found page without scripts or cookies OK');
 
     await runSeparateHostTestPurchase({ context, page, connectUrl: input.connectUrl, port: input.port });
 
@@ -1475,6 +1522,7 @@ try {
       AUTH_DEV_EXPOSE_MAGIC_LINKS: 'true',
       EMAIL_PROVIDER: 'dev',
       SIMULATED_PAYMENTS: 'true',
+      BUILTIN_STOREFRONT: 'enabled',
     },
   });
   await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });

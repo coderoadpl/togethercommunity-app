@@ -105,8 +105,9 @@ import type { TelemetryTenantDirectory } from '#core/server/telemetry/ports.js';
 import type { TelemetryStoreDeps } from '#core/server/usecases/telemetry-store.js';
 import { createTelemetryEgressProbe } from './telemetry-egress.js';
 import { createTrustedOrigins } from './trusted-origins.js';
+import { renderStorefrontDocument } from './storefront-pages.js';
 import type { StorefrontDocumentRenderer } from './surface-document-guard.js';
-import type { StorefrontMode } from '#core/domain/surface-path.js';
+import type { BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { createDownloadCopyRepository, createDownloadCopyOrderReader } from '#adapters/db/download-copies.js';
 import { createDownloadCopyCrypto } from '#adapters/crypto/download-copy.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
@@ -886,7 +887,7 @@ export interface AppDeps extends SignInClientDeps {
   marketingContacts?: MarketingContactDeps;
   surveys?: SurveyDeps;
   salesLinkManagement?: SalesLinkDeps;
-  storefrontMode: StorefrontMode;
+  builtinStorefront: BuiltinStorefrontSwitch;
   storefrontDocuments?: StorefrontDocumentRenderer;
   salesLinks?: SalesLinkRepository;
   checkoutSnapshots?: CheckoutSnapshotRepository;
@@ -2280,7 +2281,8 @@ export const createDeps = (
     authTrustedProxyHeader: selectAuthTrustedProxyHeader(env),
     marketingContacts,
     surveys: { surveys: createSurveyRepository(db), clock, ids, tokens },
-    storefrontMode: 'off',
+    builtinStorefront: env.BUILTIN_STOREFRONT,
+    storefrontDocuments: renderStorefrontDocument,
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),
     checkoutSnapshots: createCheckoutSnapshotRepository(db),

@@ -1181,6 +1181,23 @@ describe('visual clock policy', () => {
   });
 });
 
+describe('built-in storefront switch', () => {
+  it('stays disabled unless set and may be enabled behind a proxy that forwards /', () => {
+    expect(envSchema.parse({}).BUILTIN_STOREFRONT).toBe('disabled');
+    expect(envSchema.parse({ BUILTIN_STOREFRONT: 'enabled' }).BUILTIN_STOREFRONT).toBe('enabled');
+  });
+
+  it('refuses the switch on the static edge', () => {
+    const parsed = envSchema.safeParse({ BUILTIN_STOREFRONT: 'enabled', VERCEL_URL: 'preview.example.com' });
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.flatten().fieldErrors.BUILTIN_STOREFRONT).toEqual(['BUILTIN_STOREFRONT cannot be enabled on the static edge until it routes / to the server']);
+    }
+    expect(envSchema.safeParse({ BUILTIN_STOREFRONT: 'disabled', VERCEL_URL: 'preview.example.com' }).success).toBe(true);
+  });
+});
+
 describe('inline payment form flag', () => {
   it('stays off unless set and may be enabled outside production', () => {
     expect(envSchema.parse({}).STRIPE_ELEMENTS_ENABLED).toBe(false);

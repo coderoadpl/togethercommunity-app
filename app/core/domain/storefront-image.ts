@@ -1,4 +1,3 @@
-import { changeProposalIdentifierSchema } from './change-proposal.js';
 import {
   parseProposalImagePath,
   parseUploadedAssetPath,
@@ -25,7 +24,7 @@ export const STOREFRONT_IMAGE_ROOT = '/shop/images/';
 
 const PRODUCT_ROOT = `${STOREFRONT_IMAGE_ROOT}products/`;
 
-const productIdSchema = changeProposalIdentifierSchema.refine(storableText);
+const isStorableProductId = (value: string): boolean => value !== '' && storableText(value);
 
 const PRODUCT_IMAGE = /^\/shop\/images\/products\/([^/]+)(?:\/(0|[1-9][0-9]?))?$/u;
 
@@ -71,9 +70,8 @@ export const parseStorefrontImagePath = (pathname: string): StorefrontImage | nu
   if (pathname === BRANDING_PATHS.logo_dark) return { kind: 'logo_dark' };
   if (pathname === BRANDING_PATHS.favicon) return { kind: 'favicon' };
   const product = PRODUCT_IMAGE.exec(pathname);
-  const identifier = productIdSchema.safeParse(product?.[1] === undefined ? null : decodedSegment(product[1]));
-  if (!identifier.success) return null;
-  const productId = identifier.data;
+  const productId = product?.[1] === undefined ? null : decodedSegment(product[1]);
+  if (productId === null || !isStorableProductId(productId)) return null;
   return product?.[2] === undefined ? { kind: 'product_cover', productId } : { kind: 'product_page', productId, position: Number(product[2]) };
 };
 

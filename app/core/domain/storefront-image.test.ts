@@ -23,17 +23,19 @@ describe('storefront images', () => {
   it.each([
     '/shop/images/', '/shop/images/products', '/shop/images/products/', '/shop/images/products/poster/', '/shop/images/products/one/two',
     '/shop/images/products/one/01', '/shop/images/products/one/-1', '/shop/images/products/one/100', '/shop/images/products/one/1/',
-    '/shop/images/products/%00', '/shop/images/products/%00/0', '/shop/images/products/poster%00', `/shop/images/products/${'a'.repeat(201)}`,
-    '/shop/images/products/%E0%A4%A', '/shop/images/logo/', '/shop/images/logo.png', '/SHOP/IMAGES/LOGO', '/shop/images/share-image',
+    '/shop/images/products/%00', '/shop/images/products/%00/0', '/shop/images/products/poster%00',
+    '/shop/images/products/%ED%A0%80', '/shop/images/products/poster%ED%B0%80/0', '/shop/images/products/%E0%A4%A', '/shop/images/logo/', '/shop/images/logo.png', '/SHOP/IMAGES/LOGO', '/shop/images/share-image',
     `/shop/images/product-cover/${uuid}.png`,
   ])('names no image by the path %s', (path) => {
     expect(parseStorefrontImagePath(path)).toBeNull();
   });
 
-  it('names an image of a product by the longest identifier', () => {
-    const productId = 'a'.repeat(200);
+  it.each([201, 20_000])('names the images of a product by an identifier of %i characters', (length) => {
+    const productId = 'a/ é'.repeat(length).slice(0, length);
 
-    expect(parseStorefrontImagePath(`/shop/images/products/${productId}`)).toEqual({ kind: 'product_cover', productId });
+    for (const image of [{ kind: 'product_cover', productId }, { kind: 'product_page', productId, position: 1 }] as const) {
+      expect(parseStorefrontImagePath(storefrontImagePath(image))).toEqual(image);
+    }
   });
 
   it.each([

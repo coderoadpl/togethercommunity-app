@@ -17550,10 +17550,12 @@ describe('surface document guard', () => {
       }
       const { app, base } = storefrontApp(storefrontModes[2][1], { ...imageInput(), rows });
       vi.spyOn(base.rateLimitBuckets, 'claim').mockImplementation(async ({ scope }) => scope !== 'storefront-image:ip');
-      const limited = await get(app, hosts.shop, '/shop/images/favicon');
+      for (const path of ['favicon', 'products/missing', `products/${'a'.repeat(201)}`, `products/${'a'.repeat(2000)}/0`]) {
+        const limited = await get(app, hosts.shop, `/shop/images/${path}`);
 
-      expect(limited.status).toBe(429);
-      expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
+        expect(limited.status, path).toBe(429);
+        expect(Number(limited.headers.get('retry-after')), path).toBeGreaterThan(0);
+      }
     });
 
     it('spends no image request limit while the deployment switch is off', async () => {

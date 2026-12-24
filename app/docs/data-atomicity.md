@@ -337,11 +337,13 @@ transaction's level.
   which end a tick, write only the status, the end time and the lease, and only
   while the campaign is running and leased to that worker. After every tick,
   `CampaignRepository.releaseStoppedLease` clears the lease the worker still
-  holds on a campaign that is no longer running. These methods state
-  `READ COMMITTED`; inside a delivery transaction the pause keeps the level of
-  that transaction, which is the same. A tick that stops early while the
-  campaign keeps running, for example because the daily quota is used up, keeps
-  its lease until it expires.
+  holds on a campaign that is no longer running. `pauseRunning`, `finish`,
+  `releaseLease` and `releaseStoppedLease` state `READ COMMITTED`; inside a
+  delivery transaction the pause keeps the level of that transaction, which is
+  the same. `transition` and `retryUncertain` state no isolation level and run
+  at the session default or at the level of the transaction that calls them.
+  A tick that stops early while the campaign keeps running, for example because
+  the daily quota is used up, keeps its lease until it expires.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
   starts, schedules, pauses, resumes and cancels a campaign and returns it to
   draft, writes only the columns it changes, and only while the status, the

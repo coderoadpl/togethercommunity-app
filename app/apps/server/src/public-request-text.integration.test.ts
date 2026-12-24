@@ -27,7 +27,8 @@ const answerOf = async (method: string, path: string, value: string, init: { hea
   const response = await app.request(`http://${host}${path.replace('{value}', value)}`, {
     method, headers: { host, ...init.headers }, ...(init.body === undefined ? {} : { body: init.body }),
   });
-  const echoedValue = new RegExp(`${value.replaceAll('%00', '%2500')}|${value}`, 'giu');
+  const decodedValue = value.replace(/%%30%30|%0%30/u, '%00');
+  const echoedValue = new RegExp(`${decodedValue.replace('%00', '%2500')}|${decodedValue}|${value}`, 'giu');
   return {
     status: response.status,
     contentType: response.headers.get('content-type'),
@@ -113,7 +114,7 @@ describe('public request text over a real database', () => {
     const expected = await answerOf(method, path, missing, init);
 
     expect(expected.status).toBe(status);
-    for (const value of ['%00', 'x%00']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
+    for (const value of ['%00', 'x%00', '%%30%30', 'x%0%30']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
   });
 
   it.each(['OPTIONS', 'POST'])('answers a cross-origin %s for a form whose address is not valid text like a missing form', async (method) => {
@@ -122,7 +123,7 @@ describe('public request text over a real database', () => {
     const expected = await answerOf(method, path, missing, init);
 
     expect(expected.status).toBe(404);
-    for (const value of ['%ED%A0%80', '%FF']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
+    for (const value of ['%ED%A0%80', '%FF', '%%30%30', 'x%0%30']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
   });
 
   it.each(['', '/0'])('answers an image address with an identifier that cannot be stored as not found without counting it at position "%s"', async (position) => {
@@ -133,7 +134,7 @@ describe('public request text over a real database', () => {
 
     expect(expected).toMatchObject({ status: 404, contentType: 'text/html; charset=UTF-8', cacheControl: 'no-store' });
     expect(claimedScopes()).toEqual(['storefront-image:ip']);
-    for (const value of ['%00', 'x%00', '%ED%A0%80', 'x%ED%B0%80']) {
+    for (const value of ['%00', 'x%00', '%%30%30', 'x%0%30', '%ED%A0%80', 'x%ED%B0%80']) {
       claim.mockClear();
       expect(await answerOf('GET', path, value), value).toEqual(expected);
       expect(claimedScopes(), value).toEqual([]);

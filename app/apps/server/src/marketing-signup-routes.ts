@@ -70,7 +70,7 @@ const formPageData = async (deps: AppDeps, form: MarketingSignupForm) => {
         : { kind: 'hosted', title: document.document.title, href: `/legal/${encodeURIComponent(document.document.slug)}/v/${String(document.version.version)}` } as const,
   };
 };
-const submissionSlug = (path: string): string => tryDecode(path.split('/').at(-2) ?? '', decodeURIComponent);
+export const submissionSlug = (path: string): string => tryDecode(path.split('/').at(-2) ?? '', decodeURIComponent);
 const submissionOriginAllowed = async (c: Context<AppVars>, deps: AppDeps, origin: string): Promise<boolean> => {
   const resolved = await resolveTenant(c.req.header('host') ?? '', null, deps);
   if (!resolved.ok || resolved.value === null) return false;

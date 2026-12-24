@@ -126,6 +126,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     return rows.length;
   }),
   expireUncertain: async (tenantId, input) => db.transaction(async (tx) => {
+    await lockEmailEventErasure(tx, tenantId);
     const due = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).where(and(
       eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'uncertain'),
       sql`coalesce(${marketingOutbox.uncertainAt}, ${marketingOutbox.updatedAt}) <= ${input.cutoff}`,
@@ -146,7 +147,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       meta: { error: 'acceptance_unconfirmed', resolution: 'expired' }, occurredAt: input.now, createdAt: input.now,
     })));
     return closed.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
   listTenantIds: async (input) => (await db.select({ tenantId: marketingOutbox.tenantId }).from(marketingOutbox)
     .groupBy(marketingOutbox.tenantId).having(input?.uncertainBefore === undefined
       ? sql`bool_or(${marketingOutbox.status} IN ('pending', 'retry', 'dispatching'))`

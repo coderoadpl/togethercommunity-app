@@ -9,6 +9,7 @@ import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
 import { ctxOf } from './ctx-of.js';
 import { readJson } from './read-json.js';
+import { redirectLocation } from './redirect-location.js';
 import { plainInternalError, respond, retryAfterHeaders } from './respond.js';
 import { trustedClientIp } from './auth-network.js';
 import { isMarketingSignupSubmissionPath } from './body-limits.js';
@@ -169,6 +170,6 @@ export const registerPublicMarketingSignupRoutes = (app: Hono<AppVars>, deps: Ap
       return formPost ? rejectedFormPage(c, workspace.value, slug, error, fields.data) : respond(err(error));
     }
     if (json) return c.json({ status: result.value.status }, 200, { 'cache-control': 'no-store' });
-    return c.redirect(result.value.form.redirectUrl ?? `${formPath(form.slug)}/thanks?lang=${language}`, 303);
+    return c.redirect(redirectLocation(result.value.form.redirectUrl ?? `${formPath(form.slug)}/thanks?lang=${language}`), 303);
   });
 };

@@ -15,12 +15,19 @@ const FROM_PATH_CONSTRAINT = 'tenant_redirects_tenant_from_path_uidx';
 
 type RedirectRow = typeof tenantRedirects.$inferSelect;
 
-const toRedirect = (row: RedirectRow): TenantRedirect =>
-  tenantRedirectSchema.parse({
-    ...row,
-    createdAt: new Date(row.createdAt).toISOString(),
-    lastHitAt: row.lastHitAt === null ? null : new Date(row.lastHitAt).toISOString(),
-  });
+const NOT_ALLOWED_IN_PATH = /[\s?#]/gu;
+
+const redirectFields = (row: RedirectRow) => ({
+  ...row,
+  targetPath: row.targetPath.replace(NOT_ALLOWED_IN_PATH, encodeURIComponent),
+  createdAt: new Date(row.createdAt).toISOString(),
+  lastHitAt: row.lastHitAt === null ? null : new Date(row.lastHitAt).toISOString(),
+});
+
+const toRedirect = (row: RedirectRow): TenantRedirect => tenantRedirectSchema.parse(redirectFields(row));
+
+const toUsableRedirect = (row: RedirectRow): TenantRedirect | null =>
+  tenantRedirectSchema.safeParse(redirectFields(row)).data ?? null;
 
 const containsPattern = (value: string): string => `%${value.replace(/[\\%_]/g, '\\$&')}%`;
 
@@ -52,7 +59,7 @@ export const createTenantRedirectRepository = (db: Db): ImportRedirectRepository
         .from(tenantRedirects)
         .where(and(eq(tenantRedirects.tenantId, tenantId), eq(tenantRedirects.fromPath, fromPath)))
         .limit(1);
-      return row === undefined ? null : toRedirect(row);
+      return row === undefined ? null : toUsableRedirect(row);
     },
     listPage: async (tenantId, query) => {
       const filter = listFilter(tenantId, query.search);

@@ -1,5 +1,4 @@
 import { asc, eq } from 'drizzle-orm';
-import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
@@ -26,6 +25,7 @@ import { createChangeProposalTransaction } from './change-proposal-transaction.j
 import { createChangeProposalRepository } from './change-proposals.js';
 import { closeDb, createDb, type Db } from './client.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
+import { PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createNotificationRepository, createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
@@ -99,11 +99,11 @@ const secretCrypto = createSecretCrypto(Buffer.alloc(32, 5).toString('base64'));
 const deps = (
   db: Db = database.db,
   logger = { error: vi.fn<(message: string) => void>() },
-  bounds: ChangeProposalBoundOptions = {},
+  bounds: ChangeProposalBoundOptions = PATIENT_BOUNDS,
 ): ChangeProposalSubmitDeps => ({
   changeProposalTransaction: createChangeProposalTransaction(db, logger, (connection) =>
-    createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto)),
-  changeProposals: createChangeProposalRepository(db),
+    createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), bounds),
+  changeProposals: createChangeProposalRepository(db, bounds),
   shopManagementKeys: createShopManagementKeyRepository(db),
   changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(db, bounds),
   realtimeBus: { publish: (event) => { published.push(event); } },
@@ -347,39 +347,34 @@ describe('the owner notification of a submitted proposal over the database', () 
     expect(current?.id).not.toBe(earlier.id);
   });
 
-  const waitersInThisDatabase = async (): Promise<number> => {
-    const observer = new pg.Client({ connectionString: database.url });
-    await observer.connect();
-    try {
-      const counted = await observer.query<{ waiting: number }>(
-        'select count(*)::int as waiting from pg_locks where not granted and database = (select oid from pg_database where datname = current_database())',
-      );
-      return counted.rows[0]?.waiting ?? 0;
-    } finally {
-      await observer.end();
-    }
-  };
-
   it('answers the receipt within the notification bound while another transaction holds the notification row', async () => {
     await database.db.delete(notifications);
     await propose('Before the lock');
     await database.db.update(notifications).set({ readAt: NOW }).where(eq(notifications.recipientUserId, OWNER));
     const logger = { error: vi.fn<(message: string) => void>() };
-    const holder = createDb('node-postgres', database.url, { max: 1, connectionTimeoutMillis: 2_000 });
+    const holder = createDb('node-postgres', database.url, { max: 1 });
+    const real = deps(database.db, logger, { ...PATIENT_BOUNDS, notificationMs: 300 });
+    const raises: Array<Promise<unknown>> = [];
+    const observed: ChangeProposalSubmitDeps = {
+      ...real,
+      changeProposalOwnerNotifier: {
+        ...real.changeProposalOwnerNotifier,
+        raiseForOwners: (...change) => {
+          const raise = real.changeProposalOwnerNotifier.raiseForOwners(...change);
+          raises.push(raise);
+          return raise;
+        },
+      },
+    };
     try {
-      const { result, elapsedMs } = await holder.transaction(async (tx) => {
+      const { result, raised } = await holder.transaction(async (tx) => {
         await tx.select({ id: notifications.id }).from(notifications).where(eq(notifications.recipientUserId, OWNER)).for('update');
-        const started = performance.now();
-        const submitted = await submitChangeProposal(
-          keyCtx, { operation: 'product.update', input: { id: 'mug', title: 'While locked' } }, deps(database.db, logger, { notificationMs: 300 }),
-        );
-        const elapsed = performance.now() - started;
-        await vi.waitFor(async () => expect(await waitersInThisDatabase()).toBe(0), { timeout: 5_000, interval: 50 });
-        return { result: submitted, elapsedMs: elapsed };
+        const submitted = await submitChangeProposal(keyCtx, { operation: 'product.update', input: { id: 'mug', title: 'While locked' } }, observed);
+        return { result: submitted, raised: await Promise.all(raises) };
       });
 
       expect(result).toMatchObject({ ok: true, value: { status: 'pending' } });
-      expect(elapsedMs).toBeLessThan(1_000);
+      expect(raised).toEqual([{ kind: 'busy' }]);
       expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/\[change-proposal\] owner notification (timed out|passed its 300 ms deadline)/u));
       if (!result.ok) return;
       expect(await database.db.select().from(changeProposals).where(eq(changeProposals.id, result.value.id))).toHaveLength(1);

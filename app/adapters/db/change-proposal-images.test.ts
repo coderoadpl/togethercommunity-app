@@ -52,6 +52,7 @@ import { createChangeProposalRepository, createChangeProposalTargetLabelReader }
 import type { Db } from './client.js';
 import { effectiveSecretResolverOver } from './effective-secret-resolver.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createTenantSecretRepository } from './repositories.js';
 import {
   changeProposalEvents,
@@ -139,15 +140,7 @@ const rows = async () => (await database.db.select().from(changeProposalImages).
 const releasedRows = async () => (await database.db.select().from(changeProposalImages))
   .filter((row) => row.releasedAt !== null).map((row) => row.digest.replace(/^0+/u, '')).sort();
 
-const lockWaiters = async (observer: pg.Client): Promise<number> => (await observer.query<{ count: number }>(
-  "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-)).rows[0]?.count ?? 0;
-
-const untilWaiting = async (observer: pg.Client, what: string): Promise<void> => {
-  for (const deadline = Date.now() + 10_000; await lockWaiters(observer) < 1;) {
-    if (Date.now() > deadline) throw new Error(`${what} never waited`);
-  }
-};
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const configureStorage = async (tenantId: string, id: string): Promise<void> => {
   await createTenantSecretRepository(database.db).upsert(tenantId, {
@@ -279,7 +272,7 @@ describe('the quarantined image repository', () => {
   });
 
   it('makes a release wait for an approval holding the image, then sees the approval and releases it', async () => {
-    const repository = createQuarantinedImageRepository(database.db);
+    const repository = createQuarantinedImageRepository(database.db, PATIENT_BOUNDS);
     await repository.insert(TENANT, image(1), stored);
     await pendingProposal('p-approving', { coverUrl: pathOf(image(1)) });
     const observer = new pg.Client({ connectionString: database.url });
@@ -297,7 +290,7 @@ describe('the quarantined image repository', () => {
       });
       await imageLocked;
       const release = repository.release(TENANT, { kind: 'key', apiKeyId: KEY_ID, images: [image(1)] }, NOW);
-      await untilWaiting(observer, 'The release');
+      await untilLockWaiters(observer, 1);
       releaseApproval();
       await approval;
       expect(await release).toEqual({ kind: 'written', value: [image(1)] });
@@ -308,7 +301,7 @@ describe('the quarantined image repository', () => {
   });
 
   it('keeps an image a proposal stored meanwhile references, because the release queues behind the insert', async () => {
-    const repository = createQuarantinedImageRepository(database.db);
+    const repository = createQuarantinedImageRepository(database.db, PATIENT_BOUNDS);
     await repository.insert(TENANT, image(1), stored);
     const observer = new pg.Client({ connectionString: database.url });
     await observer.connect();
@@ -318,7 +311,7 @@ describe('the quarantined image repository', () => {
     const imageChecked = new Promise<void>((resolve) => { checked = resolve; });
     try {
       const insert = database.db.transaction(async (tx) => {
-        expect(await lockWorkspaceProposals(tx, TENANT, { lockWaitMs: 10_000 })).toBe(true);
+        expect(await lockWorkspaceProposals(tx, TENANT, PATIENT_BOUNDS)).toBe(true);
         expect(await quarantinedImagesPresent(tx, TENANT, KEY_ID, [image(1)])).toBe(true);
         checked();
         await insertMayCommit;
@@ -330,7 +323,7 @@ describe('the quarantined image repository', () => {
       });
       await imageChecked;
       const release = repository.release(TENANT, { kind: 'key', apiKeyId: KEY_ID }, NOW);
-      await untilWaiting(observer, 'The release');
+      await untilLockWaiters(observer, 1);
       releaseInsert();
       await insert;
       expect(await release).toEqual({ kind: 'written', value: [] });
@@ -353,27 +346,28 @@ const workspaceSecretResolverOver = (connection: Db): TenantSecretResolver =>
   createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto);
 
 const endToEnd = (
-  lockWait: { lockWaitMs?: number } = {},
+  limits: { lockWaitMs?: number } = {},
   wiring: { secretResolverOver: (connection: Db) => TenantSecretResolver; storageOver: (storage: StorageProvider) => StorageProvider } = {
     secretResolverOver: workspaceSecretResolverOver, storageOver: (storage) => storage,
   },
 ) => {
+  const bounds = { ...PATIENT_BOUNDS, ...limits };
   const objects = createObjectStorageFake();
   const logger = { error: vi.fn<(message: string) => void>() };
   const secretResolver = wiring.secretResolverOver(database.db);
   const clock = { now: NOW };
   let ids = 0;
   const deps = {
-    changeProposalTransaction: createChangeProposalTransaction(database.db, logger, wiring.secretResolverOver, lockWait),
-    changeProposals: createChangeProposalRepository(database.db),
-    changeProposalGroups: createChangeProposalGroupRepository(database.db),
+    changeProposalTransaction: createChangeProposalTransaction(database.db, logger, wiring.secretResolverOver, bounds),
+    changeProposals: createChangeProposalRepository(database.db, bounds),
+    changeProposalGroups: createChangeProposalGroupRepository(database.db, bounds),
     shopManagementKeys: createShopManagementKeyRepository(database.db),
     changeProposalTargetLabels: createChangeProposalTargetLabelReader(database.db),
     changeProposalPeople: createChangeProposalPeopleReader(database.db),
-    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(database.db),
+    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(database.db, bounds),
     realtimeBus: { publish: () => undefined },
-    quarantinedImages: createQuarantinedImageRepository(database.db, lockWait),
-    keyDownloadFiles: createKeyDownloadFileRepository(database.db, lockWait),
+    quarantinedImages: createQuarantinedImageRepository(database.db, bounds),
+    keyDownloadFiles: createKeyDownloadFileRepository(database.db, bounds),
     storage: wiring.storageOver(objects.storage),
     secretResolver,
     contentHash: createContentHash(),
@@ -713,9 +707,7 @@ describe('public copies of an approval that did not end applied', () => {
       await holder.query('begin');
       await holder.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`change-proposal-transaction:${TENANT}`]);
       const sweeps = [sweepQuarantinedImages(deps), sweepQuarantinedImages(deps)];
-      for (const deadline = Date.now() + 10_000; await lockWaiters(observer) < 2;) {
-        if (Date.now() > deadline) throw new Error('The two sweeps never both waited');
-      }
+      await untilLockWaiters(observer, 2);
       await holder.query('commit');
       await Promise.all(sweeps);
     } finally {

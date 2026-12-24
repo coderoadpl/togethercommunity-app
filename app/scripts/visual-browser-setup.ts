@@ -41,6 +41,13 @@ const stubNonDeterministicRequests = async (context: BrowserContext): Promise<vo
   });
 };
 
+// Playwright sets the generic monospace family to Courier once per page, and Chrome can later put its own preference (Menlo) back.
+export const pinMonospaceFont = (): void => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(':where(code, kbd, pre, samp, textarea, tt) { font-family: Courier; }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+};
+
 export const applyChrome = async (context: BrowserContext): Promise<void> => {
   await context.addInitScript(
     (langKey) => {

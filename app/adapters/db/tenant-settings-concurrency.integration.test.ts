@@ -620,7 +620,7 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
     const { second, results } = await runWhilePaused(gate, blockedDispatch, async () => {
       const operator = createCampaignRepository(fixture.db);
       const running = await operator.findById(tenantId, campaignId);
-      return running === null ? null : operator.update(tenantId, { ...running, status: 'cancelled' });
+      return running === null ? null : operator.transition(tenantId, campaignId, running, { status: 'cancelled' });
     });
 
     expect(second).toBe('settled');

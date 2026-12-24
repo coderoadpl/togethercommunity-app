@@ -1,8 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { err, normalizeStoredContactCampaignAudience, notFound, ok, validation, type AppError } from '#core/domain/index.js';
-import type { MarketingContactCampaignTransaction } from '#core/server/index.js';
+import { campaignChanged, type MarketingContactCampaignTransaction } from '#core/server/index.js';
 
 import type { Db } from './client.js';
+import { serializationFailure } from './pg-errors.js';
 import { campaigns } from './schema.js';
 import type { DirectoryRepositoryDeps } from './marketing-contact-repositories.js';
 import { createMarketingContactAudienceRepository } from './marketing-contact-audience.js';
@@ -26,11 +27,12 @@ export const createMarketingContactCampaignTransaction = (db: Db, deps: Director
         const snapshot = await createMarketingContactAudienceRepository(tx, deps).createSnapshot(tenantId, { campaignId: campaign.id, audience: audience.value.audience, consentDefinitionId: campaign.consentDefinitionId, asOf: input.asOf });
         if (!snapshot.ok) throw new SnapshotRollback(snapshot.error);
         const version = (await createConsentDefinitionRepository(tx).listVersions(tenantId, campaign.consentDefinitionId)).at(-1);
-        const updated = await repo.update(tenantId, { ...campaign, audience: audience.value.audience, status: 'scheduled', sendAt: input.sendAt, audienceSnapshotId: snapshot.value.id, snapshotMaxContactId: snapshot.value.maxContactId, cursorContactId: null, candidateCount: snapshot.value.candidateCount, toSend: snapshot.value.eligibleCount, sent: 0, failed: 0, skipped: 0, errorCount: 0, pausedReason: null, audienceNameSnapshot: 'Contact lists', consentLabelSnapshot: version?.label ?? null });
-        return updated === null ? err(notFound('Campaign was not found')) : ok(updated);
+        const updated = await repo.transition(tenantId, campaign.id, campaign, { audience: audience.value.audience, status: 'scheduled', sendAt: input.sendAt, audienceSnapshotId: snapshot.value.id, snapshotMaxContactId: snapshot.value.maxContactId, cursorContactId: null, candidateCount: snapshot.value.candidateCount, toSend: snapshot.value.eligibleCount, sent: 0, failed: 0, skipped: 0, errorCount: 0, pausedReason: null, audienceNameSnapshot: 'Contact lists', consentLabelSnapshot: version?.label ?? null });
+        return updated === null ? err(campaignChanged()) : ok(updated);
       }, { isolationLevel: 'repeatable read' });
     } catch (cause) {
       if (cause instanceof SnapshotRollback) return err(cause.failure);
+      if (serializationFailure(cause)) return err(campaignChanged());
       throw cause;
     }
   },

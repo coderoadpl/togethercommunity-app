@@ -1,0 +1,398 @@
+import { eq, sql } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { ok, type Campaign } from '#core/domain/index.js';
+import {
+  campaignTick,
+  cancelCampaign,
+  deleteCampaign,
+  pauseCampaign,
+  returnMarketingCampaignToDraft,
+  scheduleCampaign,
+  setMarketingCampaignAudience,
+  updateMarketingCampaign,
+  type CampaignRepository,
+} from '#core/server/index.js';
+import { InMemoryCampaignRepository } from '#core/server/testing/marketing-fakes.js';
+
+import type { Db } from './client.js';
+import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
+import { deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createCampaignRepository } from './marketing-repositories.js';
+import { campaigns, members, tenantSesSettings } from './schema.js';
+
+const TENANT = 'delivery-a';
+const CAMPAIGN = 'campaign-a';
+const WORKER = 'worker';
+const TOMORROW = '2026-09-10T10:00:00.000Z';
+const EMPTY_AUDIENCE = { version: 2 as const, includeLists: [], excludeLists: [], excludeProductIds: [], includeMembersWithConsent: true };
+
+let fixture: Awaited<ReturnType<typeof createContactCampaignFixture>>;
+beforeEach(async () => { fixture = await createContactCampaignFixture(); }, 60_000);
+afterEach(async () => { await fixture?.close(); });
+
+type FixtureDeps = typeof fixture.deps;
+type StaffChange = (deps: FixtureDeps) => Promise<{ ok: boolean }>;
+
+const cancel: StaffChange = (deps) => cancelCampaign(deliveryCtx(), { campaignId: CAMPAIGN }, deps);
+const pause: StaffChange = (deps) => pauseCampaign(deliveryCtx(), { campaignId: CAMPAIGN }, deps);
+const resume: StaffChange = (deps) => pauseCampaign(deliveryCtx(), { campaignId: CAMPAIGN, resume: true }, deps);
+const schedule: StaffChange = (deps) => scheduleCampaign(deliveryCtx(), { campaignId: CAMPAIGN, sendAt: TOMORROW }, deps);
+const remove: StaffChange = (deps) => deleteCampaign(deliveryCtx(), { campaignId: CAMPAIGN }, deps);
+const returnToDraft: StaffChange = (deps) => returnMarketingCampaignToDraft(deliveryCtx(), { campaignId: CAMPAIGN }, deps);
+const changeAudience: StaffChange = (deps) => setMarketingCampaignAudience(
+  deliveryCtx(), { campaignId: CAMPAIGN, audience: EMPTY_AUDIENCE }, { ...deps.contactAudienceDeps, campaigns: deps.campaigns },
+);
+const edit: StaffChange = (deps) => updateMarketingCampaign(deliveryCtx(), {
+  campaignId: CAMPAIGN, name: 'Edited', subject: 'Edited', bodyHtml: '<p>Edited</p>', consentDefinitionId: 'consent', productIds: [], layoutId: null,
+}, deps);
+const inOrder = (...changes: StaffChange[]): StaffChange => async (deps) => {
+  for (const change of changes) {
+    const result = await change(deps);
+    if (!result.ok) return result;
+  }
+  return { ok: true };
+};
+
+const seedCampaign = async (values: Partial<typeof campaigns.$inferInsert>) => {
+  await fixture.db.insert(campaigns).values({
+    id: CAMPAIGN, tenantId: TENANT, name: 'News', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>',
+    consentDefinitionId: 'consent', status: 'draft', createdAt: DELIVERY_NOW, ...values,
+  });
+};
+
+const seedRecipients = async () => {
+  for (const id of ['member-1', 'member-2']) {
+    const email = `${id}@example.test`;
+    await fixture.db.insert(members).values({ id, tenantId: TENANT, userId: `user-${id}`, email, displayName: id, createdAt: DELIVERY_NOW });
+    await fixture.consent(email, id);
+  }
+};
+
+const storedCampaign = () => createCampaignRepository(fixture.db).findById(TENANT, CAMPAIGN);
+
+const sessionBlockedBy = async (blockerPid: number): Promise<boolean> => {
+  const waiting = await fixture.db.select({ pid: sql<number>`pid` }).from(sql`pg_stat_activity`)
+    .where(sql`datname = current_database() and ${blockerPid} = any(pg_blocking_pids(pid))`);
+  return waiting.length > 0;
+};
+
+const startUncommitted = async (change: StaffChange) => {
+  let commit = (): void => undefined;
+  const committed = new Promise<void>((resolve) => { commit = resolve; });
+  let markChanged: (pid: number) => void = () => undefined;
+  const changed = new Promise<number>((resolve) => { markChanged = resolve; });
+  const transaction = fixture.db.transaction(async (tx: Db) => {
+    const result = await change({ ...fixture.deps, campaigns: createCampaignRepository(tx) });
+    if (!result.ok) throw new Error('The competing change was refused');
+    const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
+    if (backend === undefined) throw new Error('The session has no backend id');
+    markChanged(backend.pid);
+    await committed;
+  });
+  const finishedEarly = transaction.then(() => { throw new Error('The competing change ended before its commit was allowed'); });
+  const pid = await Promise.race([changed, finishedEarly]);
+  return { pid, commit: async () => { commit(); await transaction; } };
+};
+
+const overlappedBy = async <Outcome>(
+  change: StaffChange,
+  operation: (interrupt: () => Promise<void>) => Promise<Outcome>,
+): Promise<{ waited: boolean; outcome: Outcome }> => {
+  let markInterrupted: (change: Awaited<ReturnType<typeof startUncommitted>>) => void = () => undefined;
+  const interrupted = new Promise<Awaited<ReturnType<typeof startUncommitted>>>((resolve) => { markInterrupted = resolve; });
+  let settled = false;
+  const running = operation(async () => { markInterrupted(await startUncommitted(change)); }).finally(() => { settled = true; });
+  const finishedEarly = running.then(() => { throw new Error('The operation finished without being interrupted'); });
+  const uncommitted = await Promise.race([interrupted, finishedEarly]);
+  let waited = false;
+  try {
+    while (!settled && !waited) waited = await sessionBlockedBy(uncommitted.pid);
+  } finally {
+    await uncommitted.commit();
+  }
+  return { waited, outcome: await running };
+};
+
+const interruptedAfterRead = (
+  interrupt: () => Promise<void>,
+  matches: (campaign: Campaign) => boolean = () => true,
+): CampaignRepository => {
+  let interrupted = false;
+  return {
+    ...fixture.deps.campaigns,
+    findById: async (tenantId, campaignId) => {
+      const read = await fixture.deps.campaigns.findById(tenantId, campaignId);
+      if (!interrupted && read !== null && matches(read)) {
+        interrupted = true;
+        await interrupt();
+      }
+      return read;
+    },
+  };
+};
+
+const staffOverlap = (operation: StaffChange, change: StaffChange) => overlappedBy(
+  change, (interrupt) => operation({ ...fixture.deps, campaigns: interruptedAfterRead(interrupt) }),
+);
+
+type TickOverrides = Partial<Parameters<typeof campaignTick>[2]>;
+const tick = (overrides: TickOverrides = {}) => campaignTick(
+  deliveryWorkerCtx(), { campaignId: CAMPAIGN, workerId: WORKER, tickSeconds: 50 }, { ...fixture.deps, ...overrides },
+);
+const readAfterSending = (sent: number) => (campaign: Campaign) => campaign.lockedBy === WORKER && campaign.sent === sent;
+
+const recordingScheduler = () => {
+  const ticks: string[] = [];
+  return {
+    ticks,
+    scheduler: { ...fixture.deps.scheduler, scheduleCampaignTick: async (_tenantId: string, campaignId: string) => { ticks.push(campaignId); return ok(undefined); } },
+  };
+};
+
+describe('a delivery tick overlapping a staff change of the same campaign', () => {
+  const due = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, snapshotMaxMemberId: 'member-2', toSend: 2 };
+  const running = { ...due, status: 'running' as const, startedAt: DELIVERY_NOW };
+
+  it('does not start a campaign cancelled after the tick read it as due', async () => {
+    await seedRecipients();
+    await seedCampaign(due);
+
+    const { waited, outcome } = await overlappedBy(cancel, (interrupt) => tick({ campaigns: interruptedAfterRead(interrupt) }));
+
+    expect(await storedCampaign()).toMatchObject({ status: 'cancelled', startedAt: null, sent: 0 });
+    expect(fixture.sent).toEqual([]);
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+  });
+
+  it('does not start a campaign moved to a later time after the tick read it as due', async () => {
+    await seedRecipients();
+    await seedCampaign(due);
+
+    const { waited, outcome } = await overlappedBy(
+      inOrder(returnToDraft, schedule), (interrupt) => tick({ campaigns: interruptedAfterRead(interrupt) }),
+    );
+
+    expect(await storedCampaign()).toMatchObject({ status: 'scheduled', sendAt: TOMORROW, sent: 0 });
+    expect(fixture.sent).toEqual([]);
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
+  });
+
+  it.each([
+    ['cancelled', cancel, { status: 'cancelled' }],
+    ['paused', pause, { status: 'paused', pausedReason: 'Paused by staff' }],
+  ] as const)('keeps a campaign %s while the tick releases its lease', async (_state, change, expected) => {
+    await seedRecipients();
+    await seedCampaign(running);
+    const { ticks, scheduler } = recordingScheduler();
+
+    const { waited, outcome } = await overlappedBy(change, (interrupt) => tick({
+      batchCap: 1, scheduler, campaigns: interruptedAfterRead(interrupt, readAfterSending(1)),
+    }));
+
+    expect(await storedCampaign()).toMatchObject({ ...expected, sent: 1 });
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 1 } });
+    expect(ticks).toEqual([]);
+  });
+
+  it('keeps delivery counts and the lease of another worker while the tick releases its lease', async () => {
+    await seedRecipients();
+    await seedCampaign(running);
+    const { ticks, scheduler } = recordingScheduler();
+    const lockedUntil = '2026-09-09T10:05:00.000Z';
+
+    const { waited } = await overlappedBy(async (deps) => {
+      await deps.campaigns.addDeliveryCounts(TENANT, CAMPAIGN, { sent: 0, failed: 1 });
+      return { ok: await deps.campaigns.acquireLease(TENANT, CAMPAIGN, { workerId: 'other-worker', now: lockedUntil, lockedUntil }) };
+    }, (interrupt) => tick({ batchCap: 1, scheduler, campaigns: interruptedAfterRead(interrupt, readAfterSending(1)) }));
+
+    expect(await storedCampaign()).toMatchObject({ status: 'running', sent: 1, failed: 1, lockedBy: 'other-worker', lockedUntil });
+    expect(waited).toBe(true);
+    expect(ticks).toEqual([]);
+  });
+
+  it.each([
+    ['cancelled', cancel, { status: 'cancelled' }],
+    ['paused', pause, { status: 'paused', pausedReason: 'Paused by staff' }],
+  ] as const)('keeps a campaign %s while the tick finishes it', async (_state, change, expected) => {
+    await seedRecipients();
+    await seedCampaign(running);
+
+    const { waited, outcome } = await overlappedBy(change, (interrupt) => tick({ campaigns: interruptedAfterRead(interrupt, readAfterSending(2)) }));
+
+    expect(await storedCampaign()).toMatchObject({ ...expected, sent: 2, finishedAt: null });
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true, value: { leased: true, sent: 2 } });
+  });
+
+  it('keeps a cancellation while the tick finishes a campaign without recipients', async () => {
+    await seedCampaign({ ...running, snapshotMaxMemberId: null, toSend: 0 });
+
+    const { waited } = await overlappedBy(cancel, (interrupt) => tick({
+      emailTransport: { ...fixture.deps.emailTransport, read: async (tenantId) => { await interrupt(); return fixture.deps.emailTransport.read(tenantId); } },
+    }));
+
+    expect(await storedCampaign()).toMatchObject({ status: 'cancelled', finishedAt: null });
+    expect(waited).toBe(true);
+  });
+
+  it('keeps a cancellation while the tick pauses the campaign for its sending reputation', async () => {
+    await seedRecipients();
+    await seedCampaign(running);
+    await fixture.db.update(tenantSesSettings).set({ autoPauseOnCritical: true }).where(eq(tenantSesSettings.tenantId, TENANT));
+
+    const { waited } = await overlappedBy(cancel, (interrupt) => tick({
+      events: { ...fixture.deps.events, reputationCounts: async () => { await interrupt(); return { sends: 1000, hardBounces: 500, complaints: 0 }; } },
+    }));
+
+    expect(await storedCampaign()).toMatchObject({ status: 'cancelled', pausedReason: null });
+    expect(fixture.sent).toEqual([]);
+    expect(waited).toBe(true);
+  });
+});
+
+describe('a staff change overlapping another committed change of the same campaign', () => {
+  const draft = { status: 'draft' as const };
+  const contactDraft = { ...draft, audienceVersion: 2 as const, audience: EMPTY_AUDIENCE };
+  const scheduled = { status: 'scheduled' as const, sendAt: TOMORROW };
+  const running = { status: 'running' as const, sendAt: DELIVERY_NOW, startedAt: DELIVERY_NOW };
+  const paused = { ...running, status: 'paused' as const, pausedReason: 'Paused by staff' };
+
+  it.each<[string, string, StaffChange, StaffChange, Partial<typeof campaigns.$inferInsert>, Partial<Campaign>]>([
+    ['pause', 'cancellation', pause, cancel, running, { status: 'cancelled', pausedReason: null }],
+    ['resumption', 'cancellation', resume, cancel, paused, { status: 'cancelled', pausedReason: 'Paused by staff' }],
+    ['cancellation', 'schedule', cancel, schedule, draft, { status: 'scheduled', sendAt: TOMORROW }],
+    ['schedule', 'cancellation', schedule, cancel, draft, { status: 'cancelled', sendAt: null }],
+    ['schedule', 'audience change', schedule, changeAudience, draft, { status: 'draft', sendAt: null, audienceVersion: 2, audience: EMPTY_AUDIENCE }],
+    ['schedule of a contact audience', 'cancellation', schedule, cancel, contactDraft, { status: 'cancelled', sendAt: null, audienceSnapshotId: null }],
+    ['return to draft', 'cancellation', returnToDraft, cancel, scheduled, { status: 'cancelled', sendAt: TOMORROW }],
+    ['edit of a draft', 'cancellation', edit, cancel, draft, { status: 'cancelled', subject: 'News' }],
+    ['edit of a scheduled campaign', 'cancellation', edit, cancel, scheduled, { status: 'cancelled', subject: 'News' }],
+    ['audience change', 'cancellation', changeAudience, cancel, draft, { status: 'cancelled', audienceVersion: 1 }],
+    ['audience change', 'schedule', changeAudience, schedule, draft, { status: 'scheduled', sendAt: TOMORROW, audienceVersion: 1 }],
+    ['deletion', 'schedule', remove, schedule, draft, { status: 'scheduled', sendAt: TOMORROW }],
+    ['deletion', 'cancellation', remove, cancel, draft, { status: 'cancelled' }],
+  ])('refuses the %s that lost to the %s', async (_operation, _change, operation, change, before, after) => {
+    await seedCampaign(before);
+
+    const { waited, outcome } = await staffOverlap(operation, change);
+
+    expect(await storedCampaign()).toMatchObject(after);
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+
+  it('keeps both a schedule and the edit of the draft that waited for it', async () => {
+    await seedCampaign(draft);
+
+    const { waited, outcome } = await staffOverlap(edit, schedule);
+
+    expect(await storedCampaign()).toMatchObject({ status: 'scheduled', sendAt: TOMORROW, subject: 'Edited' });
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: true });
+  });
+});
+
+describe.each(['database', 'in-memory'] as const)('campaign writes of the %s repository', (kind) => {
+  const LEASED_UNTIL = '2026-09-09T10:01:00.000Z';
+  const leased = { status: 'running' as const, lockedBy: WORKER, lockedUntil: LEASED_UNTIL };
+  const release = { workerId: WORKER, lockedUntil: DELIVERY_NOW };
+  const finish = { workerId: WORKER, finishedAt: DELIVERY_NOW };
+
+  const repositoryWith = async (values: Partial<typeof campaigns.$inferInsert>): Promise<CampaignRepository> => {
+    await seedCampaign(values);
+    const stored = await storedCampaign();
+    if (stored === null) throw new Error('The campaign was not stored');
+    return kind === 'database' ? createCampaignRepository(fixture.db) : new InMemoryCampaignRepository([stored]);
+  };
+
+  it.each([
+    ['status', { status: 'cancelled' as const }],
+    ['send time', { status: 'scheduled' as const, sendAt: TOMORROW }],
+    ['audience version', { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 2 as const }],
+  ])('refuses a transition when the %s is not the one that was read', async (_field, stored) => {
+    const repository = await repositoryWith(stored);
+    const read = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 1 as const };
+
+    expect(await repository.transition(TENANT, CAMPAIGN, read, { status: 'running', startedAt: DELIVERY_NOW })).toBeNull();
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, startedAt: null });
+  });
+
+  it('writes only the named columns of a transition', async () => {
+    const repository = await repositoryWith({ status: 'scheduled', sendAt: DELIVERY_NOW, sent: 3 });
+    const read = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, audienceVersion: 1 as const };
+
+    expect(await repository.transition('delivery-b', CAMPAIGN, read, { status: 'cancelled' })).toBeNull();
+    expect(await repository.transition(TENANT, CAMPAIGN, read, { status: 'cancelled' }))
+      .toMatchObject({ status: 'cancelled', sendAt: DELIVERY_NOW, sent: 3, subject: 'News' });
+  });
+
+  it.each([
+    ['refuses', 'content', 'a cancelled campaign', { status: 'cancelled' as const }, { subject: 'Edited' }, false],
+    ['refuses', 'content', 'a scheduled contact campaign', { status: 'scheduled' as const, audienceVersion: 2 as const }, { subject: 'Edited' }, false],
+    ['refuses', 'an audience', 'a scheduled campaign', { status: 'scheduled' as const }, { audience: EMPTY_AUDIENCE }, false],
+    ['accepts', 'content', 'a scheduled campaign', { status: 'scheduled' as const }, { subject: 'Edited' }, true],
+    ['accepts', 'an audience', 'a draft', { status: 'draft' as const }, { audience: EMPTY_AUDIENCE }, true],
+  ])('%s %s for %s', async (_verb, _change, _campaign, stored, changes, accepted) => {
+    const repository = await repositoryWith(stored);
+
+    expect(await repository.updateContent('delivery-b', CAMPAIGN, changes)).toBeNull();
+    expect(await repository.updateContent(TENANT, CAMPAIGN, changes) !== null).toBe(accepted);
+    expect(await repository.findById(TENANT, CAMPAIGN))
+      .toMatchObject({ ...stored, ...(accepted ? changes : { subject: 'News', audience: null }) });
+  });
+
+  it.each([
+    ['a paused campaign', { ...leased, status: 'paused' as const }],
+    ['a campaign leased to another worker', { ...leased, lockedBy: 'other-worker' }],
+    ['a campaign without a lease', { ...leased, lockedBy: null, lockedUntil: null }],
+  ])('neither releases nor finishes %s', async (_campaign, stored) => {
+    const repository = await repositoryWith(stored);
+
+    expect(await repository.releaseLease(TENANT, CAMPAIGN, release)).toBe(false);
+    expect(await repository.finish(TENANT, CAMPAIGN, finish)).toBe(false);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ ...stored, finishedAt: null });
+  });
+
+  it.each([
+    ['pauses', 'a running campaign', leased, { status: 'paused', pausedReason: 'Automatic', lockedBy: null, lockedUntil: null }],
+    ['does not pause', 'a cancelled campaign', { ...leased, status: 'cancelled' as const }, { status: 'cancelled', pausedReason: null, lockedBy: WORKER }],
+  ])('%s %s automatically', async (_verb, _campaign, stored, expected) => {
+    const repository = await repositoryWith(stored);
+
+    await repository.pauseRunning(TENANT, CAMPAIGN, 'Automatic');
+
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject(expected);
+  });
+
+  it('releases and finishes a running campaign for the worker that holds its lease', async () => {
+    const repository = await repositoryWith(leased);
+
+    expect(await repository.finish('delivery-b', CAMPAIGN, finish)).toBe(false);
+    expect(await repository.releaseLease(TENANT, CAMPAIGN, release)).toBe(true);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'running', lockedBy: null, lockedUntil: DELIVERY_NOW });
+    expect(await repository.acquireLease(TENANT, CAMPAIGN, { workerId: WORKER, now: DELIVERY_NOW, lockedUntil: LEASED_UNTIL })).toBe(true);
+    expect(await repository.finish(TENANT, CAMPAIGN, finish)).toBe(true);
+    expect(await repository.findById(TENANT, CAMPAIGN))
+      .toMatchObject({ status: 'finished', finishedAt: DELIVERY_NOW, lockedBy: null, lockedUntil: null });
+  });
+
+  it('deletes only a draft of the same workspace', async () => {
+    const repository = await repositoryWith({ status: 'draft' });
+
+    expect(await repository.deleteDraft('delivery-b', CAMPAIGN)).toBe(false);
+    expect(await repository.transition(TENANT, CAMPAIGN, { status: 'draft', sendAt: null, audienceVersion: 1 }, { status: 'cancelled' })).not.toBeNull();
+    expect(await repository.deleteDraft(TENANT, CAMPAIGN)).toBe(false);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('deletes a draft', async () => {
+    const repository = await repositoryWith({ status: 'draft' });
+
+    expect(await repository.deleteDraft(TENANT, CAMPAIGN)).toBe(true);
+    expect(await repository.findById(TENANT, CAMPAIGN)).toBeNull();
+  });
+});

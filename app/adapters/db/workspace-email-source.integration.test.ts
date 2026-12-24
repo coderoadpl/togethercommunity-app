@@ -339,7 +339,7 @@ describe('workspace e-mail source repository', () => {
     await lockAcquired.promise;
 
     let campaignStarted = false;
-    const startPromise = campaignRepo.update(h.tenantId, { ...scheduled, status: 'running', startedAt: at })
+    const startPromise = campaignRepo.transition(h.tenantId, scheduled.id, scheduled, { status: 'running', startedAt: at })
       .then((updated) => { campaignStarted = true; return updated; });
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(campaignStarted).toBe(false);

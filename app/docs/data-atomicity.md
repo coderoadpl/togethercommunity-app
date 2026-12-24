@@ -269,10 +269,15 @@ transaction's level.
   isolation level nor the rollback covers them, and on a pool of one connection
   they cannot get a connection.
   A change that takes neither lock, such as cancelling a campaign, can commit
-  while the operation runs. The automatic pause therefore uses
-  `CampaignRepository.pauseRunning`, one statement that changes only a campaign
-  still stored as running, and `CampaignSendRepository.update` does not write
-  the time a rendered body was purged.
+  while the operation runs. Changes of campaign status, lease and content
+  are therefore single statements that name their columns and check the stored
+  state: `pauseRunning` needs a running campaign, `releaseLease` and `finish`
+  also the lease of the worker, `transition` the status, send time and audience
+  version that were read, `updateContent` a status that allows the edit, and
+  `deleteDraft` a draft. A staff change that loses such a race answers
+  `conflict`.
+  `CampaignSendRepository.update` does not write the time a rendered body was
+  purged.
 - Transactional e-mail: `EmailOutboxRepository.enqueue`,
   `EmailOutboxRepository.claimBatch`, `EmailOutboxRepository.markSent`,
   `EmailOutboxRepository.markFailed`, and

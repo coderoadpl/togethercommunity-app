@@ -40,7 +40,10 @@ import {
 
 import type {
   AutomationIdempotencyRepository,
+  CampaignContentChanges,
+  CampaignReadState,
   CampaignRepository,
+  CampaignTransitionChanges,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
@@ -593,23 +596,52 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return this.rows.filter((row) => row.tenantId === tenantId).map((row) => structuredClone(row));
   }
 
-  async delete(tenantId: string, campaignId: string): Promise<boolean> {
-    const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === campaignId);
-    if (index < 0) return false;
-    this.rows.splice(index, 1);
+  replaceStored(campaign: Campaign): void {
+    const index = this.rows.findIndex((row) => sameTenant(campaign.tenantId, row) && row.id === campaign.id);
+    if (index < 0) throw new Error('Campaign is not stored');
+    this.rows[index] = structuredClone(campaign);
+  }
+
+  private stored(tenantId: string, campaignId: string, allows: (campaign: Campaign) => boolean): Campaign | undefined {
+    return this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && allows(row));
+  }
+
+  async deleteDraft(tenantId: string, campaignId: string): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'draft');
+    if (campaign === undefined) return false;
+    this.rows.splice(this.rows.indexOf(campaign), 1);
     return true;
   }
 
-  async update(tenantId: string, campaign: Campaign): Promise<Campaign | null> {
-    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === campaign.id);
-    if (index < 0 || !sameTenant(tenantId, campaign)) return null;
-    this.rows[index] = structuredClone(campaign);
-    return structuredClone(campaign);
+  async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === read.status && row.audienceVersion === read.audienceVersion && row.sendAt === read.sendAt);
+    return campaign === undefined ? null : structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  async updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === 'draft' || (changes.audience === undefined && row.status === 'scheduled' && row.audienceVersion === 1));
+    return campaign === undefined ? null : structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  async releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { lockedBy: null, lockedUntil: input.lockedUntil });
+    return true;
+  }
+
+  async finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null });
+    return true;
   }
 
   async pauseRunning(tenantId: string, campaignId: string, pausedReason: string): Promise<void> {
-    const campaign = this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && row.status === 'running');
-    if (campaign !== undefined) Object.assign(campaign, { status: 'paused', pausedReason });
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running');
+    if (campaign !== undefined) Object.assign(campaign, { status: 'paused', pausedReason, lockedBy: null, lockedUntil: null });
   }
 
   async acquireLease(

@@ -33,6 +33,7 @@ import {
 import { createObjectStorageFake } from '#core/server/testing/object-storage-fake.js';
 
 import { createKeyDownloadAttachRepository, createKeyDownloadFileRepository } from './key-download-files.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createProductDraftRepository } from './product-drafts.js';
 import { createProductDownloadAssetRepository, createTenantSecretRepository } from './repositories.js';
 import {
@@ -87,15 +88,7 @@ const secretCrypto = createSecretCrypto(Buffer.alloc(32, 9).toString('base64'));
 const PDF = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 42]);
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42, 42]);
 
-const lockWaiters = async (observer: pg.Client): Promise<number> => (await observer.query<{ count: number }>(
-  "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-)).rows[0]?.count ?? 0;
-
-const untilWaiting = async (observer: pg.Client, what: string, waiters = 1): Promise<void> => {
-  for (const deadline = Date.now() + 10_000; await lockWaiters(observer) < waiters;) {
-    if (Date.now() > deadline) throw new Error(`${what} never waited`);
-  }
-};
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const connected = async (): Promise<pg.Client> => {
   const client = new pg.Client({ connectionString: database.url });
@@ -506,7 +499,7 @@ describe('removing staged objects durably', () => {
   });
 
   it.each(['commit', 'rollback'] as const)('never deletes a staged object an uncommitted attach takes over, and sweeps it when the attach ends in %s', async (outcome) => {
-    const h = harness();
+    const h = harness(PATIENT_BOUNDS.lockWaitMs);
     const staged = await h.stage();
     await database.db.update(changeProposalDownloadFiles).set({ createdAt: '2026-02-20T10:00:00.000Z' });
     const objectKey = `${TENANT}/product-downloads/key-files/${KEY_ID}/${staged.id}/workbook.pdf`;
@@ -524,8 +517,8 @@ describe('removing staged objects durably', () => {
         if (outcome === 'rollback') tx.rollback();
       }).catch(() => undefined);
       await attaching.opened;
-      const sweep = sweepKeyDownloadFiles(h.deps);
-      await untilWaiting(observer, 'the sweep');
+      const sweep = sweepKeyDownloadFiles({ ...h.deps, budgetMs: PATIENT_BOUNDS.lockWaitMs });
+      await untilLockWaiters(observer, 1);
       expect(h.objects.keysUnder(objectKey)).toEqual([objectKey]);
       finish.open();
       await attach;
@@ -559,7 +552,7 @@ describe('the staging budget', () => {
   };
 
   it('makes a second key starting at the workspace limit wait for the first key\'s reservation and count it', async () => {
-    const h = harness();
+    const h = harness(PATIENT_BOUNDS.lockWaitMs);
     await fill(KEY_DOWNLOAD_FILE_LIMITS.stagedBytesPerWorkspace - 300 * MIB);
     const upload = { fileName: 'a.pdf', contentType: 'application/pdf', sizeBytes: 100 * MIB } as const;
     const first = await connected();
@@ -572,7 +565,7 @@ describe('the staging budget', () => {
         'application/pdf', $3, $4, $5, $6)`, [TENANT, KEY_ID, 100 * MIB, `${TENANT}/product-downloads/key-uploads/${KEY_ID}/first-upload`,
         `${TENANT}/product-downloads/key-files/${KEY_ID}/first-file/a.pdf`, NOW]);
       const second = beginKeyDownloadUpload(keyCtx(OTHER_KEY_ID), upload, h.deps);
-      await untilWaiting(observer, 'the second reservation');
+      await untilLockWaiters(observer, 1);
       await first.query('commit');
       expect(await second).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalCap: 'workspace_staged_bytes' } } });
     } finally {
@@ -680,7 +673,7 @@ describe('the lock order of a live file write', () => {
       await live.query('select on_hand from product_stock where tenant_id = $1 and product_id = $2 for update', [TENANT, PRODUCT]);
       await live.query('update product_stock set on_hand = on_hand + 1 where tenant_id = $1 and product_id = $2', [TENANT, PRODUCT]);
       const attach = attachStagedProductDownload(keyCtx(), { productId: PRODUCT, stagedFileId: staged.id }, h.deps);
-      await untilWaiting(observer, 'the attach');
+      await untilLockWaiters(observer, 1);
       await live.query(
         "insert into stock_events (tenant_id, product_id, type, quantity, reference, occurred_at) values ($1, $2, 'adjusted', 1, '{}'::jsonb, $3)",
         [TENANT, PRODUCT, NOW],
@@ -693,7 +686,7 @@ describe('the lock order of a live file write', () => {
     }
     const [stock] = await database.db.select({ onHand: productStock.onHand }).from(productStock).where(and(eq(productStock.tenantId, TENANT), eq(productStock.productId, PRODUCT)));
     expect(stock?.onHand).toBe(5);
-  }, 30_000);
+  });
 });
 
 describe('the order of the staged file sweep', () => {
@@ -801,7 +794,7 @@ const small = { fileName: 'a.pdf', contentType: 'application/pdf', sizeBytes: 10
 describe('the staging budget across ownership changes', () => {
   it('counts an object exactly once while a completion moves it from its record to a staged row during a reservation', async () => {
     await stagedFillers(KEY_DOWNLOAD_FILE_LIMITS.stagedBytesPerKey / KEY_DOWNLOAD_FILE_LIMITS.maxBytes - 2, KEY_DOWNLOAD_FILE_LIMITS.maxBytes);
-    const files = createKeyDownloadFileRepository(database.db);
+    const files = createKeyDownloadFileRepository(database.db, { lockWaitMs: PATIENT_BOUNDS.lockWaitMs });
     const record = {
       tenantId: TENANT, id: 'copy-in-flight', apiKeyId: KEY_ID, kind: 'copy' as const, state: 'completing' as const, fileId: 'file-in-flight',
       fileName: 'guide.pdf', contentType: 'application/pdf' as const, declaredBytes: KEY_DOWNLOAD_FILE_LIMITS.maxBytes, candidateKey: null,
@@ -815,7 +808,7 @@ describe('the staging budget across ownership changes', () => {
       await blocker.query('begin');
       await blocker.query('lock table change_proposal_download_deletions in access exclusive mode');
       const reservation = files.reserve(TENANT, { ...record, id: 'ninth-copy', fileId: 'ninth-file', stagedKey: `${TENANT}/product-downloads/key-files/${KEY_ID}/ninth-file/guide.pdf`, attemptId: 'attempt-ninth' }, NOW);
-      await untilWaiting(observer, 'the reservation');
+      await untilLockWaiters(observer, 1);
       expect(await files.finishCompletion(TENANT, record.id, record.attemptId, {
         tenantId: TENANT, id: record.fileId, apiKeyId: KEY_ID, fileName: record.fileName, contentType: record.contentType,
         sizeBytes: record.declaredBytes, sha256: 'a'.repeat(64), objectKey: record.stagedKey, copiedFrom: record.copiedFrom, proposalId: null, createdAt: NOW,
@@ -1275,7 +1268,7 @@ describe('the database statements of the staged file sweep', () => {
     fileId: 'settled-old-file', fileName: 'a.pdf', contentType: 'application/pdf' as const, declaredBytes: 10, createdAt: '2026-02-27T10:00:00.000Z',
   };
 
-  it('end the discovery of workspaces once a lock it waits on outlives the run budget', async () => {
+  it('end the discovery of workspaces once a lock it waits on outlives the run budget', async ({ signal }) => {
     const h = harness();
     const budgetMs = 2_000;
     await database.db.insert(changeProposalDownloadUploads).values(settled);
@@ -1283,7 +1276,7 @@ describe('the database statements of the staged file sweep', () => {
     try {
       await holder.query('begin');
       await holder.query('lock table change_proposal_download_deletions in access exclusive mode');
-      const { outcome, timeouts } = await withSweepTimeoutProbe(database.url,
+      const { outcome, timeouts } = await withSweepTimeoutProbe(signal, database.url,
         (query) => query.includes('"change_proposal_download_deletions"'),
         (db) => sweepKeyDownloadFiles({ ...h.deps, keyDownloadFiles: createKeyDownloadFileRepository(db), budgetMs }));
       expect(timeouts).toStrictEqual([{ statementMs: budgetMs, lockMs: budgetMs }]);
@@ -1295,17 +1288,17 @@ describe('the database statements of the staged file sweep', () => {
         await holder.end();
       }
     }
-  }, 15_000);
+  });
 
-  it('end a retention purge that runs longer than the run budget, not only one that waits on a lock', async () => {
+  it('end a retention purge that runs longer than the run budget, not only one that waits on a lock', async ({ signal }) => {
     const h = harness();
     await database.db.insert(changeProposalDownloadUploads).values(settled);
     await database.db.execute(sql`create or replace function slow_download_purge() returns trigger language plpgsql as $$
-      begin perform pg_sleep(5); return old; end $$`);
+      begin perform pg_sleep(30); return old; end $$`);
     await database.db.execute(sql`create trigger slow_download_purge before delete on change_proposal_download_uploads for each row execute function slow_download_purge()`);
     const budgetMs = 2_000;
     try {
-      const { outcome, timeouts } = await withSweepTimeoutProbe(database.url,
+      const { outcome, timeouts } = await withSweepTimeoutProbe(signal, database.url,
         (query) => query.startsWith('delete from "change_proposal_download_uploads"'),
         (db) => sweepKeyDownloadFiles({ ...h.deps, keyDownloadFiles: createKeyDownloadFileRepository(db, { lockWaitMs: budgetMs }), budgetMs }));
       expect(timeouts).toStrictEqual([{ statementMs: budgetMs, lockMs: budgetMs }]);
@@ -1315,7 +1308,7 @@ describe('the database statements of the staged file sweep', () => {
       await database.db.execute(sql`drop function slow_download_purge()`);
     }
     expect(await database.db.select({ id: changeProposalDownloadUploads.id }).from(changeProposalDownloadUploads)).toEqual([{ id: 'settled-old' }]);
-  }, 15_000);
+  });
 });
 
 const late = (h: ReturnType<typeof harness>) => {
@@ -1448,7 +1441,7 @@ describe('a completion that takes over an interrupted upload', () => {
   });
 
   it('lets exactly one of two takeovers that wait for the record at once claim it; the other answers the conflict or, once that one finished, its file', async () => {
-    const h = harness();
+    const h = harness(PATIENT_BOUNDS.lockWaitMs);
     const { id } = await h.begin(PDF);
     const copy = late(h);
     await completeKeyDownloadUpload(keyCtx(), { uploadId: id }, { ...h.deps, storage: copy.storage });
@@ -1463,7 +1456,7 @@ describe('a completion that takes over an interrupted upload', () => {
         completeKeyDownloadUpload(keyCtx(), { uploadId: id }, h.deps),
         completeKeyDownloadUpload(keyCtx(), { uploadId: id }, h.deps),
       ]);
-      await untilWaiting(observer, 'both takeovers', 2);
+      await untilLockWaiters(observer, 2);
       await holder.query('commit');
       outcomes = await takeovers;
     } finally {

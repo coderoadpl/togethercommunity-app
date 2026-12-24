@@ -356,13 +356,21 @@ transaction's level.
   and the consent definition that were read, because the recipient snapshot was
   taken for them; other changes ignore an edit of these two.
   `updateContent` needs a status that allows the edit, and `deleteDraft` a
-  draft. No method stores a whole campaign record after its creation. A staff
-  change that loses such a race answers `conflict`, and a tick that loses the
+  draft. No method of `CampaignRepository` stores a whole campaign record after
+  its creation. A staff change that loses such a race answers `conflict`, except
+  for the contact campaign schedule described below, and a tick that loses the
   start sends nothing. These three methods state no isolation level: with
   `REPEATABLE READ` as the session default, one that waited for another change
   of the campaign fails with a serialization error instead and writes nothing.
-  Scheduling a contact campaign calls `transition` in its own
-  `REPEATABLE READ` transaction and answers that error with `conflict`.
+  Scheduling a contact campaign locks the campaign row and reads the campaign
+  again in its own `REPEATABLE READ` transaction, then takes the recipient
+  snapshot and calls `transition`. An edit committed before the lock is
+  therefore scheduled with its new audience and consent definition, a
+  cancellation committed before it answers `validation`, and a deletion
+  `not_found`. A change still uncommitted when the schedule waits for the lock
+  gives that serialization error once it commits, answered with `conflict`. A
+  refused `transition` also answers `conflict` and rolls back the snapshot with
+  its recipient copies.
   Two limits remain. A scheduled campaign that does not use a contact audience
   can still be edited, and `updateContent` then stores a new product filter or
   consent definition without taking a new snapshot: the tick reads recipients

@@ -2861,6 +2861,82 @@ describe('marketing HTTP surfaces', () => {
       .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
   });
 
+  it.each([
+    ['a JSON object', 'application/json', JSON.stringify({ 'present-consent': 'definition-news' })],
+    ['a JSON array', 'application/json; charset=utf-8', '["definition-news"]'],
+    ['a JSON string', 'application/json', '"definition-news"'],
+    ['a JSON number', 'application/json', '7'],
+    ['malformed JSON', 'application/json', '{"present-consent":'],
+    ['an empty JSON body', 'application/json', ''],
+    ['plain text', 'text/plain', 'present-consent=definition-news'],
+    ['an empty body without a content type', null, null],
+  ])('refuses %s posted to the preferences route as an unsupported media type for every token', async (_name, contentType, body) => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const app = marketingApp(marketing);
+    for (const token of ['unsubscribe_token_123456789012345', 'missing_token_1234567890123456']) {
+      const response = await app.request(`/u/${token}/preferences?lang=en`, {
+        method: 'POST',
+        headers: { host: 'acme.localhost:48730', ...(contentType === null ? {} : { 'content-type': contentType }) },
+        body,
+      });
+      expect(response.status).toBe(415);
+      expect(await response.text()).toBe('');
+    }
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it.each([
+    ['without a boundary', 'multipart/form-data', 'present-consent=definition-news'],
+    ['cut off before its end', 'multipart/form-data; boundary=part', '--part\r\nContent-Disposition: form-data; name="present-consent"\r\n\r\ndefinition-news'],
+    ['with an empty body', 'multipart/form-data; boundary=part', ''],
+  ])('answers a multipart preferences post %s with the branded failure page', async (_name, contentType, body) => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': contentType }, body,
+    });
+    expect(response.status).toBe(400);
+    expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
+    expect(await response.text()).toContain('data-testid="marketing-request-failed"');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it('keeps accepting a multipart preferences form', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const body = new FormData();
+    body.append('present-consent', 'definition-news');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730' }, body,
+    });
+    expect(response.status).toBe(200);
+    expect((await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test'))
+      .map((row) => row.status)).toEqual(['confirmed', 'withdrawn']);
+  });
+
+  it('keeps an empty preferences form a save without changes', async () => {
+    const marketing = await memberSurfaceMarketing();
+    const before = await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test');
+    const response = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345/preferences?lang=en', {
+      method: 'POST', headers: { host: 'acme.localhost:48730', 'content-type': 'application/x-www-form-urlencoded' }, body: '',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Preferences saved');
+    expect(await marketing.marketingConsents.listByEmail('t-acme', 'member@example.test')).toEqual(before);
+  });
+
+  it.each(['application/x-www-form-urlencoded', 'multipart/form-data; boundary=part'])('keeps the size limit answer for a %s preferences post of undeclared length', async (contentType) => {
+    const response = await marketingApp(await memberSurfaceMarketing()).request('/u/unsubscribe_token_123456789012345/preferences', {
+      method: 'POST',
+      headers: { host: 'acme.localhost:48730', 'content-type': contentType, 'transfer-encoding': 'chunked' },
+      body: 'x'.repeat(16 * 1024 + 1),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      ok: false, error: { code: 'validation', message: `Request body exceeds the ${16 * 1024} byte limit` },
+    });
+  });
+
   it('keeps RFC one-click POST empty and requires an idempotent DOI confirmation POST', async () => {
     const marketing = await memberSurfaceMarketing();
     const oneClick = await marketingApp(marketing).request('/u/unsubscribe_token_123456789012345', {
@@ -7686,6 +7762,7 @@ describe('public route manifest', () => {
       'Rate-limited authorization request for a registered client',
       'Confidential OAuth client exchanges a single-use authorization code',
       'Unsubscribe preference changes',
+      'Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400',
       'Double opt-in confirmation',
       'Amazon SNS delivery webhook',
       'Capability-scoped Furgonetka tracking signal',

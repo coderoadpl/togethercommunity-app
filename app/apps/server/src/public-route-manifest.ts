@@ -86,7 +86,7 @@ export const PUBLIC_ROUTE_MANIFEST: readonly PublicRouteManifestEntry[] = [
   { path: '/u/:token', methods: ['POST'], mutating: true, why: 'Unsubscribe preference changes' },
   { path: '/u/:token/confirm', methods: ['POST'], mutating: true, why: 'Unsubscribe preference changes' },
   { path: '/u/:token/all', methods: ['POST'], mutating: true, why: 'Unsubscribe preference changes' },
-  { path: '/u/:token/preferences', methods: ['POST'], mutating: true, why: 'Unsubscribe preference changes' },
+  { path: '/u/:token/preferences', methods: ['POST'], mutating: true, why: 'Unsubscribe preference changes from a form post; a body of another media type answers 415 and a malformed form 400' },
   { path: '/marketing/confirm/:token', methods: ['GET'], mutating: false, why: 'Double opt-in confirmation page' },
   { path: '/marketing/confirm/:token', methods: ['POST'], mutating: true, why: 'Double opt-in confirmation' },
   { path: '/legal/:slug', methods: ['GET'], mutating: false, why: 'Latest public legal document' },

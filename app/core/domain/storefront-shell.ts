@@ -23,17 +23,20 @@ const parsedUrl = (value: string, base?: string): URL | null => {
   }
 };
 
-const requestAddress = (host: string): URL | null => {
-  const address = parsedUrl(`https://${host}`);
-  return address?.href === `${address?.origin}/` ? address : null;
-};
+const hostWithOptionalPort = /^(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?$/u;
+
+const requestAddress = (host: string): URL | null =>
+  hostWithOptionalPort.test(host) ? parsedUrl(`https://${host}`) : null;
+
+const effectivePort = (url: URL): string => url.port || (url.protocol === 'http:' ? '80' : '443');
 
 export const sameHostAssetPath = (value: string | null | undefined, host: string): string | null => {
   if (value === null || value === undefined) return null;
   const address = requestAddress(host);
   if (address === null) return null;
   const url = parsedUrl(value, address.href);
-  if (url === null || url.host !== address.host || !['http:', 'https:'].includes(url.protocol)) return null;
+  if (url === null || !['http:', 'https:'].includes(url.protocol)) return null;
+  if (url.hostname !== address.hostname || effectivePort(url) !== effectivePort(address)) return null;
   const path = `${url.pathname}${url.search}`;
   return /^\/(?![/\\])/u.test(path) ? path : null;
 };

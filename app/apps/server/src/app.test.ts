@@ -17098,6 +17098,17 @@ describe('surface document guard', () => {
       },
     );
 
+    it.each([
+      ['logo', { logoUrl: `https://${hosts.shop}:443/logo.png`, faviconUrl: `http://${hosts.shop}:80/icon.png` }, 'src="/logo.png"', 'icon.png'],
+      ['favicon', { logoUrl: `http://${hosts.shop}/logo.png`, faviconUrl: `https://${hosts.shop}:443/icon.png` }, 'href="/icon.png"', 'logo.png'],
+    ])('renders only the %s stored on the effective port of the request host', async (_name, settings, rendered, dropped) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { settings });
+      const html = await (await get(app, hosts.shop, '/')).text();
+
+      expect(html).toContain(rendered);
+      expect(html).not.toContain(dropped);
+    });
+
     it('keeps the checkout policy of checkout documents unchanged', async () => {
       const app = storefrontApp(storefrontModes[2][1]).app;
       const reference = guardedApp().app;

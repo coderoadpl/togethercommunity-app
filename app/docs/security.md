@@ -830,8 +830,10 @@ workspace's Checkout origin as a form target. The pages carry no script, no
 inline style attribute and no event handler; their only inline stylesheet
 carries the request nonce. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped; logo
-and favicon addresses are kept only when they are paths on the request host,
-compared without regard to letter case or an explicit `:443`;
+and favicon addresses are kept only when they are paths on the request host:
+the host name must match without regard to letter case and the port must be the
+same, where a missing port counts as 443 for the request host and an `https:`
+address and as 80 for an `http:` address;
 legal, support and social links are kept only with an `http:` or `https:`
 scheme and are rendered as plain links; and the accent colours in
 `/brand.css` pass the same `#rrggbb` validation as the settings, falling back

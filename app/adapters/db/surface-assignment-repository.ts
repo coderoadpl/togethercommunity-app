@@ -6,6 +6,7 @@ import {
   surfaceAssignmentEventSchema,
   surfaceAssignmentSchema,
   surfaceRoleSchema,
+  validateStorefrontAssignment,
   validateSurfaceAssignments,
   type SurfaceAssignment,
 } from '#core/domain/surface-domain.js';
@@ -76,13 +77,17 @@ const replaceLocked = async (
   plan: (current: readonly SurfaceAssignment[]) => readonly SurfaceAssignment[],
   change: SurfaceAssignmentChange,
 ): Promise<Result<void, AppError>> => db.transaction(async (tx) => {
-  if (!await lockSurfaceWorkspace(tx, tenantId)) return err(notFound('Workspace not found'));
+  const [workspace] = await tx.select({ storefrontMode: tenants.storefrontMode }).from(tenants)
+    .where(eq(tenants.id, tenantId)).for('no key update');
+  if (workspace === undefined) return err(notFound('Workspace not found'));
   const current = await readAssignments(tx, tenantId);
   const parsed = surfaceAssignmentSchema.array().safeParse(plan(current));
   if (!parsed.success) return err(validation('Invalid surface assignments'));
   const domains = await tx.select().from(tenantDomains).where(eq(tenantDomains.tenantId, tenantId));
   const validated = validateSurfaceAssignments(tenantId, parsed.data, domains);
   if (!validated.ok) return validated;
+  const storefront = validateStorefrontAssignment(workspace.storefrontMode, current, parsed.data);
+  if (!storefront.ok) return storefront;
   await writeAssignments(tx, tenantId, current, parsed.data, change);
   return ok(undefined);
 });

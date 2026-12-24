@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildCouponCreation, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { SpaceRepository } from '../ports.js';
 import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
@@ -533,6 +534,7 @@ describe('storefront setting', () => {
     appBaseUrl: 'https://app.example.net',
     baseDomain: 'togethercommunity.app',
     tenantDomains: { findAnyByDomain: async (host: string) => [registered, own].find((entry) => entry.domain === host) ?? null },
+    surfaceAssignments: { listByTenant: async () => [{ role: 'main' as const, domainId: own.id }] },
   };
   const external = (externalOrigin: string | null) => ({ storefront: { mode: 'external' as const, externalOrigin } });
 
@@ -570,7 +572,23 @@ describe('storefront setting', () => {
 
   it('refuses an external address when the platform settings are not wired', async () => {
     expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
-    expect(await updateTenantSettings(admin, external(null), deps)).toMatchObject({ ok: true });
+  });
+
+  it('refuses to switch to external where the storefront assignment cannot be checked', async () => {
+    expect(await updateTenantSettings(admin, external(null), { ...deps, ...platform, surfaceAssignments: undefined }))
+      .toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await updateTenantSettings(admin, { storefront: { mode: 'builtin' } }, deps)).toMatchObject({ ok: true });
+  });
+
+  it('refuses to switch to external while the storefront has its own domain, and still lets an external workspace edit its address', async () => {
+    const assigned = { ...deps, ...platform, surfaceAssignments: { listByTenant: async () => [{ role: 'storefront' as const, domainId: own.id }] } };
+    expect(await updateTenantSettings(admin, external(null), assigned))
+      .toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+
+    const alreadyExternal: TenantSettings = { ...settings, storefront: { mode: 'external', externalOrigin: null } };
+    const changeSettings = inMemoryChangeSettings(() => alreadyExternal);
+    expect(await updateTenantSettings(admin, external('https://site.alpha.example.org'), { ...assigned, tenants: { ...deps.tenants, changeSettings } }))
+      .toMatchObject({ ok: true, value: { storefront: { externalOrigin: 'https://site.alpha.example.org' } } });
   });
 
   it('is refused for a member', async () => {

@@ -9,14 +9,17 @@ import {
   type Identity,
   type UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '#core/server/context.js';
 import type { TenantRepository } from '#core/server/ports.js';
+import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { updateTenantSettings, type TenantSettingsDeps } from '#core/server/usecases/tenant-settings.js';
 
 import type { Db } from './client.js';
-import { createTenantRepository } from './repositories.js';
+import { createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import * as schema from './schema.js';
 import { tenants } from './schema.js';
+import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -183,6 +186,25 @@ beforeEach(async () => {
     checkoutReturnOrigins: [],
     invoiceVatMode: 'rate',
     invoiceVatRatePercent: 23,
+  });
+});
+
+describe('concurrent storefront mode and storefront assignment', () => {
+  it('refuses an assignment that waits while the workspace switches to an external storefront', async () => {
+    const at = '2026-11-01T09:00:00.000Z';
+    const surfaceAssignments = createSurfaceAssignmentRepository(database.db);
+    await createTenantDomainRepository(database.db).insert(TENANT, tenantDomainFixture({
+      id: 'd-shop', tenantId: TENANT, domain: 'shop.example.net', verified: true, providerVerified: true, verifiedAt: at, createdAt: at,
+    }));
+
+    const { second, results } = await interleave(
+      (repository) => updateTenantSettings(ownerSession, { storefront: { mode: 'external' } }, { ...depsFor(repository), surfaceAssignments }),
+      () => surfaceAssignments.assign(TENANT, 'storefront', 'd-shop', { id: 'assign-shop', actorUserId: null, at }),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: false, error: { message: SURFACE_ASSIGNMENT_REFUSALS.externalStorefront } }]);
+    expect(await surfaceAssignments.listByTenant(TENANT)).toEqual([]);
   });
 });
 

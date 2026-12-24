@@ -4820,6 +4820,7 @@ export const en: Messages = {
     addressLabel: 'Site address',
     addressHint: 'An https origin such as https://shop.example.com, with no path.',
     invalid: 'Enter a public https origin such as https://shop.example.com, with no path, port or user name.',
+    assignedDomain: 'The Storefront has its own domain under Surfaces. Set it to inherit there and save, then choose your own site here.',
     save: 'Save storefront',
   },
   studioRecovery: {
@@ -4861,6 +4862,7 @@ export const en: Messages = {
     readOnly: 'Only the workspace owner can change surfaces.',
     unavailableDomain: 'This domain is not a verified custom domain of this workspace. Check its status above and try again.',
     mixedClasses: 'One address cannot serve both an account part (Studio, Member area) and a public part (Storefront, Checkout).',
+    externalStorefront: 'This workspace uses your own site instead of the built-in storefront, so the Storefront cannot get its own domain. Choose the built-in storefront under Storefront first.',
     strandsHost: ({ host }) => format('This change cannot be saved from {host}', { host }),
     strandsHostReason: 'Partway through the save, this address would stop serving Studio and the member area, and the remaining steps would be refused here.',
     strandsHostElsewhere: 'You can make the same change from',

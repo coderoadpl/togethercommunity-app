@@ -16,12 +16,14 @@ import {
   type TenantSettings,
   type UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import { checkStorefrontExternalOrigin, type StorefrontExternalOriginCheckDeps } from '../checkout-return-origins.js';
 import type { OrderVatDecisionRepository } from '../cross-border-ports.js';
 import type { Clock, CouponRepository, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
+import type { SurfaceAssignmentRepository } from '../surface-assignment-ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
@@ -43,9 +45,26 @@ export interface TenantSettingsWriteDeps extends StorefrontExternalOriginCheckDe
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   spaces: Pick<SpaceRepository, 'findById'>;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
+  surfaceAssignments?: Pick<SurfaceAssignmentRepository, 'listByTenant'> | undefined;
   crossBorder?: { decisions: Pick<OrderVatDecisionRepository, 'firstDestinationChoiceSaleDate'> } | undefined;
   clock?: Clock | undefined;
 }
+
+const storefrontModeRefusal = async (
+  tenantId: string,
+  current: TenantSettings,
+  patch: TenantSettingsPatch,
+  surfaceAssignments: TenantSettingsWriteDeps['surfaceAssignments'],
+): Promise<AppError | null> => {
+  if (patch.storefront?.mode !== 'external' || current.storefront?.mode === 'external') return null;
+  if (surfaceAssignments === undefined) {
+    return validation('The storefront mode cannot be changed to external here because the storefront assignment cannot be checked');
+  }
+  const assignments = await surfaceAssignments.listByTenant(tenantId);
+  return assignments.some((assignment) => assignment.role === 'storefront')
+    ? validation(SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront)
+    : null;
+};
 
 const destinationTaxationInForce = (settings: TenantSettings): boolean =>
   settings.crossBorderVat?.enabled === true && settings.crossBorderVat.destinationTaxationChosen;
@@ -210,6 +229,8 @@ export const updateTenantSettings = async (
     for (const [key, value] of Object.entries(parsed.data)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
+    const storefrontRefusal = await storefrontModeRefusal(tenant.value, current, patch, deps.surfaceAssignments);
+    if (storefrontRefusal !== null) return err(storefrontRefusal);
     const merged: TenantSettings = { ...current, ...patch };
     if (merged.invoiceVatMode === null) {
       return err(validation('Select a supported VAT treatment before updating settings'));

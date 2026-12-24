@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { SurfaceRole } from '#core/domain/surface-domain.js';
+import { SURFACE_ASSIGNMENT_REFUSALS, type SurfaceRole } from '#core/domain/surface-domain.js';
 
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { en } from '../../../i18n/en.js';
@@ -224,6 +224,7 @@ describe('SurfacesSettingsCard', () => {
   it.each([
     { code: 'validation', message: 'Surface assignments require a verified custom domain of this workspace', copy: s.unavailableDomain },
     { code: 'validation', message: 'A domain cannot override both account and public surfaces', copy: s.mixedClasses },
+    { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.externalStorefront, copy: s.externalStorefront },
     { code: 'forbidden', message: 'Forbidden', copy: s.readOnly },
   ])('maps a refused save ($code) to copy and keeps the pending choice', async ({ code, message, copy }) => {
     installBackend(TWO_DOMAINS);

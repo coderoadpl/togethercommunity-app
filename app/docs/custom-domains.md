@@ -104,7 +104,10 @@ the platform subdomain; see
 
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
-validation error.
+validation error. Giving the Storefront a domain is refused with its own
+validation error while the workspace's [storefront mode](settings.md#storefront)
+is `external`; clearing the Storefront and changing every other role stay
+possible.
 
 - **First verification.** When a domain becomes verified and the workspace has
   no `main` and no other verified custom domain, the domain becomes `main` in

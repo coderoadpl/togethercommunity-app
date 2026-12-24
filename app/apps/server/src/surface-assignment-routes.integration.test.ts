@@ -5,6 +5,7 @@ import { tenantAdmins, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { FURGONETKA_PATHS, FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
 import { API_PATHS, envelopeSchema, SHIPX_ROUTES, SHIPX_WEBHOOK_PREFIX, surfaceAssignmentsOutputSchema } from '#core/contract/index.js';
+import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import { resolveSurfaceOrigin } from '#core/server/surface-origin.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import { buildApp } from './app.js';
@@ -46,6 +47,9 @@ const call = (path: string, bearer: string, origin = acmeOrigin, body?: unknown)
   headers: { host: new URL(origin).host, origin, authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
+
+const setStorefront = (storefront: { mode: 'builtin' } | { mode: 'external'; externalOrigin: string }) =>
+  call(API_PATHS.tenantSettingsUpdate, acmeOwner, acmeOrigin, { storefront });
 
 const surfaces = async (response: Response) => {
   expect(response.status).toBe(200);
@@ -114,6 +118,31 @@ describe('surface assignment routes', () => {
     expect((await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'everything', domain: 'shop.example.net' })).status).toBe(400);
     expect((await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'main', tenantId: 'studio' })).status).toBe(400);
     expect((await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'studio', domain: 'unknown.example.net' })).status).toBe(400);
+  });
+
+  it('refuses to assign the storefront to a domain while the workspace uses an external storefront', async () => {
+    expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' })).status).toBe(200);
+
+    const refused = await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.externalStorefront } });
+    expect(await deps.surfaceAssignments.listByTenant('acme')).toEqual([{ role: 'main', domainId: 'd-main' }]);
+
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
+  });
+
+  it('refuses to switch to an external storefront while a domain is assigned to the storefront', async () => {
+    await surfaces(await call(API_PATHS.surfaceAssignmentSet, acmeOwner, acmeOrigin, { role: 'storefront', domain: 'shop.example.net' }));
+
+    const refused = await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ ok: false, error: { code: 'validation', message: SURFACE_ASSIGNMENT_REFUSALS.assignedStorefront } });
+    expect((await deps.tenants.findSettings('acme'))?.storefront).toEqual({ mode: 'builtin', externalOrigin: null });
+    expect(await deps.surfaceAssignments.listByTenant('acme')).toContainEqual({ role: 'storefront', domainId: 'd-shop' });
+
+    await surfaces(await call(API_PATHS.surfaceAssignmentClear, acmeOwner, acmeOrigin, { role: 'storefront' }));
+    expect((await setStorefront({ mode: 'external', externalOrigin: 'https://site.example.com' })).status).toBe(200);
+    expect((await setStorefront({ mode: 'builtin' })).status).toBe(200);
   });
 
   it('never lets a member of one workspace read or change another workspace assignments', async () => {

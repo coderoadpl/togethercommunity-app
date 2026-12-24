@@ -81,16 +81,20 @@ after the save, and a **What will happen** list for the pending choice:
 Saving sends the changed roles one by one and stops at the first refusal.
 Steps saved before a refusal stay saved: the card shows them as today's
 addresses, shows the refusal and keeps the pending choice, so saving again
-sends only the remaining steps.
+sends only the remaining steps. When an earlier step already moved Studio
+away from the address in the browser, the card links the new Studio address,
+and once saving again finishes the change the browser opens Studio settings
+there.
 
 The server answers the surface routes, like every account route, only on an
 address that serves Studio or the Member area. The card therefore orders the
 steps so that the address in the browser keeps serving one of them until the
-last step, clearing first where that works. When no order does, for example
-when the change gives both public surfaces to the address Studio is open on,
-the card does not start the save. It says why, links an address that can save
-the whole change when one serves Studio today, and suggests changing one part
-at a time.
+last step, clearing first where that works. It considers only orders made of
+clears and the chosen values. When no such order does, for example when the
+change gives both public surfaces to the address Studio is open on, the card
+does not start the save. It says why, links an address that can save the whole
+change when one serves Studio today, and suggests saving one change at a time,
+setting a part to inherit before giving it its new address.
 Staff without `tenant:settings:write` see the assignments and the resolved
 addresses read-only. The card does not check that a new Studio address
 answers before moving there.

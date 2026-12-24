@@ -66,6 +66,18 @@ colours and links; it never shows the support e-mail address.
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
   `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
 
+The page language follows the workspace's default language: English, or
+Polish for a workspace whose default language is Polish. The copy lives in
+`apps/server/src/storefront-copy.en.ts` and `storefront-copy.pl.ts`, and
+`storefrontCopy(language)` in `apps/server/src/storefront-pages.ts` picks it;
+later storefront pages add their strings to the same two dictionaries, and the
+Polish dictionary must carry every English key.
+
+The pages carry their own content security policy without any third-party
+source, set no cookie and load nothing from outside their own origin; see
+[Security](security.md#account-and-delivery-boundaries). Workspace-controlled text and
+addresses are escaped and filtered as described there.
+
 ### Catalogue
 
 The catalogue lists every product of the public offer (`GET /api/public/offer`)
@@ -125,18 +137,6 @@ A response carries `Cache-Control: public, max-age=60` and
 `Vary: Host, x-tenant`. The path is the same for every workspace, so a shared
 cache must keep the answers of different hosts apart, and a replaced cover keeps
 its path, so a cache may show the previous one for at most a minute.
-
-The page language follows the workspace's default language: English, or
-Polish for a workspace whose default language is Polish. The copy lives in
-`apps/server/src/storefront-copy.en.ts` and `storefront-copy.pl.ts`, and
-`storefrontCopy(language)` in `apps/server/src/storefront-pages.ts` picks it;
-later storefront pages add their strings to the same two dictionaries, and the
-Polish dictionary must carry every English key.
-
-The pages carry their own content security policy without any third-party
-source, set no cookie and load nothing from outside their own origin; see
-[Security](security.md#account-and-delivery-boundaries). Workspace-controlled text and
-addresses are escaped and filtered as described there.
 
 ## Delivery methods
 

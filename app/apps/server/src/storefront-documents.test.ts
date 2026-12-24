@@ -178,6 +178,18 @@ describe('storefront documents', () => {
     expect(files.calls).toEqual([{ method: 'getObject', key: coverKey }]);
   });
 
+  it.each<[string, Partial<Product>]>([
+    ['an unlisted product', { visibility: 'unlisted' }],
+    ['a product sold only through sales links', { salesChannel: 'sales_links_only' }],
+  ])('answers the not-found page for the cover of %s without reading a file', async (_name, overrides) => {
+    const files = filesWith({ [coverKey]: png });
+    const response = await storefrontDocumentRenderer(offerDeps([{ ...storedCover, ...overrides }], files))(coverRequest);
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain(storefrontCopyEn.notFoundMessage);
+    expect(files.calls).toEqual([]);
+  });
+
   it('answers the not-found page for a workspace without file storage', async () => {
     const deps: StorefrontImageDeps = {
       ...offerDeps([storedCover], filesWith({ [coverKey]: png })),

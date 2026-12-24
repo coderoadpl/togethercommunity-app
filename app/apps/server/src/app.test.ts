@@ -17379,6 +17379,18 @@ describe('surface document guard', () => {
       expect((await head.arrayBuffer()).byteLength).toBe(0);
     });
 
+    it('answers the stored dark logo from the workspace settings', async () => {
+      const input = imageInput();
+      const settings = { ...input.settings, logoDarkUrl: `/api/public/assets/logo/${storedFile}` };
+      const { app, base } = storefrontApp(storefrontModes[2][1], { ...input, settings });
+      const settingsReads = vi.spyOn(base.tenants, 'findSettings');
+      const response = await get(app, hosts.shop, '/shop/images/logo-dark');
+
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(imageBytes(2));
+      expect(settingsReads).toHaveBeenCalledWith(acme.id);
+    });
+
     it.each([
       'products/draft', 'products/unlisted', 'products/links-only', 'products/foreign', 'products/unknown', 'products/lesson-cover',
       'products/logo-file', 'products/attachment', 'products/elsewhere', 'products/without-cover', 'products/', 'logo-dark',

@@ -192,20 +192,30 @@ describe('served surfaces', () => {
 });
 
 describe('studio destination', () => {
-  it('names the new Studio origin when the current host stops serving Studio', () => {
-    expect(studioDestination(inherit, { ...inherit, studio: 'learn.example.com' }, catalog, 'acme.together.test'))
+  it('names the Studio origin when a state leaves the current host without Studio', () => {
+    expect(studioDestination({ ...inherit, studio: 'learn.example.com' }, catalog, 'acme.together.test'))
       .toBe('https://learn.example.com');
   });
 
-  it('stays empty while the current host keeps serving Studio or never served it', () => {
-    expect(studioDestination(inherit, { ...inherit, main: 'learn.example.com' }, catalog, 'acme.together.test')).toBeNull();
-    expect(studioDestination(inherit, { ...inherit, studio: 'learn.example.com' }, catalog, 'localhost')).toBeNull();
+  it('names it for a final state whose Studio already left the host in an earlier saved step', () => {
+    const final = { ...inherit, studio: 'shop.example.net', checkout: 'learn.example.com' };
+    expect(studioDestination(final, catalog, 'learn.example.com')).toBe('https://shop.example.net');
+  });
+
+  it('stays empty while the current host serves Studio or is not a host of the workspace', () => {
+    expect(studioDestination({ ...inherit, main: 'learn.example.com' }, catalog, 'acme.together.test')).toBeNull();
+    expect(studioDestination({ ...inherit, studio: 'learn.example.com' }, catalog, 'localhost')).toBeNull();
   });
 });
 
 describe('consequences', () => {
   const consequences = (saved: SurfaceDraft, draft: SurfaceDraft, view?: FurgonetkaSettingsView) =>
     surfaceConsequences({ saved, draft, catalog, currentHostName: 'acme.together.test', furgonetka: view });
+
+  it('does not announce a Studio move when Studio already left the current host', () => {
+    const saved = { ...inherit, studio: 'learn.example.com' };
+    expect(consequences(saved, { ...saved, checkout: 'shop.example.net' }).map(({ kind }) => kind)).not.toContain('studio-moves');
+  });
 
   it('lists sign-in, passkeys, Google and the new Studio address when Studio moves to a custom domain', () => {
     expect(consequences(inherit, { ...inherit, studio: 'learn.example.com' })).toEqual([

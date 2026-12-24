@@ -4186,6 +4186,7 @@ export interface Messages {
     strandsHostReason: string;
     strandsHostElsewhere: string;
     strandsHostOneAtATime: string;
+    studioNowAt: string;
   };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;

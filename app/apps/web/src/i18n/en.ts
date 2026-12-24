@@ -4858,7 +4858,8 @@ export const en: Messages = {
     strandsHost: ({ host }) => format('This change cannot be saved from {host}', { host }),
     strandsHostReason: 'Partway through the save, this address would stop serving Studio and the member area, and the remaining steps would be refused here.',
     strandsHostElsewhere: 'You can make the same change from',
-    strandsHostOneAtATime: 'Changing one part at a time works: if Studio moves, this page opens at its new address.',
+    strandsHostOneAtATime: 'Save one change at a time instead: set a part to inherit and save, then choose its new address and save. If Studio moves, this page opens at its new address.',
+    studioNowAt: 'Studio now opens at',
   },
   tenantDomains: {
     dnsReasons: {

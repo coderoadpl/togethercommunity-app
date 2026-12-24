@@ -73,6 +73,16 @@ const installBackend = (domains: readonly ReturnType<typeof domain>[], initial: 
   return { calls };
 };
 
+const refuseOnce = (role: SurfaceRole) => {
+  let refused = false;
+  return http.post('/api/tenant/surfaces', async ({ request }) => {
+    const body = await request.clone().json();
+    if (refused || typeof body !== 'object' || body === null || !('role' in body) || body.role !== role) return undefined;
+    refused = true;
+    return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Surface assignments require a verified custom domain of this workspace' } }, { status: 400 });
+  });
+};
+
 const renderCard = (canEdit = true) =>
   renderWithProviders(
     <LanguageProvider>
@@ -276,13 +286,7 @@ describe('SurfacesSettingsCard', () => {
 
   it('keeps the draft and shows what was saved when a later step of a save is refused', async () => {
     const { calls } = installBackend(TWO_DOMAINS);
-    let refused = false;
-    server.use(http.post('/api/tenant/surfaces', async ({ request }) => {
-      const body = await request.clone().json();
-      if (refused || typeof body !== 'object' || body === null || !('role' in body) || body.role !== 'storefront') return undefined;
-      refused = true;
-      return HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Surface assignments require a verified custom domain of this workspace' } }, { status: 400 });
-    }));
+    server.use(refuseOnce('storefront'));
     renderCard();
     await screen.findByTestId('surface-select-main');
     await choose('member', /learn\.example\.com/);
@@ -299,6 +303,42 @@ describe('SurfacesSettingsCard', () => {
     await userEvent.click(screen.getByTestId('surface-save'));
     await waitFor(() => expect(calls).toEqual(['set member learn.example.com', 'set storefront shop.example.net']));
     await waitFor(() => expect(screen.queryByTestId('surface-error')).not.toBeInTheDocument());
+  });
+
+  it('stops at the first refused step and never sends the steps after it', async () => {
+    const { calls } = installBackend(TWO_DOMAINS);
+    server.use(refuseOnce('storefront'));
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    await choose('member', /learn\.example\.com/);
+    await choose('storefront', /shop\.example\.net/);
+    await choose('checkout', /shop\.example\.net/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+
+    expect(await screen.findByTestId('surface-error')).toHaveTextContent(s.unavailableDomain);
+    await waitFor(() => expect(screen.getByTestId('surface-save')).toBeEnabled());
+    expect(calls).toEqual(['set member learn.example.com']);
+  });
+
+  it('shows where Studio now is after a refused step and opens it when the retry finishes the save', async () => {
+    vi.mocked(currentHostName).mockReturnValue('learn.example.com');
+    const { calls } = installBackend(TWO_DOMAINS);
+    server.use(refuseOnce('checkout'));
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    await choose('studio', /shop\.example\.net/);
+    await choose('checkout', /learn\.example\.com/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+
+    expect(await screen.findByTestId('surface-error')).toHaveTextContent(s.unavailableDomain);
+    expect(calls).toEqual(['set studio shop.example.net']);
+    expect(await screen.findByTestId('surface-studio-elsewhere-link'))
+      .toHaveAttribute('href', 'https://shop.example.net/panel/settings#surfaces');
+    expect(navigateFresh).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByTestId('surface-save'));
+    await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://shop.example.net/panel/settings#surfaces', { replace: true }));
+    expect(calls).toEqual(['set studio shop.example.net', 'set checkout learn.example.com']);
   });
 
   it('names the new Furgonetka redirect address when a connected integration loses its Studio origin', async () => {

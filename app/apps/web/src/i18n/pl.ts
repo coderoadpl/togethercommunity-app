@@ -4916,7 +4916,8 @@ export const pl: Messages = {
     strandsHost: ({ host }) => format('Tej zmiany nie da się zapisać z adresu {host}', { host }),
     strandsHostReason: 'W trakcie zapisu ten adres przestałby obsługiwać Studio i strefę uczestnika, a pozostałe kroki zostałyby tu odrzucone.',
     strandsHostElsewhere: 'Tę samą zmianę możesz zapisać z adresu',
-    strandsHostOneAtATime: 'Zadziała zmiana po jednej części naraz: jeśli Studio się przeniesie, ta strona otworzy się pod jego nowym adresem.',
+    strandsHostOneAtATime: 'Zamiast tego zapisuj po jednej zmianie: ustaw część na dziedziczenie i zapisz, potem wybierz jej nowy adres i zapisz. Jeśli Studio się przeniesie, ta strona otworzy się pod jego nowym adresem.',
+    studioNowAt: 'Studio jest teraz dostępne pod adresem',
   },
   tenantDomains: {
     dnsReasons: {

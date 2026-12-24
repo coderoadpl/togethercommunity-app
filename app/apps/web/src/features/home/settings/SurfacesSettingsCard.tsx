@@ -189,6 +189,7 @@ export const SurfacesSettingsView = ({
   const shown = changed ? draft : saved;
   const plan = changed ? savePlan(saved, draft, catalog, currentHostName) : null;
   const stranded = plan?.kind === 'strands-host' ? plan : null;
+  const studioElsewhere = studioDestination(saved, catalog, currentHostName);
   const consequences = changed && stranded === null
     ? surfaceConsequences({ saved, draft, catalog, currentHostName, furgonetka })
     : [];
@@ -269,6 +270,13 @@ export const SurfacesSettingsView = ({
             {s.strandsHostOneAtATime}
           </Alert>
         )}
+        {studioElsewhere === null ? null : (
+          <Alert severity="info" data-testid="surface-studio-elsewhere">
+            {`${s.studioNowAt} `}
+            <MuiLink href={`${studioElsewhere}/panel/settings#surfaces`} data-testid="surface-studio-elsewhere-link">{studioElsewhere}</MuiLink>
+            {'.'}
+          </Alert>
+        )}
         {error === null ? null : <Alert severity="error" role="alert" data-testid="surface-error">{error}</Alert>}
       </Stack>
     </SectionCard>
@@ -327,7 +335,7 @@ export const SurfacesSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
     if (plan.kind !== 'ready') return;
     const [first, ...rest] = plan.steps;
     if (first === undefined) return;
-    const destination = studioDestination(saved, current, catalog, hostName);
+    const destination = studioDestination(current, catalog, hostName);
     apply.mutate([first, ...rest], {
       onSuccess: () => {
         if (destination !== null) {

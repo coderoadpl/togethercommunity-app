@@ -96,10 +96,13 @@ export const resolvedOrigins = (draft: SurfaceDraft, catalog: SurfaceCatalog): S
   };
 };
 
+const knownHost = (catalog: SurfaceCatalog, hostName: string): boolean =>
+  hostName === hostNameOf(catalog.platformOrigin) || verifiedDomains(catalog).has(hostName);
+
 export const servedSurfaces = (draft: SurfaceDraft, catalog: SurfaceCatalog, hostName: string): SurfaceKey[] => {
   const roles = effectiveRoles(draft, catalog);
   const platformHost = hostNameOf(catalog.platformOrigin);
-  if (hostName !== platformHost && !verifiedDomains(catalog).has(hostName)) return [];
+  if (!knownHost(catalog, hostName)) return [];
   const overrides = surfaceKeySchema.options.filter((surface) => roles.get(surface) === hostName);
   const inherits = hostName === platformHost || hostName === roles.get('main') || overrides.length === 0;
   return inherits
@@ -186,15 +189,9 @@ export const savePlan = (
   return { kind: 'strands-host', alternative: alternative?.origin ?? null };
 };
 
-export const studioDestination = (
-  saved: SurfaceDraft,
-  draft: SurfaceDraft,
-  catalog: SurfaceCatalog,
-  currentHostName: string,
-): string | null =>
-  servedSurfaces(saved, catalog, currentHostName).includes('studio')
-  && !servedSurfaces(draft, catalog, currentHostName).includes('studio')
-    ? resolvedOrigins(draft, catalog).studio
+export const studioDestination = (state: SurfaceDraft, catalog: SurfaceCatalog, currentHostName: string): string | null =>
+  knownHost(catalog, currentHostName) && !servedSurfaces(state, catalog, currentHostName).includes('studio')
+    ? resolvedOrigins(state, catalog).studio
     : null;
 
 const furgonetkaConnected = (furgonetka: FurgonetkaSettingsView): boolean =>
@@ -222,9 +219,10 @@ export const surfaceConsequences = (input: {
   const moves = ACCOUNT_SURFACES
     .filter((surface) => before[surface] !== after[surface])
     .map((surface) => ({ surface, origin: after[surface] }));
-  const destination = studioDestination(saved, draft, catalog, input.currentHostName);
+  const destination = studioDestination(draft, catalog, input.currentHostName);
+  const studioStillHere = studioDestination(saved, catalog, input.currentHostName) === null;
   const consequences: SurfaceConsequence[] = [];
-  if (destination !== null) consequences.push({ kind: 'studio-moves', origin: destination });
+  if (destination !== null && studioStillHere) consequences.push({ kind: 'studio-moves', origin: destination });
   if (moves.length > 0) consequences.push({ kind: 'sign-in-again', moves }, { kind: 'passkeys' });
   if (moves.some((move) => move.origin !== catalog.platformOrigin)) consequences.push({ kind: 'google' });
   if (furgonetka !== undefined && before.studio !== after.studio && furgonetkaConnected(furgonetka)) {

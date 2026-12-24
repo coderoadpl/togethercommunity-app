@@ -376,9 +376,10 @@ describe('approveChangeProposal applies exactly what the owner saw', () => {
     expect(h.state.settings[0]?.settings.socialLinks).toEqual([]);
   });
 
-  it.each<[string, string | string[]]>([
+  it.each<[string, unknown]>([
     ['checkoutReturnOrigins', ['https://shop.example.test']],
     ['defaultHomeSpaceId', 'space-1'],
+    ['storefront', { mode: 'external', externalOrigin: null }],
   ])('refuses a settings change carrying %s, which a key may not write, at submit and at approval', async (field, value) => {
     const h = harness();
     const input = { name: 'Acme shop', [field]: value };

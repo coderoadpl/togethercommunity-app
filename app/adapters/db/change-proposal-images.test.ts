@@ -1472,16 +1472,16 @@ describe('the order of the image sweep', () => {
 });
 
 describe('database statements of the sweep', () => {
-  it('end once a lock they wait on outlives the run budget, the discovery of workspaces included', async () => {
+  it('end once a lock they wait on outlives the run budget, the discovery of workspaces included', async ({ signal }) => {
     const harness = endToEnd();
-    const budgetMs = 1_000;
+    const budgetMs = 2_000;
     await database.db.insert(changeProposalImages).values({ ...image(1), releasedAt: NOW });
     const holder = new pg.Client({ connectionString: database.url });
     await holder.connect();
     try {
       await holder.query('begin');
       await holder.query('lock table change_proposal_images in access exclusive mode');
-      const { outcome, timeouts } = await withSweepTimeoutProbe(database.url,
+      const { outcome, timeouts } = await withSweepTimeoutProbe(signal, database.url,
         (query) => query.includes('from "change_proposal_images"'),
         (db) => sweepQuarantinedImages({ ...harness.deps, quarantinedImages: createQuarantinedImageRepository(db), budgetMs }));
       expect(timeouts).toStrictEqual([{ statementMs: budgetMs, lockMs: budgetMs }]);
@@ -1494,20 +1494,20 @@ describe('database statements of the sweep', () => {
       }
     }
     expect(await releasedRows()).toEqual(['1']);
-  }, 15_000);
+  });
 });
 
 describe('the release of a sweep', () => {
-  it('ends a statement that runs longer than the time the sweep gives it, not only a lock wait', async () => {
+  it('ends a statement that runs longer than the time the sweep gives it, not only a lock wait', async ({ signal }) => {
     const repository = createQuarantinedImageRepository(database.db);
     await repository.insert(TENANT, image(1, { createdAt: '2026-02-01T10:00:00.000Z' }), stored);
     await database.db.execute(sql`create or replace function slow_image_release() returns trigger language plpgsql as $$
-      begin perform pg_sleep(3); return new; end $$`);
+      begin perform pg_sleep(30); return new; end $$`);
     await database.db.execute(sql`create trigger slow_image_release before update on change_proposal_images for each row execute function slow_image_release()`);
-    const budgetMs = 500;
+    const budgetMs = 2_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(NOW));
     try {
-      const { outcome, timeouts } = await withSweepTimeoutProbe(database.url,
+      const { outcome, timeouts } = await withSweepTimeoutProbe(signal, database.url,
         (query) => query.startsWith('update "change_proposal_images"'),
         (db) => createQuarantinedImageRepository(db, { lockWaitMs: budgetMs })
           .release(TENANT, { kind: 'sweep', createdBefore: '2026-02-22T10:00:00.000Z', limit: 10 }, NOW, budgetMs));
@@ -1519,7 +1519,7 @@ describe('the release of a sweep', () => {
       await database.db.execute(sql`drop function slow_image_release()`);
     }
     expect(await rows()).toEqual([`${TENANT}/${KEY_ID}/1`]);
-  }, 15_000);
+  });
 });
 
 describe('storage requests of an approval that never answer', () => {

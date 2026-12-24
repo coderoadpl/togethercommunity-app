@@ -1877,8 +1877,8 @@ const ksefDeps = (dispatch: NonNullable<AppDeps['ksef']>['dispatch']): NonNullab
     },
     jobs: {
       claimDue: async () => null,
-      reschedule: async () => undefined,
-      complete: async () => undefined,
+      reschedule: async () => true,
+      complete: async () => true,
     },
     dispatchSecret: 'test-ksef-cron-secret',
     dispatch,

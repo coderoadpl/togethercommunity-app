@@ -117,7 +117,7 @@ T-29–T-32 and need the installation owner's explicit go-ahead for each shop.
 | # | Task | Done when | After | Needs |
 | --- | --- | --- | --- | --- |
 | T-33 | One-time sign-in handoff between the account hosts of a workspace (D3) | Specified in a PRD addition first: single-use, short-lived, top-level navigation only, never to a public host; the addition names the playwright-core end-to-end coverage of the handoff and of a replayed token | T-18 | Security review; owner approval of the addition |
-| T-34 | Proposal: analytics on storefront product pages (D9) | A dated decision proposal in the style of the checkout analytics decision | T-26 | Owner decision |
+| T-34 | Proposal: analytics on storefront product pages (D9). Written: [`docs/decisions/2026-12-24-storefront-analytics-proposal.md`](../docs/decisions/2026-12-24-storefront-analytics-proposal.md); decision pending | A dated decision proposal in the style of the checkout analytics decision | T-26 | Owner: accept or reject the proposal on the pull request that promotes it to `main`; D9 stays in force until then |
 | T-35 | Passkeys bound to a custom domain that was removed, is no longer verified or belongs to an inactive workspace: they are listed as no longer working on every host that serves the list and can only be deleted there; a domain removed and added again keeps its earlier passkeys unusable | Either the Security panel lists them for deletion only (no sign-in, no rename) on the workspace's other account hosts, or passkeys are bound to the domain record and removed with it; the security doc's paragraph on such passkeys is rewritten to match; a test covers a removed domain's passkey | — | Independent security review before merge |
 
 ## Checks every task repeats

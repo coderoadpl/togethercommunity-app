@@ -8,7 +8,7 @@ import { createMetaCapiRepository } from '#adapters/db/meta-capi.js';
 import { createMetaCapiGateway } from '#adapters/marketing/meta-capi.js';
 import type { MetaCapiDispatchDeps } from '#core/server/usecases/meta-capi.js';
 import { createTenantTeamRepository } from '#adapters/db/repositories.js';
-import { createSurfaceAssignmentRepository } from '#adapters/db/surface-assignment-repository.js';
+import { createStudioReachabilityRepository, createSurfaceAssignmentRepository } from '#adapters/db/surface-assignment-repository.js';
 import { createChangeProposalOwnerNotifier, createChangeProposalPeopleReader } from '#adapters/db/change-proposal-people.js';
 import {
   createOrganizationAuditRepository,
@@ -517,7 +517,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchFreeCheckoutFulfilments, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, fulfillStripeWebhook, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchFreeCheckoutFulfilmentsOptions, type DispatchFreeCheckoutFulfilmentsResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchFreeCheckoutFulfilments, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, fulfillStripeWebhook, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runScheduledDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchFreeCheckoutFulfilmentsOptions, type DispatchFreeCheckoutFulfilmentsResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type ScheduledDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -835,7 +835,7 @@ export interface AppDeps extends SignInClientDeps {
   smokeTenantReseed?: SmokeTenantReseedDeps;
   sanitizeStagingSecrets: SanitizeStagingSecretsDeps;
   erasureBackfill: ErasureBackfillDeps;
-  checkTenantDomains(): Promise<Result<TenantDomainCheckResult, AppError>>;
+  checkTenantDomains(): Promise<Result<ScheduledDomainCheckResult, AppError>>;
   devEmails: DevEmailReader;
   devMagicLinks: DevMagicLinkReader;
   devSinkPurge?: DevSinkPurge;
@@ -2235,7 +2235,9 @@ export const createDeps = (
       clock, ids, platformAudit: createPlatformAuditRepository(db),
       environment: env.APP_ENV ?? env.NODE_ENV ?? 'development',
     },
-    checkTenantDomains: () => runTenantDomainChecks(tenantDomainDeps),
+    checkTenantDomains: () => runScheduledDomainChecks({
+      ...tenantDomainDeps, studioReachability: createStudioReachabilityRepository(db),
+    }),
     devEmails: createDevEmailReader(db),
     devMagicLinks: createDevMagicLinkReader(db),
     ...(devSinkPurge === undefined ? {} : { devSinkPurge }),

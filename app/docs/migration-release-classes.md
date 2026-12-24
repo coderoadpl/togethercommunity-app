@@ -123,7 +123,17 @@ neither the detector nor the validation strength. `0177` detects as `window` and
   release does not read either, so it keeps working while the migration runs.
   The table holds the stored VAT decisions described in
   [Cross-border VAT](cross-border-vat.md).
-- `0215_free_checkout_fulfilments.sql` is declared `alone`, the detected
+- `0215_studio_reachability.sql` is declared `additive-safe`, the detected
+  minimum: it adds two nullable columns without a default to
+  `surface_assignments`. The previous release does not read them and its writes
+  leave them unchanged. They hold the latest check result described in
+  [Recover Studio when its address breaks](custom-domains.md#recover-studio-when-its-address-breaks).
+  A server of the previous release, during a rolling deploy or after a rollback,
+  does not reset the two columns when it moves Studio, so a stored failure can
+  attach to the new domain until the next check, and stays, if that domain was
+  verified in manual or hosting-provider mode, until the role is cleared and set
+  again.
+- `0216_free_checkout_fulfilments.sql` is declared `alone`, the detected
   minimum: it creates the new `free_checkout_fulfilments` table with indexes on
   that table only. It changes no existing table, but its foreign key takes a
   short lock on `tenants` while it is added: reads continue and writes to

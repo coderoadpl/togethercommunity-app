@@ -55,7 +55,9 @@ describe('surface origins in the composed server', () => {
   it('answers documents and the public map from the state the scheduled domain check refreshed', async () => {
     expect((await publicMap(platformHost)).origins.studio).toBe('https://studio.example.net');
 
-    expect(await deps.checkTenantDomains()).toEqual({ ok: true, value: { checked: 1, verified: 1, failed: 0, alerted: 0 } });
+    expect(await deps.checkTenantDomains()).toEqual({
+      ok: true, value: { checked: 1, verified: 1, failed: 0, alerted: 0, studioOverrides: { checked: 0, unreachable: 0 } },
+    });
 
     expect((await publicMap('example.net')).surfaces).toEqual(['member', 'storefront', 'checkout']);
     const panel = await app.request('http://example.net/panel', { headers: { host: 'example.net' } });

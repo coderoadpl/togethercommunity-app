@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import { tenantSettingsSchema, type Tenant, type TenantSettings } from '#core/domain/tenant.js';
 
-import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '../testing/surface-origin-fakes.js';
+import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { getPublicSurfaceMap } from './public-surface-map.js';
+import type { ResolvedTenant } from './resolve-tenant.js';
 import { answerSurfaceDocument, type SurfaceDocumentDeps } from './surface-document.js';
 
 const tenant: Tenant = { id: 'acme', slug: 'acme', name: 'Acme', status: 'active', plan: 'hosted', contentVersion: 1 };
@@ -58,5 +61,66 @@ describe('storefront settings read of a surface document', () => {
 
     expect(await answerWith(findSettings, kind, path)).toMatchObject(expected);
     expect(findSettings).toHaveBeenCalledExactlyOnceWith(tenant.id);
+  });
+});
+
+const main = tenantDomainFixture({ id: 'd-main', tenantId: tenant.id, domain: 'example.net', verified: true });
+const studio = tenantDomainFixture({ id: 'd-studio', tenantId: tenant.id, domain: 'studio.example.net', verified: true });
+const member = tenantDomainFixture({ id: 'd-member', tenantId: tenant.id, domain: 'learn.example.net', verified: true });
+const platform: ResolvedTenant = { tenant, source: 'subdomain' };
+const withoutStorefront = { builtinStorefront: 'disabled', tenants: { findSettings: async () => settings } } as const;
+
+const answer = (resolved: ResolvedTenant, path: string, reachable: boolean) => {
+  const assignments: SurfaceAssignment[] = [
+    { role: 'main', domainId: main.id },
+    { role: 'studio', domainId: studio.id, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
+  ];
+  return answerSurfaceDocument(resolved, path, {
+    ...withoutStorefront,
+    surfaceOrigins: surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([main, studio]), new Map([[tenant.id, assignments]])),
+  });
+};
+
+describe('Studio documents with a Studio override', () => {
+  it('serves the panel on the platform subdomain while the override is unreachable', async () => {
+    expect(await answer(platform, '/panel/settings', false)).toEqual({ kind: 'serve' });
+  });
+
+  it('redirects the panel to a healthy override', async () => {
+    expect(await answer(platform, '/panel/settings', true))
+      .toEqual({ kind: 'redirect', status: 302, location: 'https://studio.example.net/panel/settings' });
+  });
+
+  it('keeps redirecting the panel from the main domain to the assigned host', async () => {
+    expect(await answer({ tenant, source: 'custom-domain', domain: main }, '/panel', false))
+      .toEqual({ kind: 'redirect', status: 302, location: 'https://studio.example.net/panel' });
+  });
+});
+
+describe('Studio and Member each on their own domain', () => {
+  const visitPlatform = async (reachable: boolean) => {
+    const assignments: SurfaceAssignment[] = [
+      { role: 'studio', domainId: studio.id, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } },
+      { role: 'member', domainId: member.id },
+    ];
+    const surfaceOrigins = surfaceOriginsFixture(undefined, createInMemoryTenantDomainRepository([studio, member]), new Map([[tenant.id, assignments]]));
+    return {
+      panel: await answerSurfaceDocument(platform, '/panel', { ...withoutStorefront, surfaceOrigins }),
+      map: await getPublicSurfaceMap(platform, surfaceOrigins),
+    };
+  };
+
+  it('answers not found on the platform subdomain and leaves a healthy Studio address out of its map', async () => {
+    const { panel, map } = await visitPlatform(true);
+    expect(panel).toEqual({ kind: 'not_found' });
+    expect(map.surfaces).toEqual(['storefront', 'checkout']);
+    expect(JSON.stringify(map)).not.toContain(studio.domain);
+  });
+
+  it('serves Studio on the platform subdomain without naming the unreachable address in its map', async () => {
+    const { panel, map } = await visitPlatform(false);
+    expect(panel).toEqual({ kind: 'serve' });
+    expect(map.surfaces).toEqual(['studio', 'storefront', 'checkout']);
+    expect(JSON.stringify(map)).not.toContain(studio.domain);
   });
 });

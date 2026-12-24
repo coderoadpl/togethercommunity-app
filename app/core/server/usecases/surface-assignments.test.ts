@@ -93,6 +93,31 @@ describe('surface assignment use-cases', () => {
     });
   });
 
+  const studioChecked = (reachable: boolean): SurfaceAssignment =>
+    ({ role: 'studio', domainId: 'd-studio', reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } });
+
+  it.each([{ role: 'the owner', ctx: owner }, { role: 'an admin', ctx: admin }])('names the unreachable Studio address to $role', async ({ ctx }) => {
+    const { deps } = harness({ 't-acme': [studioChecked(false), { role: 'member', domainId: 'd-main' }] });
+    expect(await getSurfaceAssignments(ctx, deps)).toMatchObject({ ok: true, value: { unreachableStudioOrigin: 'https://studio.example.net' } });
+  });
+
+  it.each([{ role: 'a member', ctx: member }, { role: 'a visitor', ctx: visitor }])('never names the unreachable Studio address to $role', async ({ ctx }) => {
+    const { deps } = harness({ 't-acme': [studioChecked(false)] });
+    const refused = await getSurfaceAssignments(ctx, deps);
+    expect(refused).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+    expect(JSON.stringify(refused)).not.toContain('studio.example.net');
+  });
+
+  it('names no unreachable address once the check passes or the owner clears the override', async () => {
+    const healthy = await getSurfaceAssignments(owner, harness({ 't-acme': [studioChecked(true)] }).deps);
+    expect(healthy).toMatchObject({ ok: true });
+    expect(healthy.ok && healthy.value).not.toHaveProperty('unreachableStudioOrigin');
+
+    const cleared = await clearSurfaceAssignment(owner, { role: 'studio' }, harness({ 't-acme': [studioChecked(false)] }).deps);
+    expect(cleared).toMatchObject({ ok: true });
+    expect(cleared.ok && cleared.value).not.toHaveProperty('unreachableStudioOrigin');
+  });
+
   it('sets and clears a role with one event per change and a fresh origin on the shared resolver', async () => {
     const { deps, store, events } = harness({ 't-acme': [{ role: 'main', domainId: 'd-main' }] });
     expect(await resolveSurfaceOrigin(acme, 'checkout', deps.surfaceOrigins)).toBe('https://example.net');

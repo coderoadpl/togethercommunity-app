@@ -1013,11 +1013,16 @@ const SURFACE_HOSTS = {
   checkout: `pay.acme.${PLATFORM_BASE_DOMAIN}`,
 } as const;
 
-const writeSurfaceDomains = async (databaseUrl: string, present: boolean): Promise<void> => {
+const RECOVERY_HOSTS = {
+  studio: `team.acme.${PLATFORM_BASE_DOMAIN}`,
+  member: 'learn.acme-academy.localhost',
+} as const;
+
+const writeSurfaceDomains = async (databaseUrl: string, hosts: Readonly<Record<string, string>>, present: boolean): Promise<void> => {
   const client = new pg.Client({ connectionString: databaseUrl });
   await client.connect();
   try {
-    for (const [surface, domain] of Object.entries(SURFACE_HOSTS)) {
+    for (const [surface, domain] of Object.entries(hosts)) {
       await client.query(
         present
           ? `INSERT INTO tenant_domains (id, tenant_id, domain, kind, verified, verified_at)
@@ -1255,7 +1260,7 @@ const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Prom
 };
 
 const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
-  await writeSurfaceDomains(input.databaseUrl, true);
+  await writeSurfaceDomains(input.databaseUrl, SURFACE_HOSTS, true);
   const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
   const browser = await launchBrowser();
   try {
@@ -1305,7 +1310,90 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     await context.close();
   } finally {
     await browser.close();
-    await writeSurfaceDomains(input.databaseUrl, false);
+    await writeSurfaceDomains(input.databaseUrl, SURFACE_HOSTS, false);
+  }
+};
+
+const storeFailingStudioResult = async (databaseUrl: string): Promise<void> => {
+  const client = new pg.Client({ connectionString: databaseUrl });
+  await client.connect();
+  try {
+    const stored = await client.query(
+      `UPDATE surface_assignments SET reachable = false, reachability_checked_at = now()
+       WHERE tenant_id = 'tenant-acme' AND role = 'studio'`,
+    );
+    assert(stored.rowCount === 1, 'the Studio assignment that should hold the failing result is missing');
+  } finally {
+    await client.end();
+  }
+};
+
+const runMemberMagicLinkDuringRecovery = async (browser: Browser, input: { connectUrl: string; tenantBaseUrl: string }): Promise<void> => {
+  const { host: platformHost, port } = new URL(input.tenantBaseUrl);
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  const page = await context.newPage();
+  await page.goto(`${input.tenantBaseUrl}/login`, { waitUntil: 'networkidle' });
+  await requestMagicLink(page, SMOKE_TENANT_MEMBER_EMAIL);
+  await page.getByTestId('open-magic-link').waitFor({ state: 'visible', timeout: 20000 });
+  const link = await readMagicLink(input.connectUrl, platformHost, SMOKE_TENANT_MEMBER_EMAIL);
+  assert(new URL(link).origin === input.tenantBaseUrl, `the magic link left the platform subdomain during the recovery: ${new URL(link).origin}`);
+  await page.goto(link, { waitUntil: 'networkidle' });
+  const signedIn = await fetchInPage(page, API_PATHS.me);
+  assert(signedIn.status === 200, `the magic link did not sign the member in on the platform subdomain (HTTP ${signedIn.status}): ${signedIn.body}`);
+
+  const memberArea = await requestWithHost(input.connectUrl, '/start', platformHost);
+  assert(
+    memberArea.headers.location === `https://${RECOVERY_HOSTS.member}/start`,
+    `the platform subdomain did not send the Member area to its own domain: HTTP ${memberArea.status} ${String(memberArea.headers.location)}`,
+  );
+  await page.goto(`http://${RECOVERY_HOSTS.member}:${port}/start`, { waitUntil: 'networkidle' });
+  const onMemberHost = await fetchInPage(page, API_PATHS.me);
+  assert(onMemberHost.status === 401, `the platform session reached the Member host (HTTP ${onMemberHost.status}): ${onMemberHost.body}`);
+  await context.close();
+  console.log('custom-domain-e2e: a magic link requested during the Studio recovery signs in on the platform subdomain only OK');
+};
+
+const runStudioRecoverySignIn = async (input: { connectUrl: string; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
+  await writeSurfaceDomains(input.databaseUrl, RECOVERY_HOSTS, true);
+  const browser = await launchBrowser();
+  try {
+    const setup = await signedInPage(browser, input.tenantBaseUrl, '**/start');
+    const assign = async (role: keyof typeof RECOVERY_HOSTS) => {
+      const assigned = await fetchInPage(setup.page, API_PATHS.surfaceAssignmentSet, { role, domain: RECOVERY_HOSTS[role] });
+      assert(assigned.status === 200, `assigning ${role} failed (HTTP ${assigned.status}): ${assigned.body}`);
+    };
+    await assign('studio');
+    await storeFailingStudioResult(input.databaseUrl);
+    // The server caches assignments, so the result written past it takes effect with the next assignment.
+    await assign('member');
+    await setup.context.close();
+
+    const context = await browser.newContext();
+    await restrictBrowserToLocalRequests(context);
+    const page = await context.newPage();
+    await page.goto(`${input.tenantBaseUrl}/login`, { waitUntil: 'networkidle' });
+    assert(page.url() === `${input.tenantBaseUrl}/login`, `sign-in left the platform subdomain during the recovery: ${page.url()}`);
+    await signInWithPassword(page, SMOKE_TENANT_CREATOR_EMAIL, CREATOR_PASSWORD);
+    await page.waitForURL((url) => url.origin === input.tenantBaseUrl && url.pathname !== '/login', { timeout: 20000 });
+    await page.goto(`${input.tenantBaseUrl}/panel`, { waitUntil: 'networkidle' });
+    const banner = page.getByTestId('studio-recovery-banner');
+    await banner.waitFor({ state: 'visible', timeout: 20000 });
+    assert(page.url() === `${input.tenantBaseUrl}/panel`, `the panel left the platform subdomain during the recovery: ${page.url()}`);
+    const explanation = await banner.innerText();
+    assert(explanation.includes(`https://${RECOVERY_HOSTS.studio}`), `the recovery banner does not name the failing address: ${explanation}`);
+    console.log('custom-domain-e2e: the owner signs in on the platform subdomain and sees the Studio recovery banner OK');
+
+    await runMemberMagicLinkDuringRecovery(browser, input);
+
+    for (const role of ['member', 'studio']) {
+      const cleared = await fetchInPage(page, API_PATHS.surfaceAssignmentClear, { role });
+      assert(cleared.status === 200, `clearing ${role} failed (HTTP ${cleared.status}): ${cleared.body}`);
+    }
+    await context.close();
+  } finally {
+    await browser.close();
+    await writeSurfaceDomains(input.databaseUrl, RECOVERY_HOSTS, false);
   }
 };
 
@@ -1438,6 +1526,7 @@ try {
     },
   });
   await runSurfaceHostClasses({ connectUrl, port, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
+  await runStudioRecoverySignIn({ connectUrl, databaseUrl: e2eDatabaseUrl, tenantBaseUrl });
   await runCrossTenantVisitor(tenantBaseUrl);
   await runCustomHostSignIn(customBaseUrl, tenantBaseUrl);
   await runCustomHostPasskey(customBaseUrl);

@@ -479,6 +479,14 @@ describe('TenantGate', () => {
     expect(await screen.findByRole('link', { name: 'sign in' })).toHaveAttribute('href', 'https://acme.example.com/login');
   });
 
+  it('keeps sign-in on a host that lists Studio without publishing its address', async () => {
+    server.use(okOffer(), hostSurfaces(['studio', 'storefront', 'checkout']), anonymousMe());
+
+    renderWithProviders(<TenantGate hostname="acme.localhost" pathname="/login"><SignInLinkProbe /></TenantGate>);
+
+    expect(await screen.findByRole('link', { name: 'sign in' })).toHaveAttribute('href', '/login');
+  });
+
   it('holds the first session answer on a host that serves Studio and the Member area', async () => {
     const me = vi.fn(() => HttpResponse.json({ ok: false, error: { code: 'unauthorized', message: 'Sign in' } }, { status: 401 }));
     server.use(okOffer(), hostSurfaces(['studio', 'member']), http.get('/api/me', me));

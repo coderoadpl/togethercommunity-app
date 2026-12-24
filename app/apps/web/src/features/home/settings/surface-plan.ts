@@ -18,6 +18,7 @@ export type SurfaceCatalog = {
   platformOrigin: string;
   domains: readonly CustomDomain[];
   origins: Readonly<Record<string, string>>;
+  unreachableStudio: string | null;
 };
 
 export type SurfaceOption = {
@@ -44,6 +45,7 @@ const hostNameOf = (origin: string): string => new URL(origin).hostname;
 
 export const surfaceCatalog = (
   routing: Pick<TenantRouting, 'tenantHost' | 'storageCorsOrigins' | 'customDomains'>,
+  unreachableStudioOrigin: string | null = null,
 ): SurfaceCatalog => {
   const listed = (matches: (origin: string) => boolean, fallback: string) =>
     routing.storageCorsOrigins.find(matches) ?? fallback;
@@ -52,6 +54,7 @@ export const surfaceCatalog = (
     domains: routing.customDomains,
     origins: Object.fromEntries(routing.customDomains.map(({ domain }) =>
       [domain, listed((origin) => hostNameOf(origin) === domain, `https://${domain}`)])),
+    unreachableStudio: unreachableStudioOrigin === null ? null : hostNameOf(unreachableStudioOrigin),
   };
 };
 
@@ -105,9 +108,10 @@ export const servedSurfaces = (draft: SurfaceDraft, catalog: SurfaceCatalog, hos
   if (!knownHost(catalog, hostName)) return [];
   const overrides = surfaceKeySchema.options.filter((surface) => roles.get(surface) === hostName);
   const inherits = hostName === platformHost || hostName === roles.get('main') || overrides.length === 0;
-  return inherits
-    ? surfaceKeySchema.options.filter((surface) => !roles.has(surface) || roles.get(surface) === hostName)
-    : overrides;
+  if (!inherits) return overrides;
+  const recovered = hostName === platformHost && catalog.unreachableStudio !== null && roles.get('studio') === catalog.unreachableStudio;
+  return surfaceKeySchema.options.filter((surface) =>
+    !roles.has(surface) || roles.get(surface) === hostName || (recovered && surface === 'studio'));
 };
 
 const conflictFor = (draft: SurfaceDraft, role: SurfaceRole, domain: string): SurfaceKey | null => {

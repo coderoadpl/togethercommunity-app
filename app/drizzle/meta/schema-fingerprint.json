@@ -1,6 +1,6 @@
 {
-  "hash": "bb1f18e3fc0a2418dfcda58d29c423ca4415d61eeded69255801e805ba719e25",
-  "shortId": "bb1f18e3fc0a",
+  "hash": "c29265ab4a1e1251032990d014b4f04318a062a004fc55fdc747ea2def4b1cbd",
+  "shortId": "c29265ab4a1e",
   "schema": {
     "constraints": [
       {
@@ -21098,6 +21098,22 @@
             "name": "domain_id",
             "notNull": true,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reachability_checked_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "reachable",
+            "notNull": false,
+            "type": "boolean"
           },
           {
             "default": null,

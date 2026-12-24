@@ -42,17 +42,22 @@ const TWO_DOMAINS = [domain('learn.example.com'), domain('shop.example.net')];
 
 type Assigned = Partial<Record<SurfaceRole, string>>;
 
-const surfacesView = (assigned: Assigned) => ({
+const surfacesView = (assigned: Assigned, unreachableStudio: string | null = null) => ({
   assignments: ROLES.map((role) => ({ role, domain: assigned[role] ?? null })),
   origins: ['studio', 'member', 'storefront', 'checkout'].map((surface) => ({ surface, origin: window.location.origin })),
+  ...(unreachableStudio !== null && assigned.studio === unreachableStudio ? { unreachableStudioOrigin: `https://${unreachableStudio}` } : {}),
 });
 
-const installBackend = (domains: readonly ReturnType<typeof domain>[], initial: Assigned = {}) => {
+const installBackend = (
+  domains: readonly ReturnType<typeof domain>[],
+  initial: Assigned = {},
+  unreachableStudio: string | null = null,
+) => {
   let assigned: Assigned = { ...initial };
   const calls: string[] = [];
   server.use(
     http.get('/api/tenant/routing', () => HttpResponse.json({ ok: true, data: { routing: routingWith(domains) } })),
-    http.get('/api/tenant/surfaces', () => HttpResponse.json({ ok: true, data: { surfaces: surfacesView(assigned) } })),
+    http.get('/api/tenant/surfaces', () => HttpResponse.json({ ok: true, data: { surfaces: surfacesView(assigned, unreachableStudio) } })),
     http.post('/api/tenant/surfaces', async ({ request }) => {
       const body = await request.json();
       if (typeof body !== 'object' || body === null || !('role' in body) || !('domain' in body)) {
@@ -60,14 +65,14 @@ const installBackend = (domains: readonly ReturnType<typeof domain>[], initial: 
       }
       calls.push(`set ${String(body.role)} ${String(body.domain)}`);
       assigned = { ...assigned, [String(body.role)]: String(body.domain) };
-      return HttpResponse.json({ ok: true, data: { surfaces: surfacesView(assigned) } });
+      return HttpResponse.json({ ok: true, data: { surfaces: surfacesView(assigned, unreachableStudio) } });
     }),
     http.post('/api/tenant/surfaces/clear', async ({ request }) => {
       const body = await request.json();
       const role = typeof body === 'object' && body !== null && 'role' in body ? String(body.role) : '';
       calls.push(`clear ${role}`);
       assigned = Object.fromEntries(Object.entries(assigned).filter(([key]) => key !== role));
-      return HttpResponse.json({ ok: true, data: { surfaces: surfacesView(assigned) } });
+      return HttpResponse.json({ ok: true, data: { surfaces: surfacesView(assigned, unreachableStudio) } });
     }),
   );
   return { calls };
@@ -339,6 +344,31 @@ describe('SurfacesSettingsCard', () => {
     await userEvent.click(screen.getByTestId('surface-save'));
     await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://shop.example.net/panel/settings#surfaces', { replace: true }));
     expect(calls).toEqual(['set studio shop.example.net', 'set checkout learn.example.com']);
+  });
+
+  it('treats this address as Studio while the assigned Studio domain is unreachable', async () => {
+    const { calls } = installBackend(TWO_DOMAINS, { studio: 'learn.example.com' }, 'learn.example.com');
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    expect(screen.queryByTestId('surface-studio-elsewhere-link')).not.toBeInTheDocument();
+
+    await choose('storefront', /shop\.example\.net/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+    await waitFor(() => expect(calls).toEqual(['set storefront shop.example.net']));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: s.selectLabel({ role: s.roles.storefront }) })).toBeEnabled());
+    expect(screen.queryByTestId('surface-error')).not.toBeInTheDocument();
+    expect(navigateFresh).not.toHaveBeenCalled();
+  });
+
+  it('opens Studio at its new address after replacing the unreachable domain', async () => {
+    const { calls } = installBackend(TWO_DOMAINS, { studio: 'learn.example.com' }, 'learn.example.com');
+    renderCard();
+    await screen.findByTestId('surface-select-main');
+    await choose('studio', /shop\.example\.net/);
+    await userEvent.click(screen.getByTestId('surface-save'));
+
+    await waitFor(() => expect(navigateFresh).toHaveBeenCalledWith('https://shop.example.net/panel/settings#surfaces', { replace: true }));
+    expect(calls).toEqual(['set studio shop.example.net']);
   });
 
   it('names the new Furgonetka redirect address when a connected integration loses its Studio origin', async () => {

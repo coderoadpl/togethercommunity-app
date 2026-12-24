@@ -125,6 +125,31 @@ describe('DNS domain provisioner', () => {
     expect(http.mock.calls.every(([peer]) => peer === destination)).toBe(true);
   });
 
+  it('reports whether a host answers the signed challenge without asking for its ownership record', async () => {
+    const { provisioner, ownership, http } = harness();
+    expect(await provisioner.reaches?.(host)).toEqual({ ok: true, value: true });
+    expect(http).toHaveBeenCalledWith(destination, host, expect.stringMatching(/^[a-f0-9]{32}$/), undefined);
+    expect(ownership).not.toHaveBeenCalled();
+  });
+
+  it.each<{ name: string; input: Parameters<typeof harness>[0] }>([
+    { name: 'no answer', input: { http: async () => null } },
+    { name: 'a foreign signature', input: { http: async (_peer, name, nonce) => Buffer.from(signDomainRouting('another-key'.repeat(4), name, nonce)) } },
+    { name: 'an unsafe address', input: { routingAddress: async () => ({ kind: 'unsafe' }) } },
+    { name: 'no address', input: { routingAddress: async () => ({ kind: 'unavailable' }) } },
+  ])('reports a host as not reached on $name', async ({ input }) => {
+    expect(await harness(input).provisioner.reaches?.(host)).toEqual({ ok: true, value: false });
+  });
+
+  it('reports no reachability result when the caller aborted the request', async () => {
+    const controller = new AbortController();
+    const { provisioner } = harness({ http: async () => {
+      controller.abort();
+      return null;
+    } });
+    expect(await provisioner.reaches?.(host, { signal: controller.signal })).toMatchObject({ ok: false, error: { code: 'unavailable' } });
+  });
+
   it('does not continue to routing when the caller aborted during ownership', async () => {
     const controller = new AbortController();
     const { provisioner, routingAddress } = harness({ ownership: async () => {

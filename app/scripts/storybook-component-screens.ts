@@ -86,6 +86,8 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['surface-settings-change-dark', 'settings-surfaces--change-dark'],
   ['surface-settings-states-light', 'settings-surfaces--states-light'],
   ['surface-settings-states-dark', 'settings-surfaces--states-dark'],
+  ['studio-recovery-banner-light', 'panel-studio-recovery-banner--light'],
+  ['studio-recovery-banner-dark', 'panel-studio-recovery-banner--dark'],
   ['panel-sales-grid', 'panel-sales-list--grid-capture'],
   ['personalisation-unticked', 'checkout-personalisation--unticked'],
   ['personalisation-error', 'checkout-personalisation--error-missing-text'],
@@ -295,6 +297,8 @@ export const componentScreens: readonly ScreenSpec[] = [
     { name: 'surface-settings-change-dark', testId: 'story-surface-change' },
     { name: 'surface-settings-states-light', testId: 'story-surface-states' },
     { name: 'surface-settings-states-dark', testId: 'story-surface-states' },
+    { name: 'studio-recovery-banner-light', testId: 'story-studio-recovery' },
+    { name: 'studio-recovery-banner-dark', testId: 'story-studio-recovery' },
   ].map(({ name, testId }): ScreenSpec => ({
     name, auth: 'creator', path: '', viewports: ['desktop', 'mobile'], minBytes: 4 * 1024, fullPage: true,
     ready: async (page) => { await page.getByTestId(testId).waitFor(visible); },

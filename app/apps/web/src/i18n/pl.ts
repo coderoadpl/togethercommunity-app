@@ -4879,6 +4879,11 @@ export const pl: Messages = {
     invalid: 'Podaj publiczny adres https, np. https://shop.example.com, bez ścieżki, portu i nazwy użytkownika.',
     save: 'Zapisz ustawienia sklepu',
   },
+  studioRecovery: {
+    regionLabel: 'Problem z adresem Studio',
+    explanation: ({ origin }) => format('Studio nie odpowiedziało pod adresem {origin} przy ostatnim sprawdzeniu, dlatego tymczasowo działa tutaj. Wróci tam, gdy kolejne sprawdzenie się powiedzie.', { origin }),
+    changeAddress: 'Zmień adres',
+  },
   surfaceSettings: {
     heading: 'Części platformy',
     intro: 'Wybierz adres dla każdej części tej platformy. Część, która dziedziczy, używa adresu głównego.',

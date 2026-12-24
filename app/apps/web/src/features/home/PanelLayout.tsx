@@ -58,6 +58,8 @@ import {
 } from '../../theme.js';
 import { MenuIcon, MessagesIcon, ProductsIcon, SignOutIcon } from './panel-icons.js';
 import { studioNavIcons } from './studio-nav-icons.js';
+import { StudioRecoveryBanner } from './StudioRecoveryBanner.js';
+import { useUnreachableStudioOrigin } from './studio-recovery.js';
 import { CommandPalette } from './CommandPalette.js';
 import { activeSubsection, groupedSubsections, studioDestinations, studioSection, studioSubsections } from './studio-navigation.js';
 import { PanelContextProvider, usePanelContext, type PanelTenant } from './panel-context.js';
@@ -299,6 +301,7 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
   };
 
   const nav = <PanelNav onNavigate={goTo} />;
+  const unreachableStudioOrigin = useUnreachableStudioOrigin();
 
   return (
     <>
@@ -388,6 +391,9 @@ const PanelShell = ({ tenant, name, email, avatarUrl }: {
         </>
       }
     >
+      {unreachableStudioOrigin === null ? null : (
+        <StudioRecoveryBanner unreachableOrigin={unreachableStudioOrigin} canChangeAddress={tenant.staffRole === 'owner'} />
+      )}
       <PageTabsProvider tabs={<SectionNavigation />}>
         <Outlet />
       </PageTabsProvider>

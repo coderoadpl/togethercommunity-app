@@ -2791,6 +2791,7 @@ export interface DomainProvisioner {
     options?: DomainProvisionerCall,
   ): Promise<Result<DomainProvisionState, AppError>>;
   remove(domain: string, options?: DomainProvisionerCall): Promise<Result<void, AppError>>;
+  readonly reaches?: (domain: string, options?: Pick<DomainProvisionerCall, 'signal'>) => Promise<Result<boolean, AppError>>;
 }
 
 /** The only persisted onboarding state; every checklist step is recomputed on read. */

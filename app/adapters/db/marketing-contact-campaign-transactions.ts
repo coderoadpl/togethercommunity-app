@@ -28,7 +28,8 @@ export const createMarketingContactCampaignTransaction = (db: Db, deps: Director
         if (!snapshot.ok) throw new SnapshotRollback(snapshot.error);
         const version = (await createConsentDefinitionRepository(tx).listVersions(tenantId, campaign.consentDefinitionId)).at(-1);
         const updated = await repo.transition(tenantId, campaign.id, campaign, { audience: audience.value.audience, status: 'scheduled', sendAt: input.sendAt, audienceSnapshotId: snapshot.value.id, snapshotMaxContactId: snapshot.value.maxContactId, cursorContactId: null, candidateCount: snapshot.value.candidateCount, toSend: snapshot.value.eligibleCount, sent: 0, failed: 0, skipped: 0, errorCount: 0, pausedReason: null, audienceNameSnapshot: 'Contact lists', consentLabelSnapshot: version?.label ?? null });
-        return updated === null ? err(campaignChanged()) : ok(updated);
+        if (updated === null) throw new SnapshotRollback(campaignChanged());
+        return ok(updated);
       }, { isolationLevel: 'repeatable read' });
     } catch (cause) {
       if (cause instanceof SnapshotRollback) return err(cause.failure);

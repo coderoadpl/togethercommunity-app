@@ -6,6 +6,7 @@ type Source = Parameters<typeof storefrontCatalogueProducts>[0][number];
 
 const source = (overrides: Partial<Source> = {}): Source => ({
   id: 'poster',
+  slug: 'poster',
   title: 'Poster',
   coverUrl: null,
   priceCents: 4900,

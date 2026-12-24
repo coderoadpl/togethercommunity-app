@@ -648,7 +648,7 @@ describe('refund dispatcher for orders cancelled out of stock', () => {
     const running = [first.run(), second.run()];
     const settled = Promise.allSettled(running);
     try {
-      await waitForTestCondition(AbortSignal.any([signal, AbortSignal.timeout(5_000)]), () => first.calls.length + second.calls.length >= 2);
+      await waitForTestCondition(signal, () => first.calls.length + second.calls.length >= 2);
     } finally {
       open();
       await settled;

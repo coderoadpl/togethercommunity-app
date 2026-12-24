@@ -104,6 +104,7 @@ export const createStudioReachabilityRepository = (db: Db): StudioReachabilityRe
     tenantId: surfaceAssignments.tenantId,
     domainId: surfaceAssignments.domainId,
     domain: tenantDomains.domain,
+    assignedAt: surfaceAssignments.updatedAt,
   }).from(surfaceAssignments)
     .innerJoin(tenantDomains, and(
       eq(tenantDomains.id, surfaceAssignments.domainId),
@@ -117,12 +118,13 @@ export const createStudioReachabilityRepository = (db: Db): StudioReachabilityRe
     ))
     .orderBy(sql`${surfaceAssignments.reachabilityCheckedAt} asc nulls first`, asc(surfaceAssignments.tenantId))
     .limit(limit),
-  record: async (tenantId, domainId, { reachable, checkedAt }) => (await db.update(surfaceAssignments)
+  record: async (tenantId, { domainId, assignedAt }, { reachable, checkedAt }) => (await db.update(surfaceAssignments)
     .set({ reachable, reachabilityCheckedAt: checkedAt })
     .where(and(
       eq(surfaceAssignments.tenantId, tenantId),
       eq(surfaceAssignments.role, 'studio'),
       eq(surfaceAssignments.domainId, domainId),
+      eq(surfaceAssignments.updatedAt, assignedAt),
       or(isNull(surfaceAssignments.reachabilityCheckedAt), lt(surfaceAssignments.reachabilityCheckedAt, checkedAt)),
     ))
     .returning({ role: surfaceAssignments.role })).length > 0,

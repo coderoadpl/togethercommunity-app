@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { eq, sql } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 
-import { canonicalTenantDomain } from '#core/domain/surface-domain.js';
+import { canonicalTenantDomain, type SurfaceReachability } from '#core/domain/surface-domain.js';
 import { surfaceOriginsOf } from '#core/server/surface-origin.js';
 import { customDomainOrigin, tenantOriginUrl } from '#core/server/tenant-url.js';
 
@@ -431,6 +431,7 @@ describe('Studio reachability', () => {
   const dnsDomain = (id: string, tenantId = primaryTenant) => ({
     ...domain(id, tenantId), provider: 'dns' as const, providerVerified: true, ownershipToken: `token-${id}`, ownershipVerifiedAt: at, routingVerifiedAt: at,
   });
+  const assigned = (domainId: string) => ({ domainId, assignedAt: at });
 
   it('stores the latest result with the assignment and leaves the domain and its events alone', async () => withDatabase(async (db) => {
     await db.insert(tenantDomains).values(dnsDomain('studio'));
@@ -440,10 +441,10 @@ describe('Studio reachability', () => {
     const domainsBefore = await db.select().from(tenantDomains);
     const eventsBefore = await assignments.listEvents(primaryTenant);
 
-    expect(await reachability.record(primaryTenant, 'studio', { reachable: false, checkedAt })).toBe(true);
+    expect(await reachability.record(primaryTenant, assigned('studio'), { reachable: false, checkedAt })).toBe(true);
     expect(await assignments.listByTenant(primaryTenant)).toEqual([{ role: 'studio', domainId: 'studio', reachability: { reachable: false, checkedAt } }]);
-    expect(await reachability.record(primaryTenant, 'studio', { reachable: true, checkedAt: later })).toBe(true);
-    expect(await reachability.record(primaryTenant, 'studio', { reachable: false, checkedAt })).toBe(false);
+    expect(await reachability.record(primaryTenant, assigned('studio'), { reachable: true, checkedAt: later })).toBe(true);
+    expect(await reachability.record(primaryTenant, assigned('studio'), { reachable: false, checkedAt })).toBe(false);
     expect(await assignments.listByTenant(primaryTenant)).toEqual([{ role: 'studio', domainId: 'studio', reachability: { reachable: true, checkedAt: later } }]);
 
     expect(await db.select().from(tenantDomains)).toEqual(domainsBefore);
@@ -456,16 +457,60 @@ describe('Studio reachability', () => {
     const assignments = createSurfaceAssignmentRepository(db);
     const reachability = createStudioReachabilityRepository(db);
     await assignments.replace(primaryTenant, [{ role: 'studio', domainId: 'studio' }], change('assign'));
-    await reachability.record(primaryTenant, 'studio', { reachable: false, checkedAt });
+    await reachability.record(primaryTenant, assigned('studio'), { reachable: false, checkedAt });
 
     await assignments.replace(primaryTenant, [{ role: 'studio', domainId: 'studio' }, { role: 'member', domainId: 'studio' }], change('member'));
     expect(await assignments.listByTenant(primaryTenant)).toContainEqual({ role: 'studio', domainId: 'studio', reachability: { reachable: false, checkedAt } });
     await assignments.replace(primaryTenant, [{ role: 'studio', domainId: 'next' }], change('move'));
 
     expect(await assignments.listByTenant(primaryTenant)).toEqual([{ role: 'studio', domainId: 'next' }]);
-    expect(await reachability.record(primaryTenant, 'studio', { reachable: false, checkedAt: later })).toBe(false);
-    expect(await reachability.record(secondaryTenant, 'next', { reachable: false, checkedAt: later })).toBe(false);
+    expect(await reachability.record(primaryTenant, assigned('studio'), { reachable: false, checkedAt: later })).toBe(false);
+    expect(await reachability.record(secondaryTenant, assigned('next'), { reachable: false, checkedAt: later })).toBe(false);
     expect(await assignments.listByTenant(primaryTenant)).toEqual([{ role: 'studio', domainId: 'next' }]);
+  }));
+
+  it.each([
+    { state: 'unchecked', stored: undefined },
+    { state: 'reached', stored: { reachable: true, checkedAt } },
+  ])('refuses a probe result of an earlier assignment when the same domain is assigned again and is $state', async ({ stored }) => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values(dnsDomain('studio'));
+    const assignments = createSurfaceAssignmentRepository(db);
+    const reachability = createStudioReachabilityRepository(db);
+    const assign = (domainId: string | null, assignedAt: string) =>
+      assignments.assign(primaryTenant, 'studio', domainId, { ...change(assignedAt), at: assignedAt });
+    const startProbe = async () => {
+      const [override] = await reachability.listLeastRecentlyChecked(1);
+      if (override === undefined) throw new Error('No Studio override to probe');
+      return (result: SurfaceReachability) => reachability.record(override.tenantId, override, result);
+    };
+    await assign('studio', '2026-12-23T00:00:00.000Z');
+    const finishEarlierProbe = await startProbe();
+    await assign(null, '2026-12-23T00:00:00.001Z');
+    await assign('studio', '2026-12-23T00:00:00.002Z');
+    if (stored !== undefined) expect(await (await startProbe())(stored)).toBe(true);
+    const before = await db.select().from(surfaceAssignments);
+
+    expect(await finishEarlierProbe({ reachable: false, checkedAt: later })).toBe(false);
+
+    expect(await db.select().from(surfaceAssignments)).toEqual(before);
+    expect(await assignments.listByTenant(primaryTenant)).toEqual([
+      { role: 'studio', domainId: 'studio', ...(stored === undefined ? {} : { reachability: stored }) },
+    ]);
+  }));
+
+  it('matches the assignment time to the microsecond in any session time zone', async () => withDatabase(async (db) => {
+    await db.insert(tenantDomains).values(dnsDomain('studio'));
+    await db.insert(surfaceAssignments).values({ tenantId: primaryTenant, role: 'studio', domainId: 'studio', updatedAt: '2026-12-23T00:00:00.123456Z' });
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL TIME ZONE 'Asia/Kathmandu'`);
+      const reachability = createStudioReachabilityRepository(tx);
+      const [override] = await reachability.listLeastRecentlyChecked(1);
+      expect(override?.assignedAt).toBe('2026-12-23 05:45:00.123456+05:45');
+
+      expect(await reachability.record(primaryTenant, { domainId: 'studio', assignedAt: '2026-12-23T00:00:00.123Z' }, { reachable: false, checkedAt })).toBe(false);
+      expect(await reachability.record(primaryTenant, { domainId: 'studio', assignedAt: override?.assignedAt ?? '' }, { reachable: false, checkedAt })).toBe(true);
+    });
   }));
 
   it('lists only verified DNS hosts that hold a Studio override, least recently checked first', async () => withDatabase(async (db) => {
@@ -479,10 +524,11 @@ describe('Studio reachability', () => {
     await assignments.replace(secondaryTenant, [{ role: 'studio', domainId: 'unchecked' }], change('unchecked'));
     await assignments.replace(emptyTenant, [{ role: 'storefront', domainId: 'storefront' }], change('storefront'));
     await assignments.replace('fixture-manual', [{ role: 'studio', domainId: 'manual' }], change('manual'));
-    await reachability.record(primaryTenant, 'checked', { reachable: true, checkedAt });
+    await reachability.record(primaryTenant, assigned('checked'), { reachable: true, checkedAt });
 
-    const unchecked = { tenantId: secondaryTenant, domainId: 'unchecked', domain: 'unchecked.example.net' };
-    expect(await reachability.listLeastRecentlyChecked(10)).toEqual([unchecked, { tenantId: primaryTenant, domainId: 'checked', domain: 'checked.example.net' }]);
+    const assignedAt = expect.any(String);
+    const unchecked = { tenantId: secondaryTenant, domainId: 'unchecked', domain: 'unchecked.example.net', assignedAt };
+    expect(await reachability.listLeastRecentlyChecked(10)).toEqual([unchecked, { tenantId: primaryTenant, domainId: 'checked', domain: 'checked.example.net', assignedAt }]);
     expect(await reachability.listLeastRecentlyChecked(1)).toEqual([unchecked]);
 
     await db.update(tenantDomains).set({ verified: false, ownershipVerifiedAt: null, routingVerifiedAt: null, providerVerified: false, verifiedAt: null })

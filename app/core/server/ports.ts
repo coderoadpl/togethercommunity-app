@@ -2759,7 +2759,6 @@ export interface DomainProvisioner {
     options?: DomainProvisionerCall,
   ): Promise<Result<DomainProvisionState, AppError>>;
   remove(domain: string, options?: DomainProvisionerCall): Promise<Result<void, AppError>>;
-  /** An error means the probe was cut short, not that the host failed. */
   readonly reaches?: (domain: string, options?: Pick<DomainProvisionerCall, 'signal'>) => Promise<Result<boolean, AppError>>;
 }
 

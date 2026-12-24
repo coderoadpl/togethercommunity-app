@@ -12,9 +12,11 @@ import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../te
 import { runStudioReachabilityChecks, STUDIO_REACHABILITY_BATCH } from './studio-reachability.js';
 
 const checkedAt = '2026-12-24T00:00:00.000Z';
+const assignedAt = '2026-12-23 00:00:00.123456+00';
 const acme = { id: 'acme', slug: 'acme' };
-const platformHost = 'acme.togethercommunity.app';
-const override = (tenantId: string): StudioOverride => ({ tenantId, domainId: `${tenantId}-studio`, domain: `${tenantId}.example.net` });
+const routing = { appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false };
+const platformHost = 'acme.example.com';
+const override = (tenantId: string): StudioOverride => ({ tenantId, domainId: `${tenantId}-studio`, domain: `${tenantId}.example.net`, assignedAt });
 
 const fixture = (reaches: DomainProvisioner['reaches'], overrides: StudioOverride[] = [override(acme.id)]) => {
   const domains = createInMemoryTenantDomainRepository(overrides.map(({ tenantId, domainId, domain }) =>
@@ -22,12 +24,12 @@ const fixture = (reaches: DomainProvisioner['reaches'], overrides: StudioOverrid
   const assignments = new Map<string, SurfaceAssignment[]>(overrides.map(({ tenantId, domainId }) => [tenantId, [{ role: 'studio', domainId }]]));
   const studioReachability = {
     listLeastRecentlyChecked: vi.fn<StudioReachabilityRepository['listLeastRecentlyChecked']>(async (limit) => overrides.slice(0, limit)),
-    record: vi.fn<StudioReachabilityRepository['record']>(async (tenantId, domainId, reachability) => {
+    record: vi.fn<StudioReachabilityRepository['record']>(async (tenantId, { domainId }, reachability) => {
       assignments.set(tenantId, [{ role: 'studio', domainId, reachability }]);
       return true;
     }),
   };
-  const surfaceOrigins = surfaceOriginsFixture(undefined, domains, assignments);
+  const surfaceOrigins = surfaceOriginsFixture(routing, domains, assignments);
   return {
     domains, studioReachability, surfaceOrigins,
     run: () => runStudioReachabilityChecks({ studioReachability, surfaceOrigins, provisioner: reaches === undefined ? {} : { reaches }, clock: { nowIso: () => checkedAt } }),
@@ -43,8 +45,8 @@ describe('Studio override reachability check', () => {
 
     expect(studioReachability.listLeastRecentlyChecked).toHaveBeenCalledWith(STUDIO_REACHABILITY_BATCH);
     expect(studioReachability.record.mock.calls).toEqual([
-      ['acme', 'acme-studio', { reachable: false, checkedAt }],
-      ['studio', 'studio-studio', { reachable: true, checkedAt }],
+      ['acme', { domainId: 'acme-studio', assignedAt }, { reachable: false, checkedAt }],
+      ['studio', { domainId: 'studio-studio', assignedAt }, { reachable: true, checkedAt }],
     ]);
     expect(await domains.listByTenant('acme')).toEqual(before);
   });

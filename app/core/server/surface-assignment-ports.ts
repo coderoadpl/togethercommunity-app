@@ -28,10 +28,14 @@ export interface StudioOverride {
   tenantId: string;
   domainId: string;
   domain: string;
+  assignedAt: string;
 }
 
 export interface StudioReachabilityRepository {
   listLeastRecentlyChecked(limit: number): Promise<StudioOverride[]>;
-  /** `false`: nothing was stored, because Studio moved or a later result exists. */
-  record(tenantId: string, domainId: string, result: SurfaceReachability): Promise<boolean>;
+  record(
+    tenantId: string,
+    assignment: Pick<StudioOverride, 'domainId' | 'assignedAt'>,
+    result: SurfaceReachability,
+  ): Promise<boolean>;
 }

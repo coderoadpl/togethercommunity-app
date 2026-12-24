@@ -524,8 +524,7 @@ describe('Studio reachability', () => {
     const reachability = createStudioReachabilityRepository(db);
     await createSurfaceAssignmentRepository(db).assign(primaryTenant, 'studio', 'studio', change('first'));
     const finishEarlierProbe = await startProbe(reachability);
-    const waitingSessions = async () => (await db.execute(sql`
-      select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows.length;
+    const waitingSessions = () => db.$count(sql`pg_stat_activity`, sql`datname = current_database() and wait_event_type = 'Lock'`);
 
     const late = await db.transaction(async (tx) => {
       const assignments = createSurfaceAssignmentRepository(tx);

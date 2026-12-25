@@ -411,9 +411,10 @@ const harness = (
           const start = order.providerObjectIds[ORDER_PAID_PERIOD_START_KEY];
           return order.tenantId === tenantId && order.mode === mode && order.providerObjectIds['subscription'] === providerSubscriptionId &&
             ACCESS_RETAINING_ORDER_STATUSES.includes(order.status) && order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY] === end &&
-            start !== undefined && start > startsAfter;
+            start !== undefined && (startsAfter === null || start > startsAfter);
         })?.id ?? null,
       findPeriodEndHeldBackBy: async () => null,
+      reassignHeldBackPeriods: async () => undefined,
       shortenPaidPeriods: async () => undefined,
       revokeTransferredAccess: async (tenantId, input) => {
         transferredRevocations.push({ tenantId, ...input });

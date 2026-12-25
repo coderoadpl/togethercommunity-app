@@ -4034,7 +4034,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       inArray(orders.status, [...ACCESS_RETAINING_ORDER_STATUSES]),
       sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
       sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz = ${period.end}::timestamptz`,
-      sql`${recordedStart} > ${period.startsAfter}::timestamptz`,
+      period.startsAfter === null ? undefined : sql`${recordedStart} > ${period.startsAfter}::timestamptz`,
     )).orderBy(sql`${recordedStart} desc`, desc(orders.createdAt), desc(orders.id)).limit(1);
     return row?.id ?? null;
   },
@@ -4044,6 +4044,13 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       sql`${orders.providerObjectIds} ->> ${ORDER_PERIOD_HELD_BACK_BY_KEY} = ${orderId}`,
     )).orderBy(sql`${orders.paidAt} desc nulls last`, desc(orders.createdAt), desc(orders.id)).limit(1);
     return row?.periodEnd ?? null;
+  },
+  reassignHeldBackPeriods: async (tenantId, fromOrderId, toOrderId) => {
+    const reassigned = toOrderId === null ? {} : { [ORDER_PERIOD_HELD_BACK_BY_KEY]: toOrderId };
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`(${orders.providerObjectIds} - ${ORDER_PERIOD_HELD_BACK_BY_KEY}::text) || ${JSON.stringify(reassigned)}::jsonb` })
+      .where(and(eq(orders.tenantId, tenantId), sql`${orders.providerObjectIds} ->> ${ORDER_PERIOD_HELD_BACK_BY_KEY} = ${fromOrderId}`));
   },
   shortenPaidPeriods: async (tenantId, providerSubscriptionId, mode, ends) => {
     await db

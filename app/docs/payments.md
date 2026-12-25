@@ -854,10 +854,13 @@ replaces, so it ends that coverage even when its payment is processed after the
 month is over. When the provider moves the stored period end to an earlier date,
 the recorded ends that matched it move with it.
 A partially refunded order still covers its period. A full refund or a dispute
-ends that coverage: when the refunded order was the one that kept the stored
-period for an older invoice, the stored period returns to the end of that older
-invoice's period, and access is then decided as if the older invoice had set the
-period when it was paid.
+ends that coverage. When the refunded order was the one that kept the stored
+period for an older invoice, another paid or partially refunded order recorded
+through exactly the same end takes over and the period stays, for example a paid
+month after a yearly payment that the provider shortened to the end of that
+month, or a second payment for the same period. When no such order is left, the
+stored period returns to the end of the older invoice's period, and access is
+then decided as if the older invoice had set the period when it was paid.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

@@ -6,6 +6,7 @@ import type { PaidPeriod } from '../ports.js';
 import type { RenewSubscriptionPeriodDeps } from './subscription-lifecycle.js';
 import {
   appendOrder,
+  endPeriodOfRefundedOrder,
   failSubscriptionPayment,
   renewSubscriptionPeriod,
   restoreSubscriptionAfterPayment,
@@ -61,7 +62,7 @@ const harness = (prices: ProductPrice[] = [], paidPeriods: PaidPeriod[] = []) =>
         recordedPeriods.push({ orderId, period, heldBackByOrderId });
       },
       findOrderPaidForPeriod: async (_t, _subscriptionId, _mode, { end, startsAfter }) =>
-        paidPeriods.some((period) => period.end === end && period.start > startsAfter) ? 'order-of-stored-period' : null,
+        paidPeriods.some((period) => period.end === end && (startsAfter === null || period.start > startsAfter)) ? 'order-of-stored-period' : null,
     },
     prices: {
       listByProduct: async () => prices,
@@ -131,6 +132,27 @@ describe('restoreSubscriptionAfterPayment', () => {
     expect(h.subs.get(before.id)).toEqual(restored);
     expect(h.grants.size).toBe(0);
     expect(h.orders).toEqual([]);
+  });
+});
+
+describe('endPeriodOfRefundedOrder', () => {
+  it.each([
+    { orderMode: 'live', periodEnds: '1998-07-14T10:00:00.000Z' },
+    { orderMode: 'test', periodEnds: '1998-08-14T10:00:00.000Z' },
+  ] as const)('ends the period of a live subscription at $periodEnds after a refund of a $orderMode order', async ({ orderMode, periodEnds }) => {
+    const h = harness();
+    const stored = subscription();
+    h.subs.set(stored.id, stored);
+    const refunded: Order = {
+      id: 'order-1', tenantId: 't1', memberId: 'mem-1', productId: 'prod-1', priceId: 'price-1', kind: 'recurring', status: 'refunded', mode: orderMode,
+      amountCents: 2900, currency: 'PLN', provider: 'stripe', couponId: null, discountCents: 0, createdAt: NOW,
+      providerObjectIds: { subscription: 'psub-1', invoice: 'in-1', paidPeriodStart: '1998-07-14T10:00:00.000Z', paidPeriodEnd: stored.currentPeriodEnd },
+    };
+    await endPeriodOfRefundedOrder('t1', refunded, {
+      subscriptions: { ...h.deps.subscriptions, findByProviderSubscriptionId: async () => stored },
+      paymentRefunds: { ...h.deps.paymentRefunds, findPeriodEndHeldBackBy: async () => '1998-07-14T10:00:00.000Z', reassignHeldBackPeriods: async () => undefined },
+    });
+    expect(h.subs.get(stored.id)?.currentPeriodEnd).toBe(periodEnds);
   });
 });
 

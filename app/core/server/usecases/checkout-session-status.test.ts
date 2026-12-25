@@ -46,6 +46,7 @@ const harness = (rows: Order[] = [order], settings: TenantSettings | null = null
       recordPaidPeriod: async () => undefined,
       findOrderPaidForPeriod: async () => null,
       findPeriodEndHeldBackBy: async () => null,
+      reassignHeldBackPeriods: async () => undefined,
       shortenPaidPeriods: async () => undefined,
       revokeTransferredAccess: async () => 0,
     },

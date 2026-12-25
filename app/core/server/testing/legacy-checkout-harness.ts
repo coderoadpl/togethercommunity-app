@@ -227,6 +227,7 @@ export const createLegacyCheckoutHarness = (options: {
     recordPaidPeriod: async () => undefined,
     findOrderPaidForPeriod: async () => null,
     findPeriodEndHeldBackBy: async () => null,
+    reassignHeldBackPeriods: async () => undefined,
     shortenPaidPeriods: async () => undefined,
     revokeTransferredAccess: async () => 0,
   };

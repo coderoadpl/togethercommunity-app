@@ -323,7 +323,10 @@ export const updateSubscriptionFromProvider = async (
 export const endPeriodOfRefundedOrder = async (
   tenantId: string,
   order: Order,
-  deps: { subscriptions: MemberSubscriptionRepository; paymentRefunds: Pick<PaymentRefundRepository, 'findPeriodEndHeldBackBy'> },
+  deps: {
+    subscriptions: MemberSubscriptionRepository;
+    paymentRefunds: Pick<PaymentRefundRepository, 'findPeriodEndHeldBackBy' | 'findOrderPaidForPeriod' | 'reassignHeldBackPeriods'>;
+  },
 ): Promise<MemberSubscription | null> => {
   const providerSubscriptionId = order.providerObjectIds['subscription'];
   const refundedPeriodEnd = order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY];
@@ -332,6 +335,11 @@ export const endPeriodOfRefundedOrder = async (
   if (subscription === null || subscription.mode !== order.mode || !isSameMoment(subscription.currentPeriodEnd, refundedPeriodEnd)) return null;
   const heldBackPeriodEnd = await deps.paymentRefunds.findPeriodEndHeldBackBy(tenantId, order.id);
   if (heldBackPeriodEnd === null) return null;
+  const otherOrderPaidForPeriod = await deps.paymentRefunds.findOrderPaidForPeriod(
+    tenantId, providerSubscriptionId, order.mode, { end: subscription.currentPeriodEnd, startsAfter: null },
+  );
+  await deps.paymentRefunds.reassignHeldBackPeriods(tenantId, order.id, otherOrderPaidForPeriod);
+  if (otherOrderPaidForPeriod !== null) return null;
   const ended: MemberSubscription = { ...subscription, currentPeriodEnd: paidPeriodEnd(subscription, heldBackPeriodEnd) };
   await deps.subscriptions.update(tenantId, ended);
   return ended;

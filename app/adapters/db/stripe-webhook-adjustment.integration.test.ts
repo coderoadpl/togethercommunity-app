@@ -269,15 +269,15 @@ it('finds the order paid for a period only in the same tenant, mode and subscrip
   const { db } = database;
   const paymentRefunds = createPaymentRefundRepository(db);
   const providerObjectIds = { invoice: 'in_period', subscription: 'sub_period' };
-  for (const id of ['order-period', 'order-held-back']) await createOrderRepository(db).create(tenantId, orderSchema.parse({
+  for (const id of ['order-period', 'order-held-back', 'order-earlier-start']) await createOrderRepository(db).create(tenantId, orderSchema.parse({
     id, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid', mode: 'live',
-    amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: id === 'order-period' ? providerObjectIds : { ...providerObjectIds, invoice: 'in_held_back' },
+    amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: id === 'order-period' ? providerObjectIds : { ...providerObjectIds, invoice: `in_${id}` },
     couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
   }));
   const january = { start: '2026-12-15T10:00:00.000Z', end: '2027-01-15T10:00:00.000Z' };
   const february = { start: '2027-01-15T10:00:00.000Z', end: '2027-02-15T10:00:00.000Z' };
-  const paidFor = (end: string, over: { startsAfter?: string; tenant?: string; subscription?: string; mode?: 'live' | 'test' } = {}) =>
-    paymentRefunds.findOrderPaidForPeriod(over.tenant ?? tenantId, over.subscription ?? 'sub_period', over.mode ?? 'live', { end, startsAfter: over.startsAfter ?? january.start });
+  const paidFor = (end: string, over: { startsAfter?: string | null; tenant?: string; subscription?: string; mode?: 'live' | 'test' } = {}) =>
+    paymentRefunds.findOrderPaidForPeriod(over.tenant ?? tenantId, over.subscription ?? 'sub_period', over.mode ?? 'live', { end, startsAfter: over.startsAfter === undefined ? january.start : over.startsAfter });
   expect(await paidFor(february.end)).toBeNull();
 
   await paymentRefunds.recordPaidPeriod('another-tenant', 'order-period', february, null);
@@ -296,9 +296,22 @@ it('finds the order paid for a period only in the same tenant, mode and subscrip
   expect(await paidFor(february.end, { subscription: 'sub_elsewhere' })).toBeNull();
   expect(await paidFor(february.end, { mode: 'test' })).toBeNull();
 
+  await paymentRefunds.recordPaidPeriod(tenantId, 'order-earlier-start', { start: '2027-01-01T10:00:00.000Z', end: february.end }, null);
+  expect(await paidFor(february.end)).toBe('order-period');
+  expect(await paidFor(february.end, { startsAfter: null })).toBe('order-period');
+  await paymentRefunds.markOrderRefunded(tenantId, 'order-earlier-start');
+
   await paymentRefunds.recordPaidPeriod(tenantId, 'order-held-back', january, 'order-period');
   expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-period')).toBe(january.end);
   expect(await paymentRefunds.findPeriodEndHeldBackBy('another-tenant', 'order-period')).toBeNull();
+  await paymentRefunds.reassignHeldBackPeriods('another-tenant', 'order-period', 'order-earlier-start');
+  expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-period')).toBe(january.end);
+  await paymentRefunds.reassignHeldBackPeriods(tenantId, 'order-period', 'order-earlier-start');
+  expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-period')).toBeNull();
+  expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-earlier-start')).toBe(january.end);
+  await paymentRefunds.reassignHeldBackPeriods(tenantId, 'order-earlier-start', null);
+  expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-earlier-start')).toBeNull();
+  await paymentRefunds.recordPaidPeriod(tenantId, 'order-held-back', january, 'order-period');
   await paymentRefunds.recordPaidPeriod(tenantId, 'order-held-back', january, null);
   expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-period')).toBeNull();
 

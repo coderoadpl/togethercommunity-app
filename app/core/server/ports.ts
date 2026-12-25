@@ -2454,9 +2454,10 @@ export interface PaymentRefundRepository {
     tenantId: string,
     providerSubscriptionId: string,
     mode: StripeMode,
-    period: { end: string; startsAfter: string },
+    period: { end: string; startsAfter: string | null },
   ): Promise<string | null>;
   findPeriodEndHeldBackBy(tenantId: string, orderId: string): Promise<string | null>;
+  reassignHeldBackPeriods(tenantId: string, fromOrderId: string, toOrderId: string | null): Promise<void>;
   shortenPaidPeriods(tenantId: string, providerSubscriptionId: string, mode: StripeMode, ends: { from: string; to: string }): Promise<void>;
   revokeTransferredAccess(
     tenantId: string,

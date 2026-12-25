@@ -562,6 +562,8 @@ describe('marketing database repositories', () => {
   describe('unconfirmed consent posted with a caller-supplied collection time', () => {
     const tenantId = 'pending-period';
     const definitionId = `definition-${tenantId}`;
+    const otherTenantId = 'pending-period-other';
+    const otherDefinitionId = `definition-${otherTenantId}`;
     const confirmationBaseUrl = 'https://example.test/confirm';
     const collectedAt = STALE_CONSENT_AT;
     const storedAt = '1998-07-22T00:00:00.000Z';
@@ -605,8 +607,10 @@ describe('marketing database repositories', () => {
       });
 
     beforeAll(async () => {
-      await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Pending period', createdAt: NOW });
-      await createConsentDefinitionRepository(db).create(tenantId, definition(tenantId), version(tenantId));
+      for (const id of [tenantId, otherTenantId]) {
+        await db.insert(tenants).values({ id, slug: id, name: 'Pending period', createdAt: NOW });
+        await createConsentDefinitionRepository(db).create(id, definition(id), version(id));
+      }
     });
 
     it('keeps an old collection time as evidence and its confirmation link working through the clean-up', async () => {
@@ -634,6 +638,44 @@ describe('marketing database repositories', () => {
 
       expect(await storedConsent(email)).toEqual([]);
       expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, token)).toBeNull();
+    });
+
+    it.each([
+      {
+        reference: 'fresh link',
+        refer: (consentId: string) => createConsentConfirmationTokenRepository(db).create(otherTenantId, {
+          ...confirmationLink('other-fresh-link', storedAt), tenantId: otherTenantId, marketingConsentRowId: consentId,
+        }),
+      },
+      {
+        reference: 'newer consent',
+        refer: (consentId: string) => createMarketingConsentRepository(db).record(otherTenantId, {
+          ...pendingConsent('other-newer-consent'), tenantId: otherTenantId, definitionId: otherDefinitionId, previousId: consentId, occurredAt: storedAt,
+        }),
+      },
+    ])('purges it although a $reference of another workspace refers to it', async ({ reference, refer }) => {
+      const stale = pendingConsent(`referred-by-${reference.replace(' ', '-')}`);
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+      await refer(stale.id);
+
+      expect(await purge(storedAt)).toBe(1);
+
+      expect(await storedConsent(stale.email)).toEqual([]);
+    });
+
+    it('leaves the old pending consents and links of another workspace untouched', async () => {
+      const own = pendingConsent('own-stale');
+      const other = { ...pendingConsent('other-stale'), tenantId: otherTenantId, definitionId: otherDefinitionId };
+      const otherLink = { ...confirmationLink(other.id, collectedAt), tenantId: otherTenantId };
+      const repository = createMarketingConsentRepository(db);
+      await repository.record(tenantId, own, confirmationLink(own.id, collectedAt));
+      await repository.record(otherTenantId, other, otherLink);
+
+      expect(await repository.purgeStalePending(tenantId, storedAt, [definitionId, otherDefinitionId], NOW)).toBe(1);
+
+      expect(await storedConsent(own.email)).toEqual([]);
+      expect(await repository.listByEmail(otherTenantId, other.email, otherDefinitionId)).toMatchObject([{ id: other.id }]);
+      expect(await createConsentConfirmationTokenRepository(db).findByToken(otherTenantId, otherLink.token)).toMatchObject({ marketingConsentRowId: other.id });
     });
 
     it.each(['api', 'checkout'] as const)('keeps a consent from the %s path when the clean-up runs before its link is stored', async (path) => {

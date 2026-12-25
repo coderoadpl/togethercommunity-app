@@ -630,6 +630,7 @@ describe('course writes write only what they change', () => {
     await seedModule(ACME, 'failing-module');
     const real = createCourseWriteTransaction(database.db);
     const failing: CourseWriteTransaction = {
+      ...real,
       run: (tenantId, targets, operation) => real.run(tenantId, targets, (locked, repositories) => operation(locked, {
         ...repositories,
         courses: { ...repositories.courses, updateFields: () => Promise.reject(new Error('Injected course write failure')) },
@@ -644,6 +645,7 @@ describe('course writes write only what they change', () => {
   const courseWriteFindsNoRow = (): CourseWriteTransaction => {
     const real = createCourseWriteTransaction(database.db);
     return {
+      ...real,
       run: (tenantId, targets, operation) => real.run(tenantId, targets, (locked, repositories) => operation(locked, {
         ...repositories,
         courses: {

@@ -7,18 +7,20 @@ import type {
   CourseRepository,
   CourseWriteTransaction,
   EntityVersionRecord,
+  ProductRepository,
 } from '../ports.js';
 
 export interface CourseWriteFakeRepositories {
   courses: Pick<CourseRepository, 'list' | 'findById'> & Partial<CourseArchiveRepository>;
   modules: Pick<CourseModuleRepository, 'list' | 'findById'>;
   lessons: Pick<CourseLessonRepository, 'findById' | 'findByIds'>;
+  products?: Pick<ProductRepository, 'bumpContentVersion'>;
   replaceCourse?: (tenantId: string, course: Course, version?: EntityVersionRecord) => Promise<Course | null>;
   replaceModule?: (tenantId: string, module: CourseModule, version?: EntityVersionRecord) => Promise<CourseModule | null>;
   replaceLesson?: (tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord) => Promise<CourseLesson | null>;
 }
 
-const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
+const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Pick<CourseWriteTransaction, 'run'> => ({
   run: async (tenantId, targets, operation) => {
     const course = targets.courseId === undefined ? null : await repositories.courses.findById(tenantId, targets.courseId);
     const courseMissing = targets.courseId !== undefined && course === null;
@@ -61,6 +63,12 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
           }, version);
         },
       },
+      products: {
+        bumpContentVersion: async (productTenantId) => {
+          if (repositories.products === undefined) throw new Error('bumpContentVersion is not used here');
+          await repositories.products.bumpContentVersion(productTenantId);
+        },
+      },
     });
   },
 });
@@ -68,11 +76,10 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
 export const serialCourseWriteFakeWithoutRollback = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => {
   const writes = unserializedCourseWrites(repositories);
   let lastRun: Promise<unknown> = Promise.resolve();
-  return {
-    run: (tenantId, targets, operation) => {
-      const run = lastRun.then(() => writes.run(tenantId, targets, operation));
-      lastRun = run.catch(() => undefined);
-      return run;
-    },
+  const runNext: CourseWriteTransaction['run'] = (tenantId, targets, operation) => {
+    const run = lastRun.then(() => writes.run(tenantId, targets, operation));
+    lastRun = run.catch(() => undefined);
+    return run;
   };
+  return { run: runNext, runUnlessBusy: runNext };
 };

@@ -10,7 +10,7 @@ import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.j
 import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EmailOutboxEnqueueInput, EntityVersionRecord, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, ImportContentMutation, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -1788,7 +1788,7 @@ const importM2mApp = (options: {
   overrides?: Partial<AppDeps>;
 } = {}) => {
   const configured = { ...deps(), ...options.overrides };
-  const mutations: Parameters<AppDeps['importContent']['commit']>[1][] = [];
+  const mutations: ImportContentMutation[] = [];
   const userMutations: Parameters<AppDeps['importUsers']['commit']>[1][] = [];
   const redirectMutations: Parameters<AppDeps['redirects']['commit']>[1][] = [];
   configured.tenantApiKeys = {
@@ -1807,8 +1807,10 @@ const importM2mApp = (options: {
     revoke: async () => null,
   };
   configured.importContent = {
-    commit: async (_tenantId, mutation) => {
-      mutations.push(mutation);
+    commit: async (_tenantId, _plan, decide) => {
+      const decided = decide({ latestEvent: null, target: null, publishedProducts: [], modules: [] });
+      if (!decided.ok) return { refused: decided.error };
+      mutations.push(decided.value);
       return 'saved';
     },
   };
@@ -3535,21 +3537,23 @@ describe('marketing HTTP surfaces', () => {
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('outcome=signature_failed'));
     });
 
-    it('keeps the cause of a failed SNS verification in the diagnostics and out of the answer', async () => {
+    it.each([
+      [403, forbidden('SNS signature verification failed: TypeError: fetch failed')],
+      [400, validation('Malformed SNS envelope')],
+    ] as const)('keeps the cause of a failed SNS verification in the diagnostics and out of the %i answer', async (status, refusal) => {
       const marketing = marketingDeps();
       marketing.sesSettings = new InMemoryTenantSesSettingsRepository([snsSettings()]);
-      const errorMessage = 'SNS signature verification failed: TypeError: fetch failed';
-      marketing.sns = new FakeSnsVerifier(err(forbidden(errorMessage)));
+      marketing.sns = new FakeSnsVerifier(err(refusal));
       const logger = { error: vi.fn(), warn: vi.fn() };
 
       const response = await marketingApp(marketing, logger).request('/api/webhooks/ses/webhook-token', {
         method: 'POST', body: '{}', headers: { 'x-amz-sns-message-type': 'Notification' },
       });
 
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ ok: false, error: { code: 'forbidden', message: 'SNS message refused' } });
-      expect(await marketing.snsDeliveries.findByTenant('t-acme')).toMatchObject({ outcome: 'signature_failed', errorMessage });
-      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(errorMessage));
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ ok: false, error: { code: refusal.code, message: 'SNS message refused' } });
+      expect(await marketing.snsDeliveries.findByTenant('t-acme')).toMatchObject({ outcome: 'signature_failed', errorMessage: refusal.message });
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(refusal.message));
     });
 
     it('logs an unknown token without writing diagnostics into the host tenant', async () => {

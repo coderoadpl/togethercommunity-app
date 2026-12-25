@@ -25,6 +25,7 @@ interface CaptureOptions {
   path: string;
   fullPage: boolean;
   mask: Locator[];
+  beforeShot?: () => Promise<void>;
 }
 
 export const clipBounds = (width: number, height: number, viewportHeight: number): Clip[] => {
@@ -167,6 +168,7 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   const size = options.fullPage ? await measurePage(page) : undefined;
   const viewport = page.viewportSize();
   if (size === undefined || (viewport !== null && size.height <= viewport.height)) {
+    await options.beforeShot?.();
     await page.screenshot({ path: options.path, fullPage: options.fullPage, animations: 'disabled', caret: 'hide', scale: 'css', mask: options.mask });
     return;
   }
@@ -188,6 +190,7 @@ export const captureScreenshot = async (page: CapturePage, options: CaptureOptio
   if (size.width !== settled.width || size.height !== settled.height) {
     throw new Error(`Page size changed during clip capture: ${size.width}x${size.height} to ${settled.width}x${settled.height}`);
   }
+  await options.beforeShot?.();
   const restore = await freezePositionedElements(page);
   try {
     for (const clip of bounds) {

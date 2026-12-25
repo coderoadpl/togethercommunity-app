@@ -211,7 +211,8 @@ cached.
 
 A cached page can be up to 30 seconds old, so the product page script reads
 `GET /api/public/offer?productRef=<product id>` again when the page opens, when
-the browser brings it back from its history, after a variant change and before
+the browser brings it back from its history, after a variant change, after a step in the
+browser history that ends at the variant still shown, and before
 "Buy now" leaves the page. Caches ask the server on every such read, and the entity tag of
 the answer covers stock, so the answer normally states the stock at the moment of
 the read. There is one exception: when the stock changes while the server puts an
@@ -221,36 +222,49 @@ as the tag matches, so the page can show an outdated limit until the stock or th
 workspace's content changes again. The checks at "Buy now" on the server and at the
 checkout do not use this answer.
 
-- The script corrects the prices, the stock label, the highest quantity and the
-  sold-out mark of each listed variant. It changes nothing else; a new variant or
-  a new description shows after a reload.
+- The script corrects the prices, the stock label, the highest quantity, the
+  sold-out mark of each listed variant and whether "Add to cart" is offered. Apart from
+  the copy of the product section described below it changes nothing else; a new variant
+  or a new description shows after a reload.
+- Whether a cart takes the product is decided from the offer that was read, by the same
+  function the server uses for the page and the cart. When a read finds that it does not,
+  for example because the VAT rate is gone, "Add to cart" is hidden and switched off and
+  the highest quantity is one. When a later read finds that a cart takes it again, the
+  button and the limit come back. A page the server rendered without the button gets it
+  from a copy of the page, as described below.
 - A product that sold out, or that the workspace no longer offers, loses its form
   and shows "Sold out". "Buy now" then does not leave the page.
 - When a read changes the highest quantity and the quantity field shows more than
   that, the script lowers the field to it and shows the notice described above. A "Buy
   now" that was waiting for this read stays on the page. "Add to cart" follows the same
   corrected limit.
-- "Buy now" continues only when the field still shows the quantity of the click once
-  the read has ended. When the buyer changed it in the meantime, the page stays open,
-  and no new notice appears unless the script lowered the field.
+- "Buy now" continues only when the field shows the same quantity at the end of the read
+  as at the click. The script compares these two moments only, so a quantity the buyer
+  changed and set back in between does not stop it. When the two differ, the page stays
+  open, and no new notice appears unless the script lowered the field.
 - A click on "Buy now" while the read of an earlier click is still running is not
   taken, also when the buyer changed the quantity between the two clicks. The buyer goes
   on with the next click after that read has ended; it reads the offer again and
   follows the same rules for the quantity then in the field. The one exception is a newer read that started after
-  the earlier click, because of a variant change or a return from the browser history:
+  the earlier click, because of a variant change, a return from the browser history or a step in it:
   the next click then starts a read of its own, and the earlier one leads nowhere.
 - A price change alone corrects the price and does not stop "Buy now"; the
   checkout shows the current price before payment.
-- When a read finds a product back in stock and the page has no form, or finds that more
-  than one piece can be bought and the page has no quantity field, the script loads
-  another copy of the page to show its product section. It uses that copy only when no
-  newer read has started since. A page without a form takes any copy that has one, also one without the
-  quantity field; a page with a form takes only a copy that has the field.
+- When a read finds that the product can be bought and the page lacks a control for it,
+  the script loads another copy of the page, from the address the browser shows at that
+  moment, to show its product section. The controls are the form, the quantity field when
+  more than one piece can be bought, and "Add to cart" when a cart takes the product. The
+  script uses the copy only when it shows the product that was read and when, since the
+  copy was requested, no newer read and no load of another variant has started. A page
+  without a form takes any such copy that has one, also one without the other controls; a
+  page with a form takes only a copy that has every control the read calls for.
 - A shared cache can hand back an older copy for up to 30 seconds after the stock
-  changed. When that copy lacks what is needed, or cannot be loaded, the page stays as it
-  is until it reads again. When the script uses it, its prices, stock and limit stand
-  until the next read. While a form has no quantity field, "Buy now" buys one piece and
-  "Add to cart" adds one per click.
+  changed. When the script does not use the copy, or cannot load it, the product section
+  is not replaced, but the corrections from the offer that was read stay in place. The
+  script tries again at the next read that finds a control missing. When it uses the copy,
+  it corrects the copy with the same offer, as described above; everything else in the
+  section, for example the description, is what the copy says. While a form has no
+  quantity field, "Buy now" buys one piece and "Add to cart" adds one per click.
 - When the read fails or takes longer than four seconds, the page stays as it is
   and does not stop "Buy now"; the rule about a changed quantity still applies. The
   server reads the offer again in every case, and the checkout has the last word on
@@ -261,11 +275,11 @@ Without scripts the server's own check at "Buy now" applies.
 The rules are pure functions in `core/domain/storefront-live-offer.ts`. The page
 carries them as the generated file
 `apps/server/src/storefront-live-stock-script.ts`; after a change to the rules, to
-`storefront-live-stock-client.ts`, to `storefront-offer-read.ts` or to the shared
-markup run `pnpm run storefront-live-stock-script:generate`. A test fails when the
+`storefront-live-stock-client.ts`, to `storefront-offer-read.ts`, to
+`core/domain/storefront-cart-lines.ts` or to the shared markup run `pnpm run storefront-live-stock-script:generate`. A test fails when the
 file is out of date. The cart below has a script of its own that shares
-`storefront-live-offer.ts` and `storefront-offer-read.ts`. After a change to either
-file run `pnpm run storefront-cart-script:generate` as well; each command regenerates
+`storefront-live-offer.ts`, `storefront-cart-lines.ts` and `storefront-offer-read.ts`.
+After a change to one of these files run `pnpm run storefront-cart-script:generate` as well; each command regenerates
 one script only.
 
 ### Cart
@@ -275,10 +289,14 @@ browser's local storage, separately for every storefront origin. The server sets
 no cookie and stores nothing for it.
 
 "Add to cart" stands beside "Buy now" on the page of every product the hosted cart
-takes: one that is not sold out, has a one-time price and a VAT rate, and is
-neither personalized nor a membership. The VAT rate is the product's own or, when it
+takes: one that is not sold out, has a VAT rate and a one-time price the cart can choose,
+is neither personalized nor a membership, and has an id the cart address can carry (a
+UUID). The cart can choose the only one-time price, or the only one in the product's base
+currency. The VAT rate is the product's own or, when it
 has none, the default from the workspace's invoicing settings; an exemption counts as
-a rate. The button appears once its script runs, and a link to the cart follows it.
+a rate. The button appears once its script runs, and a link to the cart follows it. An
+open page follows a later change of these terms as described under
+[Live stock](#live-stock); the link to the cart stays.
 
 - **What is stored.** A version number and, for each line, the product id and the
   quantity. Variants are products of their own, so adding the same variant again
@@ -344,8 +362,8 @@ a rate. The button appears once its script runs, and a link to the cart follows 
   it back uses; an address that already ends in `#cart-origin` does not move either. In
   these cases, and when the browser cannot keep the note, the page stays and offers no
   cart: it says that the cart does not work at this address and names "Buy now". Another
-  path or query opened in the same tab has a note of its own. The page of a product that cannot go
-  in the cart, for example a sold-out one, has no place for cart messages and says nothing
+  path or query opened in the same tab has a note of its own. A page the server rendered for a
+  product that cannot go in the cart, for example a sold-out one, has no place for cart messages and says nothing
   about it; the message appears once the buyer chooses a variant that can.
 - **"Go to checkout"** opens
   `<Checkout origin>/checkout/cart/pay?lines=…&return=<return address>`. The server

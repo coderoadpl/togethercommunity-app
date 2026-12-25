@@ -150,6 +150,48 @@ describe('marketing management use-cases', () => {
     ]);
   });
 
+  it('keeps a publication started while a draft save is in progress', async () => {
+    const documents = new InMemoryTenantDocumentRepository();
+    const ids = sequence();
+    const created = await createTenantDocument(ctx, { slug: 'privacy', title: 'Privacy', content: '# First' }, { documents, ids, clock });
+    if (!created.ok) throw new Error('The document was not created');
+    const documentId = created.value.document.id;
+
+    const [saved, published] = await Promise.all([
+      saveTenantDocumentDraft(ctx, { documentId, title: 'Privacy', content: '# Revised' }, { documents, ids, clock }),
+      publishTenantDocument(ctx, { documentId }, { documents, clock }),
+    ]);
+
+    expect(saved.ok).toBe(true);
+    expect(published.ok).toBe(true);
+    expect(await documents.listVersions('tenant-1', documentId)).toMatchObject([
+      { version: 1, content: '# Revised', publishedAt: NOW },
+    ]);
+    const [version] = created.value.versions;
+    expect(await documents.findPublishedVersionById('tenant-1', version?.id ?? '')).toMatchObject({
+      document: { status: 'published' }, version: { content: '# Revised', publishedAt: NOW },
+    });
+  });
+
+  it('creates one next draft for two overlapping saves after a publication', async () => {
+    const documents = new InMemoryTenantDocumentRepository();
+    const ids = sequence();
+    const created = await createTenantDocument(ctx, { slug: 'privacy', title: 'Privacy', content: '# First' }, { documents, ids, clock });
+    if (!created.ok) throw new Error('The document was not created');
+    const documentId = created.value.document.id;
+    await publishTenantDocument(ctx, { documentId }, { documents, clock });
+
+    const saves = await Promise.all(['# Second', '# Revised second'].map((content) =>
+      saveTenantDocumentDraft(ctx, { documentId, title: 'Privacy', content }, { documents, ids, clock })
+    ));
+
+    expect(saves.map(({ ok: succeeded }) => succeeded)).toEqual([true, true]);
+    expect(await documents.listVersions('tenant-1', documentId)).toMatchObject([
+      { version: 1, content: '# First', publishedAt: NOW },
+      { version: 2, content: '# Revised second', publishedAt: null },
+    ]);
+  });
+
   it('appends consent wording versions only when wording or document evidence changes', async () => {
     const definitions = new InMemoryConsentDefinitionRepository();
     await definitions.create('tenant-1', definition, version);
@@ -719,6 +761,7 @@ describe('marketing management use-cases', () => {
         capturedExpectations.push(expected);
         return null;
       },
+      updateQuotaIfSesStateMatches: (tenantId, quota, expected) => settings.updateQuotaIfSesStateMatches(tenantId, quota, expected),
     };
     const pool = {
       usage: async () => ({ sent: 0, reserved: 0 }),

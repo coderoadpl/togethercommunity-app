@@ -6,6 +6,7 @@ import {
   type ProposalImageExtension,
   type ProposalImageKind,
 } from './change-proposal-image.js';
+import { storableText } from './storable-text.js';
 
 export type StorefrontImage =
   | { kind: 'product_cover'; productId: string }
@@ -22,6 +23,8 @@ export interface StoredStorefrontImage {
 export const STOREFRONT_IMAGE_ROOT = '/shop/images/';
 
 const PRODUCT_ROOT = `${STOREFRONT_IMAGE_ROOT}products/`;
+
+const isStorableProductId = (value: string): boolean => value !== '' && storableText(value);
 
 const PRODUCT_IMAGE = /^\/shop\/images\/products\/([^/]+)(?:\/(0|[1-9][0-9]?))?$/u;
 
@@ -68,7 +71,7 @@ export const parseStorefrontImagePath = (pathname: string): StorefrontImage | nu
   if (pathname === BRANDING_PATHS.favicon) return { kind: 'favicon' };
   const product = PRODUCT_IMAGE.exec(pathname);
   const productId = product?.[1] === undefined ? null : decodedSegment(product[1]);
-  if (productId === null) return null;
+  if (productId === null || !isStorableProductId(productId)) return null;
   return product?.[2] === undefined ? { kind: 'product_cover', productId } : { kind: 'product_page', productId, position: Number(product[2]) };
 };
 

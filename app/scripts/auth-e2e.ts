@@ -17,6 +17,7 @@ import {
   AUTH_MAGIC_LINK_VERIFICATION_PATH,
   AUTH_ONE_TAP_CALLBACK_PATH,
   AUTH_PASSKEY_AUTHENTICATION_PATH,
+  AUTH_SOCIAL_SIGN_IN_PATH,
   AUTH_TOTP_ENROLLMENT_PATH,
   AUTH_TOTP_VERIFICATION_PATH,
   createAuthE2eClient,
@@ -913,6 +914,8 @@ const runPasswordChangeSessionsPath = async (webBaseUrl: string): Promise<void> 
 const googleClientId = 'auth-e2e-client.apps.googleusercontent.com';
 const googleClientSecret = passwordFixture('google-client');
 const googleAuthorizationCode = 'auth-e2e-authorization';
+const callbackAddressGoogleCode = 'auth-e2e-callback-address-authorization';
+const callbackAddressGoogleIdentity = { subject: 'callback-address', email: 'callback-address-google@example.test', name: 'Example account' };
 const oauthIdentity = { subject: 'entitlement-oauth', email: 'entitlement-oauth@together.dev', name: 'OAuth Test Member' };
 const oneTapIdentity = { subject: 'entitlement-one-tap', email: 'entitlement-one-tap@together.dev', name: 'One Tap Test Member' };
 const oidcRecentAuthenticationGoogleCode = 'auth-e2e-oidc-authorization';
@@ -950,6 +953,22 @@ const prepareMagicLinkBuyer = async (databaseUrl: string): Promise<string> => {
   } finally {
     await db.end();
   }
+};
+
+const emailVerificationLink = async (context: BrowserContext, webBaseUrl: string, email: string): Promise<URL> => {
+  const deadline = Date.now() + 10000;
+  do {
+    const response = await context.request.get(`${webBaseUrl}${API_PATHS.devEmail}?to=${encodeURIComponent(email)}`, { maxRedirects: 0 });
+    assert(response.ok(), `dev email answered HTTP ${response.status()}`);
+    const link = devEmailSchema.parse(await response.json()).data.email?.text.match(/https?:\/\/\S+/u)?.[0];
+    if (link !== undefined) {
+      const parsed = new URL(link);
+      assert(parsed.origin === webBaseUrl && parsed.pathname === AUTH_EMAIL_VERIFICATION_PATH, 'unexpected verification link destination');
+      return parsed;
+    }
+    await delay(200);
+  } while (Date.now() < deadline);
+  throw new E2eFailure('no verification message in the local dev sink');
 };
 
 const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, oneTapCredential: string): Promise<void> => {
@@ -1045,20 +1064,8 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
         callbackURL: `${webBaseUrl}/login?verification=verified`,
       }));
       const memberId = await attachMemberGrant(signedUp.user.id, email);
-      const deadline = Date.now() + 10000;
-      do {
-        const response = await context.request.get(`${webBaseUrl}${API_PATHS.devEmail}?to=${encodeURIComponent(email)}`, { maxRedirects: 0 });
-        assert(response.ok(), `Dev email answered HTTP ${response.status()}`);
-        const text = devEmailSchema.parse(await response.json()).data.email?.text;
-        const link = text?.match(/https?:\/\/[^\s]+/u)?.[0];
-        if (link !== undefined) {
-          const parsed = new URL(link);
-          assert(parsed.origin === webBaseUrl && parsed.pathname === AUTH_EMAIL_VERIFICATION_PATH, 'Unexpected verification link destination');
-          return { userId: signedUp.user.id, memberId, link };
-        }
-        await delay(200);
-      } while (Date.now() < deadline);
-      throw new E2eFailure('No verification message in the local dev sink');
+      const link = await emailVerificationLink(context, webBaseUrl, email);
+      return { userId: signedUp.user.id, memberId, link: link.href };
     };
     const expectSession = async (context: BrowserContext, email: string, origin = webBaseUrl): Promise<void> => {
       const response = await context.request.get(`${origin}${API_PATHS.me}`, { maxRedirects: 0 });
@@ -1239,6 +1246,78 @@ const runEntitlementProofPath = async (webBaseUrl: string, databaseUrl: string, 
   }
 };
 
+const callbackAddresses = [
+  { label: 'a letter outside Latin-1 and a quote', sent: '/account?note=\u017c"', answered: '/account?note=%C5%BC%22' },
+  { label: 'plain ASCII', sent: '/account?note=plain', answered: '/account?note=plain' },
+] as const;
+
+const runCallbackAddressPaths = async (webBaseUrl: string): Promise<void> => {
+  const browser = await launchBrowser();
+  const open = async (): Promise<{ context: BrowserContext; page: Page }> => {
+    const context = await browser.newContext({ serviceWorkers: 'block', extraHTTPHeaders: nextClientHeaders() });
+    await restrictBrowserToLocalRequests(context);
+    return { context, page: await context.newPage() };
+  };
+  const openLoginSending = async (path: string, callbackURL: string): Promise<{ context: BrowserContext; page: Page }> => {
+    const opened = await open();
+    await opened.page.route((url) => url.pathname === path, async (route) => {
+      const body = z.record(z.string(), z.unknown()).parse(route.request().postDataJSON());
+      await route.continue({ postData: JSON.stringify({ ...body, callbackURL }) });
+    });
+    await opened.page.goto(`${webBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    return opened;
+  };
+  const answerOf = (page: Page, path: string): Promise<Response> =>
+    page.waitForResponse((response) => new URL(response.url()).pathname === path, { timeout: 15000 });
+  const expectReturn = async (page: Page, response: Response, status: number, address: string, label: string): Promise<void> => {
+    assert(response.status() === status, `${label} answered HTTP ${response.status()}`);
+    const location = await response.headerValue('location');
+    assert(location === address, `${label} answered the address ${String(location)}`);
+    await page.waitForURL((url) => url.href === address, { timeout: 15000 });
+    console.log(`auth-e2e: ${label} OK`);
+  };
+  try {
+    for (const { label, sent, answered } of callbackAddresses) {
+      const { context, page } = await openLoginSending(AUTH_EMAIL_SIGN_IN_PATH, webBaseUrl + sent);
+      const answer = answerOf(page, AUTH_EMAIL_SIGN_IN_PATH);
+      await signInWithPassword(page, SMOKE_TENANT_MEMBER_EMAIL, DEMO_SEED_PASSWORD);
+      await expectReturn(page, await answer, 200, webBaseUrl + answered, `password sign-in returning to ${label}`);
+      await context.close();
+    }
+
+    const registration = await open();
+    const email = 'callback-address@example.test';
+    const signedUp = await registration.context.request.post(`${webBaseUrl}${BETTER_AUTH_SIGN_UP_PATH}`, {
+      headers: { origin: webBaseUrl },
+      data: { name: 'Example account', email, password: passwordFixture('callback-address'), termsAccepted: true, callbackURL: `${webBaseUrl}/login` },
+      maxRedirects: 0,
+    });
+    assert(signedUp.ok(), `callback address registration answered HTTP ${signedUp.status()}`);
+    const link = await emailVerificationLink(registration.context, webBaseUrl, email);
+    for (const { label, sent, answered } of callbackAddresses) {
+      link.searchParams.set('callbackURL', webBaseUrl + sent);
+      const answer = answerOf(registration.page, AUTH_EMAIL_VERIFICATION_PATH);
+      await registration.page.goto(link.href, { waitUntil: 'domcontentloaded' });
+      await expectReturn(registration.page, await answer, 302, webBaseUrl + answered, `e-mail verification returning to ${label}`);
+    }
+    await registration.context.close();
+
+    for (const { label, sent, answered } of callbackAddresses) {
+      const { context, page } = await openLoginSending(AUTH_SOCIAL_SIGN_IN_PATH, webBaseUrl + sent);
+      const fake = await installGoogleBrowserFake(context, {
+        clientId: googleClientId, redirectUri: `${webBaseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`, authorizationCode: callbackAddressGoogleCode,
+      });
+      const answer = answerOf(page, AUTH_GOOGLE_CALLBACK_PATH);
+      await page.getByTestId('continue-google').click();
+      await expectReturn(page, await answer, 302, webBaseUrl + answered, `Google sign-in returning to ${label}`);
+      assert(fake.served().authorizations === 1 && fake.failures().length === 0, 'Google sign-in did not complete through the local fake');
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+};
+
 const startedAt = Date.now();
 let server: ChildProcess | null = null;
 let oidcServer: ChildProcess | null = null;
@@ -1291,7 +1370,10 @@ try {
       GOOGLE_CLIENT_SECRET: googleClientSecret,
       ...googleFakeEnv({
         clientId: googleClientId, clientSecret: googleClientSecret, redirectUri: `${webBaseUrl}${AUTH_GOOGLE_CALLBACK_PATH}`,
-        jwk: signer.jwk, idTokensByCode: { [googleAuthorizationCode]: signer.idToken(oauthIdentity) },
+        jwk: signer.jwk, idTokensByCode: {
+          [googleAuthorizationCode]: signer.idToken(oauthIdentity),
+          [callbackAddressGoogleCode]: signer.idToken(callbackAddressGoogleIdentity),
+        },
       }),
     },
   });
@@ -1304,6 +1386,7 @@ try {
     await runEmptySecureSessionCookiePath(createAuthE2eTransport(connectUrl, webBaseUrl));
     await runIdentifierFirstPath(webBaseUrl);
     await runMagicLinkReturnToPath(webBaseUrl);
+    await runCallbackAddressPaths(webBaseUrl);
     await runWelcomePurchases({ connectUrl, webBaseUrl: studioBaseUrl, canonicalOrigin: studioBaseUrl, launchBrowser });
     await runAttributionPurchase(studioBaseUrl, launchBrowser);
     await runSignedOutDownloadReturn(studioBaseUrl, launchBrowser);

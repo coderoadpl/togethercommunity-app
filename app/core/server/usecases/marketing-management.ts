@@ -1,5 +1,6 @@
 import type { ContactAudiencePreview, ContactCampaignAudience } from '#core/domain/marketing-audience.js';
 import type { MarketingContactAudienceDeps } from '../marketing-audience-ports.js';
+import { campaignChanged } from './marketing-contact-campaigns.js';
 import { prepareMarketingContactAudience, previewMarketingContactAudience } from './marketing-contact-audience.js';
 import {
   appError,
@@ -174,20 +175,15 @@ export const saveTenantDocumentDraft = async (
 ): Promise<Result<{ document: TenantDocument; versions: TenantDocumentVersion[] }, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:document:write');
   if (!tenantId.ok) return tenantId;
-  const document = await deps.documents.findById(tenantId.value, input.documentId);
-  if (document === null) return err(notFound('Hosted document was not found'));
-  const versions = await deps.documents.listVersions(tenantId.value, document.id);
   const now = deps.clock.nowIso();
-  const saved = await deps.documents.saveDraft(tenantId.value, { ...document, title: input.title, updatedAt: now }, {
-    id: deps.ids.nextId(), tenantId: tenantId.value, documentId: document.id,
-    version: (versions.at(-1)?.version ?? 0) + 1, content: input.content, publishedAt: null,
-    createdAt: now, createdBy: ctx.identity.userId,
+  const saved = await deps.documents.saveDraft(tenantId.value, input.documentId, { title: input.title, updatedAt: now }, {
+    id: deps.ids.nextId(), content: input.content, createdAt: now, createdBy: ctx.identity.userId,
   });
   if (saved === null) return err(notFound('Hosted document was not found'));
-  const updated = await deps.documents.findById(tenantId.value, document.id);
+  const updated = await deps.documents.findById(tenantId.value, input.documentId);
   return updated === null
     ? err(notFound('Hosted document was not found'))
-    : ok({ document: updated, versions: await deps.documents.listVersions(tenantId.value, document.id) });
+    : ok({ document: updated, versions: await deps.documents.listVersions(tenantId.value, input.documentId) });
 };
 
 export const publishTenantDocument = async (
@@ -286,20 +282,19 @@ export const updateMarketingCampaign = async (
     const prepared = await prepareMarketingContactAudience(tenantId.value, input.audience, deps.contactAudienceDeps);
     if (!prepared.ok) return prepared;
   }
-  const updated = await deps.campaigns.update(tenantId.value, {
-    ...campaign,
+  const updated = await deps.campaigns.updateContent(tenantId.value, campaign.id, {
     ...(input.audience === undefined ? {} : { audience: input.audience, audienceVersion: 2 as const }),
     name: input.name,
     subject: input.subject,
     bodyHtml: input.bodyHtml,
     bodySource: input.bodySource ?? input.bodyHtml,
-    bodyText: input.bodyText === undefined ? campaign.bodyText : input.bodyText,
-    replyTo: input.replyTo === undefined ? campaign.replyTo : input.replyTo,
+    ...(input.bodyText === undefined ? {} : { bodyText: input.bodyText }),
+    ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
     consentDefinitionId: input.consentDefinitionId,
     audienceFilter: input.productIds.length === 0 ? null : { productIds: input.productIds },
     layoutId: input.layoutId,
   });
-  return updated === null ? err(notFound('Campaign was not found')) : ok({ campaign: updated });
+  return updated === null ? err(campaignChanged()) : ok({ campaign: updated });
 };
 
 const broadcastsEnabled = (settings: TenantSesSettings, hasCredentials: boolean): boolean =>

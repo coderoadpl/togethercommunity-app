@@ -68,6 +68,12 @@ module.exports = {
       from: { path: '^scripts/(story-clock|visual-request-policy)\\.ts$' },
       to: { pathNot: '^(core/(client|contract)/|scripts/(story-clock|visual-request-policy)\\.ts$)' },
     },
+    {
+      name: 'story-play-outcome-only-zod',
+      severity: 'error',
+      from: { path: '^scripts/story-play-outcome\\.ts$' },
+      to: { pathNot: 'node_modules/zod(/|$)' },
+    },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
     {
       name: 'core-domain-depends-on-nothing',
@@ -451,7 +457,7 @@ module.exports = {
     {
       name: 'scripts-external-allowlist',
       severity: 'error',
-      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$)' },
+      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$|^scripts/generate-storefront-cart-script\\.ts$)' },
       to: { path: external, pathNot: scriptsExternal },
     },
     {
@@ -459,6 +465,12 @@ module.exports = {
       severity: 'error',
       from: { path: '^scripts/backup/cloud\\.ts$' },
       to: { path: external, pathNot: 'node_modules/@aws-sdk/(client-s3|client-sns)(/|$)' },
+    },
+    {
+      name: 'storefront-cart-script-generator-external-allowlist',
+      severity: 'error',
+      from: { path: '^scripts/generate-storefront-cart-script\\.ts$' },
+      to: { path: external, pathNot: 'node_modules/esbuild(/|$)' },
     },
     {
       name: 'scripts-test-external-allowlist',

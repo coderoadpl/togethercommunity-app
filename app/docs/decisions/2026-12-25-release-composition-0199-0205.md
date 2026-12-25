@@ -93,7 +93,7 @@ come from reading each SQL file against
 | Migration | Declared | Reviewed | Reason |
 |---|---|---|---|
 | `0199_shipment_tracking_history` | `unknown-needs-review` | `window` | Two new tables with foreign keys to `tenants`, and a non-concurrent partial index on the existing `order_shipments`. The index build blocks writes to that table. Additive. |
-| `0200_shipment_tracking_event_scope` | `unknown-needs-review` | `window` | Adds and constrains `environment` and replaces a unique index on the events table that 0199 creates, which is empty in this release. Then one `UPDATE` sets `tracking_refresh_due_at` on existing `order_shipments` rows: bought InPost ShipX shipments with a provider id, no due time and no final status. Every `UPDATE` is `window`. |
+| `0200_shipment_tracking_event_scope` | `unknown-needs-review` | `window` | Adds and constrains `environment` and replaces a unique index on the events table that 0199 creates, which is empty in this release. Then one `UPDATE` sets `tracking_refresh_due_at` on existing `order_shipments` rows: bought InPost ShipX shipments with a provider id, no due time and a stored status other than the five literal values `delivered`, `returned`, `returned_to_sender`, `canceled` and `cancelled`. Every `UPDATE` is `window`. |
 | `0201_organization_storage` | `window` | `window` | Adds nullable `tenant_config_sources.subfolder`, replaces the `config_group` check with the same list plus `storage`, and adds a `subfolder` check. Both checks are validated by a table scan. Existing rows pass: the new list contains the old one and `subfolder` is null. |
 | `0202_marketing_outbox_uncertain_resolution` | `window` | `window` | Adds seven columns to `marketing_outbox` (two `NOT NULL` with a constant default, no table rewrite), updates the rows with status `uncertain` (`uncertain_at` and `uncertain_cause`, both new), and builds two non-concurrent partial indexes. |
 | `0203_product_variant_position` | `unknown-needs-review` | `window` | Adds nullable `products.variant_position` and a check without `NOT VALID`, so `products` is scanned under an exclusive lock. Existing rows pass because the column is null. Additive in effect. |
@@ -171,37 +171,46 @@ is not a guarantee that no other incompatibility exists.
 2. For each workspace that inherits storage, pause its uploads, copy its objects
    and switch it to its own storage, then remove the organization connection
    ([storage](#organization-storage-0201)).
-3. Suspend ShipX webhook ingress, then switch inheriting workspaces to working
-   credentials of their own, then delete the signing secrets
+3. Use workspace credentials for the same ShipX organization id in each
+   environment. Otherwise suspend label purchases before switching sources and
+   reconcile outstanding shipments in Manager Paczek; a different organization id
+   prevents continuing those shipments through the restored connection. Then
+   suspend ShipX webhook ingress, switch inheriting workspaces to their own
+   working credentials and delete the signing secrets, in this order
    ([secret keys](#secret-keys-the-previous-commit-rejects)).
-4. Let the marketing tick finish waiting receipts and queued retries, then hold
-   it and stop operator resolution of `uncertain` messages
+4. Stop operator resolution of `uncertain` messages, let the marketing tick finish
+   waiting receipts and queued retries, then hold the scheduled jobs
    ([marketing](#marketing-outbox-0202)).
 5. Decide open product proposals that set a variant position
    ([products](#product-variant-position-0203)).
-6. Stop ShipX label purchases, or plan the reconciliation in step 11
-   ([tracking](#shipment-tracking-0199-0200)).
+6. Stop ShipX label purchases, or, if step 3 allows them, plan the reconciliation
+   in step 11 ([tracking](#shipment-tracking-0199-0200)).
 7. Suspend member erasure, or prepare the targeted clean-up
    ([member data](#push-devices-and-e-mail-changes-0204-0205)).
 
 **During the rollback:**
 
-8. Keep the holds of steps 3, 4 and 7 in place, and keep the stored SNS receipts
-   ([marketing](#marketing-outbox-0202)).
+8. Keep the holds of steps 3, 4, 6 and 7 in place, and keep the stored SNS
+   receipts ([marketing](#marketing-outbox-0202)). Suspend manual shipment
+   refreshes before the new release serves again
+   ([tracking](#shipment-tracking-0199-0200)).
 
 **After returning to the new release:**
 
-9. Restore the ShipX configuration source and the signing secrets, and only then
-   reopen webhook ingress
+9. Keep webhook ingress, manual shipment refreshes and tracking dispatch suspended
+   until step 11 is complete. Restore the configuration source and signing
+   secrets before reopening ingress
    ([secret keys](#secret-keys-the-previous-commit-rejects)).
 10. Enter the organization storage connection again and move workspaces back with
     their uploads paused ([storage](#organization-storage-0201)).
-11. If ShipX labels were bought during the rollback, check final statuses and the
-    e-mail effect before running the `UPDATE` of 0200 again
+11. Check final statuses and the e-mail effect; then, if ShipX labels were bought
+    during the rollback, run the `UPDATE` of 0200 again. After that, reopen
+    webhook ingress and permit manual refreshes and label purchases
     ([tracking](#shipment-tracking-0199-0200)).
 12. Repair the `uncertain` rows, then reconcile the ignored `Send`
-    confirmations, then release the marketing tick, and permit operator retries
-    last ([marketing](#marketing-outbox-0202)).
+    confirmations, then release the scheduled jobs, which also resumes tracking
+    dispatch, and permit operator resolution last, without retries for the
+    campaigns withheld ([marketing](#marketing-outbox-0202)).
 13. Resume member erasure after any targeted clean-up
     ([member data](#push-devices-and-e-mail-changes-0204-0205)).
 
@@ -221,10 +230,20 @@ statuses (`delivered`, `returned`, `returned_to_sender`, `canceled`,
 `cancelled`). The stored status is the carrier's own text, so check final
 statuses in another spelling before running it again.
 
-The first refresh of such a row can mark an order that still waits for packing as
-shipped and queue its shipment e-mail
-([tracking](../shop.md#tracking-webhooks-and-history)). Nothing in this record
-permits that e-mail effect.
+The first refresh of such a row can mark a paid or partially refunded order that
+still waits for packing as shipped
+([tracking](../shop.md#tracking-webhooks-and-history)). The order gets the
+shipment e-mail only if this first stored reading of its shipment shows it
+moving; a parcel first seen as `delivered` is marked shipped without an e-mail.
+ShipX and Furgonetka shipments that were due before the rollback are refreshed on
+return as well and can have the same effect. Nothing in this record permits that
+e-mail effect, so settle it before any refresh runs.
+
+Tracking dispatch runs inside the scheduled `GET /api/internal/dispatch-email`, so
+the [hold of the scheduled jobs](#marketing-outbox-0202) covers it and nobody may
+call that endpoint by hand. No switch that suspends manual refreshes is
+documented. Tell staff and API callers not to refresh shipments; opening an
+InPost order in Studio with permission to ship also refreshes its shipment.
 
 ### Organization storage (0201)
 
@@ -261,7 +280,8 @@ workspace or an organization has one of these keys, its secret listing fails on
 that commit. Listing recovers only after all unsupported keys have been removed.
 
 Before deleting organization webhook secrets, provision working workspace
-credentials and switch every inheriting workspace off organization ShipX. Verify
+credentials, with the ShipX organization id that step 3 requires, and switch every
+inheriting workspace off organization ShipX. Verify
 that the organization permits deletion: it is refused while a workspace inherits
 the configuration group of the key and while the organization is suspended.
 
@@ -272,8 +292,8 @@ A ShipX webhook URL without a signing secret accepts unsigned notifications from
 whoever holds the URL
 ([ShipX tracking webhook](../security.md#shipx-tracking-webhook)). Suspend webhook
 ingress before removing signing secrets; restore the configured source and
-signing secrets before reopening ingress. No switch in the application that
-suspends this ingress is documented. The operator has to block `GET` and `POST`
+signing secrets before reopening ingress in step 11. No switch in the application
+that suspends this ingress is documented. The operator has to block `GET` and `POST`
 under `/api/webhooks/shipx/` at their own proxy or edge and verify the block;
 stopping only the signing relay leaves the URL open. The previous commit has no
 such route, so the exposure exists while the new release serves without the
@@ -286,7 +306,8 @@ secret.
 complete. One endpoint, `/api/internal/marketing/tick`, processes receipts,
 dispatches and applies retention. The documented hold is the `suspend-app-crons`
 component, which suspends every CronJob, not marketing alone
-([scheduled endpoints](../kubernetes.md#scheduled-endpoints)). It does not stop a
+([scheduled endpoints](../kubernetes.md#scheduled-endpoints)), so other scheduled
+work, such as retries of transactional e-mail, waits too. It does not stop a
 direct call to the endpoint, so nobody may trigger the tick by hand either. No
 switch is documented for marketing alone or for the two operator actions, mark as
 not sent and retry; the operator has to stop other callers and tell staff not to
@@ -317,11 +338,13 @@ permitting operator retries; the timestamp repair alone cannot recover acceptanc
 evidence. A retry permitted without that evidence can send a message a second
 time ([dispatch and feedback](../deliverability.md#durable-dispatch-and-feedback)).
 
-No command that processes ignored receipts again is documented; the operator has
-to match the stored receipts with the `uncertain` rows and withhold the retry of
-every message whose acceptance is confirmed or unclear. The tick deletes the raw
-body of processed and ignored receipts after
-`MARKETING_RETENTION_RAW_SNS_INBOX_DAYS`, so finish this before it runs again.
+No command that processes ignored receipts again is documented. Match ignored
+confirmations against all retry candidates, including failed rows closed as
+`expired` or `operator_not_sent`. Withhold retries for the entire affected
+campaign while any eligible message has confirmed or unclear acceptance; the
+retry action cannot exclude individual messages. The tick deletes the raw body of
+processed and ignored receipts after `MARKETING_RETENTION_RAW_SNS_INBOX_DAYS`, so
+finish the matching before it runs again.
 
 ### Product variant position (0203)
 

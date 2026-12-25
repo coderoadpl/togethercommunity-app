@@ -636,9 +636,10 @@ Checks, in order:
 
 The evidence behind `auth-mail-serverless` comes from `GET /api/me/sign-in-mail/latest`,
 which the smoke reads with the session of the member it has just signed in. The
-route takes only `since`; the workspace, the member and the address come from the
-session. A row counts only when its recorded owner is that member and it was sent
-to the member's current address, so a person who takes over an address does not
+route takes only `since`. The server resolves the workspace from the request,
+checks the signed-in account's access there and uses that account's member ID and
+current address. A row counts only when its recorded owner is that member and it
+was sent to that address, so a person who takes over an address does not
 see the earlier holder's mail. A row without a recorded member counts for nobody:
 mail requested by an account that has no member row in the workspace yet, staff
 included, reads as nothing found. The route returns only `status`, `kind`,

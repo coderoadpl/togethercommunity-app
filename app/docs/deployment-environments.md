@@ -643,10 +643,13 @@ the live rules under
 The staging smoke also requests a magic-link sign-in for the seeded tenant
 member without reading or following the link, then polls that member's own
 staging-only send evidence with the member's session for up to 90 seconds. The `auth-mail-serverless` check passes
-only when the redacted platform auth send log created after that request settles
-as `sent`, proving that the deployed serverless runtime completed its off-request
-mail delivery work before returning. The read needs no operator secret and
-answers 404 on every deployment whose `APP_ENV` is not `staging`.
+only when the member's latest redacted platform auth send log settles as `sent`.
+The log must have been created no earlier than 30 seconds before the request; that
+allowance covers clock differences, so a sign-in mail from just before the run can
+also satisfy the check. `sent` means that the mail transport accepted the message,
+not that it reached the mailbox. The read needs no operator secret. On a
+deployment whose `APP_ENV` is not `staging`, an authenticated and authorized
+request with a valid `since` gets 404.
 
 Before a serverless deployment on Vercel, confirm
 `NODEJS_HELPERS=0` is set for the target environment. Vercel project linkage,

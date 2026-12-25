@@ -171,6 +171,16 @@ describe('smoke tenant reseed', () => {
     )).toEqual(['grant-acme-smoke']);
   }, 180_000);
 
+  it('links the smoke member row to the account that requests the sign-in mail', async () => {
+    runSucceeds('reseed-acme.ts');
+
+    expect(await idsOf(
+      `SELECT m.id FROM members m JOIN "user" u ON u.id = m.user_id
+       WHERE m.tenant_id = 'tenant-acme' AND m.deleted_at IS NULL
+         AND u.email = '${SMOKE_TENANT_MEMBER_EMAIL}' AND m.email = u.email`,
+    )).toEqual(['member-acme-smoke']);
+  }, 180_000);
+
   it('repeats without adding rows', async () => {
     runSucceeds('reseed-acme.ts');
     const firstCounts = await rowCounts();

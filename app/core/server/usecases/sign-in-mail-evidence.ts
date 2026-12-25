@@ -1,5 +1,6 @@
 import {
   err,
+  normalizeEmail,
   notFound,
   ok,
   type AppError,
@@ -17,11 +18,9 @@ export interface SignInMailEvidence {
   settledAt: string | null;
 }
 
-type EmailSendLookup = Pick<EmailSendRepository, 'listByEmailAcrossKinds'>;
-
 export interface OwnSignInMailEvidenceDeps {
   deploymentEnvironment: string;
-  emailSends: EmailSendLookup;
+  emailSends: Pick<EmailSendRepository, 'listForMember'>;
 }
 
 const SIGN_IN_MAIL_SOURCE_KIND = 'auth-magic-link';
@@ -29,17 +28,14 @@ const SIGN_IN_MAIL_SOURCE_KIND = 'auth-magic-link';
 const isSettlingStatus = (status: EmailSendProjection['status']): status is SignInMailEvidence['status'] =>
   status === 'queued' || status === 'sent' || status === 'failed';
 
-export const findLatestSignInMail = async (
-  input: { tenantId: string; email: string; since: string },
-  deps: { emailSends: EmailSendLookup },
-): Promise<SignInMailEvidence | null> => {
-  const since = Date.parse(input.since);
-  for (const send of await deps.emailSends.listByEmailAcrossKinds(input.tenantId, input.email)) {
+const latestSignInMail = (sends: EmailSendProjection[], since: string): SignInMailEvidence | null => {
+  const sinceMs = Date.parse(since);
+  for (const send of sends) {
     if (
       send.kind === 'transactional'
       && send.sourceKind === SIGN_IN_MAIL_SOURCE_KIND
       && send.transport === 'platform'
-      && Date.parse(send.createdAt) >= since
+      && Date.parse(send.createdAt) >= sinceMs
       && isSettlingStatus(send.status)
     ) {
       return {
@@ -52,6 +48,15 @@ export const findLatestSignInMail = async (
   return null;
 };
 
+export const findLatestSignInMail = async (
+  input: { tenantId: string; email: string; since: string },
+  deps: { emailSends: Pick<EmailSendRepository, 'listByEmailAcrossKinds'> },
+): Promise<SignInMailEvidence | null> =>
+  latestSignInMail(await deps.emailSends.listByEmailAcrossKinds(input.tenantId, input.email), input.since);
+
+/** `listForMember` also returns sends without a recorded owner, matched by address, and marks them redacted. */
+const hasRecordedOwner = (send: EmailSendProjection): boolean => send.subjectRedacted !== true;
+
 export const readMyLatestSignInMail = async (
   ctx: Ctx,
   input: { since: string },
@@ -60,8 +65,12 @@ export const readMyLatestSignInMail = async (
   const tenant = authorizeTenant(ctx, 'account:session:self-read');
   if (!tenant.ok) return tenant;
   if (deps.deploymentEnvironment !== 'staging') return err(notFound());
-  return ok(await findLatestSignInMail(
-    { tenantId: tenant.value, email: ctx.identity.email, since: input.since },
-    deps,
+  const { memberId } = ctx.identity;
+  if (memberId === null) return ok(null);
+  const email = normalizeEmail(ctx.identity.email);
+  const sends = await deps.emailSends.listForMember(tenant.value, { memberId, email });
+  return ok(latestSignInMail(
+    sends.filter((send) => hasRecordedOwner(send) && normalizeEmail(send.recipient) === email),
+    input.since,
   ));
 };

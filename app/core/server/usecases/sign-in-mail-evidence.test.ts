@@ -50,44 +50,44 @@ const sent: EmailSendProjection = {
 };
 
 const setup = (rows: EmailSendProjection[] = [sent], deploymentEnvironment = 'staging') => {
-  const listByEmailAcrossKinds = vi.fn(async () => rows);
-  return { listByEmailAcrossKinds, deps: { deploymentEnvironment, emailSends: { listByEmailAcrossKinds } } };
+  const listForMember = vi.fn(async () => rows);
+  return { listForMember, deps: { deploymentEnvironment, emailSends: { listForMember } } };
 };
 
 const read = (rows: EmailSendProjection[]) =>
   readMyLatestSignInMail({ identity: identity() }, { since: SINCE }, setup(rows).deps);
 
 describe('own sign-in mail evidence', () => {
-  it('reads only the workspace and address of the signed-in person', async () => {
-    const { deps, listByEmailAcrossKinds } = setup();
+  it('reads only the workspace, member and address of the signed-in person', async () => {
+    const { deps, listForMember } = setup();
 
     expect(await readMyLatestSignInMail({ identity: identity() }, { since: SINCE }, deps)).toEqual({
       ok: true,
       value: { status: 'sent', queuedAt: sent.createdAt, settledAt: sent.sentAt },
     });
-    expect(listByEmailAcrossKinds).toHaveBeenCalledExactlyOnceWith('tenant-1', 'member@acme.test');
+    expect(listForMember).toHaveBeenCalledExactlyOnceWith('tenant-1', { memberId: 'member-1', email: 'member@acme.test' });
   });
 
   it.each(['production', 'preview', 'development', 'unset', ''])(
     'does not exist when the deployment environment is "%s"',
     async (environment) => {
-      const { deps, listByEmailAcrossKinds } = setup([sent], environment);
+      const { deps, listForMember } = setup([sent], environment);
 
       expect(await readMyLatestSignInMail({ identity: identity() }, { since: SINCE }, deps))
         .toMatchObject({ ok: false, error: { code: 'not_found' } });
-      expect(listByEmailAcrossKinds).not.toHaveBeenCalled();
+      expect(listForMember).not.toHaveBeenCalled();
     },
   );
 
   it('refuses a person without access to the workspace', async () => {
-    const { deps, listByEmailAcrossKinds } = setup();
+    const { deps, listForMember } = setup();
 
     expect(await readMyLatestSignInMail(
       { identity: identity({ tenantAccess: 'none', memberId: null }) },
       { since: SINCE },
       deps,
     )).toMatchObject({ ok: false, error: { code: 'forbidden' } });
-    expect(listByEmailAcrossKinds).not.toHaveBeenCalled();
+    expect(listForMember).not.toHaveBeenCalled();
   });
 
   it('reports queued and failed mail without a settlement time', async () => {
@@ -106,5 +106,30 @@ describe('own sign-in mail evidence', () => {
       { ...sent, transport: 'tenant-ses' },
       { ...sent, kind: 'marketing' },
     ])).toEqual({ ok: true, value: null });
+  });
+
+  it('ignores mail whose status is not queued, sent or failed', async () => {
+    for (const status of ['sending', 'pending', 'skipped'] as const) {
+      expect(await read([{ ...sent, status, sentAt: null }])).toEqual({ ok: true, value: null });
+    }
+  });
+
+  it('ignores mail without a recorded owner', async () => {
+    expect(await read([{ ...sent, subjectRedacted: true }])).toEqual({ ok: true, value: null });
+  });
+
+  it('ignores own mail sent to an address the member no longer uses', async () => {
+    expect(await read([{ ...sent, recipient: 'previous@acme.test' }])).toEqual({ ok: true, value: null });
+  });
+
+  it('finds nothing for staff without a member row', async () => {
+    const { deps, listForMember } = setup();
+
+    expect(await readMyLatestSignInMail(
+      { identity: identity({ tenantAccess: 'staff', staffRole: 'owner', memberId: null }) },
+      { since: SINCE },
+      deps,
+    )).toEqual({ ok: true, value: null });
+    expect(listForMember).not.toHaveBeenCalled();
   });
 });

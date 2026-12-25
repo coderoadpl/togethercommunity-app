@@ -133,7 +133,8 @@ at all.
   `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
   provider, environment, shipment id and status must match, and the label must
   still carry the requested tracking number. A notification alone cannot
-  authorize dispatch. The `shipped` status, shipment projection, append-only
+  authorize dispatch, and a refunded order is refused for automatic dispatch
+  only. The `shipped` status, shipment projection, append-only
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
   a failed enqueue rolls back the whole transition.
@@ -150,7 +151,7 @@ at all.
   where applicable) commit in one transaction: `acquire`, `update`, `finishOperation`,
   `release`, `refreshUnclaimed`, `markLabelFetched` and `discardUnconfirmed`
   each write the projection change and its events together, and `update` and
-  `refreshUnclaimed` skip the write entirely when ShipX reports nothing new.
+  `refreshUnclaimed` skip that write when ShipX reports nothing new.
   `acquire`, `update` and `refreshUnclaimed` lock the existing row with
   `FOR UPDATE` before changing it, so a lease takeover, a status change and the
   first purchase time are recorded exactly once. `refreshUnclaimed` writes
@@ -161,9 +162,22 @@ at all.
   shipment `FOR UPDATE`, checks the version read before the carrier call and
   rejects older observations or a cleared tracking number. A status or tracking
   number change commits with its `status_refreshed` event. Advancing only the
-  observation timestamp creates no purchase lifecycle event. Carrier history
-  in `order_shipment_tracking_events` and fulfilment are separate writes.
-  `ShipmentTrackingRepository.scheduleShipx` and
+  observation timestamp creates no purchase lifecycle event. `refreshTracked`
+  and `refreshUnclaimed` append the observation they accept to
+  `order_shipment_tracking_events` in the same transaction, also when the row
+  itself does not change, and append nothing for a refused one. A later
+  reading of the same shipment therefore always finds it. Fulfilment is a
+  separate write.
+- Tracking observation order: the observations that can decide the shipment
+  e-mail are numbered and committed under the `order_shipments` row lock, by
+  the two ShipX methods above and by `ShipmentTrackingRepository.record`. For
+  one shipment the `sequence` order is therefore the commit order, also when a
+  Furgonetka refresh that lost its lease stores its observation late.
+  `listInStoredOrder` reads that order, and the first dispatch-relevant
+  observation it returns can no longer change, so the
+  [e-mail rule](shop.md#automatic-dispatch) gives the same answer whenever the
+  history is read.
+- InPost tracking schedule: `ShipmentTrackingRepository.scheduleShipx` and
   `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
   one statement without a purchase event. Settlement requires the original
   due time so it cannot overwrite a newer webhook reschedule.
@@ -508,8 +522,8 @@ projection and prevents duplicate collection. Reading or scanning a verification
 Marking an order as shipped follows the same pattern. The repository locks the
 tenant-scoped order row with `FOR UPDATE`, re-checks the payment status and the
 `to_pack` fulfilment status, then sets `fulfilment_status = 'shipped'` and
-`orders.shipment`, appends an `order_fulfilment_events` row and inserts the
-`order-shipped` outbox row with its queued e-mail event. If the outbox insert
+`orders.shipment`, appends an `order_fulfilment_events` row and, when an e-mail
+is due, inserts the `order-shipped` outbox row with its queued e-mail event. If the outbox insert
 fails, the transaction rolls back and the order stays `to_pack`. A unique index
 on the tenant, order and event type backs the row lock. The e-mail is
 dispatched only after commit, so a refused shipment never sends a message.

@@ -55,6 +55,7 @@ const harness = (overrides: Partial<ShipxWebhookDeps> = {}) => {
   const tracking: ShipmentTrackingRepository = {
     record: vi.fn(async () => true),
     list: vi.fn(async () => []),
+    listInStoredOrder: vi.fn(async () => []),
     listDueShipx: vi.fn(async () => []),
     scheduleShipx: vi.fn(async () => undefined),
     settleShipx: vi.fn(async () => undefined),

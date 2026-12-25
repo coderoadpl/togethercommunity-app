@@ -1974,7 +1974,7 @@ export const createDeps = (
       tracking: shipmentTracking,
       dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
         ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail,
-        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants, tracking: shipmentTracking,
       }),
     },
     shipxWebhook: {
@@ -1988,7 +1988,7 @@ export const createDeps = (
       origin: resolveOrigin,
       dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
         ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail,
-        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants, tracking: shipmentTracking,
       }),
       limiter: { buckets: publicRateLimitBuckets, clock },
       signer: shipxWebhookSecurity,

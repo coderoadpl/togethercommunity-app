@@ -729,8 +729,9 @@ the code and is not complete:
 - marketing: the `enqueue`, `claim`, `reconcile`, `markNotSent`,
   `expireUncertain` and `retryUncertain` methods of
   `MarketingOutboxRepository`, the `record` and `claim` methods of
-  `MarketingSnsInboxRepository`, `CampaignRepository.create`, the start or
-  resumption of a campaign in `CampaignRepository.transition`, the
+  `MarketingSnsInboxRepository`, the creation of a campaign that is already
+  running in `CampaignRepository.create`, the start or resumption of a campaign
+  in `CampaignRepository.transition`, the
   `claimRecipient`, `recordPreparation` and `update` methods of
   `CampaignSendRepository`, `SuppressionRepository.record`,
   `MarketingConsentRepository.purgeStalePending`,
@@ -779,19 +780,35 @@ session default, for example `ImpersonationSessionRepository.end` and `endLapsed
 another change of its row fails with a serialization error.
 
 `scripts/lock-isolation.ts`, run by `config-regression/lock-isolation.test.ts`
-as part of `pnpm run test`, fails when a transaction in `adapters`,
-`apps/server/src` or `scripts` takes a row, table or advisory lock without
-stating `READ COMMITTED`. It follows helpers and repository methods through
-imports, and asks for the level as well when the transaction runs work, or is
-handed to a function of the caller, that it cannot follow. Exceptions are named
-in the script with their reason, and one that is no longer needed fails the
-test. The check reads the source and has limits: it does not see a lock that only
-an `INSERT`, `UPDATE` or `DELETE` takes, a caller's function passed on as an
-argument, or a transaction opened with a raw `BEGIN`. `StockRepository.reserve`,
-`TenantDocumentRepository.saveDraft`, `MarketingSnsInboxRepository.record`,
-`PurchaseRepository.createMemberGrant` and `PushDeviceRepository.register` wait
-on a write and then read; tests that run them with `REPEATABLE READ` as the
-session default cover them instead.
+as part of `pnpm run test`, fails when it finds a transaction in `adapters`,
+`apps/server/src` or `scripts` that takes a row, table or advisory lock without
+stating `READ COMMITTED`. It finds `.for(…)` and locks written as SQL, and
+follows helpers and repository methods by name through the imports between those
+directories. It asks for the level as well when the transaction runs work that
+is not written in place, or calls a function of the caller with the transaction
+or a savepoint of it. The level counts only when nothing can replace it: a
+literal `isolationLevel` after every spread, computed or repeated member, in
+place or in a constant declared `as const`. Exceptions are named in the script
+with their reason, and one that is no longer needed fails the test.
+
+The check reads names in the source and proves nothing about a run. Among the
+locks it does not see are:
+
+- a lock that only an `INSERT`, `UPDATE` or `DELETE` takes;
+- a lock inside a database function or trigger, and SQL whose lock words come
+  from an interpolated value or from joined strings;
+- a lock taken by a caller's function that is passed on as an argument, called
+  by a helper that was given the transaction, or assigned to a variable after
+  its declaration;
+- a lock taken through a class, a default or dynamic import, or code outside
+  the three directories, such as `core`;
+- any lock in a transaction that is not opened by a direct `.transaction()`
+  call, for example with a raw `BEGIN`.
+
+`StockRepository.reserve`, `TenantDocumentRepository.saveDraft`,
+`MarketingSnsInboxRepository.record`, `PurchaseRepository.createMemberGrant` and
+`PushDeviceRepository.register` wait on a write and then read; tests that run
+them with `REPEATABLE READ` as the session default cover them instead.
 
 `READ COMMITTED` gives each statement its own snapshot, not one snapshot for the
 whole transaction. `FurgonetkaSettingsStore.readEffective` reads the

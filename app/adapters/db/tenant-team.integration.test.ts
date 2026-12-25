@@ -1,13 +1,16 @@
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type { TenantAuditEventInput } from '#core/domain/index.js';
 
+import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createTenantTeamRepository } from './repositories.js';
 import { tenantAdmins, tenantAdminInvitations, tenantAuditEvents, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const at = '2026-10-13T12:00:00.000Z';
 const audit = (
   id: string,
@@ -141,5 +144,20 @@ describe('tenant team invitations', () => {
       userId: 'rollback', email: 'rollback@example.test', name: null, role: 'admin', status: 'invited', invitedAt: at,
     });
     expect(await database.db.select().from(tenantAdmins).where(eq(tenantAdmins.userId, 'rollback'))).toEqual([]);
+  });
+
+  it('does not invite an administrator activated while the invitation waited when the session default is repeatable read', async () => {
+    await database.db.insert(user).values({ id: 'meanwhile', email: 'meanwhile@example.test', name: 'Meanwhile', emailVerified: true });
+    const inviteOver = (db: Db, id: string) => createTenantTeamRepository(db)
+      .inviteAdmin('acme', 'meanwhile', 'meanwhile@example.test', id, audit(id, 'meanwhile'));
+    expect(await inviteOver(database.db, 'meanwhile-first')).toBe(true);
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createTenantTeamRepository(tx)
+        .activateInvitation('acme', 'meanwhile', 'meanwhile-grant', audit('meanwhile-activated', 'meanwhile', 'team.admin_activated')),
+      take: (db) => inviteOver(db, 'meanwhile-second'),
+    })).toBe(false);
+    expect(await database.db.select().from(tenantAdminInvitations).where(eq(tenantAdminInvitations.userId, 'meanwhile'))).toEqual([]);
   });
 });

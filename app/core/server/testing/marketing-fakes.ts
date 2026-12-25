@@ -2,9 +2,13 @@ import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
   emailEventSchema,
+  err,
   marketingMessageDto,
   normalizeEmail,
+  notFound,
   ok,
+  requiresConsentVersionBump,
+  validation,
   type AppError,
   type AutomationIdempotencyKey,
   type Campaign,
@@ -15,6 +19,8 @@ import {
   type ConsentConfirmationToken,
   type ConsentDefinition,
   type ConsentDefinitionVersion,
+  type ConsentDocumentRef,
+  type ConsentDocumentVersionRef,
   type EmailLayout,
   type EmailEvent,
   type EmailEventMailKind,
@@ -40,7 +46,10 @@ import {
 
 import type {
   AutomationIdempotencyRepository,
+  CampaignContentChanges,
+  CampaignReadState,
   CampaignRepository,
+  CampaignTransitionChanges,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
@@ -61,11 +70,14 @@ import type {
   SnsWebhookDeliveryRepository,
   SuppressionRepository,
   SesMaintenanceBackoffRepository,
+  TenantSesQuota,
+  TenantSesQuotaExpectation,
   TenantSesSettingsRepository,
   TenantDocumentRepository,
   UnsubscribeTokenRepository,
   VerifiedSnsEnvelope,
 } from '../ports.js';
+import { WORKSPACE_SES_STATE } from './email-transport-fake.js';
 
 const sameTenant = <T extends { tenantId: string }>(tenantId: string, value: T): boolean =>
   value.tenantId === tenantId;
@@ -430,11 +442,13 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
   private readonly definitions: ConsentDefinition[] = [];
   private readonly versions: ConsentDefinitionVersion[] = [];
 
+  constructor(private readonly documents = new InMemoryTenantDocumentRepository()) {}
+
   async create(tenantId: string, definition: ConsentDefinition, version: ConsentDefinitionVersion): Promise<void> {
     if (!sameTenant(tenantId, definition) || !sameTenant(tenantId, version)) throw new Error('Tenant mismatch');
     if (this.definitions.some((row) => row.id === definition.id)) throw new Error('Definition already exists');
     this.definitions.push(structuredClone(definition));
-    await this.appendVersion(tenantId, version);
+    this.appendVersion(tenantId, version);
   }
 
   async findById(tenantId: string, definitionId: string): Promise<ConsentDefinition | null> {
@@ -448,14 +462,35 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
       .map((row) => structuredClone(row));
   }
 
-  async update(tenantId: string, definition: ConsentDefinition): Promise<ConsentDefinition | null> {
-    const index = this.definitions.findIndex((row) => sameTenant(tenantId, row) && row.id === definition.id);
-    if (index < 0 || !sameTenant(tenantId, definition)) return null;
-    this.definitions[index] = structuredClone(definition);
-    return structuredClone(definition);
+  async update(
+    tenantId: string,
+    definitionId: string,
+    change: Pick<ConsentDefinition, 'doubleOptIn' | 'documentRef' | 'status' | 'updatedAt'> & { footerLabel: string | null },
+    wording: Pick<ConsentDefinitionVersion, 'id' | 'label' | 'createdAt' | 'createdBy'>,
+  ): Promise<Result<{ definition: ConsentDefinition; versions: ConsentDefinitionVersion[] }, AppError>> {
+    const index = this.definitions.findIndex((row) => sameTenant(tenantId, row) && row.id === definitionId);
+    const definition = this.definitions[index];
+    if (definition === undefined) return err(notFound('Consent definition was not found'));
+    const documentVersionRef = this.publishedDocumentVersionRef(tenantId, change.documentRef);
+    if (documentVersionRef === null) return err(validation('Hosted consent document must be published'));
+    const latest = this.versionsInOrder(tenantId, definitionId).at(-1);
+    if (latest === undefined) return err(validation('Consent definition has no wording version'));
+    const { doubleOptIn, footerLabel, documentRef, status, updatedAt } = structuredClone(change);
+    const updated = { ...definition, doubleOptIn, footerLabel, documentRef, status, updatedAt };
+    if (requiresConsentVersionBump(latest, { label: wording.label, documentVersionRef })) {
+      this.appendVersion(tenantId, { ...wording, tenantId, definitionId, version: latest.version + 1, documentVersionRef });
+    }
+    this.definitions[index] = updated;
+    return ok({ definition: structuredClone(updated), versions: structuredClone(this.versionsInOrder(tenantId, definitionId)) });
   }
 
-  async appendVersion(tenantId: string, version: ConsentDefinitionVersion): Promise<void> {
+  private publishedDocumentVersionRef(tenantId: string, documentRef: ConsentDocumentRef): ConsentDocumentVersionRef | null {
+    if (documentRef.mode === 'url') return documentRef;
+    const published = this.documents.latestPublishedVersion(tenantId, documentRef.documentId);
+    return published === undefined ? null : { mode: 'hosted', documentVersionId: published.id };
+  }
+
+  private appendVersion(tenantId: string, version: ConsentDefinitionVersion): void {
     if (!sameTenant(tenantId, version)) throw new Error('Tenant mismatch');
     if (this.versions.some((row) => row.id === version.id || (
       row.tenantId === tenantId && row.definitionId === version.definitionId && row.version === version.version
@@ -463,13 +498,30 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
     this.versions.push(structuredClone(version));
   }
 
-  async listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> {
+  private versionsInOrder(tenantId: string, definitionId: string): ConsentDefinitionVersion[] {
     return this.versions
       .filter((row) => sameTenant(tenantId, row) && row.definitionId === definitionId)
-      .sort((left, right) => left.version - right.version)
-      .map((row) => structuredClone(row));
+      .sort((left, right) => left.version - right.version);
+  }
+
+  async listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> {
+    return structuredClone(this.versionsInOrder(tenantId, definitionId));
   }
 }
+
+export const changeConsentDefinition = async (
+  definitions: Pick<ConsentDefinitionRepository, 'findById' | 'listVersions' | 'update'>,
+  tenantId: string,
+  definitionId: string,
+  change: Partial<Pick<ConsentDefinition, 'doubleOptIn' | 'footerLabel' | 'documentRef' | 'status' | 'updatedAt'>>,
+): Promise<void> => {
+  const definition = await definitions.findById(tenantId, definitionId);
+  const wording = (await definitions.listVersions(tenantId, definitionId)).at(-1);
+  if (definition === null || wording === undefined) throw new Error('Missing consent definition');
+  const changed = { ...definition, ...change };
+  const updated = await definitions.update(tenantId, definitionId, { ...changed, footerLabel: changed.footerLabel ?? null }, { ...wording, id: `${wording.id}-next` });
+  if (!updated.ok) throw new Error(updated.error.message);
+};
 
 export class InMemoryTenantDocumentRepository implements TenantDocumentRepository {
   private readonly documents: TenantDocument[] = [];
@@ -495,29 +547,35 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
     return this.documents.filter((row) => sameTenant(tenantId, row)).map((row) => structuredClone(row));
   }
 
-  async listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]> {
+  private versionsInOrder(tenantId: string, documentId: string): TenantDocumentVersion[] {
     return this.versions
       .filter((row) => sameTenant(tenantId, row) && row.documentId === documentId)
-      .sort((left, right) => left.version - right.version)
-      .map((row) => structuredClone(row));
+      .sort((left, right) => left.version - right.version);
   }
 
-  async saveDraft(tenantId: string, document: TenantDocument, draft: TenantDocumentVersion): Promise<TenantDocumentVersion | null> {
-    const documentIndex = this.documents.findIndex((row) => sameTenant(tenantId, row) && row.id === document.id);
-    if (documentIndex < 0 || !sameTenant(tenantId, document) || !sameTenant(tenantId, draft)) return null;
-    this.documents[documentIndex] = structuredClone(document);
-    const draftIndex = this.versions.findIndex((row) =>
-      sameTenant(tenantId, row) && row.documentId === document.id && row.publishedAt === null
-    );
-    if (draftIndex >= 0) {
-      const current = this.versions[draftIndex];
-      if (current === undefined) return null;
-      const updated = { ...current, content: draft.content };
-      this.versions[draftIndex] = updated;
+  async listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]> {
+    return structuredClone(this.versionsInOrder(tenantId, documentId));
+  }
+
+  async saveDraft(
+    tenantId: string,
+    documentId: string,
+    change: Pick<TenantDocument, 'title' | 'updatedAt'>,
+    draft: Pick<TenantDocumentVersion, 'id' | 'content' | 'createdAt' | 'createdBy'>,
+  ): Promise<TenantDocumentVersion | null> {
+    const documentIndex = this.documents.findIndex((row) => sameTenant(tenantId, row) && row.id === documentId);
+    const document = this.documents[documentIndex];
+    if (document === undefined) return null;
+    this.documents[documentIndex] = { ...document, title: change.title, updatedAt: change.updatedAt };
+    const latest = this.versionsInOrder(tenantId, documentId).at(-1);
+    if (latest?.publishedAt === null) {
+      const updated = { ...latest, content: draft.content };
+      this.versions[this.versions.indexOf(latest)] = updated;
       return structuredClone(updated);
     }
-    this.versions.push(structuredClone(draft));
-    return structuredClone(draft);
+    const inserted = { ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null };
+    this.versions.push(inserted);
+    return structuredClone(inserted);
   }
 
   async publishDraft(tenantId: string, documentId: string, publishedAt: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null> {
@@ -533,6 +591,13 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
     this.documents[documentIndex] = publishedDocument;
     this.versions[versionIndex] = publishedVersion;
     return { document: structuredClone(publishedDocument), version: structuredClone(publishedVersion) };
+  }
+
+  latestPublishedVersion(tenantId: string, documentId: string): TenantDocumentVersion | undefined {
+    return this.versions
+      .filter((row) => sameTenant(tenantId, row) && row.documentId === documentId && row.publishedAt !== null)
+      .sort((left, right) => left.version - right.version)
+      .at(-1);
   }
 
   async findLatestPublished(tenantId: string, slug: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null> {
@@ -565,12 +630,17 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
   }
 }
 
+const sameAudienceSource = (campaign: Campaign, read: CampaignReadState): boolean =>
+  campaign.consentDefinitionId === read.consentDefinitionId
+  && JSON.stringify(campaign.audienceFilter) === JSON.stringify(read.audienceFilter);
+
 export class InMemoryCampaignRepository implements CampaignRepository {
   async addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void> {
     const row = this.rows.find((item) => item.tenantId === tenantId && item.id === campaignId);
     if (row !== undefined) { row.skipped += counts.skipped ?? 0; row.sent += counts.sent; row.failed += counts.failed; row.errorCount = counts.sent > 0 ? 0 : row.errorCount + counts.failed + (counts.errors ?? 0); }
   }
   private readonly rows: Campaign[];
+  private readonly runNumbers = new Map<string, number>();
 
   constructor(rows: Campaign[] = []) {
     this.rows = structuredClone(rows);
@@ -591,18 +661,72 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return this.rows.filter((row) => row.tenantId === tenantId).map((row) => structuredClone(row));
   }
 
-  async delete(tenantId: string, campaignId: string): Promise<boolean> {
-    const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === campaignId);
-    if (index < 0) return false;
-    this.rows.splice(index, 1);
+  replaceStored(campaign: Campaign): void {
+    const index = this.rows.findIndex((row) => sameTenant(campaign.tenantId, row) && row.id === campaign.id);
+    if (index < 0) throw new Error('Campaign is not stored');
+    this.rows[index] = structuredClone(campaign);
+  }
+
+  private stored(tenantId: string, campaignId: string, allows: (campaign: Campaign) => boolean): Campaign | undefined {
+    return this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && allows(row));
+  }
+
+  async deleteDraft(tenantId: string, campaignId: string): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'draft');
+    if (campaign === undefined) return false;
+    this.rows.splice(this.rows.indexOf(campaign), 1);
     return true;
   }
 
-  async update(tenantId: string, campaign: Campaign): Promise<Campaign | null> {
-    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === campaign.id);
-    if (index < 0 || !sameTenant(tenantId, campaign)) return null;
-    this.rows[index] = structuredClone(campaign);
-    return structuredClone(campaign);
+  async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === read.status && row.audienceVersion === read.audienceVersion && row.sendAt === read.sendAt
+      && this.runNumberOf(row.id) === read.runNumber
+      && (changes.status !== 'scheduled' || sameAudienceSource(row, read)));
+    if (campaign === undefined) return null;
+    if (changes.status === 'running' && campaign.status !== 'running') this.runNumbers.set(campaign.id, this.runNumberOf(campaign.id) + 1);
+    return structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  async updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === 'draft' || (changes.audience === undefined && row.status === 'scheduled' && row.audienceVersion === 1));
+    return campaign === undefined ? null : structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  private runNumberOf(campaignId: string): number {
+    return this.runNumbers.get(campaignId) ?? 0;
+  }
+
+  async findRunNumber(tenantId: string, campaignId: string): Promise<number | null> {
+    return this.stored(tenantId, campaignId, () => true) === undefined ? null : this.runNumberOf(campaignId);
+  }
+
+  async pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void> {
+    const leased = 'workerId' in decidedFor;
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running'
+      && (leased ? row.lockedBy === decidedFor.workerId : this.runNumberOf(row.id) === decidedFor.runNumber));
+    if (campaign === undefined) return;
+    Object.assign(campaign, { status: 'paused', pausedReason, ...(leased ? { lockedBy: null, lockedUntil: null } : {}) });
+  }
+
+  async releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { lockedBy: null, lockedUntil: input.lockedUntil });
+    return true;
+  }
+
+  async releaseStoppedLease(tenantId: string, campaignId: string, workerId: string): Promise<void> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status !== 'running' && row.lockedBy === workerId);
+    if (campaign !== undefined) Object.assign(campaign, { lockedBy: null, lockedUntil: null });
+  }
+
+  async finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null });
+    return true;
   }
 
   async acquireLease(
@@ -730,8 +854,8 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     )) throw new Error('SES message id must be unique');
     const current = this.rows[index];
     if (current === undefined) return null;
-    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt } = send;
-    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt });
+    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt } = send;
+    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt });
     if (this.events !== undefined) {
       this.events.associateEmail(tenantId, 'marketing', current.id, current.email, current.sentAt);
       for (const event of events) await this.events.append(tenantId, event);
@@ -1113,7 +1237,10 @@ export class InMemorySnsWebhookDeliveryRepository implements SnsWebhookDeliveryR
 export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRepository {
   private readonly rows: TenantSesSettings[];
 
-  constructor(rows: TenantSesSettings[] = []) {
+  constructor(
+    rows: TenantSesSettings[] = [],
+    public sesState: Pick<TenantSesQuotaExpectation, 'source' | 'sesStateFingerprint'> = WORKSPACE_SES_STATE,
+  ) {
     this.rows = structuredClone(rows);
   }
 
@@ -1133,6 +1260,17 @@ export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRep
     if (index < 0) this.rows.push(structuredClone(settings));
     else this.rows[index] = structuredClone(settings);
     return structuredClone(settings);
+  }
+
+  async updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean> {
+    if (expected.sesStateFingerprint === undefined || expected.source !== this.sesState.source
+      || expected.sesStateFingerprint !== this.sesState.sesStateFingerprint) return false;
+    const stored = this.rows.find((row) => row.tenantId === tenantId);
+    if (stored === undefined || stored.identity !== expected.identity || stored.fromAddress !== expected.fromAddress
+      || (expected.configurationSet !== undefined && stored.configurationSet !== expected.configurationSet)
+      || (expected.snsTopicArn !== undefined && stored.snsTopicArn !== expected.snsTopicArn)) return false;
+    Object.assign(stored, quota);
+    return true;
   }
 }
 

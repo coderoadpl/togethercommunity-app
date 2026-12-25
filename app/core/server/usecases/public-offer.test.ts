@@ -581,8 +581,7 @@ describe('getPublicOffer', () => {
         updatedAt: '2026-07-01T00:00:00.000Z',
       }),
       list: async () => [],
-      update: async () => null,
-      appendVersion: async () => undefined,
+      update: async () => { throw new Error('Unexpected consent definition update'); },
       listVersions: async () => [
         {
           id: 'version-1',
@@ -650,8 +649,7 @@ describe('getPublicOffer', () => {
       }),
       list: async () => [],
       create: async () => undefined,
-      update: async () => null,
-      appendVersion: async () => undefined,
+      update: async () => { throw new Error('Unexpected consent definition update'); },
       listVersions: async () => [{
         id: 'definition-version-hosted',
         tenantId: 't-acme',
@@ -753,8 +751,7 @@ describe('a product sold only through sales links', () => {
       createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-01T00:00:00.000Z',
     }),
     list: async () => [],
-    update: async () => null,
-    appendVersion: async () => undefined,
+    update: async () => { throw new Error('Unexpected consent definition update'); },
     listVersions: async () => [{
       id: 'version-1', tenantId: tenant.id, definitionId: 'definition-news', version: 1, label: 'News from the workshop',
       documentVersionRef: { mode: 'url', url: 'https://acme.test/news-v1' }, createdAt: '2026-07-01T00:00:00.000Z', createdBy: null,

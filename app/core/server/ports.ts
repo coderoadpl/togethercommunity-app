@@ -322,6 +322,11 @@ interface ProductAccessWriteOptions {
   archivedCourses?: 'refuse' | 'write';
 }
 
+type LockedProductVersion = (current: Product) => Result<EntityVersionRecord, AppError>;
+
+/** Keeps only courses the stored list already names, so the write neither locks them nor refuses archived ones; `null` leaves the list alone. */
+type NarrowProductAccess = (current: Product) => Product['accessItems'] | null;
+
 export interface ProductRepository {
   listByTenant(tenantId: string): Promise<Product[]>;
   listPublishedByTenant(tenantId: string): Promise<Product[]>;
@@ -330,11 +335,11 @@ export interface ProductRepository {
   updateAccessItems(
     tenantId: string,
     id: string,
-    accessItems: Product['accessItems'] | null,
-    version?: EntityVersionRecord,
+    accessItems: Product['accessItems'] | NarrowProductAccess | null,
+    version?: LockedProductVersion,
     checkoutConsentDefinitionIds?: string[],
     options?: ProductAccessWriteOptions,
-  ): Promise<Product | null | 'course_unavailable' | 'busy'>;
+  ): Promise<Result<Product, AppError> | null | 'course_unavailable' | 'busy'>;
   setPublished(tenantId: string, id: string, published: boolean): Promise<void>;
   bumpContentVersion(tenantId: string): Promise<void>;
 }
@@ -345,8 +350,17 @@ export interface ProductBatchReader {
 
 export type ProductMetadataUpdate = Omit<Product, 'salesChannel'> & Partial<Pick<Product, 'salesChannel'>>;
 
+export interface ProductMetadataDecision {
+  product: ProductMetadataUpdate;
+  version: EntityVersionRecord;
+}
+
 export interface ProductMetadataRepository {
-  update(tenantId: string, product: ProductMetadataUpdate, version: EntityVersionRecord): Promise<Product | null>;
+  update(
+    tenantId: string,
+    id: string,
+    decide: (current: Product) => Result<ProductMetadataDecision, AppError>,
+  ): Promise<Result<Product, AppError> | null>;
 }
 
 export interface CourseRepository {
@@ -1834,14 +1848,17 @@ export interface KsefSubmissionJob {
   createdAt: string;
 }
 
+export type KsefSubmissionJobClaim = Pick<KsefSubmissionJob, 'attempts'>;
+
 export interface KsefSubmissionJobRepository {
   claimDue(now: string): Promise<KsefSubmissionJob | null>;
   reschedule(
     tenantId: string,
     jobId: string,
+    claim: KsefSubmissionJobClaim,
     input: { nextAttemptAt: string; error: string | null },
-  ): Promise<void>;
-  complete(tenantId: string, jobId: string): Promise<void>;
+  ): Promise<boolean>;
+  complete(tenantId: string, jobId: string, claim: KsefSubmissionJobClaim): Promise<boolean>;
 }
 
 export interface AutoInvoiceJob {
@@ -1857,15 +1874,18 @@ export interface AutoInvoiceJob {
   createdAt: string;
 }
 
+export type AutoInvoiceJobClaim = Pick<AutoInvoiceJob, 'attempts'>;
+
 export interface AutoInvoiceJobRepository {
   enqueue(tenantId: string, job: AutoInvoiceJob): Promise<boolean>;
   claimDue(now: string): Promise<AutoInvoiceJob | null>;
   reschedule(
     tenantId: string,
     jobId: string,
+    claim: AutoInvoiceJobClaim,
     input: { nextAttemptAt: string; error: string },
-  ): Promise<void>;
-  complete(tenantId: string, jobId: string): Promise<void>;
+  ): Promise<boolean>;
+  complete(tenantId: string, jobId: string, claim: AutoInvoiceJobClaim): Promise<boolean>;
 }
 
 type OrderRefundJobUpdate = Partial<Pick<OrderRefundJob,
@@ -2808,6 +2828,8 @@ export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>>
 
 export interface LockedWorkspaceReader {
   listSurfaceAssignments(tenantId: string): Promise<SurfaceAssignment[]>;
+  findSpace(tenantId: string, spaceId: string): Promise<Space | null>;
+  firstDestinationChoiceSaleDate(tenantId: string): Promise<string | null>;
 }
 
 export interface TenantRepository {
@@ -2870,7 +2892,12 @@ export interface TenantDocumentRepository {
   findById(tenantId: string, documentId: string): Promise<TenantDocument | null>;
   list(tenantId: string): Promise<TenantDocument[]>;
   listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]>;
-  saveDraft(tenantId: string, document: TenantDocument, draft: TenantDocumentVersion): Promise<TenantDocumentVersion | null>;
+  saveDraft(
+    tenantId: string,
+    documentId: string,
+    change: Pick<TenantDocument, 'title' | 'updatedAt'>,
+    draft: Pick<TenantDocumentVersion, 'id' | 'content' | 'createdAt' | 'createdBy'>,
+  ): Promise<TenantDocumentVersion | null>;
   publishDraft(tenantId: string, documentId: string, publishedAt: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null>;
   findPublishedVersionById(tenantId: string, versionId: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null>;
   findLatestPublished(tenantId: string, slug: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null>;
@@ -2908,18 +2935,36 @@ export interface ConsentDefinitionRepository {
   create(tenantId: string, definition: ConsentDefinition, version: ConsentDefinitionVersion): Promise<void>;
   findById(tenantId: string, definitionId: string): Promise<ConsentDefinition | null>;
   list(tenantId: string, status?: ConsentDefinition['status']): Promise<ConsentDefinition[]>;
-  update(tenantId: string, definition: ConsentDefinition): Promise<ConsentDefinition | null>;
-  appendVersion(tenantId: string, version: ConsentDefinitionVersion): Promise<void>;
+  update(
+    tenantId: string,
+    definitionId: string,
+    change: Pick<ConsentDefinition, 'doubleOptIn' | 'documentRef' | 'status' | 'updatedAt'> & { footerLabel: string | null },
+    wording: Pick<ConsentDefinitionVersion, 'id' | 'label' | 'createdAt' | 'createdBy'>,
+  ): Promise<Result<{ definition: ConsentDefinition; versions: ConsentDefinitionVersion[] }, AppError>>;
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;
 }
+
+export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion' | 'consentDefinitionId' | 'audienceFilter'> & { runNumber: number };
+export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Omit<Campaign, 'id' | 'tenantId'>>;
+export type CampaignContentChanges = Partial<Pick<Campaign,
+  | 'name' | 'subject' | 'bodyHtml' | 'bodySource' | 'bodyText' | 'replyTo' | 'layoutId' | 'consentDefinitionId'
+  | 'audienceFilter' | 'audienceVersion' | 'audience' | 'audienceSnapshotId' | 'snapshotMaxContactId' | 'cursorContactId'
+  | 'candidateCount' | 'toSend' | 'skipped'
+>>;
 
 export interface CampaignRepository {
   addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void>;
   create(tenantId: string, campaign: Campaign): Promise<void>;
   findById(tenantId: string, campaignId: string): Promise<Campaign | null>;
   list(tenantId: string): Promise<Campaign[]>;
-  delete(tenantId: string, campaignId: string): Promise<boolean>;
-  update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
+  deleteDraft(tenantId: string, campaignId: string): Promise<boolean>;
+  transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null>;
+  updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null>;
+  findRunNumber(tenantId: string, campaignId: string): Promise<number | null>;
+  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void>;
+  releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;
+  releaseStoppedLease(tenantId: string, campaignId: string, workerId: string): Promise<void>;
+  finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean>;
   acquireLease(
     tenantId: string,
     campaignId: string,
@@ -3016,6 +3061,13 @@ export interface TenantSesVerificationExpectation {
   requireOrganizationOwnerUserId?: string;
 }
 
+export type TenantSesQuota = Pick<TenantSesSettings,
+  'quotaRatePerSec' | 'quotaDaily' | 'quotaSentLast24Hours' | 'quotaRefreshedAt' | 'inSandbox'>;
+
+export type TenantSesQuotaExpectation = Omit<TenantSesVerificationExpectation, 'sesStateFingerprint' | 'requireOrganizationOwnerUserId'> & {
+  sesStateFingerprint: string | undefined;
+};
+
 export interface TenantSesSettingsRepository {
   findByTenant(tenantId: string): Promise<TenantSesSettings | null>;
   findByWebhookToken(webhookToken: string): Promise<TenantSesSettings | null>;
@@ -3025,6 +3077,7 @@ export interface TenantSesSettingsRepository {
     settings: TenantSesSettings,
     expected: TenantSesVerificationExpectation,
   ): Promise<TenantSesSettings | null>;
+  updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean>;
 }
 
 export interface SnsWebhookDeliveryRepository {

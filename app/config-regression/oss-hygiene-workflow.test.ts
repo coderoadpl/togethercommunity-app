@@ -8,7 +8,7 @@ import { parse } from 'yaml';
 import { z } from 'zod';
 
 import { renderOssHygieneWorkflow } from '../scripts/generate-oss-hygiene-workflow.js';
-import { aiDisposition, allPartsPassed, classifyVerdict, executionVerdict, INPUT_BYTE_CAP, partitionChange, safeVerdictReport } from '../scripts/oss-hygiene-review.js';
+import { aiDisposition, allPartsPassed, classifyVerdict, executionVerdict, findingCategories, INPUT_BYTE_CAP, partitionChange, safeVerdictReport } from '../scripts/oss-hygiene-review.js';
 import type { Change } from '../scripts/oss-hygiene.js';
 
 const root = join(import.meta.dirname, '..', '..');
@@ -229,6 +229,33 @@ describe('OSS hygiene policy configuration', () => {
   });
 });
 
+describe('OSS hygiene review prompt', () => {
+  const prompt = readFileSync(join(root, '.github/oss-hygiene/PROMPT.txt'), 'utf8').replace(/\s+/g, ' ');
+  const listedCategories = /Set kind to exactly one of: ([^.]+)\./.exec(prompt)?.[1]?.split(', ') ?? [];
+
+  it('names every reserved example name', () => {
+    const rule = /Examples must use reserved example names \(([^)]*)\)/.exec(prompt)?.[1] ?? '';
+    for (const name of ['example.com', 'example.org', 'example.net', '.test', '.example', 'localhost']) {
+      expect(rule.split(/,? or |, |\s/)).toContain(name);
+    }
+  });
+
+  it('lists exactly the categories the job log can print', () => {
+    expect(listedCategories).not.toEqual([]);
+    expect(listedCategories).toEqual(findingCategories);
+  });
+
+  it('prints every listed category under its own name and any other as unlisted', () => {
+    const kinds = [...listedCategories, 'synthetic-unknown-category'];
+    const raw = JSON.stringify({ verdict: 'block', findings: kinds.map((kind) => ({ path: 'example.txt', line: 1, kind, reason: 'generic' })) });
+    const { result } = classifyRuntime(raw, ['example.txt'], 'success', false);
+    expect(result.status, result.stderr).toBe(0);
+    const printed = [...result.stdout.matchAll(/^OSS hygiene AI blocked finding: ([^:]*):/gm)].map((match) => match[1]);
+    expect(listedCategories).not.toEqual([]);
+    expect(printed).toEqual([...listedCategories, 'unlisted-category']);
+  });
+});
+
 describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
   it.each(['', ' ', '{}', '[]', 'not json', '{"verdict":"pass"}', '{"verdict":"pass","findings":[{}]}', '{"verdict":"block","findings":[]}', '{"verdict":"pass","findings":[],"extra":true}'])('rejects invalid output %s', (raw) => {
     expect(classifyVerdict(raw, 'success')).toBe('infra');
@@ -329,10 +356,26 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     ] });
     const { result, summary, output } = classifyRuntime(raw, ['example.txt'], 'success', withSummary);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: "example.txt"\nOSS hygiene AI blocked finding: deployment: <unverified-path>\n');
+    expect(result.stdout).toBe('OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: "example.txt":12\nOSS hygiene AI blocked finding: unlisted-category: <unverified-path>:23\n');
     expect(result.stderr).toBe('');
-    expect(summary).toBe(withSummary ? 'OSS hygiene AI blocked operator-specific content.\n<pre>credential: example.txt\ndeployment: &lt;unverified-path&gt;</pre>\n' : '');
+    expect(summary).toBe(withSummary ? 'OSS hygiene AI blocked operator-specific content.\n<pre>credential: example.txt\nunlisted-category: &lt;unverified-path&gt;</pre>\n' : '');
     expect(output).toMatch(/^outcome<<(HYGIENE_[0-9a-f]{32})\nblock\n\1\n$/);
+  });
+
+  it('never logs model text or an implausible line number of a blocked finding', () => {
+    const marker = 'SYNTHETIC-NOT-PUBLIC-MARKER';
+    const raw = JSON.stringify({ verdict: 'block', findings: [
+      { path: 'example.txt', line: 999_999, kind: marker, reason: marker },
+      { path: marker, line: 1_000_000, kind: 'deployment', reason: marker },
+    ] });
+    const { result, summary } = classifyRuntime(raw, ['example.txt'], 'success', true);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe([
+      'OSS hygiene AI outcome: block',
+      'OSS hygiene AI blocked finding: unlisted-category: "example.txt":999999',
+      'OSS hygiene AI blocked finding: deployment: <unverified-path>:<unverified-line>',
+    ].join('\n') + '\n');
+    expect(result.stdout + result.stderr + summary).not.toContain(marker);
   });
 
   it('keeps the step summary text for ordinary names, metadata sources and markup characters', () => {
@@ -348,10 +391,10 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     expect(summary).toBe('OSS hygiene AI blocked operator-specific content.\n<pre>credential: docs/guide.md\ndeployment: src/a&amp;b &lt;c&gt;.ts\npersonal-data: &lt;commit-messages&gt;\ndeployment: &lt;pull-request&gt;</pre>\n');
     expect(result.stdout).toBe([
       'OSS hygiene AI outcome: block',
-      'OSS hygiene AI blocked finding: credential: "docs/guide.md"',
-      'OSS hygiene AI blocked finding: deployment: "src/a&b <c>.ts"',
-      'OSS hygiene AI blocked finding: personal-data: <commit-messages>',
-      'OSS hygiene AI blocked finding: deployment: <pull-request>',
+      'OSS hygiene AI blocked finding: credential: "docs/guide.md":1',
+      'OSS hygiene AI blocked finding: deployment: "src/a&b <c>.ts":2',
+      'OSS hygiene AI blocked finding: personal-data: <commit-messages>:3',
+      'OSS hygiene AI blocked finding: deployment: <pull-request>:4',
     ].join('\n') + '\n');
   });
 
@@ -361,9 +404,9 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     const bare = classifyRuntime(raw, ['docs/guide.md'], 'success', true);
     const commitFile = classifyRuntime(raw, ['<commit-messages>'], 'success', true);
     const lines = (stdout: string) => stdout.split('\n').slice(1, -1).map((line) => line.replace('OSS hygiene AI blocked finding: deployment: ', ''));
-    expect(lines(named.result.stdout)).toEqual(['<pull-request> or "<pull-request>"', '<commit-messages> or "<commit-messages>"', '"docs/guide.md"']);
-    expect(lines(bare.result.stdout)).toEqual(['<pull-request>', '<commit-messages>', '"docs/guide.md"']);
-    expect(lines(commitFile.result.stdout)).toEqual(['<pull-request>', '<commit-messages> or "<commit-messages>"', '<unverified-path>']);
+    expect(lines(named.result.stdout)).toEqual(['<pull-request> or "<pull-request>":1', '<commit-messages> or "<commit-messages>":1', '"docs/guide.md":1']);
+    expect(lines(bare.result.stdout)).toEqual(['<pull-request>:1', '<commit-messages>:1', '"docs/guide.md":1']);
+    expect(lines(commitFile.result.stdout)).toEqual(['<pull-request>:1', '<commit-messages> or "<commit-messages>":1', '<unverified-path>:1']);
     expect(named.summary).toBe('OSS hygiene AI blocked operator-specific content.\n<pre>deployment: &lt;pull-request&gt;\ndeployment: &lt;commit-messages&gt;\ndeployment: docs/guide.md</pre>\n');
     expect(bare.summary).toBe(named.summary);
   });
@@ -400,7 +443,7 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     const { result, summary } = classifyRuntime(raw, [path], 'success', true);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe('');
-    expect(result.stdout).toBe(`OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: ${log}\n`);
+    expect(result.stdout).toBe(`OSS hygiene AI outcome: block\nOSS hygiene AI blocked finding: credential: ${log}:1\n`);
     expect(result.stdout).toMatch(/^[\x20-\x7e\n]*$/);
     expect(result.stdout).not.toContain('##[');
     expect(JSON.parse(log)).toBe(path);
@@ -413,7 +456,7 @@ describe('OSS hygiene fail-closed verdicts and readable inputs', () => {
     const { result } = classifyRuntime(raw, manifest, 'success', false);
     expect(result.status, result.stderr).toBe(0);
     const lines = result.stdout.split('\n');
-    expect(lines).toEqual(['OSS hygiene AI outcome: block', ...encodedPaths.map(([, , log]) => `OSS hygiene AI blocked finding: credential: ${log}`), '']);
+    expect(lines).toEqual(['OSS hygiene AI outcome: block', ...encodedPaths.map(([, , log], index) => `OSS hygiene AI blocked finding: credential: ${log}:${String(index + 1)}`), '']);
     expect(new Set(lines).size).toBe(lines.length);
   });
 

@@ -2,11 +2,13 @@ import type { Hono } from 'hono';
 
 import { TENANT_HEADER } from '#core/contract/index.js';
 import { coursePath, normalizeRedirectPath, type TenantRedirect } from '#core/domain/index.js';
+import { storableText } from '#core/domain/storable-text.js';
 import { surfacePathOwner } from '#core/domain/surface-path.js';
 import { claimRateLimitWindow, resolveTenant } from '#core/server/index.js';
 
 import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
+import { redirectLocation } from './redirect-location.js';
 import { surfaceDocumentResponse } from './surface-document-guard.js';
 
 const platformShortLinkPrefix = '/link';
@@ -78,7 +80,7 @@ export const registerTenantRedirects = (app: Hono<AppVars>, deps: AppDeps): void
       return;
     }
     const requestPath = normalizeRedirectPath(c.req.path);
-    const redirect = asset ? null : await deps.redirects.findByFromPath(
+    const redirect = asset || !storableText(requestPath) ? null : await deps.redirects.findByFromPath(
       tenant.value.tenant.id,
       requestPath,
     );
@@ -91,7 +93,7 @@ export const registerTenantRedirects = (app: Hono<AppVars>, deps: AppDeps): void
     }
     if (c.req.method === 'GET') c.set('tenantRedirectHit', { tenantId: tenant.value.tenant.id, redirectId: redirect.id });
     return c.redirect(
-      `${redirect.targetPath}${new URL(c.req.url).search}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`,
+      redirectLocation(`${redirect.targetPath}${new URL(c.req.url).search}${redirect.targetAnchor === null ? '' : `#${redirect.targetAnchor}`}`),
       redirect.permanent ? 301 : 302,
     );
   });

@@ -28,6 +28,7 @@ const source = (overrides: Partial<Source> = {}): Source => ({
   priceCents: 4900,
   currency: 'EUR',
   prices: [],
+  vatRate: 23,
   compliance: null,
   personalization: null,
   variants: [],
@@ -37,7 +38,7 @@ const source = (overrides: Partial<Source> = {}): Source => ({
 });
 const oneTime = (amountCents: number, currency = 'EUR'): Source['prices'][number] => ({ kind: 'one_time', interval: null, amountCents, currency });
 const monthly = (amountCents: number): Source['prices'][number] => ({ kind: 'recurring', interval: 'month', amountCents, currency: 'EUR' });
-const shown = (overrides: Partial<Source> = {}, rates: Rates = []) => storefrontProduct(source(overrides), rates, '<p>Shown</p>');
+const shown = (overrides: Partial<Source> = {}, rates: Rates = []) => storefrontProduct(source(overrides), rates, { descriptionHtml: '<p>Shown</p>', descriptionText: 'Shown' });
 
 const compliance: NonNullable<Source['compliance']> = {
   manufacturerName: 'Example Works',
@@ -53,7 +54,7 @@ const compliance: NonNullable<Source['compliance']> = {
 
 describe('storefront product', () => {
   it('shows the given description, never the stored source of it', () => {
-    expect(shown()).toMatchObject({ slug: 'poster', title: 'Poster', descriptionHtml: '<p>Shown</p>' });
+    expect(shown()).toMatchObject({ slug: 'poster', title: 'Poster', descriptionHtml: '<p>Shown</p>', descriptionText: 'Shown' });
     expect(JSON.stringify(shown())).not.toContain('raw');
   });
 
@@ -66,7 +67,7 @@ describe('storefront product', () => {
   });
 
   it('has a VAT note only where the offer has a rate', () => {
-    expect(shown().vat).toBeNull();
+    expect(shown({ vatRate: undefined }).vat).toBeNull();
     expect(shown({ vatRate: null }).vat).toBeNull();
     expect(shown({ vatRate: 23 }).vat).toEqual({ rate: 23, exemptionBasis: null });
     expect(shown({ vatRate: 'exempt', vatExemptionBasis: 'Art. 113' }).vat).toEqual({ rate: 'exempt', exemptionBasis: 'Art. 113' });
@@ -118,8 +119,17 @@ describe('storefront product', () => {
     ['a personalization option', { personalization: { label: 'Engraving' } }, 1, 'available'],
     ['no one-time price', { prices: [monthly(900)] }, 1, 'available'],
     ['an id the cart address cannot carry', { id: 'poster' }, 1, 'available'],
+    ['no VAT rate', { vatRate: null }, 1, 'available'],
   ])('bounds the quantity for %s', (_name, overrides, maxQuantity, stock) => {
     expect(shown({ prices: [oneTime(4900)], ...overrides })).toMatchObject({ maxQuantity, stock });
+  });
+
+  it('offers the cart only for a product the hosted cart takes', () => {
+    const prices = [oneTime(4900)];
+
+    expect(shown({ prices }).cartable).toBe(true);
+    expect(shown({ prices, vatRate: 'exempt' }).cartable).toBe(true);
+    expect(shown({ prices, vatRate: null }).cartable).toBe(false);
   });
 
   it('puts the cover first and shows every image once', () => {

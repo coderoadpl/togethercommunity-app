@@ -264,7 +264,7 @@ const selectCheckoutProducts = async (
     const selected = selectSalesLinkVariants(bases, selections, (base, id) => candidates.find((candidate) =>
       candidate.id === id && salesLinkVariantEligible(base, candidate, activePrices, basePrices.value[0]?.currency ?? '', settings)), true);
     if (!selected.ok) return selected;
-    const products = selected.value;
+    const { products } = selected.value;
     const resolvedPrices = resolveSalesLinkPrices(products, activePrices, input.currency ?? basePrices.value[0]?.currency);
     if (!resolvedPrices.ok) return resolvedPrices;
     const product = products[0];

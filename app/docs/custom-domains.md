@@ -516,7 +516,8 @@ and the surfaces the request host serves:
 | `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
 | `/shop/images/*` on a Storefront host while it is on | a [stored image](shop.md#stored-images) the storefront pages show, or the storefront not-found page, `404` |
 | `/p/<slug>` on a Storefront host while it is on | the [product page](shop.md#product-page), `302` to the hosted checkout on the Checkout origin for "Buy now", or the storefront not-found page, `404`, for an unknown product |
-| `/p`, a path below `/p/<slug>`, `/cart` or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
+| `/cart` on a Storefront host while it is on | the [cart](shop.md#cart), `200`; with a `host` parameter that names another host serving this workspace's Storefront, `302` to `/cart` on that host with the rest of the query unchanged |
+| `/p`, a path below `/p/<slug>` or `/cart`, or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
 | `/brand.css` on a Storefront host while it is on | the workspace's brand stylesheet |
 | `/` on a host with the Member area | the home page as before |
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
@@ -525,8 +526,9 @@ and the surfaces the request host serves:
 | `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
-the path and query string unchanged. The target origin comes from the
-workspace's surface assignments only: the path is appended to that origin, so a
+the path and query string unchanged, except that the cart's redirect to another
+host drops the `host` parameter. The target origin comes from the workspace's
+domains, platform address and surface assignments only: the path is appended to that origin, so a
 request path that starts with `//`, a backslash or an encoded form of either
 still redirects to the surface origin. Dot segments that the URL itself
 resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path
@@ -595,14 +597,21 @@ reach these answers; on Kubernetes deployments every non-API path does.
 | Host | `/robots.txt` | `/sitemap.xml` |
 |---|---|---|
 | serves only Studio | disallows everything and names no sitemap | the Member area entries |
-| serves the Storefront while the built-in storefront is on | the shared rules, with a `Sitemap:` line for the Member area origin and one for the Storefront origin when the two differ | the catalogue and product pages on the Storefront origin, then the Member area entries |
+| serves the Storefront while the built-in storefront is on | the shared rules, with a `Sitemap:` line for the Storefront origin | the catalogue and product pages on the Storefront origin, then the Member area entries only when both share one origin |
 | any other host, and every host except a Studio-only one while the built-in storefront is off or the storefront is external | the shared rules, with a `Sitemap:` line for the Member area origin | the Member area entries |
 | belongs to no workspace | `404` | `404` |
 
 The shared rules allow `/` and disallow the signed-in Member area, `/panel`,
-`/api` and `/login`. The Member area entries are its home page, public courses
+`/api` and `/login`. Under `/api` they allow only `/api/public/assets/`, the
+images uploaded to the workspace (course and product covers, product images,
+logos, favicons and share images), including those link previews name, and keep
+member avatars (`/api/public/assets/avatar/`) disallowed. A crawler that follows
+the robots standard applies the longest matching rule, so the order of the lines
+does not matter to it. The Member area entries are its home page, public courses
 and public community spaces, on the Member area origin. A Studio-only host
-disallows everything whether or not the built-in storefront is on. Both files carry
+disallows everything whether or not the built-in storefront is on. A request that
+names its workspace only through the `x-tenant` header gets the answers of a
+deployment without the built-in storefront. Both files carry
 `Cache-Control: public, max-age=300` and `Vary: Host, x-tenant`. The storefront
 entries, the size limit and the time a change takes are described in
 [Shop](shop.md#search-engines-and-link-previews).

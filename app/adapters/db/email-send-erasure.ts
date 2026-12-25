@@ -8,7 +8,7 @@ import { campaignSends, emailEvents, emailOutbox, marketingConsents, orders, ord
 
 type ErasedSendOwner = { memberId: string; contactIds: readonly string[]; at: string };
 
-export const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
+const CANCELLED_OUTBOX_ATTEMPTS = 2147483647;
 const SKIPPED_EVENT_BATCH_SIZE = 1000;
 
 const neutralOutboxPayload = sql`jsonb_set(${emailOutbox.payload}, '{subject}', to_jsonb(${emailOutbox.kind}))`;

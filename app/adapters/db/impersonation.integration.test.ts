@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import type {
   ImpersonationSession,
@@ -11,6 +11,7 @@ import {
   createImpersonationSessionRepository,
   createTenantAuditEventRepository,
 } from './impersonation.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -40,6 +41,8 @@ const sessionAt = (
   ...overrides,
 });
 
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
+
 let nextEventId = 0;
 
 const auditEvent = (
@@ -60,10 +63,11 @@ const auditEvent = (
 
 describe('impersonation repositories', () => {
   let db: Db;
+  let databaseUrl: string;
   let close: () => Promise<void>;
 
   beforeAll(async () => {
-    ({ db, close } = await createTestDatabase('together_impersonation', baseDatabaseUrl));
+    ({ db, url: databaseUrl, close } = await createTestDatabase('together_impersonation', baseDatabaseUrl));
     await db.insert(tenants).values([
       { id: TENANT, slug: 'imp', name: 'Imp', createdAt: '2026-09-01T10:00:00.000Z' },
       { id: TRAIL_TENANT, slug: 'imp-trail', name: 'Imp trail', createdAt: '2026-09-01T10:00:00.000Z' },
@@ -152,5 +156,24 @@ describe('impersonation repositories', () => {
     });
     expect(second.events.map((event) => event.id)).toEqual(['event-1']);
     expect(second.nextCursor).toBeNull();
+  });
+
+  it.each(SESSION_DEFAULTS)('ends the view opened while the next start waits, with %s as the session default', async (sessionDefault) => {
+    const login = { actorSessionId: `login-${sessionDefault}` };
+    const first = sessionAt(`first-${sessionDefault}`, '2026-09-01T10:00:00.000Z', '2026-09-01T11:00:00.000Z', login);
+    const second = sessionAt(`second-${sessionDefault}`, '2026-09-01T10:00:01.000Z', '2026-09-01T11:00:01.000Z', login);
+    const open = (connection: Db, session: ImpersonationSession) =>
+      createImpersonationSessionRepository(connection).open(TENANT, session, `hash-${session.id}`, (superseded) => [
+        ...superseded.map((row) => auditEvent('impersonation_ended', row, session.createdAt)),
+        auditEvent('impersonation_started', session, session.createdAt),
+      ]);
+
+    await takeAfterHolderCommits({
+      databaseUrl, sessionDefault, hold: (tx) => open(tx, first), take: (connection) => open(connection, second),
+    });
+
+    const repository = createImpersonationSessionRepository(db);
+    expect(await repository.findById(TENANT, first.id)).toMatchObject({ endedAt: second.createdAt });
+    expect(await repository.findById(TENANT, second.id)).toMatchObject({ endedAt: null });
   });
 });

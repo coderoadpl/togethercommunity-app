@@ -83,7 +83,7 @@ export const createMetaCapiRepository = (
             recordedAt: capture.at, sentAt: null, status: 'blocked', fbtraceId: null, error: null, fieldsSent: [] }).onConflictDoNothing();
         }
         return ok(updated ? stateOf(updated) : stateOf(row));
-      });
+      }, { isolationLevel: 'read committed' });
     }),
     listDueTenantIds: async (now) => protectIdentifiers(async () => (await db.selectDistinct({ tenantId: metaCapiOutbox.tenantId })
       .from(metaCapiOutbox).where(lte(metaCapiOutbox.availableAt, now))).map(({ tenantId }) => tenantId)),
@@ -123,7 +123,7 @@ export const createMetaCapiRepository = (
           await tx.delete(metaCapiOutbox).where(filter);
         }
         return true;
-      });
+      }, { isolationLevel: 'read committed' });
     }),
     listEvents: async (tenantId) => protectIdentifiers(async () => (await db.select().from(metaCapiEvents).where(eq(metaCapiEvents.tenantId, tenantId))
       .orderBy(desc(metaCapiEvents.recordedAt), desc(metaCapiEvents.transactionId)).limit(100)).map((row) => metaCapiEventSchema.parse({

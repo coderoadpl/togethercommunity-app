@@ -1,5 +1,6 @@
 import type { Language } from '#core/domain/index.js';
 import { serializeJsonForScript } from '#core/domain/markup-escape.js';
+import { STOREFRONT_CART_PATH } from '#core/domain/storefront-cart-lines.js';
 import type { StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import {
   storefrontDescription,
@@ -17,6 +18,8 @@ import { storefrontProductPath } from '#core/domain/surface-path.js';
 import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
+import { CART_PAGE_STYLES, cartPageMarkup, type StorefrontCartPage } from './storefront-cart-page.js';
+import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { PRODUCT_PAGE_STYLES, productPageMarkup, productPreviewImage, type StorefrontProductPage } from './storefront-product-page.js';
 import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
 
@@ -26,6 +29,7 @@ export type StorefrontPage =
   | { kind: 'catalogue'; products: StorefrontCatalogueProduct[]; host: string; memberAreaUrl: string }
   | { kind: 'sales_link'; salesLink: StorefrontSalesLink; host: string; checkoutUrl: string }
   | StorefrontProductPage
+  | StorefrontCartPage
   | { kind: 'not_found' };
 
 const SHELL_STYLES = `
@@ -200,9 +204,21 @@ const productPage = (page: StorefrontProductPage, { shell, copy, storefront }: P
     }, storefront),
     main: productPageMarkup(page, copy, shell.language),
     styles: PRODUCT_PAGE_STYLES,
-    script: STOREFRONT_PRODUCT_SCRIPT,
+    script: `${STOREFRONT_PRODUCT_SCRIPT}${STOREFRONT_CART_SCRIPT}`,
   };
 };
+
+const cartPage = (page: StorefrontCartPage, { shell, copy, cataloguePath, storefront }: PageContext): PageContent => ({
+  tags: storefrontLinkPreview({
+    path: STOREFRONT_CART_PATH,
+    title: copy.cartTitle,
+    description: storefrontDescription(copy.cartDescription.replace('{name}', () => shell.name), copy.cartTitle),
+    imagePath: shell.logo?.light ?? null,
+  }, storefront),
+  main: cartPageMarkup(page, copy, shell.language, cataloguePath),
+  styles: CART_PAGE_STYLES,
+  script: STOREFRONT_CART_SCRIPT,
+});
 
 const notFoundPage = ({ copy, cataloguePath }: PageContext): PageContent => ({
   tags: { title: copy.notFoundTitle, description: copy.notFoundMessage, canonicalUrl: null, imageUrl: null, structuredData: null },
@@ -214,6 +230,7 @@ const pageContent = (page: StorefrontPage, context: PageContext): PageContent =>
     case 'catalogue': return cataloguePage(page, context);
     case 'sales_link': return salesLinkPage(page, context);
     case 'product': return productPage(page, context);
+    case 'cart': return cartPage(page, context);
     case 'not_found': return notFoundPage(context);
   }
 };

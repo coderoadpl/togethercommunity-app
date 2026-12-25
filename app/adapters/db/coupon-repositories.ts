@@ -215,7 +215,7 @@ export const createCouponRedemptionRepository = (db: Db): CouponRedemptionReposi
         await tx.insert(couponRedemptionEvents).values({ ...input.event, tenantId });
       }
       return inserted.length === 1;
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 export const createProductPriceHistoryRepository = (

@@ -2309,6 +2309,7 @@ export const createDeps = (
     storefrontDocuments: storefrontDocumentRenderer({
       courses: createCourseRepository(db), lessons: createCourseLessonRepository(db), products: createProductRepository(db),
       prices: createProductPriceRepository(db), tenants, stock, storage, secretResolver,
+      salesLinks: createSalesLinkRepository(db), clock, ids,
     }),
     salesLinkManagement: { salesLinks: createSalesLinkRepository(db), products: createProductRepository(db), prices: createProductPriceRepository(db), tenants, clock, ids, stock },
     salesLinks: createSalesLinkRepository(db),

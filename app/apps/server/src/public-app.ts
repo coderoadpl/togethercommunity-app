@@ -87,6 +87,7 @@ import {
   getCheckoutSessionStatus,
   testCheckoutRejection,
   getPlayableLesson,
+  findPublicCourse,
   getPublicCourseStructure,
   getPublicImageAssetUrl,
   getPublicNavigation,
@@ -512,14 +513,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
-    const courseId = c.req.param('courseId');
-    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${courseId}-${tenant.value.tenant.contentVersion}"`;
+    const course = await findPublicCourse(tenant.value.tenant, c.req.param('courseId'), deps);
+    if (!course.ok) return respondPublic(course);
+
+    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${course.value.id}-${tenant.value.tenant.contentVersion}"`;
     if (c.req.header('if-none-match') === etag) {
       return respondNotModified(publicHeaders(etag));
     }
 
-    const result = await getPublicCourseStructure(tenant.value.tenant, courseId, deps);
-    if (!result.ok) return respondPublic(result, etag);
+    const result = await getPublicCourseStructure(tenant.value.tenant, course.value.id, deps);
+    if (!result.ok) return respondPublic(result);
     const parsed = courseStructureOutputSchema.safeParse({ structure: result.value });
     if (!parsed.success) {
       return respondPublic(err(internal('Public course structure response does not match the contract')), etag);

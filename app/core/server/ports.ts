@@ -493,7 +493,15 @@ export interface CourseModuleFieldChanges {
   chapters?: CourseModule['chapters'];
 }
 
+export interface CourseLessonFieldChanges {
+  name?: string;
+  isPreview?: boolean;
+  contents?: CourseLesson['contents'];
+  durationMinutes?: number | null;
+}
+
 interface CourseWriteCourses {
+  list(tenantId: string): Promise<Course[]>;
   updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
   setArchived: CourseArchiveRepository['setArchived'];
 }
@@ -503,21 +511,27 @@ interface CourseWriteModules {
   updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
 }
 
+interface CourseWriteLessons {
+  findByIds: CourseLessonRepository['findByIds'];
+  updateFields(tenantId: string, lessonId: string, changes: CourseLessonFieldChanges, version?: EntityVersionRecord): Promise<CourseLesson | null>;
+}
+
 export interface CourseWriteRepositories {
   courses: CourseWriteCourses;
   modules: CourseWriteModules;
-  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+  lessons: CourseWriteLessons;
 }
 
 interface CourseWriteLocks {
   course: Course | null;
   module: CourseModule | null;
+  lesson: CourseLesson | null;
 }
 
 export interface CourseWriteTransaction {
   run<T>(
     tenantId: string,
-    targets: { courseId?: string; moduleId?: string },
+    targets: { courseId?: string; moduleId?: string; lessonId?: string },
     operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
   ): Promise<Result<T, AppError>>;
 }
@@ -1283,11 +1297,17 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
+export interface ImportReachabilityState {
+  publishedProducts: Product[];
+  modules: CourseModule[];
+}
+
 export interface ImportContentRepository {
   commit(
     tenantId: string,
     mutation: ImportContentMutation,
-  ): Promise<'saved' | 'conflict' | 'slug_taken'>;
+    refusalFor: (state: ImportReachabilityState) => AppError | null,
+  ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 
 export interface ImportAuthUserState {

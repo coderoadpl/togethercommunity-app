@@ -39,12 +39,12 @@ transaction's level.
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
-  course editor save, a course history restore, a module attach or detach, a
-  module edit, the removal of a deleted lesson from a module, and a course
-  archive or restore with the previous version each write records in one
-  transaction. For a history restore that is the course
-  write only: the version lookup before it and the audit event after it run
-  outside the transaction. Attach and detach commit or roll back the changes
+  course editor save, a course or lesson history restore, a module attach or
+  detach, a module edit, a lesson edit, the removal of a deleted lesson from a
+  module, and a course archive or restore with the previous version each write
+  records in one transaction. For a history restore that is the course or
+  lesson write only: the version lookup before it and the audit event after it
+  run outside the transaction. Attach and detach commit or roll back the changes
   they need to the module's course list and the course's module order as a
   unit.
 - Product-draft deletion: `ProductDraftRepository.deleteDraft` holds the
@@ -821,6 +821,21 @@ changes, and build the previous version, from the locked row, and a history
 restore of a course keeps the stored module order only for modules attached
 when it holds the lock. The content version bump runs after the commit.
 
+A lesson edit is one such transaction that names only the lesson: it locks the
+`course_lessons` row and no course or module row. From the locked row it
+decides whether the lesson exists and whether the request turns the free
+preview on, and it builds the previous version it records. It writes only the
+fields the request sent, so an edit that waited for another edit or for a
+proposal approval keeps the name, contents, duration or preview flag saved
+meanwhile when it does not send that field. A lesson history restore uses the
+same write and sends all four fields. When the request turns the preview on,
+the courses and modules that decide whether it may are read after the lesson
+lock and are not locked, so a course made private or a module moved after that
+read is not noticed. The edit does not compare what it sends with what the
+sender had loaded: an open lesson form that sends every field still overwrites
+newer text saved by someone else. Refusing that needs an expected-version
+check, which does not exist.
+
 Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
 `FOR NO KEY UPDATE` and build any previous version they record from it. A
@@ -836,6 +851,32 @@ by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
 such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
+
+A content import (`ImportContentRepository.commit`) writes each record in its own
+`READ COMMITTED` transaction. Before it creates or updates a course, module or
+lesson, that transaction takes, in this order, the workspace's change proposal
+transaction lock in shared mode, so it never overlaps a proposal dry run or
+approval; the target's row with `FOR UPDATE`, when it exists; and every product
+row of the workspace with `FOR SHARE`, ordered by id. It then reads the
+published products and, when there is one, the modules again, and refuses the
+record with the import's `conflict` when the target is reachable through a
+published product or the module would attach to a course that is. A refusal
+writes nothing. Publishing a product updates its row, so it waits for an import
+that holds these locks, and an import that waited for a publication decides on
+the published product. The waits of the import have no bound of their own; an
+approval or dry run that waits longer than its bound for an import answers busy.
+
+These locks do not cover a product that is both created and published while the
+import holds them, nor a change to a module's courses or chapters, or to a
+course's modules, that makes the target reachable through an already published
+product after the import read the modules. Some writers neither take the shared
+lock nor lock product rows in id order, so they can deadlock with an import into
+the same workspace, and PostgreSQL then aborts one of the two: the operator
+script `scripts/import.ts`, which can update several products in one transaction,
+and the demo reseed (`adapters/db/reseed-run.ts`), which deletes all products of
+the demo workspaces in one statement. A record that needs no content write
+(`unchanged`) and a product record take none of these locks, except that a lesson
+record marking an edition locks its lesson row.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

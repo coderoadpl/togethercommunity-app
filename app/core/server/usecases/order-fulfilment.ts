@@ -135,13 +135,13 @@ const TRACKING_PROVIDER_BY_CARRIER: Record<'inpost' | 'furgonetka', ShipmentProv
 export const shipOrderFromCarrier = async (
   tenantId: string,
   input: { orderId: string; carrier: 'inpost' | 'furgonetka'; trackingNumber: string; trackingEventId: string; providerShipmentId: string },
-  deps: ShipOrderDeps & { tenantLookup: Pick<TenantRepository, 'findById'>; tracking: Pick<ShipmentTrackingRepository, 'list'> | undefined },
+  deps: ShipOrderDeps & { tenantLookup: Pick<TenantRepository, 'findById'>; tracking: Pick<ShipmentTrackingRepository, 'listInStoredOrder'> | undefined },
 ): Promise<Result<{ order: OrderListItem }, AppError>> => {
   const parsed = shipOrderInputSchema.safeParse({ orderId: input.orderId, carrier: input.carrier, trackingNumber: input.trackingNumber });
   if (!parsed.success || parsed.data.trackingNumber !== input.trackingNumber) return err(validation('Invalid carrier shipment'));
   const tenant = await deps.tenantLookup.findById(tenantId);
   if (tenant === null) return err(notFound('Tenant was not found'));
-  const seenMoving = shipmentSeenMoving(await deps.tracking?.list(tenantId, input.orderId) ?? [], {
+  const seenMoving = shipmentSeenMoving(await deps.tracking?.listInStoredOrder(tenantId, input.orderId) ?? [], {
     provider: TRACKING_PROVIDER_BY_CARRIER[input.carrier], providerShipmentId: input.providerShipmentId,
   });
   return shipOrderForTenant(tenantId, { userId: 'shipment-tracking', tenantSlug: tenant.slug, tenantName: tenant.name }, {

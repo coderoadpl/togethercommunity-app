@@ -15,7 +15,7 @@ import { shipOrder, shipOrderFromCarrier, type ShipOrderDeps } from './order-ful
 export type FurgonetkaPurchaseDeps = Omit<FurgonetkaQuoteDeps, 'provider'> & {
   provider: FurgonetkaFulfilmentProvider; shipments: FurgonetkaShipmentRepository; ship: ShipOrderDeps;
   tenants: Pick<TenantRepository, 'findById'>;
-  tracking?: Pick<ShipmentTrackingRepository, 'record' | 'list'>;
+  tracking?: Pick<ShipmentTrackingRepository, 'record' | 'listInStoredOrder'>;
   ids: IdGenerator;
 };
 

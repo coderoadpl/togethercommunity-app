@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { err, internal, ok, orderListItemSchema, shipmentTrackingEventSchema, type Identity, type OrderListItem, type TenantSecret } from '#core/domain/index.js';
+import { err, internal, ok, orderListItemSchema, type Identity, type OrderListItem, type TenantSecret } from '#core/domain/index.js';
 import { FURGONETKA_CALLBACK_PATH, type FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaConnection, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
 import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, finishFurgonetkaOAuth, getFurgonetkaSettings, listFurgonetkaServices, startFurgonetkaOAuth, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
@@ -508,7 +508,7 @@ const withTrackingHistory = (h: Awaited<ReturnType<typeof setupPurchase>>): Furg
   const readings: ShipmentTrackingEventInput[] = [];
   return { ...h.purchase, tracking: {
     record: async (event) => { readings.push(event); return true; },
-    list: async () => readings.map((reading) => shipmentTrackingEventSchema.parse({ ...reading, id: reading.providerEventId, shipped: false, emailQueued: false })),
+    listInStoredOrder: async () => readings,
   } };
 };
 

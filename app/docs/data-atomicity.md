@@ -195,7 +195,16 @@ transaction's level.
   itself does not change, and append nothing for a refused one. A later
   reading of the same shipment therefore always finds it. Fulfilment is a
   separate write.
-  `ShipmentTrackingRepository.scheduleShipx` and
+- Tracking observation order: the observations that can decide the shipment
+  e-mail are numbered and committed under the `order_shipments` row lock, by
+  the two ShipX methods above and by `ShipmentTrackingRepository.record`. For
+  one shipment the `sequence` order is therefore the commit order, also when a
+  Furgonetka refresh that lost its lease stores its observation late.
+  `listInStoredOrder` reads that order, and the first dispatch-relevant
+  observation it returns can no longer change, so the
+  [e-mail rule](shop.md#automatic-dispatch) gives the same answer whenever the
+  history is read.
+- InPost tracking schedule: `ShipmentTrackingRepository.scheduleShipx` and
   `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
   one statement without a purchase event. Settlement requires the original
   due time so it cannot overwrite a newer webhook reschedule.

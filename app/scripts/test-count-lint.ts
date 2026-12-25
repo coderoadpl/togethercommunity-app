@@ -13,7 +13,7 @@ export const collectTestCountProblems = (files: ReadonlyMap<string, string>): st
     if (numericTestCountAllowlist.some((prefix) => rel.startsWith(prefix))) continue;
     if (numericTestCountPattern.test(text)) {
       problems.push(
-        `[count] ${rel} states a numeric test count; name the command that prints it instead (pnpm exec vitest list --filesOnly)`,
+        `[count] ${rel} states a number of test files; leave the number out, and for the current total name the command that lists them (pnpm exec vitest list --filesOnly)`,
       );
     }
   }

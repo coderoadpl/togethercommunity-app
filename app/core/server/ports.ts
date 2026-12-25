@@ -1283,11 +1283,22 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
+export interface ImportReachabilityState {
+  publishedProducts: Product[];
+  /** Empty when no product is published. */
+  modules: CourseModule[];
+}
+
 export interface ImportContentRepository {
+  /**
+   * Before a course, module or lesson is created or updated, `refusalFor` decides on the state read under locks that a
+   * publication waits for; a refusal writes nothing.
+   */
   commit(
     tenantId: string,
     mutation: ImportContentMutation,
-  ): Promise<'saved' | 'conflict' | 'slug_taken'>;
+    refusalFor: (state: ImportReachabilityState) => AppError | null,
+  ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 
 export interface ImportAuthUserState {

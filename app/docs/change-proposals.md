@@ -1842,6 +1842,11 @@ applied, and a proposal being decided stays `pending`. A deadlock that the
 database detects inside the transaction is answered the same way, busy, like a
 lock wait that ran out.
 
+A content import that creates or updates a course, module or lesson holds the
+lock that dry runs and approvals of the workspace queue on, in shared mode, for
+the transaction of that one record. It therefore waits for an open dry run or
+approval, and a dry run or an approval waits for it within the same bound.
+
 The owner notification that follows a stored proposal has its own, shorter
 bound (500 ms for each lock wait and statement, and 500 ms in all for the
 submission's wait, see [Owner view](#owner-view)); running out of it never

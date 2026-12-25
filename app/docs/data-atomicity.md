@@ -696,6 +696,29 @@ such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
 
+A content import (`ImportContentRepository.commit`) writes each record in its own
+`READ COMMITTED` transaction. Before it creates or updates a course, module or
+lesson, that transaction takes, in this order, the workspace's change proposal
+transaction lock in shared mode, so it never overlaps a proposal dry run or
+approval; the target's row with `FOR UPDATE`, when it exists; and every product
+row of the workspace with `FOR SHARE`, ordered by id. It then reads the
+published products and, when there is one, the modules again, and refuses the
+record with the import's `conflict` when the target is reachable through a
+published product or the module would attach to a course that is. A refusal
+writes nothing. Publishing a product updates its row, so it waits for an import
+that holds these locks, and an import that waited for a publication decides on
+the published product. The waits of the import have no bound of their own; an
+approval or dry run that waits longer than its bound for an import answers busy.
+
+These locks do not cover a product that is both created and published while the
+import holds them, nor a change to a module's courses or chapters, or to a
+course's modules, that makes the target reachable through an already published
+product after the import read the modules. Neither does the operator script
+`scripts/import.ts` take the shared lock; it can update several products in one
+transaction, so it and an import can deadlock, and PostgreSQL then aborts one of
+them. A record that needs no content write (`unchanged`) and a product record take
+none of these locks.
+
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent
 submissions while excluding edits, deactivation and deletion. Member erasure

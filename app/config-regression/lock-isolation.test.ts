@@ -71,6 +71,10 @@ describe('lock isolation audit', () => {
     ['a table lock without a space before a quoted name', '(tx) => tx.execute(sql`lock"examples"`)'],
     ['a table lock in a plain query', `(tx) => tx.query('lock examples')`],
     ['a row lock with a nested comment between its words', '(tx) => tx.execute(sql`select 1 from examples for /* the /* one */ row */ update`)'],
+    ['a table lock in a plain query in parentheses', `(tx) => tx.query(('lock examples'))`],
+    ['a table lock in a plain query with a type', `(tx) => tx.query('lock examples' as string)`],
+    ['a table lock in the text of a query object', `(tx) => tx.query({ text: 'lock examples' })`],
+    ['a table lock in the wrapped text of a query object', `(tx) => tx.query({ 'text': ('lock examples' as const) })`],
   ])('reports a transaction that takes %s without a level', (_lock, work) => {
     const source = (options: string) => `export const createExample = (db: Db) => ({ take: (id: string) => db.transaction(${work}${options}) });`;
     expect(audit(source('')).violations).toEqual([
@@ -112,6 +116,18 @@ describe('lock isolation audit', () => {
       const createChosenRepository = (db: Db, locked: boolean) => { ${body} };
       export const take = (db: Db, id: string, locked: boolean) => db.transaction((tx) => createChosenRepository(tx, locked).claim(id));
     `, { 'adapters/db/helpers.ts': LOCKING_HELPERS }).violations).toEqual([expect.stringContaining('takes a lock')]);
+  });
+
+  it.each([
+    ['a variable', `'lock examples'`],
+    ['a variable declared as const', `'lock examples' as const`],
+    ['a variable in parentheses', `('lock examples')`],
+    ['a variable checked against a type', `('lock examples' as const) satisfies string`],
+  ])('reports a table lock whose statement is the initial value of %s', (_variable, statement) => {
+    expect(audit(`
+      const STATEMENT = ${statement};
+      export const take = (db: Db) => db.transaction((tx) => tx.query(STATEMENT));
+    `).violations).toEqual([expect.stringContaining('takes a lock')]);
   });
 
   it('follows a helper through a module that exports it again', () => {

@@ -814,37 +814,56 @@ session default, for example `ImpersonationSessionRepository.end` and `endLapsed
 another change of its row fails with a serialization error.
 
 `scripts/lock-isolation.ts`, run by `config-regression/lock-isolation.test.ts`
-as part of `pnpm run test`, fails when it finds a transaction in `adapters`,
-`apps/server/src` or `scripts` that takes a row, table or advisory lock without
-stating `READ COMMITTED`. It finds `.for(…)` and locks written as SQL, and
-follows helpers and repository methods by name through the imports between those
-directories. It asks for the level as well when the transaction runs work that
+as part of `pnpm run test`, reads the `.ts` files of `adapters`,
+`apps/server/src` and `scripts`, except those ending in `.test.ts`,
+`.fixture.ts` or `.d.ts`. It fails when it finds a transaction there that takes
+a row, table or advisory lock without stating `READ COMMITTED`. It finds
+`.for(…)` and locks written as SQL, within the limits below, and follows helpers
+and repository methods by name through the imports between those files. It asks for the level as well when the transaction runs work that
 is not written in place, or calls a function of the caller with the transaction
 or a savepoint of it. It accepts a level that is a literal `isolationLevel`
 after every spread, computed or repeated member, written in place or in a
 `const` declared `as const` without a type annotation. Exceptions are named in
 the script with their reason, and one that is no longer needed fails the test.
+An exception covers every transaction of the method it names.
 
 The check reads names in the source and proves nothing about a run. Among the
 locks it does not see are:
 
 - a lock that only an `INSERT`, `UPDATE` or `DELETE` takes;
 - a lock inside a database function or trigger, and SQL whose lock words come
-  from an interpolated value or from joined strings;
-- a `LOCK` with neither `TABLE` nor a lock mode, unless its text is in a tagged
-  template, is the initial value of a variable, or is passed directly to
-  `execute`, `query` or `raw`;
+  from an interpolated value or from joined strings, or have a comment between
+  them that is nested more than one level deep;
+- a `LOCK` with neither `TABLE` nor a lock mode, except in the form described
+  below;
+- a lock in a function or SQL text that is assigned to a variable after its
+  declaration and outside the transaction;
 - a lock taken by a caller's function that is passed on as an argument, called
   by a helper that was given the transaction, or assigned to a variable after
   its declaration;
-- a lock taken through a class, a default or dynamic import, or code outside
-  the three directories, such as `core`;
+- a lock taken through a class, `this`, a default or dynamic import, or code
+  outside the files named above, such as `core`;
 - any lock in a transaction that is not opened by a direct `.transaction()`
   call, for example with a raw `BEGIN`.
 
-It also does not look for a later write to an options constant, for example
-through `Object.assign` or another name with a writable type. In the other
-direction, a message that contains words such as `for update` counts as a lock.
+A `LOCK` with neither `TABLE` nor a lock mode, such as `LOCK examples`, reads
+like an ordinary message. It counts only when it is a whole statement, at the
+start of a text or after a semicolon, and that text is written in one of these
+places, also in parentheses or with `as` or `satisfies`:
+
+- in a tagged template;
+- as the initial value of a variable;
+- as the `text` member of an object;
+- as an argument of a method named `execute`, `query` or `raw`.
+
+Anywhere else it is not seen, for example in a branch of a conditional
+expression, another member of an object, an element of an array, or a string
+that a function returns. A name with a `UESCAPE` clause is not seen either.
+
+The check also does not look for a later write to an options constant, for
+example through `Object.assign` or another name with a writable type. In the
+other direction, a message that contains words such as `for update` counts as a
+lock, and so does a message such as `Lock timeout` in one of the four places.
 
 `StockRepository.reserve`, `TenantDocumentRepository.saveDraft`,
 `MarketingSnsInboxRepository.record`, `PurchaseRepository.createMemberGrant` and

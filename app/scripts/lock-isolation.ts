@@ -50,19 +50,25 @@ const INTERPOLATIONS = ['interpolated', ' interpolated '];
 const takesSqlLock = (text: string, locks: readonly RegExp[]): boolean =>
   [text, text.replace(SQL_COMMENT, ' ')].some((sql) => locks.some((lock) => lock.test(sql)));
 
+const memberName = (member: ts.ObjectLiteralElementLike): string | undefined =>
+  member.name !== undefined && (ts.isIdentifier(member.name) || ts.isStringLiteralLike(member.name)) ? member.name.text : undefined;
+
+type Wrapper = ts.AsExpression | ts.ParenthesizedExpression | ts.SatisfiesExpression | ts.NonNullExpression;
+
+const isWrapper = (node: ts.Node): node is Wrapper =>
+  ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node);
+
+const unwrap = (node: ts.Expression): ts.Expression => isWrapper(node) ? unwrap(node.expression) : node;
+
 const isWrittenAsStatement = ({ parent }: ts.Node): boolean =>
-  ts.isTaggedTemplateExpression(parent) || ts.isVariableDeclaration(parent)
+  isWrapper(parent) ? isWrittenAsStatement(parent) : ts.isTaggedTemplateExpression(parent) || ts.isVariableDeclaration(parent)
+  || (ts.isPropertyAssignment(parent) && memberName(parent) === 'text')
   || (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression) && SQL_RUNNERS.has(parent.expression.name.text));
 
 const sqlLocksIn = (node: ts.Node): readonly RegExp[] => isWrittenAsStatement(node) ? [...SQL_LOCKS, BARE_TABLE_LOCK] : SQL_LOCKS;
 
 const isFunction = (node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.MethodDeclaration =>
   ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node);
-
-const unwrap = (node: ts.Expression): ts.Expression =>
-  ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)
-    ? unwrap(node.expression)
-    : node;
 
 const isTransactionCall = (node: ts.Node): node is ts.CallExpression & { expression: ts.PropertyAccessExpression } =>
   ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'transaction';
@@ -137,9 +143,6 @@ const returnedExpressions = (declaration: ts.Node): ts.Expression[] => {
   visit(declaration.body);
   return returned;
 };
-
-const memberName = (member: ts.ObjectLiteralElementLike): string | undefined =>
-  member.name !== undefined && (ts.isIdentifier(member.name) || ts.isStringLiteralLike(member.name)) ? member.name.text : undefined;
 
 const decidingMember = (object: ts.ObjectLiteralExpression, name: string): ts.ObjectLiteralElementLike | undefined =>
   object.properties.findLast((member) => memberName(member) === undefined || memberName(member) === name);

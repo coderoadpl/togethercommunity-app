@@ -1,5 +1,6 @@
 import type { PriceInterval } from './commerce.js';
-import type { StorefrontCataloguePrice, StorefrontStockState } from './storefront-catalogue.js';
+import type { StorefrontCataloguePrice } from './storefront-catalogue.js';
+import type { StorefrontStockState } from './storefront-live-offer.js';
 import { storefrontProductPath } from './surface-path.js';
 
 export interface StorefrontAddress {

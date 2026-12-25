@@ -1583,6 +1583,107 @@ const assignSurfaceHosts = async (browser: Browser, tenantBaseUrl: string): Prom
   await context.close();
 };
 
+const adjustStock = async (studioPage: Page, change: { productId: string; delta: number; reason: string }): Promise<void> => {
+  const adjusted = await fetchInPage(studioPage, API_ROUTES.productStockAdjust.path, change);
+  assert(adjusted.status === 200, `the stock change was refused (HTTP ${adjusted.status}): ${adjusted.body}`);
+};
+
+const runStorefrontLiveStock = async (browser: Browser, input: { port: number; connectUrl: string; studioPage: Page }): Promise<void> => {
+  const { port, connectUrl, studioPage } = input;
+  const [{ id: productId, slug, onHand }] = VARIANT_PRODUCTS;
+  const host = `${SURFACE_HOSTS.storefront}:${port}`;
+  const path = `/p/${slug}`;
+  const held = await requestWithHost(connectUrl, path, host);
+  const etag = held.headers.etag ?? '';
+  const whileHeld = () => requestWithHost(connectUrl, path, host, { headers: { 'if-none-match': etag } });
+  assert((await whileHeld()).status === 304, 'the unchanged product page was not confirmed by its entity tag');
+
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const checkoutRequests: string[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('request', (request) => { if (new URL(request.url()).hostname === SURFACE_HOSTS.checkout) checkoutRequests.push(request.url()); });
+  await page.goto(`${STOREFRONT_ORIGIN}${path}`, { waitUntil: 'networkidle' });
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: '1' });
+
+  await adjustStock(studioPage, { productId, delta: -onHand, reason: 'damaged' });
+  const soldOut = page.getByTestId('storefront-product-sold-out');
+  assert(!await soldOut.isVisible(), 'the open product page changed before it read the stock again');
+  await page.getByRole('button', { name: 'Buy now' }).click();
+  await soldOut.waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForLoadState('networkidle');
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: null });
+  assert(checkoutRequests.length === 0, `a sold-out product was handed to ${checkoutRequests.join(', ')}`);
+
+  const changed = await whileHeld();
+  assert(changed.status === 200 && changed.body.includes('data-testid="storefront-product-sold-out"'), `the server confirmed the page from before the stock change (HTTP ${changed.status})`);
+  const reloaded = await page.reload({ waitUntil: 'networkidle' });
+  assert((await reloaded?.text())?.includes('data-testid="storefront-product-sold-out"') === true, 'the reloaded product page did not come sold out from the server');
+  await assertShownVariant(page, { slug, label: 'A3', price: 'PLN 49', quantity: null });
+
+  await adjustStock(studioPage, { productId, delta: onHand, reason: 'returned' });
+  assert(problems.length === 0, `the product page reported: ${problems.join('; ')}`);
+  await context.close();
+  console.log('custom-domain-e2e: a stock change blocks the handoff of an open product page and shows after a reload OK');
+};
+
+const runStorefrontCartLiveStock = async (browser: Browser, input: { port: number; studioPage: Page }): Promise<void> => {
+  const { port, studioPage } = input;
+  const [soldOutLater, other] = VARIANT_PRODUCTS;
+  const context = await browser.newContext();
+  await restrictBrowserToLocalRequests(context);
+  await serveStorefrontOverHttps(context, port);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  const requested: URL[] = [];
+  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('request', (request) => { requested.push(new URL(request.url())); });
+  const checkout = page.getByTestId('storefront-cart-checkout');
+  const blocked = page.getByTestId('storefront-cart-blocked');
+  const openCart = async (query = '') => {
+    await page.goto(`${STOREFRONT_ORIGIN}/cart${query}`, { waitUntil: 'networkidle' });
+    await page.getByTestId('storefront-cart').waitFor({ state: 'visible', timeout: 20000 });
+  };
+  await openCart();
+  await page.evaluate(([key, stored]) => localStorage.setItem(key, stored), [
+    STOREFRONT_CART_STORAGE_KEY,
+    storedStorefrontCart([soldOutLater, other].map(({ id }) => ({ productId: id, quantity: 1 }))),
+  ] as const);
+
+  requested.length = 0;
+  await openCart();
+  await checkout.waitFor({ state: 'visible', timeout: 20000 });
+  const sections = requested.filter(({ pathname, search }) => pathname === '/cart' && search !== '');
+  const offers = requested.filter(({ pathname }) => pathname === '/api/public/offer');
+  assert(sections.length === 1 && offers.length === 2, `an unchanged cart of two products asked for ${String(sections.length)} sections and ${String(offers.length)} offers`);
+
+  await adjustStock(studioPage, { productId: soldOutLater.id, delta: -soldOutLater.onHand, reason: 'damaged' });
+  assert(await checkout.isVisible(), 'the open cart changed before it read the stock again');
+  await checkout.click();
+  await blocked.waitFor({ state: 'visible', timeout: 20000 });
+  await page.waitForLoadState('networkidle');
+  assert(await checkout.count() === 0, 'a cart with a product that sold out still links to the checkout');
+  assert(!requested.some(({ hostname }) => hostname === SURFACE_HOSTS.checkout), 'a cart with a product that sold out was handed to the checkout');
+
+  await openCart(`?status=sold_out&product=${soldOutLater.id}`);
+  const told = await page.getByTestId('storefront-cart-notice').innerText();
+  assert(told === `Not enough of “${soldOutLater.title}” is left for this order. The cart now shows the current stock.`, `the return after a stock refusal says: ${told}`);
+  assert(page.url() === `${STOREFRONT_ORIGIN}/cart`, `the return after a stock refusal left the address ${page.url()}`);
+  assert(await page.getByTestId('storefront-cart-line').count() === 2, 'the return after a stock refusal changed the cart');
+
+  await adjustStock(studioPage, { productId: soldOutLater.id, delta: soldOutLater.onHand, reason: 'returned' });
+  await openCart();
+  await checkout.waitFor({ state: 'visible', timeout: 20000 });
+  assert(problems.length === 0, `the cart reported: ${problems.join('; ')}`);
+  await context.close();
+  console.log('custom-domain-e2e: a stock change blocks the handoff of an open cart and a stock refusal names the product in the kept cart OK');
+};
+
 const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; databaseUrl: string; tenantBaseUrl: string }): Promise<void> => {
   await writeSurfaceDomains(input.databaseUrl, SURFACE_HOSTS, true);
   const studioBaseUrl = `http://${SURFACE_HOSTS.studio}:${input.port}`;
@@ -1624,6 +1725,8 @@ const runSurfaceHostClasses = async (input: { connectUrl: string; port: number; 
     console.log('custom-domain-e2e: the Storefront host serves the shop shell, its stylesheet and its not-found page without scripts or cookies OK');
     await writeVariantProducts(input.databaseUrl, true);
     for (const javaScriptEnabled of [true, false]) await runStorefrontVariantChoice(browser, { port: input.port, javaScriptEnabled });
+    await runStorefrontLiveStock(browser, { port: input.port, connectUrl: input.connectUrl, studioPage: page });
+    await runStorefrontCartLiveStock(browser, { port: input.port, studioPage: page });
     await runStorefrontCart(browser, input.port);
     await writeVariantProducts(input.databaseUrl, false);
 

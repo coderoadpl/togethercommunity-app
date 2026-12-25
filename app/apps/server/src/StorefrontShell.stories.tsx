@@ -86,6 +86,7 @@ const autumnPrint: StorefrontProduct = {
   variants: printVariants.map((variant) => ({ ...variant, current: variant.slug === 'autumn-print' })),
   stock: 'available',
   maxQuantity: 10,
+  singlePiece: false,
   cartable: true,
 };
 
@@ -106,8 +107,8 @@ const cartPage = (cart: StorefrontCart): StorefrontPage => ({ kind: 'cart', cart
 const emptyCart = cartPage({ items: [], handoff: null });
 
 const cartItems: StorefrontCartItem[] = [
-  { productId: 'autumn-print', slug: 'autumn-print', title: 'Autumn print, signed and numbered', quantity: 2, state: 'ready', unitPrice: { amountCents: 25000, currency: 'PLN' }, maxQuantity: 10 },
-  { productId: 'watercolour-basics', slug: 'watercolour-basics', title: 'Watercolour basics', quantity: 1, state: 'ready', unitPrice: { amountCents: 19900, currency: 'PLN' }, maxQuantity: 1 },
+  { productId: 'autumn-print', slug: 'autumn-print', title: 'Autumn print, signed and numbered', quantity: 2, offerTerms: '', state: 'ready', unitPrice: { amountCents: 25000, currency: 'PLN' }, maxQuantity: 10 },
+  { productId: 'watercolour-basics', slug: 'watercolour-basics', title: 'Watercolour basics', quantity: 1, offerTerms: '', state: 'ready', unitPrice: { amountCents: 19900, currency: 'PLN' }, maxQuantity: 1 },
 ];
 
 const filledCart = cartPage({
@@ -118,9 +119,9 @@ const filledCart = cartPage({
 const blockedCart = cartPage({
   items: [
     ...cartItems,
-    { productId: 'linen-sketchbook', slug: 'linen-sketchbook', title: 'Linen sketchbook', quantity: 4, state: 'above_maximum', unitPrice: { amountCents: 4900, currency: 'PLN' }, maxQuantity: 2 },
-    { productId: 'autumn-print-framed', slug: 'autumn-print-framed', title: 'Autumn print, framed', quantity: 1, state: 'sold_out' },
-    { productId: 'retired-print', quantity: 1, state: 'missing' },
+    { productId: 'linen-sketchbook', slug: 'linen-sketchbook', title: 'Linen sketchbook', quantity: 4, offerTerms: '', state: 'above_maximum', unitPrice: { amountCents: 4900, currency: 'PLN' }, maxQuantity: 2 },
+    { productId: 'autumn-print-framed', slug: 'autumn-print-framed', title: 'Autumn print, framed', quantity: 1, offerTerms: '', state: 'sold_out' },
+    { productId: 'retired-print', quantity: 1, offerTerms: '', state: 'missing' },
   ],
   handoff: { kind: 'blocked', reason: 'lines' },
 });

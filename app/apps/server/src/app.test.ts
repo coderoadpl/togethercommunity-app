@@ -215,8 +215,8 @@ import type { StorefrontSetting } from '#core/domain/storefront-setting.js';
 import { surfacePathOwner, type BuiltinStorefrontSwitch } from '#core/domain/surface-path.js';
 import { EMAIL_CHANGE_CONFIRM_PATH, HOSTED_CART_PATH } from '#core/domain/index.js';
 import { CHECKOUT_RETURN_PARAM, checkoutReturnLink, resolveHostedCheckoutReturnUrl } from '#core/domain/checkout-return.js';
-import { readStoredStorefrontCart, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY, storedStorefrontCart } from '#core/domain/storefront-cart-lines.js';
-import { formatDirectSalesLinkMoney } from './direct-sales-link-page.js';
+import { readStoredStorefrontCart, storedStorefrontCart, storefrontCartStockReturn, STOREFRONT_CART_HANDOFF_STORAGE_KEY, STOREFRONT_CART_STORAGE_KEY } from '#core/domain/storefront-cart-lines.js';
+import { formatDirectSalesLinkMoney } from './direct-sales-link-money.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
 import { storefrontDocumentRenderer } from './storefront-documents.js';
@@ -17497,7 +17497,8 @@ describe('surface document guard', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
       expect(response.headers.get('set-cookie')).toBeNull();
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('private, max-age=30');
+      expect(response.headers.get('vary')).toBe('Host, x-tenant');
       expect(response.headers.get('content-security-policy')).toBe([
         "default-src 'self'",
         `script-src 'self' ${nonce}`,
@@ -17610,7 +17611,8 @@ describe('surface document guard', () => {
       const html = await response.text();
 
       expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('private, max-age=30');
+      expect(response.headers.get('vary')).toBe('Host, x-tenant');
       expect(cardsOf(html)).toEqual([
         ['Title poster-small', 'from PLN\u00a049', 'Low stock'],
         ['Title poster-large', 'from PLN\u00a049', 'Available'],
@@ -18188,7 +18190,8 @@ describe('surface document guard', () => {
       const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
 
       expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('cache-control')).toBe('private, max-age=30');
+      expect(response.headers.get('vary')).toBe('Host, x-tenant');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
       expect(htmlScripts(html).map(({ attributes }) => attributes)).toEqual([{ type: 'application/ld+json', nonce }, { nonce }]);
@@ -18198,6 +18201,47 @@ describe('surface document guard', () => {
         const { origin } = new URL(value, storefrontOrigin);
         if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
       }
+    });
+
+    it.each(['/', '/p/poster'])('gives every request for the unchanged page %s its own nonce and lets no shared cache store the answer', async (path) => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const answers = [await get(app, hosts.shop, path), await get(app, hosts.shop, path)];
+      const nonces = answers.map((answer) => scriptNonce(parseCsp(answer)).slice("'nonce-".length, -1));
+      const pages = await Promise.all(answers.map((answer) => answer.text()));
+
+      expect(new Set(nonces).size).toBe(2);
+      expect(new Set(pages.map((html, index) => html.replaceAll(nonces[index] ?? '', ''))).size).toBe(1);
+      for (const [index, answer] of answers.entries()) {
+        const cacheDirectives = (answer.headers.get('cache-control') ?? '').split(',').map((directive) => directive.trim());
+
+        expect(answer.status).toBe(200);
+        expect(pages[index]).toContain(`nonce="${nonces[index] ?? ''}"`);
+        expect(cacheDirectives).toContain('private');
+        expect(cacheDirectives.filter((directive) => /^(?:public|s-maxage)\b/u.test(directive))).toEqual([]);
+        for (const name of ['surrogate-control', 'cdn-cache-control', 'vercel-cdn-cache-control']) expect(answer.headers.get(name), name).toBeNull();
+      }
+    });
+
+    it.each(['/', '/p/poster'])('confirms a held copy of %s without a new policy, only for the host it was served on', async (path) => {
+      const { app } = storefrontApp(storefrontModes[2][1], { ...productInput(), assignments: assigned.filter(({ role }) => role !== 'storefront') });
+      const dedicated = storefrontApp(storefrontModes[2][1], productInput()).app;
+      const conditional = (target: typeof app, host: string, etag: string, headers: Record<string, string> = {}) =>
+        target.request(`http://localhost${path}`, { headers: { host, 'if-none-match': etag, ...headers } });
+      const served = await get(dedicated, hosts.shop, path);
+      const etag = served.headers.get('etag') ?? '';
+      const confirmed = await conditional(dedicated, hosts.shop, etag);
+
+      expect(served.headers.get('content-security-policy')).not.toBeNull();
+      expect(etag).toContain(acme.id);
+      expect(confirmed.status).toBe(304);
+      expect(confirmed.headers.get('etag')).toBe(etag);
+      expect(confirmed.headers.get('cache-control')).toBe('private, max-age=30');
+      expect(confirmed.headers.get('vary')).toBe('Host, x-tenant');
+      expect(confirmed.headers.get('content-security-policy')).toBeNull();
+      expect((await conditional(app, hosts.main, etag)).status).toBe(200);
+      const throughHeader = await conditional(dedicated, 'localhost', etag, { 'x-tenant': acme.slug });
+      expect(throughHeader.status).not.toBe(304);
+      expect(await throughHeader.text()).not.toContain('Poster');
     });
 
     it('describes a product with the values the public offer answers for its slug, an unlisted one too', async () => {
@@ -18285,7 +18329,8 @@ describe('surface document guard', () => {
 
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(response.headers.get('vary')).toBe((await get(app, hosts.shop, '/p/poster')).headers.get('vary'));
+      expect(response.headers.get('vary')).toBeNull();
+      expect(response.headers.get('etag')).toBeNull();
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
       expect([...html.matchAll(/<script\b[^>]*>/giu)].map(([tag]) => tag)).toEqual([`<script nonce="${nonce.slice("'nonce-".length, -1)}">`]);
@@ -18385,7 +18430,9 @@ describe('surface document guard', () => {
       };
       const openCheckout = async (origin: string): Promise<string> => {
         const page = await open(`${origin}/cart`);
-        const handoff = new URL((await page.click('[data-cart-checkout][href]')).getAttribute('href') ?? '');
+        const link = await page.click('[data-cart-checkout][href]');
+        const handoff = new URL(link.getAttribute('href') ?? '');
+        await vi.waitFor(() => { expect(page.window.localStorage.getItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY)).toBe(link.dataset.cartHandoff); }, { timeout: 10_000 });
         page.leave();
         const body: unknown = await (await get(app, hosts.pay, API_PATHS.publicPaymentConfig)).json();
         const { checkoutReturnOrigins } = z.object({ data: publicPaymentConfigOutputSchema }).parse(body).data;
@@ -18772,6 +18819,31 @@ describe('surface document guard', () => {
         }
         page.leave();
       });
+    });
+
+    it.each(['shop', 'alias', 'platform'] as const)('returns a buyer refused for lack of stock to the cart kept on the %s host and names the product', async (kind) => {
+      const assignments = assigned.filter(({ role }) => kind === 'shop' || role !== 'storefront');
+      const buyer = await buyerBrowser(storefrontApp(storefrontModes[2][1], { ...productInput(), assignments }).app);
+      const workspaceOrigin = kind === 'shop' ? storefrontOrigin : memberOrigin;
+      const cartOrigin = kind === 'platform' ? `http://${hosts.platform}` : `https://${hosts[kind]}`;
+      const cart = storedStorefrontCart([{ productId: posterSmallId, quantity: 2 }]);
+      buyer.stored.set(cartOrigin, { [STOREFRONT_CART_STORAGE_KEY]: cart });
+
+      const cartPage = await buyer.open(`${cartOrigin}/cart`);
+      const link = await cartPage.click('[data-cart-checkout][href]');
+      const handoff = new URL(link.getAttribute('href') ?? '');
+      await vi.waitFor(() => { expect(cartPage.window.localStorage.getItem(STOREFRONT_CART_HANDOFF_STORAGE_KEY)).toBe(link.dataset.cartHandoff); }, { timeout: 10_000 });
+      cartPage.leave();
+      const returnUrl = resolveHostedCheckoutReturnUrl(handoff.searchParams.get(CHECKOUT_RETURN_PARAM), [workspaceOrigin]);
+      const refusal = storefrontCartStockReturn({ returnUrl, storefrontOrigin: workspaceOrigin, productId: posterSmallId });
+      const returned = await buyer.open(refusal ?? '');
+      await vi.waitFor(() => {
+        expect(returned.window.document.querySelector('[data-cart-notice]')?.textContent).toBe(storefrontCopyEn.cartStockRefusal.replace('{title}', 'Poster'));
+      }, { timeout: 10_000 });
+
+      expect(returned.window.location.href).toBe(`${cartOrigin}/cart`);
+      returned.leave();
+      expect(buyer.stored.get(cartOrigin)).toEqual({ [STOREFRONT_CART_STORAGE_KEY]: cart });
     });
 
     it('answers the cart without the built-in storefront or a known workspace as a deployment without it', async () => {

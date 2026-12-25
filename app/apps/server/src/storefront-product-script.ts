@@ -14,6 +14,7 @@ export const STOREFRONT_PRODUCT_SCRIPT = `
   };
 
   const show = async (address) => {
+    document.dispatchEvent(new Event('storefront-product-loading'));
     latestRequest += 1;
     const request = latestRequest;
     const page = await load(address).catch(() => null);
@@ -24,6 +25,7 @@ export const STOREFRONT_PRODUCT_SCRIPT = `
     current.replaceWith(document.adoptNode(next));
     document.title = page.querySelector('title').textContent;
     shownAddress = address;
+    document.dispatchEvent(new Event('storefront-product-shown'));
     return true;
   };
 
@@ -53,7 +55,8 @@ export const STOREFRONT_PRODUCT_SCRIPT = `
   addEventListener('popstate', () => {
     latestRequest += 1;
     const address = addressOf(location);
-    if (address !== shownAddress) show(address).catch(() => location.reload());
+    if (address === shownAddress) document.dispatchEvent(new Event('storefront-product-shown'));
+    else show(address).catch(() => location.reload());
   });
 })();
 `;

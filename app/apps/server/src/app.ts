@@ -148,7 +148,12 @@ export const buildApp = (deps: AppDeps) => {
     if (policy === null) return;
     const storefrontDocument = c.get('storefrontDocument');
     if (storefrontDocument !== undefined) {
-      const unchangedImage = storefrontDocument.document === 'image' && c.res.status === 304;
+      const unchanged = c.res.status === 304;
+      const unchangedImage = unchanged && storefrontDocument.document === 'image';
+      if (unchanged && !unchangedImage) {
+        c.res.headers.delete('content-security-policy');
+        return;
+      }
       c.res.headers.set('content-security-policy', unchangedImage || c.res.headers.get('content-type')?.startsWith('image/') === true
         ? STOREFRONT_IMAGE_POLICY
         : storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));

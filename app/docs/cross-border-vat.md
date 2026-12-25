@@ -42,7 +42,8 @@ sale to a non-EU or Polish place of supply does not count.
 | `delivery_country_missing` | a goods line without a shipping country |
 | `delivery_country_mismatch` | goods for an EU business shipped to a country other than the buyer's |
 | `destination_rate_missing` | destination taxation applies but no destination rate is maintained for the country and product rate |
-| `oss_registration_missing` | destination taxation applies, or a choice implied by an earlier registration may still bind, but the workspace has not recorded a Union OSS registration |
+| `oss_registration_missing` | destination taxation applies but the workspace has not recorded a Union OSS registration |
+| `oss_registration_ended` | the Union OSS registration is no longer recorded, the choice it implied may still bind, and nothing else causes destination taxation ([OSS threshold](#oss-threshold)) |
 | `seller_vat_exempt` | the workspace issues VAT-exempt invoices |
 | `location_evidence_incomplete` | a consumer service with only one item of location evidence |
 | `location_evidence_conflict` | the two items of location evidence name different countries |
@@ -277,10 +278,12 @@ not in the table because sales to Polish buyers are domestic.
   that counts toward the threshold and was stored with the registration and
   without the switch. When the registration is no longer recorded, a sale
   to a consumer in another member state dated within those two years goes to
-  manual handling (`oss_registration_missing`) instead of getting Polish VAT
-  below the threshold. This applies only while cross-border handling is on. Whether the
-  choice survives the end of the registration, and from when, **needs
-  accountant confirmation**.
+  manual handling (`oss_registration_ended`) instead of getting Polish VAT
+  below the threshold. When destination taxation also has another cause (the
+  threshold, the switch or virtual education), the reason stays
+  `oss_registration_missing`. This applies only while cross-border handling is
+  on. Whether the choice survives the end of the registration, and from when,
+  **needs accountant confirmation**.
 - **Place of dispatch.** Together stores no country of dispatch and assumes that
   all goods leave from Poland, the only case in which goods count toward the
   threshold from 2027 (art. 22a ust. 1 pkt 2 as amended).

@@ -69,6 +69,7 @@ const MANUAL_HANDLING_REASONS = [
   'delivery_country_mismatch',
   'destination_rate_missing',
   'oss_registration_missing',
+  'oss_registration_ended',
   'seller_vat_exempt',
   'location_evidence_incomplete',
   'location_evidence_conflict',
@@ -104,6 +105,7 @@ export interface LineDecisionInput {
   supplyKind: SupplyKind;
   productVat: InvoiceVatTreatment;
   destinationTaxation: boolean;
+  boundOnlyByEarlierRegistration: boolean;
   vatUeRegistered: boolean;
   ossRegistered: boolean;
 }
@@ -118,11 +120,14 @@ const domestic = (vat: InvoiceVatTreatment, procedure: 'WSTO_EE' | null = null):
 const taxedAtDestination = (supplyKind: SupplyKind, destinationTaxation: boolean): boolean =>
   supplyKind === 'virtual_education' || destinationTaxation;
 
+const missingRegistrationReason = (input: LineDecisionInput): ManualHandlingReasonCode =>
+  input.boundOnlyByEarlierRegistration && input.supplyKind !== 'virtual_education' ? 'oss_registration_ended' : 'oss_registration_missing';
+
 const consumerInEu = (input: LineDecisionInput): LineDecision => {
   const destination = taxedAtDestination(input.supplyKind, input.destinationTaxation);
   const belowRow: DecisionRow = input.invalidVatNumber ? 'B4' : input.supplyKind === 'goods' ? 'E3' : 'E1';
   if (!destination) return { ok: true, row: belowRow, treatment: domestic(input.productVat, 'WSTO_EE'), flags: [] };
-  if (!input.ossRegistered) return { ok: false, reason: 'oss_registration_missing', country: input.placeCountry };
+  if (!input.ossRegistered) return { ok: false, reason: missingRegistrationReason(input), country: input.placeCountry };
   const rate = destinationStandardRate(input.placeCountry);
   if (rate === null || input.productVat.kind !== 'rate' || input.productVat.percent !== 23) {
     return { ok: false, reason: 'destination_rate_missing', country: input.placeCountry };
@@ -407,9 +412,8 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
     || input.threshold.currentYearNetPlnCents + thresholdNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
   const chosenOrExceeded = thresholdSettled(input.settings, input.threshold) || thresholdExceeded;
   const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
-  const destinationTaxation = chosenOrExceeded
-    || impliedByRegistration
-    || destinationChoiceBinds(input.threshold.firstRegistrationChoiceSaleDate, input.taxPointDate);
+  const boundByEarlierRegistration = destinationChoiceBinds(input.threshold.firstRegistrationChoiceSaleDate, input.taxPointDate);
+  const destinationTaxation = chosenOrExceeded || impliedByRegistration || boundByEarlierRegistration;
   const manualReasons: ManualHandlingReason[] = [];
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
@@ -449,6 +453,7 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
       supplyKind: line.supplyKind,
       productVat: line.productVat,
       destinationTaxation,
+      boundOnlyByEarlierRegistration: boundByEarlierRegistration && !chosenOrExceeded,
       vatUeRegistered: input.settings.vatUeRegistered,
       ossRegistered: input.settings.ossRegistered,
     });

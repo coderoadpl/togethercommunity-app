@@ -43,6 +43,7 @@ export const crossBorderPl: CrossBorderMessages = {
     delivery_country_mismatch: 'Kraj dostawy nie zgadza się z krajem numeru VAT kupującego.',
     destination_rate_missing: 'Brak stawki VAT kraju kupującego dla tego rodzaju produktu i kraju.',
     oss_registration_missing: 'Obowiązuje VAT kraju kupującego, ale przestrzeń nie jest zarejestrowana w procedurze unijnej OSS.',
+    oss_registration_ended: 'Rejestracja w procedurze unijnej OSS zakończyła się, ale wynikający z niej wybór może nadal obowiązywać przez dwa lata od pierwszej objętej nim sprzedaży, dlatego ta sprzedaż wymaga ręcznej obsługi VAT.',
     seller_vat_exempt: 'Sprzedawca jest zwolniony z VAT; rozliczenie transgraniczne nie jest ustalane automatycznie.',
     location_evidence_incomplete: 'Jest tylko jeden dowód miejsca zamieszkania.',
     location_evidence_conflict: 'Kraj adresu rozliczeniowego i kraj karty płatniczej się różnią.',

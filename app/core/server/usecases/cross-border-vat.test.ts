@@ -20,6 +20,7 @@ import {
   getOssThresholdCounter,
   needsVatDecision,
   previewOrderVat,
+  storedDecisionGate,
   type CrossBorderOrder,
 } from './cross-border-vat.js';
 
@@ -377,7 +378,7 @@ describe('decideStoredOrderVat', () => {
 
     expect(await h.run(before, enabled)).toMatchObject({ ok: true, value: { status: 'decided', destinationTaxation: false, lines: [{ row: 'E1' }] } });
     expect(await h.run(after, unregistered)).toMatchObject({ ok: true, value: { status: 'decided', settings: enabled, destinationTaxation: true, lines: [{ row: 'E2' }] } });
-    expect(await h.run(afterUnregistered, enabled)).toMatchObject({ ok: true, value: { status: 'manual', settings: unregistered, manualReasons: [{ reason: 'oss_registration_missing' }] } });
+    expect(await h.run(afterUnregistered, enabled)).toMatchObject({ ok: true, value: { status: 'manual', settings: unregistered, manualReasons: [{ reason: 'oss_registration_ended' }] } });
   });
 
   it('keeps a pending 2027 sale recorded without the registration under Polish VAT when no sale was covered before it', async () => {
@@ -405,8 +406,26 @@ describe('decideStoredOrderVat', () => {
     await h.run(paidAt('covered', '2027-02-10T10:00:00.000Z'), enabled);
 
     expect(await h.run(paidAt('earlier', '2027-02-09T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
-    expect(await h.run(paidAt('bound', '2029-02-09T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [{ reason: 'oss_registration_missing', country: 'DE' }] } });
+    expect(await h.run(paidAt('bound', '2029-02-09T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [{ reason: 'oss_registration_ended', country: 'DE' }] } });
     expect(await h.run(paidAt('free', '2029-02-10T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
+  });
+
+  it('explains to staff whether the registration ended or was never recorded', async () => {
+    const h = harness();
+    const unregistered = { ...enabled, ossRegistered: false };
+    const refusal = async (sale: CrossBorderOrder, settings: CrossBorderVatSettings) => {
+      const decision = await h.run(sale, settings);
+      if (!decision.ok) return decision;
+      return storedDecisionGate(decision.value, sale);
+    };
+    await h.run(paidAt('covered', '2027-02-10T10:00:00.000Z'), enabled);
+
+    expect(await refusal(paidAt('ended', '2027-03-01T10:00:00.000Z'), unregistered)).toMatchObject({
+      ok: false, error: { message: expect.stringContaining('the Union OSS registration has ended, but the choice it implied may still bind') },
+    });
+    expect(await refusal(paidAt('missing', '2027-03-02T10:00:00.000Z'), { ...unregistered, destinationTaxationChosen: true })).toMatchObject({
+      ok: false, error: { message: expect.stringContaining('destination taxation applies but the workspace is not registered for the Union OSS scheme') },
+    });
   });
 
   it('counts neither 2026 sales, sales outside the threshold nor explicitly chosen sales as covered by the registration', async () => {

@@ -30,6 +30,7 @@ const base: LineDecisionInput = {
   supplyKind: 'electronic_service',
   productVat: standard,
   destinationTaxation: false,
+  boundOnlyByEarlierRegistration: false,
   vatUeRegistered: true,
   ossRegistered: true,
 };
@@ -430,9 +431,21 @@ describe('Union OSS registration as the destination choice from 2027', () => {
       settings: { ...settings, ossRegistered: false }, taxPointDate, threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01' }),
     });
     expect(ended('2026-12-31')).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
-    expect(ended('2027-01-01')).toMatchObject({ status: 'manual', destinationTaxation: true, manualReasons: [{ reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' }], legalBasis: [] });
-    expect(ended('2028-12-31')).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_missing' }] });
+    expect(ended('2027-01-01')).toMatchObject({ status: 'manual', destinationTaxation: true, manualReasons: [{ reason: 'oss_registration_ended', lineIndex: 0, country: 'DE' }], legalBasis: [] });
+    expect(ended('2028-12-31')).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_ended' }] });
     expect(ended('2029-01-01')).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
+  });
+
+  it.each([
+    ['the choice is explicit', { settings: { ...settings, ossRegistered: false, destinationTaxationChosen: true } }],
+    ['this sale crosses the threshold', { threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01', currentYearNetPlnCents: 4_190_001 }) }],
+    ['the previous year exceeded the threshold', { threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01', previousYearExceeded: true }) }],
+    ['the sale is virtual education', { lines: [{ ...service, supplyKind: 'virtual_education' }] }],
+  ] as const)('reports a missing rather than an ended registration when %s', (_label, facts) => {
+    const result = order({
+      settings: { ...settings, ossRegistered: false }, taxPointDate: '2027-06-01', threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01' }), ...facts,
+    });
+    expect(result).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' }] });
   });
 
   it('cites the provision that holds the choice for goods', () => {

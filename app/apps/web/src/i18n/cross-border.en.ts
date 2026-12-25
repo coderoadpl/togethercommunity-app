@@ -41,6 +41,7 @@ export const crossBorderEn = {
     delivery_country_mismatch: 'The delivery country does not match the buyer\'s VAT id country.',
     destination_rate_missing: 'No destination VAT rate is maintained for this product type and country.',
     oss_registration_missing: 'Destination VAT applies but the workspace is not registered for the Union OSS scheme.',
+    oss_registration_ended: 'The Union OSS registration has ended, but the choice it implied may still bind for two years from the first sale it covered, so this sale needs manual VAT handling.',
     seller_vat_exempt: 'The seller is VAT-exempt; cross-border treatment is not decided automatically.',
     location_evidence_incomplete: 'Only one piece of location evidence is available.',
     location_evidence_conflict: 'The billing country and the payment card country differ.',

@@ -7,9 +7,12 @@ import type { OrderListItem } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { crossBorderEn } from '../../../i18n/cross-border.en.js';
+import { crossBorderPl } from '../../../i18n/cross-border.pl.js';
+import { LanguageProvider } from '../../../i18n/index.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { server } from '../../../test/server.js';
+import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { OrderDetailPage } from './OrderDetailPage.js';
 import { OrderVatDecisionSummary } from './OrderVatDecision.js';
@@ -59,6 +62,20 @@ describe('order VAT decision summary', () => {
     expect(screen.getByTestId('vat-manual-location_evidence_conflict')).toHaveTextContent(copy.manualReasons.location_evidence_conflict);
     expect(screen.getByTestId('vat-manual-destination_rate_missing')).toHaveTextContent(`${copy.manualReasons.destination_rate_missing} · ${copy.manualLine(2)} · FR`);
     expect(screen.getByText(`${copy.evidenceKinds.payment_card} AT`, { exact: false })).toBeVisible();
+  });
+
+  it.each([
+    ['en', crossBorderEn],
+    ['pl', crossBorderPl],
+  ] as const)('tells an ended OSS registration apart from a missing one in %s', async (language, texts) => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...manual, manualReasons: [
+      { reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' },
+      { reason: 'oss_registration_ended', lineIndex: 1, country: 'FR' },
+    ] } })));
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><OrderVatDecisionSummary orderId="order-1" /></LanguageProvider>);
+    expect(await screen.findByTestId('vat-manual-oss_registration_missing')).toHaveTextContent(`${texts.manualReasons.oss_registration_missing} · ${texts.manualLine(1)} · DE`);
+    expect(screen.getByTestId('vat-manual-oss_registration_ended')).toHaveTextContent(`${texts.manualReasons.oss_registration_ended} · ${texts.manualLine(2)} · FR`);
   });
 
   it('shows why a pending decision is still waiting', async () => {

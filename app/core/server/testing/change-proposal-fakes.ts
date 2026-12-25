@@ -377,6 +377,21 @@ const catalogRepositoriesOver = (
         }
         return ok({ ...found });
       },
+      publish: async (tenantId, id, decide) => {
+        const found = product(tenantId, id);
+        if (found === null) return null;
+        const decided = decide({
+          product: { ...found },
+          activePrices: state.prices.filter((price) => price.tenantId === tenantId && price.productId === id && price.active),
+          readyDownloads: state.downloadAssets.filter((asset) => asset.tenantId === tenantId && asset.productId === id && asset.status === 'ready'),
+          spaces: [],
+        });
+        if (!decided.ok) return decided;
+        if (decided.value === 'keep') return ok({ product: { ...found }, changed: false });
+        found.published = true;
+        if (!state.everPublished.includes(id)) state.everPublished.push(id);
+        return ok({ product: { ...found }, changed: true });
+      },
       setPublished: async (tenantId, id, published) => {
         const found = product(tenantId, id);
         if (found === null) return;

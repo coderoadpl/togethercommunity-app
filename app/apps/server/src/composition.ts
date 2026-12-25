@@ -471,6 +471,7 @@ import type {
   PurchaseRepository,
   ProductBatchReader,
   ProductMetadataRepository,
+  ProductPublicationRepository,
   ProductGrantRepository,
   ProductPriceRepository,
   ProductPriceHistoryRepository,
@@ -650,7 +651,7 @@ export interface AppDeps extends SignInClientDeps {
     | 'flushAuthEmails'
   >;
   authPort: AuthPort;
-  products: ProductRepository & ProductBatchReader & ProductMetadataRepository;
+  products: ProductRepository & ProductBatchReader & ProductMetadataRepository & ProductPublicationRepository;
   productDrafts: ProductDraftRepository;
   courses: CourseRepository & CourseArchiveRepository;
   modules: CourseModuleRepository;

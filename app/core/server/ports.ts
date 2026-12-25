@@ -363,6 +363,22 @@ export interface ProductMetadataRepository {
   ): Promise<Result<Product, AppError> | null>;
 }
 
+export interface ProductPublicationState {
+  product: Product;
+  activePrices: ProductPrice[];
+  readyDownloads: ProductDownloadAsset[];
+  spaces: Space[];
+}
+
+export interface ProductPublicationRepository {
+  /** Locks the product, then its active prices, then the spaces that deliver it, and writes only when `decide` answers `publish`. */
+  publish(
+    tenantId: string,
+    id: string,
+    decide: (current: ProductPublicationState) => Result<'publish' | 'keep', AppError>,
+  ): Promise<Result<{ product: Product; changed: boolean }, AppError> | null>;
+}
+
 export interface CourseRepository {
   list(tenantId: string): Promise<Course[]>;
   findById(tenantId: string, id: string): Promise<Course | null>;
@@ -4487,7 +4503,7 @@ export interface CouponProposalRepository {
 }
 
 export interface ChangeProposalRepositories {
-  products: ProductRepository & ProductMetadataRepository & ProductBatchReader;
+  products: ProductRepository & ProductMetadataRepository & ProductPublicationRepository & ProductBatchReader;
   prices: ProductPriceRepository;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;

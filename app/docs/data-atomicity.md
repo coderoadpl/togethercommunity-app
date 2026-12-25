@@ -677,6 +677,7 @@ These transactions set `READ COMMITTED` themselves:
   `shipAnyway` methods of `OrderStaffRefundRepository`;
 - invoices: `InvoiceRepository.withInvoiceOrderLock` and
   `KsefNumberRepository.allocate`;
+- catalogue: `ProductPublicationRepository.publish`;
 - accounts: `ImpersonationSessionRepository.open`,
   `AccountEmailChangeRepository.apply`, `MemberCreationTransaction.run`,
   `MemberEmailReassignmentTransaction.run`, and the account checks of a
@@ -770,6 +771,42 @@ by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
 such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
+
+Publishing a product (`ProductPublicationRepository.publish`) is one
+transaction at an explicit `READ COMMITTED`. It locks the product with
+`FOR NO KEY UPDATE`, then its active prices and then the unarchived
+product-only spaces that name it, both ordered by id with `FOR SHARE`, reads
+its ready files, and decides from those rows whether the product has a delivery
+mechanism and the price it needs. A refusal writes nothing. These changes meet
+the same locks, so a publication that finds one of them uncommitted waits for it
+and decides on its result, and one that starts while a publication is open waits
+for that publication:
+
+- on the product row: an access list save, and the deletion of a file by staff
+  or by a key;
+- on the price row: a deactivation, which does not lock the product;
+- on the space row: archiving or deleting a space, opening it to all members or
+  taking the product off its list, none of which locks the product.
+
+These windows stay open:
+
+- each of those changes is accepted once the publication has committed, and an
+  import can replace the access list of a published product, so a published
+  product can end up without an active price or a delivery mechanism;
+- a price or space added or activated in a transaction that is still open is
+  not waited for, so a publication that needs it is refused;
+- the check counts access list entries and does not lock or read the courses
+  they name, so a course can be archived meanwhile;
+- the content version bump runs after the commit;
+- `ProductRepository.setPublished` writes the flag without this check. The only
+  use case that calls it unpublishes;
+- seeds write published products directly;
+- a change proposal that deactivates a price locks the price and not the
+  product. A publication in the same group as such a change locks its product
+  after that price, the reverse of the order above; the approval's lock timeout
+  bounds that wait;
+- inside a change proposal approval the publication runs at the level of that
+  transaction, which sets none itself.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

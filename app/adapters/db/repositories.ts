@@ -156,6 +156,7 @@ import type {
   PurchaseRepository,
   ProductGrantRepository,
   ProductMetadataRepository,
+  ProductPublicationRepository,
   PaymentEventClaim,
   ProcessedPaymentEventRepository,
   ProductRepository,
@@ -430,7 +431,7 @@ const parseSecret = (row: typeof tenantSecrets.$inferSelect): TenantSecret =>
 
 export const createProductRepository = (
   db: Db,
-): ProductRepository & ProductBatchReader & ProductMetadataRepository => ({
+): ProductRepository & ProductBatchReader & ProductMetadataRepository & ProductPublicationRepository => ({
   listByTenant: async (tenantId) =>
     (await db.select().from(products).where(eq(products.tenantId, tenantId)).orderBy(asc(products.createdAt), asc(products.id))).map(
       parseProduct,
@@ -556,6 +557,39 @@ export const createProductRepository = (
       const row = rows[0];
       return row ? ok(parseProduct(row)) : null;
     }), 'busy' as const),
+  publish: async (tenantId, id, decide) =>
+    db.transaction(async (tx) => {
+      const product = await lockProduct(tx, tenantId, id);
+      if (product === null) return null;
+      const activePrices = await tx.select().from(productPrices)
+        .where(and(
+          eq(productPrices.tenantId, tenantId),
+          eq(productPrices.productId, id),
+          eq(productPrices.active, true),
+          eq(productPrices.imported, false),
+        ))
+        .orderBy(asc(productPrices.id)).for('share');
+      const readyDownloads = await createProductDownloadAssetRepository(tx).listReadyByProduct(tenantId, id);
+      const deliveringSpaces = await tx.select().from(spaces)
+        .where(and(
+          eq(spaces.tenantId, tenantId),
+          isNull(spaces.archivedAt),
+          eq(spaces.visibility, 'product'),
+          sql`${spaces.productIds} @> ${JSON.stringify([id])}::jsonb`,
+        ))
+        .orderBy(asc(spaces.id)).for('share');
+      const decided = decide({
+        product,
+        activePrices: activePrices.map(parseProductPrice),
+        readyDownloads,
+        spaces: deliveringSpaces.map(parseSpace),
+      });
+      if (!decided.ok) return decided;
+      if (decided.value === 'keep') return ok({ product, changed: false });
+      const [row] = await tx.update(products).set({ published: true })
+        .where(and(eq(products.tenantId, tenantId), eq(products.id, id))).returning();
+      return row === undefined ? null : ok({ product: parseProduct(row), changed: true });
+    }, { isolationLevel: 'read committed' }),
   setPublished: async (tenantId, id, published) => {
     await db
       .update(products)

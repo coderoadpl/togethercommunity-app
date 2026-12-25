@@ -5,6 +5,7 @@ import {
   isSameMoment,
   memberSubscriptionSchema,
   nextPeriodEnd,
+  ORDER_HELD_BACK_GRANT_REVISION_KEY,
   ORDER_HELD_BACK_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_START_KEY,
@@ -13,6 +14,7 @@ import {
   type MemberSubscription,
   type Order,
   type OrderProvider,
+  type ProductGrant,
   type ProductPrice,
   type BillingData,
 } from '#core/domain/index.js';
@@ -182,29 +184,23 @@ const renewalOrderSettlement = (
   };
 };
 
-const isAutomaticExpiry = (expiresAt: string | null, periodEnd: string): boolean =>
-  isSameMoment(expiresAt, periodEnd) || isSameMoment(expiresAt, graceExpiresAt(periodEnd));
+const grantRevision = (grant: ProductGrant): string => `${grant.id}:${grant.eventRevision ?? 0}`;
 
-const latestRunningEndOfOtherSubscriptions = async (
-  tenantId: string,
-  { id, memberId, productId, mode }: MemberSubscription,
-  now: string,
-  deps: { subscriptions: Pick<MemberSubscriptionRepository, 'listForMember'> },
-): Promise<string | null> => (await deps.subscriptions.listForMember(tenantId, memberId))
-  .filter((other) => other.id !== id && other.productId === productId && other.mode === mode && other.status !== 'canceled')
-  .map((other) => other.currentPeriodEnd)
-  .reduce<string | null>((latest, end) => (isEarlierMoment(latest ?? now, end) ? end : latest), null);
+type GrantTaker = Pick<MemberSubscription, 'memberId' | 'productId' | 'mode' | 'providerSubscriptionId'>;
 
-const findHeldBackPeriodEnd = async (
+const sharesGrantWith = ({ productId, mode, providerSubscriptionId }: GrantTaker) => (other: MemberSubscription): boolean =>
+  other.productId === productId && other.mode === mode && other.providerSubscriptionId !== providerSubscriptionId;
+
+const findHeldBackPeriod = async (
   tenantId: string,
   { providerSubscriptionId, mode, currentPeriodEnd }: MemberSubscription,
   deps: { paymentRefunds: Pick<PaymentRefundRepository, 'findOrderWithPaidPeriod'> },
-): Promise<string | null> => {
+): Promise<{ orderId: string; end: string; grantRevision: string | undefined } | null> => {
   if (providerSubscriptionId === null) return null;
-  const keepingOrder = await deps.paymentRefunds.findOrderWithPaidPeriod(tenantId, providerSubscriptionId, mode);
-  if (!isSameMoment(keepingOrder?.providerObjectIds[ORDER_PAID_PERIOD_END_KEY] ?? null, currentPeriodEnd)) return null;
-  const heldBack = memberSubscriptionSchema.shape.currentPeriodEnd.safeParse(keepingOrder?.providerObjectIds[ORDER_HELD_BACK_PERIOD_END_KEY]);
-  return heldBack.success ? heldBack.data : null;
+  const order = await deps.paymentRefunds.findOrderWithPaidPeriod(tenantId, providerSubscriptionId, mode);
+  if (order === null || !isSameMoment(order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY] ?? null, currentPeriodEnd)) return null;
+  const end = memberSubscriptionSchema.shape.currentPeriodEnd.safeParse(order.providerObjectIds[ORDER_HELD_BACK_PERIOD_END_KEY]);
+  return end.success ? { orderId: order.id, end: end.data, grantRevision: order.providerObjectIds[ORDER_HELD_BACK_GRANT_REVISION_KEY] } : null;
 };
 
 const findOrderKeepingStoredPeriod = async (
@@ -213,7 +209,7 @@ const findOrderKeepingStoredPeriod = async (
   invoiced: { start: string | undefined; end: string },
   now: string,
   deps: RenewSubscriptionPeriodDeps,
-): Promise<Order | null> => {
+): Promise<{ id: string; grantRevision: string } | null> => {
   const { providerSubscriptionId, mode, memberId, productId, currentPeriodEnd } = subscription;
   if (providerSubscriptionId === null || invoiced.start === undefined || isEarlierMoment(now, invoiced.end)) return null;
   const order = await deps.paymentRefunds.findOrderWithPaidPeriod(tenantId, providerSubscriptionId, mode);
@@ -225,9 +221,11 @@ const findOrderKeepingStoredPeriod = async (
     && !isEarlierMoment(now, paidStart)
     && isEarlierMoment(now, paidEnd);
   if (!paidPeriodIsRunning || !isEarlierMoment(invoiced.start, paidStart)) return null;
-  if (await latestRunningEndOfOtherSubscriptions(tenantId, subscription, now, deps) !== null) return null;
+  const others = (await deps.subscriptions.listForMember(tenantId, memberId)).filter(sharesGrantWith(subscription));
+  if (others.some((other) => other.status !== 'canceled' && isEarlierMoment(now, other.currentPeriodEnd))) return null;
   const grant = await deps.grants.findGrant(tenantId, memberId, productId, mode);
-  return grant !== null && isAutomaticExpiry(grant.expiresAt, currentPeriodEnd) ? order : null;
+  const isAutomatic = [currentPeriodEnd, graceExpiresAt(currentPeriodEnd)].some((end) => isSameMoment(grant?.expiresAt ?? null, end));
+  return grant !== null && isAutomatic ? { id: order.id, grantRevision: grantRevision(grant) } : null;
 };
 
 export const renewSubscriptionPeriod = async (
@@ -240,7 +238,7 @@ export const renewSubscriptionPeriod = async (
   const periodEndAfter = (end: string): string =>
     nextPeriodEnd(end > now ? end : now, price?.interval ?? 'month', price?.intervalCount ?? 1);
   const invoicedPeriodEnd = input.periodEnd
-    ?? periodEndAfter(await findHeldBackPeriodEnd(tenantId, input.subscription, deps) ?? input.subscription.currentPeriodEnd);
+    ?? periodEndAfter((await findHeldBackPeriod(tenantId, input.subscription, deps))?.end ?? input.subscription.currentPeriodEnd);
   const keepingOrder = await findOrderKeepingStoredPeriod(
     tenantId, input.subscription, { start: input.periodStart, end: invoicedPeriodEnd }, now, deps,
   );
@@ -253,6 +251,7 @@ export const renewSubscriptionPeriod = async (
   };
   await deps.subscriptions.update(tenantId, subscription);
   if (keepingOrder === null) {
+    await releasePeriodsHeldBackByOtherSubscriptions(tenantId, subscription, deps);
     await createOrRenewGrant(
       tenantId,
       {
@@ -284,7 +283,7 @@ export const renewSubscriptionPeriod = async (
     )
     : await input.settleFailedOrder(tenantId, settlement));
   if (keepingOrder !== null) {
-    await deps.paymentRefunds.holdBackPeriodEnd(tenantId, keepingOrder.id, invoicedPeriodEnd);
+    await deps.paymentRefunds.holdBackPeriodEnd(tenantId, keepingOrder.id, invoicedPeriodEnd, keepingOrder.grantRevision);
   } else if (subscription.providerSubscriptionId !== null) {
     const paidPeriod = input.periodStart === undefined || input.periodEnd === undefined
       ? null
@@ -370,40 +369,37 @@ interface ReleaseHeldBackPeriodDeps {
   clock: Clock;
 }
 
-const endAutomaticAccessWithHeldBackPeriod = async (
-  tenantId: string,
-  subscription: MemberSubscription,
-  heldBackPeriodEnd: string,
-  deps: ReleaseHeldBackPeriodDeps,
-): Promise<void> => {
-  const grant = await deps.grants.findGrant(tenantId, subscription.memberId, subscription.productId, subscription.mode);
-  if (grant === null || grant.expiresAt === null || !isAutomaticExpiry(grant.expiresAt, subscription.currentPeriodEnd)) return;
-  const now = deps.clock.nowIso();
-  const otherPeriodEnd = await latestRunningEndOfOtherSubscriptions(tenantId, subscription, now, deps);
-  const remainingExpiry = graceExpiresAt(otherPeriodEnd ?? heldBackPeriodEnd);
-  const expiresAt = isEarlierMoment(remainingExpiry, grant.expiresAt) ? remainingExpiry : grant.expiresAt;
-  const written = await deps.grants.setGrantWindow(tenantId, grant.id, {
-    startsAt: grant.startsAt,
-    expiresAt: isEarlierMoment(expiresAt, now) ? now : expiresAt,
-    occurredAt: now,
-    expected: grant,
-  });
-  if (written === 'changed') await endAutomaticAccessWithHeldBackPeriod(tenantId, subscription, heldBackPeriodEnd, deps);
-};
-
 export const releaseHeldBackPeriod = async (
   tenantId: string,
   subscription: MemberSubscription,
   deps: ReleaseHeldBackPeriodDeps,
 ): Promise<MemberSubscription> => {
-  const { providerSubscriptionId, mode } = subscription;
-  const heldBackPeriodEnd = await findHeldBackPeriodEnd(tenantId, subscription, deps);
-  if (providerSubscriptionId === null || heldBackPeriodEnd === null) return subscription;
-  const released: MemberSubscription = { ...subscription, currentPeriodEnd: heldBackPeriodEnd };
+  const { providerSubscriptionId, memberId, productId, mode } = subscription;
+  const heldBack = await findHeldBackPeriod(tenantId, subscription, deps);
+  if (providerSubscriptionId === null || heldBack === null) return subscription;
+  const released: MemberSubscription = { ...subscription, currentPeriodEnd: heldBack.end };
   await deps.subscriptions.update(tenantId, released);
-  await endAutomaticAccessWithHeldBackPeriod(tenantId, subscription, heldBackPeriodEnd, deps);
   await deps.paymentRefunds.recordPaidPeriod(tenantId, providerSubscriptionId, mode, null);
+  const now = deps.clock.nowIso();
+  const expiresAt = graceExpiresAt(heldBack.end);
+  const grant = await deps.grants.findGrant(tenantId, memberId, productId, mode);
+  if (grant?.expiresAt == null || grantRevision(grant) !== heldBack.grantRevision || isEarlierMoment(grant.expiresAt, now)) return released;
+  await deps.grants.setGrantWindow(tenantId, grant.id, {
+    startsAt: grant.startsAt,
+    expiresAt: isEarlierMoment(expiresAt, now) ? now : expiresAt,
+    occurredAt: now,
+    expected: grant,
+  });
   return released;
+};
+
+export const releasePeriodsHeldBackByOtherSubscriptions = async (
+  tenantId: string,
+  taker: GrantTaker,
+  deps: ReleaseHeldBackPeriodDeps,
+): Promise<void> => {
+  const subscriptions = await deps.subscriptions.listForMember(tenantId, taker.memberId);
+  for (const other of subscriptions.filter(sharesGrantWith(taker))) await releaseHeldBackPeriod(tenantId, other, deps);
 };
 
 export const releasePeriodHeldBackByRefundedOrder = async (
@@ -421,7 +417,7 @@ export const syncGrantToSubscription = async (
   tenantId: string,
   subscription: MemberSubscription,
   paidThrough: string | null,
-  deps: Pick<SubscriptionLifecycleDeps, 'grants' | 'clock'>,
+  deps: Pick<RenewSubscriptionPeriodDeps, 'grants' | 'clock' | 'paymentRefunds'>,
 ): Promise<string | null> => {
   const grant = await deps.grants.findGrant(tenantId, subscription.memberId, subscription.productId, subscription.mode);
   if (grant === null) return null;
@@ -445,5 +441,10 @@ export const syncGrantToSubscription = async (
     occurredAt: now,
     expected: grant,
   });
-  return written === 'changed' ? syncGrantToSubscription(tenantId, subscription, paidThrough, deps) : appliedExpiry;
+  if (written === 'changed') return syncGrantToSubscription(tenantId, subscription, paidThrough, deps);
+  const heldBack = written === null || grantRevision(written) === grantRevision(grant) ? null : await findHeldBackPeriod(tenantId, subscription, deps);
+  if (written !== null && heldBack?.grantRevision === grantRevision(grant)) {
+    await deps.paymentRefunds.holdBackPeriodEnd(tenantId, heldBack.orderId, heldBack.end, grantRevision(written));
+  }
+  return appliedExpiry;
 };

@@ -23,6 +23,7 @@ import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' wi
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  ORDER_HELD_BACK_GRANT_REVISION_KEY,
   ORDER_HELD_BACK_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_START_KEY,
@@ -3389,14 +3390,16 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
     if (current === undefined) return null;
     const { expected } = window;
     if (expected !== undefined && (current.memberId !== expected.memberId
-      || !isSameMoment(current.startsAt, expected.startsAt) || !isSameMoment(current.expiresAt, expected.expiresAt))) return 'changed';
+      || !isSameMoment(current.startsAt, expected.startsAt) || !isSameMoment(current.expiresAt, expected.expiresAt)
+      || (expected.eventRevision !== undefined && current.eventRevision !== expected.eventRevision))) return 'changed';
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
-      if (current.transferredFromMemberId !== null) {
+      const eventRevision = current.eventRevision + (window.endsHeldBackPeriodClaim ? 1 : 0);
+      if (current.transferredFromMemberId !== null || eventRevision !== current.eventRevision) {
         await tx.update(productGrants)
-          .set({ transferredFromMemberId: null })
+          .set({ transferredFromMemberId: null, eventRevision })
           .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)));
       }
-      return parseGrant(current);
+      return parseGrant({ ...current, eventRevision });
     }
     const rows = await tx
       .update(productGrants)
@@ -4050,7 +4053,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       ));
   },
   recordPaidPeriod: async (tenantId, providerSubscriptionId, mode, paid) => {
-    const withoutRecord = sql`${orders.providerObjectIds} - ${ORDER_PAID_PERIOD_START_KEY}::text - ${ORDER_PAID_PERIOD_END_KEY}::text - ${ORDER_HELD_BACK_PERIOD_END_KEY}::text`;
+    const withoutRecord = sql`${orders.providerObjectIds} - ${ORDER_PAID_PERIOD_START_KEY}::text - ${ORDER_PAID_PERIOD_END_KEY}::text - ${ORDER_HELD_BACK_PERIOD_END_KEY}::text - ${ORDER_HELD_BACK_GRANT_REVISION_KEY}::text`;
     const ofSubscription = and(
       eq(orders.tenantId, tenantId),
       eq(orders.mode, mode),
@@ -4076,10 +4079,11 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     )).limit(1);
     return row === undefined ? null : parseOrder(row);
   },
-  holdBackPeriodEnd: async (tenantId, keepingOrderId, periodEnd) => {
+  holdBackPeriodEnd: async (tenantId, keepingOrderId, periodEnd, grantRevision) => {
+    const heldBack = JSON.stringify({ [ORDER_HELD_BACK_PERIOD_END_KEY]: periodEnd, [ORDER_HELD_BACK_GRANT_REVISION_KEY]: grantRevision });
     await db
       .update(orders)
-      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${JSON.stringify({ [ORDER_HELD_BACK_PERIOD_END_KEY]: periodEnd })}::jsonb` })
+      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${heldBack}::jsonb` })
       .where(and(eq(orders.tenantId, tenantId), eq(orders.id, keepingOrderId)));
   },
   markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {

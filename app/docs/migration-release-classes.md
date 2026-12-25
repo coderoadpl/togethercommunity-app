@@ -68,18 +68,24 @@ so in-flight payments still fulfil against it; record configured destinations
 before rolling back.
 
 The rule for [older renewal invoices paid late](payments.md)
-adds `paidPeriodStart`, `paidPeriodEnd` and `heldBackPeriodEnd` inside the
-existing `orders.provider_object_ids` JSON, with no SQL migration or registry
-entry. Its application rollout is a **window** change, not additive-safe for
-mixed-version serving.
+adds `paidPeriodStart`, `paidPeriodEnd`, `heldBackPeriodEnd` and
+`heldBackGrantRevision` inside the existing `orders.provider_object_ids` JSON,
+with no SQL migration or registry entry. The last one holds the id of the grant
+and its existing `event_revision`. Its application rollout is a **window** change,
+not additive-safe for mixed-version serving.
 
-The previous release does not know `heldBackPeriodEnd`. When it handles a full
-refund, a dispute, an earlier period end from the provider or an adoption for a
-subscription with such an order, it does not return to the older period, and it
-can leave access in place for longer than the remaining payments allow. The
-event is then recorded as processed, so sending it again changes nothing. That
-access lasts at most until the end of the kept period, `paidPeriodEnd`, plus the
-three grace days, unless another payment or staff extend it. This applies to a
+The previous release does not know these keys. When it handles a full refund, a
+dispute, an earlier period end from the provider or an adoption for a
+subscription with such an order, or when another subscription of the member for
+the product starts to use the grant, it does not return to the older period, and
+it can leave access in place for longer than the remaining payments allow. A
+webhook event is then recorded as processed, so sending it again changes nothing.
+An adoption is not a webhook event and can be repeated, but the previous release
+does not shorten the access then either. That access lasts at most until the end
+of the kept period, `paidPeriodEnd`, plus the three grace days, unless another
+payment, an adoption, a later end from the provider or staff extend it. The
+previous release also writes the same access dates again without raising the
+revision, so this release cannot see such a change by staff. This applies to a
 gradual rollout and to a rollback.
 
 Condition: stop every server of the previous release before the new one serves,
@@ -119,12 +125,14 @@ once. It covers every workspace:
 
 ```sql
 UPDATE orders
-SET provider_object_ids = provider_object_ids - 'paidPeriodStart' - 'paidPeriodEnd' - 'heldBackPeriodEnd'
-WHERE provider_object_ids ?| array['paidPeriodStart', 'paidPeriodEnd', 'heldBackPeriodEnd'];
+SET provider_object_ids = provider_object_ids - 'paidPeriodStart' - 'paidPeriodEnd'
+  - 'heldBackPeriodEnd' - 'heldBackGrantRevision'
+WHERE provider_object_ids ?| array['paidPeriodStart', 'paidPeriodEnd', 'heldBackPeriodEnd', 'heldBackGrantRevision'];
 ```
 
-It removes the three keys from every order and changes no access and no
-subscription by itself. An older period that was held back is then no longer
+It removes the four keys from every order and changes no access and no
+subscription by itself. The existing trigger on `orders` adds one row to
+`order_changes` for each order it updates. An older period that was held back is then no longer
 known, so a later refund is handled as by the previous release. For each
 subscription the behaviour without this rule applies until its next renewal
 payment writes a new record.

@@ -58,7 +58,7 @@ const orderPaidFor = (period: { start: string; end: string }, over: Partial<Orde
   amountCents: 2900, currency: 'PLN', provider: 'stripe', couponId: null, discountCents: 0, createdAt: NOW,
   providerObjectIds: {
     subscription: 'psub-1', invoice: 'in-keeping', paidPeriodStart: period.start, paidPeriodEnd: period.end,
-    ...(heldBackPeriodEnd === undefined ? {} : { heldBackPeriodEnd }),
+    ...(heldBackPeriodEnd === undefined ? {} : { heldBackPeriodEnd, heldBackGrantRevision: 'grant-1:0' }),
   },
   ...over,
 });
@@ -69,7 +69,7 @@ const grantUntil = (expiresAt: string | null): ProductGrant => ({
 
 const harness = (prices: ProductPrice[] = [], recordedOrder: Order | null = null) => {
   const recordedPeriods: (PaidPeriod | null)[] = [];
-  const heldBackPeriods: { keepingOrderId: string; periodEnd: string }[] = [];
+  const heldBackPeriods: { keepingOrderId: string; periodEnd: string; grantRevision: string }[] = [];
   const orders: Order[] = [];
   const grants = new Map<string, ProductGrant>();
   const subs = new Map<string, MemberSubscription>();
@@ -78,7 +78,7 @@ const harness = (prices: ProductPrice[] = [], recordedOrder: Order | null = null
     paymentRefunds: {
       recordPaidPeriod: async (_t, _subscriptionId, _mode, paid) => { recordedPeriods.push(paid); },
       findOrderWithPaidPeriod: async () => recordedOrder,
-      holdBackPeriodEnd: async (_t, keepingOrderId, periodEnd) => { heldBackPeriods.push({ keepingOrderId, periodEnd }); },
+      holdBackPeriodEnd: async (_t, keepingOrderId, periodEnd, grantRevision) => { heldBackPeriods.push({ keepingOrderId, periodEnd, grantRevision }); },
     },
     prices: {
       listByProduct: async () => prices,
@@ -121,10 +121,11 @@ const harness = (prices: ProductPrice[] = [], recordedOrder: Order | null = null
         grants.set(grant.id, grant);
         return true;
       },
-      setGrantWindow: async (_t, grantId, window) => {
+      setGrantWindow: async (_t, grantId, { startsAt, expiresAt, expected }) => {
         const existing = [...grants.values()].find((g) => g.id === grantId);
         if (!existing) return null;
-        const updated = { ...existing, ...window };
+        if (expected !== undefined && (existing.eventRevision !== expected.eventRevision || existing.expiresAt !== expected.expiresAt)) return 'changed';
+        const updated = { ...existing, startsAt, expiresAt, eventRevision: (existing.eventRevision ?? 0) + 1 };
         grants.set(grantId, updated);
         return updated;
       },
@@ -154,22 +155,21 @@ describe('restoreSubscriptionAfterPayment', () => {
 describe('releasePeriodHeldBackByRefundedOrder', () => {
   const HELD_BACK_END = '1998-07-10T10:00:00.000Z';
 
-  const release = async (order: Order, over: { stored?: Partial<MemberSubscription>; others?: readonly Partial<MemberSubscription>[]; expiresAt?: string | null; changedOnce?: ProductGrant } = {}) => {
+  const release = async (order: Order, over: { stored?: Partial<MemberSubscription>; others?: readonly Partial<MemberSubscription>[]; grant?: Partial<ProductGrant>; changedOnce?: ProductGrant } = {}) => {
     const h = harness([], order);
     over.others?.forEach((other, index) => h.subs.set(`other-${index}`, subscription({ id: `other-${index}`, providerSubscriptionId: `other-${index}`, ...other })));
     const stored = subscription(over.stored);
     h.subs.set(stored.id, stored);
-    const grant = grantUntil(over.expiresAt === undefined ? AUTOMATIC_EXPIRY : over.expiresAt);
+    const grant = { ...grantUntil(AUTOMATIC_EXPIRY), ...over.grant };
     h.grants.set(grant.id, grant);
     let changed = over.changedOnce;
     await releasePeriodHeldBackByRefundedOrder('t1', order, {
       ...h.deps,
       subscriptions: { ...h.deps.subscriptions, findByProviderSubscriptionId: async () => stored },
       grants: { ...h.deps.grants, setGrantWindow: async (...args) => {
-        if (changed === undefined) return h.deps.grants.setGrantWindow(...args);
-        h.grants.set(changed.id, changed);
+        if (changed !== undefined) h.grants.set(changed.id, changed);
         changed = undefined;
-        return 'changed';
+        return h.deps.grants.setGrantWindow(...args);
       } },
     });
     return { periodEnds: h.subs.get(stored.id)?.currentPeriodEnd, accessEnds: h.grants.get(grant.id)?.expiresAt, recordedPeriods: h.recordedPeriods };
@@ -193,28 +193,34 @@ describe('releasePeriodHeldBackByRefundedOrder', () => {
     expect(await release(order, { stored })).toEqual(unchanged);
   });
 
-  it.each([
-    { other: 'an active one with grace days', others: [{ currentPeriodEnd: '1998-07-20T10:00:00.000Z' }], accessEnds: '1998-07-23T10:00:00.000Z' },
-    { other: 'a past-due one with grace days', others: [{ currentPeriodEnd: '1998-07-20T10:00:00.000Z', status: 'past_due' }], accessEnds: '1998-07-23T10:00:00.000Z' },
-    { other: 'one that ends later than the access', others: [{ currentPeriodEnd: '1998-09-14T10:00:00.000Z' }], accessEnds: AUTOMATIC_EXPIRY },
-    { other: 'an ended one', others: [{ currentPeriodEnd: NOW }], accessEnds: NOW },
-    { other: 'a canceled one', others: [{ status: 'canceled' }], accessEnds: NOW },
-    { other: 'one for another product', others: [{ productId: 'prod-2' }], accessEnds: NOW },
-    { other: 'one in the other payment mode', others: [{ mode: 'test' }], accessEnds: NOW },
-    { other: 'the latest of several', others: [{ currentPeriodEnd: '1998-07-18T10:00:00.000Z' }, { currentPeriodEnd: '1998-07-20T10:00:00.000Z' }, { currentPeriodEnd: '1998-07-19T10:00:00.000Z' }], accessEnds: '1998-07-23T10:00:00.000Z' },
-  ] as const)('ends the access with another subscription: $other', async ({ others, accessEnds }) => {
-    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { others })).toEqual({ periodEnds: HELD_BACK_END, accessEnds, recordedPeriods: [null] });
-  });
-
-  it.each([{ given: 'lifetime access', expiresAt: null }, { given: 'its own expiry', expiresAt: '1999-01-01T00:00:00.000Z' }])('leaves $given set by staff', async ({ expiresAt }) => {
-    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { expiresAt })).toEqual({ periodEnds: HELD_BACK_END, accessEnds: expiresAt, recordedPeriods: [null] });
+  it('ends the access with the held back period also while another subscription runs', async () => {
+    const others = [{ currentPeriodEnd: '1998-07-20T10:00:00.000Z' }, { currentPeriodEnd: '1998-09-14T10:00:00.000Z', status: 'past_due' as const }];
+    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { others })).toEqual({ periodEnds: HELD_BACK_END, accessEnds: NOW, recordedPeriods: [null] });
   });
 
   it.each([
-    { change: 'another start of the automatic access', changedOnce: { ...grantUntil(AUTOMATIC_EXPIRY), startsAt: '1998-07-01T10:00:00.000Z' }, accessEnds: NOW },
-    { change: 'an expiry set by staff', changedOnce: grantUntil('1999-01-01T00:00:00.000Z'), accessEnds: '1999-01-01T00:00:00.000Z' },
-  ])('decides again after a concurrent write of $change', async ({ changedOnce, accessEnds }) => {
-    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { changedOnce })).toMatchObject({ periodEnds: HELD_BACK_END, accessEnds });
+    { given: 'lifetime access', grant: { expiresAt: null } },
+    { given: 'an expiry of its own', grant: { expiresAt: '1999-01-01T00:00:00.000Z', eventRevision: 1 } },
+    { given: 'an expiry equal to the automatic one', grant: { eventRevision: 1 } },
+    { given: 'a new grant with an expiry equal to the automatic one', grant: { id: 'grant-2' } },
+    { given: 'access that has already ended', grant: { expiresAt: '1998-07-14T09:59:59.999Z' } },
+  ])('leaves $given', async ({ grant }) => {
+    const expected = { ...grantUntil(AUTOMATIC_EXPIRY), ...grant }.expiresAt;
+    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { grant })).toEqual({ periodEnds: HELD_BACK_END, accessEnds: expected, recordedPeriods: [null] });
+  });
+
+  it('leaves access of an order that carries no grant revision', async () => {
+    const order = orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END);
+    const providerObjectIds = Object.fromEntries(Object.entries(order.providerObjectIds).filter(([key]) => key !== 'heldBackGrantRevision'));
+    expect(await release({ ...order, providerObjectIds })).toEqual({ periodEnds: HELD_BACK_END, accessEnds: AUTOMATIC_EXPIRY, recordedPeriods: [null] });
+  });
+
+  it.each([
+    { change: 'an expiry equal to the automatic one', expiresAt: AUTOMATIC_EXPIRY },
+    { change: 'a later expiry', expiresAt: '1999-01-01T00:00:00.000Z' },
+  ])('keeps $change that staff write between the read and the write of the release', async ({ expiresAt }) => {
+    const changedOnce = { ...grantUntil(expiresAt), eventRevision: 1 };
+    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { changedOnce })).toEqual({ periodEnds: HELD_BACK_END, accessEnds: expiresAt, recordedPeriods: [null] });
   });
 });
 
@@ -287,10 +293,13 @@ describe('renewSubscriptionPeriod', () => {
     { keeper: 'a paid order while the invoiced period ends at this moment', over: { periodEnd: NOW } },
     { keeper: 'a paid order after a scheduled cancellation', over: { stored: { cancelAtPeriodEnd: true }, expiresAt: RUNNING_PERIOD.end } },
     { keeper: 'a paid order while another subscription has ended', over: { other: { currentPeriodEnd: NOW } } },
+    { keeper: 'a paid order while another subscription is canceled before its end', over: { other: { status: 'canceled' } } },
+    { keeper: 'a paid order while a subscription for another product runs', over: { other: { productId: 'prod-2' } } },
+    { keeper: 'a paid order while a test-mode subscription runs', over: { other: { mode: 'test' } } },
   ] as const)('holds back an older invoice for $keeper', async ({ over }) => {
     const { h, ...result } = await payEndedPeriod(over);
     expect(result).toMatchObject({ status: 'active', periodEnds: RUNNING_PERIOD.end, accessEnds: 'expiresAt' in over ? over.expiresAt : AUTOMATIC_EXPIRY });
-    expect(h.heldBackPeriods).toEqual([{ keepingOrderId: 'order-keeping', periodEnd: 'periodEnd' in over ? over.periodEnd : ENDED_PERIOD.end }]);
+    expect(h.heldBackPeriods).toEqual([{ keepingOrderId: 'order-keeping', periodEnd: 'periodEnd' in over ? over.periodEnd : ENDED_PERIOD.end, grantRevision: 'grant-1:0' }]);
     expect(h.recordedPeriods).toEqual([]);
   });
 
@@ -309,6 +318,7 @@ describe('renewSubscriptionPeriod', () => {
     { state: 'the invoiced period is still running', over: { periodEnd: '1998-07-14T10:00:00.001Z' } },
     { state: 'the automatic access was revoked', over: { expiresAt: '1998-07-12T10:00:00.000Z' } },
     { state: 'another subscription of the member for the product runs', over: { other: { currentPeriodEnd: '1998-07-20T10:00:00.000Z' } } },
+    { state: 'a past-due subscription of the member for the product runs', over: { other: { currentPeriodEnd: '1998-07-20T10:00:00.000Z', status: 'past_due' as const } } },
     { state: 'staff granted lifetime access', over: { expiresAt: null } },
     { state: 'staff set a later expiry', over: { expiresAt: '1999-01-01T00:00:00.000Z' } },
   ])('applies the invoiced period when $state', async ({ over }) => {

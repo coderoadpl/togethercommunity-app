@@ -1,5 +1,5 @@
 import {
-  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, isEarlierMoment, listStripeSubscriptionsInputSchema,
+  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, isEarlierMoment, isSameMoment, listStripeSubscriptionsInputSchema,
   normalizeEmail, notFound, ok, productPriceSchema, validation,
   type AdoptStripeSubscriptionInput, type AdoptStripeSubscriptionResult,
   type AppError, type ListStripeSubscriptionsInput, type Member, type MemberSubscription,
@@ -13,7 +13,7 @@ import type {
   StripeWebhookOwnershipReader, SubscriptionAdoptionRepositories, SubscriptionAdoptionTransaction,
 } from '../ports.js';
 import { requireLiveMember } from './member-status.js';
-import { releaseHeldBackPeriod } from './subscription-lifecycle.js';
+import { releaseHeldBackPeriod, releasePeriodsHeldBackByOtherSubscriptions } from './subscription-lifecycle.js';
 
 export interface StripeSubscriptionAdoptionDeps {
   payment: Pick<PaymentProvider, 'retrieveStripeSubscription' | 'listStripeSubscriptions'>;
@@ -99,10 +99,11 @@ const backsAccess = (subscription: Pick<MemberSubscription, 'status' | 'currentP
 
 const reconcileGrant = async (
   tenantId: string,
-  subscription: Pick<MemberSubscription, 'memberId' | 'productId' | 'status' | 'currentPeriodEnd'>,
+  subscription: MemberSubscription,
   now: string,
   deps: AdoptionRepositories,
 ): Promise<GrantOutcome> => {
+  if (backsAccess(subscription, now)) await releasePeriodsHeldBackByOtherSubscriptions(tenantId, subscription, deps);
   const { memberId, productId, currentPeriodEnd: periodEnd } = subscription;
   const grant = await deps.grants.findGrant(tenantId, memberId, productId);
   if (grant === null) {
@@ -167,6 +168,7 @@ const reconcileAdoption = async (
     || refreshed.currentPeriodEnd !== stored.currentPeriodEnd
     || refreshed.cancelAtPeriodEnd !== stored.cancelAtPeriodEnd;
   if (drifted) await deps.subscriptions.update(tenantId, refreshed, deps.ids.nextId());
+  if (!isSameMoment(refreshed.currentPeriodEnd, existing.currentPeriodEnd)) await deps.paymentRefunds.recordPaidPeriod(tenantId, remote.id, existing.mode, null);
   const subscription = drifted ? refreshed : stored;
   const grant = await reconcileGrant(tenantId, subscription, now, deps);
   return ok({ subscription, price: resolved.value.price, subscriptionCreated: false,

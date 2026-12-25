@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  ORDER_HELD_BACK_GRANT_REVISION_KEY,
   ORDER_HELD_BACK_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_START_KEY,
@@ -402,7 +403,7 @@ const harness = (
       recordPaidPeriod: async (tenantId, providerSubscriptionId, mode, paid) => {
         for (const [index, order] of orders.entries()) {
           if (order.tenantId !== tenantId || order.mode !== mode || order.providerObjectIds['subscription'] !== providerSubscriptionId) continue;
-          const periodKeys = [ORDER_PAID_PERIOD_START_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_HELD_BACK_PERIOD_END_KEY];
+          const periodKeys = [ORDER_PAID_PERIOD_START_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_HELD_BACK_PERIOD_END_KEY, ORDER_HELD_BACK_GRANT_REVISION_KEY];
           const providerObjectIds = Object.fromEntries(Object.entries(order.providerObjectIds).filter(([key]) => !periodKeys.includes(key)));
           orders[index] = { ...order, providerObjectIds: paid?.orderId !== order.id ? providerObjectIds : {
             ...providerObjectIds, [ORDER_PAID_PERIOD_START_KEY]: paid.start, [ORDER_PAID_PERIOD_END_KEY]: paid.end,
@@ -412,11 +413,13 @@ const harness = (
       findOrderWithPaidPeriod: async (tenantId, providerSubscriptionId, mode) =>
         orders.find((order) => order.tenantId === tenantId && order.mode === mode && order.providerObjectIds['subscription'] === providerSubscriptionId &&
           order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY] !== undefined) ?? null,
-      holdBackPeriodEnd: async (tenantId, keepingOrderId, periodEnd) => {
+      holdBackPeriodEnd: async (tenantId, keepingOrderId, periodEnd, grantRevision) => {
         const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === keepingOrderId);
         const current = orders[index];
         if (!current) return;
-        orders[index] = { ...current, providerObjectIds: { ...current.providerObjectIds, [ORDER_HELD_BACK_PERIOD_END_KEY]: periodEnd } };
+        orders[index] = { ...current, providerObjectIds: {
+          ...current.providerObjectIds, [ORDER_HELD_BACK_PERIOD_END_KEY]: periodEnd, [ORDER_HELD_BACK_GRANT_REVISION_KEY]: grantRevision,
+        } };
       },
       revokeTransferredAccess: async (tenantId, input) => {
         transferredRevocations.push({ tenantId, ...input });
@@ -2868,6 +2871,25 @@ describe('fulfillStripeWebhook', () => {
         }),
       },
     ]);
+  });
+
+  it.each([
+    { change: 'the provider reports an earlier end', over: { status: 'active' as const, currentPeriodEnd: '1998-08-01T10:00:00.000Z' } },
+    { change: 'the subscription ended early', over: { status: 'canceled' as const, currentPeriodEnd: null, endedAt: now } },
+  ])('drops the recorded paid period when $change', async ({ over }) => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-paid-period', type: 'invoice.paid', invoiceId: 'in-paid-period', subscriptionId: 'sub-1',
+      periodStart: now, periodEnd: '1998-08-14T10:00:00.000Z',
+    }), h.deps);
+    const recordedEnds = () => h.orders.flatMap(({ providerObjectIds }) => providerObjectIds[ORDER_PAID_PERIOD_END_KEY] ?? []);
+    expect(recordedEnds()).toEqual(['1998-08-14T10:00:00.000Z']);
+
+    await fulfillStripeWebhook(tenantA, subscriptionEvent({
+      id: 'evt-earlier-end', type: 'customer.subscription.updated', subscriptionId: 'sub-1', ...over,
+    }), h.deps);
+
+    expect(recordedEnds()).toEqual([]);
   });
 
   it('uses the stored period end when a canceled event omits current_period_end', async () => {

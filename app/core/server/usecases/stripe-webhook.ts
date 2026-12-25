@@ -79,6 +79,7 @@ import {
   startSubscription,
   paidPeriodEnd,
   releaseHeldBackPeriod,
+  releasePeriodsHeldBackByOtherSubscriptions,
   releasePeriodHeldBackByRefundedOrder,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
@@ -793,6 +794,8 @@ const applyCheckoutCompleted = async (
   }
 
   if (price?.kind === 'recurring') {
+    const { subscriptionId: providerSubscriptionId } = event.checkoutSession;
+    await releasePeriodsHeldBackByOtherSubscriptions(tenant.id, { memberId, productId: price.productId, mode: event.mode ?? 'live', providerSubscriptionId }, deps);
     await startSubscription(
       tenant.id,
       {
@@ -1228,10 +1231,12 @@ const applySubscriptionEvent = async (
     return ok({ processed: false, consumed: true });
   }
   const providerPeriodEnd = event.subscription?.currentPeriodEnd ?? null;
-  const providerEndsPeriodEarlier = providerPeriodEnd !== null && isEarlierMoment(providerPeriodEnd, stored.currentPeriodEnd);
-  const subscription = providerEndsPeriodEarlier ? await releaseHeldBackPeriod(tenant.id, stored, deps) : stored;
-
   const canceled = deleted || event.subscription?.status === 'canceled';
+  const providerEndsPeriodEarlier = [providerPeriodEnd, canceled ? event.subscription?.endedAt ?? null : null]
+    .some((end) => end !== null && isEarlierMoment(end, stored.currentPeriodEnd));
+  const subscription = providerEndsPeriodEarlier ? await releaseHeldBackPeriod(tenant.id, stored, deps) : stored;
+  if (providerEndsPeriodEarlier) await deps.paymentRefunds.recordPaidPeriod(tenant.id, event.objectId, stored.mode, null);
+
   const periodEnd = paidPeriodEnd(subscription, providerPeriodEnd);
   const endedAt = event.subscription?.endedAt ?? null;
   const paidThrough = canceled && endedAt !== null && endedAt < periodEnd ? endedAt : periodEnd;

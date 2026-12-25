@@ -1163,7 +1163,8 @@ export interface ProductGrantRepository {
       startsAt: string;
       expiresAt: string | null;
       occurredAt: string;
-      expected?: Pick<ProductGrant, 'memberId' | 'startsAt' | 'expiresAt'>;
+      expected?: Pick<ProductGrant, 'memberId' | 'startsAt' | 'expiresAt' | 'eventRevision'>;
+      endsHeldBackPeriodClaim?: true;
     },
   ): Promise<ProductGrant | null | 'changed'>;
   revokeGrant(tenantId: string, grantId: string, expiresAt: string): Promise<ProductGrant | null>;
@@ -2467,7 +2468,7 @@ export interface PaymentRefundRepository {
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
   recordPaidPeriod(tenantId: string, providerSubscriptionId: string, mode: StripeMode, paid: PaidPeriod | null): Promise<void>;
   findOrderWithPaidPeriod(tenantId: string, providerSubscriptionId: string, mode: StripeMode): Promise<Order | null>;
-  holdBackPeriodEnd(tenantId: string, keepingOrderId: string, periodEnd: string): Promise<void>;
+  holdBackPeriodEnd(tenantId: string, keepingOrderId: string, periodEnd: string, grantRevision: string): Promise<void>;
   revokeTransferredAccess(
     tenantId: string,
     input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },

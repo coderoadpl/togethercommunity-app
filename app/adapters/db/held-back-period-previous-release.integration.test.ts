@@ -2,7 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
-  memberSubscriptionSchema, ok, ORDER_HELD_BACK_PERIOD_END_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_PAID_PERIOD_START_KEY, type Order,
+  memberSubscriptionSchema, ok, ORDER_HELD_BACK_GRANT_REVISION_KEY, ORDER_HELD_BACK_PERIOD_END_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_PAID_PERIOD_START_KEY, type Order,
 } from '#core/domain/index.js';
 import { fulfillStripeWebhook, type PaymentTransactionPort, type PaymentWebhookEvent } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
@@ -11,7 +11,7 @@ import { createPaymentTransactionPort } from './payment-transaction.js';
 import {
   createMemberSubscriptionRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository,
 } from './repositories.js';
-import { members, memberSubscriptions, orders, productGrants, productPrices, products, tenants, user } from './schema.js';
+import { members, memberSubscriptions, orderChanges, orders, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const { readFileSync } = process.getBuiltinModule('node:fs');
@@ -28,7 +28,7 @@ const documentedStatement = (start: string): string => readFileSync(join(process
   .split('```sql\n').slice(1).map((block) => block.split('```')[0] ?? '')
   .find((block) => block.startsWith(start) && block.includes(ORDER_HELD_BACK_PERIOD_END_KEY)) ?? '';
 
-const PAID_PERIOD_KEYS: readonly string[] = [ORDER_PAID_PERIOD_START_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_HELD_BACK_PERIOD_END_KEY];
+const PAID_PERIOD_KEYS: readonly string[] = [ORDER_PAID_PERIOD_START_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_HELD_BACK_PERIOD_END_KEY, ORDER_HELD_BACK_GRANT_REVISION_KEY];
 
 const withoutPaidPeriod = <Row extends Pick<Order, 'providerObjectIds'>>(order: Row): Row => ({
   ...order,
@@ -151,15 +151,27 @@ describe('the previous release on an order that holds an older period back', () 
     expect(await listed()).toContainEqual(expect.objectContaining({ member: memberId, held_back_end: 'unknown' }));
   });
 
-  it('leaves no record that ends paid access once the three keys are removed', async () => {
+  it.each(['null', '1'])('cannot read an order whose held back end is the JSON value %s', async (value) => {
+    const { memberId, subscriptionId, current } = await holdJanuaryBack(`json-${value}`);
+    await database.db.update(orders)
+      .set({ providerObjectIds: sql`jsonb_set(${orders.providerObjectIds}, '{heldBackPeriodEnd}', ${value}::jsonb)` })
+      .where(sql`${orders.memberId} = ${memberId} AND ${orders.providerObjectIds} ? 'heldBackPeriodEnd'`);
+    expect(await current(day('2027-01-25'), 'refunded', withdrawn('charge.refunded', subscriptionId, 'february')))
+      .toMatchObject({ ok: false, error: { code: 'internal', message: expect.stringContaining('heldBackPeriodEnd') } });
+  });
+
+  it('leaves no record that ends paid access once the four keys are removed', async () => {
     const { subscriptionId, current, previous, accessEnds } = await holdJanuaryBack('removed');
     expect(await previous(day('2027-01-22'), 'replacement', paid(subscriptionId, 'replacement', february))).toEqual(ok({ processed: true }));
     const before = await storedRows();
+    const recorded = before.orders.filter((order) => Object.keys(order.providerObjectIds).some((key) => PAID_PERIOD_KEYS.includes(key)));
+    const changesBefore = await database.db.$count(orderChanges);
 
     await database.db.execute(sql.raw(documentedStatement('UPDATE')));
 
     expect(await storedRows()).toEqual({ ...before, orders: before.orders.map(withoutPaidPeriod) });
     expect(await listed()).toEqual([]);
+    expect(await database.db.$count(orderChanges) - changesBefore).toBe(recorded.length);
     expect(await current(day('2027-01-25'), 'refunded', withdrawn('charge.refunded', subscriptionId, 'february'))).toEqual(ok({ processed: true }));
     expect(await accessEnds()).toBe(KEPT_PERIOD_WITH_GRACE);
   });

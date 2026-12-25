@@ -859,29 +859,46 @@ end and the grant then stay as they are. This needs all of the following:
 - the member has no other subscription for the product in the same mode, active
   or past due, whose stored period is still running;
 - the grant expires on the stored period end or at the end of its grace days, so
-  access is active and staff did not set another date.
+  access is active. Only the dates are compared here, so a date that staff set
+  earlier to exactly one of these two counts as well.
 
 In every other case the invoice applies its own period. That includes an adopted
 subscription whose stored period was never paid, a shorter period that is still
 running, an invoice whose period start is unknown or whose lines are not all
-known, a revoked or lifetime grant, a date set by staff, and orders paid before
+known, a revoked or lifetime grant, a grant with any other end date, and orders paid before
 this rule was released, which carry no record of their period.
-The older period end is kept on the order that holds it back. It is applied
-after all as soon as the reason to hold it back is gone: that order is fully
-refunded or disputed, the provider reports an earlier period end, or an adoption
-refreshes the period. The grant then ends with the grace days of the older
-period, or at once if they are over. If another subscription of the member for
-the product in the same mode, active or past due, is still running by then, the
-grant ends with the grace days of that subscription's stored period instead, and
-never later than before. The event itself is then handled as if the older invoice
-had applied its period when it was paid. Another order for the same period does
-not take over. When a later renewal invoice applies its own period, the older
-period end is dropped. If that invoice states no period end, its period is
-counted from the older end, not from the kept one. A held-back end that cannot be
-read as a date counts as none.
-After an earlier end from the provider or an adoption, an expiry that staff set
-in the meantime stays; a full refund or dispute ends it when nothing else paid
-covers the product.
+The older period end is kept on the order that holds it back, together with the
+id and the revision of the grant at that moment. The revision is a counter on
+the grant. It goes up with every change of the access dates, except when the
+member is deleted. A change by staff,
+an import, a purchase and a renewal that applies its period raise it also when
+they write the same dates again.
+The older period end is applied after all, and the record is removed, when one of
+these happens:
+
+- that order is fully refunded or disputed;
+- the provider reports an earlier period end, or an earlier end of a canceled
+  subscription;
+- an adoption reads the period of the subscription from the provider;
+- another subscription of the member for the product in the same mode is about to
+  use the grant: it is bought, a renewal applies its period, or an adoption finds
+  it active, past due or with a period that is still running.
+
+The subscription then gets the older period end. The grant ends with the grace
+days of the older period, or at once if they are over, but only if it is the same
+grant with the same revision. If anything else changed the grant after the hold,
+or changes it at that moment, the release does not touch it, whatever its dates
+are. The event, the purchase or the adoption is then handled as without this rule, and it can change the grant again:
+a scheduled cancellation ends it with the period the provider reports, without
+grace days, and a full refund or dispute ends it at once when nothing else paid
+covers the product. Both also apply to dates set by staff.
+
+Another order for the same period does not take over. When a later renewal
+invoice of the subscription applies its own period, the older period end is
+dropped. If that invoice states no period end, its period is counted from the
+older end, not from the kept one. A held-back end stored as text that cannot be
+read as a date counts as none. A stored JSON null or number makes the whole order
+unreadable, as for every other key of that record, and the event fails.
 This rule is a **window** change: the previous release must not process webhooks
 beside it. [Application-only JSON compatibility](migration-release-classes.md#application-only-json-compatibility)
 holds the release condition, what the previous release does after a rollback, a

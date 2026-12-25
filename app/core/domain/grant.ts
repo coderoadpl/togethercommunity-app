@@ -29,6 +29,7 @@ export const productGrantSchema = z.object({
   expiresAt: z.string().datetime().nullable(),
   legacyId: z.string().nullable(),
   createdAt: z.string().datetime(),
+  eventRevision: z.number().int().nonnegative().optional(),
 });
 
 export type ProductGrant = z.infer<typeof productGrantSchema>;

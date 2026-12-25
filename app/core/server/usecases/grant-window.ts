@@ -44,6 +44,7 @@ const writeGrantWindow = async (
       expiresAt: input.expiresAt,
       occurredAt: now,
       expected: existing,
+      endsHeldBackPeriodClaim: true,
     });
     return written === 'changed' ? writeGrantWindow(tenantId, input, deps, lostFirstGrant) : { grantId: existing.id, renewed };
   }

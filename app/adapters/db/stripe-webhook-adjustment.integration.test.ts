@@ -298,19 +298,20 @@ it('keeps one recorded period per tenant, mode and subscription and the held bac
   const recordedElsewhere = () => Promise.all(scopes.slice(1).map(recorded));
   expect(await recorded(own)).toEqual({ id: 'order-period-0', invoice: 'in_order-period-0', subscription: 'sub_period', ...januaryRecord });
 
-  await paymentRefunds.holdBackPeriodEnd(foreignTenant, 'order-period-0', january.start);
+  await paymentRefunds.holdBackPeriodEnd(foreignTenant, 'order-period-0', january.start, 'grant:0');
   expect(await recorded(own)).not.toHaveProperty('heldBackPeriodEnd');
-  await paymentRefunds.holdBackPeriodEnd(tenantId, 'order-period-0', january.start);
-  expect(await recorded(own)).toMatchObject({ id: 'order-period-0', ...januaryRecord, heldBackPeriodEnd: january.start });
+  await paymentRefunds.holdBackPeriodEnd(tenantId, 'order-period-0', january.start, 'grant:0');
+  expect(await recorded(own)).toMatchObject({ id: 'order-period-0', ...januaryRecord, heldBackPeriodEnd: january.start, heldBackGrantRevision: 'grant:0' });
 
   await paymentRefunds.recordPaidPeriod(tenantId, 'sub_period', 'live', { orderId: 'order-period-next', ...february });
   expect(await recorded(own)).toEqual({ id: 'order-period-next', invoice: 'in_order-period-next', subscription: 'sub_period', paidPeriodStart: february.start, paidPeriodEnd: february.end });
   expect((await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: 'in_order-period-0' }, 'live'))?.providerObjectIds)
     .toEqual({ invoice: 'in_order-period-0', subscription: 'sub_period' });
 
-  await paymentRefunds.holdBackPeriodEnd(tenantId, 'order-period-next', january.end);
+  await paymentRefunds.holdBackPeriodEnd(tenantId, 'order-period-next', january.end, 'grant:1');
   await paymentRefunds.recordPaidPeriod(tenantId, 'sub_period', 'live', { orderId: 'order-period-next', ...february });
   expect(await recorded(own)).not.toHaveProperty('heldBackPeriodEnd');
+  expect(await recorded(own)).not.toHaveProperty('heldBackGrantRevision');
   await paymentRefunds.recordPaidPeriod(tenantId, 'sub_period', 'live', null);
   expect(await recorded(own)).toBeNull();
   expect(await recordedElsewhere()).toEqual(others);
@@ -685,6 +686,27 @@ it.each([
 
   expect(await grants()).toMatchObject([{ startsAt: legacyNow, expiresAt: null }]);
   expect((await f.state(`in_${name}`)).subscription).toMatchObject({ status: 'active', currentPeriodEnd: NEXT_PERIOD_END });
+});
+
+it.each([
+  { expiry: 'the kept period end', name: 'staff-kept-end', staffExpiry: '2027-02-15T10:00:00.000Z' },
+  { expiry: 'the automatic expiry of the kept period', name: 'staff-kept-access', staffExpiry: '2027-02-18T10:00:00.000Z' },
+])('keeps $expiry when staff set it while a release of the held back period waited for the grant', async ({ name, staffExpiry }) => {
+  const { owner, grantUntil, grants } = await accessOwner(name, undefined);
+  const f = await invoiceFixture(name, {}, owner);
+  f.h.setNow('2027-01-16T10:00:00.000Z');
+  for (const [invoice, periodStart, periodEnd] of [['newer', NEXT_PERIOD_END, '2027-02-15T10:00:00.000Z'], ['older', PERIOD_END, NEXT_PERIOD_END]] as const) {
+    expect(await f.deliver(f.event(`evt_${name}_${invoice}`, 'invoice.paid', `in_${name}_${invoice}`, { periodStart, periodEnd }))).toEqual(ok({ processed: true }));
+  }
+  const providerEndsEarlier: PaymentWebhookEvent = {
+    id: `evt_${name}_ends`, type: 'customer.subscription.updated', objectId: f.providerSubscriptionId, mode: 'live', livemode: true, checkoutSession: null,
+    subscription: { id: f.providerSubscriptionId, status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: '2027-02-01T10:00:00.000Z', endedAt: null },
+  };
+
+  expect(await commitWhileBlocking(database, (tx) => grantUntil(tx, staffExpiry, '2027-01-16T10:00:00.000Z'), () => f.deliver(providerEndsEarlier))).toEqual(ok({ processed: true }));
+
+  expect(await grants()).toMatchObject([{ expiresAt: staffExpiry }]);
+  expect((await f.state('')).subscription).toMatchObject({ status: 'active', currentPeriodEnd: NEXT_PERIOD_END });
 });
 
 const PERIOD_END_WITH_SECONDS = '2027-01-15T10:00:59.000Z';

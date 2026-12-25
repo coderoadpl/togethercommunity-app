@@ -2132,9 +2132,10 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
    does not belong to the workspace. This confirms receipt, not shipment
    status. If the URL is exposed, replace it in Studio and update the
    provider configuration; the old URL stops working immediately. If
-   someone else's new URL is saved while yours is being created, yours is not
-   saved: you get a conflict message (`409 conflict`) and Studio shows the
-   saved URL. A replacement started after that works as usual.
+   someone else's new URL is saved after your request read the current one and
+   before it saves its own, yours is not saved: you get a conflict message
+   (`409 conflict`) and Studio reloads the saved URL. A request that reads the
+   current URL after that replaces the other person's new URL.
 
 The webhook records sanitized status metadata for a matched package and
 schedules a refresh. Notifications alone never authorize dispatch. Without a usable package

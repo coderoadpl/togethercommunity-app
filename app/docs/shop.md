@@ -83,10 +83,13 @@ The tag is built from the workspace, its content version, the request host, the
 Checkout origin, the rendered page and the nonce of the copy; the rendered page is part
 of it because a stock change alone does not move the content version. The nonce does not
 take part in the comparison. A request whose `If-None-Match` names a copy of the
-current page answers `304` with the same caching headers and no content security
-policy, so the browser keeps the policy its copy came with. The cart, the
-sales-link page, the not-found page, the redirects, the answer to a submitted
-"Buy now" form and errors carry `Cache-Control: no-store`.
+current page gets a `304` with the same caching headers, which the application sends
+without a content security policy. The Caddy edge in this repository adds none to a
+`304`, so the browser keeps the policy its copy came with; without this edge, no other
+proxy may add a policy to a `304`
+([reason](security.md#account-and-delivery-boundaries)). The cart, the sales-link
+page, the not-found page, the redirects, the answer to a submitted "Buy now" form and
+errors carry `Cache-Control: no-store`.
 
 These addresses answer only for a workspace the request host names (a registered
 domain or the platform subdomain) or the workspace of a single-tenant

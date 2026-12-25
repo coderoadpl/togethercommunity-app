@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { STATUS_CODES } from 'node:http';
 
 import { describe, expect, it } from 'vitest';
 
@@ -63,30 +64,41 @@ const evaluateMatcher = (expression: string, request: URL, userAgent: string): b
   return result;
 };
 
+type HeaderField = { header: string; value: string; operation: '>' | '?' };
 type Directive = { matcher: string } & (
-  { header: string; value: string; operation: '>' | '?' } | { destination: string }
+  (HeaderField & { statuses: string[] | undefined }) | { destination: string }
 );
+
+const matchesStatus = (statuses: string[], status: number): boolean =>
+  statuses.some((expected) => expected === String(status) || expected === `${Math.floor(status / 100)}xx`);
 
 const parseRoutes = (output: string) => {
   const expressions = new Map<string, string>();
   const directives: Directive[] = [];
-  let headerMatcher: string | undefined;
+  let headerBlock: { matcher: string; statuses: string[] | undefined; fields: HeaderField[] } | undefined;
   for (const rawLine of output.split('\n')) {
     const line = rawLine.trim();
     if (line === '' || line.startsWith('#')) continue;
-    if (headerMatcher !== undefined) {
+    if (headerBlock !== undefined) {
+      const { matcher, statuses, fields } = headerBlock;
       if (line === '}') {
-        headerMatcher = undefined;
+        directives.push(...fields.map((field) => ({ matcher, statuses, ...field })));
+        headerBlock = undefined;
+        continue;
+      }
+      const [, statusList] = /^match status ((?:[1-5](?:xx|\d\d) ?)+)$/u.exec(line) ?? [];
+      if (statusList !== undefined && statuses === undefined) {
+        headerBlock.statuses = statusList.split(' ');
         continue;
       }
       const [, operation, header, value] = /^([>?])([a-zA-Z0-9-]+) "([^"\\]*)"$/u.exec(line) ?? [];
       if ((operation !== '>' && operation !== '?') || header === undefined || value === undefined) {
         throw new Error(`Unsupported Caddy response header: ${line}`);
       }
-      if (operation === '?' && directives.some((other) => other.matcher === headerMatcher && 'operation' in other && other.operation === '?')) {
-        throw new Error(`Caddy header block with more than one set-if-absent field: ${headerMatcher}`);
+      if (operation === '?' && fields.some((other) => other.operation === '?')) {
+        throw new Error(`Caddy header block with more than one set-if-absent field: ${matcher}`);
       }
-      directives.push({ matcher: headerMatcher, operation, header, value });
+      fields.push({ operation, header, value });
       continue;
     }
     const [, name, expression] = /^@(\w+) expression `([^`]+)`$/u.exec(line) ?? [];
@@ -96,7 +108,7 @@ const parseRoutes = (output: string) => {
     }
     const [, header] = /^header @(\w+) \{$/u.exec(line) ?? [];
     if (header !== undefined) {
-      headerMatcher = header;
+      headerBlock = { matcher: header, statuses: undefined, fields: [] };
       continue;
     }
     const [, matcher, destination] = /^rewrite @(\w+) (\/[^\s]+)$/u.exec(line) ?? [];
@@ -106,7 +118,7 @@ const parseRoutes = (output: string) => {
     }
     throw new Error(`Unsupported Caddy directive: ${line}`);
   }
-  if (headerMatcher !== undefined) throw new Error(`Unclosed Caddy header block: ${headerMatcher}`);
+  if (headerBlock !== undefined) throw new Error(`Unclosed Caddy header block: ${headerBlock.matcher}`);
   for (const { matcher } of directives) {
     if (!expressions.has(matcher)) throw new Error(`Unknown Caddy matcher: ${matcher}`);
   }
@@ -115,7 +127,7 @@ const parseRoutes = (output: string) => {
 
 const deployment: unknown = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8'));
 const routes = parseRoutes(generateCaddyRoutes(deployment));
-const routeRequest = (document: string, upstreamHeaders?: HeadersInit, userAgent = '') => {
+const routeRequest = (document: string, upstreamHeaders?: HeadersInit, userAgent = '', status = 200) => {
   const request = new URL(document, 'https://acme.example');
   const matched = new Set([...routes.expressions].filter(([, expression]) => evaluateMatcher(expression, request, userAgent)).map(([name]) => name));
   const headers = new Headers(upstreamHeaders);
@@ -127,6 +139,7 @@ const routeRequest = (document: string, upstreamHeaders?: HeadersInit, userAgent
       rewrite ??= directive.destination;
       continue;
     }
+    if (directive.statuses !== undefined && !matchesStatus(directive.statuses, status)) continue;
     const owner = headerOwners.get(directive.header);
     if (owner !== undefined && owner !== directive.matcher) {
       throw new Error(`${document} matches two Caddy header blocks for ${directive.header}: ${owner}, ${directive.matcher}`);
@@ -180,6 +193,23 @@ describe('generated Caddy routes', () => {
     expect(response.headers.get('Content-Security-Policy')).toBe(upstreamPolicy);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
+
+  it.each(['/', '/shop', '/p/workbook', '/cart', '/checkout/reference', '/checkout/reference?status=success'])(
+    'adds the default policy on %s to a 200 without one, but not to a 304', (path) => {
+      const { 'content-security-policy': defaultPolicy, ...otherHeaders } = Object.fromEntries(routeRequest(path).headers);
+      expect(defaultPolicy).toMatch(/^default-src 'self'; /u);
+
+      expect(Object.fromEntries(routeRequest(path, undefined, '', 304).headers)).toEqual(otherHeaders);
+      const withUpstream = routeRequest(path, { 'Content-Security-Policy': upstreamPolicy }, '', 304);
+      expect(Object.fromEntries(withUpstream.headers)).toEqual({ ...otherHeaders, 'content-security-policy': upstreamPolicy });
+    },
+  );
+
+  it.each(Array.from({ length: 400 }, (_, offset) => 200 + offset).filter((status) => status !== 304 && STATUS_CODES[status] !== undefined))(
+    'adds the default policy to a %i without one', (status) => {
+      expect(Object.fromEntries(routeRequest('/', undefined, '', status).headers)).toEqual(expectedHeaders(baseline));
+    },
+  );
 
   it.each([
     ['/api/public/assets/product-cover/00000000-0000-4000-8000-000000000001.png', 'cross-origin'],

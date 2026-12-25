@@ -940,15 +940,21 @@ copies nothing but the value of `host`, URL-encoded; the cart then applies the
 rule for `host` described above.
 
 The server renders the catalogue and the product page for every request, and every
-answer with a page carries a new nonce. Only the browser that asked may keep the answer, for 30 seconds
-(`Cache-Control: private, max-age=30`); a shared cache must not store it, so no copy
-with its nonce reaches a second browser that way. The browser reuses its own copy with
-the nonce of that copy. The 30 seconds are the time until it has to ask the server
-again: when the page is the same at that moment, a `304` makes the same copy fresh for
-another 30 seconds. The entity tag names the copy, and a `304` for these pages carries no
-policy, so the browser keeps the policy its copy came with. The answer to a submitted
-"Buy now" form, the cart, the sales-link page, the not-found page and the redirects stay
-`no-store`.
+answer with a page carries a new nonce. Only the browser that asked may keep the
+answer, for 30 seconds (`Cache-Control: private, max-age=30`); a shared cache must not
+store it, so no copy with its nonce reaches a second browser that way. The browser
+reuses its own copy with the nonce of that copy. The 30 seconds are the time until it
+has to ask the server again: when the page is the same at that moment, a `304` makes
+the same copy fresh for another 30 seconds. The answer to a submitted "Buy now" form,
+the cart, the sales-link page, the not-found page and the redirects stay `no-store`.
+
+The entity tag names the copy, and the application sends a `304` for these pages
+without a policy. A browser stores the headers of a `304` over those of its copy, so a
+policy added on the way would replace the one that names the nonce of the copy and
+block its script. The Caddy edge in this repository adds its default policy to an
+answer for these pages that has none, except to a `304`, so the browser keeps the
+policy its copy came with. In a deployment without this edge the same holds only while
+no other proxy adds a policy to a `304`.
 
 The "Buy now" form targets the page itself, and the server builds the address of
 the redirect to the Checkout origin from the product and the workspace's own

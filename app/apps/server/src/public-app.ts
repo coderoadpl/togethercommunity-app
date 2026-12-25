@@ -187,6 +187,11 @@ const registerOpenCors = (
 
 const PUBLIC_SURFACES_CACHE_CONTROL = 'public, max-age=30';
 
+const HEADER_VALUE_TEXT = /^[\t\x20-\x7e\x80-\xff]*$/u;
+
+const entityTagText = (storedId: string): string =>
+  HEADER_VALUE_TEXT.test(storedId) ? storedId : encodeURIComponent(storedId);
+
 const publicHeaders = (etag?: string): Headers => {
   const headers = new Headers({
     vary: `Host, ${TENANT_HEADER}`,
@@ -517,7 +522,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const course = await findPublicCourse(tenant.value.tenant, c.req.param('courseId'), deps);
     if (!course.ok) return respondPublic(course);
 
-    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${course.value.id}-${tenant.value.tenant.contentVersion}"`;
+    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${entityTagText(course.value.id)}-${tenant.value.tenant.contentVersion}"`;
     if (c.req.header('if-none-match') === etag) {
       return respondNotModified(publicHeaders(etag));
     }

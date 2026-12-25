@@ -1,5 +1,5 @@
-import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ShipmentTrackingEventInput } from '#core/server/index.js';
 import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createShipxShipmentRepository } from './shipx.js';
@@ -92,6 +92,53 @@ describe('shipment tracking storage', () => {
     expect(await repository.findShipxShipment({ tenantId: 'workspace', environment: 'production', organizationId: 'org-1', shipmentId: 'provider-shared' })).toEqual({ orderId: 'order-history' });
     expect(await repository.findShipxShipment({ tenantId: 'workspace', environment: 'production', organizationId: 'org-2', shipmentId: 'provider-shared' })).toBeNull();
     expect(await repository.findShipxShipment({ tenantId: 'other', environment: 'production', organizationId: 'org-1', trackingNumber: 'TRACK-WORKSPACE' })).toBeNull();
+  });
+
+  it('reads each tenant shipment readings in the order they were stored', async () => {
+    const repository = createShipmentTrackingRepository(database.db);
+    const orderId = 'order-stored';
+    await repository.record({ ...event('workspace', orderId, 'stored-first', '2026-12-21T10:02:00.000Z'), rawStatus: 'EOL.1001', status: 'delivered' });
+    await repository.record({ ...event('workspace', orderId, 'stored-second', '2026-12-21T10:01:00.000Z'), source: 'webhook' });
+    await repository.record(event('other', orderId, 'stored-other', now));
+    expect(await repository.listInStoredOrder('workspace', orderId)).toEqual([
+      { provider: 'inpost_shipx', providerShipmentId: 'shipment-1', source: 'poll', status: 'delivered' },
+      { provider: 'inpost_shipx', providerShipmentId: 'shipment-1', source: 'webhook', status: 'dispatched' },
+    ]);
+  });
+
+  it('never shows a reading before an earlier numbered one of the same shipment has committed', async () => {
+    const repository = createShipmentTrackingRepository(database.db);
+    const orderId = 'order-stored-overlap';
+    await database.db.insert(orderShipments).values({
+      id: 'shipment-stored-overlap', tenantId: 'workspace', orderId, provider: 'furgonetka', environment: 'production', organizationId: '1234',
+      providerShipmentId: 'shipment-1', status: 'bought', boughtAt: now, createdAt: now, updatedAt: now,
+    });
+    await database.db.execute(sql`
+      CREATE FUNCTION hold_tracking_event() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.provider_event_id = 'held' THEN PERFORM pg_advisory_xact_lock(4711); END IF;
+        RETURN NEW;
+      END $$`);
+    await database.db.execute(sql`CREATE TRIGGER hold_tracking_event BEFORE INSERT ON order_shipment_tracking_events FOR EACH ROW EXECUTE FUNCTION hold_tracking_event()`);
+    const waiting = async () => (await database.db.select({ pid: sql<number>`pid` }).from(sql`pg_stat_activity`)
+      .where(sql`datname = current_database() AND wait_event_type = 'Lock'`)).length;
+    const statuses = async () => (await repository.listInStoredOrder('workspace', orderId)).map((reading) => reading.status);
+    const provider = 'furgonetka' as const;
+    let settled = false;
+    const { held, seen } = await database.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(4711)`);
+      const heldRecord = repository.record({ ...event('workspace', orderId, 'held', now), provider });
+      await vi.waitFor(async () => expect(await waiting()).toBe(1));
+      const seenByLater = repository.record({ ...event('workspace', orderId, 'later', now), provider, rawStatus: 'delivered', status: 'delivered' })
+        .then(statuses).finally(() => { settled = true; });
+      await vi.waitFor(async () => expect(settled || await waiting() === 2).toBe(true));
+      return { held: heldRecord, seen: seenByLater };
+    }).then(async (pending) => ({ held: await pending.held, seen: await pending.seen }));
+    expect(held).toBe(true);
+    expect(seen).toEqual(await statuses());
+    expect(seen).toEqual(['dispatched', 'delivered']);
+    await database.db.execute(sql`DROP TRIGGER hold_tracking_event ON order_shipment_tracking_events`);
+    await database.db.execute(sql`DROP FUNCTION hold_tracking_event()`);
   });
 
   it('invalidates the previous capability after rotation and keeps webhook slots isolated', async () => {

@@ -521,6 +521,9 @@ its web-app document and status `200`, as this app does. A page that only its
 scripts fill in looks the same, so the Member area pages of the web app count as no
 answer too; leave them out of the path list.
 
+The [switch runbook](storefront-switch-runbook.md) says when to run each form
+while a shop address moves to the built-in storefront, and how to read the result.
+
 ## Delivery methods
 
 Every product has `deliveryMethod`: `pickup` (the default) or `shipping`.

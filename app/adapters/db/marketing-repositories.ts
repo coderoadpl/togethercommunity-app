@@ -3,6 +3,7 @@ import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 
 import {
   automationIdempotencyKeySchema,
@@ -41,6 +42,7 @@ import {
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import type {
   AutomationIdempotencyRepository,
+  CampaignReadState,
   CampaignRepository,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
@@ -378,6 +380,7 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
 };
 
 const campaignValues = (tenantId: string, campaign: Campaign): Campaign => campaignSchema.parse({ ...campaign, tenantId });
+const campaignChangesSchema = campaignSchema.partial();
 
 export const createEmailLayoutRepository = (db: Db): EmailLayoutRepository => ({
   create: async (tenantId, layout) => {
@@ -409,6 +412,11 @@ export const nextRunNumber = sql`${runNumber} + 1`;
 
 const runNumberOnceRunning = sql`case when ${campaigns.status} = 'running' then ${campaigns.runNumber} else ${nextRunNumber} end`;
 
+const sameAudienceSource = (read: CampaignReadState) => and(
+  eq(campaigns.consentDefinitionId, read.consentDefinitionId),
+  read.audienceFilter === null ? isNull(campaigns.audienceFilter) : eq(campaigns.audienceFilter, read.audienceFilter),
+);
+
 const leasedTo = (tenantId: string, campaignId: string, workerId: string) => and(
   eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.lockedBy, workerId),
 );
@@ -437,17 +445,33 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     return row === undefined ? null : parseCampaign(row);
   },
   list: async (tenantId) => (await db.select().from(campaigns).where(eq(campaigns.tenantId, tenantId)).orderBy(desc(campaigns.createdAt), desc(campaigns.id))).map(parseCampaign),
-  delete: async (tenantId, campaignId) => (await db.delete(campaigns).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId))).returning({ id: campaigns.id })).length > 0,
-  update: async (tenantId, campaign) => {
-    const values = campaignValues(tenantId, campaign);
-    if (values.status === 'running') {
-      return db.transaction(async (tx) => {
-        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
-        const [row] = await tx.update(campaigns).set({ ...values, runNumber: runNumberOnceRunning }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
-        return row === undefined ? null : parseCampaign(row);
-      });
-    }
-    const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
+  deleteDraft: async (tenantId, campaignId) => (await db.delete(campaigns).where(and(
+    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'draft'),
+  )).returning({ id: campaigns.id })).length > 0,
+  transition: async (tenantId, campaignId, read, changes) => {
+    const values = campaignChangesSchema.parse(changes);
+    const write = async (executor: Pick<Db, 'update'>, written: PgUpdateSetSource<typeof campaigns>) => {
+      const [row] = await executor.update(campaigns).set(written).where(and(
+        eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+        eq(campaigns.status, read.status), eq(campaigns.audienceVersion, read.audienceVersion),
+        read.sendAt === null ? isNull(campaigns.sendAt) : eq(campaigns.sendAt, read.sendAt),
+        eq(runNumber, read.runNumber),
+        values.status === 'scheduled' ? sameAudienceSource(read) : undefined,
+      )).returning();
+      return row === undefined ? null : parseCampaign(row);
+    };
+    if (values.status !== 'running') return write(db, values);
+    return db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+      return write(tx, { ...values, runNumber: runNumberOnceRunning });
+    });
+  },
+  updateContent: async (tenantId, campaignId, changes) => {
+    const editable = changes.audience === undefined
+      ? or(eq(campaigns.status, 'draft'), and(eq(campaigns.status, 'scheduled'), eq(campaigns.audienceVersion, 1)))
+      : eq(campaigns.status, 'draft');
+    const [row] = await db.update(campaigns).set(campaignChangesSchema.parse(changes))
+      .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), editable)).returning();
     return row === undefined ? null : parseCampaign(row);
   },
   findRunNumber: async (tenantId, campaignId) => {

@@ -33,7 +33,7 @@ beforeEach(async () => {
   await database.db.insert(products).values({ id: 'product', tenantId: 'workspace', type: 'physical', deliveryMethod: 'shipping',
     description: '', slug: 'product', title: 'Example product', priceCents: 1001, currency: 'PLN', published: true, vatRate: 23, createdAt: now });
   await database.db.insert(furgonetkaSlots).values({ tenantId: 'workspace', ...binding, grant: { ciphertext: 'test-envelope' } });
-  expect(await createFurgonetkaTrackingRepository(database.db).rotateWebhook('workspace', binding, 'example-nonce', hash)).toBe('rotated');
+  expect(await createFurgonetkaTrackingRepository(database.db).rotateWebhook('workspace', { ...binding, nonce: null }, 'example-nonce', hash)).toBe('rotated');
   await database.db.insert(orders).values(['workflow', 'shipx', 'discard', 'manual', 'tracking', 'old-tracking', 'consent', 'canceled'].map<typeof orders.$inferInsert>((id) => ({
     id, tenantId: 'workspace', memberId: 'member', productId: 'product', kind: 'one_time', status: 'paid',
     fulfilmentStatus: 'to_pack', amountCents: 1500, currency: 'PLN', provider: 'stripe', mode: 'test', shipping, createdAt: now,

@@ -2059,7 +2059,10 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
    `{"status":"OK"}` for an accepted request, including a sample package that
    does not belong to the workspace. This confirms receipt, not shipment
    status. If the URL is exposed, replace it in Studio and update the
-   provider configuration; the old URL stops working immediately.
+   provider configuration; the old URL stops working immediately. If
+   someone else's new URL is saved while yours is being created, yours is not
+   saved: you get a conflict message (`409 conflict`) and Studio shows the
+   saved URL. A replacement started after that works as usual.
 
 The webhook records sanitized status metadata for a matched package and
 schedules a refresh. Notifications alone never authorize dispatch. Without a usable package
@@ -2101,6 +2104,10 @@ bindings per slot (`sandbox` and `production`).
   linked company are refused with `409 conflict` (`config_inherited`).
   Reconnecting the same company remains permitted to recover from
   `reconnect_required`.
+- Generating or replacing the organization's tracking webhook URL is refused
+  with `409 conflict` when another new URL is saved while the request runs.
+  Nothing is saved for the refused request; read the URL again to get the
+  saved one.
 - Suspended organizations fail closed everywhere: checkout, fulfilment,
   webhooks, and workspace settings return unconfigured/unavailable without
   falling back to dormant workspace credentials or slots.

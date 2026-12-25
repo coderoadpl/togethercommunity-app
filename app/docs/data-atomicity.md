@@ -202,6 +202,14 @@ transaction's level.
   `FurgonetkaTrackingRepository.rotateWebhook` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, so a switch of the
   Furgonetka configuration source they waited for is visible to them.
+  `FurgonetkaTrackingRepository.rotateWebhook` and
+  `FurgonetkaTrackingRepository.rotateOrganizationWebhook` store a new webhook
+  link only while the slot still holds the connection and the link, or the
+  absence of a link, that the caller read before. Of two overlapping rotations
+  that read the same link, one is stored and the other changes no row, writes
+  no organization audit event and is answered with a conflict. A rotation that
+  reads the link after another one has committed replaces it. The read and the
+  write are separate transactions.
 - Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
   `FurgonetkaSettingsStore.changeMap` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the

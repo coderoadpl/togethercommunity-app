@@ -23,7 +23,9 @@ hosted checkout.
 | Sitemap and link previews | [provided](shop.md#search-engines-and-link-previews) | yours |
 
 Before a shop address moves from one to the other, [compare the two
-origins](shop.md#compare-two-storefront-origins) path by path.
+origins](shop.md#compare-two-storefront-origins) path by path. The [switch
+runbook](storefront-switch-runbook.md) lists every step of the move to the
+built-in storefront, with its check and its rollback.
 
 The rest of this guide covers the external storefront and the management
 interfaces, which work the same with either choice.

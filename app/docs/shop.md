@@ -46,8 +46,9 @@ Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and
 support links, its social links and its name. The pages are plain HTML that
 works without scripts: the layout uses one stylesheet carried inline with the
-request nonce and the workspace's `/brand.css`. Only the product page carries a
-script, and only to change the variant without a full page load. The shell shows the same public
+request nonce and the workspace's `/brand.css`. Only the product page and the
+cart carry a script: on the product page it changes the variant without a full
+page load and adds products to the cart, and the cart works only with it. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
@@ -57,8 +58,9 @@ colours and links; it never shows the support e-mail address.
 - `/shop/images/*` answers the stored images the pages show; see
   [Stored images](#stored-images).
 - `/p/<slug>` is the page of one product; see [Product page](#product-page).
-- `/cart`, a deeper path under `/p` and any other path under `/shop` answer the
-  storefront not-found page with status `404`.
+- `/cart` is the cart; see [Cart](#cart).
+- A path below `/cart`, a deeper path under `/p` and any other path under `/shop`
+  answer the storefront not-found page with status `404`.
 - `/offer/<slug>` on a Storefront host without Checkout is the
   [sales-link page](#sales-link-page). On a host that serves Checkout the path
   keeps the checkout handoff described in [Sales links](sales-links.md).
@@ -163,7 +165,7 @@ The page shows:
 - **Quantity and "Buy now".** The quantity goes up to the offer's `maxQuantity`,
   which already accounts for the available stock. The control is left out when
   only one piece can be bought, which includes recurring and personalized
-  products.
+  products and products without a VAT rate (see [Cart](#cart)).
 - **Sold out.** A sold-out product shows the "Sold out" label and no form, input
   or button.
 - **Description, delivery and product safety.** The description and the safety
@@ -190,6 +192,134 @@ one, the page comes back with the highest available quantity and a notice instea
 of opening the checkout. A quantity that is not a whole number of at least 1
 brings the page back with quantity 1 and a notice that says so. A sold-out product
 never leads to the checkout. The page and the redirect are not cached.
+
+### Cart
+
+`/cart` collects several products for one checkout. The cart lives in the
+browser's local storage, separately for every storefront origin. The server sets
+no cookie and stores nothing for it.
+
+"Add to cart" stands beside "Buy now" on the page of every product the hosted cart
+takes: one that is not sold out, has a one-time price and a VAT rate, and is
+neither personalized nor a membership. The VAT rate is the product's own or, when it
+has none, the default from the workspace's invoicing settings; an exemption counts as
+a rate. The button appears once its script runs, and a link to the cart follows it.
+
+- **What is stored.** A version number and, for each line, the product id and the
+  quantity. Variants are products of their own, so adding the same variant again
+  raises the quantity of its line. A stored value that is damaged or has another
+  version reads as an empty cart; an unusable line is dropped.
+- **Limits.** 20 lines, 200 items in total, 99 of a product and never more than the
+  product's `maxQuantity`. The first three are the constants of the hosted cart
+  (`core/domain/cart-lines.ts`). A change beyond a limit is refused with a message
+  and leaves the cart as it was.
+- **What the page shows.** The script asks the shop for
+  `/cart?lines=<product id>.<quantity>~…`, the notation of the hosted cart, and
+  shows the section the server renders from the public offer: titles, prices,
+  the total and the availability of each product. The answer is not cached. A quantity
+  the buyer is still typing when an answer arrives stays in its field: the page keeps the
+  section it shows, without a checkout link, until the buyer confirms the quantity or
+  leaves the field, and then asks the shop again.
+- **What blocks the checkout.** A product that left the offer, sold out or can no
+  longer be bought through a cart, for example because it has no VAT rate, is marked
+  and has to be removed. A quantity above the current maximum has to be lowered, and
+  products priced in different currencies cannot be paid for together. Until then the
+  page has no checkout link.
+- **Where the cart is kept.** Each host that serves the storefront keeps a cart of
+  its own, at one address: the origin the server builds from the stored name of that
+  host or from the platform address. The product page and the cart carry this origin.
+  When the browser is at another one, for example because the host name was written
+  with a trailing dot or with another port, the script opens the same page at the
+  stored origin before it reads or stores a cart. Before it moves, it notes the page's
+  path and query in the session storage of the tab, at the origin it leaves, and it adds
+  `#cart-origin` to the address it opens. While that note is there, the tab does not move
+  from the same path and query at that origin again, whatever fragment a proxy that sends
+  it back uses; an address that already ends in `#cart-origin` does not move either. In
+  these cases, and when the browser cannot keep the note, the page stays and offers no
+  cart: it says that the cart does not work at this address and names "Buy now". Another
+  path or query opened in the same tab has a note of its own. The page of a product that cannot go
+  in the cart, for example a sold-out one, has no place for cart messages and says nothing
+  about it; the message appears once the buyer chooses a variant that can.
+- **"Go to checkout"** opens
+  `<Checkout origin>/checkout/cart/pay?lines=…&return=<return address>`. The server
+  builds both addresses from the origins of the workspace. The checkout link carries an
+  id that the server makes each time it renders a cart that can be paid for: when the
+  page is opened or reloaded, and again after a change of its lines. The id belongs to
+  that one rendered link, not to a single opening of it.
+- **The return address** is `<Storefront origin>/cart?handoff=<id>`. A checkout accepts a
+  return address on the workspace's listed `checkoutReturnOrigins`, on its Storefront and
+  Checkout origins and, in `external` mode, on its saved external address, `https` only
+  (see [Storefront](settings.md#storefront)). An alias domain or the platform subdomain
+  can serve the storefront without being one of these origins. For a buyer on such a host
+  the return address is
+  `<Storefront origin>/cart?host=<stored name of that host>&handoff=<id>`, and `/cart`
+  there answers `302` to `/cart` on that host with the rest of the query unchanged. A
+  host that does not serve this workspace's storefront is ignored. The server decides
+  this from the workspace's domains and surface assignments, which it can hold for up
+  to 60 seconds after a change.
+- **Coming back.** Following "Go to checkout" stores the id of that link beside the
+  cart, as a marker, in place of an earlier one. When the browser cannot store it, for
+  example because its storage is full, the checkout opens all the same, an earlier marker
+  or none stays, and the paid return of this checkout keeps the cart unless the earlier
+  marker holds the same id. `status=paid` empties the cart only when
+  `handoff` in the address equals the marker; `status=paid` alone never does. Without a
+  marker, or with an id other than the marker, the cart stays, and if it holds products
+  the page asks a buyer who has already paid to remove them. `status=pending` keeps the
+  cart and asks the buyer not to pay again. Any other return, a cancelled payment
+  included, keeps it. Every visit to `/cart` on the host that keeps the cart removes the
+  marker, so a buyer who opens that cart again during the checkout returns to a cart that
+  is kept, unless they follow the link of that checkout once more after that visit.
+  Opening the checkout from the browser's context menu, or with a long press on a phone,
+  stores no marker, so its paid return keeps the cart too, unless the same link was also
+  followed with a click and the marker still holds its id.
+- **One link opened twice.** Two openings of the same link, for example two middle
+  clicks on one page, share its id. If the browser stored that id, and unless the cart
+  was opened or another checkout link was followed in between, the first paid return of
+  either empties the cart, also while the other checkout is still open. A changed
+  quantity renders a new link on the same open page, so following that one counts as
+  another link. When the first return is answered by the host that keeps the cart, it
+  removes the marker, also when it keeps the cart. The later return then finds no
+  marker, or that of another link followed since, and keeps whatever the cart holds by
+  then, unless the same link was followed again after the first return. A return
+  answered by another host leaves this marker and this cart as they are.
+- **When the Storefront moves during the checkout.** The return address is stored with
+  the checkout, and its origin is checked again when the paid page reads the session
+  status, against the origins accepted at that moment. The cases below are about a paid
+  order with an amount to pay. The confirmation page of an order with a zero amount never
+  offers the return link to the cart (see
+  [Free checkout](shop-integration.md#free-checkout)), so that checkout empties no cart.
+  When the page finds an order cancelled because a product sold out, also one with a zero
+  amount, its "Back to shop" opens the workspace home without `status=paid`, which empties
+  no cart either.
+  - The old origin is still accepted, for example because it is listed or is the Checkout
+    origin: the paid page shows "Back to shop". What `/cart` on the old host answers
+    depends on whether that host still serves the storefront. If it does, for example
+    because the main domain changed, no host is assigned to the Storefront and the old
+    main domain stayed a domain of the workspace, it answers a plain `/cart`, and a return
+    to which the redirect through `host` described under "The return address" does not
+    apply, with its own cart page; a paid return of that kind empties the cart there when
+    its `handoff` equals the marker there. A paid return whose `host` names another host
+    that serves this workspace's storefront is answered with `302` to that host: the
+    return can empty the cart of that host, and the cart of the old host stays. If the old
+    host is still a domain of the workspace but no longer serves the storefront, it
+    redirects to the Storefront. When the host that answers is not the one the paid cart is kept on, its
+    cart stays, because it does not hold the marker of this link; the paid cart stays in
+    the browser on its own host and is not shown while that host does not serve the
+    storefront.
+  - The old origin is no longer accepted: the paid page has no "Back to shop" link, so
+    this checkout empties no cart.
+  - The Storefront origin stays, but the host the buyer shopped on no longer serves the
+    storefront: the paid page shows "Back to shop", the `host` parameter is ignored,
+    the cart on the Storefront origin stays, because it does not hold the marker of this
+    link, and the paid cart stays in the browser on its own host.
+
+Without scripts the page says that the cart needs them and names "Buy now" as the
+way to buy.
+
+The browser script is `apps/server/src/storefront-cart-client.ts`. After changing it
+or the rules in `core/domain/storefront-cart-lines.ts`, run
+`pnpm run storefront-cart-script:generate`; a test fails while the generated
+`storefront-cart-script.ts` differs.
 
 ### Sales-link page
 
@@ -234,6 +364,7 @@ is marked `noindex` and names no address.
 |---|---|---|
 | Catalogue | a sentence with the workspace name | the workspace logo |
 | Product | the start of its description, up to 200 characters, or its title and price when it has none | the first gallery image the request host serves; otherwise the workspace logo |
+| Cart | a sentence with the workspace name | the workspace logo |
 | Sales link | the start of its description, up to 200 characters, or its heading and price when it has none | the link's cover, or the cover of its only product, when the request host serves it; otherwise the workspace logo |
 
 A product page also carries `Product` structured data (schema.org JSON-LD): the

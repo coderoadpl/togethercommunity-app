@@ -9,6 +9,7 @@ import type { AppDeps } from './composition.js';
 import { directSalesLinkCopy, formatDirectSalesLinkMoney, renderDirectSalesLinkPage } from './direct-sales-link-page.js';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { claimCouponPreview } from './public-rate-limit.js';
+import { storableParameter } from './public-request-text.js';
 import { readJson } from './read-json.js';
 import { respond } from './respond.js';
 import { SOCIAL_CRAWLER_PATTERN } from './social-preview.js';
@@ -87,7 +88,7 @@ export const registerDirectSalesLinkRoutes = (app: Hono<AppVars>, deps: AppDeps)
       status: HTTP_STATUS_BY_ERROR_CODE.sold_out, headers: { ...headers, 'content-type': 'text/html; charset=UTF-8' },
     });
     const code = c.req.query('code');
-    const couponCode = code === undefined ? undefined : normalizeCouponCode(code);
+    const couponCode = code === undefined ? undefined : normalizeCouponCode(storableParameter(code));
     const couponTooLong = couponCode !== undefined && couponCode.length > COUPON_CODE_MAX_LENGTH;
     const previewAllowed = !crawler && !missingLegal && couponCode !== undefined && (couponTooLong || await claimCouponPreview(c, tenant.id, deps));
     const coupon = previewAllowed && !couponTooLong

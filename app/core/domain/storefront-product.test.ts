@@ -28,6 +28,7 @@ const source = (overrides: Partial<Source> = {}): Source => ({
   priceCents: 4900,
   currency: 'EUR',
   prices: [],
+  vatRate: 23,
   compliance: null,
   personalization: null,
   variants: [],
@@ -66,7 +67,7 @@ describe('storefront product', () => {
   });
 
   it('has a VAT note only where the offer has a rate', () => {
-    expect(shown().vat).toBeNull();
+    expect(shown({ vatRate: undefined }).vat).toBeNull();
     expect(shown({ vatRate: null }).vat).toBeNull();
     expect(shown({ vatRate: 23 }).vat).toEqual({ rate: 23, exemptionBasis: null });
     expect(shown({ vatRate: 'exempt', vatExemptionBasis: 'Art. 113' }).vat).toEqual({ rate: 'exempt', exemptionBasis: 'Art. 113' });
@@ -118,8 +119,17 @@ describe('storefront product', () => {
     ['a personalization option', { personalization: { label: 'Engraving' } }, 1, 'available'],
     ['no one-time price', { prices: [monthly(900)] }, 1, 'available'],
     ['an id the cart address cannot carry', { id: 'poster' }, 1, 'available'],
+    ['no VAT rate', { vatRate: null }, 1, 'available'],
   ])('bounds the quantity for %s', (_name, overrides, maxQuantity, stock) => {
     expect(shown({ prices: [oneTime(4900)], ...overrides })).toMatchObject({ maxQuantity, stock });
+  });
+
+  it('offers the cart only for a product the hosted cart takes', () => {
+    const prices = [oneTime(4900)];
+
+    expect(shown({ prices }).cartable).toBe(true);
+    expect(shown({ prices, vatRate: 'exempt' }).cartable).toBe(true);
+    expect(shown({ prices, vatRate: null }).cartable).toBe(false);
   });
 
   it('puts the cover first and shows every image once', () => {

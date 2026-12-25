@@ -328,12 +328,12 @@ the two commits was read. A rollback is one step back, to the cut before.
 | Cuts | Older code on the newer schema | Before a rollback | Evidence |
 | --- | --- | --- | --- |
 | `staging` → 1 | Works. A domain it verifies after the backfill gets no `main`. | Nothing. Before going forward again, see [domains without `main`](#domains-without-main). | Read |
-| 1 → 2 | Works until a workspace stores a Stripe publishable key. Then listing that workspace's secrets fails, and with it the secret list, the setup and operator readiness checks and the deep health check. Reading one key by name still works. | `publishable_keys` must be 0. Cut 2 refuses to save such a key while `STRIPE_ELEMENTS_ENABLED` is `false`. Otherwise delete both secrets with the code of cut 2. | Run: the list with each of the two keys, and again after deletion. Read: the callers and the flag |
+| 1 → 2 | Works until a workspace stores a Stripe publishable key. Then listing that workspace's secrets fails, and with it the secret list, the setup and operator readiness checks and the deep health check. Reading one key by name still works. | `publishable_keys` must be 0. Cut 2 refuses to save such a key while `STRIPE_ELEMENTS_ENABLED` is `false`. Otherwise delete both secrets with the code of cut 2. For open inline sessions see [payments](#payments-and-vat-ids-across-a-rollback). | Run: the list with each of the two keys, and again after deletion; an inline payment. Read: the callers and the flag |
 | 2 → 3 | Works. A domain it verifies gets no `main`, also after `0209`. | Nothing. Before going forward again, see [domains without `main`](#domains-without-main). | Run |
 | 3 → 4 | Works until a sign-in client is active. One active client makes the client list of its workspace fail; rotating or retiring that client fails too. A pending client with a stored host proof causes no failure. | `active_clients` must be 0. Otherwise do not roll back; follow the [`0210` review](oidc-migration-review.md#compatibility-and-rollback). With the provider disabled no client can be activated. | Run: list, rotate and retire. Read: the flag |
 | 4 → 5 | Works until staff change a member's e-mail address or transfer access. Then every page of that workspace's audit list that contains such an event fails. Later events move it to an older page, but it stays. | Record `new_audit_events`. No setting prevents these events, and the audit history must not be deleted for a rollback. | Run: each of the two event kinds. Read: which actions store them |
 | 5 → 6 | Works. It never purges test-purchase tokens. | Count the [tokens past retention](release-preparation-0212-0216.md#0213-checkout-test-tokens). | Read |
-| 6 → 7 | Works until a VAT decision is stored for an order of a demo workspace. Then the demo reseed and the platform data reset fail on a foreign key. Other workspaces are not reseeded. | If a reseed is needed after the rollback, `demo_decisions` must be 0; the reseed of cut 7 deletes them. For the other effects see [`0214`](release-preparation-0212-0216.md#0214-cross-border-vat). | Run: the reseed with and without a decision. Read: the data reset and the reseed of cut 7 |
+| 6 → 7 | Works until a VAT decision is stored for an order of a demo workspace. Then the demo reseed and the platform data reset fail on a foreign key. Other workspaces are not reseeded. A sales-link order that cut 6 processes is stored without the buyer's EU VAT id. | If a reseed is needed after the rollback, `demo_decisions` must be 0; the reseed of cut 7 deletes them. Pause sales-link checkouts for foreign companies; see [VAT ids](#payments-and-vat-ids-across-a-rollback). For the other effects see [`0214`](release-preparation-0212-0216.md#0214-cross-border-vat). | Run: the reseed with and without a decision; a sales-link order. Read: the data reset and the reseed of cut 7 |
 | 7 → 8 | Works with stale data. Moving Studio to another domain keeps the reachability result of the old one; see [`0215`](migration-release-classes.md#declared-classes-and-reasons). | Avoid moving Studio. If it was moved, clear the role and set it again with cut 8. | Run: the move. Read: the repair |
 | 8 → 9 | Works. It does not process a pending free-checkout fulfilment. | Stop free checkouts and let cut 9 finish; [`pending` must be 0](release-preparation-0212-0216.md#0216-free-checkout-fulfilments). | Read |
 | 9 → 10 | Works on the schema. It saves a campaign as the whole record it read, and deletes it by id only, so it can overwrite or remove a newer change; see [`0217`](migration-release-classes.md#declared-classes-and-reasons). | Pause campaigns, then stop all servers and workers of the other cut before starting this one. Do the same for the rollout. | Run: a stale save and a deletion |
@@ -358,13 +358,70 @@ WHERE tenant_id IN ('tenant-studio', 'tenant-acme', 'tenant-akademia');
 ```
 
 **Existing tests.** A separate study ran selected tests of each older cut against the
-schema of the newer one, 714 files in total. Its result files were read here; the run
+schema of the newer one. Its result files were read here; the run
 was not repeated. Seven tests failed, and none shows a further incompatibility:
 
 - three in 3 → 4 expect the old checks to refuse rows that `0210` allows;
 - two in 4 → 5 and the same two in 6 → 7 use the base database, which that run had not
   migrated. Run again at cuts 4 and 6 on a migrated database, they pass;
 - two in 6 → 7 test a CI action and use no database. Their cause was not established.
+
+### Payments and VAT ids across a rollback
+
+"Run" and "Read" have the meaning given above. "Study" marks a result of a separate
+study that was not repeated here.
+
+**A payment completed in an inline session after a rollback from cut 2.** Both cut 1 and
+the code of `staging` fulfil it. The order is paid, access is granted, the row in
+`checkout_inline_attempts` stays unchanged, and a redelivery creates no second order.
+
+- Run: signed `checkout.session.completed` events for a one-time and a monthly order,
+  each delivered twice to the older code and once more to cut 2.
+- Read: the webhook code does not use `checkout_inline_attempts`. Between `staging` and
+  cuts 1 and 2, `stripe-webhook.ts` differs by one line, which concerns test-mode members.
+- Study: company-invoice and test-mode orders. A forced failure in the older code left an
+  unresolved row in `payment_event_rejections`; cut 2 completed the order on redelivery.
+
+Before the rollback, with the code of cut 2: set `STRIPE_ELEMENTS_ENABLED` to `false` and
+delete both publishable-key secrets, but keep the webhook secret. While a publishable key
+is stored, the older code cannot list the workspace's secrets; fulfilment still works.
+After the rollback, check `together orders rejected-payments` for each affected workspace
+and resend the failed events from the provider's dashboard; see
+[payments that could not be recorded](payments.md#payments-that-could-not-be-recorded).
+
+**The EU VAT id after a rollback from cut 7.** Cut 7 stores `euVatId` in `orders.billing`
+only for a direct sales-link checkout. That checkout is always a one-time payment, so
+subscription renewals are not affected.
+
+- An id that is already stored stays. Cut 6 does not see it when it reads the order, and
+  its billing repair skips the row as unreadable. Run: a redelivery to cut 6. Read: the
+  repair. Study: refunds, a billing correction, the repair and member erasure.
+- **A sales-link order that cut 6 processes first is paid and gives access, but has no
+  id.** A redelivery to cut 7 does not add it (run), and neither does the billing repair
+  (read). A database trigger refuses a manual change while the order is `paid` (run). The
+  trigger does not protect a refunded or partly refunded order (run); do not use that to
+  edit the billing data.
+
+Before the rollback, pause sales-link checkouts for foreign companies and hold their
+invoices until the roll forward. Pausing a link does not close a checkout session that is
+already open, so a payment can still arrive.
+
+After the roll forward, list the orders paid while cut 6 was running (run on the schema
+of cut 7):
+
+```sql
+SELECT id FROM orders
+WHERE sales_link_id IS NOT NULL
+  AND billing ->> 'country' IS DISTINCT FROM 'PL'
+  AND billing ->> 'nip' IS NULL
+  AND NOT billing ? 'euVatId'
+  AND paid_at >= '<start of the rollback>'
+  AND paid_at < '<end of the roll forward>';
+```
+
+The list also contains foreign buyers who gave no VAT id. It omits a buyer with a Polish
+billing address and a foreign VAT id. For each order, read the id from the checkout
+session in the provider's dashboard, then handle the VAT and the invoice by hand.
 
 ### Domains without `main`
 
@@ -427,8 +484,11 @@ for a maintainer review there too.
   transactions, variables and secrets.
 - Two versions running at the same time. The [pairs of cuts](#neighbouring-cuts-rollout-overlap-and-rollback)
   were checked with older code on the newer schema, without a started application.
-- Whether cut 1 fulfils a payment completed in an inline session that cut 2 opened.
-- Whether cut 6 drops the EU VAT id in the billing data that cut 7 stores.
+- Fulfilment after a rollback with real provider events, and when the provider redelivers
+  them. The runs used events signed locally.
+- The buyer's page in a browser after a rollback.
+- An inline checkout with a coupon, completed after a rollback.
+- An invoice that cut 6 issues for a sales-link order without its EU VAT id.
 - Whether the code of an intermediate cut passes all gates today.
 - The outcome of the checks marked "not determined" above.
 - How many members the passkey rule affects.

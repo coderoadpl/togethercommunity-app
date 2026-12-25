@@ -177,6 +177,12 @@ itself; deleting its workspace still works. The demo reseed and the platform dat
 reset of the previous release delete orders first, so they fail while an order of a
 demo workspace has a decision (the reseed was run with the code before this file, the
 data reset was read). The new release deletes those decisions in its own reseed.
+
+The previous release keeps an EU VAT id that is already stored in an order. It does not
+store one for a sales-link order that it processes itself, and nothing adds the id after
+the roll forward. Such orders need manual work; see
+[VAT ids across a rollback](promotion-preparation-staging-next.md#payments-and-vat-ids-across-a-rollback).
+
 Before a rollback, record:
 
 ```sql

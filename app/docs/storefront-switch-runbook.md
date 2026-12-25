@@ -369,8 +369,11 @@ leaves the origin as no answer.
 
 **What to know about redirects:**
 
-- A row answers on every host of the workspace at once, and before other pages.
-  Do not add one for a path that the main address uses itself.
+- A row answers on every host of the workspace at once, and before most other pages.
+  Do not add one for a path that the main address uses itself. At `/legal/<name>` and
+  `/u/<name>` the server's own page answers first, so a row there is stored but
+  [never used](#old-addresses-missing-from-the-recorded-list). Put such an old address
+  on the owner's list instead.
 - No row can be stored for `/` or under the [roots the platform
   serves](custom-domains.md#managing-redirects), `shop`, `p` and `cart` among them.
   The CLI answers `The platform serves "/cart" itself`. An old address there that
@@ -382,7 +385,8 @@ leaves the origin as no answer.
 - On an edge that forwards only a fixed list of prefixes, a row answers ordinary
   browser requests [only under a forwarded
   prefix](custom-domains.md#redirects-for-links-minted-elsewhere). Behind an edge
-  like the repository's `Caddyfile` it answers on every path except static files.
+  like the repository's `Caddyfile` it answers on every path except static files and
+  the server's own pages named in the first point.
 - Keep the rows temporary (`302`) until step 8. Browsers cache a permanent
   redirect, so it would outlive a rollback.
 

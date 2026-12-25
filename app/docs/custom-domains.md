@@ -767,12 +767,19 @@ stored `/a b`.
 
 After that encoding, a directly written row whose field values fail the redirect
 schema (for example a destination that is not a local path, or an invalid anchor)
-is left out of the list, and its path answers as if it had no redirect. The count
-still includes the row, and the row still holds its source path: creating a
-redirect with that path answers `409`, or `400` when the stored source path is
-itself invalid. Editing or deleting the row answers `500`, so correct or remove
-it in the database. A row whose creation or last-hit time is `infinity` is not
-left out: the list pages that include it and its own path answer `500`.
+is left out of the list, and visits are answered as if the row did not exist. The
+count still includes the row, and the row blocks only its exact stored source
+path: an otherwise valid create request answers `409` when its normalised source
+path equals the stored one. When the two differ (for example because the stored
+path has uppercase letters, no leading slash, an extra slash or a query part),
+the request can succeed and store its normalised path beside the row. Editing or
+deleting the row answers `500`, so correct or remove it in the database.
+
+A row whose creation or last-hit time cannot be read as a date (for example
+`infinity`) is not left out: the list pages that include it answer `500`, and so
+does a visit, a create request, an edit or a deletion that reads the row. A visit
+or a create request reads it only when its normalised path equals the stored
+source path.
 
 Adding, editing, and deleting need the same permission as editing the workspace
 settings and custom domains, and each change is recorded in the team audit log.
@@ -782,8 +789,10 @@ shown in its stored form before it is saved, and a destination: a course, a
 lesson inside a course, or a path in this workspace. A path that another
 redirect already answers is refused, and so is a redirect whose destination
 normalises back to its own source. A NUL character or an unpaired surrogate in
-the source path or the destination is refused as an invalid payload (`400`), also
-when a redirect is edited. A source path the platform serves itself is
+the source path or the destination is refused as an invalid payload (`400`), and
+so is one in the destination when a redirect is edited. The source path is
+checked before it is normalised, so this includes a query or fragment that
+normalisation would drop. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,

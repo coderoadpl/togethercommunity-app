@@ -1,8 +1,10 @@
 import { sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 
 import type { ChangeProposalBounds } from './change-proposal-bounds.js';
 import type { Db } from './client.js';
+import * as schema from './schema.js';
 import { waitForTestCondition } from './test-condition.js';
 
 // Longer than any test may run, so no bound decides an outcome; finite, so a session an aborted test leaves behind still ends.
@@ -12,6 +14,8 @@ export const PATIENT_BOUNDS: Readonly<ChangeProposalBounds> = {
   approvalStatementMs: 120_000,
   notificationMs: 120_000,
 };
+
+export const SESSION_DEFAULTS = ['read committed', 'repeatable read'] as const;
 
 const WAITING_SESSIONS = `select pid from pg_stat_activity
   where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`;
@@ -64,10 +68,43 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
     }
   };
 
+  const takeAfterHolderCommits = async <T>({ databaseUrl, sessionDefault, hold, take }: {
+    databaseUrl: string;
+    sessionDefault: (typeof SESSION_DEFAULTS)[number];
+    hold: (tx: Db) => Promise<unknown>;
+    take: (db: Db) => Promise<T>;
+  }): Promise<T> => {
+    const holder = new pg.Client({ connectionString: databaseUrl });
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    const takers = new pg.Pool({
+      connectionString: databaseUrl,
+      options: `-c default_transaction_isolation=${sessionDefault.replace(' ', '\\ ')}`,
+    });
+    try {
+      await Promise.all([holder.connect(), observer.connect()]);
+      const { rows: [backend] } = await holder.query<{ pid: number }>('select pg_backend_pid() as pid');
+      if (backend === undefined) throw new Error('The holder reported no backend');
+      const { taking } = await drizzle(holder, { schema }).transaction(async (tx) => {
+        await hold(tx);
+        const started = take(drizzle(takers, { schema }));
+        await Promise.race([
+          untilBlockedBy(observer, backend.pid),
+          started.then(() => { throw new Error('The taker finished without waiting for the holder'); }),
+        ]);
+        return { taking: started };
+      }, { isolationLevel: 'read committed' });
+      return await taking;
+    } finally {
+      await holder.end();
+      await Promise.all([observer.end(), takers.end()]);
+    }
+  };
+
   return {
     until,
     untilLockWaiters: async (observer: pg.Client, count: number): Promise<void> => { await untilSessions(observer, count, WAITING_SESSIONS, []); },
     untilBlockedBy,
     commitWhileBlocking,
+    takeAfterHolderCommits,
   };
 };

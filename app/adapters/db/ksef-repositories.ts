@@ -113,7 +113,7 @@ export const createKsefNumberRepository = (db: Db): KsefNumberRepository => ({
         allocatedAt: input.allocatedAt,
       });
       return ok({ p2, sequence: row.allocated });
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 

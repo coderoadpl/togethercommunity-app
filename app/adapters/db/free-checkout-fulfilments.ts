@@ -113,5 +113,5 @@ export const createFreeCheckoutFulfilmentRepository = (db: Db): FreeCheckoutFulf
       .set({ ...outcome, nextAttemptAt: null, lockedAt: null, event: withoutBuyerEmail, updatedAt: now })
       .where(held);
     return outcome.status;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

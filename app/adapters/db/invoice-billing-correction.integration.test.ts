@@ -1,5 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ok, orderSchema, type Identity } from '#core/domain/index.js';
 import { correctInvoiceBilling, requestInvoice, type InvoiceDeps } from '#core/server/index.js';
@@ -8,6 +8,7 @@ import { workspaceInvoicingConfigReader } from '#core/server/testing/payment-sou
 import { createFakeInvoicing } from '../invoicing/fake.js';
 
 import { createInvoiceRepository } from './invoice-repositories.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createOrderRepository, createTenantRepository, createTenantSecretRepository } from './repositories.js';
 import { invoiceEvents, invoices, members, orders, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -21,6 +22,7 @@ const identity: Identity = {
   memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
 };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -30,7 +32,7 @@ beforeAll(async () => {
   await database.db.insert(members).values({ id: 'buyer', tenantId: 'workspace', userId: 'buyer', email: 'buyer@example.test', createdAt: now });
   await database.db.insert(products).values({ id: 'product', tenantId: 'workspace', slug: 'download', type: 'digital_download', title: 'Download', description: '', priceCents: 100, currency: 'PLN', published: true, createdAt: now });
   const repo = createOrderRepository(database.db);
-  for (const id of ['stored', 'rollback', 'correction-first', 'issue-first']) {
+  for (const id of ['stored', 'rollback', 'correction-first', 'issue-first', ...SESSION_DEFAULTS]) {
     await repo.create('workspace', orderSchema.parse({
       id, tenantId: 'workspace', memberId: 'buyer', productId: 'product', priceId: null, kind: 'one_time', status: 'paid',
       amountCents: 100, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0,
@@ -85,6 +87,20 @@ describe('invoice billing correction persistence', () => {
     expect(order).toMatchObject({ billing: original, billingCorrection: correction });
     expect(await database.db.select().from(invoiceEvents).where(eq(invoiceEvents.orderId, 'rollback'))).toHaveLength(1);
   });
+});
+
+it.each(SESSION_DEFAULTS)('sees an invoice recorded while the order lock was awaited, with %s as the session default', async (sessionDefault) => {
+  const records = await takeAfterHolderCommits({
+    databaseUrl: database.url,
+    sessionDefault,
+    hold: async (tx) => {
+      await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, sessionDefault)).for('update');
+      await tx.insert(invoices).values({ id: sessionDefault, tenantId: 'workspace', orderId: sessionDefault, status: 'requested', provider: 'ifirma', createdAt: now });
+    },
+    take: async (db) => createInvoiceRepository(db).withInvoiceOrderLock?.('workspace', sessionDefault, async (locked) =>
+      ok((await locked.listInvoiceRecords('workspace')).map(({ id }) => id))),
+  });
+  expect(records).toEqual(ok([sessionDefault]));
 });
 
 const withTransactionGate = (onEnter: () => void | Promise<void>): InvoiceDeps['invoices'] => {

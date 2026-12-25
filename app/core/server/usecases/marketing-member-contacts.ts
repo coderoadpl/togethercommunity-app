@@ -16,8 +16,10 @@ export const reconcileMarketingMemberContacts = async (tenantId: string, input: 
     const job = await deps.memberSync.next(tenantId, deps.clock.nowIso());
     if (job === null) return ok({ processed, pending: false });
     const result = await deps.transaction.run(tenantId, async (repos) => {
-      const existing = await repos.contacts.findByEmail(tenantId, normalizeEmail(job.email));
-      await repos.contacts.upsertByEmail(tenantId, { email: normalizeEmail(job.email), ...(existing === null ? { displayName: job.displayName, source: 'member' } : {}) });
+      const email = normalizeEmail(job.email);
+      await repos.contacts.lockAddress(tenantId, email);
+      const existing = await repos.contacts.findByEmail(tenantId, email);
+      await repos.contacts.upsertByEmail(tenantId, { email, ...(existing === null ? { displayName: job.displayName, source: 'member' } : {}) });
       return await repos.memberSync.complete(tenantId, job.memberId, job.revision, deps.clock.nowIso()) ? ok(true) : err(appError('conflict', 'Member changed during directory synchronization'));
     });
     if (!result.ok) return result;

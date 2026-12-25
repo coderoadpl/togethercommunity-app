@@ -22,6 +22,9 @@ hosted checkout.
 | Return address after checkout | set by the storefront page | sent by your site; the saved external address is accepted without being listed |
 | Sitemap and link previews | [provided](shop.md#search-engines-and-link-previews) | yours |
 
+Before a shop address moves from one to the other, [compare the two
+origins](shop.md#compare-two-storefront-origins) path by path.
+
 The rest of this guide covers the external storefront and the management
 interfaces, which work the same with either choice.
 

@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { validation, type AppError } from './errors.js';
 import { err, ok, type Result } from './result.js';
+import { storefrontSettingSchema, type StorefrontMode } from './storefront-setting.js';
 import type { TenantDomain } from './tenant.js';
 
 export const surfaceKeySchema = z.enum(['studio', 'member', 'storefront', 'checkout']);
@@ -22,6 +23,7 @@ export const publicSurfaceMapSchema = z.object({
     storefront: surfaceOriginSchema,
     checkout: surfaceOriginSchema,
   }).strict(),
+  storefront: storefrontSettingSchema.strict().optional(),
 }).strict();
 
 export type PublicSurfaceMap = z.infer<typeof publicSurfaceMapSchema>;
@@ -78,6 +80,8 @@ export const SURFACE_ASSIGNMENT_REFUSALS = {
   duplicateRole: 'A surface role may have only one domain',
   unavailableDomain: 'Surface assignments require a verified custom domain of this workspace',
   mixedClasses: 'A domain cannot override both account and public surfaces',
+  externalStorefront: 'The storefront role cannot be assigned while the storefront mode is external; switch the storefront mode to builtin first',
+  assignedStorefront: 'The storefront mode cannot be external while a domain is assigned to the storefront role; clear that assignment first',
 } as const;
 
 export const surfaceClass = (surface: SurfaceKey): SurfaceHostClass =>
@@ -109,6 +113,20 @@ export const validateSurfaceAssignments = (
     overrideClasses.set(assignment.domainId, hostClass);
   }
   return ok(undefined);
+};
+
+const storefrontDomainId = (assignments: readonly SurfaceAssignment[]): string | null =>
+  assignments.find((assignment) => assignment.role === 'storefront')?.domainId ?? null;
+
+export const validateStorefrontAssignment = (
+  mode: StorefrontMode,
+  current: readonly SurfaceAssignment[],
+  next: readonly SurfaceAssignment[],
+): Result<void, AppError> => {
+  const assigned = storefrontDomainId(next);
+  return mode === 'external' && assigned !== null && assigned !== storefrontDomainId(current)
+    ? err(validation(SURFACE_ASSIGNMENT_REFUSALS.externalStorefront))
+    : ok(undefined);
 };
 
 type CanonicalCandidate = Pick<TenantDomain, 'domain' | 'kind' | 'verified' | 'verifiedAt' | 'createdAt'>;

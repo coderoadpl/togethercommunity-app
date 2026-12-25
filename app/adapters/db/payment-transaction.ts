@@ -13,6 +13,7 @@ import { createOrderRefundJobRepository } from './order-refund-jobs.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createStockRepository } from './stock.js';
+import { createFreeCheckoutFulfilmentRepository } from './free-checkout-fulfilments.js';
 import { createSurfaceAssignmentRepository } from './surface-assignment-repository.js';
 import {
   createMemberRepository,
@@ -119,6 +120,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           purchaseSmoke: createPurchaseSmokeRepository(tx),
           enrollmentTransaction,
           stock: createStockRepository(tx),
+          freeCheckoutFulfilments: createFreeCheckoutFulfilmentRepository(tx),
         });
         if (!result.ok) {
           rejected = result;

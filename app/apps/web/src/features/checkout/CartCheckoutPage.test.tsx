@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CART_CURRENCY_MISMATCH_MESSAGE, checkoutCartInputSchema, checkoutSessionInputSchema, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { storefrontCheckoutAddress } from '#core/domain/storefront-product.js';
 
 import { en } from '../../i18n/en.js';
 import { LanguageProvider } from '../../i18n/language.js';
@@ -774,6 +775,28 @@ describe('hosted cart checkout', () => {
     expect(bodies[0]).not.toHaveProperty('cancelUrl');
     expect(bodies[0]).toHaveProperty('invoiceRequested', false);
     expect(bodies[0]).not.toHaveProperty('billing');
+  });
+
+  it.each([
+    { quantity: 1, posted: { productId: poster } },
+    { quantity: 3, posted: { lines: [{ productId: poster, quantity: 3 }] } },
+  ])('opens the address of the storefront product page for $quantity of the chosen variant', async ({ quantity, posted }) => {
+    const bodies: unknown[] = [];
+    serve({ checkoutReturnOrigins: ['https://shop.example.test'], onSession: (body) => bodies.push(body) });
+    const address = new URL(storefrontCheckoutAddress({
+      checkoutOrigin: 'https://pay.example.test', storefrontOrigin: 'https://shop.example.test', product: { id: poster, slug: 'poster' }, quantity,
+    }));
+    renderCheckoutRoutes(`${address.pathname}${address.search}`);
+
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({
+      ...posted,
+      returnUrl: 'https://shop.example.test/p/poster',
+    });
   });
 
   it('lets a cart line with gallery images open its photos from the cover thumbnail', async () => {

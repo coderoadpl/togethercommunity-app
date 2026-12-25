@@ -40,22 +40,26 @@ to `disabled`, so a release does not make storefront pages public for any
 workspace; the custom-domain end-to-end run and the server tests turn it on.
 Server environment validation refuses `enabled` on the static edge (when
 `VERCEL_URL` is set): there `/` is answered by the static web-app document, so
-a dedicated Storefront host could not reach its catalogue until its [root
-mechanism](kubernetes.md) is settled. Behind Caddy every path, `/` included,
-reaches the server.
+a dedicated Storefront host could not reach its catalogue. Behind Caddy every
+path, `/` included, reaches the server.
 
 Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and
 support links, its social links and its name. The pages are plain HTML that
 works without scripts: the layout uses one stylesheet carried inline with the
-request nonce and the workspace's `/brand.css`. The shell shows the same public
+request nonce and the workspace's `/brand.css`. Only the product page carries a
+script, and only to change the variant without a full page load. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
-- The catalogue at `/`, or at `/shop` on a host that also serves the Member
-  area, shows an empty state until products are listed there.
-- `/p/*`, `/cart` and any other path under `/shop` answer the storefront
-  not-found page with status `404` until those pages exist.
+- The catalogue is at `/`, or at `/shop` on a host that also serves the Member
+  area; where it is at `/`, `/shop` answers `302` to `/` with the query. See
+  [Catalogue](#catalogue).
+- `/shop/images/*` answers the stored images the pages show; see
+  [Stored images](#stored-images).
+- `/p/<slug>` is the page of one product; see [Product page](#product-page).
+- `/cart`, a deeper path under `/p` and any other path under `/shop` answer the
+  storefront not-found page with status `404`.
 - `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
   same path and query on the Checkout origin until the storefront offer page
   exists.
@@ -64,6 +68,11 @@ colours and links; it never shows the support e-mail address.
   `--brand-accent-dark-scheme`, with the dark accent applied under
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
   `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
+
+These addresses answer only for a workspace the request host names (a registered
+domain or the platform subdomain) or the workspace of a single-tenant
+installation. A workspace named only by the `x-tenant` header gets the answers of
+a deployment without the built-in storefront.
 
 The page language follows the workspace's default language: English, or
 Polish for a workspace whose default language is Polish. The copy lives in
@@ -76,6 +85,143 @@ The pages carry their own content security policy without any third-party
 source, set no cookie and load nothing from outside their own origin; see
 [Security](security.md#account-and-delivery-boundaries). Workspace-controlled text and
 addresses are escaped and filtered as described there.
+
+### Links from the anonymous home
+
+The offer section of the anonymous workspace home links to the shop according
+to the [storefront setting](settings.md#storefront):
+
+| Storefront | Product card | Sales-link card | "Shop" link |
+|---|---|---|---|
+| `builtin` | the product page, `/p/<slug>` on the Storefront origin | `/offer/<slug>` | the catalogue, `/shop` on the Storefront origin |
+| `external` with an address | the external address | the external address | the external address |
+| `external` without an address, or `BUILTIN_STOREFRONT=disabled` | the checkout | `/offer/<slug>` | not shown |
+
+A sold-out product keeps its "Sold out" label; where its card links to the shop,
+the link stays next to the label. The web app learns the mode and the address
+from the [surface map](custom-domains.md#surface-map-of-a-host).
+
+### Catalogue
+
+The catalogue lists every product of the public offer (`GET /api/public/offer`)
+in the same order, read through the same use-case. A test compares the fields
+the page reads with the response shape of that route, so the page cannot start
+reading a field the route does not answer. Sales links in the offer are not
+listed. Each product shows:
+
+- **Cover image.** A cover uploaded to the workspace's file storage is shown
+  through [`/shop/images/products/<product id>`](#stored-images). Any other cover
+  is shown only when its address is a path on the request host; otherwise the
+  product gets a neutral tile. The storefront policy also applies to redirects,
+  so a cover whose address redirects to another origin is not loaded.
+- **Title.** A link to the [product page](#product-page).
+- **Price.** The one-time price in the product's currency, or the first active
+  price when there is none, with a day, week, month or year suffix for a
+  recurring one. When the product's own prices or the prices of its variants of
+  the same kind, interval and currency differ, the page shows the lowest one
+  with "from". Only variants listed in the public offer count, because the offer
+  carries no price for an unlisted one. A price of zero reads "Free", unless it
+  is the lowest of differing prices: then the page shows "from" with the zero
+  amount, for example "from €0".
+- **Stock state.** Available, low or sold out. A product is sold out when it and
+  all its variants are; it is low when the product itself is at or below its
+  low-stock threshold.
+
+A workspace with no public product gets an empty page, status `200`, with a link
+to its Member area. There is no search, filter, category tree or comparison.
+
+The page is not cached, so a change to a product, price or stock shows on the
+next page load.
+
+### Product page
+
+`/p/<slug>` shows one product as the public offer read for that slug
+(`GET /api/public/offer?productRef=<slug>`) answers it, through the same use-case. A
+test compares the product and delivery fields the page reads with the response
+shape of that route. That route matches `productRef` against a product id or a
+slug; the page address is always the slug:
+
+- A reference that matches no product the workspace offers, including a product
+  of another workspace: the route answers `200` with no products, and
+  `/p/<reference>` is the storefront's not-found page with `404`.
+- A reference that matches a product only by its id: the route answers with that
+  product, and `/p/<reference>` is still the not-found page with `404`.
+
+A published product with the visibility `unlisted` stays out of the catalogue,
+but its `/p/<slug>` address answers exactly as that route does for the slug.
+
+The page shows:
+
+- **Gallery.** The cover followed by the other product images, under the same
+  address rules as the catalogue cover.
+- **Price.** The product's own price, any further active prices, and the VAT rate
+  with its exemption basis when the offer carries one.
+- **Variants.** One link per variant, to that variant's own `/p/<slug>`. A
+  sold-out variant says so in its link; its page can be opened, but not bought
+  from.
+- **Quantity and "Buy now".** The quantity goes up to the offer's `maxQuantity`,
+  which already accounts for the available stock. The control is left out when
+  only one piece can be bought, which includes recurring and personalized
+  products.
+- **Sold out.** A sold-out product shows the "Sold out" label and no form, input
+  or button.
+- **Description, delivery and product safety.** The description and the safety
+  warnings pass the server's HTML sanitizer, and images inside them are left
+  out. Delivery lists online access, pickup or the shipping rates of the offer.
+
+Choosing a variant follows a plain link. With scripts on, a small first-party
+script loads the same address and replaces the product section, keeps the chosen
+quantity and updates the browser history; when that fails it opens the address
+normally. The server decides price, stock and quantity in both cases.
+
+"Buy now" submits a form to the page itself. The server reads the offer again and
+answers `302` to the hosted checkout on the Checkout origin, with this product
+page as the `return` address:
+
+| Quantity | Address |
+|---|---|
+| 1 | `/checkout/<product id>?return=<product page>` |
+| 2 or more | `/checkout/cart/pay?lines=<product id>.<quantity>&return=<product page>` |
+
+The single-product checkout always sells one piece, so a larger quantity uses the
+hosted cart address. When the requested quantity is above the highest available
+one, the page comes back with the highest available quantity and a notice instead
+of opening the checkout. A quantity that is not a whole number of at least 1
+brings the page back with quantity 1 and a notice that says so. A sold-out product
+never leads to the checkout. The page and the redirect are not cached.
+
+### Stored images
+
+Uploaded images live in the workspace's file storage, on another origin, which
+the storefront policy does not allow. The Storefront host therefore answers their
+bytes itself, for `GET` and `HEAD`, under the same conditions as the other
+storefront pages:
+
+| Path | Image |
+|---|---|
+| `/shop/images/products/<product id>` | the cover of a product listed in the public offer of this workspace |
+| `/shop/images/products/<product id>/<position>` | an image of the product page gallery, where position `0` is the cover |
+| `/shop/images/logo`, `/shop/images/logo-dark` | the workspace logo for a light and a dark background |
+| `/shop/images/favicon` | the workspace favicon |
+
+The path names what the image is, never a file: the server finds the file from
+the product or the branding settings. A product that the public offer does not
+answer, a position outside the gallery, a product of another workspace, an unknown path, an address that is not an
+uploaded image of the matching kind and a file missing from storage all answer
+the storefront not-found page with `404`. When the storage does not answer, the
+response is an error with status `503` that names no storage address.
+
+Only PNG, JPEG and WebP images are served, and ICO for the favicon. The type is
+read from the first bytes of the file, not from its name; a file of another type
+answers `404`. An uploaded SVG is not served, because SVG can carry scripts: the
+product gets the neutral tile and the shell leaves the logo or favicon out.
+
+A successful image response carries `Cache-Control: public, max-age=60` and
+`Vary: Host, x-tenant`; the not-found page and an error carry
+`Cache-Control: no-store` without that `Vary`. The path is the same for every
+workspace, so a shared cache must keep the answers of different hosts apart, and
+a replaced cover keeps its path, so a cache may show the previous one for at
+most a minute.
 
 ## Delivery methods
 

@@ -15,7 +15,7 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 254 captures in Shadcn, including the contact
+The catalogue currently covers 258 captures in Shadcn, including the contact
 detail screen and KSeF invoice preview at desktop and mobile widths. Shadcn is
 the maintained base theme described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
@@ -104,10 +104,17 @@ story must finish its fixture calls and queries before capture; fonts and
 image decoding also settle, every attached child frame showing an `http` or
 `https` document finishes loading within 20 seconds or fails the capture (a
 frame that detaches during the wait is skipped, and nothing is retried), then a
-paint is requested in it and awaited for at most two seconds without failing
-the capture (Chrome does not run animation frames in a hidden cross-origin
-frame, so a paint cannot always be confirmed), and
-data grids finish sizing their content to their measured rows before screenshots.
+paint is requested in it. A frame that will appear in the capture has 20 seconds
+to confirm that paint, or the capture fails with an error that names the frame's
+URL. A frame counts as appearing when it is rendered, not hidden by visibility
+or opacity, and part of it lies inside the viewport without being clipped away;
+a full-page capture first scrolls the document to a frame outside the viewport
+and scrolls back afterwards. Any other frame is awaited for at most two seconds
+without failing the capture, because Chrome does not run animation frames in a
+hidden or off-screen cross-origin frame. After a screen's own settle step the
+frames then inside the viewport must confirm a paint again under the same
+20-second limit. Data grids also finish sizing their content to their measured
+rows before screenshots.
 Before a full-page Storybook capture, after those waits and after the screen's
 own settle step, the page is scrolled from the top down one visible height at a
 time to the bottom with a paint wait at each stop, then returned to its previous
@@ -120,24 +127,25 @@ editor left blank below the first viewport); frames taken after the pass matched
 the baselines. The pass removes that observed cause but does not make a
 differing frame impossible, so the comparison limit is unchanged and nothing is
 retried. A full-page capture of a page taller than its viewport starts at the
-document origin, awaits paint, and captures band 0 through the document screenshot
-path with a viewport-sized clip. This settles layout into the recorded geometry;
-the first band is part of the final image, not a discarded warm-up. Its size is
-validated and the page size is checked again before positioned elements are
-frozen. Later bands are scrolled into the real viewport, await paint, and use
-plain viewport screenshots. The final viewport's overlapping rows are trimmed
-before the RGBA bands are joined and encoded into one PNG. No clip extends beyond
-the viewport: those could return a content-less band under pressure.
-After band 0, visible sticky and fixed elements are temporarily pinned to their
+document origin, awaits paint, and takes one document screenshot with a
+viewport-sized clip. This settles layout into the recorded geometry; its picture
+is not used, because Chrome can drop an embedded frame that has already painted
+from a document screenshot. The page size is checked again before positioned
+elements are frozen. Every band, including band 0, is then scrolled into the real
+viewport, awaits paint, and uses a plain viewport screenshot. The final viewport's
+overlapping rows are trimmed before the RGBA bands are joined and encoded into one
+PNG. No clip extends beyond the viewport: those could return a content-less band
+under pressure.
+Before band 0, visible sticky and fixed elements are temporarily pinned to their
 rendered document positions instead of repeating them in later bands. Their CSS
 positioning and stacking contexts remain unchanged: viewport-relative insets
 are offset by the scroll distance, while sticky elements inside nested
 scrollports are untouched. Their exact inline styles and the scroll position at
-band 0 are restored afterwards, including on failure. A positioned box that
+the origin are restored afterwards, including on failure. A positioned box that
 cannot be preserved, or a document whose width differs from the viewport, fails
-with `UnsupportedCaptureLayoutError`. A band 0 of unexpected size, a later
-screenshot too small to hold its band, or a page size change after band 0 or
-after the later bands also fails. Once all bands have been
+with `UnsupportedCaptureLayoutError`. A viewport screenshot too small to hold its
+band, or a page size change after the document screenshot or after the bands also
+fails. Once all bands have been
 captured, visible content geometry is measured once; the content-less band check
 covers every band, including band 0. A band expected to contain controls, images
 or text that is uniformly the page background fails with
@@ -217,6 +225,11 @@ nothing to upload. A capture whose readiness wait fails or whose screenshot is
 at or below its size floor records the reason in the `failure` field of its
 measurement, with the queries still fetching when there are any; a capture
 without such a failure has no `failure` field.
+When the screenshot itself fails, the run stops with an error that names the
+capture and includes any earlier failure of its readiness wait.
+Each measurement lists in `unconfirmedFramePaints` the URLs of the child frames
+whose two-second paint wait expired; the list is empty when none did.
+`visual:app` logs such a frame instead.
 Each capture log names the condition that failed the gate: `missing fixture
 calls: [...]` for calls the story made that its fixture does not hold, `fixture
 expectation issues: [...]` for the opposite problem (an unexercised expectation,

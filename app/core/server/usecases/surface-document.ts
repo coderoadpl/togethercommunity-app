@@ -27,12 +27,17 @@ export type SurfaceDocumentAnswer =
     document: StorefrontDocument;
     settings: TenantSettings | null;
     cataloguePath: '/' | '/shop';
+    storefrontOrigin: string;
     checkoutOrigin: string;
+    memberOrigin: string;
   }
   | { kind: 'redirect'; status: 302; location: string };
 
 const requestedSurfaceHost = (resolved: ResolvedTenant, deps: SurfaceOriginDeps): string =>
   resolved.domain?.kind === 'custom' ? resolved.domain.domain : new URL(tenantUrl(resolved.tenant.slug, '/', deps)).hostname;
+
+const storefrontSwitch = (resolved: ResolvedTenant, deps: SurfaceDocumentDeps): BuiltinStorefrontSwitch =>
+  resolved.source === 'tenant-header' ? 'disabled' : deps.builtinStorefront;
 
 const storefrontSettings = async (
   resolved: ResolvedTenant,
@@ -40,7 +45,7 @@ const storefrontSettings = async (
   surfaces: readonly SurfaceKey[],
   deps: SurfaceDocumentDeps,
 ): Promise<TenantSettings | null> =>
-  deps.builtinStorefront === 'enabled' && storefrontModeDecides(pathAndQuery, surfaces)
+  storefrontSwitch(resolved, deps) === 'enabled' && storefrontModeDecides(pathAndQuery, surfaces)
     ? deps.tenants.findSettings(resolved.tenant.id)
     : null;
 
@@ -53,7 +58,7 @@ export const answerSurfaceDocument = async (
   if (!(await surfaceStateKnowsHost(resolved.tenant, host, deps.surfaceOrigins))) return { kind: 'serve' };
   const surfaces = await surfacesServedBy(resolved.tenant, host, deps.surfaceOrigins);
   const settings = await storefrontSettings(resolved, pathAndQuery, surfaces, deps);
-  const storefrontMode = effectiveStorefrontMode(deps.builtinStorefront, settings?.storefront);
+  const storefrontMode = effectiveStorefrontMode(storefrontSwitch(resolved, deps), settings?.storefront);
   const decision = decideSurfacePath({ path: pathAndQuery, surfaces, storefrontMode });
   switch (decision.kind) {
     case 'serve':
@@ -68,7 +73,9 @@ export const answerSurfaceDocument = async (
         document: decision.document,
         settings,
         cataloguePath: storefrontCataloguePath(surfaces),
+        storefrontOrigin: await resolveSurfaceOrigin(resolved.tenant, 'storefront', deps.surfaceOrigins),
         checkoutOrigin: await resolveSurfaceOrigin(resolved.tenant, 'checkout', deps.surfaceOrigins),
+        memberOrigin: await resolveSurfaceOrigin(resolved.tenant, 'member', deps.surfaceOrigins),
       };
     case 'redirect': {
       const recoveryOrigin = decision.surface === 'studio' ? await studioRecoveryOriginOf(resolved.tenant, host, deps.surfaceOrigins) : null;

@@ -524,6 +524,41 @@ describe('real-provider sign-in and passkey proofs', () => {
     }
   });
 
+  it('keeps a magic link usable once more when the locked mailbox-proof transaction fails', async () => {
+    const { auth, authPort, db, magicLinks } = buildAuth();
+    const email = `magic-restore-${crypto.randomUUID()}@together.dev`;
+    const { userId } = await authPort.ensureUser(email);
+    await authPort.requestMagicLink({
+      email, callbackURL: 'http://studio.localhost:48730/', tenantName: 'Studio',
+      language: 'en', baseUrl: 'http://studio.localhost:48730',
+    });
+    const link = await magicLinks.findByEmail(normalizeEmail(email));
+    const verifyLink = () => auth.handler(new Request(link?.url ?? ''));
+    const sessionCount = async () => (await db.select().from(session).where(eq(session.userId, userId))).length;
+    await db.execute(sql`CREATE FUNCTION reject_magic_restore() RETURNS trigger AS $$ BEGIN IF NEW.email LIKE 'magic-restore-%' AND NOT OLD.email_verified AND NEW.email_verified THEN RAISE EXCEPTION 'Test lock timeout'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql`);
+    await db.execute(sql`CREATE TRIGGER reject_magic_restore BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION reject_magic_restore()`);
+    try {
+      const failed = await verifyLink();
+      expect(failed.status).toBe(500);
+      expect(failed.headers.get('set-auth-token')).toBeNull();
+    } finally {
+      await db.execute(sql`DROP TRIGGER reject_magic_restore ON "user"`);
+      await db.execute(sql`DROP FUNCTION reject_magic_restore()`);
+    }
+    expect(await sessionCount()).toBe(0);
+
+    const signedIn = await verifyLink();
+    expect(signedIn.status).toBe(302);
+    expect(await authPort.getAuthenticatedUser(new Headers({
+      authorization: `Bearer ${signedIn.headers.get('set-auth-token') ?? ''}`,
+    }))).toMatchObject({ email, emailVerified: true });
+
+    const reused = await verifyLink();
+    expect(reused.headers.get('location')).toContain('error=INVALID_TOKEN');
+    expect(reused.headers.get('set-auth-token')).toBeNull();
+    expect(await sessionCount()).toBe(1);
+  });
+
   it('rejects a password sign-in that finishes after magic-link sign-in revokes its credential', async () => {
     const { auth, authPort, magicLinks } = buildAuth();
     const email = `verification-overlap-${crypto.randomUUID()}@together.dev`;

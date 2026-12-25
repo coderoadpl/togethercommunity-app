@@ -19,6 +19,7 @@ import { hostClassGuard } from './host-class-guard.js';
 import { applyOAuth2ResponseHeaders, checkOAuth2Boundary, isOAuth2Path } from './oauth2-routes.js';
 import { impersonationGuard } from './impersonation-guard.js';
 import { registerInternalRoutes } from './internal-app.js';
+import { INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes } from './internal-route-source.js';
 import { secretFingerprintsGuard } from './secret-fingerprints.js';
 import {
   assertPublicRouteManifest,
@@ -59,6 +60,8 @@ const storefrontDocumentPolicy = (nonce: string, checkoutOrigin: string): string
   `form-action 'self' ${new URL(checkoutOrigin).origin}`,
   "frame-ancestors 'none'",
 ].join('; ');
+
+const STOREFRONT_IMAGE_POLICY = "default-src 'none'; frame-ancestors 'none'; sandbox";
 
 const isCheckoutFormDocument = (path: string, query: (key: string) => string | undefined): boolean =>
   query('status') !== 'success' && (path.startsWith('/checkout/')
@@ -157,7 +160,9 @@ export const buildApp = (deps: AppDeps) => {
     if (policy === null) return;
     const storefrontDocument = c.get('storefrontDocument');
     if (storefrontDocument !== undefined) {
-      c.res.headers.set('content-security-policy', storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));
+      c.res.headers.set('content-security-policy', c.res.headers.get('content-type')?.startsWith('image/') === true
+        ? STOREFRONT_IMAGE_POLICY
+        : storefrontDocumentPolicy(c.get('secureHeadersNonce') ?? '', storefrontDocument.checkoutOrigin));
       return;
     }
     const htmlDocument = c.req.method === 'GET' && c.res.status === 200
@@ -189,6 +194,7 @@ export const buildApp = (deps: AppDeps) => {
       onError: () => isMarketingSignupSubmissionPath(c.req.path) || c.req.path.startsWith(FURGONETKA_WEBHOOK_PREFIX) || c.req.path.startsWith(SHIPX_WEBHOOK_PREFIX) ? new Response(null, { status: 413 }) : respond(err(validation(`Request body exceeds the ${maxSize} byte limit`))),
     })(c, next);
   });
+  app.use(INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes(deps.internalRoutesProxyHeader, deps.logger));
   app.use('*', signInTimingMiddleware(deps.signInTelemetrySecret));
   app.use('*', publicRateLimitMiddleware(deps));
   app.use('/api/*', async (c, next) => {

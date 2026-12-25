@@ -627,15 +627,21 @@ Checks, in order:
 10. `student-courses` — the seeded smoke member sees `Acme Course` and has an accessible lesson.
 11. `lesson-playback` — the seeded lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playable Bunny Stream URL.
 12. `studio-tenant-settings` — skipped for the same API-key scope reason as production smoke.
-13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped, not failed, when the workflow carries no operator secret.
+13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped when `member-sign-in` failed, which already fails the run.
 
-The evidence behind `auth-mail-serverless` comes from `GET /api/internal/auth-send-log/latest`,
-an operator-secret-gated read that reports the latest send-log row of the
-**seeded smoke member** on the requested tenant — the recipient is fixed to that
-seed constant, so the route answers for no other address. It returns only
-`status`, `kind`, `queuedAt` and `settledAt`: never an address, a subject, a
-provider message id or a link. `settledAt` carries the delivery timestamp of a
-`sent` row and is null for every other status.
+The evidence behind `auth-mail-serverless` comes from `GET /api/me/sign-in-mail/latest`,
+which the smoke reads with the session of the member it has just signed in. The
+route takes only `since`; the workspace and the address come from the session,
+so it answers for no other person. It returns only `status`, `kind`, `queuedAt`
+and `settledAt`: never an address, a subject, a provider message id or a link.
+`settledAt` carries the delivery timestamp of a `sent` row and is null for every
+other status. Unless `APP_ENV` is `staging` the route answers 404.
+
+`GET /api/internal/auth-send-log/latest` reports the same fields for the seeded
+smoke member behind the operator secret. A deployment with
+`INTERNAL_ROUTES=unproxied-only` answers 404 on it, and on
+`POST /api/internal/sanitize-staging-secrets`, to every request that came through
+the proxy, so the staging smoke does not depend on it.
 
 A staging deployment wired to the production database therefore fails within a
 deploy instead of within days. The fingerprint is asserted against both ends:
@@ -745,7 +751,7 @@ deployment without deployment protection.
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Required: unset → the smoke stops before any request, the run fails and alerts as `unreachable`. |
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
-| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize is skipped with a notice and every check still runs. |
 | `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
 Obtain the bypass secret in Vercel → Settings → Deployment Protection →
@@ -1095,24 +1101,54 @@ The run is transactional, takes the same class of advisory lock as the full
 reseed, and writes a `reseed-acme` row into `platform_audit_events`. Unlike
 `POST /api/platform/data-reset` it is allowed on production by design — the
 tenant is synthetic — so it deliberately skips `productionResetRefusal`. The
-fingerprint guard still protects the full reset. Three checks stand in its place
-and refuse the run with a `conflict` error carrying the reason:
+fingerprint guard still protects the full reset.
+
+Before any run, the passwords are resolved. On production, and on any database
+when `DEPLOYMENT_EXPOSURE=public`, both `SMOKE_MEMBER_PASSWORD` and
+`SMOKE_CREATOR_PASSWORD` must be set and must differ from the shared demo
+password. Otherwise the server logs the reason at startup and the route answers
+an authenticated call with an `internal` error saying the reseed is not
+configured, and `pnpm run reseed:acme` prints the reason and exits with code 1.
+
+Four checks inside the transaction refuse the run with a `conflict` error
+carrying the reason; a refusal rolls the whole run back, wipe included:
 
 - `tenant-acme` exists under a slug other than `acme`;
 - `tenant-acme` has any member whose e-mail is neither on `@together.dev` nor
   one of the two smoke accounts;
 - `tenant-acme` holds a marketing consent from an address outside that same set
   — a public surface the fixture never uses, so the row belongs to a real person
-  and its consent evidence must not be wiped.
+  and its consent evidence must not be wiped;
+- with `DEPLOYMENT_EXPOSURE=public` only: after the removals listed below, a
+  seeded account still accepts the shared demo password.
 
-Alongside those refusals, note what the run rewrites beyond the tenant: the wipe
-is tenant-scoped, but the re-seed is not entirely. `user` and `account` carry no
-tenant column, so re-creating the fixture resets the password and timestamps of
-the global rows of both smoke accounts,
-`kontakt+smoke-creator@togethercommunity.app` and
-`kontakt+smoke-member@togethercommunity.app`. Both are platform-owned addresses
-the guard allow-lists, so no real person's credential is in reach — but the run
-is "only `tenant-acme`" in the tenant-scoped tables, not in the auth tables.
+What the run removes and rewrites depends on the exposure mode.
+
+With `DEPLOYMENT_EXPOSURE=private` (or unset):
+
+- every row of `tenant-acme` in the tenant-scoped wipe tables, and the
+  `tenants` row itself. The `purchase-smoke` shop management keys, their
+  events, rate-limit buckets, checkouts and receipts are read first and
+  written back after the re-seed;
+- the global `user` and `account` rows of the two smoke accounts,
+  `kontakt+smoke-creator@togethercommunity.app` and
+  `kontakt+smoke-member@togethercommunity.app`, are not removed but rewritten:
+  `user` and `account` carry no tenant column, so re-creating the fixture
+  resets their password and timestamps.
+
+With `DEPLOYMENT_EXPOSURE=public`, the same, and then across all workspaces,
+for every seeded account — every `user` whose e-mail ends in `@together.dev`,
+plus the two smoke accounts:
+
+- each `account` row of the `credential` provider whose password hash matches
+  the shared demo password is deleted. The smoke accounts carry their
+  configured passwords by then, so this hits the other seeded accounts;
+- each `session` row is deleted, the smoke accounts' sessions included.
+
+The run reports these two deletions as `account` and `session` entries in its
+summary. All of these addresses are platform-owned and allow-listed by the
+guard, so no real person's credential is in reach — but the run is "only
+`tenant-acme`" in the tenant-scoped tables, not in the auth tables.
 
 Manually, against any database:
 

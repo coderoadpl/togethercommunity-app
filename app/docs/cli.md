@@ -201,7 +201,11 @@ pnpm --silent run cli --tenant acme --json tenant surfaces clear checkout
 Each command prints the whole map: every role with its domain or `null`, and
 every surface with its resolved origin. Text output prints one tab-separated
 line per role (`-` without a domain), then one per surface. An unknown role,
-and a domain that is not a verified custom domain of the workspace, exit 2.
+a domain that is not a verified custom domain of the workspace, and a new or
+different domain for `storefront` while the
+[storefront mode](settings.md#storefront) is `external` exit 2. Setting a role
+to the domain it already has exits 0 and prints the unchanged map, also for
+`storefront` in that mode.
 A caller without the capability exits 4 and a missing session exits 3.
 Clearing a role without an assignment exits 0 and prints the unchanged map.
 `tenant surfaces clear studio` is also the operator's way back into Studio when

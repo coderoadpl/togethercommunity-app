@@ -39,7 +39,7 @@ const isRegisteredToAnotherWorkspace = async (
   return registered !== null && registered.tenantId !== tenantId;
 };
 
-const unclaimedExternalOrigin = async (
+export const unclaimedExternalOrigin = async (
   tenantId: string,
   settings: Pick<TenantSettings, 'storefront'> | null,
   tenantDomains: WorkspaceReturnOriginDeps['tenantDomains'],

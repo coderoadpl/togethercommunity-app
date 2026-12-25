@@ -115,6 +115,21 @@ order after erasure.
   `external_customer_ids`, so that Stripe customer is unowned again and a later
   subscription adoption follows the normal ownership rules; rows of other
   tenants stay;
+- fails the member's pending zero-value checkout fulfilments in
+  `free_checkout_fulfilments`: every pending row of the current tenant whose
+  stored checkout or member e-mail matches the member's address under the
+  application's e-mail normalisation becomes `failed` with `member_erased`,
+  loses its lease and retry time, and has both buyer e-mails removed from its
+  stored event. The checkout stores these rows under the same tenant erasure
+  lock, so when the erasure commits no matching row is left pending and no
+  redelivery of an earlier checkout recreates the member; a checkout stored
+  after the erasure is a new purchase (see
+  [Terms acceptance on the Together checkout page](payments.md#terms-acceptance-on-the-together-checkout-page)).
+  A pending row opened under an address the member no longer had is not
+  matched. Completed and failed rows keep the tenant, product, price,
+  language, consent capture, coupon checkout, checkout snapshot and sales link
+  identifiers and the amounts of their stored event; their buyer e-mails were
+  already removed when they became final;
 - deletes the member's auth user's `staff_list_layouts` and `push_devices`
   rows in the current tenant before severing the user id;
 - replaces the member `userId` and e-mail with tombstone values;

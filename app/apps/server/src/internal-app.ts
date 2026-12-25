@@ -67,6 +67,7 @@ import {
   apiKeysShopManagementRevokeInputSchema,
   authSendLogLatestOutputSchema,
   authSendLogLatestQuerySchema,
+  ownSignInMailLatestQuerySchema,
   bunnyVideosInputSchema,
   contentVersionRestoreInputSchema,
   couponArchiveRequestSchema,
@@ -308,7 +309,9 @@ import {
   requestMyErasure,
   getMyErasureRequest,
   cancelMyErasureRequest,
+  findLatestSignInMail,
   listMyAccountSessions,
+  readMyLatestSignInMail,
   revokeMyAccountSession,
   revokeMyOtherAccountSessions,
   updateMyProfile,
@@ -527,12 +530,15 @@ import {
   validateTermsConsent,
   buildCheckoutConsentCapture,
   resolveCheckoutInvoiceRequest,
+  FREE_CHECKOUT_CRON_TICK_MAX_JOBS,
+  FREE_CHECKOUT_TICK_BUDGET_MS,
   ORDER_REFUND_CRON_TICK_MAX_JOBS,
   ORDER_REFUND_JOB_WORST_CASE_MS,
   ORDER_REFUND_TICK_BUDGET_MS,
   type AuthenticatedUser,
   type Ctx,
   type PaymentWebhookEvent,
+  type SignInMailEvidence,
   type SimulatePurchaseResult,
   type StagingSweepOutcome
 } from '#core/server/index.js';
@@ -824,7 +830,8 @@ type AuthSendLogLatestDeps = Pick<AppDeps, 'operatorSecret'> & {
   } | undefined;
 };
 
-const AUTH_SEND_LOG_SOURCE_KIND = { 'magic-link': 'auth-magic-link' } as const;
+const signInMailEvidenceOutput = (evidence: SignInMailEvidence | null) =>
+  evidence === null ? null : authSendLogLatestOutputSchema.parse({ ...evidence, kind: 'magic-link' });
 
 export const registerAuthSendLogLatestRoute = (
   app: Hono<AppVars>,
@@ -847,24 +854,32 @@ export const registerAuthSendLogLatestRoute = (
     if (deps.marketing === undefined) {
       return respond(err(internal('E-mail send observability is not configured')));
     }
-    const sourceKind = AUTH_SEND_LOG_SOURCE_KIND[parsed.data.kind];
-    const since = Date.parse(parsed.data.since);
-    const send = (await deps.marketing.emailSends.listByEmailAcrossKinds(
-      tenant.id,
-      SMOKE_TENANT_MEMBER_EMAIL,
-    )).find((candidate) =>
-      candidate.kind === 'transactional'
-      && candidate.sourceKind === sourceKind
-      && candidate.transport === 'platform'
-      && Date.parse(candidate.createdAt) >= since
-      && (candidate.status === 'queued' || candidate.status === 'sent' || candidate.status === 'failed'));
-    if (send === undefined) return respond(ok(null));
-    return respond(ok(authSendLogLatestOutputSchema.parse({
-      status: send.status,
-      kind: parsed.data.kind,
-      queuedAt: send.createdAt,
-      settledAt: send.status === 'sent' ? send.sentAt : null,
-    })));
+    const evidence = await findLatestSignInMail(
+      { tenantId: tenant.id, email: SMOKE_TENANT_MEMBER_EMAIL, since: parsed.data.since },
+      deps.marketing,
+    );
+    return respond(ok(signInMailEvidenceOutput(evidence)));
+  });
+};
+
+type OwnSignInMailDeps = Pick<AuthSendLogLatestDeps, 'marketing'> & {
+  deploymentIdentity: Pick<AppDeps['deploymentIdentity'], 'environment'>;
+};
+
+const registerOwnSignInMailRoute = (app: Hono<AppVars>, deps: OwnSignInMailDeps): void => {
+  app.get(API_PATHS.ownSignInMailLatest, async (c) => {
+    const parsed = ownSignInMailLatestQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) {
+      return respond(err(validation('Invalid sign-in mail query', parsed.error.flatten())));
+    }
+    if (deps.marketing === undefined) {
+      return respond(err(internal('E-mail send observability is not configured')));
+    }
+    const evidence = await readMyLatestSignInMail(ctxOf(c), parsed.data, {
+      deploymentEnvironment: deps.deploymentIdentity.environment,
+      emailSends: deps.marketing.emailSends,
+    });
+    return respond(evidence.ok ? ok(signInMailEvidenceOutput(evidence.value)) : evidence);
   });
 };
 
@@ -909,6 +924,19 @@ const sweepStagedObjects = async (
     runStagingSweep('[change-proposal] quarantined image sweep failed', () => deps.sweepQuarantinedImages(tick), deps.logger),
     runStagingSweep('[key-download] staged download file sweep failed', () => deps.sweepKeyDownloadFiles(tick), deps.logger),
   ]);
+};
+
+const dispatchDueFreeCheckoutFulfilments = async (
+  deps: Pick<AppDeps, 'dispatchFreeCheckoutFulfilments' | 'logger'>,
+  tickStartedAt: number,
+  limits: { maxJobs?: number } = {},
+): Promise<void> => {
+  try {
+    const result = await deps.dispatchFreeCheckoutFulfilments({ deadlineAt: tickStartedAt + FREE_CHECKOUT_TICK_BUDGET_MS, ...limits });
+    if (!result.ok) deps.logger.error(`[free-checkout] tick dispatch failed: ${result.error.message}`);
+  } catch (error) {
+    deps.logger.error(`[free-checkout] tick dispatch failed: ${safeErrorMessage(error)}`);
+  }
 };
 
 const dispatchDueOrderRefunds = async (
@@ -983,6 +1011,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     await deps.drainNotificationFanout();
     await sweepExpiredStockReservations(deps);
     const emails = await deps.dispatchEmails('manual');
+    await dispatchDueFreeCheckoutFulfilments(deps, tickStartedAt);
     await dispatchDueOrderRefunds(deps, tickStartedAt);
     await sweepStagedObjects(deps, tickStartedAt);
     return respond(emails);
@@ -996,6 +1025,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     await deps.drainNotificationFanout();
     await sweepExpiredStockReservations(deps);
     const emails = await deps.dispatchEmails('cron');
+    await dispatchDueFreeCheckoutFulfilments(deps, tickStartedAt, { maxJobs: FREE_CHECKOUT_CRON_TICK_MAX_JOBS });
     await dispatchDueOrderRefunds(deps, tickStartedAt, { maxJobs: ORDER_REFUND_CRON_TICK_MAX_JOBS, jobBudgetMs: ORDER_REFUND_JOB_WORST_CASE_MS });
     await runMetaCapiDispatch(deps.metaCapi, deps.logger, 'cron');
     await sweepStagedObjects(deps, tickStartedAt);
@@ -2176,6 +2206,8 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     { currentSessionId: c.get('sessionId') ?? '' },
     { auth: deps.authPort },
   )));
+
+  registerOwnSignInMailRoute(app, deps);
 
   app.post(API_PATHS.accountSessionRevoke, async (c) => {
     const parsed = accountSessionRevokeInputSchema.safeParse(await readJson(c.req.raw));

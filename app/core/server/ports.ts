@@ -8,6 +8,9 @@ import type { ShippingSourceChoice } from '../domain/workspace-shipping-source.j
 import type { FurgonetkaSourceChoice } from '../domain/workspace-furgonetka-source.js';
 
 import type {
+  FreeCheckoutEvent,
+  FreeCheckoutFulfilment,
+  FreeCheckoutFulfilmentStatus,
   OrganizationStripeEndpoint,
   PaymentSourceChoice,
   PurchaseSmokeReceipt,
@@ -222,6 +225,7 @@ import type {
   OrderSortField,
 } from '#core/domain/index.js';
 import type { ChangeProposalProductFiles, KeyDownloadAttachRepository } from './key-download-ports.js';
+import type { SurfaceAssignment } from '#core/domain/surface-domain.js';
 import type { SurfaceAssignmentRepository } from './surface-assignment-ports.js';
 import type { ProductDraftRepository } from './product-draft-ports.js';
 import type { ShipxSenderStore } from './shipx-sender-ports.js';
@@ -1884,6 +1888,34 @@ export interface OrderRefundJobRepository {
   noteChargeRefunded(tenantId: string, orderId: string, now: string): Promise<OrderRefundJob | null>;
 }
 
+export interface ClaimedFreeCheckoutFulfilment {
+  intent: FreeCheckoutFulfilment;
+  lease: { lockedAt: string };
+}
+
+export interface DueFreeCheckoutFulfilment extends ClaimedFreeCheckoutFulfilment {
+  attemptsSpent: boolean;
+}
+
+export interface FreeCheckoutFulfilmentRepository {
+  open(tenantId: string, input: { event: FreeCheckoutEvent; now: string; leaseMs: number }): Promise<ClaimedFreeCheckoutFulfilment | null>;
+  claimDue(input: { now: string; leaseMs: number }): Promise<DueFreeCheckoutFulfilment | null>;
+  countDue(input: { now: string }): Promise<number>;
+  lockStatus(tenantId: string, eventId: string): Promise<FreeCheckoutFulfilmentStatus | null>;
+  settle(
+    tenantId: string,
+    eventId: string,
+    lease: ClaimedFreeCheckoutFulfilment['lease'],
+    update: { status: Exclude<FreeCheckoutFulfilmentStatus, 'failed'>; nextAttemptAt: string | null; lastError: string | null; now: string },
+  ): Promise<boolean>;
+  close(
+    tenantId: string,
+    eventId: string,
+    lease: ClaimedFreeCheckoutFulfilment['lease'],
+    input: { lastError: string; now: string },
+  ): Promise<Exclude<FreeCheckoutFulfilmentStatus, 'pending'> | null>;
+}
+
 export interface RefundJobQueue {
   claimDue(input: { now: string; leaseMs: number }): Promise<ClaimedRefundJob | null>;
   countDue(input: { now: string }): Promise<number>;
@@ -2614,6 +2646,7 @@ export interface PaymentTransactionPort {
       purchaseSmoke?: PurchaseSmokeEventRepository;
       enrollmentTransaction: EnrollmentTransactionPort;
       stock?: StockRepository;
+      freeCheckoutFulfilments: Pick<FreeCheckoutFulfilmentRepository, 'lockStatus'>;
     }) => Promise<Result<T, AppError>>,
     tenantId?: string,
   ): Promise<Result<T, AppError>>;
@@ -2773,15 +2806,22 @@ export type TenantLookup = { tenantId: string } | { tenantSlug: string };
 
 export type TenantSettingsPatch = Partial<Omit<TenantSettings, 'shippingRates'>> & { shippingRates?: ShippingRate[] };
 
+export interface LockedWorkspaceReader {
+  listSurfaceAssignments(tenantId: string): Promise<SurfaceAssignment[]>;
+}
+
 export interface TenantRepository {
   findById(tenantId: string): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
   findSole(): Promise<Tenant | null>;
   findSettings(tenantId: string): Promise<TenantSettings | null>;
-  /** `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values. */
+  /**
+   * `change` sees the row-locked settings and returns only the fields to write, so a concurrent write is never overwritten with stale values.
+   * `locked` reads on the connection that holds the row lock; any other repository would wait for a second one from the same pool.
+   */
   changeSettings(
     tenantId: string,
-    change: (current: TenantSettings) => Promise<Result<TenantSettingsPatch, AppError>>,
+    change: (current: TenantSettings, locked: LockedWorkspaceReader) => Promise<Result<TenantSettingsPatch, AppError>>,
   ): Promise<Result<TenantSettings, AppError> | null>;
   createTenantWithOwnerGrant(
     input: {

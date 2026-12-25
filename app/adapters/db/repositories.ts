@@ -1,5 +1,6 @@
-import { lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
+import { createSurfaceAssignmentRepository, lockSurfaceWorkspace, reconcileSurfaceAssignments } from './surface-assignment-repository.js';
 import { cancelOwnedQueuedSends, eraseMemberSendSubjects, markOwnerSendsRedacted, markSendsByAddressOrConsent } from './email-send-erasure.js';
+import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { lockEmailEventErasure, scrubMemberEmailEvents } from './email-event-erasure.js';
 import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
@@ -3193,6 +3194,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         sourceRef: input.memberId, createdAt: input.deletedAt,
       }).onConflictDoNothing();
       await eraseMemberSendSubjects(tx, tenantId, { ...input, email: member.email });
+      await failPendingFreeCheckoutsOfErasedBuyer(tx, tenantId, { email: member.email, now: input.deletedAt });
       await tx
         .update(couponRedemptions)
         .set({ email: input.tombstoneEmail })
@@ -5093,14 +5095,14 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current);
+    const changes = await change(current, { listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId) });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)
       .set({ ...tenantSettingsColumns(changes.value), contentVersion: sql`${tenants.contentVersion} + 1` })
       .where(eq(tenants.id, tenantId));
     return ok({ ...current, ...changes.value });
-  }),
+  }, { isolationLevel: 'read committed' }),
   createTenantWithOwnerGrant: async (input, options) =>
     db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('together:first-tenant'))`);

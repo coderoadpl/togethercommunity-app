@@ -511,7 +511,7 @@ allow open CORS without credentialed requests:
 | --- | --- | --- |
 | `/api/public/offer` or `?productRef=paperback` | `GET`, `OPTIONS` | Listed catalog, or one published product by ID/slug |
 | `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability, active rates and allowed shop origins |
-| `/api/public/surfaces` | `GET`, `OPTIONS` | Surfaces the host serves and the origin of each surface ([surface map](custom-domains.md#surface-map-of-a-host)) |
+| `/api/public/surfaces` | `GET`, `OPTIONS` | Surfaces the host serves, the origin of each surface and, while the built-in storefront is enabled, the storefront mode and external address ([surface map](custom-domains.md#surface-map-of-a-host)) |
 | `/api/public/sales-links/<slug>` | `GET`, `OPTIONS` | Active fixed bundle, VAT lines, total and public workspace context |
 | `/api/public/checkout/coupon` | `POST`, `OPTIONS` | Server-side coupon validation |
 | `/api/public/checkout/session` | `POST`, `OPTIONS` | Create the checkout handoff |
@@ -1133,9 +1133,11 @@ return to its own cart.
 
 When nothing is to be paid (a free one-time price, or a coupon that removes the
 whole price, in an order without delivery), there is no payment step and no
-return trip. The request must carry `email`. The platform records the order
-before it answers, so the answer to the session request itself says the
-checkout is complete:
+return trip. The request must carry `email`. The platform normally records the
+order before it answers. When recording hits a temporary server failure, the
+answer is the same and the platform retries, usually recording the order within
+minutes; if every retry fails, no order is recorded. The answer to the session
+request therefore says that the checkout was accepted, not that the order exists:
 
 - `data.free` is `true` (a checkout that goes to payment answers `false`);
 - `data.url` is the workspace confirmation page (`/checkout/<product-id>`,
@@ -1146,13 +1148,14 @@ checkout is complete:
 so a typed client reads `session.data.free` after the parse.
 
 The calling shop keeps control of the page, so it should not navigate to
-`data.url`. It shows its own confirmation instead: the order is complete,
-nothing was charged, and the buyer receives the access or download e-mail
-(section 9). The order is already in the paid-order ledger with amount 0 and
-the `clientReference` of the request, so the shop's backend confirms it the same
-way as a paid order (section 8). A `returnUrl` sent with a free checkout is
-stored but never offered: the workspace confirmation page of a free checkout has
-no "Back to shop" button.
+`data.url`. Its backend first confirms the order the same way as a paid order
+(section 8): the order appears in the paid-order ledger with amount 0 and the
+`clientReference` of the request. Only then does the shop show its own
+confirmation: the order is complete, nothing was charged, and the buyer receives
+the access or download e-mail (section 9). Until the order appears, the shop
+says that the request was accepted and is being processed. A `returnUrl` sent
+with a free checkout is stored but never offered: the workspace confirmation
+page of a free checkout has no "Back to shop" button.
 
 ## 8. Poll live orders and record fulfilment
 

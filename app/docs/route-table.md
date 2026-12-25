@@ -487,6 +487,7 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/me/avatar/complete` | authenticated | account | mutating | avatar complete |
 | `POST /api/me/avatar/remove` | authenticated | account | mutating | avatar remove |
 | `GET /api/me/sessions` | authenticated | account | read | account sessions |
+| `GET /api/me/sign-in-mail/latest` | authenticated | account | read | own sign in mail latest |
 | `POST /api/me/sessions/revoke` | authenticated | account | mutating | account session revoke |
 | `POST /api/me/sessions/revoke-others` | authenticated | account | mutating | account sessions revoke others |
 | `GET /api/me/billing-orders` | authenticated | account | read | member billing orders |
@@ -705,4 +706,4 @@ Host class says which hosts of a workspace answer an API route; [API host classe
 | `POST /api/messages/report` | authenticated | account | mutating | messages report |
 | `GET /api/messages/:conversationId` | authenticated | account | read | messages thread |
 | `GET /api/notifications/stream` | authenticated | account | read | notifications stream |
-| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page) and the /brand.css stylesheet, both built from workspace settings; social previews remain read-only |
+| `GET /*` | public | — | mutating | Tenant redirects increment a rate-limited aggregate hit counter; documents of a surface the host does not serve answer 302 or 404; storefront paths answer 404 without the built-in storefront and, with it, Storefront hosts answer public HTML pages (200 or the storefront 404 page), the 302 of a product page to the hosted checkout, the /brand.css stylesheet and, under /shop/images, the bytes of the stored logo, favicon and public offer images those pages show, all built from workspace settings and the public offer; social previews remain read-only |

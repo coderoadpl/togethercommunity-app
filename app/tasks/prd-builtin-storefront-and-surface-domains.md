@@ -423,7 +423,8 @@ own, so that Together does not publish a second shop next to mine.
 
 - [ ] The catalogue lists every product of the public offer with cover image, title,
       price (with "from" when variants differ), and a stock state (available, low,
-      sold out).
+      sold out). A cover held in the workspace's file storage is answered from the
+      request host, so the content security policy lists no storage origin.
 - [ ] The page is a complete HTML document rendered by the server; it is readable and
       navigable with scripts disabled.
 - [ ] The language follows the workspace's default language (English or Polish).
@@ -448,7 +449,9 @@ availability before I add it to the cart.
       cannot be added.
 - [ ] The quantity control respects `maxQuantity` and available stock.
 - [ ] "Buy now" opens `<Checkout origin>/checkout/<product>` with the chosen variant and
-      a `return` address of this product page.
+      a `return` address of this product page. A quantity of two or more hands off
+      through `/checkout/cart/pay` with `lines` and the same `return`, because the
+      single-product checkout sells one unit.
 - [ ] A sold-out product shows a "Sold out" label and no purchase control.
 - [ ] An unknown slug answers `404` with the storefront's not-found page.
 - [ ] The project's own checks pass.
@@ -918,8 +921,8 @@ that "Back to shop" and e-mail links use it, and may remove it from
   set (US-004) and the forwarded prefixes carry the storefront paths (FR-16).
   The static edge still answers `/` with the static web-app document because
   the filesystem takes precedence over rewrites. A root rewrite alone does not
-  deliver the dedicated-host catalogue: T-22 must settle a different root
-  mechanism before implementing it. The web app must not replace `/` with
+  deliver the dedicated-host catalogue. T-22 adds no root mechanism: server
+  environment validation refuses the built-in storefront on that edge. The web app must not replace `/` with
   `/shop`, which would loop with FR-25. T-20 adds no root-routing mechanism;
   its [proposed dated decision](../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
   remains pending the owner's approving review at promotion.

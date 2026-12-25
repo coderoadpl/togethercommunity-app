@@ -1,5 +1,7 @@
 import { DEFAULT_LANGUAGE, type Language } from './language.js';
-import { accentColorSchema, resolveTenantLogo, type TenantSettings, type TenantSocialLink } from './tenant.js';
+import { storefrontImageSource } from './storefront-image.js';
+import { accentColorSchema, type TenantSettings, type TenantSocialLink } from './tenant.js';
+import { parsedUrl, webAddress } from './web-address.js';
 
 export const STOREFRONT_DEFAULT_ACCENT = { light: '#4f46e5', dark: '#a5b4fc' } as const;
 
@@ -14,14 +16,6 @@ export interface StorefrontShell {
   supportUrl: string | null;
   socialLinks: TenantSocialLink[];
 }
-
-const parsedUrl = (value: string, base?: string): URL | null => {
-  try {
-    return new URL(value, base);
-  } catch {
-    return null;
-  }
-};
 
 const hostWithOptionalPort = /^(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?$/u;
 
@@ -41,12 +35,6 @@ export const sameHostAssetPath = (value: string | null | undefined, host: string
   return /^\/(?![/\\])/u.test(path) ? path : null;
 };
 
-const webAddress = (value: string | null | undefined): string | null => {
-  if (value === null || value === undefined) return null;
-  const url = parsedUrl(value);
-  return url !== null && ['http:', 'https:'].includes(url.protocol) ? url.toString() : null;
-};
-
 const accentOr = (value: string | null | undefined, fallback: string): string => {
   const parsed = accentColorSchema.safeParse(value);
   return parsed.success ? parsed.data : fallback;
@@ -60,14 +48,14 @@ export const storefrontAccent = (settings: Pick<TenantSettings, 'accentColor' | 
 
 export const storefrontShell = (input: { name: string; settings: TenantSettings | null; host: string }): StorefrontShell => {
   const { settings, host } = input;
-  const light = sameHostAssetPath(settings === null ? null : resolveTenantLogo(settings, 'light'), host);
-  const dark = sameHostAssetPath(settings === null ? null : resolveTenantLogo(settings, 'dark'), host);
+  const light = storefrontImageSource({ kind: 'logo' }, sameHostAssetPath(settings?.logoUrl, host));
+  const dark = storefrontImageSource({ kind: 'logo_dark' }, sameHostAssetPath(settings?.logoDarkUrl, host));
   const logo = light ?? dark;
   return {
     name: input.name,
     language: settings?.defaultLanguage ?? DEFAULT_LANGUAGE,
     logo: logo === null ? null : { light: logo, dark: dark ?? logo },
-    faviconPath: sameHostAssetPath(settings?.faviconUrl, host),
+    faviconPath: storefrontImageSource({ kind: 'favicon' }, sameHostAssetPath(settings?.faviconUrl, host)),
     accent: storefrontAccent(settings),
     termsUrl: webAddress(settings?.termsUrl),
     privacyUrl: webAddress(settings?.privacyUrl),

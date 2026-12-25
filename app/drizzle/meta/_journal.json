@@ -1513,6 +1513,13 @@
       "when": 1798018209879,
       "tag": "0215_studio_reachability",
       "breakpoints": true
+    },
+    {
+      "idx": 216,
+      "version": "7",
+      "when": 1798056657783,
+      "tag": "0216_free_checkout_fulfilments",
+      "breakpoints": true
     }
   ]
 }

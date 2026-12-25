@@ -3450,6 +3450,7 @@ export interface Messages {
     spacesSection: string;
     offersSection: string;
     offerBuyCta: string;
+    shopLink: string;
     guestHeading: string;
     readOnlyBanner: string;
     emptyFeed: string;
@@ -4152,6 +4153,7 @@ export interface Messages {
     addressLabel: string;
     addressHint: string;
     invalid: string;
+    assignedDomain: string;
     save: string;
   };
   studioRecovery: {
@@ -4187,6 +4189,7 @@ export interface Messages {
     readOnly: string;
     unavailableDomain: string;
     mixedClasses: string;
+    externalStorefront: string;
     strandsHost: (params: { host: string }) => string;
     strandsHostReason: string;
     strandsHostElsewhere: string;

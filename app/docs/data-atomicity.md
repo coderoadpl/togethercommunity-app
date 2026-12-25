@@ -536,6 +536,28 @@ rows for that state in the e-mail outbox in one transaction, so a failed alert
 write leaves the job unsettled and it is retried. Stock events are never updated or deleted
 except through the product foreign-key cascade when a draft product is deleted.
 
+A zero-value checkout inserts its `free_checkout_fulfilments` row, already
+leased (`attempts = 1`, `locked_at` set), before it records the order. The
+insert takes the tenant erasure lock in its own transaction first. The order
+itself is recorded through the ordinary payment-event claim. The dispatcher
+claims one due pending row at a time with `FOR UPDATE SKIP LOCKED`, so
+concurrent dispatchers never take the same row, and a settle succeeds only while
+`locked_at` still matches the lease it claimed. A lease that runs out makes the
+row due again with the same event id; a row that has used its 8 attempts is
+leased only to be closed. Closing a row locks it `FOR UPDATE` before it reads
+the payment event, so it waits for a payment transaction that holds the row and
+ends completed when that event was recorded, failed otherwise. Member erasure
+fails the member's pending rows inside its own transaction; a settle that still
+holds an old lease then finds no pending row and changes nothing. Every
+fulfilment attempt reads its row `FOR UPDATE` inside
+`PaymentTransactionPort.run`, after the tenant erasure lock, and refuses a
+failed row before it writes. An attempt that took the lock before the erasure
+commits its member, grant and order first, and the erasure then processes them
+with the rest of the member's data. An attempt that takes the lock after the
+erasure committed records no member, grant or order for a row that the erasure
+closed, even when it was claimed earlier. A row stored after the erasure is a
+new purchase and is fulfilled normally.
+
 ## Sales links and order lines
 
 Sales links use a current projection with an ordered JSON product list and

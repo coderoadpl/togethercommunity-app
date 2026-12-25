@@ -1,6 +1,6 @@
 {
-  "hash": "51848dfdc217b8cfc12aaaed95b64b539be0a7b4488643da58da0e9337f13e1e",
-  "shortId": "51848dfdc217",
+  "hash": "c29265ab4a1e1251032990d014b4f04318a062a004fc55fdc747ea2def4b1cbd",
+  "shortId": "c29265ab4a1e",
   "schema": {
     "constraints": [
       {
@@ -392,6 +392,11 @@
         "definition": "CHECK ((attempts > 0))",
         "name": "payment_event_rejections_attempts_check",
         "table": "payment_event_rejections"
+      },
+      {
+        "definition": "CHECK ((attempts >= 0))",
+        "name": "free_checkout_fulfilments_attempts_check",
+        "table": "free_checkout_fulfilments"
       },
       {
         "definition": "CHECK ((body_format = ANY (ARRAY['plain'::text, 'markdown'::text])))",
@@ -962,6 +967,11 @@
         "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'applied'::text, 'rejected'::text, 'stale'::text, 'withdrawn'::text, 'failed'::text])))",
         "name": "change_proposals_status_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'completed'::text, 'failed'::text])))",
+        "name": "free_checkout_fulfilments_status_check",
+        "table": "free_checkout_fulfilments"
       },
       {
         "definition": "CHECK ((status = ANY (ARRAY['pending'::text, 'running'::text, 'submitted'::text, 'succeeded'::text, 'failed'::text, 'blocked_permission'::text, 'skipped_refunded'::text, 'resolved_externally'::text, 'unconfirmed'::text])))",
@@ -1612,6 +1622,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "fiscal_artifacts_tenant_id_tenants_id_fk",
         "table": "fiscal_artifacts"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "free_checkout_fulfilments_tenant_id_fkey",
+        "table": "free_checkout_fulfilments"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -3265,6 +3280,11 @@
       },
       {
         "definition": "PRIMARY KEY (tenant_id, event_id)",
+        "name": "free_checkout_fulfilments_tenant_id_event_id_pk",
+        "table": "free_checkout_fulfilments"
+      },
+      {
+        "definition": "PRIMARY KEY (tenant_id, event_id)",
         "name": "member_sign_in_proofs_tenant_id_event_id_pk",
         "table": "member_sign_in_proofs"
       },
@@ -4051,6 +4071,16 @@
         "definition": "CREATE INDEX erased_member_imports_tenant_email_hmac_idx ON erased_member_imports USING btree (tenant_id, email_hmac)",
         "name": "erased_member_imports_tenant_email_hmac_idx",
         "table": "erased_member_imports"
+      },
+      {
+        "definition": "CREATE INDEX free_checkout_fulfilments_due_idx ON free_checkout_fulfilments USING btree (status, next_attempt_at)",
+        "name": "free_checkout_fulfilments_due_idx",
+        "table": "free_checkout_fulfilments"
+      },
+      {
+        "definition": "CREATE INDEX free_checkout_fulfilments_tenant_idx ON free_checkout_fulfilments USING btree (tenant_id)",
+        "name": "free_checkout_fulfilments_tenant_idx",
+        "table": "free_checkout_fulfilments"
       },
       {
         "definition": "CREATE INDEX impersonation_sessions_open_actor_session_idx ON impersonation_sessions USING btree (tenant_id, actor_session_id) WHERE (ended_at IS NULL)",
@@ -8603,6 +8633,99 @@
           }
         ],
         "name": "order_refund_jobs"
+      },
+      {
+        "columns": [
+          {
+            "default": "'pending'::text",
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
+            "name": "attempts",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "checkout_snapshot_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "event",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "event_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "last_error",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "locked_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "next_attempt_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "free_checkout_fulfilments"
       },
       {
         "columns": [

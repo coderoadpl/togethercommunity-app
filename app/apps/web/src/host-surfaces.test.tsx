@@ -9,9 +9,11 @@ import {
   HostSurfaceOriginsContext,
   HostSurfacesContext,
   isAccountHost,
+  storefrontLink,
   surfaceLink,
   useHostSession,
   useSurfaceLink,
+  type HostStorefront,
   type HostSurfaceOrigins,
   type HostSurfaces,
 } from './host-surfaces.js';
@@ -179,5 +181,50 @@ describe('cross-surface links', () => {
     );
 
     expect(screen.getByTestId('link')).toHaveTextContent('https://studio.example.com/panel');
+  });
+});
+
+describe('storefront links', () => {
+  const linksOf = (storefront: HostStorefront, origins: HostSurfaceOrigins | null = splitOrigins) => ({
+    shop: storefrontLink(storefront, origins, { kind: 'catalogue' }),
+    product: storefrontLink(storefront, origins, { kind: 'product', slug: 'desk-stand' }),
+    bundle: storefrontLink(storefront, origins, { kind: 'bundle' }),
+  });
+
+  it('opens the catalogue and the product page on the Storefront origin with the built-in storefront', () => {
+    expect(linksOf({ mode: 'builtin', externalOrigin: null })).toEqual({
+      shop: 'https://shop.example.com/shop',
+      product: 'https://shop.example.com/p/desk-stand',
+      bundle: null,
+    });
+  });
+
+  it('stays absolute on a host that serves every surface', () => {
+    expect(linksOf({ mode: 'builtin', externalOrigin: null }, singleHostOrigins)).toEqual({
+      shop: 'https://acme.example.com/shop',
+      product: 'https://acme.example.com/p/desk-stand',
+      bundle: null,
+    });
+  });
+
+  it('keeps a slug inside one path segment of the Storefront origin', () => {
+    expect(storefrontLink({ mode: 'builtin', externalOrigin: null }, splitOrigins, { kind: 'product', slug: '//evil.example/a?b#c' }))
+      .toBe('https://shop.example.com/p/%2F%2Fevil.example%2Fa%3Fb%23c');
+  });
+
+  it('opens the external address for every link', () => {
+    const address = 'https://store.example.org/';
+
+    expect(linksOf({ mode: 'external', externalOrigin: 'https://store.example.org' })).toEqual({ shop: address, product: address, bundle: address });
+  });
+
+  it.each<{ name: string; storefront: HostStorefront; origins?: null }>([
+    { name: 'an external storefront without an address', storefront: { mode: 'external', externalOrigin: null } },
+    { name: 'a deployment with the built-in storefront switched off', storefront: undefined },
+    { name: 'a host without published origins', storefront: { mode: 'builtin', externalOrigin: null }, origins: null },
+    { name: 'a script address', storefront: { mode: 'external', externalOrigin: 'javascript:alert(document.domain)' } },
+    { name: 'a data address', storefront: { mode: 'external', externalOrigin: 'data:text/html,<script>alert(1)</script>' } },
+  ])('builds no link for $name', ({ storefront, origins }) => {
+    expect(linksOf(storefront, origins === null ? null : splitOrigins)).toEqual({ shop: null, product: null, bundle: null });
   });
 });

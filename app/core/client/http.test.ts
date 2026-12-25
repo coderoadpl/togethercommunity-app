@@ -842,6 +842,19 @@ it('reads the surface map of the host and rejects an answer with a domain id', a
   expect((await leaking.publicSurfaces()).ok).toBe(false);
 });
 
+it('reads the storefront of the surface map and rejects any other storefront field', async () => {
+  const map = {
+    surfaces: ['member'],
+    origins: { member: 'https://example.net', storefront: 'https://shop.example.net', checkout: 'https://shop.example.net' },
+    storefront: { mode: 'external', externalOrigin: 'https://store.example.org' },
+  };
+  const clientAnswering = (data: unknown) =>
+    createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async () => jsonResponse({ ok: true, data }) });
+
+  await expect(clientAnswering(map).publicSurfaces()).resolves.toEqual(ok(map));
+  expect((await clientAnswering({ ...map, storefront: { ...map.storefront, tenantId: 't-1' } }).publicSurfaces()).ok).toBe(false);
+});
+
 it('looks a parcel locker up by its encoded code alone', async () => {
   const fetchImpl: typeof fetch = async (input, init) => {
     expect(input).toBe('https://api.example.test/api/public/parcel-lockers/WAW01M%3Fx%3D1');

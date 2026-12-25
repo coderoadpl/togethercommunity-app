@@ -1227,9 +1227,6 @@ const applySubscriptionEvent = async (
   const periodEnd = paidPeriodEnd(subscription, event.subscription?.currentPeriodEnd ?? null);
   const endedAt = event.subscription?.endedAt ?? null;
   const paidThrough = canceled && endedAt !== null && endedAt < periodEnd ? endedAt : periodEnd;
-  const grantBefore = deleted
-    ? await deps.grants.findGrant(tenant.id, subscription.memberId, subscription.productId, subscription.mode)
-    : null;
   const updated = await updateSubscriptionFromProvider(
     tenant.id,
     {
@@ -1244,12 +1241,14 @@ const applySubscriptionEvent = async (
     deps,
   );
   const accessEndsAt = await syncGrantToSubscription(tenant.id, updated, paidThrough, deps);
-  if (deleted && (grantBefore === null || grantBefore.expiresAt !== null)) {
+  if (!deleted) return ok({ processed: true });
+  const grant = await deps.grants.findGrant(tenant.id, subscription.memberId, subscription.productId, subscription.mode);
+  if (grant === null || grant.expiresAt !== null) {
     const notified = await enqueueSubscriptionNotice(
       tenant,
       updated,
       'subscription-ended',
-      accessEndsAt ?? grantBefore?.expiresAt ?? paidThrough,
+      accessEndsAt ?? grant?.expiresAt ?? paidThrough,
       deps,
     );
     if (!notified.ok) return notified;

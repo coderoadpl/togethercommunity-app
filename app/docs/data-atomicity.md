@@ -283,6 +283,14 @@ transaction's level.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
+  `PostReportRepository.resolveAllForPost` changes the open reports of a post
+  in one conditional `UPDATE` and writes a `post_removed` event only for the
+  reports that update changed, in the same transaction. When it waits for
+  another resolution of the same reports, it writes nothing for the reports
+  that resolution closed. Its caller, the use case that removes a reported
+  post, still answers success when no report was left to resolve. The post is
+  deleted before, in a separate write, and a report opened while the update
+  runs can stay open.
 - Marketing: `ConsentDefinitionRepository.create`,
   `TenantDocumentRepository.create`, `TenantDocumentRepository.saveDraft`,
   `TenantDocumentRepository.publishDraft`,

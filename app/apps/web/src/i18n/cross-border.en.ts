@@ -16,7 +16,7 @@ export const crossBorderEn = {
   currentYear: (year: number) => `Tax year ${String(year)}`,
   previousYear: (year: number) => `Tax year ${String(year)}`,
   threshold: 'Threshold',
-  exceeded: 'The threshold is exceeded: new EU consumer sales are taxed in the buyer\'s country under OSS.',
+  exceeded: 'The threshold is exceeded: new EU consumer sales are taxed under OSS: services in the buyer\'s country, goods where transport ends.',
   notExceeded: 'Below the threshold: EU consumer sales are taxed in Poland unless you chose taxation at destination.',
   chosenByRegistration: 'Your Union OSS registration counts as the choice of taxation at destination: EU consumer sales dated from 1 January 2027 are taxed at destination, also below the threshold: services in the buyer\'s country, goods where transport ends.',
   registrationMissing: 'Destination VAT applies, but no Union OSS registration is recorded. These sales require manual VAT handling.',

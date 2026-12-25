@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CROSS_BORDER_VAT_DISABLED } from '#core/domain/index.js';
@@ -102,8 +103,111 @@ describe('cross-border VAT settings', () => {
 
     await userEvent.click(screen.getByLabelText(copy.ossRegistered));
 
-    expect(await view.findByText(copy.chosenByRegistration)).toBeVisible();
-    expect(view.queryByText(copy.notExceeded)).not.toBeInTheDocument();
+    expect(await screen.findByText(copy.chosenByRegistration)).toBeVisible();
+    expect(screen.queryByText(copy.notExceeded)).not.toBeInTheDocument();
+  });
+
+  const counterOnceThen = (first: Partial<OssThresholdCounter>, afterSave: () => Promise<Response> | Response) => {
+    let saved = false;
+    const refreshes = vi.fn();
+    server.use(
+      http.get('/api/sales/oss-threshold', () => {
+        if (!saved) return HttpResponse.json({ ok: true, data: { ...counter, ...below, ...first } });
+        refreshes();
+        return afterSave();
+      }),
+      http.post('/api/tenant/settings', () => {
+        saved = true;
+        return HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } });
+      }),
+    );
+    return refreshes;
+  };
+  const refreshFails = () => HttpResponse.json({ ok: false, error: { code: 'internal', message: 'down' } }, { status: 500 });
+  const enabledSettings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true };
+
+  it.each([
+    ['added', false, copy.notExceeded],
+    ['removed', true, copy.chosenByRegistration],
+  ] as const)('drops the advice for the previous registration when the refresh fails after the registration is %s', async (_label, ossRegistered, previousAdvice) => {
+    counterOnceThen({ ossRegistered }, refreshFails);
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...enabledSettings, ossRegistered }} />);
+    expect(await screen.findByText(previousAdvice)).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+
+    expect(await screen.findByText(copy.counterUnavailable)).toBeVisible();
+    await waitFor(() => expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled());
+    expect(screen.queryByText(previousAdvice)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('oss-threshold-counter')).not.toBeInTheDocument();
+  });
+
+  it('shows no advice while a save is running', async () => {
+    recordUpdates(below);
+    server.use(http.post('/api/tenant/settings', () => new Promise<never>(() => {})));
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={enabledSettings} />);
+    expect(await screen.findByText(copy.notExceeded)).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+
+    await waitFor(() => expect(screen.queryByTestId('oss-threshold-counter')).not.toBeInTheDocument());
+  });
+
+  it('shows no advice while the refresh after a save is running, also after the panel is opened again', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const refreshes = counterOnceThen({ ossRegistered: false }, async () => {
+      await held;
+      return HttpResponse.json({ ok: true, data: { ...counter, ...below, ossRegistered: true } });
+    });
+    const ReopenablePanel = () => {
+      const [openings, setOpenings] = useState(0);
+      return (
+        <>
+          <button type="button" onClick={() => setOpenings(openings + 1)}>Reopen</button>
+          <CrossBorderVatSettingsSection key={openings} canEdit stored={enabledSettings} />
+        </>
+      );
+    };
+    renderWithProviders(<ReopenablePanel />);
+    expect(await screen.findByText(copy.notExceeded)).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await waitFor(() => expect(refreshes).toHaveBeenCalled());
+    expect(screen.queryByTestId('oss-threshold-counter')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled();
+    expect(screen.queryByTestId('oss-threshold-counter')).not.toBeInTheDocument();
+
+    release();
+    expect(await screen.findByText(copy.chosenByRegistration)).toBeVisible();
+    expect(screen.queryByText(copy.notExceeded)).not.toBeInTheDocument();
+  });
+
+  it('keeps a binding destination choice locked while the counter refreshes and after the refresh fails', async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const refreshes = counterOnceThen({ ossRegistered: true, destinationTaxationChosen: true, destinationChoiceBindingEnds: '2999-03-02' }, async () => {
+      await held;
+      return refreshFails();
+    });
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...enabledSettings, ossRegistered: true, destinationTaxationChosen: true }} />);
+    const expectLocked = () => {
+      expect(screen.getByText(copy.destinationChoiceBinding('2999-03-02'))).toBeVisible();
+      expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
+      expect(screen.getByLabelText(copy.enabled)).toBeDisabled();
+    };
+    expect(await screen.findByText(copy.destinationChoiceBinding('2999-03-02'))).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
+    await waitFor(() => expect(refreshes).toHaveBeenCalled());
+    expectLocked();
+    release();
+
+    expect(await screen.findByText(copy.counterUnavailable)).toBeVisible();
+    await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
+    expectLocked();
   });
 
   it('keeps the counter of the saved registration when an earlier counter request answers after the save', async () => {

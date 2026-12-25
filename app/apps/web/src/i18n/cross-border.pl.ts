@@ -18,7 +18,7 @@ export const crossBorderPl: CrossBorderMessages = {
   currentYear: (year: number) => `Rok podatkowy ${String(year)}`,
   previousYear: (year: number) => `Rok podatkowy ${String(year)}`,
   threshold: 'Limit',
-  exceeded: 'Limit został przekroczony: nowa sprzedaż konsumentom z UE jest opodatkowana w kraju kupującego w procedurze OSS.',
+  exceeded: 'Limit został przekroczony: nowa sprzedaż konsumentom z UE jest opodatkowana w procedurze OSS: usługi w kraju kupującego, towary w kraju zakończenia transportu.',
   notExceeded: 'Poniżej limitu: sprzedaż konsumentom z UE jest opodatkowana w Polsce, chyba że wybrano opodatkowanie w kraju konsumpcji.',
   chosenByRegistration: 'Rejestracja w procedurze unijnej OSS oznacza wybór opodatkowania w kraju konsumpcji: sprzedaż konsumentom z UE z datą od 1 stycznia 2027 jest opodatkowana w kraju konsumpcji, także poniżej limitu: usługi w kraju kupującego, towary w kraju zakończenia transportu.',
   registrationMissing: 'Obowiązuje VAT kraju konsumpcji, ale nie zapisano rejestracji w procedurze unijnej OSS. Ta sprzedaż wymaga ręcznej obsługi VAT.',

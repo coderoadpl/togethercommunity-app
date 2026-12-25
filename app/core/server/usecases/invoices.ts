@@ -28,7 +28,6 @@ import {
   invoiceCurrencySchema,
   warsawCalendarDate,
   type AppError,
-  type CrossBorderVatSettings,
   type ExchangeRateSnapshot,
   type InvoiceCurrency,
   type BillingData,
@@ -58,6 +57,7 @@ import {
   previewOrderVat,
   storedDecisionGate,
   type CrossBorderVatDeps,
+  type DecideOrderVatInput,
 } from './cross-border-vat.js';
 import { authorizeTenant, organizationSuspendedError } from '../authorize.js';
 import {
@@ -425,7 +425,7 @@ const checkKsefInvoice = (
 };
 
 interface CrossBorderContext {
-  settings: CrossBorderVatSettings;
+  vatSettings: Pick<DecideOrderVatInput, 'settings' | 'workspaceVat' | 'sellerVatExempt'>;
   deps: InvoiceCrossBorderDeps;
 }
 
@@ -442,8 +442,17 @@ const vatDecisionContext = async (
   crossBorder: InvoiceCrossBorderDeps | null,
 ): Promise<CrossBorderContext | null> => {
   if (crossBorder === null || !needsVatDecision(order)) return null;
-  const settings = crossBorderSettingsOf(await crossBorder.settings.findSettings(tenantId));
-  const context = { settings, deps: crossBorder };
+  const workspace = await crossBorder.settings.findSettings(tenantId);
+  const settings = crossBorderSettingsOf(workspace);
+  const workspaceVat = workspace === null ? null : resolveInvoiceVat(workspace);
+  const context = {
+    vatSettings: {
+      settings,
+      workspaceVat: workspaceVat?.ok === true ? workspaceVat.treatment : null,
+      sellerVatExempt: workspace?.invoiceVatMode === 'exempt',
+    },
+    deps: crossBorder,
+  };
   if (settings.enabled || await crossBorder.decisions.findByOrder(tenantId, order.id) !== null) return context;
   if (!settings.destinationTaxationChosen) return null;
   return destinationChoiceCovers(order, settings, await crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId)) ? context : null;
@@ -654,14 +663,11 @@ const crossBorderDecisionInput = (
   deps: Pick<InvoiceDeps, 'secretCrypto'>,
   effective: EffectiveInvoicing,
 ) => {
-  const workspaceVat = effective.settings === null ? null : resolveInvoiceVat(effective.settings);
   const credentials = resolveKsefCredentialsFromSnapshot(tenantId, order.mode === 'test' ? 'test' : 'live', effective, deps.secretCrypto);
   return {
     tenantId,
     order,
-    settings: context.settings,
-    workspaceVat: workspaceVat?.ok === true ? workspaceVat.treatment : null,
-    sellerVatExempt: effective.settings?.invoiceVatMode === 'exempt',
+    ...context.vatSettings,
     requesterNip: credentials.ok ? credentials.value.contextNip : null,
   };
 };

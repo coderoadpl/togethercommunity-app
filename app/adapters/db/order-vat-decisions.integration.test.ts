@@ -11,18 +11,31 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
 const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
-const registeredOrderIds = ['registered-2026', 'registered-business', 'registered-unsupported-currency-outside', 'registered-pending-business', 'unregistered'];
+const amountUnknown: Partial<OrderVatDecision> = { status: 'manual', currency: 'CZK', thresholdNetPlnCents: null, manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }] };
+const amountUnknownOutsideScope: [string, Partial<OrderVatDecision>][] = [
+  ['unknown-amount-outside-eu', { buyerCountry: 'US' }],
+  ['unknown-amount-delivered-outside-eu', { buyerCountry: 'US', deliveryCountry: 'CH' }],
+  ['unknown-amount-domestic', { buyerCountry: 'PL' }],
+  ['unknown-amount-domestic-delivered-outside-eu', { buyerCountry: 'PL', deliveryCountry: 'US' }],
+];
+const registeredOrderIds = [...amountUnknownOutsideScope.map(([orderId]) => orderId), 'registered-2026', 'registered-business', 'registered-unsupported-currency-outside', 'registered-pending-business', 'unregistered'];
 const registered = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true };
 const coveredSales: [string, Partial<OrderVatDecision>][] = [
   ['covered-decided', {}],
   ['covered-manual', { status: 'manual' }],
   ['covered-pending', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null }],
-  ['covered-unsupported-currency', { status: 'manual', currency: 'CZK', thresholdNetPlnCents: null, manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }] }],
+  ['covered-unsupported-currency', amountUnknown],
+  ['covered-unknown-amount-buyer-unknown', { ...amountUnknown, buyerCountry: null }],
+  ['covered-unknown-amount-buyer-unknown-delivered-outside-eu', { ...amountUnknown, buyerCountry: null, deliveryCountry: 'US' }],
+  ['covered-unknown-amount-delivered-in-eu', { ...amountUnknown, buyerCountry: 'US', deliveryCountry: 'DE' }],
+  ['covered-unknown-amount-domestic-buyer-delivered-in-eu', { ...amountUnknown, buyerCountry: 'PL', deliveryCountry: 'DE' }],
+  ['covered-unknown-amount-delivered-outside-eu', { ...amountUnknown, buyerCountry: 'DE', deliveryCountry: 'US' }],
+  ['covered-known-amount-buyer-outside-eu', { buyerCountry: 'US' }],
   ['covered-first-day', { taxPointDate: '2027-01-01' }],
   ['covered-explicitly-chosen', { settings: { ...registered, destinationTaxationChosen: true } }],
 ];
 const polishVatTenant = 'polish-vat';
-const polishVatOrderIds = ['kept', 'kept-later', 'kept-test', 'other-treatment', 'resolving', 'outside', 'unnamed', 'reporting', 'reporting-test'];
+const polishVatOrderIds = ['kept', 'kept-later', 'kept-last', 'kept-test', 'other-treatment', 'resolving', 'outside', 'unnamed', 'reporting', 'reporting-test'];
 const tenantIds = ['workspace', 'other', polishVatTenant, ...coveredSales.map(([tenantId]) => tenantId)];
 const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...registeredOrderIds, ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
@@ -192,6 +205,15 @@ describe('order VAT decision repository', () => {
     expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
   });
 
+  it.each(amountUnknownOutsideScope)('takes the %s sale without a stored PLN amount as outside the registration', async (orderId, overrides) => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const stored = decision(orderId, { settings: registered, ...amountUnknown, ...overrides });
+    await repository.decide('workspace', input(orderId), () => ok(stored));
+
+    expect(await repository.findByOrder('workspace', orderId)).toEqual(stored);
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
+  });
+
   it('lists the sales that kept Polish VAT from the given date on, in order, until a stored decision of the same mode names them', async () => {
     const repository = createOrderVatDecisionRepository(database.db);
     const store = async (orderId: string, taxPointDate: string, overrides: Partial<OrderVatDecision>) => {
@@ -213,12 +235,13 @@ describe('order VAT decision repository', () => {
     });
     expect(await keptFrom('2027-01-01')).toEqual([]);
     await store('kept-later', '2028-02-01', { lines: [domesticLine('WSTO_EE')] });
+    await store('kept-last', '2029-01-15', { lines: [domesticLine('WSTO_EE')] });
     await store('kept', '2027-03-10', { lines: [domesticLine(null), { ...domesticLine('WSTO_EE'), index: 1 }] });
     await store('kept-test', '2027-08-01', { mode: 'test', lines: [domesticLine('WSTO_EE')] });
 
-    expect(await Promise.all(['2027-01-01', '2027-03-10', '2027-03-11', '2028-02-02'].map((date) => keptFrom(date))))
-      .toEqual([['kept', 'kept-later'], ['kept', 'kept-later'], ['kept-later'], []]);
-    expect(await keptFrom('2027-03-10', 'kept')).toEqual(['kept-later']);
+    expect(await Promise.all(['2027-01-01', '2027-03-10', '2027-03-11', '2028-02-02', '2029-01-16'].map((date) => keptFrom(date))))
+      .toEqual([['kept', 'kept-later', 'kept-last'], ['kept', 'kept-later', 'kept-last'], ['kept-later', 'kept-last'], ['kept-last'], []]);
+    expect(await keptFrom('2027-03-10', 'kept')).toEqual(['kept-later', 'kept-last']);
     expect(await keptFrom('2027-07-01', 'asking', 'test')).toEqual(['kept-test']);
     expect((await repository.thresholdTotals(polishVatTenant, 'live', 2027, null)).laterPolishVatOrderIds).toEqual([]);
     expect((await repository.thresholdTotals('other', 'live', 2027, { orderId: 'asking', taxPointDate: '2027-01-01' })).laterPolishVatOrderIds).toEqual([]);
@@ -228,10 +251,10 @@ describe('order VAT decision repository', () => {
     await store('unnamed', '2027-02-02', naming());
     await store('reporting-test', '2027-02-03', { mode: 'test', ...naming(['kept', 'kept-later']) });
     expect(await repository.findByOrder(polishVatTenant, 'unnamed')).toMatchObject({ manualReasons: naming().manualReasons });
-    expect(await keptFrom('2027-01-01')).toEqual(['kept', 'kept-later']);
+    expect(await keptFrom('2027-01-01')).toEqual(['kept', 'kept-later', 'kept-last']);
 
     await store('reporting', '2027-04-01', naming(['kept-later']));
-    expect(await keptFrom('2027-01-01')).toEqual(['kept']);
+    expect(await keptFrom('2027-01-01')).toEqual(['kept', 'kept-last']);
     expect(await keptFrom('2027-07-01', 'asking', 'test')).toEqual(['kept-test']);
   });
 

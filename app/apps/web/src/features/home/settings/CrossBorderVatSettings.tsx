@@ -55,6 +55,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: bo
     },
   });
   const disabled = !canEdit || update.isPending;
+  const counterIsCurrent = !update.isPending && counter.fetchStatus === 'idle' && !counter.isError;
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
   const save = (patch: Partial<CrossBorderVatSettings>) => update.mutate({ crossBorderVat: { ...current, ...patch } });
@@ -94,7 +95,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: bo
             </Select>
           </FormControl>
           {counter.isError ? <Alert severity="error">{copy.counterUnavailable}</Alert> : null}
-          {counter.data === undefined ? null : <OssThresholdCounterView value={counter.data} />}
+          {counterIsCurrent && counter.data !== undefined ? <OssThresholdCounterView value={counter.data} /> : null}
         </>
       ) : null}
       {update.isError ? <Alert severity="error">{localizeError(update.error, t)}</Alert> : null}

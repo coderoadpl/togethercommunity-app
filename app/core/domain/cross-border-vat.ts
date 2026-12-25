@@ -25,6 +25,11 @@ const buyerRegion = (country: string): BuyerRegion => {
   return euMemberStates.has(country) ? 'EU' : 'NON_EU';
 };
 
+export const EU_STATES_OUTSIDE_POLAND = EU_MEMBER_STATES.filter((country) => buyerRegion(country) === 'EU');
+
+export const countriesRuleOutThresholdSale = ({ buyerCountry, deliveryCountry }: { buyerCountry: string | null; deliveryCountry: string | null }): boolean =>
+  buyerCountry !== null && [buyerCountry, deliveryCountry].every((country) => country === null || buyerRegion(country) !== 'EU');
+
 export const vatPrefixForCountry = (country: string): string => country === 'GR' ? 'EL' : country;
 
 export const countryForVatPrefix = (prefix: string): string => prefix === 'EL' ? 'GR' : prefix;

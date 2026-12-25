@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   decideLineVat,
   decideOrderVat,
+  countriesRuleOutThresholdSale,
   EU_MEMBER_STATES,
   evaluateLocationEvidence,
   LEGAL_BASIS_BY_ROW,
@@ -260,6 +261,23 @@ describe('place of supply', () => {
       settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: false },
       lines: goods,
     })).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'delivery_country_mismatch', lineIndex: 0, country: 'FR' }] });
+  });
+});
+
+describe('countries that rule out a threshold sale', () => {
+  it.each([
+    ['US', null, true],
+    ['US', 'CH', true],
+    ['PL', null, true],
+    ['PL', 'US', true],
+    [null, null, false],
+    [null, 'US', false],
+    ['US', 'DE', false],
+    ['PL', 'DE', false],
+    ['DE', null, false],
+    ['DE', 'US', false],
+  ] as const)('buyer %s with delivery %s: %s', (buyerCountry, deliveryCountry, expected) => {
+    expect(countriesRuleOutThresholdSale({ buyerCountry, deliveryCountry })).toBe(expected);
   });
 });
 

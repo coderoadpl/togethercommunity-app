@@ -1858,6 +1858,32 @@ describe('cross-border KSeF invoices', () => {
     }
   });
 
+  it.each([
+    ['cross-border VAT is enabled after an exemption was read', { invoiceVatMode: 'exempt', invoiceVatRatePercent: null }, { invoiceVatMode: 'rate', invoiceVatRatePercent: 23 }],
+    ['the VAT rate changes after it was read', { invoiceVatMode: 'rate', invoiceVatRatePercent: 8 }, { invoiceVatMode: 'rate', invoiceVatRatePercent: 23 }],
+  ] as const)('decides under the settings of one moment when %s', async (_label, before, after) => {
+    const h = crossBorderHarness({ order: euroOrder({ lines: [{ ...courseLine, vatRate: null }] }) });
+    const enabled = await h.deps.tenants.findSettings('tenant-1');
+    if (enabled === null) throw new Error('Missing workspace settings');
+    const exemption = { invoiceExemptionBasisKind: 'art_113_1', invoiceExemptionBasis: 'art. 113 ust. 1' } as const;
+    let stored: TenantSettings = { ...enabled, ...exemption, ...before, crossBorderVat: null };
+    h.deps.tenants.findSettings = async () => stored;
+    const readInvoicing = h.deps.configSources.readInvoicing;
+    h.deps.configSources = {
+      readInvoicing: async (tenantId) => {
+        const snapshot = await readInvoicing(tenantId);
+        stored = { ...enabled, ...after };
+        return snapshot;
+      },
+    };
+
+    await requestInvoice(ctx, 'order-1', h.deps);
+
+    expect(h.fake.stored.get('order-1')).toMatchObject({
+      status: 'decided', sellerVatExempt: false, settings: enabled.crossBorderVat, lines: [{ row: 'E1', treatment: { vat: { percent: 23 } } }],
+    });
+  });
+
   describe('a mixed order with an explicit and an inherited product rate', () => {
     const mixedOrder = () => euroOrder({
       amountCents: 22_350,

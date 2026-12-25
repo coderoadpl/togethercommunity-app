@@ -1,6 +1,6 @@
 import type { OrderListItem } from '#core/domain/index.js';
 import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
-import { OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
+import { countriesRuleOutThresholdSale, OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
 import type { DecisionLockedOrder, LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '../cross-border-ports.js';
 
@@ -67,8 +67,11 @@ const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string |
   .map((row) => row.taxPointDate)
   .toSorted(compareText)[0] ?? null;
 
+const amountUnknownOutsideThreshold = (row: OrderVatDecision): boolean =>
+  row.thresholdNetPlnCents === null && countriesRuleOutThresholdSale(row);
+
 const coveredByOssRegistration = (row: OrderVatDecision): boolean =>
-  countedOrAmountUnknown(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate);
+  countedOrAmountUnknown(row) && !amountUnknownOutsideThreshold(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate);
 
 const keptPolishVat = (row: OrderVatDecision): boolean =>
   row.lines.some((line) => line.treatment.kind === 'domestic' && line.treatment.procedure === 'WSTO_EE');

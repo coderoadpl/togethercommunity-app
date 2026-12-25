@@ -29,12 +29,8 @@ const providerResponseSchema = z.object({
   }).passthrough(),
 });
 
-const invoiceCreatedSchema = z.object({
-  response: z.object({
-    Kod: z.literal(0),
-    Informacja: z.string().optional(),
-    Identyfikator: z.union([z.string(), z.number()]).transform(String),
-  }),
+const createAnswerSchema = z.object({
+  response: z.object({ Kod: z.unknown(), Identyfikator: z.unknown(), Informacja: z.unknown() }),
 });
 
 const invoiceDocumentItemSchema = z.object({
@@ -191,17 +187,21 @@ const authenticatedFetch = (
   url: string,
   config: IfirmaConfig,
   init: RequestInit = {},
-  body = '',
+  singleAttemptBody = '',
 ): Promise<Response> => {
   const headers = new Headers(init.headers);
   if (!headers.has('accept')) headers.set('accept', 'application/json');
-  headers.set('Authentication', ifirmaAuthenticationHeader(url, config, body));
-  if (body !== '') headers.set('content-type', 'application/json; charset=UTF-8');
+  headers.set('Authentication', ifirmaAuthenticationHeader(url, config, singleAttemptBody));
+  if (singleAttemptBody !== '') {
+    headers.set('content-type', 'application/json; charset=UTF-8');
+    headers.set('content-length', String(Buffer.byteLength(singleAttemptBody)));
+  }
   return fetcher(url, {
     ...init,
     headers,
     signal: init.signal ?? AbortSignal.timeout(8_000),
-    ...(body === '' ? {} : { body }),
+    // Node's fetch sends a string body again after HTTP 421; it cannot replay a stream.
+    ...(singleAttemptBody === '' ? {} : { body: new Blob([singleAttemptBody]).stream(), duplex: 'half' }),
   });
 };
 
@@ -211,9 +211,39 @@ const invoiceListUrl = (date: string): string =>
 const invoiceUrl = (providerInvoiceId: string, format: 'json' | 'pdf'): string =>
   `${IFIRMA_BASE_URL}/fakturakraj/${encodeURIComponent(providerInvoiceId)}.${format}`;
 
-const refusesCreation = (status: number, code: number | null): boolean => {
+const parsedJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const isMissing = (field: unknown): boolean => field === undefined || field === null;
+
+const readCreateAnswer = (payload: unknown) => {
+  const answer = createAnswerSchema.safeParse(payload);
+  const { Kod, Identyfikator, Informacja } = answer.success
+    ? answer.data.response
+    : { Kod: null, Identyfikator: null, Informacja: null };
+  const isBlankIdentifier = typeof Identyfikator === 'string' && Identyfikator.trim() === '';
+  const hasIdentifier = !isMissing(Identyfikator) && !isBlankIdentifier;
+  const isReadableIdentifier = typeof Identyfikator === 'string' || typeof Identyfikator === 'number';
+  return {
+    code: typeof Kod === 'number' ? Kod : null,
+    hasUnreadableCode: !isMissing(Kod) && typeof Kod !== 'number',
+    hasIdentifier,
+    providerInvoiceId: hasIdentifier && isReadableIdentifier ? String(Identyfikator) : null,
+    information: typeof Informacja === 'string' ? Informacja : undefined,
+  };
+};
+
+const refusesCreation = (
+  status: number,
+  { code, hasUnreadableCode, hasIdentifier }: ReturnType<typeof readCreateAnswer>,
+): boolean => {
+  if (hasIdentifier || hasUnreadableCode || code === 0 || code === 100) return false;
   if (code !== null && DOCUMENTED_REFUSAL_CODES.has(code)) return true;
-  if (code === 0 || code === 100) return false;
   return status >= 400 && status < 500 && status !== 408;
 };
 
@@ -292,33 +322,29 @@ export const createIfirmaInvoicing = (
           { method: 'POST', redirect: 'manual' },
           payload,
         );
-        const createPayload: unknown = await createResponse.json().catch(() => null);
-        const providerResponse = providerResponseSchema.safeParse(createPayload);
-        if (!createResponse.ok || (providerResponse.success && providerResponse.data.response.Kod !== 0)) {
-          const code = providerResponse.success ? providerResponse.data.response.Kod : null;
-          const information = providerResponse.success ? providerResponse.data.response.Informacja : undefined;
-          if (!refusesCreation(createResponse.status, code)) {
+        const answer = readCreateAnswer(parsedJson(await createResponse.text()));
+        if (!createResponse.ok || (answer.code !== null && answer.code !== 0)) {
+          if (!refusesCreation(createResponse.status, answer)) {
             await input.onProviderInvoiceCreateUncertain();
-            return err(creationUncertain(information));
+            return err(creationUncertain(answer.information));
           }
           return err(providerError(
             refusedCreationStatus(createResponse.status),
-            code,
-            information,
+            answer.code,
+            answer.information,
             input.vat.kind === 'exempt'
               ? 'issue the VAT-exempt invoice. Confirm in iFirma that this account is configured for exempt sales (nievatowiec) and that the legal basis is accepted'
               : 'issue the invoice',
           ));
         }
-        const created = invoiceCreatedSchema.safeParse(createPayload);
-        if (!created.success) {
+        if (answer.code !== 0 || answer.providerInvoiceId === null) {
           await input.onProviderInvoiceCreateUncertain();
           return err(validation(
             'iFirma returned an invalid invoice-creation response. Verify the document in iFirma before taking further action.',
             { invoiceRefusal: 'provider_create_uncertain' },
           ));
         }
-        providerInvoiceId = created.data.response.Identyfikator;
+        providerInvoiceId = answer.providerInvoiceId;
         await input.onProviderInvoiceCreated(providerInvoiceId);
       }
 

@@ -51,6 +51,7 @@ import type {
   CourseArchiveRepository,
   CourseDescriptionRepository,
   CourseFieldChanges,
+  CourseLessonFieldChanges,
   CourseLessonRepository,
   CourseModuleFieldChanges,
   CourseModuleRepository,
@@ -153,9 +154,12 @@ const coursesReferencingLesson = async (
 const previewAllowed = async (
   tenantId: string,
   lessonId: string,
-  deps: Pick<CourseManagementDeps, 'courses' | 'modules'>,
-): Promise<boolean> =>
-  (await coursesReferencingLesson(tenantId, lessonId, deps)).some((course) => course.publiclyVisible);
+  repositories: { courses: Pick<CourseRepository, 'list'>; modules: Pick<CourseModuleRepository, 'list'> },
+): Promise<boolean> => {
+  const courses = await repositories.courses.list(tenantId);
+  const modules = await repositories.modules.list(tenantId);
+  return coursesContainingLesson(lessonId, courses, modules).some((course) => course.publiclyVisible);
+};
 
 const validateChapterLessons = async (
   tenantId: string,
@@ -730,40 +734,39 @@ export const createLesson = async (
 export const updateLesson = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<CourseLesson, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = updateCourseLessonInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid lesson update', parsed.error.flatten()));
+  const request = parsed.data;
 
-  const existing = await deps.lessons.findById(tenant.value, parsed.data.id);
-  if (!existing) return err(notFound(`No lesson "${parsed.data.id}" in this tenant`));
+  const written = await deps.courseWrites.run(tenant.value, { lessonId: request.id }, async (locked, repositories) => {
+    const existing = locked.lesson;
+    if (existing === null) return err(notFound(`No lesson "${request.id}" in this tenant`));
 
-  if (parsed.data.isPreview === true && !existing.isPreview) {
-    const allowed = await previewAllowed(tenant.value, existing.id, deps);
-    if (!allowed) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
-  }
+    if (request.isPreview === true && !existing.isPreview) {
+      const allowed = await previewAllowed(tenant.value, existing.id, repositories);
+      if (!allowed) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
+    }
 
-  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
-  if (!snapshot.ok) return snapshot;
+    const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+    if (!snapshot.ok) return snapshot;
 
-  const { durationMinutes: existingDuration, ...base } = existing;
-  const nextDuration =
-    parsed.data.durationMinutes === undefined
-      ? existingDuration
-      : parsed.data.durationMinutes ?? undefined;
-  const updated: CourseLesson = {
-    ...base,
-    name: parsed.data.name ?? existing.name,
-    isPreview: parsed.data.isPreview ?? existing.isPreview,
-    contents: parsed.data.contents ?? existing.contents,
-    ...(nextDuration === undefined ? {} : { durationMinutes: nextDuration }),
-  };
-  const saved = await deps.lessons.update(tenant.value, updated, snapshot.value);
-  if (!saved) return err(notFound(`No lesson "${parsed.data.id}" in this tenant`));
-  if (existing.isPreview || saved.isPreview) await deps.products.bumpContentVersion(tenant.value);
-  return ok(saved);
+    const changes: CourseLessonFieldChanges = {
+      ...(request.name === undefined ? {} : { name: request.name }),
+      ...(request.isPreview === undefined ? {} : { isPreview: request.isPreview }),
+      ...(request.contents === undefined ? {} : { contents: request.contents }),
+      ...(request.durationMinutes === undefined ? {} : { durationMinutes: request.durationMinutes }),
+    };
+    const saved = await repositories.lessons.updateFields(tenant.value, existing.id, changes, snapshot.value);
+    if (saved === null) return err(notFound(`No lesson "${request.id}" in this tenant`));
+    return ok({ lesson: saved, reachesPreview: existing.isPreview || saved.isPreview });
+  });
+  if (!written.ok) return written;
+  if (written.value.reachesPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok(written.value.lesson);
 };
 
 export const attachModuleToCourse = async (

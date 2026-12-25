@@ -341,7 +341,7 @@ const replaceEmailInMeta = (
     ]),
   );
 
-const parseLesson = (
+export const parseLesson = (
   lesson: Omit<CourseLesson, 'durationMinutes'> & { durationMinutes: number | null },
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });

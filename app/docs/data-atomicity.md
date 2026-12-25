@@ -39,12 +39,12 @@ transaction's level.
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
-  course editor save, a course history restore, a module attach or detach, a
-  module edit, the removal of a deleted lesson from a module, and a course
-  archive or restore with the previous version each write records in one
-  transaction. For a history restore that is the course
-  write only: the version lookup before it and the audit event after it run
-  outside the transaction. Attach and detach commit or roll back the changes
+  course editor save, a course or lesson history restore, a module attach or
+  detach, a module edit, a lesson edit, the removal of a deleted lesson from a
+  module, and a course archive or restore with the previous version each write
+  records in one transaction. For a history restore that is the course or
+  lesson write only: the version lookup before it and the audit event after it
+  run outside the transaction. Attach and detach commit or roll back the changes
   they need to the module's course list and the course's module order as a
   unit.
 - Product-draft deletion: `ProductDraftRepository.deleteDraft` holds the
@@ -820,6 +820,21 @@ overwrites it when it sends that field. Archive and restore decide whether anyth
 changes, and build the previous version, from the locked row, and a history
 restore of a course keeps the stored module order only for modules attached
 when it holds the lock. The content version bump runs after the commit.
+
+A lesson edit is one such transaction that names only the lesson: it locks the
+`course_lessons` row and no course or module row. From the locked row it
+decides whether the lesson exists and whether the request turns the free
+preview on, and it builds the previous version it records. It writes only the
+fields the request sent, so an edit that waited for another edit or for a
+proposal approval keeps the name, contents, duration or preview flag saved
+meanwhile when it does not send that field. A lesson history restore uses the
+same write and sends all four fields. When the request turns the preview on,
+the courses and modules that decide whether it may are read after the lesson
+lock and are not locked, so a course made private or a module moved after that
+read is not noticed. The edit does not compare what it sends with what the
+sender had loaded: an open lesson form that sends every field still overwrites
+newer text saved by someone else. Refusing that needs an expected-version
+check, which does not exist.
 
 Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with

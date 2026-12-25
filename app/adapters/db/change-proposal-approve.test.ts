@@ -1887,6 +1887,27 @@ describe('approving course reach proposals over the database', () => {
       expect(await versionsOf(lessonId)).toEqual([]);
     }, 30_000);
 
+    it('keeps the approved contents when a rename overlapped the approval', async () => {
+      await seedContent('content-renamed');
+      const lessonId = 'content-renamed-paid';
+      const id = await submit('lesson.update-content', { id: lessonId, contents: [NEW_BLOCK] });
+      const work = startedWork();
+      try {
+        const { approving, renaming } = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, lessonId], async (_holder, holderPid, observer) => {
+          const approval = work.start(() => approveHeld(id));
+          const [approvalPid] = await untilBlockedBy(observer, holderPid);
+          const rename = work.start(() => updateLesson(staff, { id: lessonId, name: 'Glaze' }, liveDeps()));
+          await untilBlockedBy(observer, approvalPid ?? 0);
+          return { approving: approval, renaming: rename };
+        });
+        expect(await approving).toMatchObject({ ok: true, value: { status: 'applied' } });
+        expect(await renaming).toMatchObject({ ok: true, value: { name: 'Glaze' } });
+      } finally {
+        await work.settled();
+      }
+      expect(await lessonRow(lessonId)).toMatchObject({ name: 'Glaze', contents: [NEW_BLOCK], durationMinutes: 12 });
+    }, 30_000);
+
     it('reads as reach only the public courses not archived that place the lesson through a module of the workspace, in id order', async () => {
       const lessonId = `content-reach-${String(++sequence)}`;
       await database.db.insert(courseLessons).values([

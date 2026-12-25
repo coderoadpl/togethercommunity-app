@@ -162,8 +162,10 @@ not cover either. An installation that wants to keep that rollback must not
 configure an organization storage connection or switch a workspace to inherited
 storage.
 
-This rule ends when the smoke test of the installation has passed on the new
-release and its operator has decided that the rollback is no longer needed.
+This rule ends only when the installation's production smoke test (`prod-smoke`
+or its equivalent) has passed against the exact deployed commit and the owner
+responsible for the release has decided that rollback to the previous release is
+no longer needed.
 
 The application does not enforce the rule. Any organization owner can configure
 storage as soon as the new release serves, so an operator has to tell

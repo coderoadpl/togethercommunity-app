@@ -41,7 +41,7 @@ import {
   updateProductAccessItems,
   type CourseWriteDeps,
 } from './course-management.js';
-import { serialCourseWriteFakeWithoutRollback } from '../testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback, type CourseWriteFakeRepositories } from '../testing/course-write-fake.js';
 
 const now = '2026-07-12T00:00:00.000Z';
 
@@ -184,7 +184,7 @@ const moduleRepo = (store: CourseModule[], versions: EntityVersionRecord[] = [])
   },
 });
 
-const lessonRepo = (store: CourseLesson[], versions: EntityVersionRecord[] = []): CourseLessonRepository & CourseLessonIdLookup => ({
+const lessonRepo = (store: CourseLesson[]): CourseLessonRepository & CourseLessonIdLookup => ({
   list: async (tenantId) => store.filter((item) => item.tenantId === tenantId),
   listPreviews: async () => [],
   listOutlines: async (tenantId) => store.filter((item) => item.tenantId === tenantId),
@@ -197,13 +197,6 @@ const lessonRepo = (store: CourseLesson[], versions: EntityVersionRecord[] = [])
   create: async (_tenantId, item) => {
     store.push(item);
   },
-  update: async (tenantId, item, version) => {
-    const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === item.id);
-    if (index < 0) return null;
-    if (version) versions.push(version);
-    store[index] = item;
-    return item;
-  },
   delete: async (tenantId, id) => {
     const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === id);
     if (index < 0) return false;
@@ -211,6 +204,17 @@ const lessonRepo = (store: CourseLesson[], versions: EntityVersionRecord[] = [])
     return true;
   },
 });
+
+const replaceLessonIn = (
+  store: CourseLesson[],
+  versions: EntityVersionRecord[],
+): NonNullable<CourseWriteFakeRepositories['replaceLesson']> => async (tenantId, item, version) => {
+  const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === item.id);
+  if (index < 0) return null;
+  if (version) versions.push(version);
+  store[index] = item;
+  return item;
+};
 
 const productRepo = (
   store: Product[],
@@ -288,13 +292,14 @@ const deps = (input: {
   const attachments = input.attachments ?? [];
   const courses = courseRepo(input.courses ?? [], versions, input.products);
   const modules = moduleRepo(input.modules ?? [], versions);
-  const lessons = lessonRepo(input.lessons ?? [], versions);
+  const lessonStore = input.lessons ?? [];
+  const lessons = lessonRepo(lessonStore);
   return {
     logger: { error: (message) => input.errors?.push(message) },
     courses,
     modules,
     lessons,
-    courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules, lessons }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules, lessons, replaceLesson: replaceLessonIn(lessonStore, versions) }),
     products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
     progress: progressRepo(input.progress ?? []),
     attachments: {

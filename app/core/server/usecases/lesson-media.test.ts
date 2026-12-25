@@ -164,7 +164,6 @@ const lessonsRepo: CourseLessonRepository = {
   findById: async (_t, id) => (id === 'l1' ? pdfLesson : null),
   findByIds: async () => [pdfLesson],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 

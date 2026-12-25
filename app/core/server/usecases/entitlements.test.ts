@@ -205,7 +205,6 @@ const lessonsRepo = (rows: CourseLesson[]): CourseLessonRepository => ({
   findById: async (_t, id) => rows.find((r) => r.id === id) ?? null,
   findByIds: async (_t, ids) => rows.filter((r) => ids.includes(r.id)),
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 });
 

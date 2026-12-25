@@ -126,7 +126,6 @@ const repos = (
     findById: async (_t, id) => lessons.find((l) => l.id === id) ?? null,
     findByIds: async (_t, ids) => lessons.filter((l) => ids.includes(l.id)),
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   } satisfies CourseLessonRepository,
 });

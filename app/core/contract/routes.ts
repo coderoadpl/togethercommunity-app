@@ -2143,6 +2143,8 @@ export const authSendLogLatestQuerySchema = z.object({
   since: z.string().datetime({ offset: true }),
 }).strict();
 
+export const ownSignInMailLatestQuerySchema = authSendLogLatestQuerySchema.pick({ since: true });
+
 export const authSendLogLatestOutputSchema = z.object({
   status: z.enum(['queued', 'sent', 'failed']),
   kind: z.literal('magic-link'),
@@ -2223,6 +2225,7 @@ export const API_ROUTES = {
   avatarComplete: { method: 'POST', path: '/api/me/avatar/complete' },
   avatarRemove: { method: 'POST', path: '/api/me/avatar/remove' },
   accountSessions: { method: 'GET', path: '/api/me/sessions' },
+  ownSignInMailLatest: { method: 'GET', path: '/api/me/sign-in-mail/latest' },
   accountSessionRevoke: { method: 'POST', path: '/api/me/sessions/revoke' },
   accountSessionsRevokeOthers: { method: 'POST', path: '/api/me/sessions/revoke-others' },
   accountEmailChangeRequest: { method: 'POST', path: '/api/me/email-change' },
@@ -2700,6 +2703,7 @@ export const API_PATHS = {
   avatarComplete: API_ROUTES.avatarComplete.path,
   avatarRemove: API_ROUTES.avatarRemove.path,
   accountSessions: API_ROUTES.accountSessions.path,
+  ownSignInMailLatest: API_ROUTES.ownSignInMailLatest.path,
   accountSessionRevoke: API_ROUTES.accountSessionRevoke.path,
   accountSessionsRevokeOthers: API_ROUTES.accountSessionsRevokeOthers.path,
   accountEmailChangeRequest: API_ROUTES.accountEmailChangeRequest.path,

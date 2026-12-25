@@ -143,6 +143,7 @@ import {
   type ImportAuditEvent,
   type TenantAuditEventInput,
   type BillingData,
+  type EmailSendProjection,
   type Invoice,
   type Member,
   type Membership,
@@ -7330,6 +7331,61 @@ describe('new route authorization', () => {
       (await scopedApp('none', { overrides: { authPort } })
         .request(API_PATHS.accountSessions, { headers })).status,
     ).toBe(403);
+  });
+
+  it('serves the caller own sign-in mail evidence through the proxy that hides the operator routes', async () => {
+    const send: EmailSendProjection = {
+      id: 'auth-send-1', tenantId: acme.id, kind: 'transactional', recipient: 'user@acme.test',
+      subject: 'auth-magic-link', sourceKind: 'auth-magic-link', source: 'auth-magic-link', sourceApp: null,
+      status: 'sent', skipReason: null, failureCode: null, failureMessage: null,
+      deliveryStatus: null, deliveryOccurredAt: null, campaignId: null, campaignName: null,
+      sesMessageId: 'provider-message-1', transport: 'platform',
+      createdAt: '1998-07-12T00:00:01.000Z', sentAt: '1998-07-12T00:00:02.000Z',
+    };
+    const marketing = marketingDeps();
+    const listByEmailAcrossKinds = vi.fn(async () => [send]);
+    marketing.emailSends.listByEmailAcrossKinds = listByEmailAcrossKinds;
+    const appFor = (scope: 'none' | 'member', environment: string) => scopedApp(scope, {
+      marketing,
+      overrides: {
+        internalRoutesProxyHeader: 'x-forwarded-for',
+        deploymentIdentity: { ...deps().deploymentIdentity, environment },
+      },
+    });
+    const proxied = { headers: { ...headers, 'x-forwarded-for': '203.0.113.7' } };
+    const query = 'since=1998-07-12T00:00:00.000Z';
+
+    const own = await appFor('member', 'staging')
+      .request(`${API_PATHS.ownSignInMailLatest}?${query}`, proxied);
+    expect(own.status).toBe(200);
+    expect(await own.json()).toEqual({
+      ok: true,
+      data: {
+        status: 'sent',
+        kind: 'magic-link',
+        queuedAt: '1998-07-12T00:00:01.000Z',
+        settledAt: '1998-07-12T00:00:02.000Z',
+      },
+    });
+    expect(listByEmailAcrossKinds).toHaveBeenCalledExactlyOnceWith(acme.id, 'user@acme.test');
+
+    const statusOf = async (scope: 'none' | 'member', environment: string, path: string) =>
+      (await appFor(scope, environment).request(path, proxied)).status;
+    const ownPath = `${API_PATHS.ownSignInMailLatest}?${query}`;
+    expect(await statusOf('member', 'staging', `${API_PATHS.authSendLogLatest}?tenant=acme&kind=magic-link&${query}`)).toBe(404);
+    expect(await statusOf('member', 'production', ownPath)).toBe(404);
+    expect(await statusOf('member', 'preview', ownPath)).toBe(404);
+    expect(await statusOf('none', 'staging', ownPath)).toBe(403);
+    expect(await statusOf('member', 'staging', `${ownPath}&email=other@acme.test`)).toBe(400);
+    const anonymous = scopedApp('member', {
+      marketing,
+      overrides: {
+        authPort: { ...deps().authPort, getAuthenticatedUser: async () => null },
+        deploymentIdentity: { ...deps().deploymentIdentity, environment: 'staging' },
+      },
+    });
+    expect((await anonymous.request(ownPath, proxied)).status).toBe(401);
+    expect(listByEmailAcrossKinds).toHaveBeenCalledTimes(1);
   });
 
   it('sends the address change link to the canonical workspace origin whatever the request headers say', async () => {

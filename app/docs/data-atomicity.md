@@ -916,6 +916,10 @@ product its items name, in id order, before any item runs, so once it holds any 
 them a publication of that product waits at the product row, holding no price or
 space, whichever item of the group comes next.
 
+Inside a change proposal approval the publication is a savepoint and runs at the
+level of the outer transaction. That level is `READ COMMITTED`, whatever the
+session default, when the approval opens the outermost transaction.
+
 These windows stay open:
 
 - each of those changes is accepted once the publication has committed, and an
@@ -928,9 +932,7 @@ These windows stay open:
 - the content version bump runs after the commit;
 - `ProductRepository.setPublished` writes the flag without this check. The only
   use case that calls it unpublishes;
-- seeds write published products directly;
-- inside a change proposal approval the publication runs at the level of that
-  transaction, which sets none itself.
+- seeds write published products directly.
 
 Space event edits (`SpaceEventRepository.update`) are one `READ COMMITTED`
 transaction that locks the tenant-scoped `space_events` row with

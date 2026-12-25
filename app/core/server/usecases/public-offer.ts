@@ -119,7 +119,7 @@ export interface PublicOfferDeps {
 export const getPublicOffer = async (
   tenant: Tenant,
   deps: PublicOfferDeps,
-  productRef?: string,
+  productRef?: string | readonly string[],
   channel: 'standalone' | 'sales_link' = 'standalone',
 ): Promise<Result<PublicOffer, AppError>> => {
   const [publishedProducts, lessons, courses] = await Promise.all([
@@ -130,9 +130,10 @@ export const getPublicOffer = async (
   const offerable = channel === 'sales_link'
     ? publishedProducts.filter((product) => product.published)
     : publishedProducts.filter(isStandalonePurchasable);
-  const products = offerable.filter((product) => productRef === undefined
+  const requestedRefs = productRef === undefined ? null : new Set([productRef].flat());
+  const products = offerable.filter((product) => requestedRefs === null
     ? isCatalogueListed(product)
-    : product.id === productRef || product.slug === productRef);
+    : requestedRefs.has(product.id) || requestedRefs.has(product.slug));
   const publicCourseIds = new Set(
     courses.filter((course) => course.publiclyVisible && !course.archivedAt).map((course) => course.id),
   );

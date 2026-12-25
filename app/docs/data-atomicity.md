@@ -624,12 +624,15 @@ These transactions set `READ COMMITTED` themselves:
 When one of them is called inside another transaction, it runs as a savepoint
 and the level of the outer transaction applies.
 
-A magic-link sign-in compares the account address under the account lock twice:
-before the session is created and again after it. The second check deletes that
-session when the account moved to another address in between. A second-factor
-challenge is stored after both checks, so an address change that commits just
-before it leaves the challenge in place; it still needs the account's second
-factor.
+A magic-link sign-in to an existing account compares the account address under
+the account lock twice: before the session is created and again after it. For an
+account that the link itself creates, only the comparison after the session
+runs. When the account moved to another address or no longer exists, either
+comparison refuses the sign-in: it redirects with `error=INVALID_TOKEN` and the
+link stays consumed. The comparison after the session also deletes that
+session. A second-factor challenge is stored after both comparisons, so an
+address change that commits just before it leaves the challenge in place; it
+still needs the account's second factor.
 
 ## Data conventions
 

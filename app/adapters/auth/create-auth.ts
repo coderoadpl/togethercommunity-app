@@ -858,8 +858,7 @@ const magicLinkMailboxProof = (db: Db, settings: AuthSettings) => ({
                 ...(settings.captureSignInBinding === undefined ? {} : { incarnation: sql<string>`${user}."sign_in_incarnation"` }),
               }).from(user)
                 .where(eq(user.id, found.user.id)).for('update');
-              if (current === undefined) throw new Error('Magic-link user no longer exists');
-              if (current.email !== found.user.email) throw new Error('Magic-link user no longer uses this address');
+              if (current?.email !== found.user.email) throw ctx.redirect(invalidMagicLinkAddress(ctx.query, ctx.context.baseURL));
               if (accountObservation(found.user)?.incarnation !== current.incarnation) discardAccountObservation(found.user);
               if (current.emailVerified) return { emailVerified: true, twoFactorEnabled: current.twoFactorEnabled };
               await tx.delete(account).where(and(

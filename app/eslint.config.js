@@ -288,6 +288,7 @@ export default tseslint.config(
         { type: 'app-server', pattern: 'apps/server/**', mode: 'full' },
         { type: 'web-story-module-test', pattern: 'apps/web/src/stories/stories.test.tsx', mode: 'full' },
         { type: 'visual-support', pattern: ['scripts/story-clock.ts', 'scripts/visual-request-policy.ts'], mode: 'full' },
+        { type: 'story-play-outcome', pattern: 'scripts/story-play-outcome.ts', mode: 'full' },
         { type: 'web-fixture', pattern: ['apps/web/src/stories/fixture-client.ts', 'apps/web/src/stories/fixture-key.ts'], mode: 'full' },
         { type: 'web-page-decorator', pattern: 'apps/web/src/stories/page-decorators.tsx', mode: 'full' },
         { type: 'web-fixture-api', pattern: 'apps/web/src/stories/api.fixtures.ts', mode: 'full' },
@@ -605,7 +606,7 @@ export default tseslint.config(
           message: '${file.type} is not allowed to import external package "${dependency.source}" (PRD §3.2)',
           rules: [
             { from: ['web-story-module-test'], allow: ['node:fs', 'vite', 'vitest'] },
-            { from: ['web-fixture'], allow: ['zod'] },
+            { from: ['web-fixture', 'story-play-outcome'], allow: ['zod'] },
             { from: ['web-page-decorator'], allow: ['@storybook/react-vite', '@mui/material', '@tanstack/react-query', '@tanstack/react-router', 'react', 'zod'] },
             {
               from: ['core-domain', 'core-contract'],

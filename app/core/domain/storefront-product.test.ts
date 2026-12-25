@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { HOSTED_CART_PATH, parseCartLinesParam } from './checkout-cart.js';
+import { formatCartLinesParam, HOSTED_CART_PATH, parseCartLinesParam, resolveSellableOneTimePrice } from './checkout-cart.js';
 import { resolveHostedCheckoutReturnUrl } from './checkout-return.js';
+import { productTypeSchema } from './product.js';
+import { cartTakesOffer, freshStorefrontOffer } from './storefront-live-offer.js';
 import {
   storefrontCheckoutAddress,
   storefrontGallery,
   storefrontProduct,
   storefrontQuantity,
   storefrontQuantityRefusal,
+  storefrontShownOffer,
 } from './storefront-product.js';
 import { storefrontProductPath } from './surface-path.js';
 
@@ -130,6 +133,30 @@ describe('storefront product', () => {
     expect(shown({ prices }).cartable).toBe(true);
     expect(shown({ prices, vatRate: 'exempt' }).cartable).toBe(true);
     expect(shown({ prices, vatRate: null }).cartable).toBe(false);
+  });
+
+  const priceLists = [[], [oneTime(4900)], [monthly(900)], [oneTime(4900), oneTime(900)], [oneTime(4900), oneTime(19900, 'PLN')], [oneTime(19900, 'PLN')], [oneTime(100, 'PLN'), oneTime(200, 'USD')]];
+  const terms = productTypeSchema.options.flatMap((type) => ([23, 'exempt', null] as const).flatMap((vatRate) =>
+    [null, { label: 'Engraving' }].flatMap((personalization) => priceLists.map((prices) => ({ type, vatRate, personalization, prices })))));
+
+  it('lets the cart take what the hosted cart address and its one-time price rule take', () => {
+    for (const id of [posterId, 'poster']) {
+      for (const prices of priceLists) {
+        const hosted = parseCartLinesParam(formatCartLinesParam([{ productId: id, quantity: 1 }])) !== null
+          && resolveSellableOneTimePrice(prices, undefined, 'EUR').kind === 'selected';
+        expect(cartTakesOffer(source({ id, prices })), JSON.stringify({ id, prices })).toBe(hosted);
+      }
+    }
+  });
+
+  it('brings an open page to the offer the server would render, whatever terms the page was served with', () => {
+    const served = ([{ vatRate: 23 }, { vatRate: null }] as const).map((change) => storefrontShownOffer(shown({ prices: [oneTime(4900)], ...change })));
+    for (const change of terms) {
+      const rendered = storefrontShownOffer(shown(change));
+      for (const page of served) {
+        expect(freshStorefrontOffer(page, { kind: 'offered', product: source(change) }), JSON.stringify(change)).toEqual(rendered);
+      }
+    }
   });
 
   it('puts the cover first and shows every image once', () => {

@@ -26,11 +26,40 @@ import type { StorefrontDocumentRenderer, StorefrontDocumentRequest } from './su
 const shellOf = (request: StorefrontDocumentRequest) =>
   storefrontShell({ name: request.tenant.name, settings: request.settings, host: request.host });
 
+const renderPage = (request: StorefrontDocumentRequest, page: StorefrontPage, nonce: string): string =>
+  renderStorefrontPage({ shell: shellOf(request), page, cataloguePath: request.cataloguePath, storefront: request.storefront, nonce });
+
 const pageResponse = (request: StorefrontDocumentRequest, page: StorefrontPage): Response =>
-  new Response(renderStorefrontPage({ shell: shellOf(request), page, cataloguePath: request.cataloguePath, storefront: request.storefront, nonce: request.nonce }), {
+  new Response(renderPage(request, page, request.nonce), {
     status: page.kind === 'not_found' ? 404 : 200,
     headers: { 'content-type': 'text/html; charset=UTF-8', 'cache-control': 'no-store' },
   });
+
+const digest = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 32);
+
+const pageVersion = (request: StorefrontDocumentRequest, page: StorefrontPage): string => {
+  const { tenant, host, checkoutOrigin } = request;
+  return `"storefront-${tenant.id}-${String(tenant.contentVersion)}-${digest(JSON.stringify([host, checkoutOrigin, renderPage(request, page, '')]))}`;
+};
+
+const heldCopy = (ifNoneMatch: string | null, version: string): string | null =>
+  (ifNoneMatch ?? '').split(',')
+    .map((tag) => tag.trim().replace(/^W\//u, ''))
+    .find((tag) => tag.startsWith(version) && /^\.[0-9a-f]{32}"$/u.test(tag.slice(version.length))) ?? null;
+
+const browserCopyResponse = (request: StorefrontDocumentRequest, page: StorefrontPage): Response => {
+  const version = pageVersion(request, page);
+  const held = heldCopy(request.ifNoneMatch, version);
+  // Every copy carries its own nonce, so only the browser that asked may keep it, and the tag names the copy: a 304, which sends no policy, confirms that copy alone.
+  const headers = {
+    'cache-control': 'private, max-age=30',
+    vary: 'Host, x-tenant',
+    etag: `W/${held ?? `${version}.${digest(request.nonce)}"`}`,
+  };
+  return held === null
+    ? new Response(renderPage(request, page, request.nonce), { status: 200, headers: { ...headers, 'content-type': 'text/html; charset=UTF-8' } })
+    : new Response(null, { status: 304, headers });
+};
 
 const stylesheetResponse = (request: StorefrontDocumentRequest): Response =>
   new Response(storefrontBrandStylesheet(shellOf(request).accent), {
@@ -76,7 +105,7 @@ const checkoutRedirect = (location: string): Response => new Response(null, {
 const catalogueResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
   const products = await getStorefrontCatalogue(request.tenant, deps);
   if (!products.ok) return respond(products);
-  return pageResponse(request, {
+  return browserCopyResponse(request, {
     kind: 'catalogue', products: products.value, host: request.host, memberAreaUrl: `${request.memberOrigin}/`,
   });
 };
@@ -130,7 +159,8 @@ const productResponse = async (request: StorefrontDocumentRequest, deps: Storefr
   const buying = url.searchParams.has('buy') && product.maxQuantity > 0;
   const quantityRefusal = buying ? storefrontQuantityRefusal(requested, product.maxQuantity) : null;
   if (buying && quantityRefusal === null) return checkoutRedirect(storefrontCheckoutAddress({ checkoutOrigin, storefrontOrigin: storefront.origin, product, quantity }));
-  return pageResponse(request, { kind: 'product', product, host, cartOrigin, quantity, quantityRefusal });
+  const page: StorefrontPage = { kind: 'product', product, host, cartOrigin, quantity, quantityRefusal };
+  return url.searchParams.has('buy') ? pageResponse(request, page) : browserCopyResponse(request, page);
 };
 
 const cartResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {

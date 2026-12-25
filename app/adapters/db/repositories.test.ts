@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -901,6 +901,86 @@ describe('post report repository', () => {
         .from(postReportEvents)
         .where(eq(postReportEvents.postId, memberReport.postId)),
     ).toHaveLength(4);
+  });
+
+  describe('when resolutions of one post overlap', () => {
+    const lockWaits = createLockWaitWatch(beforeEach);
+    const resolver = { resolvedAt: FUTURE, resolvedByUserId: 'user-acme-owner' };
+
+    const openReports = async (postId: string): Promise<{ memberReportId: string; heuristicReportId: string }> => {
+      await db.insert(posts).values({
+        id: postId, tenantId: ACME, contextKind: 'space', contextId: 'space-acme', parentPostId: null, rootPostId: postId,
+        authorUserId: 'user-acme-owner', authorDisplay: 'Acme Owner', authorIsStaff: true, body: 'Report target', createdAt: NOW,
+      });
+      const ids = { memberReportId: `${postId}-member`, heuristicReportId: `${postId}-heuristic` };
+      const report = {
+        tenantId: ACME, postId, reason: 'spam' as const, note: null, status: 'open' as const,
+        createdAt: NOW, resolvedAt: null, resolvedByUserId: null,
+      };
+      const opened = (reportId: string) => ({
+        id: `${reportId}-opened`, tenantId: ACME, reportId, postId, type: 'opened' as const, occurredAt: NOW,
+      });
+      const repo = createPostReportRepository(db);
+      await repo.open(ACME, {
+        ...report, id: ids.memberReportId, reporterUserId: 'user-acme-member', reporterDisplay: 'Acme Member', source: 'member', signals: null,
+      }, opened(ids.memberReportId));
+      await repo.open(ACME, {
+        ...report, id: ids.heuristicReportId, reporterUserId: null, reporterDisplay: null, source: 'heuristic', signals: ['link-flood'],
+      }, opened(ids.heuristicReportId));
+      return ids;
+    };
+
+    const resolveAll = (target: Db, postId: string, caller: string): Promise<number> =>
+      createPostReportRepository(target).resolveAllForPost(ACME, { postId, ...resolver }, (reportId) => ({
+        id: `${reportId}-${caller}`, tenantId: ACME, reportId, postId, type: 'post_removed', occurredAt: FUTURE,
+      }));
+
+    const resolveAllBehind = async (postId: string, first: (tx: Db) => Promise<unknown>): Promise<number> => {
+      const observer = new pg.Client({ connectionString: testDatabaseUrl });
+      await observer.connect();
+      try {
+        const late = await db.transaction(async (tx) => {
+          await first(tx);
+          const pending = resolveAll(db, postId, 'second');
+          await lockWaits.untilLockWaiters(observer, 1);
+          return { pending };
+        }, { isolationLevel: 'read committed' });
+        return await late.pending;
+      } finally {
+        await observer.end();
+      }
+    };
+
+    const resolutionEvents = async (postId: string): Promise<string[]> =>
+      (await db.select({ id: postReportEvents.id }).from(postReportEvents)
+        .where(and(eq(postReportEvents.postId, postId), ne(postReportEvents.type, 'opened')))
+        .orderBy(postReportEvents.id)).map((row) => row.id);
+
+    it('writes no events for reports the other resolution of the whole post resolved', async () => {
+      const postId = 'post-acme-overlap-all';
+      const { memberReportId, heuristicReportId } = await openReports(postId);
+
+      const resolved = await resolveAllBehind(postId, (tx) => resolveAll(tx, postId, 'first'));
+
+      expect(await resolutionEvents(postId)).toEqual([`${heuristicReportId}-first`, `${memberReportId}-first`]);
+      expect(resolved).toBe(0);
+    });
+
+    it('writes events only for the reports left open by a dismissal it waited for', async () => {
+      const postId = 'post-acme-overlap-dismissal';
+      const { memberReportId, heuristicReportId } = await openReports(postId);
+
+      const resolved = await resolveAllBehind(postId, (tx) => createPostReportRepository(tx).resolve(
+        ACME,
+        { id: memberReportId, status: 'dismissed', ...resolver },
+        { id: `${memberReportId}-dismissed`, tenantId: ACME, reportId: memberReportId, postId, type: 'dismissed', occurredAt: FUTURE },
+      ));
+
+      expect(await resolutionEvents(postId)).toEqual([`${heuristicReportId}-second`, `${memberReportId}-dismissed`]);
+      expect(resolved).toBe(1);
+      expect(await createPostReportRepository(db).findById(ACME, memberReportId)).toMatchObject({ status: 'dismissed' });
+      expect(await createPostReportRepository(db).findById(ACME, heuristicReportId)).toMatchObject({ status: 'resolved' });
+    });
   });
 });
 

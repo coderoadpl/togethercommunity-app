@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { HOSTED_CART_PATH, parseCartLinesParam } from './checkout-cart.js';
 import { resolveHostedCheckoutReturnUrl } from './checkout-return.js';
+import { storefrontOfferTerms } from './storefront-live-offer.js';
 import { storefrontCart, type storefrontCartSourceSchema } from './storefront-cart.js';
 
 const poster = '00000000-0000-4000-8000-0000000000a1';
@@ -72,6 +73,18 @@ describe('storefront cart', () => {
     expect(gone.handoff).toEqual({ kind: 'blocked', reason: 'lines' });
     expect(cartOf(5).handoff?.kind).toBe('open');
     expect(cartOf(6)).toMatchObject({ items: [{ state: 'above_maximum', maxQuantity: 5 }], handoff: { kind: 'blocked', reason: 'lines' } });
+  });
+
+  it.each<[string, Partial<Source>]>([
+    ['can be bought', {}],
+    ['is sold out', { stock: { soldOut: true, low: false }, maxQuantity: 0 }],
+    ['is not for the cart', { type: 'membership' }],
+  ])('carries the terms of the offer of a product that %s', (_, overrides) => {
+    expect(cartOf(1, overrides).items.map(({ offerTerms }) => offerTerms)).toEqual([storefrontOfferTerms(product(overrides))]);
+  });
+
+  it('carries no terms for a product that is gone', () => {
+    expect(storefrontCart({ ...origins, lines: [{ productId: mug, quantity: 1 }], products: [] }).items).toEqual([{ productId: mug, quantity: 1, offerTerms: '', state: 'missing' }]);
   });
 
   it('blocks products priced in different currencies, as the hosted cart does', () => {

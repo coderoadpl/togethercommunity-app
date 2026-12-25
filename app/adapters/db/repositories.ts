@@ -1804,16 +1804,7 @@ export const createPostReportRepository = (db: Db): PostReportRepository => ({
     }),
   resolveAllForPost: async (tenantId, input, event) =>
     db.transaction(async (tx) => {
-      const open = await tx
-        .select({ id: postReports.id })
-        .from(postReports)
-        .where(and(
-          eq(postReports.tenantId, tenantId),
-          eq(postReports.postId, input.postId),
-          eq(postReports.status, 'open'),
-        ));
-      if (open.length === 0) return 0;
-      await tx
+      const resolved = await tx
         .update(postReports)
         .set({
           status: 'resolved',
@@ -1824,9 +1815,11 @@ export const createPostReportRepository = (db: Db): PostReportRepository => ({
           eq(postReports.tenantId, tenantId),
           eq(postReports.postId, input.postId),
           eq(postReports.status, 'open'),
-        ));
-      await tx.insert(postReportEvents).values(open.map(({ id }) => ({ ...event(id), tenantId })));
-      return open.length;
+        ))
+        .returning({ id: postReports.id });
+      if (resolved.length === 0) return 0;
+      await tx.insert(postReportEvents).values(resolved.map(({ id }) => ({ ...event(id), tenantId })));
+      return resolved.length;
     }),
 });
 

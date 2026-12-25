@@ -872,10 +872,9 @@ the period. The event itself is then handled as if the older invoice had applied
 its period when it was paid. Another order for the same period does not take
 over. When a later renewal invoice applies its own period, the older period end
 is dropped. An expiry that staff set in the meantime stays.
-Release condition: release this rule only while no server of the previous
-release processes webhooks. A server that does not know the rule can handle the
-refund of the order that holds an older period back without applying the older
-period end, and access then stays until the end of the refunded period.
+This rule is a **window** change: the previous release must not process webhooks
+beside it. [Application-only JSON compatibility](migration-release-classes.md#application-only-json-compatibility)
+holds the release condition, the query to run before a rollback and the repair.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

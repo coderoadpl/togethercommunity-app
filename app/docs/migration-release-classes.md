@@ -67,6 +67,80 @@ Checkout snapshots created before rollback keep their `allowedCountries` array
 so in-flight payments still fulfil against it; record configured destinations
 before rolling back.
 
+The rule for [older renewal invoices paid late](payments.md)
+adds `paidPeriodStart`, `paidPeriodEnd` and `heldBackPeriodEnd` inside the
+existing `orders.provider_object_ids` JSON, with no SQL migration or registry
+entry. Its application rollout is a **window** change, not additive-safe for
+mixed-version serving. While an order carries `heldBackPeriodEnd`, the stored
+period and the access last longer than the older invoice allows, and only a
+server that knows the key ends them early. The preceding application keeps the
+keys but does not act on them:
+
+- **Gradual rollout.** A server of the previous release handles the full refund
+  or dispute of the order that holds an older period back. It marks the order
+  refunded. When the latest order of the subscription is another one that is
+  still paid, usually the older invoice, it leaves the access until the end of
+  the refunded period plus the grace days. The event is then recorded as
+  processed, so sending it again changes nothing.
+- **Rollback.** The same happens to every such refund or dispute until the new
+  release serves again. Rolling forward does not correct it.
+- In both directions the previous release also leaves the access when the
+  provider reports an earlier period end or an adoption refreshes the period.
+
+Condition: stop every server of the previous release before the new one serves,
+and do not ship this change as a rolling update. The plan is to ship it in the
+release that stops the application, the one with
+[cuts 5–7](promotion-preparation-staging-next.md#release-cuts). This entry
+records the condition and approves nothing; the installation owner decides.
+
+This read-only query lists the orders that hold an older period back:
+
+```sql
+SELECT t.slug AS workspace, o.mode, s.provider_subscription_id AS subscription,
+  o.id AS order_id, o.status AS order_status,
+  o.provider_object_ids ->> 'heldBackPeriodEnd' AS held_back_end,
+  (o.provider_object_ids ->> 'heldBackPeriodEnd')::timestamptz + interval '72 hours' AS held_back_access_end,
+  o.provider_object_ids ->> 'paidPeriodEnd' AS recorded_end,
+  s.current_period_end AS stored_end,
+  g.id AS grant_id, g.expires_at AS access_end,
+  COALESCE(
+    g.expires_at::timestamptz > now()
+    AND g.expires_at::timestamptz - (o.provider_object_ids ->> 'paidPeriodEnd')::timestamptz IN (interval '0', interval '72 hours')
+    AND (o.status = 'refunded' OR s.current_period_end::timestamptz < (o.provider_object_ids ->> 'paidPeriodEnd')::timestamptz),
+    false
+  ) AS needs_repair
+FROM orders o
+JOIN tenants t ON t.id = o.tenant_id
+LEFT JOIN member_subscriptions s ON s.tenant_id = o.tenant_id AND s.mode = o.mode
+  AND s.provider_subscription_id = o.provider_object_ids ->> 'subscription'
+LEFT JOIN product_grants g ON g.tenant_id = s.tenant_id AND g.member_id = s.member_id
+  AND g.product_id = s.product_id AND g.mode = s.mode
+WHERE o.provider_object_ids ? 'heldBackPeriodEnd'
+ORDER BY workspace, o.mode, subscription;
+```
+
+Before a rollback, save its result. Change and delete nothing: the previous
+release reads these orders, and the new release needs the keys when it serves
+again. Where possible, wait with refunds of the listed orders. While the previous
+release serves, and once more after rolling forward, run the query again and
+repair every row with `needs_repair`:
+
+1. Check that no other paid order of the member covers the product. If one does,
+   leave the grant.
+2. For a `refunded` order, once `held_back_access_end` has passed, a workspace
+   owner or admin ends the access with the existing command
+   `pnpm --silent run cli --tenant <workspace> grant revoke <grant_id>`.
+   Both releases have it.
+3. For an order that is still paid, the provider or an adoption moved the stored
+   end. After a provider update, do the same as in step 2. After an adoption,
+   `stored_end` is the correct end of the access: wait for it and then revoke.
+
+The repair ends the access and leaves `stored_end` as it is until the next
+renewal payment. The integration test
+`adapters/db/held-back-period-previous-release.integration.test.ts` records the
+behaviour of the previous release and runs this query and the repair on
+PostgreSQL. They have not been run on a deployed database.
+
 ## Add a migration
 
 1. Add the SQL migration and journal entry using the existing migration process.

@@ -211,11 +211,13 @@ cached.
 
 A cached page can be up to 30 seconds old, so the product page script reads
 `GET /api/public/offer?productRef=<product id>` again when the page opens, when
-the browser brings it back from its history, after a variant change, after a step in the
-browser history that ends at the variant still shown, and before
-"Buy now" leaves the page. Caches ask the server on every such read, and the entity tag of
-the answer covers stock, so the answer normally states the stock at the moment of
-the read. There is one exception: when the stock changes while the server puts an
+the browser brings it back from its history, after a variant link has loaded the product
+section again, after a step in the browser history that keeps the page open, and before
+"Buy now" leaves the page. A plain click on any variant link loads the section, also on
+the link of the variant already shown. A step in the history loads it only when the path
+or the query differs from the one shown; the read follows that load.
+Caches ask the server on every such read, and the entity tag of the answer covers stock,
+so the answer normally states the stock at the moment of the read. There is one exception: when the stock changes while the server puts an
 answer together, the answer can carry the stock of one moment and the entity tag of
 another. A cache that holds that answer then gets it confirmed with `304` for as long
 as the tag matches, so the page can show an outdated limit until the stock or the
@@ -242,25 +244,32 @@ checkout do not use this answer.
   as at the click. The script compares these two moments only, so a quantity the buyer
   changed and set back in between does not stop it. When the two differ, the page stays
   open, and no new notice appears unless the script lowered the field.
-- "Buy now" also does not continue when another variant started to load after the click,
-  because the buyer chose it or stepped through the browser history, whichever answer
-  arrives first. The next click the script takes applies to the variant shown then.
+- "Buy now" also does not continue when, after the click, a variant link starts to load the
+  product section, whichever answer arrives first. This holds for every variant link,
+  including the link of the variant already shown. A step in the browser history that
+  keeps the page open, or a return to the page from the history, drops the waiting
+  purchase as well. The buyer clicks "Buy now" again; the next click the script takes
+  applies to the variant shown then.
 - A click on "Buy now" while the read of an earlier click is still running is not
   taken, also when the buyer changed the quantity between the two clicks. The buyer goes
   on with the next click after that read has ended; it reads the offer again and
-  follows the same rules for the quantity then in the field. The one exception is a newer read that started after
-  the earlier click, because of a variant change, a return from the browser history or a step in it:
-  the next click then starts a read of its own, and the earlier one leads nowhere.
+  follows the same rules for the quantity then in the field. The one exception is a newer
+  read that started after the earlier click, because a variant link has loaded the section
+  again, also that of the variant already shown, or because of a return from the browser
+  history or a step in it: the next click then starts a read of its own, and the earlier
+  one leads nowhere.
 - A price change alone corrects the price and does not stop "Buy now"; the
   checkout shows the current price before payment.
 - When a read finds that the product can be bought and the page lacks a control for it,
   the script loads another copy of the page, from the address the browser shows at that
-  moment, to show its product section. The controls are the form, the quantity field when
+  moment without its `buy` parameter, to show its product section. The controls are the form, the quantity field when
   more than one piece can be bought, and "Add to cart" when a cart takes the product. The
   script uses the copy only when it shows the product that was read and when, since the
-  copy was requested, no newer read and no load of another variant has started. A page
-  without a form takes any such copy that has one, also one without the other controls; a
-  page with a form takes only a copy that has every control the read calls for.
+  copy was requested, no newer read has started and neither a variant link, also that of
+  the variant already shown, nor a step in the browser history has started to load the
+  section. A page without a form takes any such copy that has one, also one without the
+  other controls; a page with a form takes only a copy that has every control the read
+  calls for.
 - A shared cache can hand back an older copy for up to 30 seconds after the stock
   changed. When the script does not use the copy, or cannot load it, the product section
   is not replaced, but the corrections from the offer that was read stay in place. A page
@@ -270,10 +279,9 @@ checkout do not use this answer.
   section, for example the description, is what the copy says. While a form has no
   quantity field, "Buy now" buys one piece and "Add to cart" adds one per click.
 - When the read fails or takes longer than four seconds, the page stays as it is
-  and does not stop "Buy now"; the rules about a changed quantity and about another variant
-  still apply. The
-  server reads the offer again in every case, and the checkout has the last word on
-  stock.
+  and does not stop "Buy now"; the rules about a changed quantity and about a variant link,
+  a step in the browser history or a return from it still apply. The server reads the
+  offer again in every case, and the checkout has the last word on stock.
 
 Without scripts the server's own check at "Buy now" applies.
 

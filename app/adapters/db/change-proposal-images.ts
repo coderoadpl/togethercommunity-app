@@ -314,7 +314,7 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
             .set({ sizeBytes: parsed.sizeBytes, createdAt: parsed.createdAt, releasedAt: null, sweepAttemptedAt: null, pendingSince }).where(of);
         }
         return { kind: 'reserved', releasedAt: row?.releasedAt ?? null, revived: row !== undefined };
-      });
+      }, { isolationLevel: 'read committed' });
       if (reserved.kind !== 'reserved') return reserved;
       const stored = await object.store();
       if (!stored.ok && !storageFailureIsDefinite(stored.error)) return { kind: 'store_failed', error: stored.error };
@@ -358,7 +358,7 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
         or(not(written), not(attached(now))),
       )).returning();
       return { kind: 'written', value: knownImages([...earlier, ...marked]) };
-    }), { kind: 'busy' } as const),
+    }, { isolationLevel: 'read committed' }), { kind: 'busy' } as const),
     finishRelease: async (tenantId, asset, removeObject, now, wait) => {
       const { lockWaitMs: scoped } = boundsFor(wait);
       const of = imageOfKey(tenantId, asset.apiKeyId, asset);
@@ -408,7 +408,7 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
         if ((usage?.uploads ?? 0) >= QUARANTINED_IMAGE_LIMITS.uploadsPerKey) return { kind: 'cap_exceeded', cap: 'key_image_uploads' };
         await tx.insert(changeProposalImageUploads).values({ tenantId, ...parsed });
         return { kind: 'recorded' };
-      });
+      }, { isolationLevel: 'read committed' });
     },
     findUpload: async (tenantId, objectKey) => {
       const [row] = await db.select().from(changeProposalImageUploads)

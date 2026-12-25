@@ -484,7 +484,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       if (effect !== null) effects.push(effect);
     }
     return effects;
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   markLowStockNotified: async (tenantId, input) => {
     await db.update(productStock)

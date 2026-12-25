@@ -72,7 +72,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
     await deleteEmptyGroupsOfKey(tx, tenantId, row.id);
     await insertShopManagementKeyEvent(tx, tenantId, event);
     return parseKey(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   purge: async (tenantId, event, withdrawal) => db.transaction(async (tx) => {
     await lockSmokeFixture(tx, tenantId);
     const purged = await tx
@@ -89,7 +89,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
       .returning({ id: applicationKeys.id });
     for (const { id } of [...purged, ...purgedApplicationKeys]) await insertShopManagementKeyEvent(tx, tenantId, event(id));
     return purged.length + purgedApplicationKeys.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 const ownsKey = async (db: Db, tenantId: string, apiKeyId: string): Promise<boolean> => {

@@ -352,7 +352,7 @@ export const createKeyDownloadFileRepository = (db: Db, options: ChangeProposalB
   const locked = <T>(work: (tx: Db) => Promise<T>, busy: T, wait?: number): Promise<T> => busyAfterRollback(() => db.transaction(async (tx) => {
     await boundLockWait(tx, { lockWaitMs: wait === undefined ? bounds.lockWaitMs : Math.min(bounds.lockWaitMs, lockWaitMs(wait)) });
     return work(tx);
-  }), busy);
+  }, { isolationLevel: 'read committed' }), busy);
   const within = async <T>(boundMs: number | undefined, run: (executor: Db) => Promise<T>, outOfTime: T): Promise<T> => {
     if (boundMs === undefined) return run(db);
     const ms = Math.max(1, Math.floor(boundMs));
@@ -374,7 +374,7 @@ export const createKeyDownloadFileRepository = (db: Db, options: ChangeProposalB
         await tx.insert(records).values(recordValues(parsed));
         await appendEvent(tx, eventOf(parsed, 'started', parsed.attemptId, parsed.kind, now));
         return { kind: 'reserved', record: parsed };
-      }), { kind: 'busy' } as const);
+      }, { isolationLevel: 'read committed' }), { kind: 'busy' } as const);
     },
     claimCompletion: (tenantId, apiKeyId, uploadId, attemptId, now, nextFileId) => locked(async (tx): Promise<KeyDownloadClaim> => {
       const ownRecord = and(recordOf(tenantId, uploadId), eq(records.apiKeyId, apiKeyId), eq(records.kind, 'upload'));
@@ -751,7 +751,7 @@ export const createKeyDownloadAttachRepository = (executor: Db): KeyDownloadAtta
     if (asset === undefined) throw new Error('Product file insert returned no row');
     await tx.delete(stagedFiles).where(stagedOf(tenantId, staged.id));
     return { kind: 'attached', asset: parseAsset(asset) };
-  }),
+  }, { isolationLevel: 'read committed' }),
   remove: (tenantId, input) => executor.transaction(async (tx) => {
     if (await lockProductFiles(tx, tenantId, input.productId) === null) return { kind: 'not_found' };
     const target = and(assetsOfProduct(tenantId, input.productId), eq(productDownloadAssets.id, input.assetId));
@@ -774,7 +774,7 @@ export const createKeyDownloadAttachRepository = (executor: Db): KeyDownloadAtta
     }
     const [owedDeletion] = await oweKeyFileDeletions(tx, tenantId, [deleted], input.now);
     return { kind: 'removed', asset: parseAsset(deleted), owedDeletion: owedDeletion ?? null };
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 export const createChangeProposalProductFiles = (tx: Db): ChangeProposalProductFiles => ({

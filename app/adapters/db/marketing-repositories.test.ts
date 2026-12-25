@@ -14,6 +14,7 @@ import {
   saveTenantDocumentDraft,
   submitMarketingSignupForm,
   updateMarketingConsentDefinition,
+  withdrawMarketingConsent,
 } from '#core/server/index.js';
 
 import { createContentHash } from '../crypto/content-hash.js';
@@ -60,7 +61,7 @@ const STALE_CONSENT_AT = '1992-07-21T10:00:00.000Z';
 let db: Db;
 let testUrl: string;
 let closeTestDatabase: () => Promise<void>;
-const { untilBlockedBy } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits, untilBlockedBy } = createLockWaitWatch(beforeEach);
 
 afterAll(async () => {
   await closeTestDatabase();
@@ -589,6 +590,20 @@ describe('marketing database repositories', () => {
       status: 'granted', previousId: null, source: 'api', evidence: { collectedAt }, occurredAt: collectedAt,
     });
 
+    const confirmationLink = (id: string, createdAt: string) => ({
+      id, tenantId, token: `${id}_0123456789abcdef0123456789`, marketingConsentRowId: id,
+      createdAt, expiresAt: '1998-07-23T00:00:00.000Z', usedAt: null,
+    });
+    const purgeAfterCommitOf = (heldTable: typeof marketingConsents | typeof consentConfirmationTokens, change: (tx: Db) => Promise<unknown>) =>
+      takeAfterHolderCommits({
+        databaseUrl: testUrl, sessionDefault: 'read committed',
+        hold: async (tx) => {
+          await tx.execute(sql`lock table ${heldTable} in access exclusive mode`);
+          await change(tx);
+        },
+        take: (taker) => createMarketingConsentRepository(taker).purgeStalePending(tenantId, storedAt, [definitionId], NOW),
+      });
+
     beforeAll(async () => {
       await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Pending period', createdAt: NOW });
       await createConsentDefinitionRepository(db).create(tenantId, definition(tenantId), version(tenantId));
@@ -657,22 +672,50 @@ describe('marketing database repositories', () => {
         .toMatchObject({ ok: true });
     });
 
+    it.each([
+      { read: 'consents', heldTable: marketingConsents },
+      { read: 'links', heldTable: consentConfirmationTokens },
+    ])('keeps a sign-up committed while the clean-up waits to read the $read', async ({ read, heldTable }) => {
+      const stale = pendingConsent(`before-${read}-read`);
+      const signUp = pendingConsent(`during-${read}-read`);
+      const link = confirmationLink(signUp.id, storedAt);
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+
+      expect(await purgeAfterCommitOf(heldTable, (tx) => createMarketingConsentRepository(tx).record(tenantId, signUp, link))).toBe(1);
+
+      expect(await storedConsent(stale.email)).toEqual([]);
+      expect(await storedConsent(signUp.email)).toMatchObject([{ id: signUp.id }]);
+      expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, link.token)).toMatchObject({ marketingConsentRowId: signUp.id });
+    });
+
+    it('keeps an old consent withdrawn after the clean-up looked for newer rows', async () => {
+      const old = pendingConsent('withdrawn-meanwhile');
+      await createMarketingConsentRepository(db).record(tenantId, old, confirmationLink(old.id, collectedAt));
+
+      expect(await purgeAfterCommitOf(consentConfirmationTokens, async (tx) => {
+        expect(await withdrawMarketingConsent(deliveryCtx(tenantId), { email: old.email, definitionId, evidence: { collectedAt: storedAt } }, {
+          consents: createMarketingConsentRepository(tx), ids, clock: { nowIso: () => storedAt },
+        })).toMatchObject({ ok: true, value: { consent: { previousId: old.id } } });
+      })).toBe(0);
+
+      expect((await storedConsent(old.email)).map(({ status }) => status)).toEqual(['granted', 'withdrawn']);
+    });
+
     it('reads the links once however many old consents wait for confirmation', async () => {
       const waiting = Array.from({ length: 20 }, (_, index) => pendingConsent(`waiting-${String(index)}`));
       await db.insert(marketingConsents).values(waiting);
-      await db.insert(consentConfirmationTokens).values(waiting.map(({ id }) => ({
-        id, tenantId, token: `${id}_0123456789abcdef0123456789`, marketingConsentRowId: id,
-        createdAt: storedAt, expiresAt: '1998-07-23T00:00:00.000Z',
-      })));
+      await db.insert(consentConfirmationTokens).values(waiting.map(({ id }) => confirmationLink(id, storedAt)));
+      await db.execute(sql`analyze ${marketingConsents}, ${consentConfirmationTokens}`);
 
       const scans = await db.transaction(async (tx) => {
         const linkScans = async () => {
-          const [links] = await tx.select({ scans: sql<number>`seq_scan::int` }).from(sql`pg_stat_xact_user_tables`)
+          const [links] = await tx.select({ scans: sql<number>`(seq_scan + coalesce(idx_scan, 0))::int` }).from(sql`pg_stat_xact_user_tables`)
             .where(sql`relname = 'consent_confirmation_tokens'`);
           return links?.scans ?? 0;
         };
         await tx.execute(sql`set local enable_hashjoin = off`);
         await tx.execute(sql`set local enable_mergejoin = off`);
+        await tx.execute(sql`set local enable_material = off`);
         const before = await linkScans();
         expect(await createMarketingConsentRepository(tx).purgeStalePending(tenantId, storedAt, [definitionId], NOW)).toBe(0);
         return await linkScans() - before;

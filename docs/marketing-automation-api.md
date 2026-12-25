@@ -500,6 +500,7 @@ The endpoint exposes draft and scheduled campaigns as send templates. Pass a tem
 | `broadcasts_disabled` | top-level `412` error | The SES identity, webhook, footer, or sandbox readiness gate is incomplete. | Stop the scenario and finish onboarding in the panel. |
 | `validation` | top-level `400` or nested failed item | Request, template, definition, or rendered footer validation failed. | Fix data or configuration; do not retry unchanged. |
 | `rate_limited` | top-level `429` error | The request exceeds the cached SES per-second allowance. | Wait for `Retry-After`, then retry with the same idempotency key. |
+| `unavailable` | top-level `503` error | A read, or a contact, list or suppression write, was ended by the database because of a concurrent change ([Answers to lock errors](../app/docs/data-atomicity.md#answers-to-lock-errors)). | Wait for `Retry-After`, then repeat the request. |
 
 The four M30 recipient reasons are data, not transport failures. A send request containing them still returns `202`; branch on every item in `data.results`.
 

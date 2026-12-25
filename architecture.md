@@ -100,8 +100,10 @@ it is not sufficient authorization to import it.
 Boundary values are parsed with zod. `any` and type assertions other than
 `as const` are forbidden. Expected domain and application failures return
 `Result<T, AppError>`. Infrastructure promise rejections propagate to the
-server error seam, which normalizes them to `internal`; use-cases do not catch
-them separately. The exceptions are durable workflows that must release a
+server error seam, which normalizes them to `internal`, or to `unavailable` for
+a PostgreSQL lock error on a route that is safe to repeat
+([Answers to lock errors](app/docs/data-atomicity.md#answers-to-lock-errors));
+use-cases do not catch them separately. The exceptions are durable workflows that must release a
 processing claim or reschedule work before reporting the failure, such as
 Stripe webhook fulfilment and the scheduled job dispatchers. New errors extend the closed taxonomy and receive
 exhaustive HTTP-status and CLI-exit-code mappings. Together retains its own
@@ -134,8 +136,10 @@ inside the application:
 - Authenticated application entry points receive `ctx: Ctx`. Public checkout,
   terms-consent helpers, and Stripe webhook processing instead accept explicit
   tenant inputs without `Ctx`.
-- Tenant-scoped repository operations require `tenantId`; named platform
-  exceptions are recorded in `app/scripts/tenant-scope-check.ts`.
+- Tenant-scoped repository operations require `tenantId`, and query-builder
+  reads, updates and deletes on tenant-owned tables need a tenant condition;
+  named exceptions are recorded in `app/scripts/tenant-scope-check.ts`, which
+  does not check raw `sql` statements or inserts.
 - A tenant identifier supplied by a caller never substitutes for the tenant in
   the authenticated identity.
 - Staff-only operations require a staff role; owner-only integration and secret

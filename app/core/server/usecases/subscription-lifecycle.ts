@@ -170,6 +170,9 @@ const renewalOrderSettlement = (
   };
 };
 
+const isElapsedPeriodBeforeStoredOne = (periodEnd: string, storedPeriodEnd: string, now: string): boolean =>
+  isEarlierMoment(periodEnd, storedPeriodEnd) && !isEarlierMoment(now, periodEnd);
+
 export const renewSubscriptionPeriod = async (
   tenantId: string,
   input: InvoiceCycleInput,
@@ -178,7 +181,9 @@ export const renewSubscriptionPeriod = async (
   const now = deps.clock.nowIso();
   const price = await deps.prices.findById(tenantId, input.subscription.priceId);
   const base = input.subscription.currentPeriodEnd > now ? input.subscription.currentPeriodEnd : now;
-  const periodEnd = input.periodEnd ?? nextPeriodEnd(base, price?.interval ?? 'month', price?.intervalCount ?? 1);
+  const invoicedPeriodEnd = input.periodEnd ?? nextPeriodEnd(base, price?.interval ?? 'month', price?.intervalCount ?? 1);
+  const laterPeriodAlreadyPaid = isElapsedPeriodBeforeStoredOne(invoicedPeriodEnd, input.subscription.currentPeriodEnd, now);
+  const periodEnd = laterPeriodAlreadyPaid ? input.subscription.currentPeriodEnd : invoicedPeriodEnd;
   const subscription: MemberSubscription = {
     ...input.subscription,
     status: 'active',
@@ -186,17 +191,19 @@ export const renewSubscriptionPeriod = async (
     updatedAt: now,
   };
   await deps.subscriptions.update(tenantId, subscription);
-  await createOrRenewGrant(
-    tenantId,
-    {
-      mode: subscription.mode,
-      memberId: subscription.memberId,
-      productId: subscription.productId,
-      expiresAt: graceExpiresAt(periodEnd),
-      source: grantSourceFor(subscription.provider),
-    },
-    deps,
-  );
+  if (!laterPeriodAlreadyPaid) {
+    await createOrRenewGrant(
+      tenantId,
+      {
+        mode: subscription.mode,
+        memberId: subscription.memberId,
+        productId: subscription.productId,
+        expiresAt: graceExpiresAt(periodEnd),
+        source: grantSourceFor(subscription.provider),
+      },
+      deps,
+    );
+  }
   const settlement = renewalOrderSettlement(subscription, price, input);
   const order = input.paidOrder ?? (input.settleFailedOrder === undefined
     ? await appendOrder(

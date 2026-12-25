@@ -2214,6 +2214,74 @@ describe('fulfillStripeWebhook', () => {
   });
 
   it.each([
+    { february: 'was never recorded', failedFirst: false },
+    { february: 'had failed', failedFirst: true },
+  ])('keeps the later paid period and access when an older renewal invoice that $february is paid last', async ({ failedFirst }) => {
+    const h = await subscribedHarness();
+    const olderInvoice = { invoiceId: 'in-older', subscriptionId: 'sub-1', periodEnd: '1998-09-14T10:00:00.000Z' };
+    if (failedFirst) {
+      h.setNow('1998-08-14T11:00:00.000Z');
+      await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-older-failed', type: 'invoice.payment_failed', ...olderInvoice }), h.deps);
+    }
+    h.setNow('1998-09-14T11:00:00.000Z');
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-newer-paid', type: 'invoice.paid', invoiceId: 'in-newer', subscriptionId: 'sub-1', periodEnd: '1998-10-14T10:00:00.000Z',
+    }), h.deps);
+
+    h.setNow('1998-09-16T10:00:00.000Z');
+    expect(await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-older-paid', type: 'invoice.paid', ...olderInvoice }), h.deps))
+      .toEqual({ ok: true, value: { processed: true } });
+
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: '1998-10-14T10:00:00.000Z' });
+    expect(Array.from(h.grants.values())).toEqual([expect.objectContaining({ expiresAt: '1998-10-17T10:00:00.000Z' })]);
+    expect(h.orders.filter((order) => order.providerObjectIds['invoice'] === 'in-older'))
+      .toEqual([expect.objectContaining({ status: 'paid', paidAt: '1998-09-16T10:00:00.000Z', amountCents: 2900 })]);
+
+    await fulfillStripeWebhook(tenantA, subscriptionEvent({
+      id: 'evt-cancel-after-older', type: 'customer.subscription.updated', subscriptionId: 'sub-1', cancelAtPeriodEnd: true, status: 'active',
+      currentPeriodEnd: '1998-10-14T10:00:00.000Z',
+    }), h.deps);
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ cancelAtPeriodEnd: true, currentPeriodEnd: '1998-10-14T10:00:00.000Z' });
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-10-14T10:00:00.000Z');
+  });
+
+  it.each([
+    { given: 'lifetime access', staffExpiry: null },
+    { given: 'a later expiry', staffExpiry: '1999-06-01T00:00:00.000Z' },
+    { given: 'an earlier expiry', staffExpiry: '1998-09-20T00:00:00.000Z' },
+  ])('leaves $given set by staff as it is when an older renewal invoice is paid last', async ({ staffExpiry }) => {
+    const h = await subscribedHarness();
+    h.setNow('1998-09-14T11:00:00.000Z');
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-newer-paid', type: 'invoice.paid', invoiceId: 'in-newer', subscriptionId: 'sub-1', periodEnd: '1998-10-14T10:00:00.000Z',
+    }), h.deps);
+    const [grant] = h.grants.entries();
+    if (grant === undefined) throw new Error('checkout did not create a grant');
+    h.grants.set(grant[0], { ...grant[1], expiresAt: staffExpiry });
+
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-older-paid', type: 'invoice.paid', invoiceId: 'in-older', subscriptionId: 'sub-1', periodEnd: '1998-09-14T10:00:00.000Z',
+    }), h.deps);
+
+    expect(Array.from(h.grants.values())).toEqual([{ ...grant[1], expiresAt: staffExpiry }]);
+  });
+
+  it('brings the period and access forward when a paid invoice starts a shorter period that is still running', async () => {
+    const h = await subscribedHarness();
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-yearly', type: 'invoice.paid', invoiceId: 'in-yearly', subscriptionId: 'sub-1', periodEnd: '1999-08-14T10:00:00.000Z',
+    }), h.deps);
+    h.setNow('1998-09-01T10:00:00.000Z');
+
+    await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-monthly', type: 'invoice.paid', invoiceId: 'in-monthly', subscriptionId: 'sub-1', periodEnd: '1998-10-01T10:00:00.000Z',
+    }), h.deps);
+
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: '1998-10-01T10:00:00.000Z' });
+    expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-10-04T10:00:00.000Z');
+  });
+
+  it.each([
     { given: 'lifetime access', staffExpiry: null, kept: null },
     { given: 'access that ends later', staffExpiry: '1999-01-01T00:00:00.000Z', kept: '1999-01-01T00:00:00.000Z' },
     { given: 'access that ends sooner', staffExpiry: '1998-08-20T00:00:00.000Z', kept: '1998-09-17T10:00:00.000Z' },

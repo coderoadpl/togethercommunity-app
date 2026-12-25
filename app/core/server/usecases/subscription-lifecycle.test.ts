@@ -167,6 +167,25 @@ describe('startSubscription', () => {
 });
 
 describe('renewSubscriptionPeriod', () => {
+  it.each([
+    { invoiced: 'an ended period before the stored one', periodEnd: '1998-07-01T10:00:00.000Z', stored: '1998-08-14T10:00:00.000Z', ends: '1998-08-14T10:00:00.000Z', access: null },
+    { invoiced: 'a period that ends at this moment', periodEnd: NOW, stored: '1998-08-14T10:00:00.000Z', ends: '1998-08-14T10:00:00.000Z', access: null },
+    { invoiced: 'a shorter period that is still running', periodEnd: '1998-07-14T10:00:00.001Z', stored: '1998-08-14T10:00:00.000Z', ends: '1998-07-14T10:00:00.001Z', access: '1998-07-17T10:00:00.001Z' },
+    { invoiced: 'the stored period again', periodEnd: '1998-07-01T10:00:00.000Z', stored: '1998-07-01T10:00:00.000Z', ends: '1998-07-01T10:00:00.000Z', access: '1998-07-04T10:00:00.000Z' },
+    { invoiced: 'an ended period after the stored one', periodEnd: '1998-07-10T10:00:00.000Z', stored: '1998-06-10T10:00:00.000Z', ends: '1998-07-10T10:00:00.000Z', access: '1998-07-13T10:00:00.000Z' },
+  ])('ends the paid period at the right date for $invoiced', async ({ periodEnd, stored, ends, access }) => {
+    const h = harness([price()]);
+    const { subscription: renewed, order } = await renewSubscriptionPeriod(
+      't1',
+      { subscription: subscription({ status: 'past_due', currentPeriodEnd: stored }), providerObjectIds: { invoice: 'in-1' }, periodEnd },
+      h.deps,
+    );
+    expect(renewed).toMatchObject({ status: 'active', currentPeriodEnd: ends });
+    expect(h.subs.get(renewed.id)).toEqual(renewed);
+    expect([...h.grants.values()].map((grant) => grant.expiresAt)).toEqual(access === null ? [] : [access]);
+    expect(order).toMatchObject({ status: 'paid', amountCents: 2900 });
+  });
+
   it('carries the original billing snapshot onto renewal orders', async () => {
     const h = harness([price()]);
     const billing = {

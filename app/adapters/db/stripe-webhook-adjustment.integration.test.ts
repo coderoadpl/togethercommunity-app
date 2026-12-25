@@ -520,6 +520,35 @@ it('serializes the settlement of two failed invoices of one subscription on the 
   expect((await f.state('in_concurrent_second')).orders).toMatchObject([{ status: 'paid' }]);
 });
 
+it.each([
+  { first: 'newer', second: 'older' },
+  { first: 'older', second: 'newer' },
+] as const)('ends at the newer paid period when the $second renewal invoice waits for the $first one to commit', async ({ first, second }) => {
+  const name = `renewals-${first}-first`;
+  const owner = { memberId: `${name}-buyer`, productId: 'course', priceId: 'monthly' };
+  await database.db.insert(user).values({ id: owner.memberId, email: `${owner.memberId}@example.test`, name: 'Buyer' });
+  await database.db.insert(members).values({ id: owner.memberId, tenantId, userId: owner.memberId, email: `${owner.memberId}@example.test`, createdAt: legacyNow });
+  const f = await invoiceFixture(name, {}, owner);
+  const paid = {
+    older: f.event(`evt_${name}_older`, 'invoice.paid', `in_${name}_older`, { periodEnd: NEXT_PERIOD_END }),
+    newer: f.event(`evt_${name}_newer`, 'invoice.paid', `in_${name}_newer`, { periodEnd: '2027-02-15T10:00:00.000Z' }),
+  };
+  f.h.setNow('2027-01-16T10:00:00.000Z');
+
+  const outcome = await commitWhileBlocking(
+    database,
+    async (tx) => { expect(await f.deliver(paid[first], createPaymentTransactionPort(tx))).toEqual(ok({ processed: true })); },
+    () => f.deliver(paid[second]),
+  );
+
+  expect(outcome).toEqual(ok({ processed: true }));
+  expect((await f.state(`in_${name}_${second}`))).toMatchObject({
+    subscription: { status: 'active', currentPeriodEnd: '2027-02-15T10:00:00.000Z' }, orders: [{ status: 'paid' }],
+  });
+  expect(await database.db.select({ expiresAt: productGrants.expiresAt }).from(productGrants).where(eq(productGrants.memberId, owner.memberId)))
+    .toEqual([{ expiresAt: '2027-02-18T10:00:00.000Z' }]);
+});
+
 const STORED_START = '2026-01-01T00:00:00.000Z';
 
 const accessOwner = async (name: string, storedExpiry: string | null | undefined) => {

@@ -577,7 +577,6 @@ export const WORKSPACE_STATEMENT_EXCEPTIONS: Readonly<Record<string, string>> = 
   'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.listDue:select order_shipments': 'The platform worker claims due work across workspaces.',
   'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.listDue:select order_shipments (2)': 'The platform worker claims due work across workspaces.',
   'adapters/db/impersonation.ts#createImpersonationSessionRepository.listLapsedTenantIds:select impersonation_sessions': 'The platform sweep lists the workspaces that have work and reads nothing else.',
-  'adapters/db/importer.ts#importTenant.takenIn:select courses|course_modules|course_lessons|products|members|product_grants|member_course_progress': 'The operator import checks that new ids are free on the whole platform.',
   'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_uploads': 'The platform sweep lists the workspaces that have work and reads nothing else.',
   'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_files': 'The platform sweep lists the workspaces that have work and reads nothing else.',
   'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_deletions': 'The platform sweep lists the workspaces that have work and reads nothing else.',

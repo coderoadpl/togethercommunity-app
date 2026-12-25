@@ -547,11 +547,14 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
     return this.documents.filter((row) => sameTenant(tenantId, row)).map((row) => structuredClone(row));
   }
 
-  async listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]> {
+  private versionsInOrder(tenantId: string, documentId: string): TenantDocumentVersion[] {
     return this.versions
       .filter((row) => sameTenant(tenantId, row) && row.documentId === documentId)
-      .sort((left, right) => left.version - right.version)
-      .map((row) => structuredClone(row));
+      .sort((left, right) => left.version - right.version);
+  }
+
+  async listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]> {
+    return structuredClone(this.versionsInOrder(tenantId, documentId));
   }
 
   async saveDraft(
@@ -564,10 +567,10 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
     const document = this.documents[documentIndex];
     if (document === undefined) return null;
     this.documents[documentIndex] = { ...document, title: change.title, updatedAt: change.updatedAt };
-    const latest = (await this.listVersions(tenantId, documentId)).at(-1);
+    const latest = this.versionsInOrder(tenantId, documentId).at(-1);
     if (latest?.publishedAt === null) {
       const updated = { ...latest, content: draft.content };
-      this.versions[this.versions.findIndex((row) => row.id === latest.id)] = updated;
+      this.versions[this.versions.indexOf(latest)] = updated;
       return structuredClone(updated);
     }
     const inserted = { ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null };

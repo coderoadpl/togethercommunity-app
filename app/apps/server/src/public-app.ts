@@ -127,6 +127,7 @@ import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.j
 import { unlockedCheckoutShippingRates } from '#core/server/usecases/coupon-checkout.js';
 import { readJson, requireJsonContentType } from './read-json.js';
 import { claimPublicBillingLookup } from './public-rate-limit.js';
+import { storableParameter, withStorableQuery } from './public-request-text.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
 import { registerCrawlerFiles } from './crawler-files.js';
@@ -541,11 +542,12 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
     const limit = c.req.query('limit');
+    const cursor = c.req.query('cursor');
     const result = await getPublicSpaceFeed(
       tenant.value.tenant,
       {
         spaceId: c.req.param('spaceId'),
-        cursor: c.req.query('cursor'),
+        cursor: cursor === undefined ? undefined : storableParameter(cursor),
         ...(limit === undefined ? {} : { limit: Number(limit) }),
       },
       deps,
@@ -1101,7 +1103,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     ));
 
   app.on(['GET', 'POST'], BETTER_AUTH_API_PATH_PATTERN, (c) =>
-    deps.auth.handler(trustedAuthRequest(c, c.req.raw, deps.authTrustedProxyHeader)),
+    deps.auth.handler(withStorableQuery(trustedAuthRequest(c, c.req.raw, deps.authTrustedProxyHeader))),
   );
 
   registerPublicMarketingRoutes(app, deps);

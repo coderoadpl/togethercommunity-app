@@ -6,6 +6,7 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
+  storefrontCartSoldOutProduct,
   STOREFRONT_CART_HANDOFF_STORAGE_KEY,
   STOREFRONT_CART_PATH,
   STOREFRONT_CART_STORAGE_KEY,
@@ -14,9 +15,14 @@ import {
   type StorefrontCartRefusal,
   type StorefrontCartReturn,
 } from '#core/domain/storefront-cart-lines.js';
+import { storefrontOfferTerms } from '#core/domain/storefront-live-offer.js';
 
-export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'added' | 'load_failed' | 'storage_refused' | 'other_address';
+import { offerReadLimit, readOffer } from './storefront-offer-read.js';
 
+export type StorefrontCartMessage = StorefrontCartRefusal | StorefrontCartReturn | 'sold_out_untitled' | 'added' | 'load_failed' | 'storage_refused' | 'other_address';
+
+const OFFER_READS_AT_ONCE = 4;
+const SECTION_TIMEOUT_MS = 10_000;
 const MOVED_TO_CART_ORIGIN = '#cart-origin';
 
 const find = (root: ParentNode, selector: string): HTMLElement | null => {
@@ -31,10 +37,10 @@ const hideNotice = (): void => {
   if (notice !== null) notice.hidden = true;
 };
 
-const tell = (message: StorefrontCartMessage, maxQuantity = ''): void => {
+const tell = (message: StorefrontCartMessage, detail = ''): void => {
   const notice = find(document, '[data-cart-notice]');
   if (notice === null) return;
-  notice.textContent = (notice.getAttribute(`data-${message}`) ?? '').replace('{max}', () => maxQuantity);
+  notice.textContent = (notice.getAttribute(`data-${message}`) ?? '').replace(/\{(?:max|title)\}/u, () => detail);
   notice.hidden = false;
 };
 
@@ -75,7 +81,7 @@ const takeHandoffMarker = (): string | null => {
 };
 
 const loadCartSection = async (lines: readonly StorefrontCartLine[]): Promise<HTMLElement | null> => {
-  const response = await fetch(storefrontCartAddress(lines), { credentials: 'same-origin' });
+  const response = await fetch(storefrontCartAddress(lines), { credentials: 'same-origin', signal: AbortSignal.timeout(SECTION_TIMEOUT_MS) });
   if (!response.ok || response.redirected) return null;
   const page = document.createElement('template');
   page.innerHTML = await response.text();
@@ -96,32 +102,82 @@ let latestRequest = 0;
 let editingQuantity = false;
 let replacementHeld = false;
 
-const refreshCart = async (): Promise<void> => {
+const refreshCart = async (): Promise<'shown' | 'failed' | 'outdated'> => {
   const shown = cartSection(document);
-  if (shown === null) return;
+  if (shown === null) return 'failed';
   latestRequest += 1;
   replacementHeld = false;
   const request = latestRequest;
   const lines = readCart() ?? [];
   if (lines.length === 0 && shown.dataset.cartLines === '') {
     shown.hidden = false;
-    return;
+    return 'shown';
   }
   const controlBefore = focusedControl();
   delete shown.dataset.cartLines;
   find(shown, '[data-cart-checkout]')?.removeAttribute('href');
   const next = await loadCartSection(lines).catch(() => null);
-  if (request !== latestRequest) return;
+  if (request !== latestRequest) return 'outdated';
   if (next === null) {
     tell('load_failed');
-    return;
+    return 'failed';
   }
   replacementHeld = editingQuantity;
-  if (replacementHeld) return;
+  if (replacementHeld) return 'outdated';
   const control = focusedControl() ?? (document.activeElement === document.body ? controlBefore : null);
   next.hidden = false;
   shown.replaceWith(document.adoptNode(next));
   if (control !== null) focusControl(control);
+  return 'shown';
+};
+
+const cartLines = (): HTMLElement[] =>
+  [...document.querySelectorAll('[data-cart-product]')].filter((line) => line instanceof HTMLElement);
+
+const offersChanged = async (lines: readonly HTMLElement[], isCurrent: () => boolean): Promise<boolean> => {
+  const limit = offerReadLimit();
+  const waiting = [...lines];
+  let changed = false;
+  const readWaiting = async (): Promise<void> => {
+    while (isCurrent() && !changed) {
+      const line = waiting.shift();
+      if (line === undefined) return;
+      const answer = await readOffer(line.dataset.cartProduct ?? '', limit);
+      if (answer.kind === 'unreadable') continue;
+      changed ||= line.dataset.cartOffer !== (answer.kind === 'offered' ? storefrontOfferTerms(answer.product) : '');
+    }
+  };
+  await Promise.all(Array.from({ length: OFFER_READS_AT_ONCE }, readWaiting));
+  return changed;
+};
+
+const correctCart = async (): Promise<boolean> => {
+  latestRequest += 1;
+  const request = latestRequest;
+  const isCurrent = (): boolean => request === latestRequest;
+  const changed = await offersChanged(cartLines(), isCurrent);
+  if (!isCurrent()) return false;
+  return !changed || await refreshCart() === 'shown';
+};
+
+let handoffRequest: number | null = null;
+let handoffConfirmed = false;
+
+const handOff = async (): Promise<void> => {
+  const link = find(document, '[data-cart-checkout]');
+  link?.setAttribute('aria-busy', 'true');
+  const correcting = correctCart();
+  const request = latestRequest;
+  handoffRequest = request;
+  const isCurrent = await correcting;
+  if (handoffRequest === request) {
+    handoffRequest = null;
+    link?.removeAttribute('aria-busy');
+  }
+  if (!isCurrent || editingQuantity) return;
+  handoffConfirmed = true;
+  find(document, '[data-cart-checkout][href]')?.click();
+  handoffConfirmed = false;
 };
 
 const applyChange = (change: StorefrontCartChange, maxQuantity: string): boolean => {
@@ -172,12 +228,27 @@ const removeProduct = (productId: string): void => {
   if (applyChange({ kind: 'changed', lines }, '')) void refreshCart();
 };
 
+const tellStockRefusal = (productId: string): void => {
+  const line = cartLines().find((candidate) => candidate.dataset.cartProduct === productId);
+  if (line === undefined) return;
+  const title = find(line, '.name')?.textContent ?? '';
+  tell(title === '' ? 'sold_out_untitled' : 'sold_out', title);
+};
+
 const settleReturn = (): void => {
   const outcome = storefrontCartReturn(location.search, takeHandoffMarker());
   if (outcome === null) return;
   history.replaceState(null, '', STOREFRONT_CART_PATH);
-  if (outcome === 'paid_without_handoff' && readCart()?.length === 0) return;
+  if (outcome === 'sold_out' || outcome === 'paid_without_handoff' && readCart()?.length === 0) return;
   tell(outcome === 'paid' && !saveCart([]) ? 'storage_refused' : outcome);
+};
+
+const openCart = async (): Promise<void> => {
+  const soldOutProduct = storefrontCartSoldOutProduct(location.search);
+  settleReturn();
+  if (await refreshCart() !== 'shown') return;
+  if (soldOutProduct !== null) tellStockRefusal(soldOutProduct);
+  await correctCart();
 };
 
 const followedHandoff = (event: Event): string | null => {
@@ -188,6 +259,8 @@ const followedHandoff = (event: Event): string | null => {
 const quantityField = ({ target }: Event): HTMLInputElement | null =>
   target instanceof HTMLInputElement && target.dataset.cartQuantity !== undefined ? target : null;
 
+const opensElsewhere = (event: MouseEvent): boolean => event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
+
 const listenToControls = (): void => {
   document.addEventListener('auxclick', (event) => {
     const handoffId = event.button === 1 ? followedHandoff(event) : null;
@@ -196,7 +269,12 @@ const listenToControls = (): void => {
   document.addEventListener('click', (event) => {
     const handoffId = followedHandoff(event);
     if (handoffId !== null) {
-      markHandoff(handoffId);
+      if (handoffConfirmed || opensElsewhere(event)) {
+        markHandoff(handoffId);
+        return;
+      }
+      event.preventDefault();
+      if (handoffRequest !== latestRequest) void handOff();
       return;
     }
     const control = event.target instanceof Element ? event.target.closest('[data-cart-add], [data-cart-remove]') : null;
@@ -218,15 +296,12 @@ const listenToControls = (): void => {
 };
 
 const showStoredCart = (): void => {
-  settleReturn();
-  void refreshCart();
+  void openCart();
   addEventListener('storage', (event) => {
     if (event.key === STOREFRONT_CART_STORAGE_KEY || event.key === null) void refreshCart();
   });
   addEventListener('pageshow', (event) => {
-    if (!event.persisted) return;
-    settleReturn();
-    void refreshCart();
+    if (event.persisted) void openCart();
   });
 };
 

@@ -494,7 +494,15 @@ export interface CourseModuleFieldChanges {
   chapters?: CourseModule['chapters'];
 }
 
+export interface CourseLessonFieldChanges {
+  name?: string;
+  isPreview?: boolean;
+  contents?: CourseLesson['contents'];
+  durationMinutes?: number | null;
+}
+
 interface CourseWriteCourses {
+  list(tenantId: string): Promise<Course[]>;
   updateFields(tenantId: string, courseId: string, changes: CourseFieldChanges, version?: EntityVersionRecord): Promise<Course | null>;
   setArchived: CourseArchiveRepository['setArchived'];
 }
@@ -504,21 +512,27 @@ interface CourseWriteModules {
   updateFields(tenantId: string, moduleId: string, changes: CourseModuleFieldChanges, version?: EntityVersionRecord): Promise<CourseModule | null>;
 }
 
+interface CourseWriteLessons {
+  findByIds: CourseLessonRepository['findByIds'];
+  updateFields(tenantId: string, lessonId: string, changes: CourseLessonFieldChanges, version?: EntityVersionRecord): Promise<CourseLesson | null>;
+}
+
 export interface CourseWriteRepositories {
   courses: CourseWriteCourses;
   modules: CourseWriteModules;
-  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+  lessons: CourseWriteLessons;
 }
 
 interface CourseWriteLocks {
   course: Course | null;
   module: CourseModule | null;
+  lesson: CourseLesson | null;
 }
 
 export interface CourseWriteTransaction {
   run<T>(
     tenantId: string,
-    targets: { courseId?: string; moduleId?: string },
+    targets: { courseId?: string; moduleId?: string; lessonId?: string },
     operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
   ): Promise<Result<T, AppError>>;
 }
@@ -539,7 +553,6 @@ export interface CourseLessonRepository {
   findById(tenantId: string, id: string): Promise<CourseLesson | null>;
   findByIds(tenantId: string, ids: string[]): Promise<CourseLesson[]>;
   create(tenantId: string, lesson: CourseLesson): Promise<void>;
-  update(tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord): Promise<CourseLesson | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
@@ -1071,6 +1084,7 @@ export interface MemberPseudonymizationResult {
   /** Avatar serve path cleared from the row, so the caller can delete the stored object the transaction cannot reach. */
   avatarUrl: string | null;
   buyerAttachmentKeys?: string[];
+  closedSubscriptions: Pick<MemberSubscription, 'id' | 'provider' | 'providerSubscriptionId' | 'mode'>[];
 }
 
 /**
@@ -1125,8 +1139,13 @@ export interface ProductGrantRepository {
   setGrantWindow(
     tenantId: string,
     grantId: string,
-    window: { startsAt: string; expiresAt: string | null; occurredAt: string },
-  ): Promise<ProductGrant | null>;
+    window: {
+      startsAt: string;
+      expiresAt: string | null;
+      occurredAt: string;
+      expected?: Pick<ProductGrant, 'memberId' | 'startsAt' | 'expiresAt'>;
+    },
+  ): Promise<ProductGrant | null | 'changed'>;
   revokeGrant(tenantId: string, grantId: string, expiresAt: string): Promise<ProductGrant | null>;
   listForMemberWithProductNames(tenantId: string, memberId: string, now: string): Promise<MemberGrant[]>;
   listActiveForMember(tenantId: string, memberId: string, now: string): Promise<ProductGrant[]>;
@@ -1289,11 +1308,17 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
+export interface ImportReachabilityState {
+  publishedProducts: Product[];
+  modules: CourseModule[];
+}
+
 export interface ImportContentRepository {
   commit(
     tenantId: string,
     mutation: ImportContentMutation,
-  ): Promise<'saved' | 'conflict' | 'slug_taken'>;
+    refusalFor: (state: ImportReachabilityState) => AppError | null,
+  ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 
 export interface ImportAuthUserState {
@@ -2411,7 +2436,7 @@ export interface MemberSubscriptionRepository {
   ): Promise<string[]>;
   listForMember(tenantId: string, memberId: string): Promise<MemberSubscription[]>;
   create(tenantId: string, subscription: MemberSubscription): Promise<void>;
-  update(tenantId: string, subscription: MemberSubscription): Promise<MemberSubscription | null>;
+  update(tenantId: string, subscription: MemberSubscription, changeId?: string): Promise<MemberSubscription | null>;
   countActive(tenantId: string, now: string): Promise<number>;
 }
 

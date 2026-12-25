@@ -685,15 +685,37 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
 
   it('keeps the workspace Furgonetka webhook when a rotation waits behind a switch to the organization connection', async () => {
     await insertConnectedFurgonetkaSlots();
-    const rotate = (hash: string) => createFurgonetkaTrackingRepository(db).rotateWebhook(TENANT, binding, `nonce-${hash}`, hash);
-    expect(await rotate('first')).toBe('rotated');
+    const rotate = (current: string | null, hash: string) =>
+      createFurgonetkaTrackingRepository(db).rotateWebhook(TENANT, { ...binding, nonce: current }, `nonce-${hash}`, hash);
+    expect(await rotate(null, 'first')).toBe('rotated');
 
-    const { second, results } = await waitingBehindUncommitted(db, switchFurgonetkaToOrganization, () => rotate('second'));
+    const { second, results } = await waitingBehindUncommitted(db, switchFurgonetkaToOrganization, () => rotate('nonce-first', 'second'));
 
     expect(second).toBe('blocked');
     expect(results).toEqual([{ status: 'changed' }, 'inherited']);
     expect(await database.db.select({ nonce: furgonetkaSlots.webhookNonce, hash: furgonetkaSlots.webhookHash }).from(furgonetkaSlots))
       .toEqual([{ nonce: 'nonce-first', hash: 'first' }]);
+  });
+
+  it.each([
+    { stored: 'the first link', previous: null },
+    { stored: 'a replacement of the current link', previous: 'nonce-previous' },
+  ])('refuses a Furgonetka webhook rotation that waits behind another one storing $stored', async ({ previous }) => {
+    await insertConnectedFurgonetkaSlots();
+    if (previous !== null) {
+      await database.db.update(furgonetkaSlots).set({ webhookNonce: previous, webhookHash: 'previous', webhookGeneration: binding.generation });
+    }
+    const read = await createFurgonetkaTrackingRepository(db).readWebhook(TENANT, 'sandbox');
+    if (read === null || read === 'inherited') throw new Error('Expected a connected workspace slot');
+    expect(read.nonce).toBe(previous);
+    const rotate = (target: Db, hash: string) => createFurgonetkaTrackingRepository(target).rotateWebhook(TENANT, read, `nonce-${hash}`, hash);
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => rotate(tx, 'first'), () => rotate(db, 'second'));
+
+    expect(second).toBe('blocked');
+    expect(await database.db.select({ nonce: furgonetkaSlots.webhookNonce, hash: furgonetkaSlots.webhookHash }).from(furgonetkaSlots))
+      .toEqual([{ nonce: 'nonce-first', hash: 'first' }]);
+    expect(results).toEqual(['rotated', 'conflict']);
   });
 
   it('refuses a Furgonetka connection change that waits behind a switch to the organization connection', async () => {

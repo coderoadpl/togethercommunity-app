@@ -13,7 +13,7 @@ describe('storefront cart script', () => {
   });
 
   it('stays small and free of anything that could end its inline element or load other code', () => {
-    expect(Buffer.byteLength(STOREFRONT_CART_SCRIPT)).toBeLessThan(12 * 1024);
+    expect(Buffer.byteLength(STOREFRONT_CART_SCRIPT)).toBeLessThan(19 * 1024);
     expect(STOREFRONT_CART_SCRIPT).not.toMatch(/<\/script|<!--|\bimport\b|\beval\b|new Function|https?:/iu);
   });
 });

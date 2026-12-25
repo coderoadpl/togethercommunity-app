@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  // The two web modules declare the Window globals (analytics tags, router) that the browser scripts read.
+  "include": [
+    "scripts",
+    "apps/web/src/features/checkout/analytics.ts",
+    "apps/web/src/features/home/PanelBackLink.tsx"
+  ]
+}

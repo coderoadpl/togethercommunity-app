@@ -889,8 +889,10 @@ inline style attribute and no event handler; their only inline stylesheet
 carries the request nonce. Only the product page and the cart carry an executable
 script, one inline element with the same nonce, which on the product page stands
 beside its structured data block: it contains no workspace data, requests only
-`/p/<slug>` and `/cart` addresses of its own origin and never executes scripts from
-the page it loads. The cart in the browser's local storage is untrusted input. The
+`/p/<slug>` and `/cart` addresses and `GET /api/public/offer` of its own origin,
+writes what the offer answers as text and never executes scripts from
+the page it loads. The offer state it compares with is public offer data in escaped
+data attributes. The cart in the browser's local storage is untrusted input. The
 script keeps only lines whose product id is a UUID and whose quantity is within the
 limits of the hosted cart, and sends them to `/cart`. The server parses them again
 with the hosted cart's own rule, renders the products from the public offer with
@@ -912,7 +914,8 @@ same path and query at that origin again, whatever fragment the address carries,
 and when the note cannot be kept the page does not move. The note is never
 sent anywhere and only decides whether the page moves. The cart holds no
 address, title or price, and `status` in the address of the cart only selects a
-message and, for `paid`, empties the cart of that browser when the address
+message (for `sold_out`, together with `product`, about a line that is already in
+the cart) and, for `paid`, empties the cart of that browser when the address
 carries the id that the browser stored when the buyer last followed a checkout
 link there and the cart has not been opened since. The server makes a random id
 each time it renders the cart with a checkout link, and the return address
@@ -935,10 +938,40 @@ the paid page reads the session status: once the workspace no longer accepts it,
 the buyer gets no return link. A match proves only that this checkout link was
 followed in this browser, not that a checkout opened from it was paid. The
 product identifiers and quantities of a cart are therefore part of request
-addresses and can appear in request logs. The "Buy now" form targets the page
-itself, and the server builds the address of the redirect to the Checkout origin
-from the product and the workspace's own origins, never from an address in the
-request. The storefront responses never set a cookie, also when the
+addresses and can appear in request logs.
+
+The checkout sends a buyer back to the cart after a stock refusal only when the
+`return` parameter it was opened with, once decoded, has exactly the form the cart
+writes: `/cart` on the workspace's own Storefront origin with a non-empty `handoff`,
+alone or after a non-empty `host`. The comparison uses the parameter as received, so an
+address with a further parameter or a fragment is refused.
+The checkout builds the new address from that origin and the refused product, and
+copies nothing but the value of `host`, URL-encoded; the cart then applies the
+rule for `host` described above.
+
+The server renders the catalogue and the product page for every request, and every
+answer with a page carries a new nonce. Only the browser that asked may keep the
+answer, for 30 seconds (`Cache-Control: private, max-age=30`); a shared cache must not
+store it, so no copy with its nonce reaches a second browser that way. The browser
+reuses its own copy with the nonce of that copy. The 30 seconds are the time until it
+has to ask the server again: when the page is the same at that moment, a `304` makes
+the same copy fresh for another 30 seconds. The answer to a submitted "Buy now" form,
+the cart, the sales-link page, the not-found page and the redirects stay `no-store`.
+
+The entity tag names the copy, and the application sends a `304` for these pages
+without a policy. A browser stores the headers of a `304` over those of its copy, so a
+policy added on the way would replace the one that names the nonce of the copy and
+block its script. When the application answers for these pages without a policy, the
+Caddy edge in this repository adds its default policy, except to a `304`, so the
+browser keeps the policy its copy came with. An error the edge raises itself, such as
+a `502` when the application does not answer or a `413` for a request body that is too
+large, carries neither this policy nor the other headers of the generated rules. In a
+deployment without this edge the browser keeps the policy of its copy only while no
+other proxy adds a policy to a `304`.
+
+The "Buy now" form targets the page itself, and the server builds the address of
+the redirect to the Checkout origin from the product and the workspace's own
+origins, never from an address in the request. The storefront responses never set a cookie, also when the
 request carries a session cookie, and their content does not depend on it.
 Workspace-controlled text
 is HTML-escaped, product titles and page tags included. The exceptions are the

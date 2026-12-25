@@ -25,6 +25,14 @@ structure and receive content through slots. Loading, error, empty, and
 not-found are page states rendered inside their stable owning skeleton, never
 full-page structural replacements.
 
+`pnpm run typecheck` checks the application as several smaller compiler programs,
+because one program over every file needs more memory than a CI runner should
+spend on it. Each `tsconfig.typecheck.<name>.json` lists directories and takes
+every compiler option from `tsconfig.json`; `scripts/typecheck-programs.ts` runs
+them two at a time and fails when any of them reports an error.
+`config-regression/typecheck-programs.test.ts` fails when a TypeScript file is
+in no program or a program changes a compiler option.
+
 `pnpm run check` also runs the DOM-free island typecheck and verifies the pnpm
 lockfile, dead code and dependency declarations, documentation promises, and
 the test suite.

@@ -76,7 +76,7 @@ const harness = (published = true) => {
   };
   const deps: StripeSubscriptionAdoptionDeps = {
     payment: { retrieveStripeSubscription: retrieve }, paymentSource: workspaceOnlyPaymentSource, clock: { nowIso: () => now }, ids: { nextId: () => `id-${++sequence}` },
-    stripeWebhookOwnership: ownership,
+    stripeWebhookOwnership: ownership, subscriptions: repositories.subscriptions,
     subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) => operation({ ...repositories, stripeWebhookOwnership: ownership }) },
   };
   const adoptedIds = {
@@ -220,6 +220,14 @@ describe('Stripe subscription adoption', () => {
     const extendsGrant = expiry !== null && expiry < periodEnd;
     expect(await m2mAdoptStripeSubscription('t1', input, h.deps)).toMatchObject({ ok: true, value: { grantCreated: false, grantExtended: extendsGrant } });
     expect(h.grants[0]?.expiresAt).toBe(extendsGrant ? periodEnd : expiry);
+  });
+
+  it('extends access that ends before the paid period in the same minute and is stored without seconds', async () => {
+    const h = harness();
+    h.remote.currentPeriodEnd = '1998-08-01T00:00:59.000Z';
+    h.grants.push(existingGrant('1998-08-01T00:00Z'));
+    expect(await m2mAdoptStripeSubscription('t1', input, h.deps)).toMatchObject({ ok: true, value: { grantCreated: false, grantExtended: true } });
+    expect(h.grants).toMatchObject([{ expiresAt: '1998-08-01T00:00:59.000Z' }]);
   });
 
   it('refuses another member ownership, wrong product or mismatched explicit price', async () => {

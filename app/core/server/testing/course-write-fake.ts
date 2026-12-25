@@ -1,4 +1,4 @@
-import { computeCourseModuleName } from '#core/domain/index.js';
+import { computeCourseModuleName, type CourseLesson } from '#core/domain/index.js';
 
 import type {
   CourseArchiveRepository,
@@ -6,12 +6,14 @@ import type {
   CourseModuleRepository,
   CourseRepository,
   CourseWriteTransaction,
+  EntityVersionRecord,
 } from '../ports.js';
 
 export interface CourseWriteFakeRepositories {
-  courses: Pick<CourseRepository, 'findById' | 'update'> & Partial<CourseArchiveRepository>;
+  courses: Pick<CourseRepository, 'list' | 'findById' | 'update'> & Partial<CourseArchiveRepository>;
   modules: Pick<CourseModuleRepository, 'list' | 'findById' | 'update'>;
-  lessons: Pick<CourseLessonRepository, 'findByIds'>;
+  lessons: Pick<CourseLessonRepository, 'findById' | 'findByIds'>;
+  replaceLesson?: (tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord) => Promise<CourseLesson | null>;
 }
 
 const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
@@ -19,8 +21,10 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
     const course = targets.courseId === undefined ? null : await repositories.courses.findById(tenantId, targets.courseId);
     const courseMissing = targets.courseId !== undefined && course === null;
     const module = targets.moduleId === undefined || courseMissing ? null : await repositories.modules.findById(tenantId, targets.moduleId);
-    return operation({ course, module }, {
+    const lesson = targets.lessonId === undefined ? null : await repositories.lessons.findById(tenantId, targets.lessonId);
+    return operation({ course, module, lesson }, {
       courses: {
+        list: (courseTenantId) => repositories.courses.list(courseTenantId),
         updateFields: async (courseTenantId, courseId, changes, version) => {
           const current = await repositories.courses.findById(courseTenantId, courseId);
           if (current === null) return null;
@@ -40,7 +44,19 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
           return repositories.modules.update(moduleTenantId, { ...next, name: computeCourseModuleName(next.prefix, next.title) }, version);
         },
       },
-      lessons: { findByIds: (lessonTenantId, ids) => repositories.lessons.findByIds(lessonTenantId, ids) },
+      lessons: {
+        findByIds: (lessonTenantId, ids) => repositories.lessons.findByIds(lessonTenantId, ids),
+        updateFields: async (lessonTenantId, lessonId, { durationMinutes, ...changes }, version) => {
+          if (repositories.replaceLesson === undefined) throw new Error('replaceLesson is not used here');
+          const current = await repositories.lessons.findById(lessonTenantId, lessonId);
+          if (current === null) return null;
+          const { durationMinutes: currentDuration, ...rest } = current;
+          const nextDuration = durationMinutes === undefined ? currentDuration : durationMinutes ?? undefined;
+          return repositories.replaceLesson(lessonTenantId, {
+            ...rest, ...changes, ...(nextDuration === undefined ? {} : { durationMinutes: nextDuration }),
+          }, version);
+        },
+      },
     });
   },
 });

@@ -159,8 +159,8 @@ describe('lesson edition persistence', () => {
       event: { id: `event-${id}`, tenantId: TENANT, apiKeyId: 'edition-key', kind: 'lesson', importKey: 'chapter-3', resourceId: resource.id, action, payloadHash: 'a'.repeat(64), at: NOW },
     });
     const importer = createImportContentRepository(db);
-    expect(await importer.commit(TENANT, mutation('import-v1', 'created', 'First note'))).toBe('saved');
-    expect(await importer.commit(TENANT, mutation('import-v2', 'updated', 'Updated note'))).toBe('saved');
+    expect(await importer.commit(TENANT, mutation('import-v1', 'created', 'First note'), () => null)).toBe('saved');
+    expect(await importer.commit(TENANT, mutation('import-v2', 'updated', 'Updated note'), () => null)).toBe('saved');
     const editions = createLessonEditionRepository(db);
     expect(await editions.list(TENANT, resource.id)).toEqual([{ versionId: 'import-v1', number: '1', note: 'Updated note', markedAt: NOW,
       version: expect.objectContaining({ id: 'import-v1', payload: expect.objectContaining({ name: 'Chapter 3' }) }) }]);
@@ -180,7 +180,7 @@ describe('lesson edition persistence', () => {
         kind: 'lesson', importKey: resource.id, resourceId: resource.id, action: 'created',
         payloadHash: 'b'.repeat(64), at: NOW },
     };
-    await expect(createImportContentRepository(db).commit(TENANT, mutation))
+    await expect(createImportContentRepository(db).commit(TENANT, mutation, () => null))
       .rejects.toThrow('Import audit API key does not belong to tenant');
     expect(await createCourseLessonRepository(db).findById(TENANT, resource.id)).toBeNull();
     expect(await createEntityVersionRepository(db).findById(TENANT, versionId)).toBeNull();

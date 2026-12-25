@@ -105,11 +105,11 @@ describe('stored product safety information read by the previous release', () =>
     const repository = createImportContentRepository(db);
     const id = 'rollback-imported';
 
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'created', resource: product(id, manufacturerInEu), event: importEvent(id, 'a', 'created') })).toBe('saved');
+    expect(await repository.commit(TENANT, { kind: 'product', action: 'created', resource: product(id, manufacturerInEu), event: importEvent(id, 'a', 'created') }, () => null)).toBe('saved');
     expect(await storedCompliance(id)).toEqual(manufacturerInEu);
 
     const updated = { ...manufacturerInEu, safetyWarnings: 'Keep away from children.' };
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'updated', resource: product(id, updated, 'Imported, updated'), event: importEvent(id, 'b', 'updated') })).toBe('saved');
+    expect(await repository.commit(TENANT, { kind: 'product', action: 'updated', resource: product(id, updated, 'Imported, updated'), event: importEvent(id, 'b', 'updated') }, () => null)).toBe('saved');
     expect(await storedCompliance(id)).toEqual(updated);
     expect(keysUnknownToPreviousRelease(await storedCompliance(id))).toEqual([]);
   });

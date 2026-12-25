@@ -1297,11 +1297,17 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
+export interface ImportReachabilityState {
+  publishedProducts: Product[];
+  modules: CourseModule[];
+}
+
 export interface ImportContentRepository {
   commit(
     tenantId: string,
     mutation: ImportContentMutation,
-  ): Promise<'saved' | 'conflict' | 'slug_taken'>;
+    refusalFor: (state: ImportReachabilityState) => AppError | null,
+  ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 
 export interface ImportAuthUserState {

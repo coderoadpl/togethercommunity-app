@@ -105,6 +105,13 @@ const send = async (app: ReturnType<typeof buildApp>, request: RequestCase) => {
 
 const sendOver = (request: RequestCase) => (db: Db) => send(buildApp(depsOver(db)), request);
 
+// The writes state READ COMMITTED, at which PostgreSQL makes a row lock wait and continue instead of reporting 40001.
+const withRepeatableReadTransactions = (db: Db): Db => {
+  const open = db.transaction.bind(db);
+  const transaction: Db['transaction'] = (work, config) => open(work, { ...config, isolationLevel: 'repeatable read' });
+  return Object.assign(db, { transaction });
+};
+
 const storedRows = async () => ({
   stock: await database.db.select().from(schema.productStock),
   stockEvents: await database.db.select().from(schema.stockEvents),
@@ -139,7 +146,7 @@ describe('a write that PostgreSQL ends because of a concurrent session', () => {
 
   it.each(WRITES)('answers $name with a retryable error after a serialization failure and writes nothing', async (request) => {
     const before = await storedRows();
-    expect(await duringASerializationFailure(request.locks, sendOver(request))).toEqual(RETRYABLE_ANSWER);
+    expect(await duringASerializationFailure(request.locks, (db) => sendOver(request)(withRepeatableReadTransactions(db)))).toEqual(RETRYABLE_ANSWER);
     expect(await storedRows()).toEqual(before);
   });
 

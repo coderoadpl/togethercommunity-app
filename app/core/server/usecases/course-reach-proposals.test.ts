@@ -384,6 +384,7 @@ describe('the kept facts of a reach item', () => {
       lockPurpose: 'change',
       lockedCourseIds: [],
       namedProductIds: [],
+      mayBumpContentVersion: true,
       placementHeld: null,
       snapshot: async () => ({ publiclyVisible: false }),
       snapshotAfter: async () => ({ publiclyVisible: false }),

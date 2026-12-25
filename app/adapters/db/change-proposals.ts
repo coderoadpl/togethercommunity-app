@@ -567,6 +567,8 @@ const lockSalesLinksOf = async (db: Db, tenantId: string): Promise<void> => {
   await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
 };
 
+const NO_WAIT = { noWait: true } as const;
+
 const lockedIdsIn = async (rows: PromiseLike<ReadonlyArray<{ id: string }>>): Promise<string[]> => (await rows).map((row) => row.id);
 
 export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLocks => ({
@@ -625,9 +627,9 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
   },
   lockGroupProducts: async (tenantId, group) => {
     if (group.salesLinks) await lockSalesLinksOf(db, tenantId);
-    // A payment holds stock rows while it waits for the sales-link lock, and a file write holds a product while it waits
-    // for its stock row, so waiting for either row with the sales-link lock held could close a cycle.
-    const wait = group.salesLinks ? { noWait: true as const } : undefined;
+    // A payment holds stock rows and key-shares the products it grants while it waits for the sales-link lock, and a file
+    // write holds a product while it waits for its stock row, so waiting for any of them with that lock held could close a cycle.
+    const wait = group.salesLinks ? NO_WAIT : undefined;
     const pricedProducts = db.select({ id: productPrices.productId }).from(productPrices)
       .where(and(eq(productPrices.tenantId, tenantId), inArray(productPrices.id, [...group.priceIds])));
     await db.select({ id: products.id }).from(products)
@@ -639,5 +641,11 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
     await db.select({ productId: productStock.productId }).from(productStock)
       .where(and(eq(productStock.tenantId, tenantId), inArray(productStock.productId, [...group.changedProductIds])))
       .orderBy(asc(productStock.productId)).for('update', wait);
+    // A payment key-shares the products it grants in the order it bought them, so waiting for a second exclusive product
+    // while holding the first could close a cycle with it.
+    const exclusiveWait = group.exclusiveProductIds.length > 1 ? NO_WAIT : wait;
+    await db.select({ id: products.id }).from(products)
+      .where(and(eq(products.tenantId, tenantId), inArray(products.id, [...group.exclusiveProductIds])))
+      .orderBy(asc(products.id)).for('update', exclusiveWait);
   },
 });

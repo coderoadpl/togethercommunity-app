@@ -4329,10 +4329,9 @@ export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
 export interface ChangeProposalGroupProducts {
   salesLinks: boolean;
-  /** Products an item changes, whose stock rows are locked too. */
   changedProductIds: readonly string[];
+  exclusiveProductIds: readonly string[];
   linkedProductIds: readonly string[];
-  /** Prices whose products are locked. */
   priceIds: readonly string[];
 }
 
@@ -4354,9 +4353,8 @@ export interface ChangeProposalTargetLocks {
    */
   lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
   /**
-   * Before any item of a group runs, locks the workspace's sales links when an item writes one, then every existing
-   * product the group names, then the stock rows of the products it changes, products and stock rows each in id order.
-   * With the sales-link lock held it waits for no product or stock row: one held elsewhere fails the transaction as busy.
+   * Fails the transaction as busy instead of waiting: for any product or stock row with `salesLinks` set, for an
+   * exclusive product when there are several.
    */
   lockGroupProducts(tenantId: string, products: ChangeProposalGroupProducts): Promise<void>;
 }

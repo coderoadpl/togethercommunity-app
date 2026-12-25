@@ -2,14 +2,22 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
+import { createChangeProposalTransaction } from '#adapters/db/change-proposal-transaction.js';
 import { runImport } from '#adapters/db/importer.js';
 import { createLockWaitWatch, openTestSession } from '#adapters/db/lock-wait-test-helpers.js';
+import { createTenantSecretRepository } from '#adapters/db/repositories.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
   changeProposalEvents,
   changeProposals,
+  checkoutSnapshots,
   emailOutbox,
   entityVersions,
+  organizations,
+  organizationSecrets,
+  organizationStripeEndpoints,
+  productDownloadAssets,
   productPrices,
   products,
   productStock,
@@ -17,8 +25,10 @@ import {
   stockEvents,
   tenantAdmins,
   tenantApiKeys,
+  tenantConfigSources,
   tenants,
 } from '#adapters/db/schema.js';
+import { signStripeFixture } from '#adapters/payment/stripe-testing.js';
 import {
   API_PATHS,
   API_ROUTES,
@@ -30,12 +40,15 @@ import {
   changeProposalsListOutputSchema,
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
+  SHOP_DOWNLOAD_ROUTES,
   SHOP_PROPOSAL_ROUTES,
   SHOP_SETTINGS_ROUTES,
   shopCatalogContracts,
   shopProposalContracts,
 } from '#core/contract/index.js';
 import { changeProposalReference } from '#core/domain/index.js';
+import type { TenantSecretResolver } from '#core/server/index.js';
+import { createObjectStorageFake, fakeStorageSecrets } from '#core/server/testing/object-storage-fake.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
@@ -158,6 +171,10 @@ const ownerGroup = async (id: string) => {
 const approveGroup = (id: string, itemIds: string[], token = ownerToken, host = acmeHost) =>
   sessionRequest(token, 'POST', groupPath(API_PATHS.changeProposalGroupApprove, id), { itemIds }, host);
 
+const withFakeStorage = (resolver: TenantSecretResolver): TenantSecretResolver => ({
+  resolve: async (tenantId, key) => key === 's3.configuration' ? fakeStorageSecrets.resolve() : resolver.resolve(tenantId, key),
+});
+
 const liveTitle = async () => (await database.db.select().from(products)).find((row) => row.id === live)?.title;
 
 beforeAll(async () => {
@@ -170,7 +187,14 @@ beforeAll(async () => {
     APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
     BETTER_AUTH_SECRET: 'shop-proposal-groups-test-secret-at-least-32-characters',
   }), { db: database.db, clock: { nowIso: () => now } });
-  app = buildApp({ ...deps, dispatchEmail: () => undefined });
+  app = buildApp({
+    ...deps,
+    dispatchEmail: () => undefined,
+    storage: createObjectStorageFake().storage,
+    secretResolver: withFakeStorage(deps.secretResolver),
+    changeProposalTransaction: createChangeProposalTransaction(database.db, deps.logger, (connection) =>
+      withFakeStorage(createTenantSecretResolver(createTenantSecretRepository(connection), deps.secretCrypto))),
+  });
   const quickDeps = createDeps(envSchema.parse({
     NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process',
     APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
@@ -647,6 +671,13 @@ describe('a group approval overlapping other writers of its products', () => {
     return { approve: () => approveGroup(group.id, ids) };
   };
 
+  const proposeAlone = async ([path, body]: readonly [path: string, body: unknown]) => {
+    const response = await keyed(proposer.secret, 'POST', path, body);
+    expect(response.status).toBe(202);
+    const { proposal } = envelope(changeProposalProposedOutputSchema).parse(await response.json()).data;
+    return { approve: () => sessionRequest(ownerToken, 'POST', groupPath(API_PATHS.changeProposalApprove, proposal.id), {}) };
+  };
+
   const deactivation = (priced: { price: string }) => [SHOP_CATALOG_ROUTES.deactivateProductPrice.path, { id: priced.price }] as const;
   const retitling = (priced: { product: string }) => [SHOP_CATALOG_ROUTES.updateProduct.path, { id: priced.product, title: `Retitled ${String(overlap)}` }] as const;
   const linkOf = (slug: string, productIds: string[]) =>
@@ -655,8 +686,8 @@ describe('a group approval overlapping other writers of its products', () => {
 
   const statusOf = async (response: Promise<Response>) => (await response).status;
 
-  const PAST_DEADLOCK_CHECK = `select 1 from pg_locks, pg_settings
-    where name = 'deadlock_timeout' and not granted and waitstart < clock_timestamp() - 2 * setting::int * interval '1 millisecond'
+  const PAST_DEADLOCK_CHECK = `select 1 from pg_locks join pg_stat_activity using (pid), pg_settings
+    where datname = current_database() and name = 'deadlock_timeout' and not granted and waitstart < clock_timestamp() - 2 * setting::int * interval '1 millisecond'
     having count(*) >= $1`;
   const untilWaitersPassedTheirDeadlockCheck = (count: number) =>
     until(async () => (await observer.query(PAST_DEADLOCK_CHECK, [count])).rows.length > 0);
@@ -743,4 +774,168 @@ describe('a group approval overlapping other writers of its products', () => {
     await holder.query('commit');
     expect(await approval).toBe(200);
   }, 30_000);
+
+  describe('with a payment on the payment account the workspace inherits', () => {
+    const signingSecret = 'whsec_overlap_private_value';
+    const PAUSE_APPROVAL_AT_ITS_LINK = 'lock table sales_links in share mode';
+    const PAUSE_APPROVAL_AT_ITS_PRICE = 'lock table product_prices in share mode';
+    let digital: { product: string; asset: string };
+    let companion: { product: string; asset: string };
+
+    beforeAll(async () => {
+      await database.db.insert(organizations).values({ id: 'org-overlap', slug: 'holding', name: 'Holding', createdAt: now, updatedAt: now });
+      await database.db.execute("update tenants set organization_id = 'org-overlap' where id = 'acme'");
+      await database.db.insert(tenantConfigSources).values({ tenantId: 'acme', configGroup: 'payments_live', source: 'organization', updatedAt: now, updatedByUserId: ownerId });
+      await database.db.insert(organizationSecrets).values({
+        id: 'overlap-key', organizationId: 'org-overlap', key: 'stripe.restrictedKey', ...deps.secretCrypto.encrypt('rk_live_overlap_value'), maskedPreview: '••••alue', updatedAt: now,
+      });
+      await database.db.insert(organizationStripeEndpoints).values({
+        organizationId: 'org-overlap', mode: 'live', endpointId: 'we_overlap', ...deps.secretCrypto.encrypt(signingSecret), apiVersion: '2025-09-30.clover', updatedAt: now, updatedByUserId: ownerId,
+      });
+    });
+
+    const fileProduct = async (name: string) => {
+      const created = await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.createProduct.path, { title: `Overlap ${String(overlap)} ${name}`, type: 'digital_download', priceCents: 1000 });
+      const product = envelope(shopCatalogContracts.createProduct.output).parse(await created.json()).data.product.id;
+      const [asset, latest] = ['first', 'second'].map((file) => `overlap-${String(overlap)}-${name}-${file}`);
+      if (asset === undefined || latest === undefined) throw new Error('A file product needs two files');
+      await database.db.insert(productDownloadAssets).values([asset, latest].map((id) => ({
+        id, tenantId: 'acme', productId: product, lineageId: id, fileName: `${id}.pdf`, contentType: 'application/pdf', sizeBytes: 8, storageKey: `acme/${id}`, status: 'ready' as const, createdAt: now,
+      })));
+      return { product, asset };
+    };
+
+    beforeEach(async () => {
+      digital = await fileProduct('bought');
+      companion = await fileProduct('companion');
+      await publish(lower.product);
+    });
+
+    const publish = (productId: string) => holder.query("update products set published = true where tenant_id = 'acme' and id = $1", [productId]);
+    const fileRemoval = (from = digital) => [SHOP_DOWNLOAD_ROUTES.removeProductDownload.path, { productId: from.product, assetId: from.asset }] as const;
+    const draftDeletion = () => [SHOP_CATALOG_ROUTES.deleteProductDraft.path, { productId: digital.product }] as const;
+    const newPrice = () => [SHOP_CATALOG_ROUTES.createProductPrice.path, { productId: lower.product, kind: 'one_time', amountCents: 2000 }] as const;
+
+    const deliverPayment = async (productType: 'physical' | 'digital_download', ...productIds: [string, ...string[]]) => {
+      const checkout = `overlap-${String(overlap)}`;
+      const metadata = { tenantId: 'acme', productId: productIds[0], salesLinkId: `link-${checkout}`, checkoutSnapshotId: `snapshot-${checkout}` };
+      await database.db.insert(checkoutSnapshots).values({
+        id: metadata.checkoutSnapshotId, tenantId: 'acme', salesLinkId: metadata.salesLinkId, currency: 'PLN', createdAt: now, mode: 'live',
+        lines: productIds.map((productId) => ({ productId, name: 'Overlap', productType, grossCents: 1000, netCents: 1000, vatRate: null, vatCents: 0, vatExemptionBasis: null, issuedCount: null })),
+      });
+      const payload = JSON.stringify({
+        id: `evt_${checkout}`, type: 'checkout.session.completed', livemode: true,
+        data: { object: {
+          id: `cs_${checkout}`, object: 'checkout.session', metadata, customer: `cus_${checkout}`, customer_email: `buyer-${checkout}@example.test`,
+          payment_status: 'paid', payment_intent: `pi_${checkout}`, amount_total: 1000 * productIds.length, currency: 'pln',
+        } },
+      });
+      return app.request(`${baseUrl}/api/webhooks/stripe-organization/org-overlap`, {
+        method: 'POST', body: payload, headers: { 'stripe-signature': signStripeFixture(payload, signingSecret) },
+      });
+    };
+
+    const paidOrders = async () =>
+      (await observer.query('select status from orders where tenant_id = $1 and sales_link_id = $2', ['acme', `link-overlap-${String(overlap)}`])).rows;
+
+    const groupStatusOf = async (response: Response) => envelope(changeProposalGroupOutputSchema).parse(await response.json()).data.group.status;
+
+    const paymentPausedBetweenItsGrants = async (granted = digital, ...afterwards: { product: string }[]) => {
+      await holder.query('begin');
+      await holder.query("select id from products where tenant_id = 'acme' and id = $1 for update", [companion.product]);
+      const payment = statusOf(deliverPayment('digital_download', granted.product, companion.product, ...afterwards.map(({ product }) => product)));
+      await untilLockWaiters(observer, 1);
+      return { payment };
+    };
+
+    const pausedApproval = async (approve: () => Response | Promise<Response>, pause: string) => {
+      await holder.query('begin');
+      await holder.query(pause);
+      const approval = statusOf(Promise.resolve(approve()));
+      await untilLockWaiters(observer, 1);
+      return { approval };
+    };
+
+    const publishedProductChanges = [
+      { change: 'a price deactivation', item: () => deactivation(lower) },
+      { change: 'a product change', item: () => retitling(lower) },
+    ];
+
+    it.each(publishedProductChanges)('lets a payment that came first finish before $change of a published product and a new sales link', async ({ item }) => {
+      const { approve } = await proposeGroup([item(), linkOf('grouped', [lower.product])]);
+      const { payment } = await paymentPausedBetweenItsGrants();
+      const approval = statusOf(Promise.resolve(approve()));
+      await untilWaitersPassedTheirDeadlockCheck(2);
+      await holder.query('commit');
+      expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });
+      expect(await paidOrders()).toEqual([{ status: 'paid' }]);
+    }, 30_000);
+
+    it.each(publishedProductChanges)('lets a payment wait for a new sales link and $change of a published product', async ({ item }) => {
+      const { approve } = await proposeGroup([linkOf('grouped', [lower.product]), item()]);
+      const { approval } = await pausedApproval(approve, PAUSE_APPROVAL_AT_ITS_LINK);
+      const payment = statusOf(deliverPayment('digital_download', digital.product));
+      await untilWaitersPassedTheirDeadlockCheck(2);
+      await holder.query('commit');
+      expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });
+      expect(await paidOrders()).toEqual([{ status: 'paid' }]);
+    }, 30_000);
+
+    it.each([
+      { group: 'a file removal and a new sales link', items: () => [fileRemoval(), linkOf('grouped', [lower.product])], published: true, retried: 'applied' },
+      { group: 'a new sales link and a file removal', items: () => [linkOf('grouped', [lower.product]), fileRemoval()], published: true, retried: 'applied' },
+      { group: 'a draft deletion and a new sales link', items: () => [draftDeletion(), linkOf('grouped', [lower.product])], published: false, retried: 'failed' },
+      { group: 'a new sales link and a draft deletion', items: () => [linkOf('grouped', [lower.product]), draftDeletion()], published: false, retried: 'failed' },
+    ])('answers busy for $group while a payment for that product is open', async ({ items, published, retried }) => {
+      if (published) await publish(digital.product);
+      const { approve } = await proposeGroup(items());
+      const { payment } = await paymentPausedBetweenItsGrants();
+      const approval = statusOf(Promise.resolve(approve()));
+      await Promise.race([approval, untilWaitersPassedTheirDeadlockCheck(2)]);
+      await holder.query('commit');
+      expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 503 });
+      expect(await paidOrders()).toEqual([{ status: 'paid' }]);
+      expect(await groupStatusOf(await approve())).toBe(retried);
+    }, 30_000);
+
+    it('answers busy for file removals of two products while a payment that grants them in the other order is open', async () => {
+      const [first, second] = [digital, await fileProduct('other')].sort((left, right) => left.product < right.product ? -1 : 1);
+      if (first === undefined || second === undefined) throw new Error('The group needs two file products');
+      await publish(first.product);
+      await publish(second.product);
+      const { approve } = await proposeGroup([fileRemoval(first), fileRemoval(second)]);
+      const { payment } = await paymentPausedBetweenItsGrants(second, first);
+      const approval = statusOf(Promise.resolve(approve()));
+      await Promise.race([approval, untilWaitersPassedTheirDeadlockCheck(2)]);
+      await holder.query('commit');
+      expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 503 });
+      expect(await paidOrders()).toEqual([{ status: 'paid' }]);
+      expect(await groupStatusOf(await approve())).toBe('applied');
+    }, 30_000);
+
+    it('lets a payment wait for a new sales link and a file removal of the product it pays for', async () => {
+      await publish(digital.product);
+      const { approve } = await proposeGroup([linkOf('grouped', [lower.product]), fileRemoval()]);
+      const { approval } = await pausedApproval(approve, PAUSE_APPROVAL_AT_ITS_LINK);
+      const payment = statusOf(deliverPayment('digital_download', digital.product));
+      await untilWaitersPassedTheirDeadlockCheck(2);
+      await holder.query('commit');
+      expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });
+      expect(await paidOrders()).toEqual([{ status: 'paid' }]);
+    }, 30_000);
+
+    it.each([
+      { approved: 'a group that adds a price to a published product and changes it', propose: () => proposeGroup([newPrice(), retitling(lower)]) },
+      { approved: 'a single new price of a published product', propose: () => proposeAlone(newPrice()) },
+    ])('lets a payment for a stocked product wait for $approved', async ({ propose }) => {
+      expect((await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.enableProductStock.path, { productId: lower.product, onHand: 5, lowStockThreshold: null })).status).toBe(200);
+      const { approve } = await propose();
+      const { approval } = await pausedApproval(approve, PAUSE_APPROVAL_AT_ITS_PRICE);
+      const payment = statusOf(deliverPayment('physical', lower.product));
+      await untilWaitersPassedTheirDeadlockCheck(2);
+      await holder.query('commit');
+      expect({ payment: await payment, approval: await approval }).toEqual({ payment: 200, approval: 200 });
+      expect(await paidOrders()).toEqual([{ status: 'paid' }]);
+    }, 30_000);
+  });
 });

@@ -1094,10 +1094,14 @@ transaction-scoped advisory lock; revision checks reject stale edits. Product
 rows are share-locked in id order, after that advisory lock, during activation to
 validate workspace ownership and publication. A
 [group of change proposals](change-proposals.md#approval-as-one-unit) follows the
-same order: the workspace settings row, the advisory lock, the products in id
-order and their stock rows in id order, before any item runs. A payment holds
-stock rows when it takes the advisory lock, so a group that holds that lock never
-waits for a product or stock row in that step; it answers busy instead. The
+same order before any item runs: the workspace settings row when an item changes
+settings or can move the content version, the advisory lock when an item writes a
+sales link, the products in id order, the stock rows of the changed products in
+id order, and then, exclusively, the products of file changes and draft
+deletions. A payment can hold the shared settings row, stock rows and key-share
+locks on the products it grants when it takes the advisory lock, so a group that
+holds that lock never waits for a product or stock row in that step; it answers
+busy instead. The remaining windows are listed in the same section. The
 content import locks the products it updates in one id-ordered statement. Deletion marks the projection deleted and preserves its events.
 Paid-order creation takes the same workspace lock before insertion; deletion
 refuses a link referenced by a paid, partially refunded or refunded order.

@@ -1842,8 +1842,9 @@ routes and on the owner approve and reject routes alike. Nothing is stored or
 applied, and a proposal being decided stays `pending`. A deadlock that the
 database detects inside the transaction is answered the same way, busy, like a
 lock wait that ran out. So is a product or stock row that another transaction
-holds when a group with a sales-link item locks its products in advance: that
-step does not wait for them ([Approval as one unit](#approval-as-one-unit)).
+holds when a group with a sales-link item, or with file changes or draft
+deletions of several products, locks its products in advance: there the group
+does not wait for them ([Approval as one unit](#approval-as-one-unit)).
 
 A dry run takes the same target locks as an approval, so a submission can
 answer busy too. Submitting a `price.deactivate`, for example, locks the
@@ -2166,34 +2167,96 @@ and before any lesson. The approval, and the dry run of a new item in the same
 way for the items already in the group, then locks in advance, each only when an
 item needs it:
 
-1. the workspace's settings row, for a `settings.update` or
-   `shipx.set-sender` item;
+1. the workspace's settings row, with `FOR NO KEY UPDATE`, for a
+   `settings.update` or `shipx.set-sender` item and for every operation that can
+   move the workspace's content version, which is a column of that row:
+   `product.update`, `product.publish`, `product.unpublish`, `price.create`,
+   `price.deactivate`, `course.create`, `course.update`, `course.archive`,
+   `course.restore`, `lesson.update`, `lesson.update-content`,
+   `lesson.set-duration` and `lesson.set-preview`. The operation alone decides,
+   so the row is taken also when the item turns out not to move the version;
 2. the workspace lock of the sales links, for an item that creates, updates or
    deletes one;
 3. in one statement and in id order, with `FOR NO KEY UPDATE`, every existing
    product that an item changes, whose price an item deactivates or that a
    sales link names;
 4. in id order, with `FOR UPDATE`, the stock rows of the products an item
-   changes.
+   changes;
+5. in id order, with `FOR UPDATE`, the products whose files an item changes and
+   the products whose draft an item deletes, so that no item needs a stronger
+   lock on a product later.
 
-A direct sales-link save takes the lock of step 2 and then shares its products
-in id order, and the content import locks the products it updates in one
-id-ordered statement, so neither waits on a group in a cycle: one of them waits
-and both complete. A payment can share the settings row, then hold stock rows,
-then wait for the sales-link lock, and a file write holds a product while it
-waits for its stock row. A group that has taken the lock of step 2 therefore
-does not wait in steps 3 and 4: when another transaction holds one of those rows
-at that moment, the approval or the submission answers busy at once, with
-nothing applied or stored. A group without a sales-link item waits for them,
-within the bound.
+A single proposal that targets a product or a price takes the settings row
+under the same rule before that product.
+
+**What a payment takes.** The order of these steps follows from the locks of a
+payment, which it keeps until it commits:
+
+1. the settings row, shared, only when the workspace uses the payment account
+   of its organization;
+2. for a one-time order, the stock reservations and then the stock rows of its
+   products;
+3. for each product it grants, in the order of the purchase, a key-share lock
+   on the product, on the member and on the settings row, through the foreign
+   keys of the grant;
+4. the workspace lock of the sales links, when the order came from one;
+5. the coupon row, then the lock of the subscription, when it has them;
+6. key-share locks on the product, the price, the coupon and the member of the
+   order, and the rows it writes after the order.
+
+Beside these it takes workspace-wide advisory locks for the payment mode, the
+settlement and the workspace's stored e-mail events
+([Data atomicity](data-atomicity.md)). They come before step 2, and no operation
+of a proposal takes them. A payment takes no lock on a course, a module or a
+lesson.
+
+**Waiting.** A direct sales-link save takes the lock of step 2 and then shares
+its products in id order, and the content import locks the products it updates in
+one id-ordered statement, so a group and either of them alone do not wait on
+each other in a cycle: one waits for the other. A group that has taken the
+lock of step 2 does not wait in steps 3 to 5, because a payment can hold a stock
+row or a key-share lock on a product while it waits for that lock, and a file
+write holds a product while it waits for its stock row. A group that needs
+several products in step 5 does not wait there even without a sales-link item,
+because a payment can hold those products in another order. In both cases, when
+another transaction holds one of the rows at that moment, the approval or the
+submission answers busy at once, with nothing applied or stored. Any other wait
+in these steps is bounded ([Lock waits](#lock-waits)).
+
+A payment that arrives while a group holds the settings row, the lock of the
+sales links, a stock row or an exclusively locked product waits until the group
+ends and is then recorded.
 
 A product or price that does not exist is skipped here and judged when its item
-runs. The remaining rows (prices, sales links, files) are locked in item order,
-one item after the other, and an item takes its product again, for a draft
-deletion or a file change with the stronger lock the live write takes. Where two
-transactions still wait on each other there, the bounded lock wait or the
-database's deadlock detection ends it. When the approval is the one that ends, it
-answers busy with nothing applied, so the owner retries.
+runs. The remaining rows are locked in item order, one item after the other:
+prices, sales links, staged files and the files of a product. An item locks its
+settings row, product and stock row again without needing a stronger lock than
+the group already has.
+
+**Remaining windows.** These cycles or waits are still possible:
+
+- Three transactions can close a cycle in which no group takes part: a direct
+  sales-link save holds the lock of the sales links and waits for a product, a
+  direct file write holds that product and waits for its exclusive lock, and a
+  payment holds a key-share lock on the product and waits for the lock of the
+  sales links. A single file proposal, or a group with one file change or draft
+  deletion and no sales-link item, can stand in the place of the direct file
+  write.
+- A payment's wait for the lock of the sales links has no time limit of its own.
+  It ends when the holder ends. The proposal transaction bounds each of its lock
+  waits and statements, not its whole duration.
+- Rows that a group locks only when an item runs, such as a course that did not
+  exist when the courses were locked, can still meet another writer in the
+  opposite order. The bounded lock wait or the database's deadlock detection
+  ends such a wait.
+
+The database ends one transaction of a cycle, and which one is not fixed. When
+it is the approval or the submission, the answer is busy, with nothing applied
+or stored, and the caller retries. When it is a payment, its whole transaction is
+rolled back, so it records no order and no grant, the webhook answers `500`, and
+its claim on the event is released, so the payment provider's next delivery
+of the event is processed from the start. The buyer has paid but has no access
+until that delivery.
 
 ### Other decisions
 

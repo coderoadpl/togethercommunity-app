@@ -1142,8 +1142,27 @@ describe('a group holding an item this release cannot apply', () => {
 
     expect(h.transaction.locks[locksBefore]).toEqual({ kind: 'settings', id: null });
     expect(h.transaction.groupProductLocks.slice(productLocksBefore)).toEqual([{
-      salesLinks: true, changedProductIds: ['product-draft', 'product-mug'], linkedProductIds: ['product-live'], priceIds: ['price-mug'],
+      salesLinks: true, changedProductIds: ['product-draft', 'product-mug'], exclusiveProductIds: [], linkedProductIds: ['product-live'], priceIds: ['price-mug'],
       targetLocksBefore: locksBefore + 1,
+    }]);
+  });
+
+  it.each([
+    { change: 'a product change', operation: 'product.update' as const, input: { id: 'product-mug', title: 'Big mug' }, settingsFirst: true, exclusiveProductIds: [] },
+    { change: 'a stock adjustment', operation: 'stock.adjust' as const, input: { productId: 'product-live', delta: 1, reason: 'Count' }, settingsFirst: false, exclusiveProductIds: [] },
+    { change: 'a draft deletion', operation: 'product.delete-draft' as const, input: { productId: 'product-draft' }, settingsFirst: false, exclusiveProductIds: ['product-draft'] },
+  ])('takes for $change the settings row only when the content version may move, and a deleted draft exclusively', async ({ operation, input, settingsFirst, exclusiveProductIds }) => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.add(groupId, operation, input);
+    const locksBefore = h.transaction.locks.length;
+    const productLocksBefore = h.transaction.groupProductLocks.length;
+
+    await h.approve(groupId);
+
+    expect(h.transaction.locks[locksBefore]?.kind === 'settings').toBe(settingsFirst);
+    expect(h.transaction.groupProductLocks.slice(productLocksBefore)).toMatchObject([{
+      exclusiveProductIds, targetLocksBefore: locksBefore + (settingsFirst ? 1 : 0),
     }]);
   });
 

@@ -88,6 +88,13 @@ const recordCreated = (group: GroupItemContext | null, resourceId: string | null
 
 const NOTHING_HELD: LessonPlacementIds = { courseIds: [], moduleIds: [] };
 
+const SETTINGS_ROW = { kind: 'settings', id: null } as const;
+
+const writesSettingsRow = ({ target, mayBumpContentVersion }: PreparedChangeProposalOperation): boolean =>
+  target.kind === 'settings' || mayBumpContentVersion;
+
+const targetsProductOrPrice = ({ target }: PreparedChangeProposalOperation): boolean => target.kind === 'product' || target.kind === 'price';
+
 // A course the group's ordered pass did not find can exist again when its item runs, so in a group this course lock
 // can come after a lesson; only a lock timeout or deadlock there answers busy, a wait that ends in time applies.
 const lockTarget = async (
@@ -102,6 +109,7 @@ const lockTarget = async (
   const held = operation.placementHeld === null || lessonId === null
     ? NOTHING_HELD
     : groupHeld ?? await targets.lockLessonPlacement(tenantId, await scope.repositories.structure.lessonPlacement(tenantId, lessonId));
+  if (groupHeld === null && targetsProductOrPrice(operation) && writesSettingsRow(operation)) await targets.lock(tenantId, SETTINGS_ROW);
   return { found: await targets.lock(tenantId, operation.target, operation.lockPurpose), held };
 };
 
@@ -129,15 +137,16 @@ const lockGroupProducts = async (
   scope: ChangeProposalTransactionScope,
 ): Promise<void> => {
   const { targets } = scope.repositories;
-  const targetIds = (kind: 'product' | 'price') =>
-    liveIdsInOrder(operations.flatMap(({ target }) => target.kind === kind ? [target.id] : []));
+  const targetIds = (kind: 'product' | 'price', among = operations) =>
+    liveIdsInOrder(among.flatMap(({ target }) => target.kind === kind ? [target.id] : []));
   const products = {
     salesLinks: operations.some(({ target }) => target.kind === 'sales-link'),
     changedProductIds: targetIds('product'),
+    exclusiveProductIds: targetIds('product', operations.filter(({ lockPurpose }) => lockPurpose !== 'change')),
     linkedProductIds: liveIdsInOrder(operations.flatMap(({ namedProductIds }) => namedProductIds)),
     priceIds: targetIds('price'),
   };
-  if (operations.some(({ target }) => target.kind === 'settings')) await targets.lock(tenantId, { kind: 'settings', id: null });
+  if (operations.some(writesSettingsRow)) await targets.lock(tenantId, SETTINGS_ROW);
   const namesProducts = [products.changedProductIds, products.linkedProductIds, products.priceIds].some((ids) => ids.length > 0);
   if (products.salesLinks || namesProducts) await targets.lockGroupProducts(tenantId, products);
 };
@@ -168,8 +177,7 @@ const renameTargetsOf = (items: readonly LockedGroupItem[], kind: 'lesson' | 'mo
 // groups that change the same rows take them in one order. The courses and modules that place a lesson whose preview
 // flag changes join those sets as they stood when this step read them. `held` names only the rows these ordered passes
 // returned, so no placement decision rests on a row they did not lock; an item turning the preview flag on whose
-// placement names a row outside `held` is refused as busy instead of locking that row out of order. The settings row,
-// the sales-link lock, the products and their stock rows come last; an item whose row is missing there is judged when it runs.
+// placement names a row outside `held` is refused as busy instead of locking that row out of order.
 export const lockGroupRows = async <T extends LockedGroupItem>(
   tenantId: string,
   items: readonly T[],

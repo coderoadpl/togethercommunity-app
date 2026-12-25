@@ -1,5 +1,6 @@
 import {
   graceExpiresAt,
+  isEarlierMoment,
   nextPeriodEnd,
   type GrantSource,
   type CouponRecurringDuration,
@@ -298,7 +299,7 @@ export const syncGrantToSubscription = async (
   const grantsLifetimeAccess = expiresAt === null;
   if (grantsLifetimeAccess) return null;
   const now = deps.clock.nowIso();
-  const alreadyExpired = expiresAt < now;
+  const alreadyExpired = isEarlierMoment(expiresAt, now);
   if (alreadyExpired) return null;
   const computedExpiry =
     subscription.status === 'canceled'
@@ -307,11 +308,12 @@ export const syncGrantToSubscription = async (
         ? subscription.currentPeriodEnd
         : graceExpiresAt(subscription.currentPeriodEnd);
   const cancellation = subscription.status === 'canceled' || subscription.cancelAtPeriodEnd;
-  const appliedExpiry = cancellation || computedExpiry > expiresAt ? computedExpiry : expiresAt;
-  await deps.grants.setGrantWindow(tenantId, grant.id, {
+  const appliedExpiry = cancellation || isEarlierMoment(expiresAt, computedExpiry) ? computedExpiry : expiresAt;
+  const written = await deps.grants.setGrantWindow(tenantId, grant.id, {
     startsAt: grant.startsAt,
     expiresAt: appliedExpiry,
     occurredAt: now,
+    expected: grant,
   });
-  return appliedExpiry;
+  return written === 'changed' ? syncGrantToSubscription(tenantId, subscription, paidThrough, deps) : appliedExpiry;
 };

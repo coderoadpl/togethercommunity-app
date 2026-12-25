@@ -56,7 +56,9 @@ transaction's level.
   [Product drafts](products.md); stored-object cleanup follows commit.
 - Privacy and identity: `MemberErasurePort.pseudonymize` commits member
   pseudonymization, buyer conversation scrubbing and attachment-row deletion
-  as one unit. Private attachment object deletion is attempted after commit.
+  as one unit. Private attachment object deletion is attempted after commit, as
+  is the provider cancellation of a subscription recorded after the removal
+  listed the member's subscriptions.
   `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together.
@@ -1016,13 +1018,116 @@ payment transaction, recording an order of a subscription
 after the `sales-links:` workspace lock of an order from a sales link and the
 coupon row lock of a coupon order. The order is therefore settlement lock,
 tenant lock, sales-link lock, coupon row, subscription lock, each taken only
-when it applies. Only `PaymentTransactionPort.run` takes the
-settlement lock, and no transaction takes it after the tenant lock. At runtime,
+when it applies. `SubscriptionAdoptionTransaction.run` also takes the settlement
+lock, before its own workspace, subscription and customer locks, and never takes
+the tenant lock. Nothing else takes the settlement lock, and no transaction takes
+it after the tenant lock. At runtime,
 only orders recorded by Stripe invoice and checkout events carry a subscription ID, and
-those events run in the payment transaction, so every holder of a subscription
-lock already holds the settlement and tenant locks of that workspace. Orders
-recorded elsewhere, such as test checkouts, simulated purchases and
-enrollments, carry no subscription ID and take no subscription lock.
+those events run in the payment transaction, so every holder of a
+`subscription-orders:` lock already holds the settlement and tenant locks of that
+workspace. Orders recorded elsewhere, such as test checkouts, simulated purchases
+and enrollments, carry no subscription ID and take no `subscription-orders:` lock.
+
+Adoption calls Stripe before that transaction, so no lock is held during the
+call. It reads the stored subscription before the call and again under the locks.
+Under the locks the checks of the owning workspace, the member and the product
+come first, so an adoption for an erased member, for example, is refused without
+another call. If they pass and the stored status, period end, cancellation flag or
+update time differs, or the subscription was stored in between, the transaction
+ends without writing and the adoption starts again with a new call. If that
+happens after the third call too, it stops with a `conflict` and nothing saved.
+The other checks come after that comparison. One of them refuses a subscription
+stored for another member, product or price, so an adoption that finds such a
+subscription stored during its call asks Stripe again before it is refused.
+
+When the stored subscription is unchanged and the adoption is not refused,
+Stripe's `active` or `past_due` state replaces the stored one, even with an
+earlier period end. Any other Stripe state leaves the stored status, period end
+and cancellation flag as they are.
+
+When an adoption writes the subscription row, the update time is the server time
+at which Stripe's answer arrived, or the stored update time if that is later. A
+webhook ignores a `customer.subscription.updated` event created before the stored
+update time. Because the adoption takes the time of the answer and not the time of
+the write, its own wait for the locks does not make a webhook ignore the event of a
+change made during that wait. The event can still be ignored for the reasons listed
+below.
+
+Every such write also adds its own `subscription-change` entry to the member
+history. An adoption that updates a stored row passes a new change ID that becomes
+part of the entry ID, so the entry is added even when the stored update time is
+kept and only the cancellation flag changes. A first adoption passes none; its
+entry ID is unique because the row ID is new. Other writers pass none either, so
+for them a repeated write to a stored row with the same update time, status and
+period end still adds no second entry.
+
+Known windows that remain:
+
+- Event times are whole seconds and come from Stripe's clock. The event of a
+  change made after Stripe read the state, but before its answer arrived or later
+  in the same second, can be ignored. A difference between the two clocks moves
+  this boundary either way: it can widen the window, or let an event older than
+  the answer be applied. A later event can correct the row; a repeated adoption
+  copies the current state while Stripe reports `active` or `past_due`.
+- Subscription and invoice events for a subscription that is not stored yet are
+  ignored and not replayed after the first adoption saves it. A deletion handled
+  between Stripe's answer and that save leaves the subscription stored as
+  `active` or `past_due`, and repeating the adoption does not correct it, because
+  Stripe then reports a state the adoption does not copy.
+- Other handlers do not always store the time of the change they handle, so with or
+  without an adoption the event of a change that arrives late can be ignored, or
+  applied after something newer:
+  - A subscription event stores its own time only when that is later than the stored
+    update time. Otherwise it stores the server time of the write, for example for
+    a second `customer.subscription.updated` event with the same time as the first.
+    The event of a change made between those two times is then ignored when it
+    arrives later. No invoice or clock difference is needed.
+  - A paid invoice that renews the subscription, a failed invoice that marks it
+    `past_due`, and a paid invoice that makes it `active` again after its last
+    failed invoice store the server time of the write. The event of a change made
+    before that write is ignored when it arrives after it.
+  - A paid invoice that does neither, for example for a proration, leaves the update
+    time as it is. The event of a change made before that invoice is therefore still
+    applied when it arrives after it, unless the stored update time is later than
+    the event for another reason.
+
+  A later event can correct the row; a repeated adoption copies the current state
+  while Stripe reports `active` or `past_due`.
+
+Purchases, paid renewals and manual grants write an access window through
+`createOrRenewGrant` in `core/server/usecases/grant-window.ts`. When two of them
+create the first grant of a member and product at the same time, one insert wins
+and the other call then finds that grant. It leaves the grant as it is when the
+grant has no end date or ends no earlier than the window the call would write;
+otherwise it writes its own window. A paid renewal that loses its insert to a
+lifetime grant therefore leaves it lifetime.
+
+The write compares the grant's member, start and end with the decision's read
+under the row lock. If another call changed one of them in between, the call that
+lost its insert reads the grant again and applies the same rule. A shorter grant
+that a third call makes lifetime before that write therefore stays lifetime.
+
+A grant that the call finds on its first read, before any insert, is treated
+differently: the call writes its own end date, even over lifetime access or a
+later end. A paid renewal therefore still puts an end date on a lifetime grant
+committed before the renewal read it, and on a stored grant that was changed to
+lifetime while the renewal waited for its row.
+
+Known grant windows that remain:
+
+- If a call loses its insert and the grant that won is then revoked or shortened
+  to end before the window the call would write, the call's window replaces that
+  revocation or shortening. This holds for a change committed before the read the
+  call decides on, or between that read and the call's write. The same call
+  handled after the change replaces it too. Before this rule the change stayed. A
+  shortened grant that still ends no earlier than the call's window is kept, and a
+  change made after the call decided to keep the grant stays.
+- A staff grant that loses its insert to a longer grant gets a success answer
+  while the longer grant stays, and the answer does not show the kept end date;
+  the answer had no end date before this rule either.
+- When an insert stores nothing and no grant is found afterwards, for example
+  because a live grant blocks a test-mode insert, `createOrRenewGrant` returns the
+  ID of a grant that was never stored, as it did before this rule.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

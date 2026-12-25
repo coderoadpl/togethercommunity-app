@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { normalizeEmail } from './email.js';
 import { consentDefinitionVersionSchema } from './marketing-email.js';
 import { marketingTagsSchema } from './marketing-contact.js';
+import { storableText } from './storable-text.js';
 
 export const marketingSignupFormSlugSchema = z.string().trim().min(1).max(80).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
@@ -10,20 +11,20 @@ const httpsUrlSchema = z.string().url().max(2000).refine((value) => {
   if (!URL.canParse(value)) return false;
   const url = new URL(value);
   return url.protocol === 'https:' && url.username === '' && url.password === '';
-}, 'A HTTPS URL without credentials is required');
+}, 'A HTTPS URL without credentials is required').refine(storableText);
 const allowedOriginSchema = httpsUrlSchema.refine((value) => URL.canParse(value) && new URL(value).origin === value && !new URL(value).hostname.includes('*'), 'An exact HTTPS origin is required');
 
 const marketingSignupFormSuccessTextSchema = z.object({
-  pl: z.string().trim().min(1).max(500),
-  en: z.string().trim().min(1).max(500),
+  pl: z.string().trim().min(1).max(500).refine(storableText),
+  en: z.string().trim().min(1).max(500).refine(storableText),
 }).strict();
 
 export const marketingSignupFormSchema = z.object({
   id: z.string().min(1),
   tenantId: z.string().min(1),
   slug: marketingSignupFormSlugSchema,
-  name: z.string().trim().min(1).max(200),
-  consentDefinitionId: z.string().min(1),
+  name: z.string().trim().min(1).max(200).refine(storableText),
+  consentDefinitionId: z.string().min(1).refine(storableText),
   consentVersion: consentDefinitionVersionSchema,
   listId: z.string().min(1).nullable(),
   tags: marketingTagsSchema,
@@ -53,8 +54,8 @@ export const marketingSignupFormInputSchema = marketingSignupFormSchema.pick({
   status: true,
 }).extend({
   status: z.enum(['active', 'archived']).default('active'),
-  listId: z.string().min(1).nullable().default(null),
-  tags: marketingTagsSchema.default([]),
+  listId: z.string().min(1).refine(storableText).nullable().default(null),
+  tags: marketingTagsSchema.refine((tags) => tags.every(storableText)).default([]),
   collectName: z.boolean().default(false),
   redirectUrl: httpsUrlSchema.nullable().default(null),
   allowedOrigins: z.array(allowedOriginSchema).max(20).default([]),

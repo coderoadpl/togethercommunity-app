@@ -129,6 +129,11 @@ describe('independent OSS hygiene workflow', () => {
       }
     }
     const deterministic = workflow.jobs['oss-hygiene-deterministic'];
+    expect(deterministic?.steps.find((entry) => entry.id === 'scan')?.run).toBe([
+      `jq '{title: (.pull_request.title // ""), body: (.pull_request.body // "")}' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/oss-hygiene-pr.json"`,
+      'bun app/scripts/oss-hygiene.ts --diff "$SCAN_BASE" "$HEAD_SHA" --pr-file "$RUNNER_TEMP/oss-hygiene-pr.json"',
+      '',
+    ].join('\n'));
     expect(deterministic?.steps.at(-1)?.env?.COMPLETED).toBe('${{ steps.scan.outputs.completed }}');
     const completion = deterministic?.steps.at(-1)?.run ?? '';
     expect(runShell(completion, { COMPLETED: '', FINDINGS: '0', LINES: '1' }).status).not.toBe(0);
@@ -153,7 +158,8 @@ describe('independent OSS hygiene workflow', () => {
   it('partitions through a bounded matrix and gates on every successful positive part verdict', () => {
     const parts = workflow.jobs['oss-hygiene-parts'];
     expect(parts?.strategy).toEqual({ 'fail-fast': false, 'max-parallel': 2, matrix: '${{ fromJSON(needs.oss-hygiene-plan.outputs.matrix) }}' });
-    expect(parts?.steps.at(-1)?.run).toContain('test "$VERDICT" = pass');
+    expect(parts?.steps.find((entry) => entry.id === 'part-gate')?.run).toBe('bun app/scripts/oss-hygiene-review.ts gate');
+    expect(parts?.steps.at(-1)?.run).toBe('test "$PREPARED" = true && test "$VERDICT" = pass');
     const gate = workflow.jobs['oss-hygiene-ai']?.steps[0]?.run ?? '';
     const env = { PLAN_RESULT: 'success', PLANNED: 'true', MODE: 'evaluate', COUNT: '5', PARTS_RESULT: 'success', EVENT_NAME: 'pull_request_target' };
     expect(runShell(gate, env).status).toBe(0);
@@ -206,6 +212,7 @@ describe('independent OSS hygiene workflow', () => {
       const classifier = ai?.steps.find((entry) => entry.id === `classify${String(slot)}`);
       expect(classifier?.env?.EXECUTION_FILE).toBe(`\${{ steps.try${String(slot)}.outputs.execution_file }}`);
       expect(classifier?.env?.RAW).toBeUndefined();
+      expect(classifier?.run).toBe('bun app/scripts/oss-hygiene-review.ts classify');
       for (let prior = 1; prior < slot; prior += 1) {
         expect(attempt?.if).toContain(`steps.classify${String(prior)}.outputs.outcome != 'pass'`);
         expect(attempt?.if).toContain(`steps.classify${String(prior)}.outputs.outcome != 'block'`);

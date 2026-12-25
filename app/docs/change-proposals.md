@@ -1828,11 +1828,13 @@ each staged file is held by at most one pending, unexpired proposal
 
 ## Lock waits
 
-Dry runs and inserts of one workspace queue on a workspace lock. Every lock
-wait after it, for the whole proposal transaction of a dry run or an approval,
-is bounded too: the transaction keeps a 5-second `lock_timeout` for the
-proposal row, the target rows, the rows the live use-case locks and the
-workspace lock of the sales links. The same 5-second bound covers every
+Dry runs and inserts of one workspace queue on a workspace lock, for at most
+5 seconds. Every lock wait after it, for the whole proposal transaction of a dry
+run or an approval, is bounded too: the transaction keeps a 5-second
+`lock_timeout` for the proposal row, the target rows, the rows the live use-case
+locks and the workspace lock of the sales links. In a dry run the 2-second bound
+on each statement (**Statement time** below) ends such a wait first, so it lasts
+at most 2 seconds there and 5 seconds in an approval. The 5-second bound covers every
 statement of the shorter proposal writes that run on their own: storing a
 proposal or a group item (after the workspace lock), a reject, a withdrawal,
 recording an expiry and deleting an empty group. A wait that runs out aborts
@@ -1841,10 +1843,12 @@ unavailable` with `retry-after: 5`, on the keyed write, withdraw and group
 routes and on the owner approve and reject routes alike. Nothing is stored or
 applied, and a proposal being decided stays `pending`. A deadlock that the
 database detects inside the transaction is answered the same way, busy, like a
-lock wait that ran out. So is a product or stock row that another transaction
-holds when a group with a sales-link item, or with file changes or draft
-deletions of several products, locks its products in advance: there the group
-does not wait for them ([Approval as one unit](#approval-as-one-unit)).
+lock wait that ran out. So is a row that another transaction holds when a group
+locks its products in advance without waiting: any of their product and stock
+rows for a group with a sales-link item, and only the exclusive lock on the
+products for a group with file changes or draft deletions of several products.
+Without a sales-link item the group waits for the stock rows within the bounds
+above ([Approval as one unit](#approval-as-one-unit)).
 
 A dry run takes the same target locks as an approval, so a submission can
 answer busy too. Submitting a `price.deactivate`, for example, locks the
@@ -1854,7 +1858,7 @@ keeps that product locked past the bound.
 A content import that creates or updates a course, module or lesson holds the
 lock that dry runs and approvals of the workspace queue on, in shared mode, for
 the transaction of that one record. It therefore waits for an open dry run or
-approval, and a dry run or an approval waits for it within the same bound.
+approval, and a dry run or an approval waits for it for at most 5 seconds.
 
 The owner notification that follows a stored proposal has its own, shorter
 bound (500 ms for each lock wait and statement, and 500 ms in all for the
@@ -2169,8 +2173,8 @@ in id order. The courses and modules that place the lesson of a
 `lesson.set-preview` item, read without a lock before the course locks, join
 the courses and the renamed modules, so they are locked with them in id order
 and before any lesson. The approval, and the dry run of a new item in the same
-way for the items already in the group, then locks in advance, each only when an
-item needs it:
+way for the items already in the group and the new item, also when it is the
+first, then locks in advance, each only when an item needs it:
 
 1. the workspace's settings row, with `FOR NO KEY UPDATE`, for a
    `settings.update` or `shipx.set-sender` item and for every operation that can
@@ -2204,8 +2208,10 @@ payment, which it keeps until it commits:
 3. for each product that the buyer gets a new grant for, in the order of the
    purchase, a key-share lock on the product, on the member and on the settings
    row, through the foreign keys of the grant. A grant that already exists is
-   updated in place and takes none of these, and a physical product gets no
-   grant;
+   updated in place without a lock on the product. When its window changes, the
+   member event written with it takes a key-share lock on the member and on the
+   settings row; when the window stays the same, it takes none of these. A
+   physical product gets no grant;
 4. the workspace lock of the sales links, when the order came from one;
 5. the coupon row, then the lock of the subscription, when it has them;
 6. key-share locks on the product, the price, the coupon and the member of the
@@ -2227,7 +2233,9 @@ lesson.
 **Waiting.** A direct sales-link save takes the lock of step 2 and then shares
 its products in id order, and the operator script `scripts/import.ts` locks the
 products it updates in one id-ordered statement, so a group and either of them
-alone do not wait on each other in a cycle: one waits for the other. A group that has taken the
+alone do not wait on each other in a cycle over these products: one waits for the
+other. The script's progress step can still close a cycle over courses (see the
+remaining windows). A group that has taken the
 lock of step 2 does not wait in steps 3 to 5, because a payment can hold a stock
 row or a key-share lock on a product while it waits for that lock, and a file
 write holds a product while it waits for its stock row. A group that needs
@@ -2235,7 +2243,9 @@ several products in step 5 does not wait there even without a sales-link item,
 because a payment can hold those products in another order. In both cases, when
 another transaction holds one of the rows at that moment, the approval or the
 submission answers busy at once, with nothing applied or stored. Any other wait
-in these steps is bounded ([Lock waits](#lock-waits)).
+in these steps, such as the wait for the stock rows of several draft deletions
+without a sales-link item, is bounded: at most 5 seconds in an approval and
+2 seconds in a dry run ([Lock waits](#lock-waits)).
 
 A payment that arrives while a group holds the settings row, the lock of the
 sales links, a stock row or an exclusively locked product waits until the group
@@ -2274,6 +2284,14 @@ the group already has.
 - A payment's wait for the lock of the sales links has no time limit of its own.
   It ends when the holder ends. The proposal transaction bounds each of its lock
   waits and statements, not its whole duration.
+- Two transactions can close a cycle over courses. The progress step of
+  `scripts/import.ts` does not take the workspace lock of the proposals, and its
+  new progress rows take key-share locks on their courses in the order of the
+  import data, while a group, or a single proposal that names several courses,
+  locks its courses exclusively in id order. Measured with an access list of two
+  courses, as a group and as a single proposal: the approval answered `503` and
+  the import finished. When the database ends the import instead, its progress
+  step is rolled back and the script fails.
 - Rows that a group locks only when an item runs, such as a course that did not
   exist when the courses were locked, can still meet another writer in the
   opposite order. The bounded lock wait or the database's deadlock detection

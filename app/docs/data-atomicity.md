@@ -955,12 +955,13 @@ Publishing a product (`ProductPublicationRepository.publish`) is one
 transaction at an explicit `READ COMMITTED`. It locks the product with
 `FOR NO KEY UPDATE`, then its active prices and then the unarchived
 product-only spaces that name it, both ordered by id with `FOR SHARE`, reads
-its ready files, and decides from those rows whether the product has a delivery
-mechanism and the price it needs. A refusal writes nothing. These changes meet
-the same locks, so a publication that finds one of them uncommitted waits for it,
-inside an approval within the bounds of [Lock waits](change-proposals.md#lock-waits),
-and decides on its result, and one that starts while a publication is open waits
-for that publication:
+its ready files without a lock, and decides from those rows whether the product
+has a delivery mechanism and the price it needs. A refusal writes nothing. These
+changes meet the same locks, so a publication that finds one of them uncommitted
+waits for it, inside an approval within the bounds of
+[Lock waits](change-proposals.md#lock-waits), and, when its transaction runs at
+`READ COMMITTED`, decides on its result. One that starts while a publication is
+open waits for that publication:
 
 - on the product row: an access list save, and the deletion of a file by staff
   or by a key;
@@ -985,6 +986,13 @@ These windows stay open:
 - each of those changes is accepted once the publication has committed, and an
   import can replace the access list of a published product, so a published
   product can end up without an active price or a delivery mechanism;
+- in one proposal group, an item that runs after the publication can deactivate
+  the product's last active price. The group is applied and answers `200`, and
+  the product is published without an active price;
+- when an approval runs inside an outer `REPEATABLE READ` transaction, the
+  publication reads the ready files from that transaction's snapshot, so a file
+  deleted after the snapshot still counts. No production caller runs an approval
+  inside another transaction;
 - a price or space added or activated in another transaction that is still open
   is not waited for, so a publication that needs it is refused;
 - the check counts access list entries and does not lock or read the courses

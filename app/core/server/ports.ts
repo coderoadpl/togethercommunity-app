@@ -4381,10 +4381,6 @@ export interface ChangeProposalTargetLocks {
    * can refuse a decision that rests on a row it did not lock.
    */
   lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
-  /**
-   * Fails the transaction as busy instead of waiting: for any product or stock row with `salesLinks` set, for an
-   * exclusive product when there are several.
-   */
   lockGroupProducts(tenantId: string, products: ChangeProposalGroupProducts): Promise<void>;
 }
 

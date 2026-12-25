@@ -242,6 +242,9 @@ checkout do not use this answer.
   as at the click. The script compares these two moments only, so a quantity the buyer
   changed and set back in between does not stop it. When the two differ, the page stays
   open, and no new notice appears unless the script lowered the field.
+- "Buy now" also does not continue when another variant started to load after the click,
+  because the buyer chose it or stepped through the browser history, whichever answer
+  arrives first. The next click buys the variant shown then.
 - A click on "Buy now" while the read of an earlier click is still running is not
   taken, also when the buyer changed the quantity between the two clicks. The buyer goes
   on with the next click after that read has ended; it reads the offer again and
@@ -260,7 +263,8 @@ checkout do not use this answer.
   page with a form takes only a copy that has every control the read calls for.
 - A shared cache can hand back an older copy for up to 30 seconds after the stock
   changed. When the script does not use the copy, or cannot load it, the product section
-  is not replaced, but the corrections from the offer that was read stay in place. The
+  is not replaced, but the corrections from the offer that was read stay in place. A page
+  without a form then shows the current price and stock label and still no "Buy now". The
   script tries again at the next read that finds a control missing. When it uses the copy,
   it corrects the copy with the same offer, as described above; everything else in the
   section, for example the description, is what the copy says. While a form has no

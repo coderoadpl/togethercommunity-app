@@ -1648,6 +1648,7 @@ describe('buyer physical order fulfilment', () => {
 });
 
 const marketingDeps = (): MarketingAppDeps => {
+ const confirmations = new InMemoryConsentConfirmationTokenRepository();
  const base: Omit<MarketingAppDeps, 'delivery' | 'marketingOutbox' | 'snsInbox'> = {
   emailTransport: workspaceEmailTransport({ settings: { findByTenant: (tenantId) => base.sesSettings.findByTenant(tenantId) }, credentials: { resolve: (tenantId) => base.marketingCredentials.resolve(tenantId) } }),
   confirmationTransaction: { run: async (_, operation) => operation({ ...marketingContactDeps(), forms: new InMemoryMarketingSignupFormRepository(), confirmations: base.confirmations, consents: base.marketingConsents, outbox: new InMemoryEmailOutboxRepository() }) },
@@ -1661,8 +1662,8 @@ const marketingDeps = (): MarketingAppDeps => {
     listForMember: async () => [],
   },
   definitions: new InMemoryConsentDefinitionRepository(),
-  marketingConsents: new InMemoryMarketingConsentRepository(),
-  confirmations: new InMemoryConsentConfirmationTokenRepository(),
+  marketingConsents: new InMemoryMarketingConsentRepository(confirmations),
+  confirmations,
   campaigns: new InMemoryCampaignRepository(),
   layouts: new InMemoryEmailLayoutRepository(),
   campaignSends: new InMemoryCampaignSendRepository(),

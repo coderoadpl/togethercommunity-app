@@ -2900,7 +2900,7 @@ export interface TermsConsentRepository {
 }
 
 export interface MarketingConsentRepository {
-  record(tenantId: string, consent: MarketingConsent): Promise<void>;
+  record(tenantId: string, consent: MarketingConsent, confirmation?: ConsentConfirmationToken): Promise<void>;
   listByEmail(tenantId: string, email: string, definitionId?: string): Promise<MarketingConsent[]>;
   latestByEmail(tenantId: string, email: string, definitionId: string): Promise<MarketingConsent | null>;
   findById(tenantId: string, consentId: string): Promise<MarketingConsent | null>;

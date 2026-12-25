@@ -253,8 +253,8 @@ export const createLegacyCheckoutHarness = (options: {
       if (processed.get(eventId)?.workerId === workerId) processed.delete(eventId);
     },
   };
-  const marketingConsents = new InMemoryMarketingConsentRepository();
   const confirmations = new InMemoryConsentConfirmationTokenRepository();
+  const marketingConsents = new InMemoryMarketingConsentRepository(confirmations);
   const enrollmentTransaction: StripeWebhookDeps['enrollmentTransaction'] = {
     run: async (operation) => operation({ members: memberRepository, grants: grantRepository, emailOutbox }),
   };

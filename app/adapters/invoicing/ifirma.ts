@@ -19,7 +19,7 @@ import type { InvoicingPort } from '#core/server/index.js';
 const IFIRMA_BASE_URL = 'https://www.ifirma.pl/iapi';
 const IFIRMA_KEY_NAME = 'faktura';
 
-// https://api.ifirma.pl/faq/ describes code 100 only as a "problem techniczny", so it does not settle whether a document exists.
+// https://api.ifirma.pl/faq/ describes code 100 only as a "technical problem", so it does not settle whether a document exists.
 const DOCUMENTED_REFUSAL_CODES = new Set([101, 102, 200, 201, 202, 400, 401, 402, 403, 499, 500]);
 
 const providerResponseSchema = z.object({
@@ -289,7 +289,7 @@ export const createIfirmaInvoicing = (
           fetcher,
           `${IFIRMA_BASE_URL}/fakturakraj.json`,
           input.config,
-          { method: 'POST' },
+          { method: 'POST', redirect: 'manual' },
           payload,
         );
         const createPayload: unknown = await createResponse.json().catch(() => null);

@@ -13,8 +13,8 @@ Stripe subscriptions with provider identifiers are sent for cancellation at Stri
 immediately before pseudonymization. For one recorded after that listing, which
 pseudonymization then marks canceled, the cancellation is attempted right after
 pseudonymization commits. If the process stops between that commit and the call,
-the subscription stays active at Stripe until it is canceled there or member
-removal is run again.
+the removal leaves the subscription uncanceled at Stripe; running member removal
+again attempts the cancellation again.
 Simulated subscriptions and rows without provider identifiers are skipped.
 
 Provider cancellation failure does not block erasure. The response reports the

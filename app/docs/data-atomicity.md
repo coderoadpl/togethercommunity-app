@@ -795,11 +795,12 @@ Under the locks the ownership, member and product checks come first, so an
 adoption for an erased member, for example, is refused without another call. If
 they pass and the stored status, period end, cancellation flag or update time
 differs, or the subscription was stored in between, the transaction ends without
-writing and the adoption starts again with a new call. After three calls it stops
-with a `conflict` and nothing saved. When the stored subscription is unchanged,
-Stripe's `active` or `past_due` state replaces the stored one, even with an
-earlier period end. Any other Stripe state leaves the stored status, period end
-and cancellation flag as they are.
+writing and the adoption starts again with a new call. If that happens after the
+third call too, it stops with a `conflict` and nothing saved. When the stored
+subscription is unchanged and the adoption is not refused, Stripe's `active` or
+`past_due` state replaces the stored one, even with an earlier period end. Any
+other Stripe state leaves the stored status, period end and cancellation flag as
+they are.
 
 When an adoption writes the subscription row, the update time is the server time
 at which Stripe's answer arrived, or the stored update time if that is later. A
@@ -809,10 +810,12 @@ the event of a change made while the adoption waited for its locks apply when it
 arrives after the commit, apart from the windows that remain (listed below).
 
 Every such write also adds its own `subscription-change` entry to the member
-history, even when the stored update time is kept and only the cancellation flag
-changes: the adoption passes a new change ID that becomes part of the entry ID.
-Other writers pass none, so for them a repeated write with the same update time,
-status and period end still adds no second entry.
+history. An adoption that updates a stored row passes a new change ID that becomes
+part of the entry ID, so the entry is added even when the stored update time is
+kept and only the cancellation flag changes. A first adoption passes none; its
+entry ID is unique because the row ID is new. Other writers pass none either, so
+for them a repeated write to a stored row with the same update time, status and
+period end still adds no second entry.
 
 The windows that remain:
 

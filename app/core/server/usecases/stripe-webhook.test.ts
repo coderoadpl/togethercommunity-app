@@ -10,6 +10,7 @@ import {
   checkoutShippingFromStripe,
   err,
   internal,
+  isSameMoment,
   newOrderStaffRefund,
   ok,
   refundCoverage,
@@ -436,13 +437,18 @@ const harness = (
           (grant) => grant.tenantId === tenantId && grant.memberId === memberId && grant.productId === productId && grant.mode === mode,
         ) ?? null,
       createGrant: async (tenantId, grant) => {
+        const taken = Array.from(grants.values()).some((stored) => stored.tenantId === tenantId
+          && stored.memberId === grant.memberId && stored.productId === grant.productId && stored.mode === grant.mode);
+        if (taken) return false;
         grants.set(`${tenantId}:${grant.id}`, grant);
         return true;
       },
-      setGrantWindow: async (tenantId, grantId, window) => {
+      setGrantWindow: async (tenantId, grantId, { startsAt, expiresAt, expected }) => {
         const existing = grants.get(`${tenantId}:${grantId}`);
         if (!existing) return null;
-        const updated = { ...existing, ...window };
+        if (expected !== undefined && (existing.memberId !== expected.memberId
+          || !isSameMoment(existing.startsAt, expected.startsAt) || !isSameMoment(existing.expiresAt, expected.expiresAt))) return 'changed';
+        const updated = { ...existing, startsAt, expiresAt };
         grants.set(`${tenantId}:${grantId}`, updated);
         return updated;
       },
@@ -2205,6 +2211,28 @@ describe('fulfillStripeWebhook', () => {
       billing,
       invoiceRequested: true,
     });
+  });
+
+  it.each([
+    { given: 'lifetime access', staffExpiry: null, kept: null },
+    { given: 'access that ends later', staffExpiry: '1999-01-01T00:00:00.000Z', kept: '1999-01-01T00:00:00.000Z' },
+    { given: 'access that ends sooner', staffExpiry: '1998-08-20T00:00:00.000Z', kept: '1998-09-17T10:00:00.000Z' },
+  ])('keeps the longer access when staff first gave $given while a renewal was creating its grant', async ({ staffExpiry, kept }) => {
+    const h = await subscribedHarness();
+    const [stored] = h.grants.values();
+    if (stored === undefined) throw new Error('checkout did not create a grant');
+    h.grants.clear();
+    const { createGrant } = h.deps.grants;
+    vi.spyOn(h.deps.grants, 'createGrant').mockImplementationOnce(async (tenantId, grant) => {
+      await createGrant(tenantId, { ...stored, id: 'grant-staff', source: 'manual', expiresAt: staffExpiry });
+      return createGrant(tenantId, grant);
+    });
+
+    expect(await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-overlap', type: 'invoice.paid', invoiceId: 'in-overlap', subscriptionId: 'sub-1', periodEnd: '1998-09-14T10:00:00.000Z',
+    }), h.deps)).toEqual({ ok: true, value: { processed: true } });
+
+    expect(Array.from(h.grants.values())).toEqual([expect.objectContaining({ id: 'grant-staff', expiresAt: kept })]);
   });
 
   it('leaves a renewal unknown if its initial order has no invoice choice', async () => {
@@ -4026,6 +4054,7 @@ it('renews and cancels an adopted subscription without Together checkout metadat
   h.members.set(`${member.tenantId}:${member.id}`, member);
   const adopted = await m2mAdoptStripeSubscription(tenantA.id, { subscriptionId: 'sub_existing', email: member.email, productId: price.productId }, {
     clock: h.deps.clock, ids: h.deps.ids, stripeWebhookOwnership: h.deps.stripeWebhookOwnership, paymentSource: workspaceOnlyPaymentSource,
+    subscriptions: h.deps.subscriptions,
     payment: { retrieveStripeSubscription: async () => ok({ id: 'sub_existing', status: 'active',
       customerId: 'cus_existing', customerEmail: member.email, metadataTenantId: null, currentPeriodEnd: '1998-08-14T10:00:00.000Z', cancelAtPeriodEnd: false,
       price: { id: 'price_existing', amountCents: price.amountCents, currency: price.currency, interval: 'month', intervalCount: 1 } }) },

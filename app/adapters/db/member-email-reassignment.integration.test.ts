@@ -27,6 +27,7 @@ import { createMemberEmailReassignmentTransaction } from './member-email-reassig
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import {
   createMemberRepository,
+  createMemberSubscriptionRepository,
   createOrderRepository,
   createPaymentRefundRepository,
   createProcessedPaymentEventRepository,
@@ -651,6 +652,7 @@ describe('own acquisition after a transfer', () => {
       TENANT,
       { subscriptionId: remote.id, memberId, productId: 'series' },
       {
+        subscriptions: createMemberSubscriptionRepository(database.db),
         subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(database.db),
         paymentSource: workspaceOnlyPaymentSource,
         stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),

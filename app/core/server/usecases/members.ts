@@ -17,6 +17,7 @@ import {
   type MemberErasureRequest,
   type MemberErasureRequestStatus,
   type MemberErasureRequestWithMember,
+  type MemberSubscription,
   type Result,
 } from '#core/domain/index.js';
 
@@ -120,6 +121,36 @@ export const exportMembers = async (
   );
 };
 
+const cancelAtProvider = async (
+  tenantId: string,
+  memberId: string,
+  subscription: Pick<MemberSubscription, 'id' | 'provider' | 'providerSubscriptionId' | 'mode'>,
+  deps: Pick<MemberRemovalDeps, 'payment' | 'logger'>,
+): Promise<MemberSubscriptionCancellation> => {
+  const { id: subscriptionId, providerSubscriptionId } = subscription;
+  if (subscription.provider !== 'stripe' || providerSubscriptionId === null) {
+    return { subscriptionId, providerSubscriptionId, outcome: 'skipped', message: null };
+  }
+  const cancellation = await deps.payment.cancelSubscription({
+    tenantId,
+    providerSubscriptionId,
+    mode: subscription.mode,
+    idempotencyKey: `member-removal-${subscriptionId}`,
+  });
+  if (!cancellation.ok) {
+    deps.logger.error(
+      `[member-removal] provider cancel failed tenant=${tenantId} member=${memberId} subscription=${subscriptionId} providerSubscriptionId=${providerSubscriptionId} error=${cancellation.error.message}`,
+    );
+    return { subscriptionId, providerSubscriptionId, outcome: 'failed', message: cancellation.error.message };
+  }
+  return {
+    subscriptionId,
+    providerSubscriptionId,
+    outcome: cancellation.value.alreadySettled ? 'already_canceled' : 'canceled',
+    message: null,
+  };
+};
+
 export const removeMember = async (
   ctx: Ctx,
   input: { memberId: string },
@@ -136,40 +167,7 @@ export const removeMember = async (
   const subscriptions = await deps.subscriptions.listForMember(tenant.value, input.memberId);
   const subscriptionCancellations: MemberSubscriptionCancellation[] = [];
   for (const subscription of subscriptions) {
-    const providerSubscriptionId = subscription.providerSubscriptionId;
-    if (subscription.provider !== 'stripe' || providerSubscriptionId === null) {
-      subscriptionCancellations.push({
-        subscriptionId: subscription.id,
-        providerSubscriptionId,
-        outcome: 'skipped',
-        message: null,
-      });
-      continue;
-    }
-    const cancellation = await deps.payment.cancelSubscription({
-      tenantId: tenant.value,
-      providerSubscriptionId,
-      mode: subscription.mode,
-      idempotencyKey: `member-removal-${subscription.id}`,
-    });
-    if (!cancellation.ok) {
-      deps.logger.error(
-        `[member-removal] provider cancel failed tenant=${tenant.value} member=${input.memberId} subscription=${subscription.id} providerSubscriptionId=${providerSubscriptionId} error=${cancellation.error.message}`,
-      );
-      subscriptionCancellations.push({
-        subscriptionId: subscription.id,
-        providerSubscriptionId,
-        outcome: 'failed',
-        message: cancellation.error.message,
-      });
-      continue;
-    }
-    subscriptionCancellations.push({
-      subscriptionId: subscription.id,
-      providerSubscriptionId,
-      outcome: cancellation.value.alreadySettled ? 'already_canceled' : 'canceled',
-      message: null,
-    });
+    subscriptionCancellations.push(await cancelAtProvider(tenant.value, input.memberId, subscription, deps));
   }
 
   const tombstone = memberTombstone(input.memberId);
@@ -181,6 +179,11 @@ export const removeMember = async (
     postAuthorDisplay: DELETED_MEMBER_DISPLAY,
   });
   if (result === null) return err(notFound(`No member "${input.memberId}" in this tenant`));
+
+  const listed = new Set(subscriptions.map((subscription) => subscription.id));
+  for (const subscription of result.closedSubscriptions.filter(({ id }) => !listed.has(id))) {
+    subscriptionCancellations.push(await cancelAtProvider(tenant.value, input.memberId, subscription, deps));
+  }
 
   await deleteBuyerAttachments(tenant.value, result.buyerAttachmentKeys ?? [], deps);
 

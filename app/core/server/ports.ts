@@ -1079,6 +1079,7 @@ export interface MemberPseudonymizationResult {
   /** Avatar serve path cleared from the row, so the caller can delete the stored object the transaction cannot reach. */
   avatarUrl: string | null;
   buyerAttachmentKeys?: string[];
+  closedSubscriptions: Pick<MemberSubscription, 'id' | 'provider' | 'providerSubscriptionId' | 'mode'>[];
 }
 
 /**
@@ -1133,8 +1134,13 @@ export interface ProductGrantRepository {
   setGrantWindow(
     tenantId: string,
     grantId: string,
-    window: { startsAt: string; expiresAt: string | null; occurredAt: string },
-  ): Promise<ProductGrant | null>;
+    window: {
+      startsAt: string;
+      expiresAt: string | null;
+      occurredAt: string;
+      expected?: Pick<ProductGrant, 'memberId' | 'startsAt' | 'expiresAt'>;
+    },
+  ): Promise<ProductGrant | null | 'changed'>;
   revokeGrant(tenantId: string, grantId: string, expiresAt: string): Promise<ProductGrant | null>;
   listForMemberWithProductNames(tenantId: string, memberId: string, now: string): Promise<MemberGrant[]>;
   listActiveForMember(tenantId: string, memberId: string, now: string): Promise<ProductGrant[]>;
@@ -2425,7 +2431,7 @@ export interface MemberSubscriptionRepository {
   ): Promise<string[]>;
   listForMember(tenantId: string, memberId: string): Promise<MemberSubscription[]>;
   create(tenantId: string, subscription: MemberSubscription): Promise<void>;
-  update(tenantId: string, subscription: MemberSubscription): Promise<MemberSubscription | null>;
+  update(tenantId: string, subscription: MemberSubscription, changeId?: string): Promise<MemberSubscription | null>;
   countActive(tenantId: string, now: string): Promise<number>;
 }
 

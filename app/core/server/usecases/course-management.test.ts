@@ -41,7 +41,7 @@ import {
   updateProductAccessItems,
   type CourseWriteDeps,
 } from './course-management.js';
-import { serialCourseWriteFakeWithoutRollback, type CourseWriteFakeRepositories } from '../testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '../testing/course-write-fake.js';
 
 const now = '2026-07-12T00:00:00.000Z';
 
@@ -131,13 +131,6 @@ const courseRepo = (store: Course[], versions: EntityVersionRecord[] = [], produ
   create: async (_tenantId, item) => {
     store.push(item);
   },
-  update: async (tenantId, item, version) => {
-    const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === item.id);
-    if (index < 0) return null;
-    if (version) versions.push(version);
-    store[index] = item;
-    return item;
-  },
   setArchived: async (tenantId, courseId, archivedAt, version) => {
     const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === courseId);
     const existing = store[index];
@@ -160,7 +153,7 @@ const courseRepo = (store: Course[], versions: EntityVersionRecord[] = [], produ
   },
 });
 
-const moduleRepo = (store: CourseModule[], versions: EntityVersionRecord[] = []): CourseModuleRepository => ({
+const moduleRepo = (store: CourseModule[]): CourseModuleRepository => ({
   list: async (tenantId) => store.filter((item) => item.tenantId === tenantId),
   findById: async (tenantId, id) =>
     store.find((item) => item.tenantId === tenantId && item.id === id) ?? null,
@@ -168,13 +161,6 @@ const moduleRepo = (store: CourseModule[], versions: EntityVersionRecord[] = [])
     store.filter((item) => item.tenantId === tenantId && ids.includes(item.id)),
   create: async (_tenantId, item) => {
     store.push(item);
-  },
-  update: async (tenantId, item, version) => {
-    const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === item.id);
-    if (index < 0) return null;
-    if (version) versions.push(version);
-    store[index] = item;
-    return item;
   },
   delete: async (tenantId, id) => {
     const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === id);
@@ -205,10 +191,10 @@ const lessonRepo = (store: CourseLesson[]): CourseLessonRepository & CourseLesso
   },
 });
 
-const replaceLessonIn = (
-  store: CourseLesson[],
+const replaceIn = <T extends { id: string; tenantId: string }>(
+  store: T[],
   versions: EntityVersionRecord[],
-): NonNullable<CourseWriteFakeRepositories['replaceLesson']> => async (tenantId, item, version) => {
+) => async (tenantId: string, item: T, version?: EntityVersionRecord): Promise<T | null> => {
   const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === item.id);
   if (index < 0) return null;
   if (version) versions.push(version);
@@ -290,16 +276,25 @@ const deps = (input: {
   const ids = input.ids ?? ['generated-id'];
   const versions = input.versions ?? [];
   const attachments = input.attachments ?? [];
-  const courses = courseRepo(input.courses ?? [], versions, input.products);
-  const modules = moduleRepo(input.modules ?? [], versions);
+  const courseStore = input.courses ?? [];
+  const moduleStore = input.modules ?? [];
   const lessonStore = input.lessons ?? [];
+  const courses = courseRepo(courseStore, versions, input.products);
+  const modules = moduleRepo(moduleStore);
   const lessons = lessonRepo(lessonStore);
   return {
     logger: { error: (message) => input.errors?.push(message) },
     courses,
     modules,
     lessons,
-    courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules, lessons, replaceLesson: replaceLessonIn(lessonStore, versions) }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({
+      courses,
+      modules,
+      lessons,
+      replaceCourse: replaceIn(courseStore, versions),
+      replaceModule: replaceIn(moduleStore, versions),
+      replaceLesson: replaceIn(lessonStore, versions),
+    }),
     products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
     progress: progressRepo(input.progress ?? []),
     attachments: {

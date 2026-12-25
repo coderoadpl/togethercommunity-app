@@ -2,7 +2,7 @@ import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 
 import {
@@ -193,10 +193,28 @@ const parseIdempotency = (row: typeof marketingIdempotencyKeys.$inferSelect) => 
   ...row, claimedAt: iso(row.claimedAt), expiresAt: iso(row.expiresAt),
 });
 
+const consentIdsFollowedByNewerRow = async (db: Db, tenantId: string, consentIds: string[]): Promise<Set<string | null>> => {
+  const newer = await db.select({ consentId: marketingConsents.previousId }).from(marketingConsents).where(and(
+    eq(marketingConsents.tenantId, tenantId),
+    sql`${marketingConsents.previousId} = any(${sql.param(consentIds)}::text[])`,
+  ));
+  return new Set(newer.map(({ consentId }) => consentId));
+};
+
+const consentIdsLinkedSince = async (db: Db, tenantId: string, consentIds: string[], since: string): Promise<Set<string>> => {
+  const links = await db.select({ consentId: consentConfirmationTokens.marketingConsentRowId }).from(consentConfirmationTokens).where(and(
+    eq(consentConfirmationTokens.tenantId, tenantId),
+    gte(consentConfirmationTokens.createdAt, since),
+    sql`${consentConfirmationTokens.marketingConsentRowId} = any(${sql.param(consentIds)}::text[])`,
+  ));
+  return new Set(links.map(({ consentId }) => consentId));
+};
+
 export const createMarketingConsentRepository = (db: Db): MarketingConsentRepository => ({
-  record: async (tenantId, consent) => {
+  record: async (tenantId, consent, confirmation) => {
     await db.transaction(async (tx) => {
       await tx.insert(marketingConsents).values(marketingConsentSchema.parse({ ...consent, tenantId }));
+      if (confirmation !== undefined) await createConsentConfirmationTokenRepository(tx).create(tenantId, confirmation);
       if (consent.status === 'withdrawn') {
         await tx.update(marketingConsents).set({ retentionStartedAt: consent.occurredAt }).where(and(
           eq(marketingConsents.tenantId, tenantId),
@@ -230,21 +248,39 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
     if (definitionIds.length === 0) return 0;
     return db.transaction(async (tx) => {
       await lockEmailEventErasure(tx, tenantId);
-      const batch = await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+      const grantedBeforeCutoff = and(
         eq(marketingConsents.tenantId, tenantId),
         inArray(marketingConsents.definitionId, definitionIds),
         eq(marketingConsents.status, 'granted'),
         lt(marketingConsents.occurredAt, olderThan),
+      );
+      const granted = (await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(grantedBeforeCutoff)).map(({ id }) => id);
+      if (granted.length === 0) return 0;
+      // One pass per question: neither previous_id nor the link's consent id is indexed, so a join may rescan the whole
+      // table for every consent.
+      const followed = await consentIdsFollowedByNewerRow(tx, tenantId, granted);
+      const unconfirmed = granted.filter((id) => !followed.has(id));
+      if (unconfirmed.length === 0) return 0;
+      const linked = await consentIdsLinkedSince(tx, tenantId, unconfirmed, olderThan);
+      const purgeable = unconfirmed.filter((id) => !linked.has(id));
+      if (purgeable.length === 0) return 0;
+      const batch = await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(and(
+        grantedBeforeCutoff,
+        sql`${marketingConsents.id} = any(${sql.param(purgeable)}::text[])`,
         sql`not exists (select 1 from ${marketingConsents} newer where newer.tenant_id = ${marketingConsents.tenantId} and newer.previous_id = ${marketingConsents.id})`,
       )).for('update');
-      const ids = batch.map(({ id }) => id);
+      const locked = batch.map(({ id }) => id);
+      if (locked.length === 0) return 0;
+      // The foreign key of a new link waits for these row locks, so no link can commit between this read and the delete.
+      const linkedBeforeLock = await consentIdsLinkedSince(tx, tenantId, locked, olderThan);
+      const ids = locked.filter((id) => !linkedBeforeLock.has(id));
       if (ids.length === 0) return 0;
       await persistErasedConsentSendRedactions(tx, tenantId, ids, now);
       const deleted = await tx.delete(marketingConsents).where(and(
         eq(marketingConsents.tenantId, tenantId), sql`${marketingConsents.id} = any(${sql.param(ids)}::text[])`,
       )).returning({ id: marketingConsents.id });
       return deleted.length;
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 

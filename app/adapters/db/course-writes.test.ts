@@ -760,6 +760,13 @@ describe('course writes write only what they change', () => {
     expect(await moduleRow(ACME, 'spaced-module')).toMatchObject({ title: '  Spaced title  ' });
   });
 
+  it('clearing the sales address stores null and keeps the other columns', async () => {
+    await seedCourse(ACME, 'cleared-address', { salesUrl: 'https://courses.example.org/offer' });
+    const course = await courseRow(ACME, 'cleared-address');
+    expect(await updateCourse(staff(ACME), { id: 'cleared-address', salesUrl: null }, deps())).toMatchObject({ ok: true, value: { salesUrl: null } });
+    expect(await courseRow(ACME, 'cleared-address')).toEqual({ ...course, salesUrl: null });
+  });
+
   it('bumps the content version exactly once where it bumped before and not otherwise', async () => {
     await seedCourse(ACME, 'bump-course');
     await seedModule(ACME, 'bump-module');

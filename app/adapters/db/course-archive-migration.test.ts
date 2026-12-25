@@ -2,7 +2,7 @@ import pg from 'pg';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { buildSnapshot, type Product } from '#core/domain/index.js';
+import { buildSnapshot, ok, type Product } from '#core/domain/index.js';
 import type { EntityVersionRecord } from '#core/server/index.js';
 import { deleteLesson } from '#core/server/usecases/course-management.js';
 
@@ -46,7 +46,9 @@ describe('course archive migration', () => {
     if (!snapshot.ok) throw new Error('Expected course snapshot');
     const version = { id: 'archive-version', entityKind: 'course' as const, entityId: existing.id, schemaVersion: snapshot.value.schemaVersion, payload: snapshot.value.payload, createdAt: now, createdBy: null };
     expect(await repository.setArchived('archive-tenant', existing.id, now, version)).toMatchObject({ kind: 'saved', course: { archivedAt: now } });
-    expect(await repository.update('archive-tenant', { ...existing, name: 'Updated course' })).toMatchObject({ archivedAt: now });
+    const renamed = await createCourseWriteTransaction(db).run('archive-tenant', { courseId: existing.id }, async (_locked, repositories) =>
+      ok(await repositories.courses.updateFields('archive-tenant', existing.id, { name: 'Updated course' })));
+    expect(renamed).toMatchObject({ ok: true, value: { name: 'Updated course', archivedAt: now } });
     expect(await repository.list('archive-tenant')).toMatchObject([{ id: 'course', archivedAt: now }]);
     expect(await repository.findByIds('archive-tenant', ['course'])).toHaveLength(1);
     expect(await repository.list('another-tenant')).toEqual([]);

@@ -598,7 +598,6 @@ const emptyCourses: CourseRepository = {
   findById: async () => null,
   findByIds: async () => [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -607,7 +606,6 @@ const emptyModules: CourseModuleRepository = {
   findById: async () => null,
   findByIds: async () => [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 

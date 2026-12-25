@@ -131,8 +131,7 @@ const refreshTracking = async (tenantId: string, account: FurgonetkaAccount & { 
   } else if (row.tracking?.trackingObservedAt !== observation.trackingObservedAt || row.tracking.trackingState !== observation.trackingState) {
     return saved;
   }
-  const leftToStaff = staffShips && normalized === 'delivered';
-  if (!leftToStaff && shipmentTrackingConfirmsDispatch(normalized) && trackingNumber !== null) {
+  if (!staffShips && shipmentTrackingConfirmsDispatch(normalized) && trackingNumber !== null) {
     const shipped = await shipOrderFromCarrier(tenantId, {
       orderId: row.orderId, carrier: 'furgonetka', trackingNumber, trackingEventId: providerEventId, providerShipmentId: row.packageId,
     }, { ...deps.ship, tenantLookup: deps.tenants, tracking: deps.tracking });

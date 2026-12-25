@@ -1667,18 +1667,20 @@ ID, it schedules a bounded batch of recent active packages for that workspace,
 slot and company. The scheduled job reads current status from authenticated
 Furgonetka REST and ignores stale observations: one older than the current
 status is kept in the tracking history, but it changes no status, dispatches no
-order and cannot add an e-mail for a parcel first seen `delivered`. Stored
-before any `delivered` observation, it still counts as
+order and cannot add an e-mail for a parcel first seen `delivered`. A moving
+observation stored before any `delivered` one still counts as
 [seen moving](#automatic-dispatch). **Refresh tracking** in
 Studio reads the same endpoint on demand. When REST confirms physical
 dispatch, Together marks an eligible `to_pack` order as shipped and queues
 the shipment email at most once, under the
 [automatic dispatch](#automatic-dispatch) rules. While the order is still
-`to_pack`, staff can use **Mark shipped** manually, which sends the email also
-for a parcel first seen `delivered`. Once a poll or **Refresh tracking** has
-shipped the order without an email, staff can no longer send it: **Mark
-shipped** leaves the order unchanged, and `order ship` answers
-`fulfilment_conflict`.
+`to_pack`, staff can use **Mark shipped** manually. It records the current
+carrier status, and the staff action then ships the order and sends the email,
+whether that status is waiting, moving or `delivered` and also for a parcel
+first seen `delivered`. Once a poll or **Refresh tracking** has shipped the
+order without an email, even just before the staff request, staff can no longer
+send it: **Mark shipped** reports success and leaves the order unchanged, and
+`order ship` answers `fulfilment_conflict`.
 Tracking never cancels or refunds an order. The endpoint rejects requests over 16 KiB and rate-limits ingress.
 Before live rollout, verify that hosting and proxy access logs redact the
 capability segment as Together's application telemetry does.

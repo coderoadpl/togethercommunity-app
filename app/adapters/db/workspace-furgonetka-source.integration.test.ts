@@ -849,10 +849,10 @@ describe('Furgonetka readings and the shipped e-mail', () => {
     });
     const refresh = async (
       { trackingNumber: observedNumber, ...observation }: FurgonetkaTrackingObservation & { trackingNumber: string | null },
-      change: { now?: string; beforeAnswer?: () => Promise<unknown> } = {},
+      change: { now?: string; markShipped?: boolean; beforeAnswer?: () => Promise<unknown> } = {},
     ) => {
       const clock = { nowIso: () => change.now ?? nowIso };
-      return refreshFurgonetkaShipment(ctx, { orderId }, {
+      return refreshFurgonetkaShipment(ctx, { orderId, markShipped: change.markShipped }, {
         ...h.purchaseDeps, clock,
         provider: {
           ...h.provider,
@@ -866,9 +866,10 @@ describe('Furgonetka readings and the shipped e-mail', () => {
       });
     };
     const shipped = async () => (await h.purchaseDeps.orderDetails.findById(tenantId, orderId))?.fulfilmentStatus === 'shipped';
+    const shippedBy = async () => (await h.purchaseDeps.orderDetails.findById(tenantId, orderId))?.shipment?.shippedBy;
     const emails = async () => (await h.db.select().from(emailOutbox).where(and(eq(emailOutbox.tenantId, tenantId), eq(emailOutbox.kind, 'order-shipped'))))
       .filter((row) => JSON.stringify(row.payload).includes(`"orderNumber":"${orderId}"`));
-    return { ...h, refresh, shipped, emails };
+    return { ...h, refresh, shipped, shippedBy, emails };
   };
 
   it('ships without an e-mail when a stale moving reading arrives after the first delivered one', async () => {
@@ -902,5 +903,61 @@ describe('Furgonetka readings and the shipped e-mail', () => {
     expect(await h.refresh({ trackingState: 'delivered', trackingObservedAt: deliveredAt, trackingNumber }, { now: takenOverAt })).toMatchObject({ ok: true });
     expect(await h.shipped()).toBe(true);
     expect(await h.emails()).toEqual([]);
+  });
+
+  it('ships a parcel first seen delivered without an e-mail on a plain refresh', async () => {
+    const h = await boughtShipment('plain-refresh', '9003');
+    expect(await h.refresh({ trackingState: 'delivered', trackingObservedAt: deliveredAt, trackingNumber })).toMatchObject({ ok: true });
+    expect(await h.shippedBy()).toBe('shipment-tracking');
+    expect(await h.emails()).toEqual([]);
+  });
+
+  it.each([
+    { trackingState: 'delivered', packageId: '9004' },
+    { trackingState: 'transit', packageId: '9005' },
+    { trackingState: 'waiting', packageId: '9006' },
+  ] as const)('sends one e-mail when staff mark a parcel as shipped while the carrier reports $trackingState', async ({ trackingState, packageId }) => {
+    const h = await boughtShipment(`staff-${trackingState}`, packageId);
+    const markShipped = () => h.refresh({ trackingState, trackingObservedAt: deliveredAt, trackingNumber }, { markShipped: true });
+    expect(await markShipped()).toMatchObject({ ok: true, value: { trackingState } });
+    expect(await markShipped()).toMatchObject({ ok: true, value: { trackingState } });
+    expect(await h.emails()).toHaveLength(1);
+    expect(await h.shippedBy()).toBe('ws-only-owner');
+  });
+
+  it('sends one e-mail when staff mark a parcel as shipped on a newer moving reading after the first delivered one', async () => {
+    const h = await boughtShipment('staff-newer-transit', '9007');
+    expect(await h.refresh({ trackingState: 'delivered', trackingObservedAt: deliveredAt, trackingNumber: null })).toMatchObject({ ok: true });
+    expect(await h.refresh({ trackingState: 'transit', trackingObservedAt: transitAt, trackingNumber })).toMatchObject({ ok: true });
+    expect(await h.shipped()).toBe(false);
+    expect(await h.refresh({ trackingState: 'transit', trackingObservedAt: nowIso, trackingNumber }, { markShipped: true }))
+      .toMatchObject({ ok: true, value: { trackingState: 'transit' } });
+    expect(await h.emails()).toHaveLength(1);
+    expect(await h.shippedBy()).toBe('ws-only-owner');
+  });
+
+  it('sends one e-mail when an expired refresh stores delivered before the staff refresh stores movement', async () => {
+    const h = await boughtShipment('staff-takeover', '9008');
+    const asked = gate();
+    const release = gate();
+    const expired = h.refresh({ trackingState: 'delivered', trackingObservedAt: deliveredAt, trackingNumber: null }, { beforeAnswer: async () => {
+      asked.open();
+      await release.opened;
+    } });
+    await Promise.race([asked.opened, expired]);
+    try {
+      expect(await h.refresh({ trackingState: 'transit', trackingObservedAt: nowIso, trackingNumber }, {
+        now: new Date(Date.parse(nowIso) + 91_000).toISOString(), markShipped: true,
+        beforeAnswer: async () => {
+          release.open();
+          expect(await expired).toMatchObject({ ok: false });
+        },
+      })).toMatchObject({ ok: true, value: { trackingState: 'transit' } });
+    } finally {
+      release.open();
+    }
+    expect((await h.purchaseDeps.tracking?.listInStoredOrder(tenantId, 'staff-takeover'))?.map((reading) => reading.status)).toEqual(['delivered', 'in_transit']);
+    expect(await h.emails()).toHaveLength(1);
+    expect(await h.shippedBy()).toBe('ws-only-owner');
   });
 });

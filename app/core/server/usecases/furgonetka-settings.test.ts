@@ -507,6 +507,48 @@ describe('Furgonetka carrier dispatch', () => {
     expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves the dispatch to staff when they buy a shipment that is already moving', async () => {
+    const h = await setupPurchase({ mode });
+    h.provider.orderResult.mockImplementation(async () => {
+      h.remote.state = 'ordered';
+      h.remote.trackingNumber = 'TRACK001';
+      return ok('bought');
+    });
+    h.provider.tracking.mockResolvedValue(ok({ trackingState: 'transit', trackingObservedAt: h.purchase.clock.nowIso() }));
+    expect(value(await buyFurgonetkaShipment(ctx, { ...h.input, confirmation: h.confirmation, markShipped: true }, withTrackingHistory(h))).trackingState).toBe('transit');
+    expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({
+      email: expect.objectContaining({ to: 'buyer@example.test' }), shipment: expect.objectContaining({ shippedBy: identity.userId }),
+    }));
+    expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the staff e-mail on a repeated purchase when movement follows a first delivered reading', async () => {
+    const h = await setupDelivered({ mode });
+    h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'delivered', trackingObservedAt: '2025-12-01T08:00:00.000Z' }));
+    h.fulfilment.ship.mockResolvedValueOnce(err(internal('Temporary order storage failure')));
+    expect(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).toMatchObject({ ok: false, error: { code: 'internal' } });
+    h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'transit', trackingObservedAt: h.purchase.clock.nowIso() }));
+    expect(value(await buyFurgonetkaShipment(ctx, { ...h.input, confirmation: h.confirmation, markShipped: true }, h.purchase)).trackingState).toBe('transit');
+    expect(h.provider.order).toHaveBeenCalledTimes(1);
+    expect(h.fulfilment.ship).toHaveBeenCalledTimes(2);
+    expect(h.fulfilment.ship).toHaveBeenLastCalledWith('tenant-one', expect.objectContaining({
+      email: expect.objectContaining({ to: 'buyer@example.test' }), shipment: expect.objectContaining({ shippedBy: identity.userId }),
+    }));
+    expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed staff dispatch and ships with one e-mail when staff try again', async () => {
+    const h = await setupDelivered({ mode });
+    h.provider.tracking.mockResolvedValue(ok({ trackingState: 'transit', trackingObservedAt: h.purchase.clock.nowIso() }));
+    h.fulfilment.ship.mockResolvedValueOnce(err(internal('Temporary email outbox failure')));
+    const markShipped = () => refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase);
+    expect(await markShipped()).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+    expect(value(await markShipped()).trackingState).toBe('transit');
+    expect(h.fulfilment.ship).toHaveBeenCalledTimes(2);
+    expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves a refunded order to staff', async () => {
     const h = await setupDelivered({ mode });
     h.refund();

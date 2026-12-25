@@ -229,6 +229,11 @@ type IfirmaClaim = { invoice: Invoice; ready: false } | {
   vatResolution: ReturnType<typeof resolveOrderVat>;
 };
 
+const ifirmaCreationUnknown = (invoice: Invoice): boolean =>
+  invoice.status === 'failed' &&
+  invoice.providerInvoiceId === null &&
+  (invoice.error === 'provider_create_uncertain' || invoice.error === 'integration_unavailable');
+
 const claimIfirmaInvoice = async (
   tenantId: string,
   order: OrderListItem,
@@ -240,12 +245,11 @@ const claimIfirmaInvoice = async (
   if (existing !== null && (existing.provider !== 'ifirma' || existing.status !== 'failed')) {
     return ok({ invoice: existing, ready: false });
   }
-  if (
-    existing?.status === 'failed' &&
-    existing.providerInvoiceId === null &&
-    existing.error === 'provider_create_uncertain'
-  ) {
-    return err(validation('iFirma may already have created this invoice. Verify it in iFirma before retrying.'));
+  if (existing !== null && ifirmaCreationUnknown(existing)) {
+    return err(validation(
+      'iFirma may already have created this invoice. Verify the document in iFirma before taking further action.',
+      { invoiceRefusal: 'provider_create_uncertain' },
+    ));
   }
   const createdAt = deps.clock.nowIso();
   if (existing !== null && vatResolution.ok) {

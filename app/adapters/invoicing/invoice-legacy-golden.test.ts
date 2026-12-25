@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ok, tenantSettingsSchema, type Invoice, type InvoiceEvent, type OrderListItem } from '#core/domain/index.js';
-import { requestInvoice, type InvoiceDeps } from '#core/server/index.js';
+import { dispatchAutoInvoiceJobs, requestInvoice, type InvoiceDeps } from '#core/server/index.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { workspaceInvoicingConfigReader } from '#core/server/testing/payment-source-fake.js';
 
@@ -49,7 +49,13 @@ const ctx = {
   },
 };
 
-const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
+const goldenCaptureAnswer = () => Response.json({ response: { Kod: 500, Informacja: 'Golden capture only' } }, { status: 500 });
+
+const invoiceHarness = (
+  provider: 'ifirma' | 'ksef',
+  order: OrderListItem,
+  answerCreate: (attempt: number) => Response = goldenCaptureAnswer,
+) => {
   const invoices: Invoice[] = [];
   const events: InvoiceEvent[] = [];
   const ifirmaBodies: string[] = [];
@@ -57,20 +63,29 @@ const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
   let ids = 0;
   const fetcher: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
-    if (request.method === 'POST') ifirmaBodies.push(await request.text());
-    return new Response(JSON.stringify({ response: { Kod: 500, Informacja: 'Golden capture only' } }), { status: 500, headers: { 'content-type': 'application/json' } });
+    if (request.method !== 'POST') return Response.json({ response: { Kod: 0, PelnyNumer: 'FV/1/2026' } });
+    ifirmaBodies.push(await request.text());
+    return answerCreate(ifirmaBodies.length);
   };
   const settings = tenantSettingsSchema.parse({
     name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, invoicingProvider: provider, invoiceVatMode: 'rate', invoiceVatRatePercent: 23,
     invoiceSellerName: 'Acme sp. z o.o.', invoiceSellerAddress: 'Prosta 1, 00-001 Warszawa', ksefSubmissionMode: 'automatic',
+    autoIssueInvoices: true, autoIssueInvoiceScope: 'all',
   });
   const deps: InvoiceDeps = {
     invoices: {
       findById: async (_tenantId, id) => invoices.find((invoice) => invoice.id === id) ?? null,
       findCurrentByOrder: async (_tenantId, orderId) => invoices.find((invoice) => invoice.orderId === orderId) ?? null,
-      findLatestRequestedEvent: async () => null,
+      findLatestRequestedEvent: async (_tenantId, invoiceId) =>
+        events.findLast((event) => event.invoiceId === invoiceId && event.type === 'requested') ?? null,
       create: async (_tenantId, invoice, event) => { invoices.push(invoice); events.push(event); return true; },
-      claimRetry: async () => false,
+      claimRetry: async (_tenantId, invoice, event) => {
+        const index = invoices.findIndex((item) => item.id === invoice.id && item.status === 'failed');
+        if (index < 0) return false;
+        invoices[index] = invoice;
+        events.push(event);
+        return true;
+      },
       update: async (_tenantId, invoice, event) => {
         const index = invoices.findIndex((item) => item.id === invoice.id);
         invoices[index] = invoice;
@@ -169,18 +184,18 @@ const invoiceHarness = (provider: 'ifirma' | 'ksef', order: OrderListItem) => {
       writeBillingCorrection: async () => { throw new Error('Unexpected billing correction'); },
     });
   };
-  return { deps, events, ifirmaBodies, xml };
+  return { deps, events, ifirmaBodies, invoices, xml };
 };
 
-const ifirmaUnavailable = {
+const ifirmaRefused = {
   ok: false,
-  error: { code: 'integration_unavailable', message: 'iFirma could not issue the invoice because its API reported a technical failure. Retry later. iFirma says: Golden capture only' },
+  error: { code: 'validation', message: 'iFirma could not issue the invoice. Check the account configuration and invoice data. iFirma says: Golden capture only' },
 };
 
 describe('iFirma payload of legacy orders', () => {
   it('sends one position from the order total for a one-line order', async () => {
     const h = invoiceHarness('ifirma', courseOrder);
-    expect(await requestInvoice(ctx, courseOrder.id, h.deps)).toStrictEqual(ifirmaUnavailable);
+    expect(await requestInvoice(ctx, courseOrder.id, h.deps)).toStrictEqual(ifirmaRefused);
     expect(h.ifirmaBodies).toStrictEqual([
       '{"Zaplacono":49,"ZaplaconoNaDokumencie":49,"LiczOd":"BRT","NumerKontaBankowego":null,"DataWystawienia":"2026-11-15","DataSprzedazy":"2026-11-15","FormatDatySprzedazy":"DZN","TerminPlatnosci":null,"SposobZaplaty":"ELE","RodzajPodpisuOdbiorcy":"BWO","WidocznyNumerBdo":false,"Numer":null,"Pozycje":[{"StawkaVat":0.23,"Ilosc":1,"CenaJednostkowa":49,"NazwaPelna":"Course One","Jednostka":"szt.","PKWiU":"","TypStawkiVat":"PRC"}],"Kontrahent":{"Nazwa":"Buyer Company","Identyfikator":null,"PrefiksUE":null,"NIP":"5260250274","Ulica":"Main 1","KodPocztowy":"00-001","Kraj":"Polska","KodKraju":"PL","Miejscowosc":"Warsaw","OsobaFizyczna":false}}',
     ]);
@@ -192,7 +207,7 @@ describe('iFirma payload of legacy orders', () => {
 
   it('sends one position per line for a single product with a delivery line', async () => {
     const h = invoiceHarness('ifirma', printedOrder);
-    expect(await requestInvoice(ctx, printedOrder.id, h.deps)).toStrictEqual(ifirmaUnavailable);
+    expect(await requestInvoice(ctx, printedOrder.id, h.deps)).toStrictEqual(ifirmaRefused);
     expect(h.ifirmaBodies).toStrictEqual([
       '{"Zaplacono":40.99,"ZaplaconoNaDokumencie":40.99,"LiczOd":"BRT","NumerKontaBankowego":null,"DataWystawienia":"2026-11-15","DataSprzedazy":"2026-11-15","FormatDatySprzedazy":"DZN","TerminPlatnosci":null,"SposobZaplaty":"ELE","RodzajPodpisuOdbiorcy":"BWO","WidocznyNumerBdo":false,"Numer":null,"Pozycje":[{"StawkaVat":0.05,"Ilosc":1,"CenaJednostkowa":21,"NazwaPelna":"Printed book","Jednostka":"szt.","PKWiU":"","TypStawkiVat":"PRC"},{"StawkaVat":0.08,"Ilosc":1,"CenaJednostkowa":19.99,"NazwaPelna":"Courier","Jednostka":"szt.","PKWiU":"","TypStawkiVat":"PRC"}],"Kontrahent":{"Nazwa":"Buyer Company","Identyfikator":null,"PrefiksUE":null,"NIP":"5260250274","Ulica":"Main 1","KodPocztowy":"00-001","Kraj":"Polska","KodKraju":"PL","Miejscowosc":"Warsaw","OsobaFizyczna":false}}',
     ]);
@@ -207,7 +222,7 @@ describe('iFirma payload of legacy orders', () => {
 
   it('sends one position per line for a multi-line sales-link order', async () => {
     const h = invoiceHarness('ifirma', bundleOrder);
-    expect(await requestInvoice(ctx, bundleOrder.id, h.deps)).toStrictEqual(ifirmaUnavailable);
+    expect(await requestInvoice(ctx, bundleOrder.id, h.deps)).toStrictEqual(ifirmaRefused);
     expect(h.ifirmaBodies).toStrictEqual([
       '{"Zaplacono":84,"ZaplaconoNaDokumencie":84,"LiczOd":"BRT","NumerKontaBankowego":null,"DataWystawienia":"2026-11-15","DataSprzedazy":"2026-11-15","FormatDatySprzedazy":"DZN","TerminPlatnosci":null,"SposobZaplaty":"ELE","RodzajPodpisuOdbiorcy":"BWO","WidocznyNumerBdo":false,"Numer":null,"Pozycje":[{"StawkaVat":0.23,"Ilosc":1,"CenaJednostkowa":49,"NazwaPelna":"Course One","Jednostka":"szt.","PKWiU":"","TypStawkiVat":"PRC"},{"StawkaVat":0.08,"Ilosc":1,"CenaJednostkowa":35,"NazwaPelna":"Poster","Jednostka":"szt.","PKWiU":"","TypStawkiVat":"PRC"}],"Kontrahent":{"Nazwa":"Buyer Company","Identyfikator":null,"PrefiksUE":null,"NIP":"5260250274","Ulica":"Main 1","KodPocztowy":"00-001","Kraj":"Polska","KodKraju":"PL","Miejscowosc":"Warsaw","OsobaFizyczna":false}}',
     ]);
@@ -218,6 +233,104 @@ describe('iFirma payload of legacy orders', () => {
         { name: 'Poster', grossCents: 3500, netCents: 3241, vatCents: 259, vat: { kind: 'rate', percent: 8 } },
       ],
     });
+  });
+});
+
+describe('iFirma retry after a create answer', () => {
+  const answer = (status: number, body: string) => () => new Response(body, { status });
+  const code = (status: number, Kod: number) => () => Response.json({ response: { Kod, Informacja: 'provider detail' } }, { status });
+  const created = () => Response.json({ response: { Kod: 0, Identyfikator: 77 } });
+  const verifyFirst = {
+    ok: false,
+    error: { message: expect.stringContaining('Verify the document in iFirma'), details: { invoiceRefusal: 'provider_create_uncertain' } },
+  };
+
+  it.each([
+    { name: 'HTTP 500 without a readable body', first: answer(500, '') },
+    { name: 'HTTP 502', first: answer(502, '<html>Bad Gateway</html>') },
+    { name: 'HTTP 503', first: answer(503, '') },
+    { name: 'HTTP 504', first: answer(504, '') },
+    { name: 'HTTP 408', first: answer(408, '') },
+    { name: 'code 100 with HTTP 200', first: code(200, 100) },
+    { name: 'code 100 with HTTP 500', first: code(500, 100) },
+    { name: 'code 0 with HTTP 502', first: code(502, 0) },
+    { name: 'an undocumented code with HTTP 200', first: code(200, 999) },
+    { name: 'an undocumented code with HTTP 500', first: code(500, 999) },
+    { name: 'an unreadable HTTP 200 body', first: answer(200, 'accepted') },
+  ])('sends no second create request after $name', async ({ first }) => {
+    const h = invoiceHarness('ifirma', courseOrder, (attempt) => attempt === 1 ? first() : created());
+    const issued = await requestInvoice(ctx, courseOrder.id, h.deps);
+    const retried = await requestInvoice(ctx, courseOrder.id, h.deps);
+
+    expect(h.ifirmaBodies).toHaveLength(1);
+    expect(issued).toMatchObject(verifyFirst);
+    expect(retried).toMatchObject(verifyFirst);
+    expect(h.invoices).toMatchObject([{ status: 'failed', providerInvoiceId: null, error: 'provider_create_uncertain' }]);
+    expect(h.events.filter((event) => event.type === 'requested')).toHaveLength(1);
+  });
+
+  it('sends no create request for an older technical failure without an identifier', async () => {
+    const h = invoiceHarness('ifirma', courseOrder, created);
+    h.invoices.push({
+      id: 'older-invoice', tenantId: 'tenant-a', orderId: courseOrder.id, status: 'failed', provider: 'ifirma',
+      providerInvoiceId: null, invoiceNumber: null, pdfUrl: null, error: 'integration_unavailable', issuedAt: null, createdAt: now,
+    });
+    h.events.push({
+      id: 'older-request', tenantId: 'tenant-a', orderId: courseOrder.id, invoiceId: 'older-invoice', type: 'requested',
+      error: null, meta: { vat: { kind: 'rate', percent: 23 } }, occurredAt: now,
+    });
+
+    const retried = await requestInvoice(ctx, courseOrder.id, h.deps);
+
+    expect(h.ifirmaBodies).toHaveLength(0);
+    expect(retried).toMatchObject(verifyFirst);
+  });
+
+  it.each([
+    { name: 'HTTP 400', first: answer(400, '') },
+    { name: 'HTTP 401', first: answer(401, '') },
+    { name: 'HTTP 403', first: answer(403, '') },
+    { name: 'HTTP 429', first: answer(429, '') },
+    { name: 'validation code 201 with HTTP 200', first: code(200, 201) },
+    { name: 'configuration code 202 with HTTP 503', first: code(503, 202) },
+    { name: 'authentication code 403 with HTTP 500', first: code(500, 403) },
+    { name: 'permission code 500 with HTTP 500', first: code(500, 500) },
+  ])('creates the document on a retry after the refusal $name', async ({ first }) => {
+    const h = invoiceHarness('ifirma', courseOrder, (attempt) => attempt === 1 ? first() : created());
+    expect((await requestInvoice(ctx, courseOrder.id, h.deps)).ok).toBe(false);
+    expect(h.invoices).toMatchObject([{ status: 'failed', providerInvoiceId: null }]);
+
+    expect(await requestInvoice(ctx, courseOrder.id, h.deps)).toMatchObject({
+      ok: true,
+      value: { status: 'issued', providerInvoiceId: '77', invoiceNumber: 'FV/1/2026' },
+    });
+    expect(h.ifirmaBodies).toHaveLength(2);
+  });
+
+  it('completes a repeated payment-event job without a second create request', async () => {
+    const h = invoiceHarness('ifirma', courseOrder, (attempt) => attempt === 1 ? answer(502, '')() : created());
+    const pending = ['event-1', 'event-2'];
+    const complete = vi.fn().mockResolvedValue(true);
+    const reschedule = vi.fn().mockResolvedValue(true);
+    expect(await dispatchAutoInvoiceJobs({
+      ...h.deps,
+      jobs: {
+        enqueue: async () => true,
+        claimDue: async () => {
+          const webhookEventId = pending.shift();
+          return webhookEventId === undefined ? null : {
+            id: `job-${webhookEventId}`, tenantId: 'tenant-a', webhookEventId, orderId: courseOrder.id, status: 'running',
+            attempts: 1, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now,
+          };
+        },
+        reschedule,
+        complete,
+      },
+    })).toMatchObject({ ok: true, value: { processedCount: 2 } });
+    expect(complete.mock.calls.map((call: unknown[]) => call[1])).toEqual(['job-event-1', 'job-event-2']);
+    expect(reschedule).not.toHaveBeenCalled();
+    expect(h.ifirmaBodies).toHaveLength(1);
+    expect(h.invoices).toMatchObject([{ status: 'failed', error: 'provider_create_uncertain' }]);
   });
 });
 

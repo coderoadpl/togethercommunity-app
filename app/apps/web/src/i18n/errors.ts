@@ -264,7 +264,9 @@ export const localizePanelError = (error: unknown, t: Messages): string => {
   return code === null ? t.errors.messageUnknown : localizeErrorCodeForPanel(code, t);
 };
 
-export const localizeInvoiceError = (error: unknown, t: Messages): string =>
-  stringDetailOf(error, 'invoiceRefusal') === 'order_cancelled_out_of_stock'
-    ? t.sales.invoiceOrderCancelledOutOfStock
-    : localizePanelError(error, t);
+export const localizeInvoiceError = (error: unknown, t: Messages): string => {
+  const refusal = stringDetailOf(error, 'invoiceRefusal');
+  if (refusal === 'order_cancelled_out_of_stock') return t.sales.invoiceOrderCancelledOutOfStock;
+  if (refusal === 'provider_create_uncertain') return t.sales.invoiceProviderCreateUncertain;
+  return localizePanelError(error, t);
+};

@@ -203,7 +203,7 @@ describe('createIfirmaInvoicing', () => {
     vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
     const bodies: unknown[] = [];
     const fetcher: typeof fetch = async (_url, init) => {
-      if (init?.method === 'POST') bodies.push(JSON.parse(String(init.body)));
+      if (init?.method === 'POST') bodies.push(await new Response(init.body).json());
       return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
     };
 
@@ -256,6 +256,23 @@ describe('createIfirmaInvoicing', () => {
       const headers = new Headers(init?.headers);
       return headers.get('Authentication')?.startsWith('IAPIS user=owner@example.com, hmac-sha1=');
     })).toBe(true);
+  });
+
+  it.each([
+    { name: 'null information', extra: { Informacja: null } },
+    { name: 'information of another type', extra: { Informacja: { text: 'created' } } },
+    { name: 'no information', extra: {} },
+  ])('confirms a creation answered with $name', async ({ extra }) => {
+    const checkpoints: string[] = [];
+    const fetcher: typeof fetch = async (_url, init) => Response.json(init?.method === 'POST'
+      ? { response: { Kod: 0, Identyfikator: 77, ...extra } }
+      : { response: { Kod: 0, PelnyNumer: 'FV/12/2026' } });
+
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({
+      ...input,
+      onProviderInvoiceCreated: async (id) => { checkpoints.push(id); },
+    })).toMatchObject({ ok: true, value: { providerInvoiceId: '77', invoiceNumber: 'FV/12/2026' } });
+    expect(checkpoints).toEqual(['77']);
   });
 
   it('resumes from a checkpoint without creating another fiscal document', async () => {
@@ -418,7 +435,7 @@ describe('createIfirmaInvoicing', () => {
     const bodies: unknown[] = [];
     const fetcher: typeof fetch = async (url, init) => {
       if (String(url).includes('/faktury.json')) listUrls.push(String(url));
-      if (init?.method === 'POST') bodies.push(JSON.parse(String(init.body)));
+      if (init?.method === 'POST') bodies.push(await new Response(init.body).json());
       return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
     };
     const invoicing = createIfirmaInvoicing(fetcher);

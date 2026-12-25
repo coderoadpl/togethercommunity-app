@@ -238,6 +238,10 @@ describe('iFirma payload of legacy orders', () => {
 describe('iFirma retry after a create answer', () => {
   const answer = (status: number, body: string) => () => new Response(body, { status });
   const code = (status: number, Kod: number) => () => Response.json({ response: { Kod, Informacja: 'provider detail' } }, { status });
+  const fields = (status: number, response: Record<string, unknown>) => () => Response.json({ response }, { status });
+  const cutOff = (status: number) => () => new Response(new ReadableStream({
+    start: (controller) => { controller.error(new Error('The connection closed before the end of the body')); },
+  }), { status });
   const created = () => Response.json({ response: { Kod: 0, Identyfikator: 77 } });
   const verifyFirst = {
     ok: false,
@@ -258,6 +262,21 @@ describe('iFirma retry after a create answer', () => {
     { name: 'code 0 with HTTP 400', first: code(400, 0) },
     { name: 'an undocumented code with HTTP 200', first: code(200, 999) },
     { name: 'an undocumented code with HTTP 500', first: code(500, 999) },
+    { name: 'an undocumented code with HTTP 502', first: code(502, 999) },
+    { name: 'code 100 with HTTP 409', first: code(409, 100) },
+    { name: 'code 0, an identifier and null information with HTTP 400', first: fields(400, { Kod: 0, Identyfikator: 77, Informacja: null }) },
+    { name: 'code 0 and an identifier with HTTP 502', first: fields(502, { Kod: 0, Identyfikator: 77 }) },
+    { name: 'code 100 and null information with HTTP 429', first: fields(429, { Kod: 100, Informacja: null }) },
+    { name: 'an undocumented code and an identifier with HTTP 409', first: fields(409, { Kod: 999, Identyfikator: 77 }) },
+    { name: 'a documented refusal code and an identifier with HTTP 200', first: fields(200, { Kod: 201, Identyfikator: '77' }) },
+    { name: 'an identifier without a code with HTTP 404', first: fields(404, { Identyfikator: 77 }) },
+    { name: 'an identifier without a code with HTTP 200', first: fields(200, { Identyfikator: 77 }) },
+    { name: 'an identifier of another type with HTTP 400', first: fields(400, { Kod: 201, Identyfikator: { id: 77 } }) },
+    { name: 'the text "0" as code with HTTP 400', first: fields(400, { Kod: '0' }) },
+    { name: 'the text "0" as code and an identifier with HTTP 200', first: fields(200, { Kod: '0', Identyfikator: 77 }) },
+    { name: 'the text "201" as code with HTTP 400', first: fields(400, { Kod: '201' }) },
+    { name: 'code 0 and a blank identifier with HTTP 200', first: fields(200, { Kod: 0, Identyfikator: ' ' }) },
+    { name: 'an HTTP 400 body that is cut off', first: cutOff(400) },
     { name: 'an unreadable HTTP 200 body', first: answer(200, 'accepted') },
     { name: 'a timeout', first: () => { throw new DOMException('The operation timed out', 'TimeoutError'); } },
   ])('sends no second create request after $name', async ({ first }) => {
@@ -293,7 +312,15 @@ describe('iFirma retry after a create answer', () => {
     { name: 'HTTP 400', first: answer(400, '') },
     { name: 'HTTP 401', first: answer(401, '') },
     { name: 'HTTP 403', first: answer(403, '') },
+    { name: 'HTTP 404', first: answer(404, 'Not Found') },
     { name: 'HTTP 429', first: answer(429, '') },
+    { name: 'an undocumented code with HTTP 409', first: code(409, 999) },
+    { name: 'a null code and a null identifier with HTTP 400', first: fields(400, { Kod: null, Identyfikator: null }) },
+    { name: 'validation code 201 with a blank identifier and null information', first: fields(200, { Kod: 201, Identyfikator: '', Informacja: null }) },
+    ...[101, 102, 200, 201, 202, 400, 401, 402, 403, 499, 500].flatMap((documented) => [
+      { name: `documented code ${String(documented)} with HTTP 408`, first: code(408, documented) },
+      { name: `documented code ${String(documented)} with HTTP 502`, first: code(502, documented) },
+    ]),
     { name: 'validation code 201 with HTTP 200', first: code(200, 201) },
     { name: 'configuration code 202 with HTTP 503', first: code(503, 202) },
     { name: 'authentication code 403 with HTTP 500', first: code(500, 403) },

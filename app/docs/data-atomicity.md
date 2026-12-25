@@ -572,7 +572,7 @@ These transactions set `READ COMMITTED` themselves:
   `MemberEmailReassignmentTransaction.run`, and the account checks of a
   magic-link sign-in and of a password sign-in or sign-up in
   `adapters/auth/create-auth.ts`;
-- contacts: the `upsert`, `update` and `archive` methods of
+- contacts: the `upsertByEmail`, `update` and `archive` methods of
   `MarketingContactRepository`, the `save`, `addMembers` and `removeMembers`
   methods of `MarketingListRepository`,
   `MarketingContactImportRepository.purgeStaging`,

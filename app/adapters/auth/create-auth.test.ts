@@ -588,6 +588,32 @@ describe('real-provider sign-in and passkey proofs', () => {
     expect(response.headers.get('set-auth-token')).toBeNull();
   });
 
+  it.each(SESSION_DEFAULTS)('rejects a magic link whose account moves to another address while the mailbox proof waits, with %s as the session default', async (sessionDefault) => {
+    const email = `magic-moved-${crypto.randomUUID()}@example.test`;
+    const { authPort, magicLinks } = buildAuth();
+    const { userId } = await authPort.ensureUser(email);
+    await database.db.update(user).set({ emailVerified: true }).where(eq(user.id, userId));
+    await authPort.requestMagicLink({
+      email, callbackURL: 'http://studio.localhost:48730/', tenantName: 'Studio',
+      language: 'en', baseUrl: 'http://studio.localhost:48730',
+    });
+    const link = await magicLinks.findByEmail(normalizeEmail(email));
+    const response = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: async (tx) => {
+        await tx.update(user).set({ email: `new-${email}` }).where(eq(user.id, userId));
+        await tx.delete(session).where(eq(session.userId, userId));
+      },
+      take: (db) => buildAuth({ db }).auth.handler(new Request(link?.url ?? '', {
+        headers: { 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` },
+      })),
+    });
+    expect(response.status).toBe(500);
+    expect(response.headers.get('set-auth-token')).toBeNull();
+    expect(await database.db.select().from(session).where(eq(session.userId, userId))).toEqual([]);
+  });
+
   it('rejects a password sign-in that finishes after magic-link sign-in revokes its credential', async () => {
     const { auth, authPort, magicLinks } = buildAuth();
     const email = `verification-overlap-${crypto.randomUUID()}@together.dev`;

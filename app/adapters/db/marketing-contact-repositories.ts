@@ -66,6 +66,10 @@ export const createMarketingContactRepository = (db: Db, deps: DirectoryReposito
     const [row] = await db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)));
     return row === undefined ? null : marketingContactSchema.parse(row);
   },
+  findByIdForUpdate: async (tenantId, contactId) => {
+    const [row] = await db.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId))).for('update');
+    return row === undefined ? null : marketingContactSchema.parse(row);
+  },
   findDetail: (tenantId, contactId) => db.transaction(async (tx) => {
     const owner = await readBuyerContactOwner(tx, tenantId, contactId);
     if (owner === null) return null;

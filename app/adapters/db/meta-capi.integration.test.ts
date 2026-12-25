@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { DELETED_MEMBER_DISPLAY, memberTombstone, ok } from '#core/domain/index.js';
 import type { MetaCapiJobOutcome } from '#core/server/meta-capi-ports.js';
@@ -53,6 +53,7 @@ describe('durable Meta consent and outbox', () => {
   });
   it.each(SESSION_DEFAULTS)('refuses a grant when the buyer is erased while the decision waits, with %s as the session default', async (sessionDefault) => {
     const id = `erased-${sessionDefault}`;
+    onTestFinished(async () => { await database.db.delete(metaCapiOutbox).where(eq(metaCapiOutbox.orderId, id)); });
     await database.db.insert(user).values({ id, email: `${sessionDefault.replace(' ', '-')}@example.org`, name: 'Buyer' });
     await database.db.insert(members).values({ id, tenantId: 'workspace', userId: id, email: `${sessionDefault.replace(' ', '-')}@example.org`, createdAt: now });
     const access = await makeOrder(id, 'workspace', id);

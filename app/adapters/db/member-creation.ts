@@ -29,7 +29,7 @@ export const createMemberCreationTransaction = (
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       throw cause;

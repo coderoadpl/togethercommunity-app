@@ -633,24 +633,23 @@ next submission that a current worker starts begins at zero.
 
 These places take a lock, read in the same transaction, and set no isolation
 level themselves. They run at the session default or at the level of the
-transaction that calls them. The list comes from reading the code and does not
-rank the entries:
+transaction that calls them. The list comes from reading the code, is not
+complete, and does not rank the entries:
 
 - sales link and survey slugs, and key download limits;
-- the invoicing source read under the invoice order lock, and the invoicing
-  source and series read of the KSeF number allocation;
-- opening an impersonation session;
 - the versions of a hosted document, read under its row lock when a draft is
   saved or published;
 - the wording versions of a consent definition and the versions of the hosted
   document it refers to, read under the definition row lock when the
   definition is updated;
 - the change-proposal image and upload caps;
-- the creation date of a subscription order and the marketing contact event
-  sequence, both in the caller's transaction;
+- the creation date of a subscription order, in the caller's transaction;
 - first-workspace creation;
-- payment settlement, including a coupon claim made inside the payment
-  transaction;
+- `MemberErasurePort.pseudonymize`, including the contact events it appends;
+- the `claimDue` methods of `RefundJobQueue`, `OrderRefundJobRepository`,
+  `FreeCheckoutFulfilmentRepository` and `KsefSubmissionJobRepository`;
+- `FreeCheckoutFulfilmentRepository.open`: it takes the tenant erasure lock and
+  then only inserts the intent;
 - `OrganizationRepository.createWithOwner`: it creates a new organization with
   its first owner and changes no existing organization;
 - `findStorageInEffect`: it never waits for a storage switch. It tries the
@@ -664,6 +663,48 @@ rank the entries:
   refused in production;
 - `rotateOrganizationWebhook`: it decides on the organization row it locked and
   on the condition of its one update of the connection, and reads no other row.
+
+`ImpersonationSessionRepository.end` and `endLapsed`,
+`AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
+`update`, `createFrozenKsef` and `checkpointKsef` methods of `InvoiceRepository`
+set no level either. They take no lock before their first write.
+
+These transactions set `READ COMMITTED` themselves:
+
+- payments and refunds: `PaymentTransactionPort.run`,
+  `FreeCheckoutFulfilmentRepository.close`, `OrderRefundJobRepository.release`,
+  `RefundJobQueue.release`, and the `create`, `applyExternalRefundFulfilment` and
+  `shipAnyway` methods of `OrderStaffRefundRepository`;
+- invoices: `InvoiceRepository.withInvoiceOrderLock` and
+  `KsefNumberRepository.allocate`;
+- accounts: `ImpersonationSessionRepository.open`,
+  `AccountEmailChangeRepository.apply`, `MemberCreationTransaction.run`,
+  `MemberEmailReassignmentTransaction.run`, and the account checks of a
+  magic-link sign-in and of a password sign-in or sign-up in
+  `adapters/auth/create-auth.ts`;
+- contacts: the `upsertByEmail`, `update` and `archive` methods of
+  `MarketingContactRepository`, the `save`, `addMembers` and `removeMembers`
+  methods of `MarketingListRepository`,
+  `MarketingContactImportRepository.purgeStaging`,
+  `MarketingImportTransaction.run` and `MarketingSignupTransaction.run`;
+- privacy: `BuyerConversationRepository.addNote`,
+  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`, the
+  marketing-consent batches of `ConsentEvidenceRetentionRepository.purgeExpired`,
+  the write pages of `ErasedAddressBackfillRepository`, the send ownership
+  backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
+
+When one of them is called inside another transaction, it runs as a savepoint
+and the level of the outer transaction applies.
+
+A magic-link sign-in to an existing account compares the account address under
+the account lock twice: before the session is created and again after it. For an
+account that the link itself creates, only the comparison after the session
+runs. When the account moved to another address or no longer exists, either
+comparison refuses the sign-in: it redirects with `error=INVALID_TOKEN` and the
+link stays consumed. The comparison after the session also deletes that
+session. A second-factor challenge is stored after both comparisons, so an
+address change that commits just before it leaves the challenge in place; it
+still needs the account's second factor.
 
 ## Data conventions
 

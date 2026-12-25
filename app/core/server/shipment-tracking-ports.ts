@@ -1,4 +1,4 @@
-import type { ShipmentTrackingEvent } from '#core/domain/index.js';
+import type { ShipmentTrackingEvent, ShipmentTrackingReading } from '#core/domain/index.js';
 
 export type ShipmentTrackingEventInput = Omit<ShipmentTrackingEvent, 'id' | 'shipped' | 'emailQueued' | 'details'> & {
   id?: string;
@@ -12,6 +12,7 @@ export type ShipmentTrackingEventInput = Omit<ShipmentTrackingEvent, 'id' | 'shi
 export interface ShipmentTrackingRepository {
   record(event: ShipmentTrackingEventInput): Promise<boolean>;
   list(tenantId: string, orderId: string): Promise<ShipmentTrackingEvent[]>;
+  listInStoredOrder(tenantId: string, orderId: string): Promise<ShipmentTrackingReading[]>;
   listDueShipx(now: string, limit: number): Promise<Array<{
     tenantId: string;
     orderId: string;

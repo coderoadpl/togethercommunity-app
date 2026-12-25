@@ -763,9 +763,16 @@ and zero disables the bucket.
 A destination written directly to the database can contain whitespace, `?` or
 `#`. The list shows these characters percent-encoded, as the redirect answers
 them, and the search compares that shown form: `/a%20b` and `/a b` both find a
-stored `/a b`. A directly written row that cannot be shown as a redirect (for
-example a destination that is not a local path, or an invalid anchor) is left out
-of the list, as it is left out of public answers, but the count still includes it.
+stored `/a b`.
+
+After that encoding, a directly written row whose field values fail the redirect
+schema (for example a destination that is not a local path, or an invalid anchor)
+is left out of the list, and its path answers as if it had no redirect. The count
+still includes the row, and the row still holds its source path: creating a
+redirect with that path answers `409`, or `400` when the stored source path is
+itself invalid. Editing or deleting the row answers `500`, so correct or remove
+it in the database. A row whose creation or last-hit time is `infinity` is not
+left out: the list pages that include it and its own path answer `500`.
 
 Adding, editing, and deleting need the same permission as editing the workspace
 settings and custom domains, and each change is recorded in the team audit log.

@@ -290,6 +290,8 @@ export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepo
   )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion),
 });
 
+const documentDraftChangeSchema = tenantDocumentSchema.pick({ title: true, updatedAt: true });
+
 export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository => {
   const find = async (tenantId: string, slug: string, version?: number) => {
     const filters = [
@@ -325,28 +327,30 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
     listVersions: async (tenantId, documentId) => (await db.select().from(tenantDocumentVersions).where(and(
       eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
     )).orderBy(asc(tenantDocumentVersions.version))).map(parseDocumentVersion),
-    saveDraft: async (tenantId, document, draft) => db.transaction(async (tx) => {
-      const parsedDocument = tenantDocumentSchema.parse({ ...document, tenantId });
-      const [storedDocument] = await tx.update(tenantDocuments).set(parsedDocument).where(and(
-        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, parsedDocument.id),
-      )).returning();
+    saveDraft: async (tenantId, documentId, change, draft) => db.transaction(async (tx) => {
+      const [storedDocument] = await tx.update(tenantDocuments).set(documentDraftChangeSchema.parse(change)).where(and(
+        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
+      )).returning({ id: tenantDocuments.id });
       if (storedDocument === undefined) return null;
-      const [unpublished] = await tx.select().from(tenantDocumentVersions).where(and(
-        eq(tenantDocumentVersions.tenantId, tenantId),
-        eq(tenantDocumentVersions.documentId, parsedDocument.id),
-        isNull(tenantDocumentVersions.publishedAt),
+      const [latest] = await tx.select().from(tenantDocumentVersions).where(and(
+        eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
       )).orderBy(desc(tenantDocumentVersions.version)).limit(1);
-      if (unpublished !== undefined) {
+      if (latest?.publishedAt === null) {
         const [updated] = await tx.update(tenantDocumentVersions).set({ content: draft.content }).where(and(
-          eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.id, unpublished.id),
+          eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.id, latest.id),
         )).returning();
         return updated === undefined ? null : parseDocumentVersion(updated);
       }
-      const parsedDraft = tenantDocumentVersionSchema.parse({ ...draft, tenantId, documentId: parsedDocument.id });
+      const parsedDraft = tenantDocumentVersionSchema.parse({
+        ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null,
+      });
       const [inserted] = await tx.insert(tenantDocumentVersions).values(parsedDraft).returning();
       return inserted === undefined ? null : parseDocumentVersion(inserted);
     }),
     publishDraft: async (tenantId, documentId, publishedAt) => db.transaction(async (tx) => {
+      await tx.select({ id: tenantDocuments.id }).from(tenantDocuments).where(and(
+        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
+      )).for('no key update');
       const [version] = await tx.update(tenantDocumentVersions).set({ publishedAt }).where(and(
         eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
         isNull(tenantDocumentVersions.publishedAt),

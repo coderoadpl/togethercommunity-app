@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { eq } from 'drizzle-orm';
 
-import { productSchema, type Product, type ProductCompliance } from '#core/domain/index.js';
+import { ok, productSchema, type Product, type ProductCompliance } from '#core/domain/index.js';
 import type { EntityVersionRecord } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -93,8 +93,9 @@ describe('stored product safety information read by the previous release', () =>
     expect(keysUnknownToPreviousRelease(await storedCompliance(created.id))).toEqual([]);
 
     const updated = product(created.id, { ...manufacturerInEu, manufacturerOutsideEu: false, safetyWarnings: 'Keep away from fire.' }, 'Stand, updated');
-    expect(await repository.update(TENANT, updated, version(updated, 'rollback-version-1'))).toMatchObject({
-      compliance: { manufacturerOutsideEu: false, safetyWarnings: 'Keep away from fire.' },
+    expect(await repository.update(TENANT, updated.id, () => ok({ product: updated, version: version(updated, 'rollback-version-1') }))).toMatchObject({
+      ok: true,
+      value: { compliance: { manufacturerOutsideEu: false, safetyWarnings: 'Keep away from fire.' } },
     });
     expect(await storedCompliance(created.id)).toEqual({ ...manufacturerInEu, safetyWarnings: 'Keep away from fire.' });
     expect((await repository.findById(TENANT, created.id))?.compliance).toEqual<ProductCompliance>({ ...manufacturerInEu, manufacturerOutsideEu: false, safetyWarnings: 'Keep away from fire.' });

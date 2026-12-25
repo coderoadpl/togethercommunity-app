@@ -2,9 +2,13 @@ import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
   emailEventSchema,
+  err,
   marketingMessageDto,
   normalizeEmail,
+  notFound,
   ok,
+  requiresConsentVersionBump,
+  validation,
   type AppError,
   type AutomationIdempotencyKey,
   type Campaign,
@@ -15,6 +19,8 @@ import {
   type ConsentConfirmationToken,
   type ConsentDefinition,
   type ConsentDefinitionVersion,
+  type ConsentDocumentRef,
+  type ConsentDocumentVersionRef,
   type EmailLayout,
   type EmailEvent,
   type EmailEventMailKind,
@@ -436,11 +442,13 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
   private readonly definitions: ConsentDefinition[] = [];
   private readonly versions: ConsentDefinitionVersion[] = [];
 
+  constructor(private readonly documents = new InMemoryTenantDocumentRepository()) {}
+
   async create(tenantId: string, definition: ConsentDefinition, version: ConsentDefinitionVersion): Promise<void> {
     if (!sameTenant(tenantId, definition) || !sameTenant(tenantId, version)) throw new Error('Tenant mismatch');
     if (this.definitions.some((row) => row.id === definition.id)) throw new Error('Definition already exists');
     this.definitions.push(structuredClone(definition));
-    await this.appendVersion(tenantId, version);
+    this.appendVersion(tenantId, version);
   }
 
   async findById(tenantId: string, definitionId: string): Promise<ConsentDefinition | null> {
@@ -454,14 +462,35 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
       .map((row) => structuredClone(row));
   }
 
-  async update(tenantId: string, definition: ConsentDefinition): Promise<ConsentDefinition | null> {
-    const index = this.definitions.findIndex((row) => sameTenant(tenantId, row) && row.id === definition.id);
-    if (index < 0 || !sameTenant(tenantId, definition)) return null;
-    this.definitions[index] = structuredClone(definition);
-    return structuredClone(definition);
+  async update(
+    tenantId: string,
+    definitionId: string,
+    change: Pick<ConsentDefinition, 'doubleOptIn' | 'documentRef' | 'status' | 'updatedAt'> & { footerLabel: string | null },
+    wording: Pick<ConsentDefinitionVersion, 'id' | 'label' | 'createdAt' | 'createdBy'>,
+  ): Promise<Result<{ definition: ConsentDefinition; versions: ConsentDefinitionVersion[] }, AppError>> {
+    const index = this.definitions.findIndex((row) => sameTenant(tenantId, row) && row.id === definitionId);
+    const definition = this.definitions[index];
+    if (definition === undefined) return err(notFound('Consent definition was not found'));
+    const documentVersionRef = this.publishedDocumentVersionRef(tenantId, change.documentRef);
+    if (documentVersionRef === null) return err(validation('Hosted consent document must be published'));
+    const latest = this.versionsInOrder(tenantId, definitionId).at(-1);
+    if (latest === undefined) return err(validation('Consent definition has no wording version'));
+    const { doubleOptIn, footerLabel, documentRef, status, updatedAt } = structuredClone(change);
+    const updated = { ...definition, doubleOptIn, footerLabel, documentRef, status, updatedAt };
+    if (requiresConsentVersionBump(latest, { label: wording.label, documentVersionRef })) {
+      this.appendVersion(tenantId, { ...wording, tenantId, definitionId, version: latest.version + 1, documentVersionRef });
+    }
+    this.definitions[index] = updated;
+    return ok({ definition: structuredClone(updated), versions: structuredClone(this.versionsInOrder(tenantId, definitionId)) });
   }
 
-  async appendVersion(tenantId: string, version: ConsentDefinitionVersion): Promise<void> {
+  private publishedDocumentVersionRef(tenantId: string, documentRef: ConsentDocumentRef): ConsentDocumentVersionRef | null {
+    if (documentRef.mode === 'url') return documentRef;
+    const published = this.documents.latestPublishedVersion(tenantId, documentRef.documentId);
+    return published === undefined ? null : { mode: 'hosted', documentVersionId: published.id };
+  }
+
+  private appendVersion(tenantId: string, version: ConsentDefinitionVersion): void {
     if (!sameTenant(tenantId, version)) throw new Error('Tenant mismatch');
     if (this.versions.some((row) => row.id === version.id || (
       row.tenantId === tenantId && row.definitionId === version.definitionId && row.version === version.version
@@ -469,13 +498,30 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
     this.versions.push(structuredClone(version));
   }
 
-  async listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> {
+  private versionsInOrder(tenantId: string, definitionId: string): ConsentDefinitionVersion[] {
     return this.versions
       .filter((row) => sameTenant(tenantId, row) && row.definitionId === definitionId)
-      .sort((left, right) => left.version - right.version)
-      .map((row) => structuredClone(row));
+      .sort((left, right) => left.version - right.version);
+  }
+
+  async listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> {
+    return structuredClone(this.versionsInOrder(tenantId, definitionId));
   }
 }
+
+export const changeConsentDefinition = async (
+  definitions: Pick<ConsentDefinitionRepository, 'findById' | 'listVersions' | 'update'>,
+  tenantId: string,
+  definitionId: string,
+  change: Partial<Pick<ConsentDefinition, 'doubleOptIn' | 'footerLabel' | 'documentRef' | 'status' | 'updatedAt'>>,
+): Promise<void> => {
+  const definition = await definitions.findById(tenantId, definitionId);
+  const wording = (await definitions.listVersions(tenantId, definitionId)).at(-1);
+  if (definition === null || wording === undefined) throw new Error('Missing consent definition');
+  const changed = { ...definition, ...change };
+  const updated = await definitions.update(tenantId, definitionId, { ...changed, footerLabel: changed.footerLabel ?? null }, { ...wording, id: `${wording.id}-next` });
+  if (!updated.ok) throw new Error(updated.error.message);
+};
 
 export class InMemoryTenantDocumentRepository implements TenantDocumentRepository {
   private readonly documents: TenantDocument[] = [];
@@ -501,29 +547,35 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
     return this.documents.filter((row) => sameTenant(tenantId, row)).map((row) => structuredClone(row));
   }
 
-  async listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]> {
+  private versionsInOrder(tenantId: string, documentId: string): TenantDocumentVersion[] {
     return this.versions
       .filter((row) => sameTenant(tenantId, row) && row.documentId === documentId)
-      .sort((left, right) => left.version - right.version)
-      .map((row) => structuredClone(row));
+      .sort((left, right) => left.version - right.version);
   }
 
-  async saveDraft(tenantId: string, document: TenantDocument, draft: TenantDocumentVersion): Promise<TenantDocumentVersion | null> {
-    const documentIndex = this.documents.findIndex((row) => sameTenant(tenantId, row) && row.id === document.id);
-    if (documentIndex < 0 || !sameTenant(tenantId, document) || !sameTenant(tenantId, draft)) return null;
-    this.documents[documentIndex] = structuredClone(document);
-    const draftIndex = this.versions.findIndex((row) =>
-      sameTenant(tenantId, row) && row.documentId === document.id && row.publishedAt === null
-    );
-    if (draftIndex >= 0) {
-      const current = this.versions[draftIndex];
-      if (current === undefined) return null;
-      const updated = { ...current, content: draft.content };
-      this.versions[draftIndex] = updated;
+  async listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]> {
+    return structuredClone(this.versionsInOrder(tenantId, documentId));
+  }
+
+  async saveDraft(
+    tenantId: string,
+    documentId: string,
+    change: Pick<TenantDocument, 'title' | 'updatedAt'>,
+    draft: Pick<TenantDocumentVersion, 'id' | 'content' | 'createdAt' | 'createdBy'>,
+  ): Promise<TenantDocumentVersion | null> {
+    const documentIndex = this.documents.findIndex((row) => sameTenant(tenantId, row) && row.id === documentId);
+    const document = this.documents[documentIndex];
+    if (document === undefined) return null;
+    this.documents[documentIndex] = { ...document, title: change.title, updatedAt: change.updatedAt };
+    const latest = this.versionsInOrder(tenantId, documentId).at(-1);
+    if (latest?.publishedAt === null) {
+      const updated = { ...latest, content: draft.content };
+      this.versions[this.versions.indexOf(latest)] = updated;
       return structuredClone(updated);
     }
-    this.versions.push(structuredClone(draft));
-    return structuredClone(draft);
+    const inserted = { ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null };
+    this.versions.push(inserted);
+    return structuredClone(inserted);
   }
 
   async publishDraft(tenantId: string, documentId: string, publishedAt: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null> {
@@ -539,6 +591,13 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
     this.documents[documentIndex] = publishedDocument;
     this.versions[versionIndex] = publishedVersion;
     return { document: structuredClone(publishedDocument), version: structuredClone(publishedVersion) };
+  }
+
+  latestPublishedVersion(tenantId: string, documentId: string): TenantDocumentVersion | undefined {
+    return this.versions
+      .filter((row) => sameTenant(tenantId, row) && row.documentId === documentId && row.publishedAt !== null)
+      .sort((left, right) => left.version - right.version)
+      .at(-1);
   }
 
   async findLatestPublished(tenantId: string, slug: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null> {

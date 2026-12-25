@@ -41,7 +41,7 @@ import {
   updateProductAccessItems,
   type CourseWriteDeps,
 } from './course-management.js';
-import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '../testing/course-write-fake.js';
 
 const now = '2026-07-12T00:00:00.000Z';
 
@@ -229,10 +229,14 @@ const productRepo = (
   updateAccessItems: async (tenantId, id, accessItems, version, checkoutConsentDefinitionIds) => {
     const found = store.find((item) => item.tenantId === tenantId && item.id === id);
     if (!found) return null;
-    if (version) versions.push(version);
-    if (accessItems !== null) found.accessItems = accessItems;
+    const decided = typeof accessItems === 'function' ? accessItems(found) : accessItems;
+    if (decided === null && checkoutConsentDefinitionIds === undefined) return ok(found);
+    const previous = version?.(found);
+    if (previous?.ok === false) return previous;
+    if (previous) versions.push(previous.value);
+    if (decided !== null) found.accessItems = decided;
     if (checkoutConsentDefinitionIds !== undefined) found.checkoutConsentDefinitionIds = checkoutConsentDefinitionIds;
-    return found;
+    return ok(found);
   },
   setPublished: async (tenantId, id, published) => {
     const found = store.find((item) => item.tenantId === tenantId && item.id === id);
@@ -263,6 +267,8 @@ const progressRepo = (store: MemberCourseProgress[] = []): MemberCourseProgressR
     ).length,
 });
 
+const pendingMicrotasks = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+
 const deps = (input: {
   courses?: Course[];
   modules?: CourseModule[];
@@ -288,7 +294,7 @@ const deps = (input: {
     courses,
     modules,
     lessons,
-    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules, lessons }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules, lessons }),
     products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
     progress: progressRepo(input.progress ?? []),
     attachments: {
@@ -798,12 +804,40 @@ describe('course management use-cases', () => {
     const result = await updateCourse(
       { identity: identity('t-acme', 'owner') },
       { id: 'c1', moduleOrder: ['m1', 'm1'] },
-      { ...d, courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: d.courses, modules: unreadModules, lessons: d.lessons }) },
+      { ...d, courseWrites: serialCourseWriteFakeWithoutRollback({ courses: d.courses, modules: unreadModules, lessons: d.lessons }) },
     );
     expect(result).toMatchObject({
       ok: false,
       error: { code: 'validation', message: 'Module order may not contain duplicate module ids' },
     });
+  });
+
+  it('keeps both modules in the course order when two attachments overlap', async () => {
+    const courses = [course('c1', 't-acme')];
+    const d = deps({ courses, modules: [module('m1', 't-acme'), module('m2', 't-acme')], ids: ['snap-1', 'snap-2'] });
+    const owner = { identity: identity('t-acme', 'owner') };
+
+    const attached = await Promise.all([
+      attachModuleToCourse(owner, { courseId: 'c1', moduleId: 'm1' }, d),
+      attachModuleToCourse(owner, { courseId: 'c1', moduleId: 'm2' }, d),
+    ]);
+
+    expect(attached).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(courses[0]?.moduleOrder).toEqual(['m1', 'm2']);
+  });
+
+  it('keeps both courses on a module when two attachments overlap', async () => {
+    const modules = [module('m1', 't-acme')];
+    const d = deps({ courses: [course('c1', 't-acme'), course('c2', 't-acme')], modules, ids: ['snap-1', 'snap-2'] });
+    const owner = { identity: identity('t-acme', 'owner') };
+
+    const attached = await Promise.all([
+      attachModuleToCourse(owner, { courseId: 'c1', moduleId: 'm1' }, d),
+      attachModuleToCourse(owner, { courseId: 'c2', moduleId: 'm1' }, d),
+    ]);
+
+    expect(attached).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(modules[0]?.courseIds).toEqual(['c1', 'c2']);
   });
 
   it('lists what references a lesson before deletion', async () => {
@@ -980,7 +1014,7 @@ describe('course management use-cases', () => {
 
     expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: true });
     expect(products[0]?.accessItems).toEqual([]);
-    expect(versions.at(-1)).toMatchObject({ id: 'snap-2', payload: expect.objectContaining({ accessItems: [{ level: 'lessons', courseId: 'c1', lessonIds: ['l1'] }] }) });
+    expect(versions.at(-1)).toMatchObject({ id: 'snap-1', payload: expect.objectContaining({ accessItems: [{ level: 'lessons', courseId: 'c1', lessonIds: ['l1'] }] }) });
   });
 
   it('cleans every later product when one stays busy and names the busy ones at the end', async () => {
@@ -999,6 +1033,30 @@ describe('course management use-cases', () => {
     });
     expect(products[0]?.accessItems).toEqual(grant);
     expect(products[1]?.accessItems).toEqual([]);
+  });
+
+  it('keeps a chapter added by an overlapping module edit when a deleted lesson is removed', async () => {
+    const intro = { id: 'ch1', name: 'Intro', contents: [{ id: 'ct1', name: 'First', lessonId: 'l1' }] };
+    const added = { id: 'ch2', name: 'Added', contents: [{ id: 'ct2', name: 'Second', lessonId: 'l2' }] };
+    const modules = [{ ...module('m1', 't-acme'), chapters: [intro] }];
+    const d = deps({ lessons: [lesson('l1', 't-acme'), lesson('l2', 't-acme')], modules, ids: ['snap-1', 'snap-2'] });
+    const owner = { identity: identity('t-acme', 'owner') };
+    const emptied = { ...intro, contents: [] };
+    let edit: ReturnType<typeof updateModule> | undefined;
+    const overlapped: CourseWriteDeps = {
+      ...d,
+      courseWrites: {
+        run: (tenantId, targets, operation) => d.courseWrites.run(tenantId, targets, async (locked, repositories) => {
+          edit = updateModule(owner, { id: 'm1', chapters: [emptied, added] }, d);
+          await pendingMicrotasks();
+          return operation(locked, repositories);
+        }),
+      },
+    };
+
+    expect(await deleteLesson(owner, { id: 'l1' }, overlapped)).toMatchObject({ ok: true });
+    expect(await edit).toMatchObject({ ok: true });
+    expect(modules[0]?.chapters).toEqual([emptied, added]);
   });
 
   it('reports not found when deleting a missing lesson', async () => {

@@ -27,7 +27,7 @@ import { createFreeCheckoutFulfilmentFake } from '#core/server/testing/free-chec
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
-import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -192,6 +192,7 @@ import {
   InMemoryCampaignRepository,
   InMemoryCampaignSendRepository,
   InMemoryConsentConfirmationTokenRepository,
+  changeConsentDefinition,
   InMemoryConsentDefinitionRepository,
   InMemoryEmailLayoutRepository,
   InMemoryEmailEventRepository,
@@ -1033,7 +1034,11 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
-    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
+    courseWrites: serialCourseWriteFakeWithoutRollback({
+      get courses() { return appDeps.courses; },
+      get modules() { return appDeps.modules; },
+      get lessons() { return appDeps.lessons; },
+    }),
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -3146,9 +3151,7 @@ describe('marketing HTTP surfaces', () => {
 
   it('lets a suppressed address withdraw the linked consent after its definition was archived', async () => {
     const marketing = await memberSurfaceMarketing();
-    const definition = await marketing.definitions.findById('t-acme', 'definition-news');
-    if (definition === null) throw new Error('Missing consent definition');
-    await marketing.definitions.update('t-acme', { ...definition, status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
+    await changeConsentDefinition(marketing.definitions, 't-acme', 'definition-news', { status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
     await suppress(marketing, 'manual');
     const app = marketingApp(marketing);
     const html = await preferencePage(app);
@@ -12766,7 +12769,7 @@ describe('content history HTTP surface', () => {
     const app = scopedApp('owner', {
       overrides: {
         courses,
-        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
+        courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -14900,7 +14903,7 @@ describe('catalog cleanup authorization', () => {
     const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
       courses,
-      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
+      courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;

@@ -322,6 +322,11 @@ interface ProductAccessWriteOptions {
   archivedCourses?: 'refuse' | 'write';
 }
 
+type LockedProductVersion = (current: Product) => Result<EntityVersionRecord, AppError>;
+
+/** Keeps only courses the stored list already names, so the write neither locks them nor refuses archived ones; `null` leaves the list alone. */
+type NarrowProductAccess = (current: Product) => Product['accessItems'] | null;
+
 export interface ProductRepository {
   listByTenant(tenantId: string): Promise<Product[]>;
   listPublishedByTenant(tenantId: string): Promise<Product[]>;
@@ -330,11 +335,11 @@ export interface ProductRepository {
   updateAccessItems(
     tenantId: string,
     id: string,
-    accessItems: Product['accessItems'] | null,
-    version?: EntityVersionRecord,
+    accessItems: Product['accessItems'] | NarrowProductAccess | null,
+    version?: LockedProductVersion,
     checkoutConsentDefinitionIds?: string[],
     options?: ProductAccessWriteOptions,
-  ): Promise<Product | null | 'course_unavailable' | 'busy'>;
+  ): Promise<Result<Product, AppError> | null | 'course_unavailable' | 'busy'>;
   setPublished(tenantId: string, id: string, published: boolean): Promise<void>;
   bumpContentVersion(tenantId: string): Promise<void>;
 }
@@ -345,8 +350,17 @@ export interface ProductBatchReader {
 
 export type ProductMetadataUpdate = Omit<Product, 'salesChannel'> & Partial<Pick<Product, 'salesChannel'>>;
 
+export interface ProductMetadataDecision {
+  product: ProductMetadataUpdate;
+  version: EntityVersionRecord;
+}
+
 export interface ProductMetadataRepository {
-  update(tenantId: string, product: ProductMetadataUpdate, version: EntityVersionRecord): Promise<Product | null>;
+  update(
+    tenantId: string,
+    id: string,
+    decide: (current: Product) => Result<ProductMetadataDecision, AppError>,
+  ): Promise<Result<Product, AppError> | null>;
 }
 
 export interface CourseRepository {
@@ -2878,7 +2892,12 @@ export interface TenantDocumentRepository {
   findById(tenantId: string, documentId: string): Promise<TenantDocument | null>;
   list(tenantId: string): Promise<TenantDocument[]>;
   listVersions(tenantId: string, documentId: string): Promise<TenantDocumentVersion[]>;
-  saveDraft(tenantId: string, document: TenantDocument, draft: TenantDocumentVersion): Promise<TenantDocumentVersion | null>;
+  saveDraft(
+    tenantId: string,
+    documentId: string,
+    change: Pick<TenantDocument, 'title' | 'updatedAt'>,
+    draft: Pick<TenantDocumentVersion, 'id' | 'content' | 'createdAt' | 'createdBy'>,
+  ): Promise<TenantDocumentVersion | null>;
   publishDraft(tenantId: string, documentId: string, publishedAt: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null>;
   findPublishedVersionById(tenantId: string, versionId: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null>;
   findLatestPublished(tenantId: string, slug: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null>;
@@ -2916,8 +2935,12 @@ export interface ConsentDefinitionRepository {
   create(tenantId: string, definition: ConsentDefinition, version: ConsentDefinitionVersion): Promise<void>;
   findById(tenantId: string, definitionId: string): Promise<ConsentDefinition | null>;
   list(tenantId: string, status?: ConsentDefinition['status']): Promise<ConsentDefinition[]>;
-  update(tenantId: string, definition: ConsentDefinition): Promise<ConsentDefinition | null>;
-  appendVersion(tenantId: string, version: ConsentDefinitionVersion): Promise<void>;
+  update(
+    tenantId: string,
+    definitionId: string,
+    change: Pick<ConsentDefinition, 'doubleOptIn' | 'documentRef' | 'status' | 'updatedAt'> & { footerLabel: string | null },
+    wording: Pick<ConsentDefinitionVersion, 'id' | 'label' | 'createdAt' | 'createdBy'>,
+  ): Promise<Result<{ definition: ConsentDefinition; versions: ConsentDefinitionVersion[] }, AppError>>;
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;
 }
 

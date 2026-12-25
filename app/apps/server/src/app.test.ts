@@ -16664,9 +16664,9 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
   };
   const staffGrant: Membership = { tenant: acme, staffRole: 'admin', source: 'direct' };
 
-  const setup = (input: { staffGrant?: boolean } = {}) => {
+  const setup = (input: { staffGrant?: boolean; products?: Product[]; cartPrices?: ProductPrice[] } = {}) => {
     const tokens = createCheckoutTestTokenFake();
-    const base = deps({ ...surface, checkoutTestTokens: tokens });
+    const base = deps({ ...surface, checkoutTestTokens: tokens, ...(input.products === undefined ? {} : { products: input.products }) });
     const createSession = vi.fn(base.payment.createCheckoutSession);
     const captureConsent = vi.fn(base.checkoutConsentCaptures.create);
     const createMember = vi.fn(base.members.create);
@@ -16676,6 +16676,13 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
       checkoutConsentCaptures: { ...base.checkoutConsentCaptures, create: captureConsent },
       members: { ...base.members, create: createMember },
       stock: { ...base.stock, reserve: reserveStock },
+      ...(input.cartPrices === undefined ? {} : {
+        prices: { ...base.prices, listActiveByProducts: async () => input.cartPrices ?? [] },
+        checkoutSnapshots: {
+          create: async () => undefined, attachProviderSession: async () => undefined, markProviderPending: async () => undefined,
+          findById: async () => null, findByProviderSession: async () => null,
+        },
+      }),
       tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
         id: key, tenantId: acme.id, key, ciphertext: key.startsWith('stripe.test') ? 'rk_test_slot' : 'rk_live_slot', iv: 'iv', authTag: 'tag',
         maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
@@ -16839,6 +16846,32 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     expect(h.createMember).toHaveBeenCalledTimes(calledBefore);
     expect(h.reserveStock).not.toHaveBeenCalled();
     expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('opens no live cart session after a test payment page when the cart still names test mode', async () => {
+    const cartProductId = '00000000-0000-4000-8000-000000000001';
+    const h = setup({
+      products: [
+        product({ id: 'acme-published', tenantId: acme.id, title: 'Acme Published', published: true }),
+        { ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 },
+      ],
+      cartPrices: [{
+        id: 'cart-price', tenantId: acme.id, productId: cartProductId, kind: 'one_time', interval: null, active: true, amountCents: 1080, currency: 'PLN',
+        createdAt: '2026-09-12T12:00:00.000Z',
+      }],
+    });
+    const marker = h.markerOf(await h.redeem((await h.mint()).token));
+    if (marker === undefined) throw new Error('Missing test-mode marker');
+    const pay = (cookie: Record<string, string>) => h.checkout.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...payHeaders, ...cookie },
+      body: JSON.stringify({ lines: [{ productId: cartProductId, quantity: 1 }], email: 'buyer@example.test', termsAccepted: true, expectedMode: 'test' }) });
+    const testPayment = await pay({ cookie: marker });
+    expect(testPayment.status).toBe(200);
+    expect(testPayment.headers.getSetCookie()).toEqual([expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]);
+
+    const afterReturn = await pay({});
+    expect(afterReturn.status).toBe(400);
+    expect(await afterReturn.json()).toEqual({ ok: false, error: { code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE } });
+    expect(h.createSession.mock.calls).toEqual([[expect.objectContaining({ mode: 'test' })]]);
   });
 
   it('drops test mode once the minter loses the staff role', async () => {

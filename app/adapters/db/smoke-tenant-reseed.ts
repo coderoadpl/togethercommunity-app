@@ -139,4 +139,4 @@ export const runSmokeTenantReseed = async (
       wiped.push(...await closePublicSignIn(tx));
     }
     return { tenantId: SMOKE_TENANT_ID, wiped, seed };
-  });
+  }, { isolationLevel: 'read committed' });

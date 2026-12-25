@@ -280,7 +280,7 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
       await boundStatementTime(tx, ms);
       await boundLockWait(tx, { lockWaitMs: ms });
       return run(tx);
-    }), outOfTime);
+    }, { isolationLevel: 'read committed' }), outOfTime);
   };
   return {
     ...liveUseOver(db),
@@ -328,7 +328,7 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
         if (reserved.revived) await tx.update(changeProposalImages).set({ releasedAt: reserved.releasedAt, pendingSince: null }).where(ours);
         else await tx.delete(changeProposalImages).where(ours);
         return { kind: 'store_failed', error: stored.error };
-      });
+      }, { isolationLevel: 'read committed' });
     },
     find: (tenantId, apiKeyId, image) => findUnreleased(db, tenantId, apiKeyId, image),
     release: (tenantId, selection, now, wait) => busyAfterRollback(() => db.transaction(async (tx): Promise<ChangeProposalWrite<QuarantinedImageAsset[]>> => {
@@ -363,7 +363,7 @@ export const createQuarantinedImageRepository = (db: Db, options: ChangeProposal
       const { lockWaitMs: scoped } = boundsFor(wait);
       const of = imageOfKey(tenantId, asset.apiKeyId, asset);
       const underKeyLock = <T>(work: (tx: Db) => Promise<T>) => busyAfterRollback(() => db.transaction(async (tx): Promise<T | 'busy'> =>
-        await boundedAdvisoryLock(tx, keyLock(tenantId, asset.apiKeyId), { lockWaitMs: scoped, lockWaitAfterMs: scoped }) ? work(tx) : 'busy'), 'busy' as const);
+        await boundedAdvisoryLock(tx, keyLock(tenantId, asset.apiKeyId), { lockWaitMs: scoped, lockWaitAfterMs: scoped }) ? work(tx) : 'busy', { isolationLevel: 'read committed' }), 'busy' as const);
       const claimed = await underKeyLock(async (tx): Promise<QuarantinedImageReleaseEnd | 'claimed'> => {
         const [row] = await tx.select().from(changeProposalImages).where(of).for('update');
         if (row === undefined) return 'gone';

@@ -62,7 +62,7 @@ export const createOrderRefundJobRepository = (db: Db): OrderRefundJobRepository
     if (claimed === undefined) return null;
     const job = toJob(claimed);
     return { job, phase: refunding ? 'refund' : 'status_check', lease: { status: job.status, lockedAt: now } };
-  }),
+  }, { isolationLevel: 'read committed' }),
   countDue: async ({ now }) => {
     const [row] = await db.select({ due: count() }).from(orderRefundJobs).where(isDue(now));
     return row?.due ?? 0;

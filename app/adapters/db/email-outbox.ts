@@ -143,7 +143,7 @@ export const createPlatformAuthSendLog = (db: Db): PlatformAuthSendLog => ({
           transport: 'platform',
           occurredAt: input.at,
         });
-      });
+      }, { isolationLevel: 'read committed' });
       return ok(undefined);
     } catch (cause) {
       return { ok: false, error: internal(`Could not settle platform auth email: ${safeErrorMessage(cause)}`) };
@@ -229,7 +229,7 @@ export const createEmailOutboxRepository = (
           }));
         }
         return ok({ id: input.id });
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       return { ok: false, error: internal(`Could not enqueue email: ${safeErrorMessage(cause)}`) };
     }
@@ -313,7 +313,7 @@ export const createEmailOutboxRepository = (
           if (lifecycle.length > 0) await tx.insert(emailEvents).values(lifecycle);
         }
         return claimed;
-      });
+      }, { isolationLevel: 'read committed' });
       const items: EmailOutboxItem[] = rows.map((row) => ({
         ...row,
         deliveryOccurredAt: row.deliveryOccurredAt === null
@@ -370,7 +370,7 @@ export const createEmailOutboxRepository = (
             });
           }
         }
-      });
+      }, { isolationLevel: 'read committed' });
       return ok(undefined);
     } catch (cause) {
       return { ok: false, error: internal(`Could not mark email sent: ${safeErrorMessage(cause)}`) };
@@ -420,7 +420,7 @@ export const createEmailOutboxRepository = (
           await tx.insert(emailEvents).values(scrubbed ? scrubErasedEmailEvent(event) : event);
         }
         return scrubbed;
-      });
+      }, { isolationLevel: 'read committed' });
       return ok({ redacted });
     } catch (cause) {
       return { ok: false, error: internal(`Could not mark email failed: ${safeErrorMessage(cause)}`) };
@@ -506,7 +506,7 @@ export const createEnrollmentTransactionPort = (db: Db): EnrollmentTransactionPo
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       return { ok: false, error: internal(`Could not complete enrollment transaction: ${serializeErrorChain(cause)}`) };

@@ -510,9 +510,10 @@ transaction's level.
   the source and then the receiving member) and only after them share-locks
   an account it found by address. It commits the found or created account,
   the re-pointed or created membership, the moved and revoked grants with
-  their provenance and member events, and the team activity entry in one
-  transaction; a refused step rolls back every write. The notices to both
-  addresses are queued after the commit and are not part of it.
+  their provenance and member events, the team activity entry, and the queued
+  notices to the old and the new address in one transaction. A refused step or
+  a failed enqueue of either notice rolls back every write. Delivery starts
+  only after the commit and is not part of it.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only

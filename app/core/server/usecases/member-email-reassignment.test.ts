@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { appError, err, type AppError, type Capability, type Member, type ProductGrant } from '#core/domain/index.js';
+import {
+  appError, err, maskEmailAddress, memberMovedNotice, memberReceivedNotice, prerenderedTransactionalPayload,
+  type AppError, type Capability, type Language, type Member, type ProductGrant, type TenantSettings,
+} from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
 import type { MemberEmailReassignmentTransaction, TransferableGrant } from '../member-email-reassignment-ports.js';
-import type { EmailOutboxEnqueueInput } from '../ports.js';
+import type { EmailOutboxEnqueueInput, EmailOutboxRepository } from '../ports.js';
 import { changeMemberEmail, transferMemberAccess, type MemberEmailReassignmentDeps } from './member-email-reassignment.js';
 
 const now = '2026-12-20T12:00:00.000Z';
@@ -25,7 +28,7 @@ const member: Member = {
   bannedAt: null, bannedReason: null, bannedByUserId: null, dmOptOutAt: null,
 };
 
-type Repositories = Parameters<Parameters<MemberEmailReassignmentTransaction['run']>[1]>[0];
+type Repositories = Omit<Parameters<Parameters<MemberEmailReassignmentTransaction['run']>[1]>[0], 'emailOutbox'>;
 
 const receiver: Member = { ...member, id: 'member-b', userId: 'user-b', email: 'second.person@example.test' };
 
@@ -105,6 +108,29 @@ const repositoriesFor = (overrides: { store?: Partial<Repositories['store']> } =
   return { repositories, writes };
 };
 
+const settingsWith = (defaultLanguage: Language): TenantSettings => ({
+  name: 'Studio',
+  defaultLanguage,
+  socialLinks: [],
+  signInNotice: { enabled: false, text: '' },
+  billingPortalUrl: null,
+  bunnyStreamLibraryId: null,
+  bunnyStreamCdnHostname: null,
+  logoUrl: null,
+  logoDarkUrl: null,
+  accentColor: null,
+  accentLight: null,
+  faviconUrl: null,
+  ogTitle: null,
+  ogDescription: null,
+  ogImageUrl: null,
+  supportEmail: null,
+  supportUrl: null,
+  termsUrl: null,
+  privacyUrl: null,
+  defaultHomeSpaceId: null,
+});
+
 const transferScenario = (store: Partial<Repositories['store']>) =>
   repositoriesFor({
     store: {
@@ -116,15 +142,21 @@ const transferScenario = (store: Partial<Repositories['store']>) =>
   });
 
 const fixture = () => {
+  const enqueued: EmailOutboxEnqueueInput[] = [];
+  const emailOutbox: Pick<EmailOutboxRepository, 'enqueue'> = {
+    enqueue: async (input) => {
+      enqueued.push(input);
+      return { ok: true, value: { id: input.id } };
+    },
+  };
   const opened: string[] = [];
   const script: { repositories: Repositories | null; refusal: AppError | null } = { repositories: null, refusal: null };
   const run: MemberEmailReassignmentTransaction['run'] = async (tenantId, operation) => {
     opened.push(tenantId);
     if (script.refusal !== null) return err(script.refusal);
     if (script.repositories === null) throw new Error('The test opened an unscripted transaction');
-    return operation(script.repositories);
+    return operation({ ...script.repositories, emailOutbox });
   };
-  const enqueued: EmailOutboxEnqueueInput[] = [];
   const dispatchEmail = vi.fn();
   const deps: MemberEmailReassignmentDeps = {
     memberEmailReassignment: { run },
@@ -132,17 +164,11 @@ const fixture = () => {
       findById: async () => ({ id: 'tenant', slug: 'workspace', name: 'Studio <b>', status: 'active', plan: 'hosted', contentVersion: 1 }),
       findSettings: async () => null,
     },
-    emailOutbox: {
-      enqueue: async (input) => {
-        enqueued.push(input);
-        return { ok: true, value: { id: input.id } };
-      },
-    },
     dispatchEmail,
     clock: { nowIso: () => now },
     ids: { nextId: () => 'id' },
   };
-  return { deps, opened, script, enqueued, dispatchEmail };
+  return { deps, opened, script, emailOutbox, enqueued, dispatchEmail };
 };
 
 describe('member email reassignment authorization and input', () => {
@@ -213,59 +239,90 @@ describe('member email reassignment notices', () => {
 describe.each([
   ['an email change', () => repositoriesFor().repositories, changeMemberEmail],
   ['an access transfer', () => transferScenario({}).repositories, transferMemberAccess],
-] as const)('notice failures after %s commits', (_action, repositories, action) => {
-  const OLD = 'first@example.test';
-  const NEW = 'second.person@example.test';
+] as const)('notices inside the transaction of %s', (_action, repositories, action) => {
+  const OLD = member.email;
+  const NEW = receiver.email;
 
-  const failing = (outcomes: Partial<Record<number, 'throw' | 'refuse'>>) => {
-    const { deps, script, dispatchEmail } = fixture();
+  const scenario = (refused: string | null = null) => {
+    const { deps, script, emailOutbox, enqueued, dispatchEmail } = fixture();
     script.repositories = repositories();
-    const queued: string[] = [];
-    const warnings: string[] = [];
-    let call = 0;
-    deps.emailOutbox = {
-      enqueue: async (input) => {
-        call += 1;
-        if (outcomes[call] === 'throw') throw new Error(`outbox unavailable for ${input.to}`);
-        if (outcomes[call] === 'refuse') return err(appError('conflict', `refused ${input.to}`));
-        queued.push(input.to);
-        return { ok: true, value: { id: input.id } };
-      },
-    };
-    deps.logger = { warn: (message) => warnings.push(message) };
+    const enqueue = emailOutbox.enqueue;
+    emailOutbox.enqueue = async (input) => (input.to === refused ? err(appError('internal', 'outbox unavailable')) : enqueue(input));
     const run = () => action(ctxWith(['member:email:reassign']), { memberId: member.id, email: NEW }, deps);
-    return { deps, run, queued, warnings, dispatchEmail };
+    return { deps, run, enqueued, dispatchEmail };
   };
 
-  it.each([
-    ['the first notice throws', { 1: 'throw' }, [NEW], ['notice=old-address failed=Error']],
-    ['the second notice throws', { 2: 'throw' }, [OLD], ['notice=new-address failed=Error']],
-    ['the second notice is refused', { 2: 'refuse' }, [OLD], ['notice=new-address refused=conflict']],
-    ['both notices throw', { 1: 'throw', 2: 'throw' }, [], ['notice=old-address failed=Error', 'notice=new-address failed=Error']],
-  ] as const)('answers success when %s and still tries the other notice', async (_case, outcomes, expected, logged) => {
-    const { run, queued, warnings, dispatchEmail } = failing(outcomes);
+  it.each([OLD, NEW])('refuses the change so the transaction rolls back when the notice to %s cannot be queued', async (refused) => {
+    const { run, dispatchEmail } = scenario(refused);
 
     const result = await run();
 
-    expect(result.ok).toBe(true);
-    expect(queued).toEqual(expected);
-    expect(dispatchEmail).toHaveBeenCalledTimes(expected.length > 0 ? 1 : 0);
-    expect(warnings).toEqual(logged.map((line) => `[member-email-reassignment] tenant=tenant ${line}`));
+    expect(result).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(dispatchEmail).not.toHaveBeenCalled();
   });
 
-  it('answers success and queues both notices when the workspace lookup throws', async () => {
-    const { deps, run, queued, warnings, dispatchEmail } = failing({});
-    deps.tenants = {
-      findById: async () => { throw new Error('tenant lookup unavailable'); },
-      findSettings: async () => { throw new Error('settings lookup unavailable'); },
+  it('starts delivery only after the transaction has returned', async () => {
+    const { deps, run, dispatchEmail } = scenario();
+    const transaction = deps.memberEmailReassignment;
+    const dispatchesBeforeCommit: number[] = [];
+    deps.memberEmailReassignment = {
+      run: async (tenantId, operation) => {
+        const outcome = await transaction.run(tenantId, operation);
+        dispatchesBeforeCommit.push(dispatchEmail.mock.calls.length);
+        return outcome;
+      },
     };
 
-    const result = await run();
+    expect((await run()).ok).toBe(true);
 
-    expect(result.ok).toBe(true);
-    expect(queued).toEqual([OLD, NEW]);
+    expect(dispatchesBeforeCommit).toEqual([0]);
     expect(dispatchEmail).toHaveBeenCalledOnce();
-    expect(warnings).toEqual(['[member-email-reassignment] tenant=tenant notice=both lookup-failed=Error']);
+  });
+
+  it('opens no transaction when the workspace lookup fails', async () => {
+    const { deps, opened, enqueued } = fixture();
+    deps.tenants.findSettings = async () => { throw new Error('settings lookup unavailable'); };
+
+    await expect(action(ctxWith(['member:email:reassign']), { memberId: member.id, email: NEW }, deps)).rejects.toThrow('settings lookup unavailable');
+
+    expect(opened).toEqual([]);
+    expect(enqueued).toEqual([]);
+  });
+});
+
+describe('language of the reassignment notices', () => {
+  const payloads = (mode: 'change' | 'transfer', languages: { moved: Language; received: Language }) => [
+    prerenderedTransactionalPayload(memberMovedNotice(languages.moved, { mode, tenantName: 'Studio <b>', maskedEmail: maskEmailAddress(receiver.email) })),
+    prerenderedTransactionalPayload(memberReceivedNotice(languages.received, { mode, tenantName: 'Studio <b>' })),
+  ];
+  const input = { memberId: member.id, email: receiver.email };
+
+  it('writes a transfer to each member in their own language, then in the workspace language', async () => {
+    const { deps, script, enqueued } = fixture();
+    const source: Member = { ...member, language: 'en' };
+    const target: Member = { ...receiver, language: null };
+    deps.tenants.findSettings = async () => settingsWith('pl');
+    script.repositories = transferScenario({
+      lockMember: async (_tenantId, memberId) => (memberId === target.id ? target : source),
+      findMemberByUserId: async () => target,
+    }).repositories;
+
+    await transferMemberAccess(ctxWith(['member:email:reassign']), input, deps);
+
+    expect(enqueued.map(({ payload }) => payload)).toEqual(payloads('transfer', { moved: 'en', received: 'pl' }));
+  });
+
+  it.each([
+    ['the member language', 'en', 'pl', 'en'],
+    ['the workspace language when the member has none', null, 'pl', 'pl'],
+  ] as const)('writes both notices of an email change in %s', async (_case, language, workspaceLanguage, expected) => {
+    const { deps, script, enqueued } = fixture();
+    deps.tenants.findSettings = async () => settingsWith(workspaceLanguage);
+    script.repositories = repositoriesFor({ store: { lockMember: async () => ({ ...member, language }) } }).repositories;
+
+    await changeMemberEmail(ctxWith(['member:email:reassign']), input, deps);
+
+    expect(enqueued.map(({ payload }) => payload)).toEqual(payloads('change', { moved: expected, received: expected }));
   });
 });
 

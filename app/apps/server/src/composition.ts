@@ -2036,7 +2036,7 @@ export const createDeps = (
       tracking: shipmentTracking,
       dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
         surfaceOrigins, tenants, members, ids, clock, dispatchEmail,
-        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants, tracking: shipmentTracking,
       }),
     },
     shipxWebhook: {
@@ -2051,7 +2051,7 @@ export const createDeps = (
       webhookOrigin: providerWebhookOrigin,
       dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
         surfaceOrigins, tenants, members, ids, clock, dispatchEmail,
-        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants, tracking: shipmentTracking,
       }),
       limiter: { buckets: publicRateLimitBuckets, clock },
       signer: shipxWebhookSecurity,

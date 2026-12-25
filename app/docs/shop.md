@@ -1679,8 +1679,10 @@ carrier status, and the staff action then ships the order and sends the email,
 whether that status is waiting, moving or `delivered` and also for a parcel
 first seen `delivered`. Once a poll or **Refresh tracking** has shipped the
 order without an email, even just before the staff request, staff can no longer
-send it: **Mark shipped** reports success and leaves the order unchanged, and
-`order ship` answers `fulfilment_conflict`.
+send it. When the same dispatch is already complete, **Mark shipped** reports
+success and leaves the order unchanged. While a carrier operation on that order
+is still running, it answers `conflict`, and staff can repeat it, still without
+an email. `order ship` answers `fulfilment_conflict`.
 Tracking never cancels or refunds an order. The endpoint rejects requests over 16 KiB and rate-limits ingress.
 Before live rollout, verify that hosting and proxy access logs redact the
 capability segment as Together's application telemetry does.

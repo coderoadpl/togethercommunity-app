@@ -166,8 +166,10 @@ is not a guarantee that no other incompatibility exists.
 
 **Before the rollback**, while the new release still serves:
 
-1. Confirm that every secret to be deleted can be entered again from the
-   operator's own store ([secret keys](#secret-keys-the-previous-commit-rejects)).
+1. Confirm that every secret to be deleted or overwritten, including retained
+   workspace credentials, can be restored from the operator's own store. Record
+   each original source and which workspace keys were absent. Do not proceed
+   otherwise ([secret keys](#secret-keys-the-previous-commit-rejects)).
 2. For each workspace that inherits storage, pause its uploads, copy its objects
    and switch it to its own storage, then remove the organization connection
    ([storage](#organization-storage-0201)).
@@ -179,9 +181,10 @@ is not a guarantee that no other incompatibility exists.
    working credentials and delete the signing secrets, in this order
    ([secret keys](#secret-keys-the-previous-commit-rejects)).
 4. Stop operator resolution of `uncertain` messages, let the marketing tick finish
-   waiting receipts and queued retries, then hold the scheduled jobs
-   ([marketing](#marketing-outbox-0202)).
-5. Decide open product proposals that set a variant position
+   waiting receipts and queued retries, then hold the scheduled jobs and every
+   other marketing dispatch ([marketing](#marketing-outbox-0202)).
+5. Decide open product proposals that set a variant position, and accept no new
+   ones until the previous commit serves
    ([products](#product-variant-position-0203)).
 6. Stop ShipX label purchases, or, if step 3 allows them, plan the reconciliation
    in step 11 ([tracking](#shipment-tracking-0199-0200)).
@@ -191,26 +194,31 @@ is not a guarantee that no other incompatibility exists.
 **During the rollback:**
 
 8. Keep the holds of steps 3, 4, 6 and 7 in place, and keep the stored SNS
-   receipts ([marketing](#marketing-outbox-0202)). Suspend manual shipment
-   refreshes before the new release serves again
+   receipts ([marketing](#marketing-outbox-0202)). Before the new release serves
+   again, stop manual shipment refreshes, Furgonetka purchases and purchase
+   retries through Studio and the API, and opening InPost order details with
+   shipping permission. Drain outstanding requests and keep these holds through
+   the checks and `UPDATE` in step 11
    ([tracking](#shipment-tracking-0199-0200)).
 
 **After returning to the new release:**
 
-9. Keep webhook ingress, manual shipment refreshes and tracking dispatch suspended
-   until step 11 is complete. Restore the configuration source and signing
-   secrets before reopening ingress
-   ([secret keys](#secret-keys-the-previous-commit-rejects)).
+9. Keep every hold until the step below that releases it. Restore the ShipX
+   configuration source and signing secrets. After restoring inheritance, restore
+   any replaced workspace credentials and remove temporary keys that were
+   originally absent ([secret keys](#secret-keys-the-previous-commit-rejects)).
 10. Enter the organization storage connection again and move workspaces back with
     their uploads paused ([storage](#organization-storage-0201)).
 11. Check final statuses and the e-mail effect; then, if ShipX labels were bought
     during the rollback, run the `UPDATE` of 0200 again. After that, reopen
-    webhook ingress and permit manual refreshes and label purchases
+    webhook ingress and permit manual refreshes, opening InPost order details and
+    label purchases. Then permit Furgonetka purchases and purchase retries again
     ([tracking](#shipment-tracking-0199-0200)).
 12. Repair the `uncertain` rows, then reconcile the ignored `Send`
     confirmations, then release the scheduled jobs, which also resumes tracking
-    dispatch, and permit operator resolution last, without retries for the
-    campaigns withheld ([marketing](#marketing-outbox-0202)).
+    dispatch, and any other marketing dispatch. Permit operator resolution last,
+    without retries for the campaigns withheld
+    ([marketing](#marketing-outbox-0202)).
 13. Resume member erasure after any targeted clean-up
     ([member data](#push-devices-and-e-mail-changes-0204-0205)).
 
@@ -232,18 +240,23 @@ statuses in another spelling before running it again.
 
 The first refresh of such a row can mark a paid or partially refunded order that
 still waits for packing as shipped
-([tracking](../shop.md#tracking-webhooks-and-history)). The order gets the
-shipment e-mail only if this first stored reading of its shipment shows it
-moving; a parcel first seen as `delivered` is marked shipped without an e-mail.
-ShipX and Furgonetka shipments that were due before the rollback are refreshed on
-return as well and can have the same effect. Nothing in this record permits that
-e-mail effect, so settle it before any refresh runs.
+([tracking](../shop.md#tracking-webhooks-and-history)). For automatic dispatch,
+the first stored poll or manual refresh of the same provider shipment that
+reports `dispatched`, `in_transit`, `out_for_delivery` or `delivered` decides.
+The first three permit a shipment e-mail; `delivered` marks the order shipped
+without one. Webhook observations and other statuses do not count. Test orders
+and simulated Furgonetka shipments send no e-mail. ShipX and Furgonetka
+shipments that were due before the rollback are refreshed on return as well and
+can have the same effect. Nothing in this record permits that e-mail effect, so
+settle it before any refresh runs.
 
 Tracking dispatch runs inside the scheduled `GET /api/internal/dispatch-email`, so
 the [hold of the scheduled jobs](#marketing-outbox-0202) covers it and nobody may
-call that endpoint by hand. No switch that suspends manual refreshes is
-documented. Tell staff and API callers not to refresh shipments; opening an
-InPost order in Studio with permission to ship also refreshes its shipment.
+call that endpoint by hand. Carrier webhooks only schedule a refresh for that
+dispatch. A confirmed Furgonetka purchase, also one confirmed by a retry,
+refreshes its shipment at once, and so does opening an InPost order in Studio with
+permission to ship. No switch that suspends manual refreshes or Furgonetka
+purchases is documented, so tell staff and API callers to stop all of these.
 
 ### Organization storage (0201)
 
@@ -280,13 +293,17 @@ workspace or an organization has one of these keys, its secret listing fails on
 that commit. Listing recovers only after all unsupported keys have been removed.
 
 Before deleting organization webhook secrets, provision working workspace
-credentials, with the ShipX organization id that step 3 requires, and switch every
-inheriting workspace off organization ShipX. Verify
-that the organization permits deletion: it is refused while a workspace inherits
-the configuration group of the key and while the organization is suspended.
+credentials, with the ShipX organization id that step 3 requires, and switch
+every inheriting workspace off organization ShipX. While a workspace still
+inherits, the ShipX configuration refuses its credentials; store them through
+the generic workspace secret route, `POST /api/tenant-secrets` ([shared
+connection](../shop.md#organization-connection)). That route replaces
+credentials the workspace retained from before it inherited. Verify that the
+organization permits deletion: it is refused while a workspace inherits the
+configuration group of the key and while the organization is suspended.
 
-Deleted values cannot be read back from the application. Before any secret is
-deleted, make sure its value can be entered again from the operator's own store.
+Deleted and replaced values cannot be read back from the application, so step 1
+comes before any of these changes.
 
 A ShipX webhook URL without a signing secret accepts unsigned notifications from
 whoever holds the URL
@@ -305,13 +322,20 @@ secret.
 `uncertain` rows paused across the version change until the repair below is
 complete. One endpoint, `/api/internal/marketing/tick`, processes receipts,
 dispatches and applies retention. The documented hold is the `suspend-app-crons`
-component, which suspends every CronJob, not marketing alone
-([scheduled endpoints](../kubernetes.md#scheduled-endpoints)), so other scheduled
-work, such as retries of transactional e-mail, waits too. It does not stop a
-direct call to the endpoint, so nobody may trigger the tick by hand either. No
-switch is documented for marketing alone or for the two operator actions, mark as
-not sent and retry; the operator has to stop other callers and tell staff not to
-use these actions.
+component ([scheduled endpoints](../kubernetes.md#scheduled-endpoints)). The
+component suspends all application CronJobs, including scheduled automatic
+invoicing, KSeF dispatch, transactional e-mail, tracking, imports and domain
+checks. Request-triggered work can still run, including transactional e-mail
+retries. Budget the interruption, monitor invoice and delivery backlogs, and
+verify recovery after step 12.
+
+Suspension does not cancel already running Jobs or direct calls; wait for
+outstanding dispatch requests to finish. It does not stop a separately run
+`worker:marketing` process either ([marketing
+worker](../deliverability.md#cadence-budgets-and-throughput)); stop that
+process, and let nobody call the tick by hand. No switch is documented for
+marketing alone or for the two operator actions, mark as not sent and retry;
+tell staff not to use these actions.
 
 **Rows.** The previous commit's inserts omit the new columns and get null or the
 default 0. Rows the new release has already closed as `failed` stay closed there,
@@ -338,11 +362,13 @@ permitting operator retries; the timestamp repair alone cannot recover acceptanc
 evidence. A retry permitted without that evidence can send a message a second
 time ([dispatch and feedback](../deliverability.md#durable-dispatch-and-feedback)).
 
-No command that processes ignored receipts again is documented. Match ignored
+No command that processes ignored receipts again is documented. After stopping
+scheduled and direct dispatch and draining in-flight ticks, match ignored
 confirmations against all retry candidates, including failed rows closed as
-`expired` or `operator_not_sent`. Withhold retries for the entire affected
-campaign while any eligible message has confirmed or unclear acceptance; the
-retry action cannot exclude individual messages. The tick deletes the raw body of
+`expired` or `operator_not_sent`, and all remaining `dispatching` rows that may
+become uncertain on lease recovery. Withhold the entire affected campaign until
+acceptance is ruled out, including for candidates still in quarantine; the retry
+action cannot exclude individual messages. The tick deletes the raw body of
 processed and ignored receipts after `MARKETING_RETENTION_RAW_SNS_INBOX_DAYS`, so
 finish the matching before it runs again.
 

@@ -106,9 +106,9 @@ describe('stand-in storefront', () => {
 });
 
 describe('createNameProxy', () => {
-  const ask = (proxyPort: number, url: string): Promise<number | undefined> =>
+  const ask = (proxyPort: number, url: string, headers = { host: new URL(url).host }): Promise<number | undefined> =>
     new Promise((resolve, reject) => {
-      request({ host: '127.0.0.1', port: proxyPort, path: url }, (response) => {
+      request({ host: '127.0.0.1', port: proxyPort, path: url, headers }, (response) => {
         response.resume();
         resolve(response.statusCode);
       }).on('error', reject).end();
@@ -123,6 +123,17 @@ describe('createNameProxy', () => {
     const proxy = await listen(createNameProxy(new Map([['shop.example.com:80', target]])));
     expect(await ask(proxy, 'http://shop.example.com/products/bundle')).toBe(200);
     expect(await ask(proxy, 'http://other.example.com/')).toBe(403);
+    expect(hosts).toEqual(['shop.example.com']);
+  });
+
+  it('keeps a Host that names another address than the upstream', async () => {
+    const hosts: (string | undefined)[] = [];
+    const target = await listen(createServer((incoming, response) => {
+      hosts.push(incoming.headers.host);
+      response.end();
+    }));
+    const proxy = await listen(createNameProxy(new Map([['app:48730', target]])));
+    expect(await ask(proxy, 'http://app:48730/shop', { host: 'shop.example.com' })).toBe(200);
     expect(hosts).toEqual(['shop.example.com']);
   });
 });

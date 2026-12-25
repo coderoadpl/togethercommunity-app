@@ -151,7 +151,7 @@ export const createNameProxy = (targets: ReadonlyMap<string, number>): Server =>
       return;
     }
     const forwarded = httpRequest(
-      { host: '127.0.0.1', port, method: request.method, path: `${url.pathname}${url.search}`, headers: { ...request.headers, host: url.host } },
+      { host: '127.0.0.1', port, method: request.method, path: `${url.pathname}${url.search}`, headers: { host: url.host, ...request.headers } },
       (answer) => {
         response.writeHead(answer.statusCode ?? 502, answer.headers);
         answer.pipe(response);

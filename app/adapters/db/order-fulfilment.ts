@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
-import { appError, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
+import { appError, carrierShipmentAllowed, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { members, orders } from './app-schema.js';
@@ -32,7 +32,7 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
         if (row === undefined) return err(notFound('Order was not found'));
         if (recipient !== null && row.memberId !== recipient.memberId) return err(appError('fulfilment_conflict', 'The order was assigned to another member.'));
         const lockedOrder = orderSchema.parse(normalizeOrderDates(row));
-        const allowed = orderShipmentAllowed(lockedOrder);
+        const allowed = input.trackingEventId === undefined ? orderShipmentAllowed(lockedOrder) : carrierShipmentAllowed(lockedOrder);
         if (!allowed.ok) return allowed;
         if (input.trackingEventId !== undefined) {
           const [event] = await tx.select({ id: orderShipmentTrackingEvents.id }).from(orderShipments)
@@ -86,7 +86,7 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
           }
         }
         return ok(undefined);
-      }).catch((cause: unknown) => {
+      }, { isolationLevel: 'read committed' }).catch((cause: unknown) => {
         if (rejected !== null) return rejected;
         throw cause;
       });
@@ -113,7 +113,7 @@ export const createOrderPersonalizationRepository = (db: Db): OrderPersonalizati
         await tx.update(orders).set({ lines: lines.map((item, position) => position === index ? { ...item, personalization: corrected.value } : item) })
           .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId)));
         return ok(undefined);
-      });
+      }, { isolationLevel: 'read committed' });
       if (!result.ok) return result;
       const order = await details.findById(tenantId, input.orderId);
       return order === null ? err(notFound('Order was not found')) : ok(order);

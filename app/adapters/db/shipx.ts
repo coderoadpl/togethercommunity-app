@@ -16,6 +16,7 @@ import {
   type ShipxWorkspaceSettings,
 } from '#core/domain/index.js';
 import type {
+  ShipxObservation,
   ShipxOwnedUpdate,
   ShipxSettingsRepository,
   ShipxShipmentAcquisition,
@@ -29,6 +30,7 @@ import type {
 
 import { orders, tenantConfigSources, tenants, tenantSecrets } from './app-schema.js';
 import type { Db } from './client.js';
+import { recordShipmentTrackingEvent } from './shipment-tracking.js';
 import { orderShipmentEvents, orderShipments } from './shipx-schema.js';
 
 type ShipmentRow = typeof orderShipments.$inferSelect;
@@ -135,6 +137,11 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
     if (events.length === 0) return;
     await tx.insert(orderShipmentEvents).values(events.map((event) => ({ ...event, tenantId, orderId, provider: 'inpost_shipx' as const })));
   };
+  const observed = async (tx: Db, accepted: ShipxShipmentRecord, observe: ShipxObservation | undefined): Promise<ShipxShipmentRecord> => {
+    const event = observe?.(accepted) ?? null;
+    if (event !== null) await recordShipmentTrackingEvent(tx, event);
+    return accepted;
+  };
   return {
     findByOrder: async (tenantId, orderId) => {
       const [row] = await db.select().from(orderShipments).where(byOrder(tenantId, orderId)).limit(1);
@@ -201,7 +208,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
         ...event, providerShipmentId: row.providerShipmentId, actorUserId: step.actorUserId, operationToken: token, createdAt: patch.updatedAt,
       })));
       return { kind: 'updated', shipment: toShipment(row) };
-    }),
+    }, { isolationLevel: 'read committed' }),
     finishOperation: async (tenantId, orderId, token, end) => await db.transaction(async (tx): Promise<{ kind: 'finished' } | { kind: 'lost_lock' }> => {
       const [finished] = await tx.update(orderShipments)
         .set({ operationToken: null, operationStartedAt: null })
@@ -223,33 +230,33 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
       }]);
       return { kind: 'released' };
     }),
-    refreshUnclaimed: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => await db.transaction(async (tx) => {
+    refreshUnclaimed: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId, observe) => await db.transaction(async (tx) => {
       const unclaimed = and(byOrder(tenantId, orderId), operationFree(leaseExpiredBefore));
       const [before] = await tx.select().from(orderShipments).where(unclaimed).for('update');
       if (before === undefined) return null;
-      if (!sameVersion(before, readBefore) || refreshRegresses(before, patch) || !patchChanges(before, patch)) return toShipment(before);
+      if (!sameVersion(before, readBefore) || refreshRegresses(before, patch) || !patchChanges(before, patch)) return await observed(tx, toShipment(before), observe);
       const [row] = await tx.update(orderShipments).set(patchValues(patch)).where(unclaimed).returning();
       if (row === undefined) return null;
       await record(tx, tenantId, orderId, [...statusRefresh(before, row), ...boughtTransition(before, row)].map((event) => ({
         ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
       })));
-      return toShipment(row);
-    }),
-    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => await db.transaction(async (tx) => {
+      return await observed(tx, toShipment(row), observe);
+    }, { isolationLevel: 'read committed' }),
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId, observe) => await db.transaction(async (tx) => {
       const unclaimed = and(byOrder(tenantId, orderId), operationFree(leaseExpiredBefore));
       const [before] = await tx.select().from(orderShipments).where(unclaimed).for('update');
       if (before === undefined) return null;
       if (!sameVersion(before, readBefore) || (before.trackingNumber !== null && patch.trackingNumber === null)) return null;
       if (patch.trackingObservedAt !== undefined && before.trackingObservedAt !== null
         && Date.parse(patch.trackingObservedAt) < Date.parse(before.trackingObservedAt)) return null;
-      if (!patchChanges(before, patch) && (patch.trackingObservedAt === undefined || sameInstant(before.trackingObservedAt, patch.trackingObservedAt))) return toShipment(before);
+      if (!patchChanges(before, patch) && (patch.trackingObservedAt === undefined || sameInstant(before.trackingObservedAt, patch.trackingObservedAt))) return await observed(tx, toShipment(before), observe);
       const [row] = await tx.update(orderShipments).set(patchValues(patch)).where(unclaimed).returning();
       if (row === undefined) return null;
       await record(tx, tenantId, orderId, statusRefresh(before, row).map((event) => ({
         ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
       })));
-      return toShipment(row);
-    }),
+      return await observed(tx, toShipment(row), observe);
+    }, { isolationLevel: 'read committed' }),
     markLabelFetched: async (tenantId, orderId, audit) => {
       await db.transaction(async (tx) => {
         const [row] = await tx.update(orderShipments).set({ labelFetchedAt: audit.at, updatedAt: audit.at }).where(byOrder(tenantId, orderId)).returning();

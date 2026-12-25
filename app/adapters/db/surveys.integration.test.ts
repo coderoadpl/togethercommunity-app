@@ -70,6 +70,20 @@ describe('survey persistence', () => {
       take: (session) => saveOver(session, 'second-taker'),
     })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Survey slug already exists' }) });
   });
+  it('replaces the answer the same member stored during the wait when the session default is repeatable read', async () => {
+    const waited = { ...survey, id: 'waited-survey', slug: 'waited-feedback' };
+    expect(await createSurveyRepository(db).save('tenant', waited, null)).toMatchObject({ ok: true });
+    const submitTo = (session: Db, id: string, score: number) =>
+      createSurveyRepository(session).submit('tenant', waited, { ...answer(id, 'member', score), surveyId: waited.id });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => submitTo(tx, 'first-answer', 3),
+      take: (session) => submitTo(session, 'second-answer', 9),
+    })).toMatchObject({ ok: true });
+    expect(await createSurveyRepository(db).responses('tenant', waited.id, 0, 20)).toMatchObject([{ memberId: 'member', score: 9 }]);
+    expect(await createSurveyRepository(db).delete('tenant', waited.id)).toBe(true);
+  });
   it('serializes member erasure with submits and never recreates erased responses', async () => {
     const repo = createSurveyRepository(db);
     expect(await repo.submit('tenant', survey, answer('erase-existing', 'erase-member'))).toMatchObject({ ok: true });

@@ -8,7 +8,7 @@ export const rolledBack = async (db: Db, act: (tx: Db) => Promise<void>): Promis
     await db.transaction(async (tx) => {
       await act(tx);
       throw undo;
-    });
+    }, { isolationLevel: 'read committed' });
   } catch (cause) {
     if (cause !== undo) throw cause;
   }
@@ -23,5 +23,5 @@ export const whileUncommitted = <T>(
   return db.transaction(async (other) => {
     await other.execute(sql`set local lock_timeout = '1s'`);
     return act(other);
-  });
-});
+  }, { isolationLevel: 'read committed' });
+}, { isolationLevel: 'read committed' });

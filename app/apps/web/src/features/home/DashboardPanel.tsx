@@ -179,7 +179,7 @@ export const DashboardPanel = ({ setup, gettingStarted }: { setup?: ReactNode; g
     >
       <Stack useFlexGap spacing="1.25rem" data-testid="dashboard-grid" sx={{ minWidth: 0 }}>
         {setup === undefined ? null : <Box data-testid="dashboard-setup" sx={{ minWidth: 0 }}>{setup}</Box>}
-        <Box data-testid="dashboard-tiles" sx={{ display: 'grid', gap: '1rem', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' } }}>
+        <Box data-testid="dashboard-tiles" sx={{ display: 'grid', gap: '1rem', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, '& > :first-of-type, & > :last-of-type': { gridColumn: { xs: '1 / -1', sm: 'auto' } } }}>
           <DashboardTile tone="revenue" label={t.dashboard.revenue30Days} to="/panel/sales" testId="dashboard-tile-revenue" caption={t.dashboard.revenueCaption} value={sales.data.summary.revenueLast30Days.length === 0 ? <span>{formatPrice(0, 'PLN', language)}</span> : sales.data.summary.revenueLast30Days.map((entry) => <span key={entry.currency} data-testid="dashboard-revenue-currency">{formatPrice(entry.amountCents, entry.currency, language)}</span>)} />
           <DashboardTile tone="orders" label={t.dashboard.orders30Days} to="/panel/sales" testId="dashboard-tile-orders" value={sales.data.summary.ordersLast30Days} />
           <DashboardTile tone="members" label={t.dashboard.newMembers30Days} to="/panel/members" testId="dashboard-tile-members" value={newMembers} caption={removedMembers === 0 ? t.dashboard.membersTotal({ count: activeMembers.length }) : `${t.dashboard.membersTotal({ count: activeMembers.length })} · ${t.dashboard.membersRemoved({ count: removedMembers })}`} />

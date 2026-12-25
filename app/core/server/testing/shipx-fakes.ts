@@ -13,10 +13,12 @@ import {
 } from '#core/domain/index.js';
 
 import type { EffectiveTenantConfigReader, ShipxConfigSnapshot, TenantSecretRepository, WorkspaceShippingSourceRepository } from '../ports.js';
+import type { ShipmentTrackingEventInput } from '../shipment-tracking-ports.js';
 import type {
   ShipxClient,
   ShipxCredentials,
   ShipxLockedOrder,
+  ShipxObservation,
   ShipxSettingsRepository,
   ShipxShipmentEvent,
   ShipxShipmentPatch,
@@ -60,6 +62,12 @@ export const createShipxShipmentRepositoryFake = () => {
   const rows = new Map<string, ShipxShipmentRecord>();
   const lockedOrders = new Map<string, ShipxLockedOrder | null>();
   const events: Array<{ tenantId: string; event: ShipxShipmentEvent }> = [];
+  const observations: ShipmentTrackingEventInput[] = [];
+  const observed = (accepted: ShipxShipmentRecord, observe: ShipxObservation | undefined): ShipxShipmentRecord => {
+    const event = observe?.(accepted) ?? null;
+    if (event !== null && !observations.some((stored) => stored.providerEventId === event.providerEventId)) observations.push(event);
+    return accepted;
+  };
   const key = (tenantId: string, orderId: string) => `${tenantId}/${orderId}`;
   const free = (row: ShipxShipmentRecord, leaseExpiredBefore: string) =>
     row.operationStartedAt === null || row.operationStartedAt < leaseExpiredBefore;
@@ -149,30 +157,30 @@ export const createShipxShipmentRepositoryFake = () => {
       });
       return { kind: 'released' };
     },
-    refreshUnclaimed: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => {
+    refreshUnclaimed: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId, observe) => {
       const existing = rows.get(key(tenantId, orderId));
       if (existing === undefined || !free(existing, leaseExpiredBefore)) return null;
       const moved = storedChange(existing, { ...existing, ...readBefore }) || existing.boughtAt !== readBefore.boughtAt || existing.updatedAt !== readBefore.updatedAt;
       const regresses = existing.boughtAt !== null || (existing.trackingNumber !== null && patch.trackingNumber === null);
-      if (moved || regresses) return existing;
+      if (moved || regresses) return observed(existing, observe);
       const shipment = applyPatch(existing, patch);
-      if (unchanged(existing, shipment)) return existing;
+      if (unchanged(existing, shipment)) return observed(existing, observe);
       rows.set(key(tenantId, orderId), shipment);
       recordRefresh(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
       recordBought(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
-      return shipment;
+      return observed(shipment, observe);
     },
-    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => {
+    refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId, observe) => {
       const existing = rows.get(key(tenantId, orderId));
       if (existing === undefined || !free(existing, leaseExpiredBefore)) return null;
       const moved = storedChange(existing, { ...existing, ...readBefore }) || existing.boughtAt !== readBefore.boughtAt || existing.updatedAt !== readBefore.updatedAt;
       const regresses = existing.trackingNumber !== null && patch.trackingNumber === null;
       if (moved || regresses) return null;
       const shipment = applyPatch(existing, patch);
-      if (unchanged(existing, shipment)) return existing;
+      if (unchanged(existing, shipment)) return observed(existing, observe);
       rows.set(key(tenantId, orderId), shipment);
       recordRefresh(tenantId, orderId, existing, shipment, actorUserId, null, patch.updatedAt);
-      return shipment;
+      return observed(shipment, observe);
     },
     markLabelFetched: async (tenantId, orderId, audit) => {
       const existing = rows.get(key(tenantId, orderId));
@@ -193,7 +201,7 @@ export const createShipxShipmentRepositoryFake = () => {
     listEvents: async (tenantId, orderId) =>
       events.filter((entry) => entry.tenantId === tenantId && entry.event.orderId === orderId).map((entry) => entry.event),
   };
-  return { repository, rows, events, key, lockedOrders };
+  return { repository, rows, events, observations, key, lockedOrders };
 };
 
 interface ShipxSettingsRow extends Partial<ShipxWorkspaceSettings> {

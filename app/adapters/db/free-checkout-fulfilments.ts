@@ -60,7 +60,7 @@ export const createFreeCheckoutFulfilmentRepository = (db: Db): FreeCheckoutFulf
       .onConflictDoNothing({ target: [freeCheckoutFulfilments.tenantId, freeCheckoutFulfilments.eventId] })
       .returning();
     return row === undefined ? null : { intent: toIntent(row), lease: { lockedAt: now } };
-  }),
+  }, { isolationLevel: 'read committed' }),
   claimDue: async ({ now, leaseMs }) => db.transaction(async (tx) => {
     const [due] = await tx.select().from(freeCheckoutFulfilments)
       .where(isDue(now))
@@ -78,7 +78,7 @@ export const createFreeCheckoutFulfilmentRepository = (db: Db): FreeCheckoutFulf
       ))
       .returning();
     return claimed === undefined ? null : { intent: toIntent(claimed), lease: { lockedAt: now }, attemptsSpent };
-  }),
+  }, { isolationLevel: 'read committed' }),
   countDue: async ({ now }) => {
     const [row] = await db.select({ due: count() }).from(freeCheckoutFulfilments).where(isDue(now));
     return row?.due ?? 0;

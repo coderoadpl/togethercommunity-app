@@ -1011,7 +1011,6 @@ const deps = (input: {
       existingIds: async (tenantId, ids) =>
         (input.lessons ?? []).filter((lesson) => lesson.tenantId === tenantId && ids.includes(lesson.id)).map((lesson) => lesson.id),
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     redirects: {
@@ -6286,7 +6285,6 @@ describe('lesson attachment download route', () => {
         findByIds: async () => [lesson],
         existingIds: async () => [lesson.id],
         create: async () => undefined,
-        update: async () => null,
         delete: async () => false,
       },
       attachments: {

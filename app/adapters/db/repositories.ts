@@ -814,28 +814,6 @@ export const createCourseLessonRepository = (db: Db): CourseLessonRepository & C
   create: async (tenantId, lesson) => {
     await db.insert(courseLessons).values({ ...lesson, tenantId });
   },
-  update: async (tenantId, lesson, version) => {
-    const apply = async (executor: Db): Promise<CourseLesson | null> => {
-      const rows = await executor
-        .update(courseLessons)
-        .set({
-          name: lesson.name,
-          isPreview: lesson.isPreview,
-          contents: lesson.contents,
-          durationMinutes: lesson.durationMinutes ?? null,
-          legacyId: lesson.legacyId,
-        })
-        .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lesson.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseLesson(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
-    });
-  },
   delete: async (tenantId, id) => {
     const rows = await db
       .delete(courseLessons)

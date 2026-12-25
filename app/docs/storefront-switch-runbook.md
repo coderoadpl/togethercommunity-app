@@ -63,8 +63,8 @@ with the shop address. What `/cart` answers:
   address still serves the storefront, the answer is `302` to `/cart` there; from step 4
   on the parameter is ignored.
 - A redirect row for `/cart` that an older release stored answers before all of this, on
-  every address that reaches Together. Look for it in `redirect list` and delete it
-  before step 2.
+  every address that reaches Together. Look for it with `redirect list --search /cart`
+  and delete it before step 2.
 
 What a buyer with a filled cart sees:
 
@@ -104,6 +104,13 @@ storefront that uses one of these names can lose what it keeps there after step 
   the change by a reload that does not drop open connections, to put the previous
   route back the same way, and to send a request directly to the application
   behind the edge.
+- **The edge logs the requested paths of the shop address** from step 5 until step 8.
+  Without them nobody can see which old addresses [the recorded list
+  missed](#old-addresses-missing-from-the-recorded-list). The edge configurations of
+  this repository do not log them: the [`Caddyfile`](../Caddyfile) writes no access
+  log, and both production edge modes [leave the request out of
+  it](kubernetes.md#routing). The operator turns such a log on before step 5 and off
+  after step 8. The path is enough: a query can carry personal data.
 
 ### The workspace
 
@@ -147,11 +154,13 @@ Save the state you will return to if you roll back:
 ```sh
 pnpm --silent run cli --api-url https://main.example.com --tenant acme tenant surfaces show
 pnpm --silent run cli --api-url https://main.example.com --tenant acme tenant settings
-pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect list
+pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect list --limit 100
 ```
 
 From `tenant settings` you need the lines `checkout return origins:` and
-`storefront:`.
+`storefront:`. `redirect list` shows 50 rows without `--limit` and never more than 100.
+Its first line is the number of all rows: if you saved fewer, repeat the command with
+`--offset 100`, `--offset 200` and so on.
 
 ### How long changes take
 
@@ -192,10 +201,11 @@ address.
 3. In DNS mode, publish the `TXT` record that Studio shows. The address record stays
    as it is when it already points at the same edge. In manual mode there is no `TXT`
    record and DNS stays as it is.
-4. In DNS mode, press **Check now**. A scheduled check runs every 15 minutes and can
-   verify the domain without you. In manual mode **Check now** does not verify the
-   domain: the operator approves it with the [statement for manual
-   mode](custom-domains.md#manual-mode).
+4. In DNS mode, press **Check now**. If the installation's
+   [scheduler](kubernetes.md#scheduled-endpoints) is enabled, it also checks pending
+   domains every 15 minutes and can verify the domain without you. In manual mode
+   **Check now** does not verify the domain: the operator approves it with the
+   [statement for manual mode](custom-domains.md#manual-mode).
 5. Only if this was the workspace's first verified custom domain: it has just
    become `main`, and links to Studio, the Member area and the checkout now lead to
    an address that the external storefront serves. Clear it at once on the platform
@@ -420,7 +430,7 @@ sitemap files. The full rules are in [Compare two storefront
 origins](shop.md#compare-two-storefront-origins) and in `--help`.
 
 **Rollback of this step:** delete the rows you added, with the ids from
-`redirect list`:
+`redirect list --limit 100`, and [further pages](#the-workspace) if there are more:
 
 ```sh
 pnpm --silent run cli --api-url https://main.example.com --tenant acme redirect delete <id>
@@ -456,34 +466,42 @@ In Studio: **Settings → Addresses → Surfaces**, choose the shop address for
 pnpm --silent run cli --api-url https://main.example.com --tenant acme tenant surfaces show
 ```
 
-The storefront's origin is `https://shop.example.com`; the origins of `studio`,
-`member` and `checkout` did not change. The shop address still shows the external
-storefront, and a purchase started there still returns to it.
+This is the check of the assignment: the storefront's origin is
+`https://shop.example.com`; the origins of `studio`, `member` and `checkout` did not
+change. The shop address still shows the external storefront, and a purchase started
+there still returns to it.
 
 Operator: ask the application directly, behind the edge, for the shop address. The
 [`Caddyfile`](../Caddyfile) calls this upstream `app:48730`:
 
 ```sh
+curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/shop
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/products/bundle
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/p/bundle
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: shop.example.com' http://app:48730/cart
 ```
 
-The first answers `200`, the second `302` to the row's destination, the third and the
-fourth `200`.
-The command prints the destination as a full address on the upstream:
+The command prints the status and, for a redirect, its destination as a full address:
 
 ```text
+302 https://shop.example.com/
 200
 302 http://app:48730/p/bundle
 200
 200
 ```
 
-Do not go on to step 5 without all four. The `Host` header is what selects the
-workspace: a request that names it only with `x-tenant` gets `404` from every shop
-page and proves nothing.
+The first request shows that the application uses the assignment: `/shop` leads to `/`
+only on an address that is assigned to the Storefront, and answers `200` before this step
+and after its rollback. The other four show that the application answers on the shop
+address: the first page, a redirect row, a product page and the cart. They do not show the
+assignment, because a verified domain without one serves every surface and gives the same
+four statuses.
+
+Do not go on to step 5 without all five. The `Host` header is what selects the
+workspace. A request that names it only with `x-tenant` proves nothing: `/` still answers
+`200`, while `/shop`, `/p/bundle` and `/cart` answer `404`.
 
 **Rollback of this step:**
 
@@ -503,9 +521,9 @@ step needs it there. Do not stop the external storefront.
 
 **Who:** the operator.
 
-**Before:** every check of step 4 passed, the current edge configuration is saved,
-and the owner is available for step 6. From this step on buyers of the external
-storefront [no longer see its cart](#the-cart-during-the-move).
+**Before:** every check of step 4 passed, the current edge configuration is saved, the
+edge [logs the requested paths](#the-installation) of the shop address, and the owner is
+available for step 6. From this step on buyers of the external storefront [no longer see its cart](#the-cart-during-the-move).
 
 **Action:** change the edge so that `shop.example.com` reaches Together instead of
 the external storefront, and apply it with a reload. In the terms of the
@@ -527,11 +545,13 @@ on the old upstream depends on the edge: check that on a test address first.
 
 ```sh
 pnpm --silent run cli --api-url https://shop.example.com --tenant acme public surfaces
-curl -s -o /dev/null -w '%{http_code}\n' https://shop.example.com/brand.css
+curl -s -o /dev/null -w '%{http_code} %{content_type}\n' https://shop.example.com/brand.css
 ```
 
-The first line is `surfaces: storefront`, and `/brand.css` answers `200`. The shop
-address shows the built-in catalogue at `/` with a valid certificate.
+The first line is `surfaces: storefront`; while the external storefront still answers, the
+command fails instead. `/brand.css` answers `200` with `text/css`: a `200` with `text/html`
+can be a storefront's page for unknown addresses. The shop address shows the built-in
+catalogue at `/` with a valid certificate.
 
 **Rollback of this step:** [step 7](#step-7-roll-back-if-needed).
 
@@ -557,7 +577,10 @@ route from your saved configuration.
    `--saved` replaces `--first`, `--paths` and `--sitemap`; giving one of them too
    is refused with exit status `2`. Expected: the exit status of step 3 or `0`, with
    no new `NO ANSWER` row. A path that failed on the first origin in step 3 is still
-   `first failed` here, so save a file without such rows.
+   `first failed` here, so save a file without such rows. This run does not prove the
+   switch: the external storefront would pass it as well. The proof is the check of
+   step 5, and here the column `FINAL ADDRESS ON SECOND`, where an address with a
+   redirect row ends at the row's destination.
 2. Read the same two numbers as in step 3. `PASS` does not say that products and
    prices match. The rows that differ or could not be compared must be the ones you
    already checked by eye; open any other.
@@ -572,7 +595,10 @@ route from your saved configuration.
 6. Make the [test purchase from the built-in cart](#test-purchase) on the shop address,
    with two products. **Back to shop** opens `https://shop.example.com/cart`, which says
    that the payment is complete, and the cart is empty.
-7. `redirect list --search /products` shows hits on the rows that visitors use.
+7. Note the hits that `redirect list --search /products --limit 100` shows. They already
+   include the comparisons and the direct requests of steps 3, 4 and 6, on every address
+   of the workspace. Only a number that keeps growing without such a run shows that
+   visitors use the row.
 
 **Rollback of this step:** the step only reads, apart from the test order. If a
 check fails and the cause is not a single missing redirect that you can add at
@@ -596,10 +622,13 @@ the external storefront may not know. One who opened it from the built-in cart i
 back to `/cart` there, and [the built-in cart keeps the paid
 products](#the-cart-during-the-move). The purchase itself is not affected.
 
-**Check:** the shop address shows the external storefront, and the comparison
-finds nothing changed against the saved result:
+**Check:** the shop address shows the external storefront. The first command no longer
+prints `surfaces: storefront`; an external storefront that does not know the address
+makes it fail. Only then run the second, which finds nothing changed against the saved
+result. Alone it proves nothing, because the built-in storefront can pass it too:
 
 ```sh
+pnpm --silent run cli --api-url https://shop.example.com --tenant acme public surfaces
 pnpm --silent run storefront:compare -- --saved before.json --second https://shop.example.com
 ```
 
@@ -629,11 +658,50 @@ and checked.
 **Before:** 14 days have passed since step 5 without a rollback. During them check,
 daily at first:
 
-- orders keep arriving: `orders list --mode live`;
-- `redirect list` shows hits on the rows, and no old address turns up as `404` in
-  the edge's or a search engine's reports. Add a temporary row where one is missing;
+- orders for the shop's products keep arriving at the usual rate:
+  `orders list --mode live`. The list does not say on which address a purchase started,
+  and a sales link elsewhere brings orders too, so also repeat point 5 of step 6;
+- the hits in `redirect list --limit 100` keep growing on the rows that visitors use;
+- no [old address is missing](#old-addresses-missing-from-the-recorded-list) from the
+  redirects;
 - the comparison of step 6 still gives the same result, at least once a week;
 - the external storefront still runs and its route is still at hand.
+
+### Old addresses missing from the recorded list
+
+A missing old address normally does not show up as `404`. On the shop address the application
+answers an unknown path with `200` and the web app document, to a search engine too. Only
+the paths that [the server keeps for itself](kubernetes.md#routing) answer `404`, among
+them `/shop/…`, `/p/…` and `/cart/…`. A report without `404` therefore proves nothing.
+Compare the paths that visitors asked for instead:
+
+1. Operator: from the edge's access log take the paths of the `GET` requests for
+   `shop.example.com` since step 5. Write each path once, without its query, to
+   `seen.txt`; a redirect row does not look at the query. Leave out what
+   [step 3](#step-3-compare) leaves out, and `/api/…`. Keep `/` in the file: without a
+   path that answers on both addresses the exit status is `2`. If the log was not on,
+   [turn it on](#the-installation) now and count the 14 days from there.
+2. Owner: run the comparison of step 3 on that file. The external storefront no longer
+   answers on the shop address, so the main address is the first origin:
+
+   ```sh
+   pnpm --silent run storefront:compare -- --first https://main.example.com --second https://shop.example.com --paths seen.txt
+   ```
+
+3. Read the rows, not the summary. `NO ANSWER` with `made-up address page` is an address
+   that the shop does not know: an old address, a typing error or a robot's guess. Add a
+   temporary row for each old address, as in point 3 of step 3, and repeat point 2 until
+   no old address is left. `404` in the `SECOND` column is an address under a path of the
+   server. Under `/shop`, `/p` and `/cart` no row can be stored, so the owner decides
+   whether to accept the loss. A `not on first` row that ends with `200` in the `SECOND`
+   column is in order: the main address sends that path on to the shop address. The product and price columns say nothing in
+   this run.
+
+If the external storefront also answers on an `https` address of its own and does not
+redirect from there to the shop address, give that address as `--first`. `NO ANSWER` then
+names only addresses that the external storefront answers, without the robots' guesses.
+
+### Shut down the external storefront
 
 **Action:**
 
@@ -653,8 +721,11 @@ daily at first:
    listed only as long as it is the Storefront address.
 
 **Check:** the comparison of step 6 gives the same result with the external
-storefront off, and `--json public payment-config` still contains
-`https://shop.example.com`.
+storefront off. After point 2, `redirect list --search /products/bundle` shows the row with
+`301`. After point 3, `tenant settings` no longer lists the shop address under
+`checkout return origins:`, and `--json public payment-config` still contains
+`https://shop.example.com`. While the address is listed, that answer contains it with or
+without the assignment and proves nothing.
 
 **Rollback of this step:** restoring the edge route alone no longer helps. Start the
 external storefront again first. If you did point 3, list the shop address again as in

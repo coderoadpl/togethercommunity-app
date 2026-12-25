@@ -98,7 +98,7 @@ storefront integration (built-in and external side by side), sales links.
 
 | # | Task | Done when | After | Needs |
 | --- | --- | --- | --- | --- |
-| T-29 | **In review (#772).** Comparison script for two storefront origins and a list of paths (US-019) | Reports status on both origins, the final address and the product and price per path; non-zero exit on a path with no answer on the second origin; no address layout and no workspace value in the repository | T-26 | — |
+| T-29 | **Done (#772).** Comparison script for two storefront origins and a list of paths (US-019) | Reports status on both origins, the final address and the product and price per path; non-zero exit on a path with no answer on the second origin; no address layout and no workspace value in the repository | T-26 | — |
 | T-30 | **In review (#774).** Runbook in the docs for section 9.2 of the PRD, with checks and rollback per step (US-020, FR-35) | The runbook is linked from the Kubernetes and storefront integration docs | T-29 | — |
 | T-31 | Rehearsal of the runbook in a test installation with a fixture workspace and a stand-in external storefront | Steps 1–7 of the runbook pass with zero failed requests on the shop address; every address recorded before the switch answers with the same product after it; the result is recorded in the runbook | T-30 | — |
 | T-32 | Runbook and comparison script follow-up after the rehearsal: every gap found in T-31 is closed | The runbook has a check and a rollback for each step that failed or was unclear in T-31; the comparison script handles every kind of answer the rehearsal met (direct page, redirect row, missing) | T-31 | — |

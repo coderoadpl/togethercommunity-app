@@ -979,13 +979,14 @@ it starts. An edit does not write the discussion link, so a discussion purged
 meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
 time of an event that is not deleted yet, so the first of two overlapping
 deletions keeps its time and the later one does not find the event. It states no
-isolation level, and neither do a discussion purge (`PostRepository.purge`) and
-a space deletion (`SpaceRepository.delete`), which also write to the event row:
-the purge clears its discussion link and the space deletion removes it by
-cascade. Under a `REPEATABLE READ` session default, an event deletion, a
-discussion purge or a space deletion that waited for an edit fails with a
-serialization error once that edit commits a change to the event, and so does an
-event deletion that waited for another deletion.
+isolation level, and neither does a space deletion (`SpaceRepository.delete`),
+which removes the event row by cascade. A discussion purge
+(`PostRepository.purge`), which clears the discussion link of the event row,
+states `READ COMMITTED`: one that waited for an edit clears the link and keeps
+what the edit stored, also when the session default is `REPEATABLE READ`. Under
+that session default, an event deletion or a space deletion that waited for an
+edit, for a deletion of the event or for a purge that clears its link fails with
+a serialization error once that change commits.
 
 Two edits of a space event that send the same field end with the one that locked
 the row last, and the event form of the Studio sends every field, so a form

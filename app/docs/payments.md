@@ -836,7 +836,8 @@ does not clear an independent unpaid renewal. Neither recovery nor redelivery
 changes the paid period or the grant window. A failed renewal invoice that is
 paid later settles its failed order the same way and extends the period once.
 If a later period was paid in the meantime, the older invoice, failed before or
-not, only records its payment: when its own period has already ended and ends
+not, records its payment and sets the subscription to `active`, even while a
+newer invoice is still failed. When its own period has already ended and ends
 before the stored one, the stored period and the grant stay as they are. A paid
 invoice for a shorter period that is still running, such as after a change from
 yearly to monthly billing, does bring the period and the grant forward.

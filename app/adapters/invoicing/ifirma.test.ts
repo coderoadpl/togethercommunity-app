@@ -92,9 +92,11 @@ describe('ifirmaAuthenticationHeader', () => {
 });
 
 describe('ifirmaInvoicePayload', () => {
+  const laterIssueDate = '2027-01-15';
+
   it('dates the sale of an order paid after it was created by its payment time', () => {
-    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt: '2026-08-03T09:00:00.000Z' } }, '2026-08-03'))
-      .toMatchObject({ DataSprzedazy: '2026-08-03' });
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt: '2026-08-03T09:00:00.000Z' } }, laterIssueDate))
+      .toMatchObject({ DataSprzedazy: '2026-08-03', DataWystawienia: laterIssueDate });
   });
 
   it.each([
@@ -104,12 +106,13 @@ describe('ifirmaInvoicePayload', () => {
     { paidAt: '2026-11-30T23:30:00.000Z', saleDate: '2026-12-01' },
     { paidAt: '2026-12-31T23:30:00.000Z', saleDate: '2027-01-01' },
   ])('dates a sale paid at $paidAt by the Warsaw calendar as $saleDate', ({ paidAt, saleDate }) => {
-    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt } }, saleDate)).toMatchObject({ DataSprzedazy: saleDate });
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt } }, laterIssueDate))
+      .toMatchObject({ DataSprzedazy: saleDate, DataWystawienia: laterIssueDate });
   });
 
   it('dates the sale of an order without a payment time by the Warsaw day it was created', () => {
-    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, createdAt: '2026-07-31T22:30:00.000Z' } }, '2026-08-01'))
-      .toMatchObject({ DataSprzedazy: '2026-08-01' });
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, createdAt: '2026-07-31T22:30:00.000Z' } }, laterIssueDate))
+      .toMatchObject({ DataSprzedazy: '2026-08-01', DataWystawienia: laterIssueDate });
   });
 
   it('maps the fiscal buyer and coupon-discounted ledger amount', () => {

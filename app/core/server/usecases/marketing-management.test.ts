@@ -151,16 +151,16 @@ describe('marketing management use-cases', () => {
   });
 
   it('appends consent wording versions only when wording or document evidence changes', async () => {
-    const definitions = new InMemoryConsentDefinitionRepository();
-    await definitions.create('tenant-1', definition, version);
     const documents = new InMemoryTenantDocumentRepository();
+    const definitions = new InMemoryConsentDefinitionRepository(documents);
+    await definitions.create('tenant-1', definition, version);
     const ids = sequence();
 
     const unchanged = await updateMarketingConsentDefinition(ctx, {
       definitionId: definition.id, label: version.label, doubleOptIn: false,
       footerLabel: 'Newsletter',
       documentRef: definition.documentRef, status: 'active',
-    }, { definitions, documents, ids, clock });
+    }, { definitions, ids, clock });
     expect(unchanged.ok && unchanged.value.versions).toHaveLength(1);
     expect(unchanged.ok && unchanged.value.definition.footerLabel).toBe('Newsletter');
 
@@ -168,13 +168,30 @@ describe('marketing management use-cases', () => {
       definitionId: definition.id, label: 'Send me product news', doubleOptIn: false,
       footerLabel: null,
       documentRef: definition.documentRef, status: 'active',
-    }, { definitions, documents, ids, clock });
+    }, { definitions, ids, clock });
     expect(changed.ok).toBe(true);
     if (!changed.ok) return;
     expect(changed.value.versions.map((entry) => entry.label)).toEqual([
       'Send me the newsletter',
       'Send me product news',
     ]);
+
+    const created = await createTenantDocument(ctx, { slug: 'privacy', title: 'Privacy', content: '# Policy' }, { documents, ids, clock });
+    if (!created.ok) throw new Error(created.error.message);
+    const documentId = created.value.document.id;
+    const referToDocument = () => updateMarketingConsentDefinition(ctx, {
+      definitionId: definition.id, label: 'Send me product news', doubleOptIn: true,
+      documentRef: { mode: 'hosted', documentId }, status: 'active',
+    }, { definitions, ids, clock });
+    expect(await referToDocument()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await definitions.findById('tenant-1', definition.id)).toEqual(changed.value.definition);
+
+    const published = await publishTenantDocument(ctx, { documentId }, { documents, clock });
+    if (!published.ok) throw new Error(published.error.message);
+    expect(await referToDocument()).toMatchObject({ ok: true, value: { versions: [{ version: 1 }, { version: 2 }, {
+      version: 3, label: 'Send me product news',
+      documentVersionRef: { mode: 'hosted', documentVersionId: published.value.versions[0]?.id },
+    }] } });
   });
 
   it('validates layout slots, audience definitions, and campaign edit locks', async () => {

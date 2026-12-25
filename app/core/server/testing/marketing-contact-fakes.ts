@@ -8,7 +8,7 @@ export const marketingContactDeps = (overrides: Partial<MarketingContactDeps> = 
   lists: { findById: unexpected, findByKey: unexpected, listPage: unexpected, save: unexpected, addMembers: unexpected, removeMembers: unexpected, validateRule: unexpected, counts: unexpected },
   imports: { findById: unexpected, findByKey: unexpected, save: unexpected, runnable: unexpected, rows: unexpected, nextRow: unexpected, rowsPage: unexpected, rowsRange: unexpected, previewProgress: unexpected, hasLists: unexpected, saveRow: unexpected, stageRows: unexpected, lock: unexpected, saveCsv: unexpected, readCsv: unexpected, clearStagedRows: unexpected, purgeStaging: unexpected },
   directoryEvents: { append: unexpected, list: unexpected },
-  definitions: { create: unexpected, findById: unexpected, list: unexpected, update: unexpected, appendVersion: unexpected, listVersions: unexpected },
+  definitions: { create: unexpected, findById: unexpected, list: unexpected, update: unexpected, listVersions: unexpected },
   consents: { record: unexpected, listByEmail: unexpected, latestByEmail: unexpected, findById: unexpected, purgeStalePending: unexpected },
   suppressions: { isErased: unexpected, record: unexpected, findActive: unexpected, isSuppressed: unexpected, lift: unexpected, findById: unexpected, list: unexpected },
   memberSync: { next: unexpected, complete: unexpected },

@@ -2,9 +2,13 @@ import {
   consumeUnsubscribeToken,
   deriveCampaignResults,
   emailEventSchema,
+  err,
   marketingMessageDto,
   normalizeEmail,
+  notFound,
   ok,
+  requiresConsentVersionBump,
+  validation,
   type AppError,
   type AutomationIdempotencyKey,
   type Campaign,
@@ -15,6 +19,8 @@ import {
   type ConsentConfirmationToken,
   type ConsentDefinition,
   type ConsentDefinitionVersion,
+  type ConsentDocumentRef,
+  type ConsentDocumentVersionRef,
   type EmailLayout,
   type EmailEvent,
   type EmailEventMailKind,
@@ -436,11 +442,13 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
   private readonly definitions: ConsentDefinition[] = [];
   private readonly versions: ConsentDefinitionVersion[] = [];
 
+  constructor(private readonly documents: Pick<TenantDocumentRepository, 'listVersions'> = new InMemoryTenantDocumentRepository()) {}
+
   async create(tenantId: string, definition: ConsentDefinition, version: ConsentDefinitionVersion): Promise<void> {
     if (!sameTenant(tenantId, definition) || !sameTenant(tenantId, version)) throw new Error('Tenant mismatch');
     if (this.definitions.some((row) => row.id === definition.id)) throw new Error('Definition already exists');
     this.definitions.push(structuredClone(definition));
-    await this.appendVersion(tenantId, version);
+    this.appendVersion(tenantId, version);
   }
 
   async findById(tenantId: string, definitionId: string): Promise<ConsentDefinition | null> {
@@ -454,14 +462,36 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
       .map((row) => structuredClone(row));
   }
 
-  async update(tenantId: string, definition: ConsentDefinition): Promise<ConsentDefinition | null> {
-    const index = this.definitions.findIndex((row) => sameTenant(tenantId, row) && row.id === definition.id);
-    if (index < 0 || !sameTenant(tenantId, definition)) return null;
-    this.definitions[index] = structuredClone(definition);
-    return structuredClone(definition);
+  async update(
+    tenantId: string,
+    definitionId: string,
+    change: Pick<ConsentDefinition, 'doubleOptIn' | 'footerLabel' | 'documentRef' | 'status' | 'updatedAt'>,
+    wording: Pick<ConsentDefinitionVersion, 'id' | 'label' | 'createdAt' | 'createdBy'>,
+  ): Promise<Result<{ definition: ConsentDefinition; versions: ConsentDefinitionVersion[] }, AppError>> {
+    const index = this.definitions.findIndex((row) => sameTenant(tenantId, row) && row.id === definitionId);
+    const definition = this.definitions[index];
+    if (definition === undefined) return err(notFound('Consent definition was not found'));
+    const documentVersionRef = await this.publishedDocumentVersionRef(tenantId, change.documentRef);
+    if (documentVersionRef === null) return err(validation('Hosted consent document must be published'));
+    const latest = (await this.listVersions(tenantId, definitionId)).at(-1);
+    if (latest === undefined) return err(validation('Consent definition has no wording version'));
+    const { doubleOptIn, footerLabel, documentRef, status, updatedAt } = structuredClone(change);
+    const updated = { ...definition, doubleOptIn, footerLabel, documentRef, status, updatedAt };
+    this.definitions[index] = updated;
+    if (requiresConsentVersionBump(latest, { label: wording.label, documentVersionRef })) {
+      this.appendVersion(tenantId, { ...wording, tenantId, definitionId, version: latest.version + 1, documentVersionRef });
+    }
+    return ok({ definition: structuredClone(updated), versions: await this.listVersions(tenantId, definitionId) });
   }
 
-  async appendVersion(tenantId: string, version: ConsentDefinitionVersion): Promise<void> {
+  private async publishedDocumentVersionRef(tenantId: string, documentRef: ConsentDocumentRef): Promise<ConsentDocumentVersionRef | null> {
+    if (documentRef.mode === 'url') return documentRef;
+    const published = (await this.documents.listVersions(tenantId, documentRef.documentId))
+      .filter((version) => version.publishedAt !== null).at(-1);
+    return published === undefined ? null : { mode: 'hosted', documentVersionId: published.id };
+  }
+
+  private appendVersion(tenantId: string, version: ConsentDefinitionVersion): void {
     if (!sameTenant(tenantId, version)) throw new Error('Tenant mismatch');
     if (this.versions.some((row) => row.id === version.id || (
       row.tenantId === tenantId && row.definitionId === version.definitionId && row.version === version.version
@@ -476,6 +506,19 @@ export class InMemoryConsentDefinitionRepository implements ConsentDefinitionRep
       .map((row) => structuredClone(row));
   }
 }
+
+export const changeConsentDefinition = async (
+  definitions: Pick<ConsentDefinitionRepository, 'findById' | 'listVersions' | 'update'>,
+  tenantId: string,
+  definitionId: string,
+  change: Partial<Parameters<ConsentDefinitionRepository['update']>[2]>,
+): Promise<void> => {
+  const definition = await definitions.findById(tenantId, definitionId);
+  const wording = (await definitions.listVersions(tenantId, definitionId)).at(-1);
+  if (definition === null || wording === undefined) throw new Error('Missing consent definition');
+  const updated = await definitions.update(tenantId, definitionId, { ...definition, ...change }, { ...wording, id: `${wording.id}-next` });
+  if (!updated.ok) throw new Error(updated.error.message);
+};
 
 export class InMemoryTenantDocumentRepository implements TenantDocumentRepository {
   private readonly documents: TenantDocument[] = [];

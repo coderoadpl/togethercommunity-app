@@ -3,10 +3,23 @@ import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { emailEventSchema, type Campaign, type CampaignSend, type ConsentDefinition, type ConsentDefinitionVersion, type EmailLayout, type MarketingConsent, type Suppression, type TenantDocument, type TenantDocumentVersion } from '#core/domain/index.js';
-import { consentEvidenceRetentionCutoff, publishTenantDocument, saveTenantDocumentDraft } from '#core/server/index.js';
+import {
+  consentEvidenceRetentionCutoff,
+  createMarketingSignupForm,
+  getPublicOffer,
+  publishTenantDocument,
+  recordCheckoutMarketingConsents,
+  recordMarketingConsent,
+  saveTenantDocumentDraft,
+  submitMarketingSignupForm,
+  updateMarketingConsentDefinition,
+} from '#core/server/index.js';
 
+import { createContentHash } from '../crypto/content-hash.js';
+import { createEmailHmac } from '../crypto/email-hmac.js';
 import type { Db } from './client.js';
 import { createEmailEventRepository } from './email-events.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
 import { createLockWaitWatch } from './lock-wait-test-helpers.js';
@@ -16,6 +29,7 @@ import {
   createAutomationIdempotencyRepository,
   createCampaignRepository,
   createCampaignSendRepository,
+  createConsentConfirmationTokenRepository,
   createConsentDefinitionRepository,
   createEmailLayoutRepository,
   createMarketingJobRepository,
@@ -26,7 +40,16 @@ import {
   createTenantDocumentRepository,
 } from './marketing-repositories.js';
 import { deliveryCtx } from './marketing-delivery-test-fixture.js';
-import { campaignSends, consents, emailEvents, emailOutbox, marketingConsents, marketingOutbox, members, schedulerRuns, schedulerRunTenants, tenantDocumentVersions, tenantSesSettings, tenants } from './schema.js';
+import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
+import {
+  createCourseLessonRepository,
+  createCourseRepository,
+  createMemberRepository,
+  createProductPriceRepository,
+  createProductRepository,
+  createTenantRepository,
+} from './repositories.js';
+import { campaignSends, consents, emailEvents, emailOutbox, marketingConsents, marketingOutbox, members, products, schedulerRuns, schedulerRunTenants, tenantDocumentVersions, tenantSesSettings, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -72,6 +95,26 @@ const campaign = (tenantId: string): Campaign => ({
   cursorMemberId: null, toSend: 0, sent: 0, failed: 0, lockedUntil: null, lockedBy: null,
   errorCount: 0, pausedReason: null, audienceNameSnapshot: null, consentLabelSnapshot: null,
   startedAt: NOW, finishedAt: null, createdAt: NOW,
+});
+
+const withObserver = async (operation: (observer: pg.Client) => Promise<void>) => {
+  const observer = new pg.Client({ connectionString: testUrl });
+  await observer.connect();
+  try {
+    await operation(observer);
+  } finally {
+    await observer.end();
+  }
+};
+
+const whileUncommitted = async <Outcome>(
+  change: (tx: Db) => Promise<unknown>,
+  overlap: (blockerPid: number) => Promise<Outcome>,
+): Promise<Outcome> => db.transaction(async (tx) => {
+  await change(tx);
+  const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
+  if (backend === undefined) throw new Error('The session has no backend id');
+  return overlap(backend.pid);
 });
 
 describe('marketing database repositories', () => {
@@ -1140,26 +1183,6 @@ describe('hosted document drafts saved during another change of the same documen
     deliveryCtx(TENANT), { documentId }, { documents, clock: { nowIso: () => PUBLISHED_AT } },
   );
 
-  const withObserver = async (operation: (observer: pg.Client) => Promise<void>) => {
-    const observer = new pg.Client({ connectionString: testUrl });
-    await observer.connect();
-    try {
-      await operation(observer);
-    } finally {
-      await observer.end();
-    }
-  };
-
-  const whileUncommitted = async <Outcome>(
-    change: (tx: Db) => Promise<unknown>,
-    overlap: (blockerPid: number) => Promise<Outcome>,
-  ): Promise<Outcome> => db.transaction(async (tx) => {
-    await change(tx);
-    const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
-    if (backend === undefined) throw new Error('The session has no backend id');
-    return overlap(backend.pid);
-  });
-
   const saveWaitingFor = async (documentId: string, change: (documents: DocumentRepository) => Promise<unknown>) => {
     let saving: Promise<PromiseSettledResult<Awaited<ReturnType<typeof save>>>[]> = Promise.resolve([]);
     await withObserver(async (observer) => {
@@ -1236,5 +1259,196 @@ describe('hosted document drafts saved during another change of the same documen
       { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
       { version: 2, content: '# Next', publishedAt: null },
     ]);
+  });
+});
+
+describe('consent definition updates during another update of the same definition', () => {
+  const TENANT = 'tenant-a';
+  const LEGAL_URL = 'https://example.test/legal';
+  const UPDATED_AT = '1998-07-22T04:00:00.000Z';
+  type Change = Omit<Parameters<typeof updateMarketingConsentDefinition>[1], 'definitionId'>;
+
+  const ids = { nextId: (): string => crypto.randomUUID() };
+  const clock = { nowIso: () => UPDATED_AT };
+  const tokens = { nextToken: () => crypto.randomUUID() };
+  const relabelled = (label: string): Change => ({
+    label, doubleOptIn: false, footerLabel: `${label} footer`, documentRef: { mode: 'url', url: LEGAL_URL }, status: 'active',
+  });
+
+  const createDefinition = async (definitionId: string) => {
+    await createConsentDefinitionRepository(db).create(
+      TENANT,
+      { ...definition(TENANT), id: definitionId, key: definitionId, doubleOptIn: false },
+      { ...version(TENANT), id: `${definitionId}-v1`, definitionId },
+    );
+  };
+
+  const update = (connection: Db, definitionId: string, change: Change, tenantId = TENANT, nextIds = ids) => updateMarketingConsentDefinition(
+    deliveryCtx(tenantId), { definitionId, ...change },
+    { definitions: createConsentDefinitionRepository(connection), ids: nextIds, clock },
+  );
+
+  const updateWaitingFor = async (definitionId: string, change: Change, earlier: (tx: Db) => Promise<unknown>) => {
+    let updating: Promise<PromiseSettledResult<Awaited<ReturnType<typeof update>>>[]> = Promise.resolve([]);
+    await withObserver(async (observer) => {
+      await whileUncommitted(earlier, async (blockerPid) => {
+        updating = Promise.allSettled([update(db, definitionId, change)]);
+        await untilBlockedBy(observer, blockerPid);
+      });
+    });
+    return updating;
+  };
+
+  const storedWordings = async (definitionId: string) =>
+    (await createConsentDefinitionRepository(db).listVersions(TENANT, definitionId)).map((row) => ({ version: row.version, label: row.label }));
+
+  const signupFormWording = async (definitionId: string) => {
+    const infrastructure = { clock, ids, hmac: createEmailHmac(Buffer.alloc(32, 1).toString('base64')), contentHash: createContentHash() };
+    const deps = {
+      ...infrastructure, tokens, dispatchEmail: () => undefined,
+      forms: createMarketingSignupFormRepository(db, infrastructure), transaction: createMarketingSignupTransaction(db, infrastructure),
+    };
+    const created = await createMarketingSignupForm(deliveryCtx(TENANT), {
+      slug: definitionId, name: 'Newsletter', consentDefinitionId: definitionId, status: 'active', successText: { en: 'Thank you', pl: 'Thank you' },
+    }, deps);
+    if (!created.ok) throw new Error(created.error.message);
+    const email = `signup-${definitionId}@example.test`;
+    const submitted = await submitMarketingSignupForm(TENANT, definitionId, { email, token: created.value.form.token }, {
+      ipHash: 'ip-hash', userAgent: 'Test client', language: 'en', confirmationBaseUrl: 'https://example.test/confirm',
+    }, deps);
+    if (!submitted.ok) throw new Error(submitted.error.message);
+    return { form: created.value.form.consentVersion.label, recorded: await recordedWording(definitionId, email) };
+  };
+
+  const recordedWording = async (definitionId: string, email: string) =>
+    (await createMarketingConsentRepository(db).listByEmail(TENANT, email, definitionId))
+      .map((row) => ({ version: row.definitionVersion, label: row.wordingSnapshot }));
+
+  const consentRecordWordings = async (definitionId: string) => {
+    const deps = {
+      definitions: createConsentDefinitionRepository(db), consents: createMarketingConsentRepository(db),
+      confirmations: createConsentConfirmationTokenRepository(db), members: createMemberRepository(db),
+      tenants: createTenantRepository(db), outbox: createEmailOutboxRepository(db), ids, tokens, clock,
+    };
+    const evidence = { collectedAt: UPDATED_AT, proofRef: 'consent-definition-overlap' };
+    const memberEmail = `member-${definitionId}@example.test`;
+    const checkoutEmail = `checkout-${definitionId}@example.test`;
+    const confirmationBaseUrl = 'https://example.test/confirm';
+    expect(await recordMarketingConsent(deliveryCtx(TENANT), {
+      email: memberEmail, memberId: null, definitionId, evidence, source: 'api', confirmationBaseUrl,
+    }, deps)).toMatchObject({ ok: true });
+    expect(await recordCheckoutMarketingConsents(deliveryCtx(TENANT), {
+      email: checkoutEmail, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId], evidence, confirmationBaseUrl,
+    }, deps)).toMatchObject({ ok: true, value: { recorded: 1 } });
+    return { member: await recordedWording(definitionId, memberEmail), checkout: await recordedWording(definitionId, checkoutEmail) };
+  };
+
+  const offeredWording = async (definitionId: string) => {
+    const productId = `product-${definitionId}`;
+    await db.insert(products).values({
+      id: productId, tenantId: TENANT, slug: productId, type: 'digital_download', title: 'Download', description: '',
+      priceCents: 100, currency: 'PLN', published: true, checkoutConsentDefinitionIds: [definitionId], createdAt: NOW,
+    });
+    const tenantRepository = createTenantRepository(db);
+    const tenant = await tenantRepository.findById(TENANT);
+    if (tenant === null) throw new Error('The tenant is missing');
+    const offer = await getPublicOffer(tenant, {
+      courses: createCourseRepository(db), lessons: createCourseLessonRepository(db), products: createProductRepository(db),
+      prices: createProductPriceRepository(db), tenants: tenantRepository, definitions: createConsentDefinitionRepository(db),
+      documents: createTenantDocumentRepository(db),
+    }, productId);
+    if (!offer.ok) throw new Error(offer.error.message);
+    return offer.value.products.flatMap(({ marketingConsents: offered }) => offered.map(({ label }) => label));
+  };
+
+  it('numbers the wording after the version that committed while the update waited', async () => {
+    const definitionId = 'consent-next-wording';
+    await createDefinition(definitionId);
+
+    const updated = await updateWaitingFor(definitionId, relabelled('Third'), (tx) => update(tx, definitionId, relabelled('Second')));
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true, value: {
+      definition: { footerLabel: 'Third footer' }, versions: [{ version: 1 }, { version: 2 }, { version: 3, label: 'Third' }],
+    } } }]);
+    expect(await storedWordings(definitionId)).toEqual([
+      { version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }, { version: 3, label: 'Third' },
+    ]);
+    expect(await createConsentDefinitionRepository(db).findById(TENANT, definitionId)).toMatchObject({ footerLabel: 'Third footer' });
+  });
+
+  it('gives every reader the wording of the last update when it restores the one replaced while it waited', async () => {
+    const definitionId = 'consent-restored-wording';
+    await createDefinition(definitionId);
+
+    const updated = await updateWaitingFor(definitionId, relabelled('Newsletter'), (tx) => update(tx, definitionId, relabelled('Second')));
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect(await storedWordings(definitionId)).toEqual([
+      { version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }, { version: 3, label: 'Newsletter' },
+    ]);
+    const last = { version: 3, label: 'Newsletter' };
+    expect(await signupFormWording(definitionId)).toEqual({ form: 'Newsletter', recorded: [last] });
+    expect(await consentRecordWordings(definitionId)).toEqual({ member: [last], checkout: [last] });
+    expect(await offeredWording(definitionId)).toEqual(['Newsletter']);
+  });
+
+  it('adds one version when both updates carry the same wording', async () => {
+    const definitionId = 'consent-same-wording';
+    await createDefinition(definitionId);
+
+    const updated = await updateWaitingFor(definitionId, relabelled('Second'), (tx) => update(tx, definitionId, relabelled('Second')));
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect(await storedWordings(definitionId)).toEqual([{ version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }]);
+  });
+
+  it('refers to the hosted document version that was published while the update waited', async () => {
+    const definitionId = 'consent-hosted-wording';
+    const documentId = 'document-consent-wording';
+    const documentClock = { nowIso: () => NOW };
+    await createDefinition(definitionId);
+    await createTenantDocumentRepository(db).create(TENANT, {
+      id: documentId, tenantId: TENANT, slug: documentId, title: 'Terms', status: 'draft', createdAt: NOW, updatedAt: NOW,
+    }, {
+      id: `${documentId}-v1`, tenantId: TENANT, documentId, version: 1, content: '# First', publishedAt: null, createdAt: NOW, createdBy: 'staff',
+    });
+    const publish = (connection: Db) => publishTenantDocument(
+      deliveryCtx(TENANT), { documentId }, { documents: createTenantDocumentRepository(connection), clock: documentClock },
+    );
+    await publish(db);
+    const hosted = (label: string): Change => ({ ...relabelled(label), documentRef: { mode: 'hosted', documentId } });
+
+    const updated = await updateWaitingFor(definitionId, hosted('Third'), async (tx) => {
+      await saveTenantDocumentDraft(deliveryCtx(TENANT), { documentId, title: 'Terms', content: '# Second' }, {
+        documents: createTenantDocumentRepository(tx), ids: { nextId: () => `${documentId}-v2` }, clock: documentClock,
+      });
+      await publish(tx);
+      await update(tx, definitionId, hosted('Second'));
+    });
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect((await createConsentDefinitionRepository(db).listVersions(TENANT, definitionId)).at(-1)).toMatchObject({
+      version: 3, label: 'Third', documentVersionRef: { mode: 'hosted', documentVersionId: `${documentId}-v2` },
+    });
+  });
+
+  it('keeps the definition unchanged when its new wording cannot be stored', async () => {
+    const definitionId = 'consent-unstored-wording';
+    await createDefinition(definitionId);
+    const before = await createConsentDefinitionRepository(db).findById(TENANT, definitionId);
+
+    await expect(update(db, definitionId, relabelled('Second'), TENANT, { nextId: () => `${definitionId}-v1` })).rejects.toThrow();
+
+    expect(await createConsentDefinitionRepository(db).findById(TENANT, definitionId)).toEqual(before);
+    expect(await storedWordings(definitionId)).toEqual([{ version: 1, label: 'Newsletter' }]);
+  });
+
+  it('refuses a definition of another workspace', async () => {
+    const definitionId = 'consent-other-workspace';
+    await createDefinition(definitionId);
+
+    expect(await update(db, definitionId, relabelled('Second'), 'tenant-b')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+
+    expect(await storedWordings(definitionId)).toEqual([{ version: 1, label: 'Newsletter' }]);
   });
 });

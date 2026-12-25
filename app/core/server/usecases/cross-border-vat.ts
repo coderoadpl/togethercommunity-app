@@ -307,6 +307,9 @@ const undecided = (input: DecideOrderVatInput, facts: DecisionFacts, now: string
 const pendingDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string, pendingReason: PendingDecisionReason): OrderVatDecision =>
   undecided(input, facts, now, { status: 'pending', pendingReason, vies: NOT_GIVEN });
 
+const pendingOutsideThreshold = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision =>
+  ({ ...pendingDecision(input, facts, now, 'exchange_rate_unavailable'), thresholdNetPlnCents: 0 });
+
 const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision =>
   undecided(input, facts, now, { status: 'manual', manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }], vies: facts.vies });
 
@@ -337,7 +340,7 @@ const computeDecision = (
     plnRateScaled: facts.rate.ok ? facts.rate.value?.rateScaled ?? null : null,
   });
   if (result.status === 'blocked') return ok(pendingDecision(input, facts, now, 'earlier_sale_pending'));
-  if (rateMissing && result.status !== 'manual') return ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable'));
+  if (rateMissing && result.status !== 'manual') return ok(pendingOutsideThreshold(input, facts, now));
   return ok({
     ...baseDecision(input, facts, now),
     status: result.status,
@@ -369,7 +372,9 @@ const sameElection = (a: Pick<OrderVatDecision, 'settings' | 'sellerVatExempt'>,
   a.sellerVatExempt === b.sellerVatExempt && crossBorderVatSettingsSchema.keyof().options.every((key) => a.settings[key] === b.settings[key]);
 
 const unchangedPending = (stored: OrderVatDecision | null, computed: Result<OrderVatDecision, AppError>): stored is OrderVatDecision =>
-  stored !== null && computed.ok && computed.value.status === 'pending' && computed.value.pendingReason === stored.pendingReason;
+  stored !== null && computed.ok && computed.value.status === 'pending'
+  && computed.value.pendingReason === stored.pendingReason
+  && computed.value.thresholdNetPlnCents === stored.thresholdNetPlnCents;
 
 export const decideStoredOrderVat = async (
   input: DecideOrderVatInput,

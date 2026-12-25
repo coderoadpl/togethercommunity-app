@@ -68,7 +68,8 @@ None. There is no backfill and no existing row is touched.
 ## Compatibility and rollback
 
 **Previous release after the migration: works.** It has no inline checkout and
-neither reads nor writes the table.
+neither reads nor writes the table. This holds while no workspace has stored a Stripe
+publishable key, a secret that this release introduces and the migration does not.
 
 **New release before the migration: works in part.** The table is used only when a
 checkout request names an attempt id, or when an inline session is retired. Such
@@ -78,10 +79,18 @@ off, so the flag does not remove the dependency; see [payments](payments.md). Th
 new release also needs later migrations, so migrate before serving it.
 
 **Rollback to the previous release** leaves the table, its rows and the journal in
-place, and needs no SQL. The rows hold attempt ids, provider session ids and
-timestamps, no buyer name or address. The previous release cannot retire an open
-inline session; the session closes when the provider expires it, at most 60
-minutes after its claim. Whether the previous release fulfils a payment completed
+place, and needs no SQL for them. A stored publishable key is a condition: the
+previous release does not know the secrets `stripe.publishableKey` and
+`stripe.testPublishableKey`, and listing the secrets of a workspace that has one
+fails. This breaks its secret list, the setup and operator readiness checks and the
+deep health check. Before the rollback, delete both secrets with the new release. It
+refuses to save them while `STRIPE_ELEMENTS_ENABLED` is off. The failing list was run
+with the code of [cut 1](promotion-preparation-staging-next.md#neighbouring-cuts-rollout-overlap-and-rollback)
+on the migrated schema; the callers and the flag were read.
+
+The table rows hold attempt ids, provider session ids and timestamps, no buyer name
+or address. The previous release cannot retire an open inline session; the session
+closes when the provider expires it, at most 60 minutes after its claim. Whether the previous release fulfils a payment completed
 in such a session is not determined: no test in the repository covers it. The
 server refuses the inline flag in production.
 

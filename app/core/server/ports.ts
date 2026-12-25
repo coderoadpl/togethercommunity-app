@@ -96,6 +96,7 @@ import type {
   ReactionSummary,
   Space,
   SpaceEvent,
+  SpaceEventChange,
   SpaceEventRsvp,
   SpaceEventRsvpStatus,
   SpaceStats,
@@ -383,7 +384,6 @@ export interface CourseRepository {
   findById(tenantId: string, id: string): Promise<Course | null>;
   findByIds(tenantId: string, ids: string[]): Promise<Course[]>;
   create(tenantId: string, course: Course): Promise<void>;
-  update(tenantId: string, course: Course, version?: EntityVersionRecord): Promise<Course | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
@@ -556,7 +556,6 @@ export interface CourseModuleRepository {
   findById(tenantId: string, id: string): Promise<CourseModule | null>;
   findByIds(tenantId: string, ids: string[]): Promise<CourseModule[]>;
   create(tenantId: string, module: CourseModule): Promise<void>;
-  update(tenantId: string, module: CourseModule, version?: EntityVersionRecord): Promise<CourseModule | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
@@ -567,7 +566,6 @@ export interface CourseLessonRepository {
   findById(tenantId: string, id: string): Promise<CourseLesson | null>;
   findByIds(tenantId: string, ids: string[]): Promise<CourseLesson[]>;
   create(tenantId: string, lesson: CourseLesson): Promise<void>;
-  update(tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord): Promise<CourseLesson | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
@@ -759,7 +757,12 @@ export interface ThreadSubscriptionRepository {
 export interface SpaceEventRepository {
   findById(tenantId: string, id: string): Promise<SpaceEvent | null>;
   insert(tenantId: string, event: SpaceEvent, fanoutJob?: NotificationFanoutJob): Promise<SpaceEvent>;
-  update(tenantId: string, event: SpaceEvent): Promise<SpaceEvent | null>;
+  update(
+    tenantId: string,
+    eventId: string,
+    change: SpaceEventChange,
+    updatedAt: string,
+  ): Promise<Result<SpaceEvent, AppError>>;
   softDelete(tenantId: string, input: { id: string; deletedAt: string }): Promise<SpaceEvent | null>;
   /** 'upcoming' returns events ending at or after `now` ascending, 'past' the rest descending. */
   listForSpace(
@@ -2912,7 +2915,7 @@ export interface TermsConsentRepository {
 }
 
 export interface MarketingConsentRepository {
-  record(tenantId: string, consent: MarketingConsent): Promise<void>;
+  record(tenantId: string, consent: MarketingConsent, confirmation?: ConsentConfirmationToken): Promise<void>;
   listByEmail(tenantId: string, email: string, definitionId?: string): Promise<MarketingConsent[]>;
   latestByEmail(tenantId: string, email: string, definitionId: string): Promise<MarketingConsent | null>;
   findById(tenantId: string, consentId: string): Promise<MarketingConsent | null>;

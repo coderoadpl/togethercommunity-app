@@ -34,10 +34,9 @@ transaction's level.
   tenant dispatch boundary, without stalling other tenants or email dispatch.
 
 - Content history: `ProductMetadataRepository.update`,
-  `ProductRepository.updateAccessItems`,
-  `CourseRepository.update`, `CourseArchiveRepository.setArchived`,
-  `CourseModuleRepository.update`, and
-  `CourseLessonRepository.update` write the previous version with the mutation.
+  `ProductRepository.updateAccessItems`, and
+  `CourseArchiveRepository.setArchived` write the previous version with the
+  mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
   course editor save, a course or lesson history restore, a module attach or
   detach, a module edit, a lesson edit, the removal of a deleted lesson from a
@@ -462,6 +461,41 @@ transaction's level.
   `READ COMMITTED`, where the re-read sees what a switch it waited for has
   committed. At `REPEATABLE READ` the re-read would keep the snapshot from before
   the wait and could still see the old confirmation.
+- Operator close of uncertain campaign messages:
+  `MarketingOutboxRepository.markNotSent` takes the tenant erasure lock, at an
+  explicit `READ COMMITTED`, and then, in one statement, selects and locks every
+  `uncertain` outbox row of the campaign with `FOR UPDATE`. The number of rows
+  that statement returned is the number compared with the count the operator
+  confirmed, and only those rows are closed, in the same transaction as their
+  sends, the campaign counter and the events. A different number closes nothing.
+  The statement waits for locked rows instead of skipping them, because a
+  skipped row would be missing from the compared number. A row that leaves
+  `uncertain` during that wait is not counted and not closed. The explicit
+  isolation level makes the statement see what was committed while the action
+  waited for the erasure lock, whatever the session default is.
+  The worker's lease recovery (`recoverExpired`) makes rows `uncertain` without
+  the erasure lock. It selects the expired rows with `FOR UPDATE SKIP LOCKED`,
+  so it never waits for an outbox row while it holds others, and the action can
+  wait for it but not the other way round. A locked row it skipped stays
+  `dispatching` until a later recovery.
+  These limits remain. A row that becomes `uncertain` after the locking
+  statement has started stays open; it is counted in `remaining` when it commits
+  before that final count. The comparison is by number, not by message: if one
+  message left the set and another joined it after the operator read the count,
+  the action closes the current set. Above 10,000 open messages the full number
+  is compared, the 10,000 with the oldest uncertain time are closed and the rest
+  is reported in `remaining`. The action holds the erasure lock while it waits
+  for locked rows, and the method sets no limit on that wait. The payload purge
+  (`purge`) updates many closed rows without the erasure lock and does wait for
+  locked rows. It could meet the action in the opposite order only if at least
+  two of the rows it selected were retried, dispatched and became `uncertain`
+  again while its one statement was still running.
+  The retention update of rendered bodies (`ageOutRenderedBodies`) also updates
+  many send rows without the erasure lock. It can meet the action's update of
+  the sends in the opposite order when at least two of the sends being closed
+  are older than the retention cutoff. In either case PostgreSQL can end the
+  action as the victim of a deadlock; it then writes nothing and answers with an
+  internal error.
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in
@@ -706,11 +740,13 @@ These transactions set `READ COMMITTED` themselves:
   `acquire` methods of `FurgonetkaShipmentRepository` and
   `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
   apply and restore runs of the order billing repair;
-- catalogue and content: `CourseArchiveRepository.setArchived`, the `markReady`
-  and `delete` methods of `ProductDownloadAssetRepository`,
-  `ProductDraftRepository.deleteDraft`, `LessonEditionTransaction.run`,
-  `ImportContentRepository.commit`, `SurveyRepository.save`, and the `save` and
-  `delete` methods of `SalesLinkRepository`;
+- catalogue and content: `CourseArchiveRepository.setArchived`,
+  `CourseWriteTransaction.run`, the `markReady` and `delete` methods of
+  `ProductDownloadAssetRepository`, `ProductDraftRepository.deleteDraft`,
+  `LessonEditionTransaction.run`, `ImportContentRepository.commit`,
+  `SurveyRepository.save`, and the `save` and `delete` methods of
+  `SalesLinkRepository`;
+- space events: `SpaceEventRepository.update`;
 - change proposals: `ChangeProposalTransaction` for approvals and dry runs, the
   `create`, `transition`, `decide` and `recordExpiry` methods of
   `ChangeProposalRepository`, the `create`, `addItem`, `decide`, `transition`,
@@ -746,8 +782,9 @@ These transactions set `READ COMMITTED` themselves:
   `MarketingImportTransaction.run` and `MarketingSignupTransaction.run`;
 - privacy: `MemberErasurePort.pseudonymize`, including the contact events it
   appends, `BuyerConversationRepository.addNote`,
-  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`, the
-  marketing-consent batches of `ConsentEvidenceRetentionRepository.purgeExpired`,
+  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`,
+  `MarketingConsentRepository.purgeStalePending`, the marketing-consent batches
+  of `ConsentEvidenceRetentionRepository.purgeExpired`,
   the write pages of `ErasedAddressBackfillRepository`, the send ownership
   backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
 
@@ -894,6 +931,38 @@ These windows stay open:
 - seeds write published products directly;
 - inside a change proposal approval the publication runs at the level of that
   transaction, which sets none itself.
+
+Space event edits (`SpaceEventRepository.update`) are one `READ COMMITTED`
+transaction that locks the tenant-scoped `space_events` row with
+`FOR NO KEY UPDATE`, refuses a deleted event, applies the fields the edit was
+sent to that row and checks the event against it, including that it ends after
+it starts. An edit does not write the discussion link, so a discussion purged
+meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
+time of an event that is not deleted yet, so the first of two overlapping
+deletions keeps its time and the later one does not find the event. It states no
+isolation level, and neither do a discussion purge (`PostRepository.purge`) and
+a space deletion (`SpaceRepository.delete`), which also write to the event row:
+the purge clears its discussion link and the space deletion removes it by
+cascade. Under a `REPEATABLE READ` session default, an event deletion, a
+discussion purge or a space deletion that waited for an edit fails with a
+serialization error once that edit commits a change to the event, and so does an
+event deletion that waited for another deletion.
+
+Two edits of a space event that send the same field end with the one that locked
+the row last, and the event form of the Studio sends every field, so a form
+opened before another person saved overwrites their text. Refusing that needs an
+expected-version check, which does not exist. The edit time is taken before the
+lock, so an edit that waited can store an earlier time than the one it replaces.
+An RSVP reads the event without locking it, so it can be stored for an event
+deleted or moved meanwhile.
+
+Creating a space event checks without a lock that its space exists and is not
+archived, so an event can be stored in a space archived after that check. It
+commits the discussion post before the event, so a failure between the two
+leaves the post without an event. A space deleted between the check and the
+event insert is such a failure: the insert is refused by the foreign key and the
+post stays. A discussion deleted and purged between the two writes leaves the
+event with a link to a post that no longer exists.
 
 A content import (`ImportContentRepository.commit`) writes each record in its own
 `READ COMMITTED` transaction. Before it creates or updates a course, module or

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { err, internal, ok, NOTIFICATION_FANOUT_BATCH_SIZE } from '#core/domain/index.js';
+import { err, internal, notFound, ok, NOTIFICATION_FANOUT_BATCH_SIZE } from '#core/domain/index.js';
 import type {
   AccessItem,
   Course,
@@ -138,7 +138,6 @@ const courses: CourseRepository = {
   findById: async () => null,
   findByIds: async () => [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -147,7 +146,6 @@ const modules: CourseModuleRepository = {
   findById: async () => null,
   findByIds: async () => [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -158,7 +156,6 @@ const lessons: CourseLessonRepository = {
   findById: async () => null,
   findByIds: async () => [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -195,7 +192,7 @@ const spaceEvent: SpaceEvent = {
 const events: SpaceEventRepository = {
   findById: async () => spaceEvent,
   insert: async (_tenantId, event) => event,
-  update: async () => null,
+  update: async () => err(notFound('Event not found')),
   softDelete: async () => null,
   listForSpace: async () => ({ events: [], nextCursor: null }),
   listUpcomingForSpaces: async () => [],

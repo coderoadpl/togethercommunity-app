@@ -255,7 +255,6 @@ const deps = (input: {
     findById: async (_t, id) => allCourses.find((c) => c.id === id) ?? null,
     findByIds: async (_t, ids) => allCourses.filter((c) => ids.includes(c.id)),
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   };
 
@@ -264,7 +263,6 @@ const deps = (input: {
     findById: async (_t, id) => allModules.find((m) => m.id === id) ?? null,
     findByIds: async (_t, ids) => allModules.filter((m) => ids.includes(m.id)),
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   };
 
@@ -275,7 +273,6 @@ const deps = (input: {
     findById: async (_t, id) => allLessons.find((l) => l.id === id) ?? null,
     findByIds: async (_t, ids) => allLessons.filter((l) => ids.includes(l.id)),
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   };
 

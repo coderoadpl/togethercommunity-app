@@ -252,10 +252,15 @@ network failures.
 
 [Migration release classes](docs/migration-release-classes.md) declare scheduling
 constraints for every SQL migration. The existing migration lint validates them;
-they do not change the runner or authorize execution.
+they do not change the runner or authorize execution. The
+[promotion preparation](docs/promotion-preparation-staging-next.md) plans the
+release of the migrations that `staging-next` has and `staging` lacks.
 
-The Vitest projects discover <!--count:test-files-->1197<!--/count-->
-test files across the Node suite and the web suite, which runs in jsdom. The
+`pnpm exec vitest list --filesOnly` lists the test files that the Vitest
+projects discover across the Node suite and the web suite, which runs in jsdom.
+Documents do not repeat their number: `doc-lint` refuses a `count:` token in any
+Markdown file and the literal form "N test files" in any Markdown file outside
+`app/tasks/`. It does not recognise other wordings of the number. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,
 and automatic sold-out refunds.

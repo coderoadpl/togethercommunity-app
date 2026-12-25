@@ -142,7 +142,6 @@ const courses: CourseRepository = {
   findById: async (_tenantId, id) => (id === course.id ? course : null),
   findByIds: async () => [course],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -151,7 +150,6 @@ const modules: CourseModuleRepository = {
   findById: async (_tenantId, id) => (id === module.id ? module : null),
   findByIds: async () => [module],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -162,7 +160,6 @@ const lessonRepository = (value: CourseLesson | null): CourseLessonRepository =>
   findById: async (_tenantId, id) => (value?.id === id ? value : null),
   findByIds: async () => (value === null ? [] : [value]),
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 });
 

@@ -181,7 +181,6 @@ const readDeps = (repo: EntityVersionRepository): ContentHistoryDeps => ({
     findById: async (tenantId, id) => (tenantId === course.tenantId && id === course.id ? course : null),
     findByIds: async () => [course],
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   },
   modules: {
@@ -189,7 +188,6 @@ const readDeps = (repo: EntityVersionRepository): ContentHistoryDeps => ({
     findById: async () => moduleRow,
     findByIds: async () => [moduleRow],
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   },
   lessons: { findById: async () => lessonRow },
@@ -242,7 +240,14 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
-    courseWrites: serialCourseWriteFakeWithoutRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({
+      courses: courseStore,
+      modules: moduleStore,
+      lessons: lessonStore,
+      replaceCourse: courseStore.update,
+      replaceModule: moduleStore.update,
+      replaceLesson: lessonStore.update,
+    }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,

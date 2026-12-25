@@ -2231,7 +2231,7 @@ subscription lifecycle and the tenant's configured Stripe customer portal.
    only while Stripe reports `active` or `past_due`: a subscription canceled at
    Stripe while its first adoption runs can stay stored as active, and repeating the
    adoption does not correct that. Compare it with Stripe if a cancellation may have
-   coincided with the adoption; the remaining windows are listed in
+   coincided with the adoption; the known remaining windows are listed in
    [Data atomicity](data-atomicity.md).
 6. Check the member's access and timeline in Studio. Adoption records an immutable
    `subscription-adopted` event whose payload contains only subscription and

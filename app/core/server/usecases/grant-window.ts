@@ -16,6 +16,9 @@ export interface GrantWindowResult {
 const isActive = (grant: ProductGrant, now: string): boolean =>
   grant.startsAt <= now && (grant.expiresAt === null || grant.expiresAt >= now);
 
+const lastsAtLeastUntil = (grant: ProductGrant, expiresAt: string | null): boolean =>
+  grant.expiresAt === null || (expiresAt !== null && grant.expiresAt >= expiresAt);
+
 export const createOrRenewGrant = async (
   tenantId: string,
   input: { mode?: 'live' | 'test'; memberId: string; productId: string; expiresAt: string | null; source?: GrantSource },
@@ -47,9 +50,10 @@ export const createOrRenewGrant = async (
     legacyId: null,
     createdAt: now,
   };
-  const created = await deps.grants.createGrant(tenantId, grant);
-  const grantedMeanwhile = !created
-    && await deps.grants.findGrant(tenantId, input.memberId, input.productId, input.mode) !== null;
-  if (grantedMeanwhile) return createOrRenewGrant(tenantId, input, deps);
-  return { grantId: grant.id, renewed: false };
+  if (await deps.grants.createGrant(tenantId, grant)) return { grantId: grant.id, renewed: false };
+  const grantedMeanwhile = await deps.grants.findGrant(tenantId, input.memberId, input.productId, input.mode);
+  if (grantedMeanwhile === null) return { grantId: grant.id, renewed: false };
+  return lastsAtLeastUntil(grantedMeanwhile, input.expiresAt)
+    ? { grantId: grantedMeanwhile.id, renewed: isActive(grantedMeanwhile, deps.clock.nowIso()) }
+    : createOrRenewGrant(tenantId, input, deps);
 };

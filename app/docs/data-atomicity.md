@@ -812,23 +812,28 @@ and enrollments, carry no subscription ID and take no `subscription-orders:` loc
 
 Adoption calls Stripe before that transaction, so no lock is held during the
 call. It reads the stored subscription before the call and again under the locks.
-Under the locks the ownership, member and product checks come first, so an
-adoption for an erased member, for example, is refused without another call. If
-they pass and the stored status, period end, cancellation flag or update time
-differs, or the subscription was stored in between, the transaction ends without
-writing and the adoption starts again with a new call. If that happens after the
-third call too, it stops with a `conflict` and nothing saved. When the stored
-subscription is unchanged and the adoption is not refused, Stripe's `active` or
-`past_due` state replaces the stored one, even with an earlier period end. Any
-other Stripe state leaves the stored status, period end and cancellation flag as
-they are.
+Under the locks the checks of the owning workspace, the member and the product
+come first, so an adoption for an erased member, for example, is refused without
+another call. If they pass and the stored status, period end, cancellation flag or
+update time differs, or the subscription was stored in between, the transaction
+ends without writing and the adoption starts again with a new call. If that
+happens after the third call too, it stops with a `conflict` and nothing saved.
+The other checks come after that comparison. One of them refuses a subscription
+stored for another member, product or price, so an adoption that finds such a
+subscription stored during its call asks Stripe again before it is refused.
+
+When the stored subscription is unchanged and the adoption is not refused,
+Stripe's `active` or `past_due` state replaces the stored one, even with an
+earlier period end. Any other Stripe state leaves the stored status, period end
+and cancellation flag as they are.
 
 When an adoption writes the subscription row, the update time is the server time
 at which Stripe's answer arrived, or the stored update time if that is later. A
 webhook ignores a `customer.subscription.updated` event created before the stored
-update time. Taking the time of the answer instead of the time of the write lets
-the event of a change made while the adoption waited for its locks apply when it
-arrives after the commit, apart from the windows that remain (listed below).
+update time. Because the adoption takes the time of the answer and not the time of
+the write, its own wait for the locks does not make a webhook ignore the event of a
+change made during that wait. The event can still be ignored for the reasons listed
+below.
 
 Every such write also adds its own `subscription-change` entry to the member
 history. An adoption that updates a stored row passes a new change ID that becomes
@@ -838,7 +843,7 @@ entry ID is unique because the row ID is new. Other writers pass none either, so
 for them a repeated write to a stored row with the same update time, status and
 period end still adds no second entry.
 
-The windows that remain:
+Known windows that remain:
 
 - Event times are whole seconds and come from Stripe's clock. The event of a
   change made after Stripe read the state, but before its answer arrived or later
@@ -851,6 +856,26 @@ The windows that remain:
   between Stripe's answer and that save leaves the subscription stored as
   `active` or `past_due`, and repeating the adoption does not correct it, because
   Stripe then reports a state the adoption does not copy.
+- Other handlers write the update time too, and invoice handling takes it from the
+  server clock at the time of its write. If a paid or failed invoice is handled
+  after the adoption commits and before the event of an earlier change arrives, the
+  stored update time is later than that change and its event is ignored. This can
+  happen without an adoption as well. A later event can correct the row; a repeated
+  adoption copies the current state while Stripe reports `active` or `past_due`.
+
+Purchases, paid renewals and manual grants write an access window through
+`createOrRenewGrant` in `core/server/usecases/grant-window.ts`. When two of them
+create the first grant of a member and product at the same time, one insert wins
+and the other call then finds that grant. It leaves the grant as it is when the
+grant has no end date or ends no earlier than the window the call would write;
+otherwise it writes its own window. A paid renewal that overlaps with the creation
+of a lifetime grant therefore leaves it lifetime.
+
+A grant that the call finds on its first read is treated differently: the call
+writes its own end date, even over lifetime access or a later end. A paid renewal
+therefore still puts an end date on a lifetime grant committed before the renewal
+read it, and on a stored grant that was changed to lifetime while the renewal
+waited for its row.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

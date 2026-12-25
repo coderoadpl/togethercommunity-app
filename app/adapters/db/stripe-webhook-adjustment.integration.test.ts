@@ -562,6 +562,20 @@ it('keeps the later of two first grants of one product given at the same time', 
   expect(later.renewed).toBe(true);
 });
 
+it.each([
+  { name: 'staff-lifetime', kind: 'lifetime access', staffExpiry: null },
+  { name: 'staff-longer', kind: 'longer access', staffExpiry: '2027-06-15T10:00:00.000Z' },
+])('keeps $kind staff first gave while a paid renewal waited to give its own first grant', async ({ name, staffExpiry }) => {
+  const { owner, grantUntil, grants } = await accessOwner(name, undefined);
+  const f = await invoiceFixture(name, {}, owner);
+  const renewal = f.event(`evt_${name}`, 'invoice.paid', `in_${name}`, { periodEnd: NEXT_PERIOD_END });
+
+  expect(await commitWhileBlocking(database, (tx) => grantUntil(tx, staffExpiry), () => f.deliver(renewal))).toEqual(ok({ processed: true }));
+
+  expect(await grants()).toMatchObject([{ startsAt: legacyNow, expiresAt: staffExpiry }]);
+  expect((await f.state(`in_${name}`)).subscription).toMatchObject({ status: 'active', currentPeriodEnd: NEXT_PERIOD_END });
+});
+
 it('keeps the start of access that another renewal restored while this one waited for the grant', async () => {
   const restoredAt = '2026-11-01T00:00:00.000Z';
   const { grantUntil, grants } = await accessOwner('restored', '2026-02-01T00:00:00.000Z');

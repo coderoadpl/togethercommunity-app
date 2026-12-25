@@ -1,10 +1,10 @@
 # Release composition for migrations 0199–0205 (2026-12-25)
 
 **Status: owner decision, dated 2026-12-25, on one point: migrations 0199–0205
-ship in one release, with a database restore point taken right before that
-release. The class review and the lock analysis below are repository review, not
-words of the owner. This record is not approval of any commit, merge or
-deployment, and it does not state that a restore point exists.**
+ship in one release, with a database copy taken right before that release. The
+class review, the lock analysis and the rollback notes below are repository
+review, not words of the owner. This record is not approval of any commit, merge
+or deployment, and it does not state that a restore point or a copy exists.**
 
 It covers the promotion in
 [pull request #698](https://github.com/coderoadpl/togethercommunity-app/pull/698)
@@ -26,19 +26,32 @@ The sentence is recorded here for exactly two things:
 
 1. **One release** for migrations 0199–0205. This includes 0204 and 0205, whose
    declared class `alone` otherwise means the only migration of its release.
-2. **A database restore point taken right before that release** ("a copy right
-   before it").
+2. **A database copy taken right before that release** ("a copy right before
+   it").
 
 The last part, "I accept the e-mails", is **not** recorded here as acceptance of
 any e-mail effect. It was given for a narrower condition than the code had. That
 effect is to be removed by a separate change instead, and nothing in this record
 permits it.
 
-The rule in [deployment environments](../deployment-environments.md#runtime-and-build-configuration)
-is unchanged: a production release containing a constraint or destructive
-migration requires an owner-recorded restore point before promotion. 0201 and
-0203 add constraints, so it applies. This record is not that restore-point
-record.
+### Restore point before promotion, copy before release
+
+These are two different things, and this release requires both:
+
+- **Before promotion:** the rule in
+  [deployment environments](../deployment-environments.md#runtime-and-build-configuration)
+  requires an owner-recorded database restore point before the promotion of a
+  release containing a constraint or destructive migration. 0201 and 0203 add
+  constraints, so it applies. Promotion is the pull request from `staging` to
+  `main`, so this restore point comes before that merge.
+- **Right before the release:** the copy named in the owner's sentence. A merge
+  to `main` does not deploy a Kubernetes production cluster, so the release can
+  come later and the data can change in between. This copy is taken immediately
+  before the migrations run.
+
+The owner's sentence names the copy. It does not waive or change the restore
+point before promotion, and neither one replaces the other. This record is not
+the restore-point record, and it does not claim that either has been taken.
 
 ## Declared and reviewed classes
 
@@ -78,9 +91,13 @@ of 0199, 0200 and 0203 therefore stay, and the table above is the resolution.
 
 The migration runner applies all pending migrations in one `READ COMMITTED`
 transaction ([migration journal](../deployment-environments.md#migration-journal)).
-Either all seven apply or none does. Every lock is kept until the final commit,
-so each wait below lasts from the named migration to the end of 0205, not for
-one statement.
+If exactly these seven migrations are pending, they apply atomically; pin their
+ordered tags and hashes with `MIGRATION_EXPECT_PENDING`
+([migration preflight](../deployment-environments.md#optional-migration-preflight)).
+Every lock is kept until the final commit, so each wait below lasts from the
+named migration to the end of 0205, not for one statement.
+
+### Existing application tables
 
 | Table | Strongest lock, held from | What waits until the commit |
 |---|---|---|
@@ -96,9 +113,15 @@ row counts of `order_shipments`, `tenant_config_sources`, `marketing_outbox` and
 `products`, which are scanned or indexed in turn. It was not measured on
 production data.
 
-Each lock request also queues behind transactions already using the table, and
-new requests queue behind it. The release therefore needs a planned quiet window
-and a `MIGRATION_LOCK_TIMEOUT_MS` budget
+Outside this table, the four new tables (`order_shipment_tracking_events`,
+`shipx_tracking_webhooks`, `push_devices` and
+`account_email_change_requests`) are held under `ACCESS EXCLUSIVE`, and the
+journal `public.__drizzle_migrations` under `ROW EXCLUSIVE`.
+
+Each lock request also waits for transactions that already hold a conflicting
+lock on the table. While it waits, new requests that conflict with it queue
+behind it; requests that do not conflict continue. The release therefore needs a
+planned quiet window and a `MIGRATION_LOCK_TIMEOUT_MS` budget
 ([migration preflight](../deployment-environments.md#optional-migration-preflight)),
 so that a blocked request ends in a full rollback instead of an unbounded wait.
 
@@ -110,22 +133,68 @@ commit's code against the new schema gives:
 
 - **0199, 0200:** it does not read the two new tables. It reads
   `tracking_refresh_due_at` for Furgonetka shipments only, so the values set on
-  ShipX rows have no effect there.
-- **0201:** compatible until a workspace inherits storage. That commit rejects
-  the `storage` value when it lists a workspace's configuration sources, so the
-  listing fails for such a workspace. Before a rollback, switch every such
-  workspace back to its own storage
-  ([organization storage](../storage.md#organization-storage)).
+  ShipX rows have no effect there. An InPost ShipX label bought on that commit
+  gets no `tracking_refresh_due_at`, and the tracking queue of the new release
+  skips rows without one. Either stop ShipX label purchases for the time of the
+  rollback, or reconcile after returning to the new release: run the `UPDATE` of
+  0200 again. Its condition selects exactly the bought, unfinished ShipX
+  shipments without a due time.
+- **0201:** three listings are affected, and the first two problems start before
+  any workspace inherits storage:
+  - Configuring organization storage stores the organization secret
+    `s3.configuration`. That commit rejects the key, so the organization's secret
+    listing fails while the secret exists.
+  - The same step records the audit event `storage.configured`. That commit
+    rejects the kind, so the organization's audit listing fails whenever the
+    requested page of newest events contains one.
+  - A workspace that inherits storage has a `storage` configuration source. That
+    commit rejects the value, so the workspace's configuration-source listing
+    fails.
+
+  Before a rollback, switch every inheriting workspace back to its own storage,
+  copying its objects first
+  ([organization storage](../storage.md#organization-storage)). Switching
+  workspaces back restores configuration-source listing, but organization secret
+  and audit listings can still fail after organization storage has been
+  configured, even without inheritance. Once no workspace inherits, removing the
+  organization connection restores the secret listing; the connection must then
+  be entered again after returning to the new release. The audit events stay, so
+  accept a failing audit listing for such an organization during the rollback.
 - **0202:** its inserts omit the new columns and get null or the default 0. Rows
-  the new release has already closed as `failed` stay closed.
-- **0203:** it omits the nullable column.
-- **0204, 0205:** it does not use the tables. A member erasure performed on that
-  commit does not delete the member's rows there, which the current
-  [member erasure](../member-erasure.md) does; they need a repair after the roll
-  forward.
+  the new release has already closed as `failed` stay closed. Dispatch on that
+  commit can mark a row `uncertain`, after an expired lease or an unconfirmed
+  send, without setting `uncertain_at`. The new release never offers such a row
+  for retry, and its dispatch closes the row as `failed` once `updated_at` is
+  older than the expiry time, still without `uncertain_at`. After returning to
+  the new release, and before its marketing dispatch runs, apply the `UPDATE` of
+  0202 again, limited to rows with status `uncertain` whose `uncertain_at` is
+  null: `uncertain_at` takes `updated_at` and `uncertain_cause` takes `legacy`.
+- **0203:** it omits the nullable column. Product history entries written by the
+  new release have snapshot version 13, and that commit reads up to version 12,
+  so it can neither open nor restore those entries. They stay stored and are
+  readable again on the new release.
+- **0204, 0205:** it does not use the tables, and its member erasure does not
+  delete from them, which the current [member erasure](../member-erasure.md)
+  does. Deleting the auth user cascades to both tables. If the auth user
+  survives, tenant-scoped rows remain; suspend member erasure during rollback or
+  arrange targeted reconciliation before severing the identifier. After the
+  erasure the member row no longer holds the auth user id, so the remaining rows
+  cannot be found from it: record the workspace id and the auth user id first,
+  and delete that pair's rows from `push_devices` and
+  `account_email_change_requests`.
+
+One incompatibility comes from the new release's code, not from a migration. It
+accepts the secrets `shipx.sandbox.webhookSecret` and
+`shipx.production.webhookSecret` for a workspace or an organization. The
+previous commit rejects both keys, so the secret listing of a workspace or
+organization that has one fails. Delete these secrets before a rollback and set
+them again after returning to the new release.
 
 A rollback of the application does not undo the row updates of 0200 and 0202.
-Returning the data to its earlier state takes the restore point.
+Returning the data to its earlier state takes a database restore, which also
+discards everything written after the restored copy was taken. After a restore,
+and before the application serves from that database, rotate the
+[order change feed epoch](../deployment-environments.md#order-change-feed-after-a-move-or-restore).
 
 ## Reviewed files
 

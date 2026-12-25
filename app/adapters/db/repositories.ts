@@ -278,7 +278,7 @@ const parseStaffRole = (raw: string): StaffRole | null => {
 
 const parseProduct = (product: Omit<Product, 'compliance'> & { compliance?: StoredProductCompliance | null }): Product => productSchema.parse(product);
 
-const lockProduct = async (tx: Db, tenantId: string, id: string): Promise<Product | null> => {
+export const lockProduct = async (tx: Db, tenantId: string, id: string): Promise<Product | null> => {
   // The strength the update itself takes; `for update` would also block the foreign-key checks of orders and stock events on this product.
   const [row] = await tx.select().from(products)
     .where(and(eq(products.tenantId, tenantId), eq(products.id, id))).for('no key update');

@@ -186,7 +186,16 @@ same reason, because repeated runs left its alert icons and rounded card corners
 in one of two antialias states. The desktop storefront settings capture
 repaints the sticky panel sidebar after its final scroll: the sidebar kept a
 raster from before the scroll, so its menu labels landed in one of several
-states for the same geometry. The desktop Studio courses capture repaints the
+states for the same geometry. The desktop Studio sales grid capture repaints the
+same sidebar, because one CI run drew its menu labels one pixel higher than the
+baseline while the rest of the page matched. That page is taller than the
+viewport, so this repaint runs in the `beforeShot` step, not in the settle step:
+the raster pass and the document screenshot still scroll and resize the page
+after the settle step. `beforeShot` runs right before the first screenshot whose
+picture is used; in a banded capture that is after the document screenshot and
+before positioned elements are frozen for band 0. It is skipped when an earlier
+step of that capture has already failed, so the failing page is still
+photographed. The desktop Studio courses capture repaints the
 "New course" tile once the course covers have loaded: covers that finished in
 separate frames left the dashes on the tile's top edge in a different antialias
 state than covers that finished together. The difference was seen only in the

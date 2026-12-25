@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright-core';
 import { en } from '../apps/web/src/i18n/en.js';
-import { repaintLocator, visible, type ScreenSpec } from './visual-screen-inventory.js';
+import { repaintLocator, repaintPanelSidebarOnDesktop, visible, type ScreenSpec } from './visual-screen-inventory.js';
 
 const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['anon-home-builtin-storefront', 'anon-home-tiles--builtin-storefront'],
@@ -165,6 +165,7 @@ const salesGridScreens: ScreenSpec[] = [{
       await page.getByTestId('sales-grid').getByRole('progressbar').first().waitFor({ state: 'detached' });
     }
   },
+  beforeShot: repaintPanelSidebarOnDesktop,
 }];
 
 const personalisationScreens: ScreenSpec[] = [

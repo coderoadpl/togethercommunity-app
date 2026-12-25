@@ -12,7 +12,7 @@ const smallId = '5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';
 const largeId = '6c1f7b4f-3d52-4e9b-8a28-4f7e3c8d9ba1';
 const product = (id: string, overrides: Partial<Product> = {}): Product => ({
   id, tenantId: tenant.id, type: 'physical', slug: id, title: `Product ${id}`, description: '', coverUrl: `/covers/${id}.png`,
-  priceCents: 4900, currency: 'EUR', visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
+  priceCents: 4900, currency: 'EUR', vatRate: 23, visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
   published: true, accessItems: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
   ...overrides,
 });
@@ -76,9 +76,12 @@ describe('getStorefrontProduct', () => {
     const description = '<p onclick="alert(1)">Heavy <strong>paper</strong></p><script>alert(1)</script><img src="https://cdn.example.org/x.png" onerror="alert(1)"><a href="javascript:alert(1)">x</a>';
     const result = await getStorefrontProduct(tenant, 'poster', deps([product(smallId, { slug: 'poster', description })]));
     const html = result.ok ? result.value.descriptionHtml : '';
+    const text = result.ok ? result.value.descriptionText : '';
 
     expect(html).toContain('<strong>paper</strong>');
     expect(html).not.toMatch(/script|onclick|onerror|<img|cdn\.example/u);
+    expect(text).toContain('Heavy paper');
+    expect(text).not.toMatch(/alert|cdn\.example|[<>]/u);
   });
 
   it('answers an error instead of a partial page when the offer does not match', async () => {

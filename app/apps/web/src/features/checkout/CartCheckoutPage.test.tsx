@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CART_CURRENCY_MISMATCH_MESSAGE, checkoutCartInputSchema, checkoutSessionInputSchema, HOSTED_CART_PATH } from '#core/domain/index.js';
+import { storefrontCart } from '#core/domain/storefront-cart.js';
 import { storefrontCheckoutAddress } from '#core/domain/storefront-product.js';
 
 import { en } from '../../i18n/en.js';
@@ -797,6 +798,29 @@ describe('hosted cart checkout', () => {
       ...posted,
       returnUrl: 'https://shop.example.test/p/poster',
     });
+  });
+
+  it('opens the address of the storefront cart with its lines and returns to the cart', async () => {
+    const bodies: unknown[] = [];
+    serve({ checkoutReturnOrigins: ['https://shop.example.test'], onSession: (body) => bodies.push(body) });
+    const lines = [{ productId: poster, quantity: 2 }, { productId: ebook, quantity: 1 }];
+    const { handoff } = storefrontCart({
+      checkoutOrigin: 'https://pay.example.test', storefrontOrigin: 'https://shop.example.test', cartOrigin: 'https://alias.example.test', handoffId: 'handoff-one', lines,
+      products: lines.map(({ productId }) => ({
+        id: productId, slug: productId, title: 'Product', type: 'physical', currency: 'PLN', vatRate: 23, personalization: null, maxQuantity: 5,
+        prices: [{ kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN' }], stock: { soldOut: false, low: false },
+      })),
+    });
+    if (handoff?.kind !== 'open') throw new Error('The cart has no handoff');
+    const address = new URL(handoff.address);
+    renderCheckoutRoutes(`${address.pathname}${address.search}`);
+
+    await userEvent.type(await screen.findByLabelText(en.checkout.emailLabel), 'buyer@example.test');
+    await userEvent.click(screen.getByRole('checkbox', { name: /terms/iu }));
+    await userEvent.click(screen.getByLabelText(exact(`Courier — ${pln(1999)}`)));
+    await userEvent.click(screen.getByTestId('checkout-pay-cta'));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ lines, returnUrl: 'https://shop.example.test/cart?host=alias.example.test&handoff=handoff-one' });
   });
 
   it('lets a cart line with gallery images open its photos from the cover thumbnail', async () => {

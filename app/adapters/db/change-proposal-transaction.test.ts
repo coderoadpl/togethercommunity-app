@@ -24,6 +24,7 @@ import {
 import type { ChangeProposalBoundOptions } from './change-proposal-bounds.js';
 import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { closeDb, createDb, type Db } from './client.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import { createTenantSecretRepository } from './repositories.js';
 import { productDownloadAssets, productPrices, products, productStock, stockEvents, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -48,24 +49,12 @@ const secretCrypto = createSecretCrypto(Buffer.alloc(32, 9).toString('base64'));
 
 const realSecretResolverOver = (connection: Db) => createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto);
 
-const transactionOf = (log = logger(), db: Db = database.db, bounds: ChangeProposalBoundOptions = {}) =>
-  createChangeProposalTransaction(db, log, realSecretResolverOver, bounds);
+const transactionOf = (log = logger(), db: Db = database.db, limits: ChangeProposalBoundOptions = {}) =>
+  createChangeProposalTransaction(db, log, realSecretResolverOver, { ...PATIENT_BOUNDS, ...limits });
 
-const QUICK: ChangeProposalBoundOptions = { lockWaitMs: 100, dryRunStatementMs: 100, approvalStatementMs: 100 };
+const QUICK: ChangeProposalBoundOptions = { lockWaitMs: 100 };
 
-const lockWaiters = async (observer: pg.Client): Promise<number> => {
-  const waiting = await observer.query<{ count: number }>(
-    "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-  );
-  return waiting.rows[0]?.count ?? 0;
-};
-
-const untilSomeoneWaitsOnALock = async (observer: pg.Client): Promise<void> => {
-  const deadline = Date.now() + 10_000;
-  while (await lockWaiters(observer) === 0) {
-    if (Date.now() > deadline) throw new Error('No session started waiting on a lock');
-  }
-};
+const { untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const connectedClient = async (): Promise<pg.Client> => {
   const client = new pg.Client({ connectionString: database.url });
@@ -411,7 +400,7 @@ describe('change proposal transaction connections and locks', () => {
 
       const dryRun = transactionOf().dryRun(TENANT, async ({ repositories }) =>
         ok(await repositories.targets.lock(TENANT, { kind: 'product', id: 'published' })));
-      await untilSomeoneWaitsOnALock(observer);
+      await untilLockWaiters(observer, 1);
 
       await live.query(
         "insert into stock_events (tenant_id, product_id, type, quantity, reference, occurred_at) values ($1, $2, 'adjusted', 1, '{}'::jsonb, $3)",
@@ -471,7 +460,7 @@ describe('change proposal transaction connections and locks', () => {
     try {
       await holder.query('begin');
       await holder.query('select id from products where tenant_id = $1 and id = $2 for update', [TENANT, 'published']);
-      const slow: ChangeProposalBoundOptions = { lockWaitMs: 10_000, dryRunStatementMs: 100, approvalStatementMs: 100 };
+      const slow: ChangeProposalBoundOptions = { dryRunStatementMs: 100, approvalStatementMs: 100 };
 
       expect(await transactionOf(logger(), database.db, slow)[mode](TENANT, async ({ repositories }) =>
         ok(await repositories.targets.lock(TENANT, { kind: 'product', id: 'published' }))))

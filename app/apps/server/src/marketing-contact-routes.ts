@@ -38,7 +38,7 @@ import {
 import type { AppVars } from './app-vars.js';
 import { ctxOf } from './ctx-of.js';
 import type { AppDeps } from './composition.js';
-import { authenticateMarketingApiKey } from './marketing-routes.js';
+import { authenticateMarketingApiKey, isFormContentType } from './marketing-routes.js';
 import { readJson } from './read-json.js';
 import { secretEquals } from './secret-equals.js';
 
@@ -98,7 +98,9 @@ export const registerM2mMarketingContactRoutes = (app: Hono<Vars>, deps: Directo
 
 export const registerSessionMarketingContactRoutes = (app: Hono<Vars>, deps: DirectoryRouteDeps): void => {
   app.post(API_PATHS.marketingContactImportUpload, async (c) => {
-    const form = await c.req.formData();
+    if (!isFormContentType(c.req.header('content-type'))) return respond(err(validation('Content-Type must be multipart/form-data')));
+    const form = await c.req.formData().catch(() => null);
+    if (form === null) return respond(err(validation('Malformed multipart form')));
     const file = form.get('file'); const metadata = form.get('metadata');
     if (!(file instanceof File) || typeof metadata !== 'string') return respond(err(validation('File and metadata parts are required')));
     if (file.size > 3 * 1024 * 1024) return respond(err(validation('CSV exceeds 3 MiB')));

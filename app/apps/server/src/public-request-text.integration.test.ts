@@ -5,13 +5,16 @@ import { BETTER_AUTH_API_PATH_PATTERN } from '#adapters/auth/create-auth.js';
 import { salesLinks } from '#adapters/db/sales-link-schema.js';
 import { productPrices, products, spaces, tenants } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
+import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
+import { storefrontCopyEn } from './storefront-copy.en.js';
 
 const fixedTime = '2026-12-24T10:00:00.000Z';
-const host = 'acme.localhost';
+const workspaceHost = 'acme.localhost';
+const storefrontHost = 'shop.example.net';
 const missing = 'no-such-record';
 const authPrefix = BETTER_AUTH_API_PATH_PATTERN.slice(0, -1);
 const json = { 'content-type': 'application/json' };
@@ -23,12 +26,13 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: ReturnType<typeof createDeps>;
 let app: ReturnType<typeof buildApp>;
 
-const answerOf = async (method: string, path: string, value: string, init: { headers?: Record<string, string>; body?: string } = {}) => {
+const answerOf = async (method: string, path: string, value: string, init: { host?: string; headers?: Record<string, string>; body?: string } = {}) => {
+  const { host = workspaceHost } = init;
   const response = await app.request(`http://${host}${path.replace('{value}', value)}`, {
     method, headers: { host, ...init.headers }, ...(init.body === undefined ? {} : { body: init.body }),
   });
-  const decodedValue = value.replace(/%%30%30|%0%30/u, '%00');
-  const echoedValue = new RegExp(`${decodedValue.replace('%00', '%2500')}|${decodedValue}|${value}`, 'giu');
+  const decodedValue = value.replaceAll(/%%30%30|%0%30/gu, '%00');
+  const echoedValue = new RegExp(`${decodedValue.replaceAll('%00', '%2500')}|${decodedValue}|${value}`, 'giu');
   return {
     status: response.status,
     contentType: response.headers.get('content-type'),
@@ -62,6 +66,25 @@ beforeAll(async () => {
     id: 'live-link', tenantId: 'acme', slug: 'live', title: 'Live', heading: 'Live', description: '', productIds: ['course'],
     active: true, listed: true, revision: 1, createdAt: fixedTime, updatedAt: fixedTime,
   });
+  await database.db.insert(tenants).values({ id: 'studio', slug: 'studio', name: 'Storefront workspace', createdAt: fixedTime, invoiceVatRatePercent: 23 });
+  await database.db.insert(products).values({
+    id: 'poster', tenantId: 'studio', slug: 'poster', title: 'Poster', description: '', priceCents: 4900, currency: 'EUR', published: true, createdAt: fixedTime,
+  });
+  await database.db.insert(productPrices).values({
+    id: 'poster-price', tenantId: 'studio', productId: 'poster', kind: 'one_time', amountCents: 4900, currency: 'EUR', createdAt: fixedTime,
+  });
+  await database.db.insert(salesLinks).values({
+    id: 'storefront-link', tenantId: 'studio', slug: 'live', title: 'Live', heading: 'Live', description: '', productIds: ['poster'],
+    active: true, listed: true, revision: 1, createdAt: fixedTime, updatedAt: fixedTime,
+  });
+  for (const [id, domain] of [['d-main', 'example.net'], ['d-shop', storefrontHost]] as const) {
+    await deps.tenantDomains.insert('studio', tenantDomainFixture({
+      id, tenantId: 'studio', domain, verified: true, providerVerified: true, verifiedAt: fixedTime, createdAt: fixedTime,
+    }));
+  }
+  await deps.surfaceAssignments.replace('studio', [
+    { role: 'main', domainId: 'd-main' }, { role: 'storefront', domainId: 'd-shop' },
+  ], { id: 'seed-studio', actorUserId: null, at: fixedTime });
 });
 
 afterAll(async () => {
@@ -124,6 +147,17 @@ describe('public request text over a real database', () => {
 
     expect(expected.status).toBe(404);
     for (const value of ['%ED%A0%80', '%FF', '%%30%30', 'x%0%30']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
+  });
+
+  it.each(['GET', 'HEAD'])('answers %s of a sales link whose slug cannot be stored with the not-found page on a host without Checkout', async (method) => {
+    const init = { host: storefrontHost };
+    const path = '/offer/{value}';
+    const expected = await answerOf(method, path, missing, init);
+
+    expect(await answerOf(method, path, 'live', init)).toMatchObject({ status: 200, contentType: 'text/html; charset=UTF-8' });
+    expect(expected).toMatchObject({ status: 404, contentType: 'text/html; charset=UTF-8', cacheControl: 'no-store' });
+    expect(expected.body.includes(storefrontCopyEn.notFoundMessage)).toBe(method === 'GET');
+    for (const value of ['%00', 'x%00', '%%30%30', 'x%0%30', '%2500']) expect(await answerOf(method, path, value, init), value).toEqual(expected);
   });
 
   it.each(['', '/0'])('answers an image address with an identifier that cannot be stored as not found without counting it at position "%s"', async (position) => {

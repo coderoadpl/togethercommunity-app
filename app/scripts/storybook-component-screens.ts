@@ -25,10 +25,16 @@ const storyByScreen: ReadonlyMap<string, string> = new Map([
   ['storefront-catalogue-dark-mobile', 'pages-storefrontshell--catalogue-dark-mobile'],
   ['storefront-catalogue-products-light-desktop', 'pages-storefrontshell--catalogue-products-light-desktop'],
   ['storefront-catalogue-products-dark-mobile', 'pages-storefrontshell--catalogue-products-dark-mobile'],
+  ['storefront-sales-link-light-desktop', 'pages-storefrontshell--sales-link-light-desktop'],
+  ['storefront-sales-link-sold-out-dark-mobile', 'pages-storefrontshell--sales-link-sold-out-dark-mobile'],
   ['storefront-product-light-desktop', 'pages-storefrontshell--product-light-desktop'],
   ['storefront-product-dark-mobile', 'pages-storefrontshell--product-dark-mobile'],
   ['storefront-product-sold-out-light-mobile', 'pages-storefrontshell--product-sold-out-light-mobile'],
   ['storefront-product-sold-out-polish-dark-desktop', 'pages-storefrontshell--product-sold-out-polish-dark-desktop'],
+  ['storefront-cart-light-desktop', 'pages-storefrontshell--cart-light-desktop'],
+  ['storefront-cart-blocked-dark-mobile', 'pages-storefrontshell--cart-blocked-dark-mobile'],
+  ['storefront-cart-empty-light-mobile', 'pages-storefrontshell--cart-empty-light-mobile'],
+  ['storefront-cart-empty-polish-dark-desktop', 'pages-storefrontshell--cart-empty-polish-dark-desktop'],
   ['storefront-not-found-light-mobile', 'pages-storefrontshell--not-found-light-mobile'],
   ['storefront-not-found-polish-dark-desktop', 'pages-storefrontshell--not-found-polish-dark-desktop'],
   ['sales-link-editor-light-desktop', 'saleslinks-bundle--editor-light-desktop'],
@@ -221,9 +227,30 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
   ready: async (page) => { await page.frameLocator('iframe').getByTestId(testId).waitFor({ timeout: 20000 }); },
   settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => {
     await document.fonts.ready;
+    // Once Chrome has painted a lossy WebP before its response ended, it keeps decoding that picture to slightly different colours; a data URL is complete before its first paint.
     await Promise.all([...document.images].map(async (image) => {
+      const candidateLists = [image, ...(image.closest('picture')?.querySelectorAll('source') ?? [])].filter((element) => element.srcset !== '');
+      if (candidateLists.length > 0) {
+        image.loading = 'eager';
+        // Chrome leaves currentSrc empty until the file it chose has loaded.
+        await image.decode();
+      }
+      const address = candidateLists.length > 0 ? image.currentSrc : image.src;
+      const naturalSize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      const response = await fetch(address);
+      const bytes = new Uint8Array(await response.arrayBuffer());
       image.loading = 'eager';
+      const copy = `data:${response.headers.get('content-type') ?? ''};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))}`;
+      for (const element of candidateLists) {
+        const chosen = [...element.srcset.matchAll(/([^\s,](?:\S*[^\s,])?)(\s+[^,]*)?/gu)].find(([, candidate = '']) => new URL(candidate, image.baseURI).href === address);
+        // Chrome prefers a denser candidate that is already loaded or is a data URL to the density it needs, so the lists keep no other candidate.
+        element.srcset = chosen === undefined ? '' : `${copy.replace(/\s/gu, '')}${chosen[2] ?? ''}`;
+      }
+      if (image.src === address) image.src = copy;
       await image.decode();
+      if (!image.currentSrc.startsWith('data:')) throw new Error(`The capture still shows ${image.currentSrc} instead of its whole copy`);
+      const copySize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      if (candidateLists.length > 0 && copySize !== naturalSize) throw new Error(`The whole copy of ${address} changed the picture from ${naturalSize} to ${copySize}`);
     }));
   }); },
 });
@@ -253,10 +280,16 @@ export const componentScreens: readonly ScreenSpec[] = [
   storefrontScreen('storefront-catalogue-dark-mobile', 'mobile', 'storefront-catalogue-empty'),
   storefrontScreen('storefront-catalogue-products-light-desktop', 'desktop', 'storefront-catalogue-list'),
   storefrontScreen('storefront-catalogue-products-dark-mobile', 'mobile', 'storefront-catalogue-list'),
+  storefrontScreen('storefront-sales-link-light-desktop', 'desktop', 'storefront-sales-link'),
+  storefrontScreen('storefront-sales-link-sold-out-dark-mobile', 'mobile', 'storefront-sales-link'),
   storefrontScreen('storefront-product-light-desktop', 'desktop', 'storefront-product-purchase'),
   storefrontScreen('storefront-product-dark-mobile', 'mobile', 'storefront-product-purchase'),
   storefrontScreen('storefront-product-sold-out-light-mobile', 'mobile', 'storefront-product-sold-out'),
   storefrontScreen('storefront-product-sold-out-polish-dark-desktop', 'desktop', 'storefront-product-sold-out'),
+  storefrontScreen('storefront-cart-light-desktop', 'desktop', 'storefront-cart-lines'),
+  storefrontScreen('storefront-cart-blocked-dark-mobile', 'mobile', 'storefront-cart-lines'),
+  storefrontScreen('storefront-cart-empty-light-mobile', 'mobile', 'storefront-cart-empty'),
+  storefrontScreen('storefront-cart-empty-polish-dark-desktop', 'desktop', 'storefront-cart-empty'),
   storefrontScreen('storefront-not-found-light-mobile', 'mobile', 'storefront-not-found'),
   storefrontScreen('storefront-not-found-polish-dark-desktop', 'desktop', 'storefront-not-found'),
   { name: 'sales-link-editor-light-desktop', auth: 'public', path: '', viewports: ['desktop'], minBytes: 4 * 1024, fullPage: true, ready: async (page) => { await page.getByTestId('sales-link-editor').waitFor(visible); } },

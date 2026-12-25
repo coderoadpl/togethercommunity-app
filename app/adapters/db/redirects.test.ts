@@ -301,7 +301,7 @@ describe('tenant redirect repository', () => {
       expect(shown).not.toBe(targetPath);
       expect(await findIds(shown)).toEqual(['redirect-shown']);
       expect(await findIds(targetPath)).toEqual(['redirect-shown']);
-      expect(await findIds(shown.replace('%20', '_20'))).toEqual([]);
+      expect(await findIds(shown.replaceAll('%20', '_20'))).toEqual([]);
       await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-shown'));
     }
   });

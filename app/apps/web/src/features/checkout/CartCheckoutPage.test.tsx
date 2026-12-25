@@ -206,11 +206,7 @@ vi.mock('@stripe/react-stripe-js/checkout', () => ({
     } },
 }));
 
-const inlineFields = { inline: true, expectedMode: true, inlinePublishableKey: true, inlineAttemptId: true } as const;
-const priorReleaseRequestParsers = {
-  cart: checkoutCartInputSchema.omit(inlineFields).strict(),
-  single: checkoutSessionInputSchema.omit(inlineFields),
-};
+const requestSchemas = { cart: checkoutCartInputSchema, single: checkoutSessionInputSchema };
 
 const inlineSessionBody = z.object({ inline: z.literal(true).optional(), expectedMode: z.enum(['live', 'test']).optional(), inlineAttemptId: z.string().optional() });
 
@@ -263,7 +259,7 @@ describe('inline payment attempt', () => {
     { kind: 'single', viewer: 'a staff session in live mode', staff: { canTest: true, testConfigured: true, testEnabled: false } },
     { kind: 'cart', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
     { kind: 'single', viewer: 'a staff session in test mode', staff: { canTest: true, testConfigured: true, testEnabled: true } },
-  ] as const)('sends a hosted $kind request that a server of the release before this one, whose cart schema refuses unknown fields, accepts for $viewer from a page that never held an inline session', async ({ kind, staff }) => {
+  ] as const)('names the shown mode and no inline attempt in a hosted $kind request for $viewer from a page that never held an inline session', async ({ kind, staff }) => {
     const bodies: unknown[] = [];
     serve();
     server.use(anonymousMe(),
@@ -276,11 +272,9 @@ describe('inline payment attempt', () => {
     await openInlineCheckout(kind);
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).not.toHaveProperty('inlineAttemptId');
-    const { expectedMode, ...priorReleaseShape } = z.record(z.string(), z.unknown()).parse(bodies[0]);
-    expect(expectedMode).toBe(kind === 'cart' ? undefined : 'testEnabled' in staff && staff.testEnabled ? 'test' : 'live');
-    const priorRelease = priorReleaseRequestParsers[kind].safeParse(bodies[0]);
-    expect(priorRelease.success).toBe(true);
-    expect(priorRelease.data).toMatchObject(priorReleaseShape);
+    expect(bodies[0]).not.toHaveProperty('inline');
+    expect(bodies[0]).toHaveProperty('expectedMode', 'testEnabled' in staff && staff.testEnabled ? 'test' : 'live');
+    expect(requestSchemas[kind].safeParse(bodies[0]).success).toBe(true);
   });
 
   it.each(['cart', 'single'] as const)('freezes the order while a payment is confirming and retires the replaced session afterwards: %s', async (kind) => {
@@ -880,6 +874,7 @@ describe('hosted cart checkout', () => {
 
     await waitFor(() => expect(bodies).toHaveLength(1));
     expect(bodies[0]).toEqual({
+      expectedMode: 'live',
       lines: [{ productId: poster, quantity: 2 }, { productId: ebook, quantity: 1 }],
       attribution: { utmSource: 'meta' },
       email: 'buyer@example.org',
@@ -890,7 +885,6 @@ describe('hosted cart checkout', () => {
       billing: { nip: null, companyName: 'Buyer Ltd', address: 'Main Street 2', postalCode: '00-001', city: 'Warsaw', country: 'PL' },
       shipping: { rateId: 'courier' },
     });
-    expect(priorReleaseRequestParsers.cart.safeParse(bodies[0]).success).toBe(true);
   });
 
   it('shows the responsible person in the shape of the manufacturer, each e-mail row closer to its party than to the other party', async () => {

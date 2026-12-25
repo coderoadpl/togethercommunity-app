@@ -633,11 +633,11 @@ production hosting, database, or credential boundary.
 
 The following hosting integration checks apply when running serverless
 deployments on Vercel (including verifying any Production Branch setting
-above). Verify that a `staging` merge creates staging only. Staging is the
-`staging`-branch Vercel Preview deployment: it must carry `APP_ENV=staging` scoped
+above). Staging itself runs on Kubernetes, as described in
+[staging.md](staging.md). Verify that a `staging` merge creates staging only. A
+`staging`-branch Vercel Preview deployment must carry `APP_ENV=staging` scoped
 to Preview with branch `staging`, and its pooled and unpooled database URLs must
-point at the empty database on the protected Neon branch described in
-[staging.md](staging.md). Migrations must run from `0000` at build time, the
+point at an empty database on a protected Neon branch. Migrations must run from `0000` at build time, the
 deployed seed must populate that database, and the build must refuse a
 schema-only copy. A fourth verified trap is member-role mapping on the
 hosting team: when a git identity that pushes or merges (including a machine account

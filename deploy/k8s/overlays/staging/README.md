@@ -106,6 +106,8 @@ unsuspend CronJobs here; `staging-app-ingress` would not admit them either.
 Mail goes to `together-staging-mail-sink`. It delivers nothing and keeps at most
 200 messages in an `emptyDir`, lost on restart; its web view listens on
 loopback only, so reach it with a port-forward to the pod.
+[Sign in to Studio](../../../../app/docs/staging.md#sign-in-to-studio) gives the
+command and the steps for the seeded Studio account.
 
 ## Sign-in on a public deployment
 

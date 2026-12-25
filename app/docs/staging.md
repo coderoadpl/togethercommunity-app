@@ -1,61 +1,160 @@
 # Staging
 
-Staging is the `staging` branch Vercel Preview deployment backed by an empty
-database on a protected Neon branch. It is not a copy of production data.
+Staging runs on Kubernetes, from the overlay in
+[`deploy/k8s/overlays/staging`](../../deploy/k8s/overlays/staging/README.md):
+one app replica, its own PostgreSQL 17 database and a mail sink, all in the
+namespace `together`. It holds synthetic data only, never a copy of production.
+The overlay README is the reference for credentials, publication and network
+rules; this page is the short guide for using staging.
 
-For the Kubernetes staging template, which its publication command
-(`app/scripts/publish-staging-edge.ts`) exposes through one public Ingress after
-its checks pass, and its opt-in image build workflow
-(`.github/workflows/build-staging-image.yml`, gated by `STAGING_IMAGE_BUILDS`
-and `STAGING_APP_BASE_DOMAIN`), see
-[the Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md).
+| What | Where |
+| --- | --- |
+| Platform host | `https://<staging-domain>` |
+| Seeded workspace | `https://acme.<staging-domain>` |
+| Studio | `https://acme.<staging-domain>/panel` (there is no `/studio` page) |
+| Served commit | `https://acme.<staging-domain>/api/health` |
 
-## Owner Runbook
+`<staging-domain>` is the `STAGING_APP_BASE_DOMAIN` repository variable. Every
+`kubectl` command below needs access to the staging cluster and names its
+context explicitly.
 
-1. Clear the `STAGING_DATABASE_FINGERPRINT` repository variable so the next
-   staging smoke run treats the new fingerprint as unpinned, not mismatched.
-2. In Neon, create a branch named `preview/staging` from `main` and keep it
-   PROTECTED so the Neon <-> Vercel integration cannot garbage-collect it.
-   Deleting this branch takes staging down. On that branch, create an empty
-   database through Neon -> branch -> Databases -> New database.
-3. In Vercel, scope `DATABASE_URL` and `DATABASE_URL_UNPOOLED` for the staging
-   Preview environment to that empty database. Use the pooled URL for
-   `DATABASE_URL` and the direct URL for `DATABASE_URL_UNPOOLED`.
-4. Redeploy the `staging` branch. Migrations run from `0000` and the deployed
-   seed populates the empty database.
-5. Verify `https://acme.staging.togethercommunity.app/api/health` reports
-   `environment: "staging"`, `production: false`, `database: "up"`, and a
-   `databaseFingerprint` different from production.
-6. Sign in on the seeded `acme` tenant with
-   `kontakt+smoke-creator@togethercommunity.app` and `demo-password-15`, or
-   inspect the database for the seeded smoke users.
-7. Set or update the `STAGING_DATABASE_FINGERPRINT` repository variable from
-   the verified staging health response.
-8. Keep `STAGING_SMS_ALERTS` unset unless staging SMS are explicitly rearmed;
-   unset or anything but `true` = no SMS from staging; production alerts are
-   unaffected.
-9. Delete the old data-copied staging branch after the new deployment and smoke
-   are green.
+## How a Commit Gets There
+
+1. A pull request is merged into `staging`.
+2. The push starts `.github/workflows/build-staging-image.yml` when the
+   repository variables `STAGING_IMAGE_BUILDS=true` and `STAGING_APP_BASE_DOMAIN`
+   are set. It builds one image with the commit embedded, checks it, and records
+   the image digest and commit in the `staging-release.json` artifact. It
+   deploys nothing.
+3. An operator with cluster access puts that digest into the `app` and
+   `migrate` overlays (the same digest in both), runs the
+   [migration](#migrations), then applies the workload overlay. The committed
+   digests are placeholders that cannot be pulled.
+4. A first publication, or a change to the public edge, goes through
+   `app/scripts/publish-staging-edge.ts`. See
+   [Publishing](../../deploy/k8s/overlays/staging/README.md#publishing).
+
+No workflow in this repository rolls an image out to the staging cluster, so a
+merge alone does not change what staging serves.
+
+## Which Commit Is Served
+
+```bash
+curl -s https://acme.<staging-domain>/api/health | jq '.data | {sha, version, environment, production, database}'
+```
+
+`sha` is the commit built into the running image. Compare it with
+`git rev-parse origin/staging`. Expect `environment` to be `staging`,
+`production` to be `false` and `database` to be `up`.
+
+## Sign In to Studio
+
+The seeded Studio account is `kontakt+smoke-creator@togethercommunity.app`, the
+owner of the `acme` workspace. The public demo password does not work here, by
+design: the reseed removes every credential that accepts it, and publication is
+refused while one exists. Do not restore it and do not share the configured
+seed password.
+
+Staging sends no mail to the outside. Every message stays in the mail sink,
+which is reachable only through a port-forward. The person who will use the
+account therefore sets their own password once, on a computer with cluster
+access, and then signs in from any device:
+
+1. On the computer, open the mail sink and leave the command running:
+
+   ```bash
+   kubectl --context <staging-context> --namespace together port-forward deployment/together-staging-mail-sink 48980:8025
+   ```
+
+2. Open `https://acme.<staging-domain>/forgot-password?returnTo=%2Fpanel` and
+   request a reset for the seeded Studio account.
+3. Open `http://127.0.0.1:48980`, open the newest message and follow its link in
+   the same browser. The link works once and for one hour. Never paste it into
+   a chat, an issue or a log.
+4. Set a new, unique password and save it in a password manager that syncs with
+   the phone. Stop the port-forward.
+5. On the phone, open `https://acme.<staging-domain>/login?returnTo=%2Fpanel`
+   and sign in with the saved password.
+
+A session lasts seven days and is extended while it is in use, so a device that
+opens staging at least once a week stays signed in. Setting a password through
+the reset link ends every earlier session of that account.
+
+A [reseed](#seeding) replaces the password and ends the sessions, so repeat the
+steps after one. To avoid that, add a passkey on the phone at
+`/panel/settings#security`; adding it asks for the current password. A reseed
+does not delete passkeys.
+
+A sign-in link requested on `/login` ends in the same mail sink and is also
+valid once, for one hour. It suits a single visit, because the port-forward is
+needed again for the next sign-in. Google sign-in is not configured in the
+staging overlay.
+
+## Migrations
+
+Migrations run as the separate Job `together-migrate` from
+`deploy/k8s/overlays/staging/migrate`, with its own database credentials. The
+workload overlay does not include it. Run it with the new image digest before
+applying the workload; it does not retry and stops after 15 minutes. The app's
+`schema-gate` init container keeps a new pod from starting while the database
+is behind the image. An empty database is migrated from `0000`.
+
+Do not run a migration while the publication command runs. The namespace has no
+room for both.
+
+## Seeding
+
+Nothing seeds staging automatically. The only seed path is
+`POST /api/internal/reseed-acme`, called by an operator with `OPERATOR_SECRET`
+through a loopback port-forward to `svc/together-app`; the public hosts answer
+404 on every `/api/internal/*` path. It rebuilds only the synthetic `acme`
+workspace, sets the passwords of the two smoke accounts from
+`SMOKE_MEMBER_PASSWORD` and `SMOKE_CREATOR_PASSWORD`, removes credentials that
+accept the demo password and ends the sessions of all seeded accounts. It
+refuses when either password is missing or equals the demo password. Anything
+created in `acme` by hand is lost.
+
+The full demo seed, the demo reseed and `POST /api/platform/data-reset` are not
+available while the deployment is public. See
+[Sign-in on a public deployment](../../deploy/k8s/overlays/staging/README.md#sign-in-on-a-public-deployment).
+
+## What the Smoke Checks
+
+`.github/workflows/staging-smoke.yml` runs on every push to `staging`, daily,
+and on demand. It targets the host in the `STAGING_HOST` repository variable
+(default `acme.staging.togethercommunity.app`). A push run first waits for
+that host to serve the pushed commit, then checks:
+
+- the deployment: health, staging identity, current schema, a database
+  fingerprint that is pinned and differs from production, the KSeF validator
+  and the deep health report;
+- the public offer and storefront page of `acme`;
+- the seeded member: password sign-in, membership, course list and lesson
+  playback;
+- delivery of a sign-in message, when the operator secret is configured.
+
+It signs in as the seeded member, not as the Studio account, and does not open
+Studio. [Staging smoke](observability.md#staging-smoke) lists every check, secret
+and variable.
 
 ## Troubleshooting
 
-If the staging build refuses to migrate because the database has tables but no
-migration journal, it has no rows in `public.__drizzle_migrations` (or, before
-the journal moved, in `drizzle.__drizzle_migrations`). That means it was
-created as a schema-only copy of `main`, so the migrator sees no baseline and
-would run every migration again from `0000`. Recreate staging as an empty
-database on the protected staging branch. See
+If a migration refuses to run because the database has tables but no migration
+journal, it has no rows in `public.__drizzle_migrations` (or, before the journal
+moved, in `drizzle.__drizzle_migrations`). That means it was created as a
+schema-only copy, so the migrator sees no baseline and would run every migration
+again from `0000`. Recreate staging as an empty database. See
 [migration journal](deployment-environments.md#migration-journal).
 
-If a push to `staging` gets no build from the hosting provider, the commit
-shows no build status and the `staging-smoke` run fails its `deployment-alias`
-check because the alias still serves the previous commit. Nothing in the
-repository can start a staging deployment and agents hold no hosting access, so
-the owner redeploys the `staging` branch in the hosting provider's dashboard.
-After the redeploy, re-run the newest `staging-smoke` push run for that commit
-with `gh run rerun <run-id>` so it checks again that the alias serves that
-commit. To probe by hand, use
+If the host still serves the previous commit after a push to `staging`, the
+`staging-smoke` push run fails its `deployment-alias` check. Compare the
+[served commit](#which-commit-is-served) with the pushed one, then check that the
+image build succeeded and that an operator rolled its digest out. After the
+rollout, re-run the newest `staging-smoke` push run for that commit with
+`gh run rerun <run-id>` so it checks again that the host serves that commit. To
+probe by hand, use
 `gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>`.
+
 A scheduled or manual run waits behind a smoke run in progress without
 cancelling it. If a push run is still pending while its predecessor stops,
 queuing a scheduled or manual run cancels the pending push run. The promotion
@@ -64,13 +163,13 @@ guard rejects the cancelled run, so re-run the push run. See
 of a push run cancels the smoke in progress. Re-run a cancelled push run with
 `gh run rerun <run-id>`; a manual run cannot replace it as promotion evidence.
 A push run is re-run only when it was cancelled or after the identified cause of
-its failure has been fixed, as with the redeploy above. An unexplained failure
+its failure has been fixed, as with the rollout above. An unexplained failure
 is a P1 defect to fix, not to re-run. If several push runs tie at the newest
 creation time, the same rule applies to each one that is not green, one at a
 time, before re-running the guard. Once the newest push runs are green, re-run
 the failed `promotion-guard` with `gh run rerun <guard-run-id>`, or mark a draft
 promotion ready instead. A smoke re-run does not start the guard. A later push
-to `staging` also deploys and makes the stale commit moot.
+to `staging` makes the stale commit moot once its own image is rolled out.
 
 ## Promotion to Production
 
@@ -81,27 +180,15 @@ push run of each of `ci.yml` and `staging-smoke.yml` must have succeeded for the
 exact staging commit; if creation times tie, all the newest runs must succeed.
 See [Promotion](promotion.md) for the owner runbook.
 
-## Deployed Seed Behavior
+## Retired: Serverless Staging
 
-On the first `app/scripts/vercel-build.ts` invocation per deployment, the
-version is derived, migrations run, staging seed markers are inspected, and the
-app is built. The staging Preview deployment runs `pnpm run db:seed` only when
-the staging database has no seed markers; production never runs that seed path.
-After success, the invocation writes a non-served build-once marker keyed by the
-deployment id with the derived manifest version and a hash of
-`dist/web/index.html`. Later invocations skip migrations, seed inspection,
-typecheck, and the web build only when that artifact evidence still matches;
-otherwise the invocation builds as the first runner. A waiter fails when the
-lock disappears without a verified marker or when its wait times out.
-
-The manual reset path remains `POST /api/platform/data-reset`, exposed only for
-`APP_ENV=staging` and `APP_ENV=preview` and guarded by platform-owner access.
-Use it to reset staging data from the deployed seed after staging already
-exists; do not use build-time seed as a reset mechanism.
-
-`POST /api/internal/sanitize-staging-secrets` remains available for the
-transition from an old copied staging branch. On an empty staging database
-populated by the deployed seed, it has nothing to delete. It keeps OAuth state;
-after a copy, remove copied sign-in state with
-`?copied-sign-in-state=remove`, as described in
+Staging was previously a serverless preview of the `staging` branch with a
+hosted database branch. Its runbook no longer applies: do not create a database
+branch, scope preview variables or redeploy a preview to update staging. The
+build script `app/scripts/vercel-build.ts` remains in the repository and still
+migrates and seeds a serverless staging build; see
+[deployment environments](deployment-environments.md).
+`POST /api/internal/sanitize-staging-secrets` removes secrets left by a copied
+database and has nothing to delete on a database that was never copied. It keeps
+OAuth state unless called as described in
 [OIDC provider](oidc-provider.md#staging-sanitation-and-copied-sign-in-state).

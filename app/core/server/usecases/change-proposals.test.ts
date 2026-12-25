@@ -443,7 +443,7 @@ describe('submitChangeProposal dry run', () => {
 
   it('locks the target row before reading it', async () => {
     await submitChangeProposal(keyCtx(), { operation: 'product.update', input: OPERATION_INPUTS['product.update'] }, h.submitDeps);
-    expect(h.transaction.locks).toEqual([{ kind: 'product', id: 'product-mug' }]);
+    expect(h.transaction.locks).toEqual([{ kind: 'settings', id: null }, { kind: 'product', id: 'product-mug' }]);
   });
 
   it('stores the parsed input with defaults filled and the field-level effect, derived fields included', async () => {

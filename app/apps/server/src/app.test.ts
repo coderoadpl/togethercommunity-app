@@ -982,6 +982,7 @@ const deps = (input: {
       create: async () => 'created',
       update: async () => null,
       updateAccessItems: async () => null,
+      publish: async () => null,
       setPublished: async () => undefined,
       bumpContentVersion: async () => undefined,
     },

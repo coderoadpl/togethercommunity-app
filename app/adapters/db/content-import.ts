@@ -176,7 +176,7 @@ const lockReachability = async (tx: Db, tenantId: string, plan: ImportContentPla
 };
 
 const lockState = async (tx: Db, tenantId: string, plan: ImportContentPlan): Promise<ImportLockedState | null> => {
-  // An approval locks courses and products in item order, which the order below would deadlock with, so the two never overlap.
+  // A group approval can lock a course after product rows, the opposite of the order below, so the two never overlap.
   await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${changeProposalTransactionLock(tenantId)}, 0))`);
   if (!await lockActiveCourses(tx, tenantId, plan.accessCourseIds)) return null;
   const target = await lockTarget(tx, tenantId, plan);

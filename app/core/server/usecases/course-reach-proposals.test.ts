@@ -383,6 +383,8 @@ describe('the kept facts of a reach item', () => {
       target: { kind: 'course', id: 'course-intro' },
       lockPurpose: 'change',
       lockedCourseIds: [],
+      namedProductIds: [],
+      mayBumpContentVersion: true,
       placementHeld: null,
       snapshot: async () => ({ publiclyVisible: false }),
       snapshotAfter: async () => ({ publiclyVisible: false }),

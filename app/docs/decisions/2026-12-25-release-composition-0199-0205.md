@@ -170,16 +170,19 @@ is not a guarantee that no other incompatibility exists.
    workspace credentials, can be restored from the operator's own store. Record
    each original source and which workspace keys were absent. Do not proceed
    otherwise ([secret keys](#secret-keys-the-previous-commit-rejects)).
-2. For each workspace that inherits storage, pause its uploads, copy its objects
-   and switch it to its own storage, then remove the organization connection
+2. For each workspace that inherits storage, record its storage subfolder, pause
+   its uploads, copy its objects and switch it to its own storage. End the
+   upload pause of a workspace once its switch is complete and its objects are
+   readable. Then remove the organization connection
    ([storage](#organization-storage-0201)).
 3. Use workspace credentials for the same ShipX organization id in each
    environment. Otherwise suspend label purchases before switching sources and
-   reconcile outstanding shipments in Manager Paczek; a different organization id
-   prevents continuing those shipments through the restored connection. Then
-   suspend ShipX webhook ingress, switch inheriting workspaces to their own
-   working credentials and delete the signing secrets, in this order
-   ([secret keys](#secret-keys-the-previous-commit-rejects)).
+   reconcile outstanding shipments in Manager Paczek; a different organization
+   id prevents continuing those shipments through the restored connection. Then
+   suspend ShipX webhook ingress, let already admitted webhook requests finish,
+   switch inheriting workspaces to their own working credentials and delete the
+   signing secrets, in this order ([secret
+   keys](#secret-keys-the-previous-commit-rejects)).
 4. Stop operator resolution of `uncertain` messages, let the marketing tick finish
    waiting receipts and queued retries, then hold the scheduled jobs and every
    other marketing dispatch ([marketing](#marketing-outbox-0202)).
@@ -193,13 +196,17 @@ is not a guarantee that no other incompatibility exists.
 
 **During the rollback:**
 
-8. Keep the holds of steps 3, 4, 6 and 7 in place, and keep the stored SNS
-   receipts ([marketing](#marketing-outbox-0202)). Before the new release serves
-   again, stop manual shipment refreshes, Furgonetka purchases and purchase
-   retries through Studio and the API, and opening InPost order details with
-   shipping permission. Drain outstanding requests and keep these holds through
-   the checks and `UPDATE` in step 11
-   ([tracking](#shipment-tracking-0199-0200)).
+8. Keep the holds of steps 3 and 6 until step 11, of step 4 until step 12 and of
+   step 7 until step 13, and keep the stored SNS receipts
+   ([marketing](#marketing-outbox-0202)). Before the new release serves again,
+   stop manual shipment refreshes, Furgonetka purchases and purchase retries
+   through Studio and the API. Have staff with shipping permission close all
+   open InPost order details in every tab and window and keep them closed: an
+   existing page can refresh automatically on focus or reconnection. If closure
+   cannot be confirmed, block and verify the Studio refresh route
+   `POST /api/orders/:orderId/shipx/refresh` at the proxy or edge. Drain
+   outstanding requests and keep these holds through the checks and `UPDATE` in
+   step 11 ([tracking](#shipment-tracking-0199-0200)).
 
 **After returning to the new release:**
 
@@ -207,12 +214,14 @@ is not a guarantee that no other incompatibility exists.
    configuration source and signing secrets. After restoring inheritance, restore
    any replaced workspace credentials and remove temporary keys that were
    originally absent ([secret keys](#secret-keys-the-previous-commit-rejects)).
-10. Enter the organization storage connection again and move workspaces back with
-    their uploads paused ([storage](#organization-storage-0201)).
-11. Check final statuses and the e-mail effect; then, if ShipX labels were bought
-    during the rollback, run the `UPDATE` of 0200 again. After that, reopen
-    webhook ingress and permit manual refreshes, opening InPost order details and
-    label purchases. Then permit Furgonetka purchases and purchase retries again
+10. Enter the organization storage connection again and move workspaces back to
+    their recorded subfolders with their uploads paused, ending each pause as in
+    step 2 ([storage](#organization-storage-0201)).
+11. Check final statuses and the e-mail effect; then, if ShipX labels were
+    bought during the rollback, run the `UPDATE` of 0200 again. After that,
+    reopen webhook ingress, remove any temporary Studio refresh block and permit
+    manual refreshes, opening InPost order details and label purchases. Then
+    permit Furgonetka purchases and purchase retries again
     ([tracking](#shipment-tracking-0199-0200)).
 12. Repair the `uncertain` rows, then reconcile the ignored `Send`
     confirmations, then release the scheduled jobs, which also resumes tracking
@@ -250,13 +259,15 @@ shipments that were due before the rollback are refreshed on return as well and
 can have the same effect. Nothing in this record permits that e-mail effect, so
 settle it before any refresh runs.
 
-Tracking dispatch runs inside the scheduled `GET /api/internal/dispatch-email`, so
-the [hold of the scheduled jobs](#marketing-outbox-0202) covers it and nobody may
-call that endpoint by hand. Carrier webhooks only schedule a refresh for that
-dispatch. A confirmed Furgonetka purchase, also one confirmed by a retry,
-refreshes its shipment at once, and so does opening an InPost order in Studio with
-permission to ship. No switch that suspends manual refreshes or Furgonetka
-purchases is documented, so tell staff and API callers to stop all of these.
+Tracking dispatch runs inside the scheduled `GET /api/internal/dispatch-email`,
+so the [hold of the scheduled jobs](#marketing-outbox-0202) covers it and nobody
+may call that endpoint by hand. Carrier webhooks only schedule a refresh for
+that dispatch. A confirmed Furgonetka purchase, also one confirmed by a retry,
+refreshes its shipment at once, and so does opening an InPost order in Studio
+with permission to ship. A page already open refreshes again on focus or
+reconnection. No switch that suspends manual refreshes or Furgonetka purchases
+is documented, so tell staff and API callers to stop all of these, and staff to
+close open InPost order pages as in step 8.
 
 ### Organization storage (0201)
 
@@ -281,7 +292,11 @@ copied between storages, in both directions
 switch that pauses uploads is documented; the operator has to arrange it with the
 people and programs that upload to the workspace.
 
-The organization connection can be removed once no workspace inherits it.
+Storage configuration refuses a workspace's own connection while it inherits,
+and the generic workspace secret route refuses storage keys. A workspace without
+a usable saved connection saves it right after the switch, and its files are
+unavailable until then. The organization connection can be removed once no
+workspace inherits it.
 
 ### Secret keys the previous commit rejects
 
@@ -298,12 +313,15 @@ every inheriting workspace off organization ShipX. While a workspace still
 inherits, the ShipX configuration refuses its credentials; store them through
 the generic workspace secret route, `POST /api/tenant-secrets` ([shared
 connection](../shop.md#organization-connection)). That route replaces
-credentials the workspace retained from before it inherited. Verify that the
-organization permits deletion: it is refused while a workspace inherits the
-configuration group of the key and while the organization is suspended.
+credentials the workspace retained from before it inherited. A workspace without
+its own ShipX sender cannot save one in the ShipX configuration while it
+inherits; save it after the switch and before the next label purchase. Verify
+that the organization permits deletion: it is refused while a workspace inherits
+the configuration group of the key and while the organization is suspended.
 
 Deleted and replaced values cannot be read back from the application, so step 1
-comes before any of these changes.
+comes before any of these changes. Do not configure these keys or organization
+storage again until steps 9 and 10.
 
 A ShipX webhook URL without a signing secret accepts unsigned notifications from
 whoever holds the URL

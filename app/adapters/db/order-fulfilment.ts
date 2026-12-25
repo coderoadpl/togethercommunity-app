@@ -86,7 +86,7 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
           }
         }
         return ok(undefined);
-      }).catch((cause: unknown) => {
+      }, { isolationLevel: 'read committed' }).catch((cause: unknown) => {
         if (rejected !== null) return rejected;
         throw cause;
       });
@@ -113,7 +113,7 @@ export const createOrderPersonalizationRepository = (db: Db): OrderPersonalizati
         await tx.update(orders).set({ lines: lines.map((item, position) => position === index ? { ...item, personalization: corrected.value } : item) })
           .where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId)));
         return ok(undefined);
-      });
+      }, { isolationLevel: 'read committed' });
       if (!result.ok) return result;
       const order = await details.findById(tenantId, input.orderId);
       return order === null ? err(notFound('Order was not found')) : ok(order);

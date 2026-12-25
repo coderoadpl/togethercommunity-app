@@ -1,6 +1,6 @@
 {
   "0211_tenant_audit_related_member.sql": {
-    "class": "additive-safe"
+    "class": "window"
   },
   "0208_passkey_rp_id.sql": {
     "class": "additive-safe"

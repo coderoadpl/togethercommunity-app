@@ -283,7 +283,9 @@ checks where required. `Ctx` entry points carry identity; public checkout,
 terms-consent helpers, and Stripe webhook processing instead take explicit
 tenant inputs. The permission inventory covers exported `Ctx` functions, not
 every function in the use-case directory. Tenant-scoped repository operations
-require `tenantId`, with named platform exceptions in the tenant-scope checker.
+require `tenantId`, and query-builder reads, updates and deletes on tenant-owned
+tables need a tenant condition, with named exceptions in the tenant-scope checker;
+raw `sql` statements and inserts are not checked.
 Session tenant creation follows `TENANT_CREATION`; an operator can add another
 workspace using the [operator provisioning runbook](docs/tenant-provisioning.md)
 without reopening public creation.

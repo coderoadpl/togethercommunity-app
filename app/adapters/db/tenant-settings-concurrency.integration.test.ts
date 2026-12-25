@@ -697,6 +697,20 @@ describe.each(['read committed', 'repeatable read'])('concurrent SES settings an
       .toEqual([{ nonce: 'nonce-first', hash: 'first' }]);
   });
 
+  it('refuses an organization Furgonetka webhook rotation that waits behind another rotation of the same link', async () => {
+    await insertConnectedFurgonetkaSlots();
+    const current = { slot: 'sandbox' as const, companyId: 77, generation: 'org-generation', nonce: null };
+    const rotate = async (target: Db, hash: string) =>
+      createFurgonetkaTrackingRepository(target).rotateOrganizationWebhook?.('org', current, `nonce-${hash}`, hash);
+
+    const { second, results } = await waitingBehindUncommitted(db, (tx) => rotate(tx, 'first'), () => rotate(db, 'second'));
+
+    expect(second).toBe('blocked');
+    expect(results).toEqual([true, false]);
+    expect(await database.db.select({ nonce: organizationFurgonetkaSlots.webhookNonce, hash: organizationFurgonetkaSlots.webhookHash })
+      .from(organizationFurgonetkaSlots)).toEqual([{ nonce: 'nonce-first', hash: 'first' }]);
+  });
+
   it.each([
     { stored: 'the first link', previous: null },
     { stored: 'a replacement of the current link', previous: 'nonce-previous' },

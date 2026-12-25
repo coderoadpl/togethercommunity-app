@@ -98,7 +98,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     await db.transaction(async (tx) => {
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
       await tx.insert(marketingOutbox).values(marketingOutboxSchema.parse({ ...row, tenantId }));
-    });
+    }, { isolationLevel: 'read committed' });
   },
   claim: async (tenantId, input) => db.transaction(async (tx) => {
     const [row] = await tx.select().from(marketingOutbox).where(and(
@@ -111,7 +111,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       lockedBy: input.workerId, lockedUntil: input.lockedUntil, claimVersion: row.claimVersion + 1,
     }).where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id))).returning();
     return claimed === undefined ? null : parse(claimed);
-  }),
+  }, { isolationLevel: 'read committed' }),
   save: async (tenantId, row) => (await db.update(marketingOutbox).set({ ...marketingOutboxSchema.parse(row), tenantId }).where(and(
     eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id), eq(marketingOutbox.claimVersion, row.claimVersion),
   )).returning({ id: marketingOutbox.id })).length > 0,
@@ -129,7 +129,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       type: 'uncertain', meta: { error: row.lastError ?? 'Worker lease expired after dispatch began', cause: 'lease_expired' }, occurredAt: now, createdAt: now,
     });
     return rows.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
   expireUncertain: async (tenantId, input) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
     const due = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).where(and(
@@ -184,7 +184,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, send.campaignId)));
     }
     await tx.insert(emailEvents).values(event);
-  }),
+  }, { isolationLevel: 'read committed' }),
   uncertainSummary: async (tenantId, campaignId, input) => summarize(db, tenantId, campaignId, input),
   markNotSent: async (tenantId, campaignId, input) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
@@ -249,5 +249,5 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       meta: { error: 'operator_retry', actor: input.actor }, occurredAt: input.now, createdAt: input.now,
     })));
     return ok({ affected: retried.length, remaining: await countOpen(tx, tenantId, campaignId) });
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

@@ -117,8 +117,30 @@ Written reviews exist for the unresolved migrations
 [`0209`](surface-main-first-verified-migration-review.md) and
 [`0210`](oidc-migration-review.md). The
 [release preparation](release-preparation-0212-0216.md) covers `0212`, `0213`,
-`0214` and `0216`, including their locks and pre-checks. These documents change no
-declared class.
+`0214` and `0216`, including their locks and pre-checks. The
+[promotion preparation](promotion-preparation-staging-next.md) lists every
+migration that `staging-next` has and `staging` lacks, `0206`–`0217`, with a
+proposed class and release cut for each. These documents change no declared
+class.
+
+- `0208_passkey_rp_id.sql` is declared `additive-safe`, the detected minimum: it
+  adds the nullable `rp_id` column without a default to `passkey`. The previous
+  release does not read it and its writes leave it empty. Earlier passkeys are
+  not backfilled; each records its relying party at its first successful sign-in
+  under the new release, as described in [security](security.md).
+- `0211_tenant_audit_related_member.sql` is declared `additive-safe`, the
+  detected minimum: it adds the nullable `related_member_id` column to
+  `tenant_audit_events` and the nullable `transferred_from_member_id` column to
+  `product_grants`, both without a default. The previous release does not read
+  them and its writes leave them empty. The release that adds them also stores
+  two new audit event kinds, `member.email_changed` and
+  `member.access_transferred`. The previous release refuses them, so after a
+  rollback every page of the workspace audit list that contains one fails.
+- `0212_tenant_storefront_mode.sql` is declared `window`, the detected minimum:
+  it replaces and validates two checks on `tenants` and updates every workspace
+  with a listed checkout return origin. The
+  [release preparation](release-preparation-0212-0216.md#0212-storefront-mode)
+  describes the block of `tenants` and the changed rows.
 
 - `0213_checkout_test_tokens.sql` is declared `alone`, the detected minimum: it
   creates the new `checkout_test_tokens` table with indexes on that table only

@@ -274,6 +274,7 @@ export const updateProductInputSchema = z.object({
 });
 
 export type UpdateProductInput = z.input<typeof updateProductInputSchema>;
+export type ProductUpdate = z.output<typeof updateProductInputSchema>;
 
 export const updateProductAccessItemsInputSchema = z.object({
   id: z.string().min(1),

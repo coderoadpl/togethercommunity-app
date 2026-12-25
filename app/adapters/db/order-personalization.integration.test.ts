@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { DELETED_MEMBER_DISPLAY, memberTombstone, orderLineSchema, orderListItemSchema, orderSchema, productSchema, type OrderLinePersonalization, type Product } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, memberTombstone, ok, orderLineSchema, orderListItemSchema, orderSchema, productSchema, type OrderLinePersonalization, type Product } from '#core/domain/index.js';
 
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createOrderPersonalizationRepository } from './order-fulfilment.js';
@@ -58,9 +58,9 @@ describe('product personalisation storage', () => {
     const version = (id: string) => ({ id, entityKind: 'product' as const, entityId: 'book', schemaVersion: 10, payload: {}, createdAt: now, createdBy: null });
     const withoutField = productSchema.omit({ personalization: true }).parse(stored);
     const set: Product = { ...stored, personalization: setting };
-    expect(await repository.update('workspace', set, version('v1'))).toMatchObject({ personalization: setting });
-    expect(await repository.update('workspace', { ...withoutField, title: 'Printed book, signed' }, version('v2'))).toMatchObject({ title: 'Printed book, signed', personalization: setting });
-    expect(await repository.update('workspace', { ...withoutField, personalization: null }, version('v3'))).toMatchObject({ personalization: null });
+    expect(await repository.update('workspace', 'book', () => ok({ product: set, version: version('v1') }))).toMatchObject({ ok: true, value: { personalization: setting } });
+    expect(await repository.update('workspace', 'book', () => ok({ product: { ...withoutField, title: 'Printed book, signed' }, version: version('v2') }))).toMatchObject({ ok: true, value: { title: 'Printed book, signed', personalization: setting } });
+    expect(await repository.update('workspace', 'book', () => ok({ product: { ...withoutField, personalization: null }, version: version('v3') }))).toMatchObject({ ok: true, value: { personalization: null } });
   });
 });
 

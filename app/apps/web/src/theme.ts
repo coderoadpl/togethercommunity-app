@@ -5678,6 +5678,7 @@ export const ProductChipRow = styled(Box)(({ theme }) => ({
   flexWrap: 'nowrap',
   overflow: 'hidden',
   [theme.breakpoints.down('md')]: { overflowX: 'auto', scrollbarWidth: 'none' },
+  [theme.breakpoints.down('sm')]: { flexWrap: 'wrap', overflowX: 'visible' },
 }));
 
 export const ProductChip = styled('span')(({ theme }) => ({
@@ -5710,6 +5711,13 @@ export const ProductChip = styled('span')(({ theme }) => ({
   '& > .ProductChip-cover > img': { width: '100%', height: '100%', objectFit: 'cover', display: 'block' },
   '& > .ProductChip-label': { ...ellipsis, minWidth: 0 },
   '&.ProductChip-overflow': { padding: '0 8px', color: theme.palette.text.secondary, fontWeight: 500 },
+  [theme.breakpoints.down('sm')]: {
+    maxWidth: '100%',
+    height: 'auto',
+    minHeight: 24,
+    lineHeight: '1rem',
+    '& > .ProductChip-label': { whiteSpace: 'normal', overflowWrap: 'anywhere' },
+  },
 }));
 
 export const MembersTableFrame = styled(Box)(({ theme }) => ({
@@ -5721,7 +5729,37 @@ export const MembersTableFrame = styled(Box)(({ theme }) => ({
     '& .MembersTable-status': { width: 112 },
     '& .MembersTable-actions': { width: 52 },
   },
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiTableCell-root': { paddingLeft: 8, paddingRight: 8 },
+    '& .MuiTableCell-root.MembersTable-select': { width: 44, paddingLeft: 12, paddingRight: 8 },
+    '& .MembersTable-actions': { width: 48 },
+    '& .MembersTable-narrow': { flexWrap: 'wrap', gap: 6 },
+    '& .MemberIdentity-text > .MuiTypography-root': { whiteSpace: 'normal', overflowWrap: 'anywhere' },
+  },
   '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500 },
+}));
+
+export const GrantsTableFrame = styled(TableContainer)(({ theme }) => ({
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiTable-root, & .MuiTableBody-root': { display: 'block' },
+    '& .MuiTableHead-root': { display: 'none' },
+    '& .MuiTableRow-root': { display: 'flex', flexDirection: 'column', padding: '0.5rem 0' },
+    '& .MuiTableRow-root + .MuiTableRow-root': { borderTop: `1px solid ${theme.palette.divider}` },
+    '& .MuiTableCell-root': {
+      display: 'flex',
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 12,
+      height: 'auto',
+      padding: '0.25rem 0',
+      borderBottom: 0,
+      overflowWrap: 'anywhere',
+    },
+    '& .MuiTableCell-root[data-label]::before': { content: 'attr(data-label)', flex: 'none', color: theme.palette.text.secondary, fontSize: '0.75rem' },
+    '& .GrantsTable-product': { justifyContent: 'flex-start', fontWeight: 500 },
+    '& .GrantsTable-actions': { justifyContent: 'flex-end' },
+  },
 }));
 
 export const DetailTitle = styled('span')({
@@ -5815,6 +5853,10 @@ export const SegmentedTabs = styled(Tabs)(({ theme }) => ({
     color: theme.palette.text.primary,
     backgroundColor: theme.palette.background.paper,
     boxShadow: `0 1px 2px ${alpha(theme.palette.common.black, 0.12)}`,
+  },
+  [theme.breakpoints.down('sm')]: {
+    '& .MuiTabs-list': { flexWrap: 'wrap' },
+    '& .MuiTab-root': { maxWidth: '100%', padding: '6px 12px', lineHeight: '1.25rem', whiteSpace: 'normal', textAlign: 'start' },
   },
 }));
 

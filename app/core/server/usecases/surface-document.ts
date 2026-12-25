@@ -1,6 +1,5 @@
 import type { Tenant, TenantSettings } from '#core/domain/index.js';
-import { STOREFRONT_CART_HOST_PARAM } from '#core/domain/storefront-cart.js';
-import { STOREFRONT_CART_PATH } from '#core/domain/storefront-cart-lines.js';
+import { STOREFRONT_CART_HOST_PARAM, STOREFRONT_CART_PATH } from '#core/domain/storefront-cart-lines.js';
 import type { StorefrontAddress } from '#core/domain/storefront-discovery.js';
 import type { SurfaceKey } from '#core/domain/surface-domain.js';
 import {

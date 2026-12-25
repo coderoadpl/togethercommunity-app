@@ -310,9 +310,10 @@ domains or another workspace's data. An unknown host gets the same uncached
 `tenant_not_found` envelope as other public routes.
 
 The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
-`Vary: Host, x-tenant`), the same shared-cache lifetime as storefront pages
-built on the same resolver, whose in-process cache keeps a workspace's
-assignments for up to 60 seconds. Read it from the command line with
+`Vary: Host, x-tenant`). A browser may keep the catalogue and the product page of the
+storefront equally long, but a shared cache must not store them. Those pages are built
+on the same resolver, whose in-process cache keeps a workspace's assignments for up to
+60 seconds. Read it from the command line with
 `pnpm --silent run cli public surfaces` (`--json` prints the envelope).
 
 ## API on a public host
@@ -689,7 +690,10 @@ A domain moved onto Together usually carries years of links that were minted by
 the site it used to serve: links inside lesson content, bookmarks, and search
 results. Together keeps a redirect table per workspace and answers it on every
 tenant host — custom domains and workspace subdomains alike — so those links
-keep landing on the right page instead of a not-found screen.
+keep landing on the right page instead of a not-found screen. For a shop address
+that an external storefront serves today, the [switch
+runbook](storefront-switch-runbook.md) says when to add the redirects and how to
+check them.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the

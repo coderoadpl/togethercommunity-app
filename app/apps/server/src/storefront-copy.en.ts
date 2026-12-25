@@ -36,6 +36,8 @@ export const storefrontCopyEn = {
   cartPaid: 'Thank you. The payment is complete and your cart has been emptied.',
   cartPaidWithoutHandoff: 'If you have already paid for these products, do not pay again. Remove them from the cart.',
   cartPending: 'Your payment is still being confirmed. Do not pay for these products again. Once it is confirmed, remove them from the cart.',
+  cartStockRefusal: 'Not enough of “{title}” is left for this order. The cart now shows the current stock.',
+  cartStockRefusalUntitled: 'This product is sold out.',
   cartLoadFailed: 'The cart could not be loaded. Check your connection and reload the page.',
   cartStorageRefused: 'This browser does not let the shop keep a cart. You can still choose “Buy now” on a product page.',
   cartOtherAddress: 'The cart does not work at this address. You can still choose “Buy now” on a product page.',

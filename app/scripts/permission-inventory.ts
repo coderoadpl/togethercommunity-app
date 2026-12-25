@@ -268,7 +268,7 @@ const capabilityForRoute = (method: string, path: string): Capability | null => 
   if (path === '/api/me/erasure-request') return 'member:erasure:self-request';
   if (path === '/api/me/profile') return 'member:profile:self-write';
   if (path.startsWith('/api/me/avatar/')) return 'member:profile:self-write';
-  if (path === '/api/me/sessions') return 'account:session:self-read';
+  if (path === '/api/me/sessions' || path === '/api/me/sign-in-mail/latest') return 'account:session:self-read';
   if (path.startsWith('/api/me/sessions/')) return 'account:session:self-revoke';
   if (path === '/api/me/email-change') return 'account:email:self-change';
   if (path === '/api/member/navigation') return 'space:read';
@@ -450,7 +450,7 @@ const beforeForRoute = (
   }
   if (path === '/api/meta-capi/events') return owner;
   if (path.startsWith('/api/me/meta-capi/')) return tenantActors;
-  if (path.startsWith('/api/me/sessions') || path === '/api/me/email-change') return tenantActors;
+  if (path.startsWith('/api/me/sessions') || path === '/api/me/sign-in-mail/latest' || path === '/api/me/email-change') return tenantActors;
   if (path === '/api/me/billing-orders' || path === '/api/me/data-export' || path === '/api/me/erasure-request' || path === '/api/me/profile' || path.startsWith('/api/me/avatar/') || path.startsWith('/api/my/products') || path.startsWith('/api/me/invoices/')) return tenantActors;
   if (path === '/api/member/settings') return tenantActors;
   if (path === '/api/member/navigation') return tenantActors;
@@ -1076,7 +1076,7 @@ const beforeForUseCase = (
   }
   if (file === 'provision-tenant.ts' || file === 'operator-tenant-readiness.ts' || file === 'operator-organizations.ts' || file === 'erasure-backfill.ts') return operatorSecret;
   if (file === 'create-tenant.ts') return allHumans;
-  if (file === 'account-sessions.ts' || file === 'account-email-change.ts') return tenantActors;
+  if (file === 'account-sessions.ts' || file === 'sign-in-mail-evidence.ts' || file === 'account-email-change.ts') return tenantActors;
   if (file === 'member-billing-orders.ts' || file === 'member-data-export.ts' || file === 'member-erasure-requests.ts' || file === 'member-profile.ts' || file === 'my-products.ts' || capability === 'invoice:member-read') return tenantActors;
   if (file === 'entitlements.ts') {
     return tenantActors;

@@ -6,6 +6,7 @@ import {
   SMOKE_TENANT_MEMBER_EMAIL,
 } from '#core/domain/index.js';
 import { BETTER_AUTH_MAGIC_LINK_PATH } from '#adapters/auth/create-auth.js';
+import { SCHEDULER_OPERATOR_SECRET_HEADER, TENANT_HEADER } from '#core/contract/index.js';
 
 import {
   checkLine,
@@ -216,7 +217,8 @@ const stubbedFetch = (overrides: {
       expect(init?.method).toBe('POST');
       return Response.json({ status: true });
     }
-    if (url.pathname === '/api/internal/auth-send-log/latest') {
+    if (url.pathname === '/api/me/sign-in-mail/latest') {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer session-token');
       const status = overrides.authEvidence?.shift() ?? 'sent';
       return Response.json({
         ok: true,
@@ -451,7 +453,6 @@ const stagingOptions: StagingSmokeOptions = {
   publicPagePath: '/',
   member: { status: 'configured', email: SMOKE_TENANT_MEMBER_EMAIL, password: DEMO_SEED_PASSWORD },
   bypassSecret: 'bypass-secret',
-  operatorSecret: 'operator-secret',
   productionFingerprint: PRODUCTION_FINGERPRINT,
   expectedFingerprint: STAGING_FINGERPRINT,
   sanitized: true,
@@ -460,7 +461,7 @@ const stagingOptions: StagingSmokeOptions = {
 const detailOf = (result: { checks: { name: string; detail: string | null }[] }, name: string) =>
   result.checks.find((check) => check.name === name)?.detail;
 
-const authMailOptions = { ...stagingOptions, operatorSecret: 'operator-secret' };
+const authMailOptions = { ...stagingOptions, sessionToken: 'session-token' };
 
 const authMailRequest = (
   statuses: Array<'queued' | 'sent' | 'failed' | null>,
@@ -482,13 +483,14 @@ const authMailRequest = (
       }));
       return Response.json(magicLink.payload, { status: magicLink.status });
     }
-    if (url.pathname === '/api/internal/auth-send-log/latest') {
+    if (url.pathname === '/api/me/sign-in-mail/latest') {
       expect(init?.redirect).toBe('error');
-      expect(url.searchParams.get('tenant')).toBe('acme');
-      expect(url.searchParams.get('kind')).toBe('magic-link');
-      expect(url.searchParams.get('since')).toBe('2026-09-05T11:59:30.000Z');
-      expect(new Headers(init?.headers).get('x-scheduler-operator-secret')).toBe('operator-secret');
-      expect(new Headers(init?.headers).get(VERCEL_BYPASS_HEADER)).toBe('bypass-secret');
+      expect([...url.searchParams]).toEqual([['since', '2026-09-05T11:59:30.000Z']]);
+      expect(new Headers(init?.headers)).toEqual(new Headers({
+        authorization: 'Bearer session-token',
+        [TENANT_HEADER]: 'acme',
+        [VERCEL_BYPASS_HEADER]: 'bypass-secret',
+      }));
       const status = statuses.shift() ?? null;
       return Response.json({
         ok: true,
@@ -641,17 +643,28 @@ describe('staging smoke', () => {
     expect(request.mock.calls.some(([, init]) => new Headers(init?.headers).has(VERCEL_BYPASS_HEADER))).toBe(false);
   });
 
-  it('skips the auth-mail check without the operator secret and keeps every other check', async () => {
+  it('reads no operator route and sends no operator secret', async () => {
     const request = stubbedFetch({ health: stagingHealth() });
 
-    const result = await runStagingSmoke({ ...stagingOptions, operatorSecret: null }, request);
+    await runStagingSmoke(stagingOptions, request);
 
-    expect(result.ok).toBe(true);
-    expect(result.skipped).toContain('auth-mail-serverless');
-    expect(detailOf(result, 'auth-mail-serverless'))
-      .toBe('OPERATOR_SECRET is absent — create the OPERATOR_SECRET_STAGING repository secret');
     expect(request.mock.calls.some(([input]) =>
-      new URL(String(input)).pathname === '/api/internal/auth-send-log/latest')).toBe(false);
+      new URL(String(input)).pathname.startsWith('/api/internal/'))).toBe(false);
+    expect(request.mock.calls.some(([, init]) =>
+      new Headers(init?.headers).has(SCHEDULER_OPERATOR_SECRET_HEADER))).toBe(false);
+  });
+
+  it('skips the auth-mail check in a run that already failed the member sign-in', async () => {
+    const request = stubbedFetch({ health: stagingHealth(), signInStatus: 401 });
+
+    const result = await runStagingSmoke(stagingOptions, request);
+
+    expect(result.ok).toBe(false);
+    expect(result.failing).toEqual(['member-sign-in']);
+    expect(result.skipped).toContain('auth-mail-serverless');
+    expect(detailOf(result, 'auth-mail-serverless')).toBe('member sign-in failed');
+    expect(request.mock.calls.some(([input]) =>
+      new URL(String(input)).pathname.endsWith('/sign-in/magic-link'))).toBe(false);
   });
 
   it('fails when staging answers from the production database', async () => {
@@ -831,7 +844,6 @@ describe('stagingSmokeOptionsFromEnv', () => {
   const environment = {
     STAGING_BASE_URL: 'https://acme.staging.togethercommunity.app',
     VERCEL_AUTOMATION_BYPASS_SECRET: 'bypass-secret',
-    OPERATOR_SECRET: 'operator-secret',
     PRODUCTION_DATABASE_FINGERPRINT: PRODUCTION_FINGERPRINT,
     STAGING_DATABASE_FINGERPRINT: STAGING_FINGERPRINT,
   };
@@ -843,7 +855,6 @@ describe('stagingSmokeOptionsFromEnv', () => {
       publicPagePath: '/',
       member: { status: 'configured', email: SMOKE_TENANT_MEMBER_EMAIL, password: DEMO_SEED_PASSWORD },
       bypassSecret: 'bypass-secret',
-      operatorSecret: 'operator-secret',
       productionFingerprint: PRODUCTION_FINGERPRINT,
       expectedFingerprint: STAGING_FINGERPRINT,
       sanitized: true,
@@ -884,11 +895,6 @@ describe('stagingSmokeOptionsFromEnv', () => {
     expect(stagingSmokeOptionsFromEnv({ ...environment, PRODUCTION_DATABASE_FINGERPRINT: '' }))
       .toBeNull();
     expect(stagingSmokeOptionsFromEnv({ ...environment, STAGING_BASE_URL: '' })).toBeNull();
-  });
-
-  it('keeps probing without the operator secret', () => {
-    expect(stagingSmokeOptionsFromEnv({ ...environment, OPERATOR_SECRET: '' })?.operatorSecret)
-      .toBeNull();
   });
 
   it('targets the seeded smoke tenant even when a copied tenant override is present', () => {

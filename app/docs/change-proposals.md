@@ -4981,8 +4981,9 @@ confirmation under "When you approve:", and on the item's step in a group
 view and a group confirmation, each with the target line. An item the review
 cannot read lists its stored fields.
 
-**Recorded limits.** A live lesson save can put earlier content back after an
-approval (see [Residual lost update](#residual-lost-update)). The proposal row
+**Recorded limits.** A live lesson save that sends content replaces the
+approved content, also when its sender loaded the lesson before the approval
+(see [Residual lost update](#residual-lost-update)). The proposal row
 keeps the earlier and the new content (see [Retention](#not-yet-available)).
 An approved address leads to a page this workspace does not control, which
 can change what it serves later, and an embed loads the video the key chose
@@ -5317,9 +5318,9 @@ stated", in a single confirmation under "When you approve:", and on the
 item's step in a group view and a
 group confirmation. An item the review cannot read lists its stored fields.
 
-**Recorded limits.** A live lesson save reads the lesson without a lock and
-writes the whole row, so a save that read before an approval can put the
-earlier duration or flag back (see [Residual lost update](#residual-lost-update)).
+**Recorded limits.** A live lesson save that sends a duration or a preview flag
+replaces the approved one, also when its sender loaded the lesson before the
+approval (see [Residual lost update](#residual-lost-update)).
 
 ## Coupons
 
@@ -5681,28 +5682,25 @@ overwrite the applied change afterwards. That lost update exists between two
 writers that replace the same field from an older read; closing it needs a
 revision column and is out of scope.
 
-Two live writes reach a renamed lesson or module this way. A live lesson save
-reads the lesson and then writes it without a lock taken first: when an
-approval holds the lesson row, the save waits for the approval to commit, and
-its write counts as made after the approval. The save writes the name its
-request supplies or, when it supplies none, the name it read, so it can write
-the earlier name back over an approved rename. Deleting a lesson reads every module and then
-rewrites the whole row of each module that placed the lesson from that read,
-so it can write a module's earlier title or prefix back over a rename
-approved in between.
+A live lesson save reaches a renamed lesson this way only when its request
+supplies a name. The save locks the lesson row before it reads it: when an
+approval holds the row, the save waits for the approval to commit, reads the
+approved lesson and writes only the fields its request supplies. A request
+that supplies no name keeps the approved one; a request that supplies the name
+its sender loaded before the approval writes that earlier name back. The
+lesson form in Studio supplies every field, so a form opened before an
+approval does this when it is saved after it. Deleting a lesson writes only
+the chapters of the modules that placed it, so it keeps an approved module
+title and prefix.
 
-The same live lesson save reaches approved content: it writes the content its
-request supplies or, when it supplies none, the content it read, so a save
-that read the lesson before an approval and writes after it puts the earlier
-content back. An import that updates a lesson it imported earlier writes the
+The same live lesson save reaches approved content when its request supplies
+content. An import that updates a lesson it imported earlier writes the
 whole lesson from its record, content included, unless a published product
 reaches the lesson; run after an approval, it replaces the approved
 content.
 
 An approved duration or preview flag is reached the same way: the live lesson
-save writes the duration and the flag its request supplies or, when it
-supplies none, the ones it read, so a save that read the lesson before an
-approval and writes after it puts the earlier duration or flag back.
+save replaces it only when its request supplies a duration or a flag.
 
 An approved course description is reached by the course editor, which sends
 a description only when the text in its form differs from the one it loaded:

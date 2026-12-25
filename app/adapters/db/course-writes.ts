@@ -1,8 +1,9 @@
 import { and, eq, TransactionRollbackError } from 'drizzle-orm';
 
-import type { AppError, Course, CourseModule, Result } from '#core/domain/index.js';
+import type { AppError, Course, CourseLesson, CourseModule, Result } from '#core/domain/index.js';
 import type {
   CourseFieldChanges,
+  CourseLessonFieldChanges,
   CourseModuleFieldChanges,
   CourseWriteRepositories,
   CourseWriteTransaction,
@@ -16,9 +17,10 @@ import {
   createCourseModuleRepository,
   createCourseRepository,
   parseCourse,
+  parseLesson,
   parseModule,
 } from './repositories.js';
-import { courseModules, courses } from './schema.js';
+import { courseLessons, courseModules, courses } from './schema.js';
 
 const lockCourse = async (tx: Db, tenantId: string, courseId: string): Promise<Course | null> => {
   const [row] = await tx.select().from(courses)
@@ -30,6 +32,12 @@ const lockModule = async (tx: Db, tenantId: string, moduleId: string): Promise<C
   const [row] = await tx.select().from(courseModules)
     .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, moduleId))).for('update');
   return row === undefined ? null : parseModule(row);
+};
+
+const lockLesson = async (tx: Db, tenantId: string, lessonId: string): Promise<CourseLesson | null> => {
+  const [row] = await tx.select().from(courseLessons)
+    .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId))).for('update');
+  return row === undefined ? null : parseLesson(row);
 };
 
 export const updateCourseFields = async (
@@ -62,12 +70,28 @@ const updateModuleFields = async (
   return row === undefined ? null : parseModule(row);
 };
 
+const updateLessonFields = async (
+  tx: Db,
+  tenantId: string,
+  lessonId: string,
+  changes: CourseLessonFieldChanges,
+  version?: EntityVersionRecord,
+): Promise<CourseLesson | null> => {
+  if (version) await insertEntityVersion(tx, tenantId, version);
+  const where = and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lessonId));
+  const [row] = Object.keys(changes).length === 0
+    ? await tx.select().from(courseLessons).where(where)
+    : await tx.update(courseLessons).set(changes).where(where).returning();
+  return row === undefined ? null : parseLesson(row);
+};
+
 const repositoriesOver = (tx: Db): CourseWriteRepositories => {
   const courseRows = createCourseRepository(tx);
   const modules = createCourseModuleRepository(tx);
   const lessons = createCourseLessonRepository(tx);
   return {
     courses: {
+      list: (tenantId) => courseRows.list(tenantId),
       updateFields: (tenantId, courseId, changes, version) => updateCourseFields(tx, tenantId, courseId, changes, version),
       setArchived: (tenantId, courseId, archivedAt, version) => courseRows.setArchived(tenantId, courseId, archivedAt, version),
     },
@@ -75,7 +99,10 @@ const repositoriesOver = (tx: Db): CourseWriteRepositories => {
       list: (tenantId) => modules.list(tenantId),
       updateFields: (tenantId, moduleId, changes, version) => updateModuleFields(tx, tenantId, moduleId, changes, version),
     },
-    lessons: { findByIds: (tenantId, ids) => lessons.findByIds(tenantId, ids) },
+    lessons: {
+      findByIds: (tenantId, ids) => lessons.findByIds(tenantId, ids),
+      updateFields: (tenantId, lessonId, changes, version) => updateLessonFields(tx, tenantId, lessonId, changes, version),
+    },
   };
 };
 
@@ -84,11 +111,12 @@ export const createCourseWriteTransaction = (db: Db): CourseWriteTransaction => 
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
-        // A writer that needs both rows takes the course before the module; one order for all of them prevents a lock cycle.
+        // Every writer takes the course before the module and the module before the lesson, the order proposal approvals use; one order prevents a lock cycle.
         const course = targets.courseId === undefined ? null : await lockCourse(tx, tenantId, targets.courseId);
         const courseMissing = targets.courseId !== undefined && course === null;
         const module = targets.moduleId === undefined || courseMissing ? null : await lockModule(tx, tenantId, targets.moduleId);
-        const result = await operation({ course, module }, repositoriesOver(tx));
+        const lesson = targets.lessonId === undefined ? null : await lockLesson(tx, tenantId, targets.lessonId);
+        const result = await operation({ course, module, lesson }, repositoriesOver(tx));
         if (!result.ok) { rejected = result; tx.rollback(); }
         return result;
       }, { isolationLevel: 'read committed' });

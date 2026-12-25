@@ -13,7 +13,7 @@ export const createDownloadCopyRepository = (db: Db): DownloadCopyRepository => 
     if (!member || member.deletedAt !== null) return false;
     await tx.insert(downloadCopies).values(downloadCopySchema.parse({ ...copy, tenantId }));
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   list: async (tenantId, query) => (await db.select().from(downloadCopies).where(and(
     eq(downloadCopies.tenantId, tenantId),
     query.cursor === undefined ? undefined : or(

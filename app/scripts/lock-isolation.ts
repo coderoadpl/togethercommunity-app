@@ -15,7 +15,7 @@ export interface LockIsolationAudit {
 }
 
 const REQUIRED_LEVEL = 'read committed';
-const REPLACEABLE_LEVEL = ' where nothing can replace it: after every spread, computed or repeated member, in place or in a constant declared `as const`';
+const REPLACEABLE_LEVEL = ' as a literal after every spread, computed or repeated member, in place or in a constant declared `as const` without a type annotation';
 
 export const LOCK_ISOLATION_EXCEPTIONS: Readonly<Record<string, string>> = {
   'backfill-erased-addresses.ts#createErasedAddressBackfillRepository.readSnapshot':
@@ -36,15 +36,25 @@ const SQL_ROW_LOCK = /\bfor\s+(?:(?:no\s+key\s+)?update|(?:key\s+)?share)\b/i;
 const TABLE_LOCK_WITH_KEYWORD = /\block\s+table\b/i;
 const TABLE_LOCK_WITH_MODE =
   /\block\b[^;]*?\bin\s+(?:access\s+share|row\s+share|row\s+exclusive|share\s+update\s+exclusive|share|share\s+row\s+exclusive|exclusive|access\s+exclusive)\s+mode\b/i;
-const SQL_NAME = String.raw`(?:"[^"]+"|[\w$]+)(?:\s*\.\s*(?:"[^"]+"|[\w$]+))*(?:\s*\*)?`;
-const TABLE_LOCK_STATEMENT = new RegExp(
-  String.raw`(?:^|;)\s*lock\s+(?:only\s+)?${SQL_NAME}(?:\s*,\s*(?:only\s+)?${SQL_NAME})*(?:\s+nowait)?\s*(?:;|$)`, 'i');
-const SQL_LOCKS = [ADVISORY_LOCK, SQL_ROW_LOCK, TABLE_LOCK_WITH_KEYWORD, TABLE_LOCK_WITH_MODE, TABLE_LOCK_STATEMENT];
-const SQL_COMMENT = /\/\*[\s\S]*?\*\/|--[^\n]*/g;
+const SQL_IDENTIFIER = String.raw`(?:(?:u&)?"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{M}\p{N}_$]*)`;
+const SQL_NAME = String.raw`${SQL_IDENTIFIER}(?:\s*\.\s*${SQL_IDENTIFIER})*`;
+const SQL_RELATION = String.raw`(?:only\s*\(\s*${SQL_NAME}\s*\)|(?:only\b\s*)?${SQL_NAME}(?:\s*\*)?)`;
+const BARE_TABLE_LOCK = new RegExp(
+  String.raw`(?:^|;)\s*lock\b\s*${SQL_RELATION}(?:\s*,\s*${SQL_RELATION})*(?:\s*\bnowait)?\s*(?:;|$)`, 'iu');
+const SQL_LOCKS = [ADVISORY_LOCK, SQL_ROW_LOCK, TABLE_LOCK_WITH_KEYWORD, TABLE_LOCK_WITH_MODE];
+const SQL_RUNNERS: ReadonlySet<string> = new Set(['execute', 'query', 'raw']);
+const blockComment = (nested: string): string => String.raw`/\*(?:${nested}(?!/\*|\*/)[\s\S])*\*/`;
+const SQL_COMMENT = new RegExp(String.raw`${blockComment(`${blockComment('')}|`)}|--[^\n]*`, 'g');
 const INTERPOLATIONS = ['interpolated', ' interpolated '];
 
-const takesSqlLock = (text: string): boolean =>
-  [text, text.replace(SQL_COMMENT, ' ')].some((sql) => SQL_LOCKS.some((lock) => lock.test(sql)));
+const takesSqlLock = (text: string, locks: readonly RegExp[]): boolean =>
+  [text, text.replace(SQL_COMMENT, ' ')].some((sql) => locks.some((lock) => lock.test(sql)));
+
+const isWrittenAsStatement = ({ parent }: ts.Node): boolean =>
+  ts.isTaggedTemplateExpression(parent) || ts.isVariableDeclaration(parent)
+  || (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression) && SQL_RUNNERS.has(parent.expression.name.text));
+
+const sqlLocksIn = (node: ts.Node): readonly RegExp[] => isWrittenAsStatement(node) ? [...SQL_LOCKS, BARE_TABLE_LOCK] : SQL_LOCKS;
 
 const isFunction = (node: ts.Node): node is ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | ts.MethodDeclaration =>
   ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node);
@@ -64,9 +74,9 @@ const takesLockItself = (node: ts.Node): boolean => {
   }
   if (ts.isTemplateExpression(node)) {
     const pieces = [node.head.text, ...node.templateSpans.map((span) => span.literal.text)];
-    return INTERPOLATIONS.some((interpolation) => takesSqlLock(pieces.join(interpolation)));
+    return INTERPOLATIONS.some((interpolation) => takesSqlLock(pieces.join(interpolation), sqlLocksIn(node)));
   }
-  return ts.isStringLiteralLike(node) && takesSqlLock(node.text);
+  return ts.isStringLiteralLike(node) && takesSqlLock(node.text, sqlLocksIn(node));
 };
 
 const isReference = (node: ts.Identifier): boolean => {
@@ -154,10 +164,14 @@ const ownerOf = (node: ts.Node): string => {
 
 type Declaration = ts.VariableDeclaration | ts.FunctionDeclaration | ts.ParameterDeclaration | ts.SourceFile;
 
+const isConstAssertion = (expression: ts.Expression): boolean => {
+  if (ts.isParenthesizedExpression(expression) || ts.isSatisfiesExpression(expression)) return isConstAssertion(expression.expression);
+  return ts.isAsExpression(expression) && ts.isConstTypeReference(expression.type);
+};
+
 const isNamedConstant = (declaration: ts.VariableDeclaration): boolean =>
   ts.isVariableDeclarationList(declaration.parent) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0
-  && declaration.initializer !== undefined && ts.isAsExpression(declaration.initializer)
-  && ts.isConstTypeReference(declaration.initializer.type);
+  && declaration.type === undefined && declaration.initializer !== undefined && isConstAssertion(declaration.initializer);
 
 type StatedLevel = 'required' | 'replaceable' | 'other';
 

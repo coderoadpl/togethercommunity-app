@@ -64,6 +64,13 @@ describe('lock isolation audit', () => {
     ['a table lock on an interpolated table', '(tx) => tx.execute(sql`lock ${examples}\n  in access\n  exclusive mode`)'],
     ['a table lock after another statement', '(tx) => tx.execute(sql`select 1; lock only shop.examples, "other examples" nowait;`)'],
     ['a table lock that is only a name', '(tx) => tx.execute(sql`lock ${examples}`)'],
+    ['a table lock on a name in parentheses', '(tx) => tx.execute(sql`LOCK ONLY (examples)`)'],
+    ['a table lock on several names with parentheses', '(tx) => tx.execute(sql`lock only(shop.examples), only ( ${examples} ) nowait`)'],
+    ['a table lock on a name with letters outside ASCII', '(tx) => tx.execute(sql`lock exämples`)'],
+    ['a table lock on a name with a doubled quote', '(tx) => tx.execute(sql`lock "other ""examples"""`)'],
+    ['a table lock without a space before a quoted name', '(tx) => tx.execute(sql`lock"examples"`)'],
+    ['a table lock in a plain query', `(tx) => tx.query('lock examples')`],
+    ['a row lock with a nested comment between its words', '(tx) => tx.execute(sql`select 1 from examples for /* the /* one */ row */ update`)'],
   ])('reports a transaction that takes %s without a level', (_lock, work) => {
     const source = (options: string) => `export const createExample = (db: Db) => ({ take: (id: string) => db.transaction(${work}${options}) });`;
     expect(audit(source('')).violations).toEqual([
@@ -153,13 +160,19 @@ describe('lock isolation audit', () => {
     ['a spread in a constant', 'REPLACED'],
     ['a constant that can be written to', 'WRITABLE'],
     ['a variable', 'variable'],
+    ['a write to a constant with a writable type', 'ANNOTATED'],
+    ['a write to a constant asserted to a writable type', 'ASSERTED'],
   ])('reports a level that %s can replace', (_member, options) => {
     expect(audit(`
       const REPLACED = { isolationLevel: 'read committed', ...overrides } as const;
       const WRITABLE = { isolationLevel: 'read committed' };
       let variable = { isolationLevel: 'read committed' } as const;
+      const ANNOTATED: PgTransactionConfig = { isolationLevel: 'read committed' } as const;
+      ANNOTATED.isolationLevel = 'repeatable read';
+      const ASSERTED = { isolationLevel: 'read committed' } as const as PgTransactionConfig;
+      ASSERTED.isolationLevel = 'repeatable read';
       export const run = (db: Db) => db.transaction((tx) => tx.select().from(examples).for('update'), ${options});
-    `).violations).toEqual([expect.stringMatching(/takes a lock and must state .* where nothing can replace it/)]);
+    `).violations).toEqual([expect.stringMatching(/takes a lock and must state .* as a literal after every spread/)]);
   });
 
   it.each([
@@ -179,9 +192,13 @@ describe('lock isolation audit', () => {
       .toMatchObject({ lockTakers: 1, violations: [] });
   });
 
-  it('accepts a level stated in a constant', () => {
+  it.each([
+    ['a constant', `{ isolationLevel: 'read committed' } as const`],
+    ['a constant in parentheses', `({ isolationLevel: 'read committed' } as const)`],
+    ['a constant checked against a type', `{ isolationLevel: 'read committed' } as const satisfies PgTransactionConfig`],
+  ])('accepts a level stated in %s', (_constant, options) => {
     expect(audit(`
-      const OPTIONS = { isolationLevel: 'read committed' } as const;
+      const OPTIONS = ${options};
       export const run = (db: Db) => db.transaction((tx) => tx.select().from(examples).for('update'), OPTIONS);
     `)).toMatchObject({ lockTakers: 1, violations: [] });
   });
@@ -198,6 +215,8 @@ describe('lock isolation audit', () => {
     ['writes without a lock', `(tx) => tx.insert(examples).values({ id })`],
     ['calls a helper that only reads', `(tx) => readExample(tx, id)`],
     ['mentions a lock in a message', `async (tx) => { await readExample(tx, id); throw new Error('The lock on this example is held in another session'); }`],
+    ['fails with a message that reads like a lock statement', `async (tx) => { await readExample(tx, id); throw new Error('Lock timeout'); }`],
+    ['answers with a message that reads like a lock statement', `async (tx) => { await readExample(tx, id); return { message: 'Lock failed' }; }`],
     ['uses only a reading method of a repository that also locks', `async (tx) => { const examples = createExampleRepository(tx); return examples.find(id); }`],
   ])('leaves alone a transaction that %s', (_work, work) => {
     expect(audit(importing('readExample, createExampleRepository', work), { 'adapters/db/helpers.ts': LOCKING_HELPERS }))

@@ -786,10 +786,10 @@ stating `READ COMMITTED`. It finds `.for(…)` and locks written as SQL, and
 follows helpers and repository methods by name through the imports between those
 directories. It asks for the level as well when the transaction runs work that
 is not written in place, or calls a function of the caller with the transaction
-or a savepoint of it. The level counts only when nothing can replace it: a
-literal `isolationLevel` after every spread, computed or repeated member, in
-place or in a constant declared `as const`. Exceptions are named in the script
-with their reason, and one that is no longer needed fails the test.
+or a savepoint of it. It accepts a level that is a literal `isolationLevel` after
+every spread, computed or repeated member, written in place or in a `const`
+declared `as const` without a type annotation. Exceptions are named in the
+script with their reason, and one that is no longer needed fails the test.
 
 The check reads names in the source and proves nothing about a run. Among the
 locks it does not see are:
@@ -797,6 +797,9 @@ locks it does not see are:
 - a lock that only an `INSERT`, `UPDATE` or `DELETE` takes;
 - a lock inside a database function or trigger, and SQL whose lock words come
   from an interpolated value or from joined strings;
+- a `LOCK` with neither `TABLE` nor a lock mode, unless its text is in a tagged
+  template, is the initial value of a variable, or is passed directly to
+  `execute`, `query` or `raw`;
 - a lock taken by a caller's function that is passed on as an argument, called
   by a helper that was given the transaction, or assigned to a variable after
   its declaration;
@@ -804,6 +807,10 @@ locks it does not see are:
   the three directories, such as `core`;
 - any lock in a transaction that is not opened by a direct `.transaction()`
   call, for example with a raw `BEGIN`.
+
+It also does not look for a later write to an options constant, for example
+through `Object.assign` or another name with a writable type. In the other
+direction, a message that contains words such as `for update` counts as a lock.
 
 `StockRepository.reserve`, `TenantDocumentRepository.saveDraft`,
 `MarketingSnsInboxRepository.record`, `PurchaseRepository.createMemberGrant` and

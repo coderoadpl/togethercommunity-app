@@ -406,6 +406,14 @@ transaction's level.
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
   even when processes run with different limits.
+- Hosted document drafts: `TenantDocumentRepository.saveDraft` and
+  `TenantDocumentRepository.publishDraft` lock the document row before they
+  read or change its versions, so a save and a publication of one document
+  take turns. A save writes only the title and the update time of the
+  document, never its status. Under the lock it replaces the content of the
+  unpublished version or, when the latest version is published, adds the next
+  number. A save that waited for a publication therefore becomes the next
+  draft and leaves the published version as it is.
 - Operator retry of uncertain campaign messages:
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
@@ -570,6 +578,8 @@ transaction that calls them. The list comes from reading the code, is not
 complete, and does not rank the entries:
 
 - sales link and survey slugs, and key download limits;
+- the versions of a hosted document, read under its row lock when a draft is
+  saved or published;
 - the change-proposal image and upload caps;
 - the creation date of a subscription order, in the caller's transaction;
 - first-workspace creation;

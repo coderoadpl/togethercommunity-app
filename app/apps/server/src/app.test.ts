@@ -8498,6 +8498,25 @@ describe('tenant redirects', () => {
     expect(response.headers.get('location')).toBe(`${lessonPagePath}?utm_source=newsletter`);
   });
 
+  it.each([
+    ['/plain/a%20b', '/plain/a%20b', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a"b<c>\\d^e`f[1]{x}|y', '/a"b<c>\\d^e`f[1]{x}|y', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a\u0001b', '/a%01b', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a\u007fb', '/a%7Fb', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/caf\u00e9', '/caf%C3%A9', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/\u017c[1]', '/%C5%BC%5B1%5D', '?q=%C5%BC&x%5B%5D=1&p=100%25'],
+    ['/a%20\u017c', '/a%20%C5%BC', '?q=%C5%BC&x%5B%5D=1&p=100%25'],
+  ])('answers the stored target %j with a sendable address and the visitor query', async (targetPath, path, query) => {
+    const app = redirectApp(acme, { targetKind: 'path', targetPath });
+    const headers = { host: 'acme.localhost:48730' };
+
+    const plain = await app.request('/link/guide', { headers });
+    expect(plain.status).toBe(302);
+    expect(plain.headers.get('location')).toBe(path);
+    const withQuery = await app.request('/link/guide?q=%C5%BC&x[]=1&p=100%25', { headers });
+    expect(withQuery.headers.get('location')).toBe(`${path}${query}`);
+  });
+
   it('increments once and places the lesson anchor after the preserved query string', async () => {
     const increments: string[] = [];
     const response = await redirectApp(acme, { increments }).request(

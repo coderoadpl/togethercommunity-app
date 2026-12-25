@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 
-import { appError, err, ok, marketingSignupFormSchema, marketingSignupFormCountersSchema, type AppError } from '#core/domain/index.js';
+import { appError, err, ok, marketingSignupFormSchema, marketingSignupFormCountersSchema, type AppError, type MarketingSignupForm } from '#core/domain/index.js';
 import type { MarketingSignupFormRepository, MarketingSignupTransaction } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -11,20 +11,26 @@ import { createConsentConfirmationTokenRepository } from './marketing-repositori
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 
+const toSignupForm = (row: typeof forms.$inferSelect): MarketingSignupForm =>
+  marketingSignupFormSchema.parse({
+    ...row,
+    redirectUrl: marketingSignupFormSchema.shape.redirectUrl.safeParse(row.redirectUrl).data ?? null,
+  });
+
 export const createMarketingSignupFormRepository = (db: Db, deps: DirectoryRepositoryDeps): MarketingSignupFormRepository => ({
   findById: async (tenantId, formId) => {
     const [row] = await db.select().from(forms).where(and(eq(forms.tenantId, tenantId), eq(forms.id, formId)));
-    return row === undefined ? null : marketingSignupFormSchema.parse(row);
+    return row === undefined ? null : toSignupForm(row);
   },
   findBySlug: async (tenantId, slug) => {
     const [row] = await db.select().from(forms).where(and(eq(forms.tenantId, tenantId), eq(forms.slug, slug)));
-    return row === undefined ? null : marketingSignupFormSchema.parse(row);
+    return row === undefined ? null : toSignupForm(row);
   },
   findBySlugForUpdate: async (tenantId, slug) => {
     const [row] = await db.select().from(forms).where(and(eq(forms.tenantId, tenantId), eq(forms.slug, slug))).for('update');
-    return row === undefined ? null : marketingSignupFormSchema.parse(row);
+    return row === undefined ? null : toSignupForm(row);
   },
-  list: async (tenantId) => (await db.select().from(forms).where(eq(forms.tenantId, tenantId)).orderBy(forms.slug)).map((row) => marketingSignupFormSchema.parse(row)),
+  list: async (tenantId) => (await db.select().from(forms).where(eq(forms.tenantId, tenantId)).orderBy(forms.slug)).map(toSignupForm),
   save: async (tenantId, input, expectedRevision) => {
     const form = marketingSignupFormSchema.parse({ ...input, tenantId });
     const rows = expectedRevision === null
@@ -37,7 +43,7 @@ export const createMarketingSignupFormRepository = (db: Db, deps: DirectoryRepos
       type: expectedRevision === null ? 'signup_form_created' : form.status === 'archived' ? 'signup_form_archived' : 'signup_form_updated',
       actor: 'studio', importId: null, payload: { revision: form.revision, form }, occurredAt: form.updatedAt, createdAt: form.updatedAt,
     });
-    return ok(marketingSignupFormSchema.parse(row));
+    return ok(toSignupForm(row));
   },
   counters: async (tenantId, formId, now) => {
     const confirmed = sql`${submissions.confirmedAt} IS NOT NULL`;

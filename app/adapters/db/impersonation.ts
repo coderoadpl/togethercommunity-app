@@ -79,7 +79,7 @@ export const createImpersonationSessionRepository = (
       endedAt: session.endedAt,
     });
     await appendAudit(tx, tenantId, audit(superseded.map(parseSession)));
-  }),
+  }, { isolationLevel: 'read committed' }),
   findById: async (tenantId, id) => {
     const [row] = await db
       .select()

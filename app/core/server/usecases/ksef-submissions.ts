@@ -70,6 +70,7 @@ const checkpoint = async (
   invoice: Invoice,
   ksef: KsefInvoiceData,
   deps: KsefSubmissionDeps,
+  eventAfterSubmitting: 'submitted' | 'correlated' = 'submitted',
 ): Promise<Result<Invoice, AppError>> => {
   const next = { ...invoice, ksef: { ...ksef, version: ksef.version + 1 } };
   const eventType = ksef.state === 'session_opened'
@@ -82,11 +83,9 @@ const checkpoint = async (
           ? 'numbering_conflict'
           : ksef.state === 'rejected'
             ? 'failed'
-            : invoice.ksef?.state === 'submitting' && ksef.correlationChecks > invoice.ksef.correlationChecks
-              ? 'correlated'
-              : invoice.ksef?.state === 'submitting'
-                ? 'submitted'
-                : 'processing';
+            : invoice.ksef?.state === 'submitting'
+              ? eventAfterSubmitting
+              : 'processing';
   const persisted = await deps.invoices.checkpointKsef(tenantId, next, {
     id: deps.ids.nextId(),
     tenantId,
@@ -349,10 +348,12 @@ const correlate = async (
       ...ksef,
       correlationChecks: ksef.correlationChecks + 1,
     };
+    const earlierSubmissions = ksef.attempt - 1;
+    const backoffStep = earlierSubmissions + ksef.correlationChecks;
     if (ambiguous.correlationChecks < correlationMissLimit) {
       return checkpoint(tenantId, invoice, {
         ...ambiguous,
-        retryAt: nextRetryAt(deps.clock.nowIso(), ksef.correlationChecks, deps),
+        retryAt: nextRetryAt(deps.clock.nowIso(), backoffStep, deps),
       }, deps);
     }
     const closed = await deps.ksef.closeSession({
@@ -369,8 +370,8 @@ const correlate = async (
       ...ambiguous,
       state: 'queued',
       sessionReference: null,
-      retryAt: nextRetryAt(deps.clock.nowIso(), ksef.correlationChecks, deps),
-    }, deps);
+      retryAt: nextRetryAt(deps.clock.nowIso(), backoffStep, deps),
+    }, deps, 'correlated');
   }
   if (isRetryableBusinessStatus(correlated.status.code)) {
     const closed = await deps.ksef.closeSession({
@@ -397,9 +398,8 @@ const correlate = async (
     ...ksef,
     state: 'processing',
     invoiceReference: correlated.invoiceReference,
-    correlationChecks: ksef.correlationChecks + 1,
     retryAt: null,
-  }, deps);
+  }, deps, 'correlated');
 };
 
 export const runKsefSubmission = async (
@@ -459,6 +459,7 @@ export const runKsefSubmission = async (
       ...ksef,
       state: 'submitting',
       attempt: ksef.attempt + 1,
+      correlationChecks: 0,
       retryAt: null,
       lastTransportError: null,
     };

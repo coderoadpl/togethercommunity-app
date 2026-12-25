@@ -144,6 +144,12 @@ repository secret and sends it with every request. This is a leftover: the
 secret opened the retired serverless staging, and nothing in the Kubernetes
 deployment reads it. Keep the secret set until the workflow stops requiring it.
 
+Some workflow text is a leftover too. The comment that `staging-links` pins on
+the promotion pull request, and its deployment description, still call staging a
+Vercel preview that needs a Vercel login; the staging host needs none. The smoke
+calls the staging host "the alias", and the image build summary calls the first
+deployment owner-only although staging already runs from these images.
+
 ### Operator Routes and the Smoke
 
 With the operator secret configured, the smoke calls two operator routes through

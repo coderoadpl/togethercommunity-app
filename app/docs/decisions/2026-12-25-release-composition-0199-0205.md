@@ -312,9 +312,13 @@ origin and use an owner or admin session for that origin. Run both commands for
 every production organization
 ([CLI](../cli.md#organization-storage-and-source)). Replace
 `<production-api-url>` with the verified origin and `<organization>` with the
-production organization ID. Do not rely on the repository-local CLI default. A
-check that ends in an error, for example because there is no session for that
-origin, counts as not done, never as clean.
+production organization ID. Before running the checks, run
+`pnpm --silent run cli --api-url <production-api-url> org list` with the same
+session. Confirm that the intended ID is present and does not equal another
+listed organization's slug. If either condition fails, count the check as not
+done. Do not rely on the repository-local CLI default. A check that ends in an
+error, for example because there is no session for that origin, counts as not
+done, never as clean.
 
 ```bash
 pnpm --silent run cli --api-url <production-api-url> org secret list --org <organization>

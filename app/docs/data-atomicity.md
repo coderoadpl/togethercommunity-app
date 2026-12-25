@@ -788,11 +788,14 @@ approval or dry run that waits longer than its bound for an import answers busy.
 These locks do not cover a product that is both created and published while the
 import holds them, nor a change to a module's courses or chapters, or to a
 course's modules, that makes the target reachable through an already published
-product after the import read the modules. Neither does the operator script
-`scripts/import.ts` take the shared lock; it can update several products in one
-transaction, so it and an import can deadlock, and PostgreSQL then aborts one of
-them. A record that needs no content write (`unchanged`) and a product record take
-none of these locks.
+product after the import read the modules. Some writers neither take the shared
+lock nor lock product rows in id order, so they can deadlock with an import into
+the same workspace, and PostgreSQL then aborts one of the two: the operator
+script `scripts/import.ts`, which can update several products in one transaction,
+and the demo reseed (`adapters/db/reseed-run.ts`), which deletes all products of
+the demo workspaces in one statement. A record that needs no content write
+(`unchanged`) and a product record take none of these locks, except that a lesson
+record marking an edition locks its lesson row.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

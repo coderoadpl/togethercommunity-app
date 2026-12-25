@@ -197,6 +197,7 @@ import type {
   TenantAuditEventListQuery,
   TenantAuditEventPage,
   ImportAuditEvent,
+  ImportContentKind,
   ImportAuditResourceType,
   FiscalArtifact,
   KsefEnvironment,
@@ -535,6 +536,7 @@ export interface CourseWriteRepositories {
   courses: CourseWriteCourses;
   modules: CourseWriteModules;
   lessons: CourseWriteLessons;
+  products: Pick<ProductRepository, 'bumpContentVersion'>;
 }
 
 interface CourseWriteLocks {
@@ -549,6 +551,11 @@ export interface CourseWriteTransaction {
     targets: { courseId?: string; moduleId?: string; lessonId?: string },
     operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
   ): Promise<Result<T, AppError>>;
+  runUnlessBusy<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string; lessonId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError> | 'busy'>;
 }
 
 export interface CourseModuleRepository {
@@ -1321,16 +1328,36 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
-export interface ImportReachabilityState {
+export interface CourseContentWriteReachability {
   publishedProducts: Product[];
   modules: CourseModule[];
+}
+
+export interface ImportContentPlan {
+  kind: ImportContentKind;
+  action: ImportContentMutation['action'];
+  importKey: string;
+  resourceId: string;
+  accessCourseIds: string[];
+}
+
+export type ImportLockedTarget = { createdAt: string } & (
+  | { kind: 'course'; archivedAt: string | null }
+  | { kind: 'module' }
+  | { kind: 'lesson' }
+  | { kind: 'product'; product: Product }
+);
+
+export interface ImportLockedState extends CourseContentWriteReachability {
+  latestEvent: ImportAuditEvent | null;
+  target: ImportLockedTarget | null;
 }
 
 export interface ImportContentRepository {
   commit(
     tenantId: string,
-    mutation: ImportContentMutation,
-    refusalFor: (state: ImportReachabilityState) => AppError | null,
+    plan: ImportContentPlan,
+    decideOnLockedRows: (state: ImportLockedState) => Result<ImportContentMutation, AppError>,
   ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 

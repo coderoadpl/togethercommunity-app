@@ -3694,13 +3694,22 @@ replaced in the meantime. It adds no course, so it neither locks nor checks the
 courses the list names, and an archived course in the list does not stop the
 cleanup. A successful answer is the lesson's references collected before the
 deletion. A product that stays busy does not stop the cleanup of the other
-products: after all of them the request answers `503 unavailable`
-("The lesson was deleted, but products that granted it were busy and still
-name it in their access lists; remove it from their lists") with the ids of
-those products in `details.productIds`. Each of them keeps the id of the
-deleted lesson, which grants nothing, until a list without that id is saved:
-saving the unchanged list keeps it, and deleting the lesson again answers
-`404`, so the operator removes the id from each named product's list. An import key with
+products and the request still answers success; the server log names that
+product, and the answer does not. A product that is gone, or no longer names the
+lesson, when its row is locked needs no cleanup: nothing is written or logged for
+it and the request goes on. Any other error during the cleanup, thrown by the
+database or returned because the previous version of the product cannot be
+recorded, stops it and answers `500`, although the lesson is already deleted:
+products cleaned before it stay cleaned, the one that failed and those after it
+are left as they were, and neither the answer nor the server log names them. In
+every case deleting the lesson again answers `404`. A product that was not
+cleaned keeps the id of the deleted lesson and
+records no version until a list without that id is saved; saving the unchanged
+list keeps it. The id opens no lesson. When a module also still names the
+lesson, a member who holds the product sees that entry as accessible and its
+course as at least partly accessible, and opening the entry answers `404`. The
+access issues report lists the id under the product's `missingLessonIds`, so
+the operator finds the product there and removes the id from its list. An import key with
 `import:content-write` updates a product it imported only while that product is
 unpublished, but an unpublished product can still have members with active
 grants from earlier sales or owner grants. A re-import therefore changes what

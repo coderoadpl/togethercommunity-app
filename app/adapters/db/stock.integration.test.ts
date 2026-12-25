@@ -626,21 +626,23 @@ describe('one lock order for stock rows on every path', () => {
     'an approval of a proposal group': async (first, second) => ({ run: () => lockGroup([first, second]), onHand: 5 }),
   };
 
+  const finishWithPayment = async (ids: readonly [string, string], name: string) => {
+    const [first, second] = await productPair(ids);
+    const path = await paths[name]?.(first, second);
+    if (path === undefined) throw new Error(`Unknown path ${name}`);
+    await finishQueued('SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', ['workspace', first], [
+      () => commitOrder(`rival-${first}`, [second, first]),
+      path.run,
+    ]);
+    expect(await level(first)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
+    expect(await level(second)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
+  };
+
   describe.each([
     { ids: ['Book-b', 'book-a'] as const, difference: 'letter case' },
     { ids: ['course-10', 'course1'] as const, difference: 'a numeric suffix' },
   ])('for product ids that differ by $difference', ({ ids }) => {
-    it.each(Object.keys(paths))('lets %s and a payment for the same two products both finish', async (name) => {
-      const [first, second] = await productPair(ids);
-      const path = await paths[name]?.(first, second);
-      if (path === undefined) throw new Error(`Unknown path ${name}`);
-      await finishQueued('SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', ['workspace', first], [
-        () => commitOrder(`rival-${first}`, [second, first]),
-        path.run,
-      ]);
-      expect(await level(first)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
-      expect(await level(second)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
-    });
+    it.each(Object.keys(paths))('lets %s and a payment for the same two products both finish', (name) => finishWithPayment(ids, name));
 
     it.each(['a staff refund', 'shipping a refunded order anyway', 'a release by checkout'])('lets %s and the approval of a proposal group for the same two products both finish', async (name) => {
       const [first, second] = await productPair(ids);
@@ -665,6 +667,23 @@ describe('one lock order for stock rows on every path', () => {
       ]);
       expect(await level(first)).toMatchObject({ onHand: 4, reserved: 0 });
       expect(await level(second)).toMatchObject({ onHand: 4, reserved: 0 });
+    });
+  });
+
+  describe('for product ids that UTF-16 code units and UTF-8 bytes put in opposite orders', () => {
+    const ids = ['example-😀', 'example-\uE000'] as const;
+
+    it.each(['a staff refund', 'a release by checkout', 'an approval of a proposal group'])('lets %s and a payment for the same two products both finish', (name) => finishWithPayment(ids, name));
+
+    it('lets a staff refund and a new checkout for the same two products both finish', async () => {
+      const [first, second] = await productPair(ids);
+      await commitOrder(`order-${first}`, [first, second]);
+      await finishQueued('SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', ['workspace', first], [
+        () => reserve(`checkout-${first}`, [second, first]),
+        () => refund('workspace', `order-${first}`),
+      ]);
+      expect(await level(first)).toMatchObject({ onHand: 5, reserved: 1 });
+      expect(await level(second)).toMatchObject({ onHand: 5, reserved: 1 });
     });
   });
 

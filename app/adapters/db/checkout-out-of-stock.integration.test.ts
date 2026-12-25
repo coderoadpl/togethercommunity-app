@@ -503,11 +503,11 @@ describe('subscription payment for a product with tracked stock', () => {
     Object.assign(h.webhookDeps, { products: createProductRepository(database.db), prices: createProductPriceRepository(database.db) });
     return h;
   };
-  const paid = (id: string, price: { priceId: string; subscriptionId: string | null }): PaymentWebhookEvent => ({
+  const paid = (id: string, price: { priceId: string; subscriptionId: string | null }, checkoutSnapshotId: string | null = null): PaymentWebhookEvent => ({
     id: `evt_${id}`, type: 'checkout.session.completed', objectId: `cs_${id}`, tenantIds: [tenantId], livemode: true,
     checkoutSession: {
       ...sessionBase, paymentIntentId: `pi_${id}`, amountTotalCents: 4900, subscriptionId: price.subscriptionId,
-      metadata: { attribution: null, tenantId, productId, priceId: price.priceId, memberEmail: sessionBase.email, language: null, checkoutConsentCaptureId: 'capture-1', couponCheckoutSessionId: null },
+      metadata: { attribution: null, tenantId, productId, priceId: price.priceId, memberEmail: sessionBase.email, language: null, checkoutConsentCaptureId: 'capture-1', couponCheckoutSessionId: null, checkoutSnapshotId },
     },
   });
   const pay = (h: Harness, event: PaymentWebhookEvent) => fulfillStripeWebhook(legacyTenant, event, h.webhookDeps);
@@ -582,6 +582,23 @@ describe('subscription payment for a product with tracked stock', () => {
       }
       await expectSubscriptionRecorded(h);
     });
+  });
+
+  it('finishes together with a file change that started first when it was bought through a checkout snapshot', async () => {
+    const h = downloadHarness();
+    await track(productId, 5);
+    const checkoutSnapshotId = 'snapshot-subscription';
+    await createCheckoutSnapshotRepository(database.db).create(tenantId, {
+      id: checkoutSnapshotId, tenantId, salesLinkId: null, currency: 'PLN', createdAt: '2026-11-15T10:00:00.000Z',
+      lines: [{ priceId: 'price-download-month', productId, name: 'Download', productType: 'digital_download', grossCents: 4900, netCents: 3984, vatRate: 23, vatCents: 916, vatExemptionBasis: null, issuedCount: null }],
+    });
+    const snapshotSubscription = paid('snapshot_subscription', { priceId: 'price-download-month', subscriptionId: 'sub_1' }, checkoutSnapshotId);
+    expect(await queueBehindRowLock(
+      database.url,
+      { statement: 'SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', values: [tenantId, productId] },
+      [changeFiles, () => pay(h, snapshotSubscription)],
+    )).toStrictEqual([fileDone, paymentDone]);
+    expect((await tenantRows()).levels).toStrictEqual([{ productId, onHand: 4, reserved: 0 }]);
   });
 
   it('is fulfilled and not cancelled when the product is sold out', async () => {

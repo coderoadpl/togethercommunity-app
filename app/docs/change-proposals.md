@@ -2192,7 +2192,7 @@ first, then locks in advance, each only when an item needs it:
    sales link names;
 4. with `FOR UPDATE`, the stock rows of the products an item changes, in the
    order in which every other stock change of several products takes them: by
-   product id compared by code, whatever the collation of the database
+   product id compared by UTF-8 bytes, whatever the collation of the database
    ([Stock reservations](data-atomicity.md#stock-reservations));
 5. in id order, with `FOR UPDATE`, the products whose files an item changes and
    the products whose draft an item deletes, so that no item needs a stronger
@@ -4736,7 +4736,10 @@ is written. The live writes of the course editors that
 lock both a course and a module take the course first, as the advance locks
 do, and a live lesson save locks only its lesson. A stock transaction that changes
 several products takes their stock rows in product id order, as the advance
-locks do, so the two do not wait on each other in a cycle.
+locks do, so the two do not wait on each other in a cycle over the stock rows
+that exist when the advance locks are taken. A stock row created later, when
+stock tracking of a product is turned on, is locked only when an item of that
+product runs, so a deadlock over such a row remains possible.
 
 **Writes.** Approval writes the lesson's name, or the module columns the
 input names, and records the entity version that the live lesson or module

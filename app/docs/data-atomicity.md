@@ -1568,10 +1568,9 @@ whichever runs second sees the other's status. Commit locks every
 before any update, the same order `reserve` uses. A release by checkout, the
 return of a staff refund, shipping a refunded order anyway and a
 [group of change proposals](change-proposals.md#approval-as-one-unit) take their
-rows in that order too. Product-id order here compares the characters of the ids by code
-(`COLLATE "C"` in the queries, a plain string sort in the code) and does not
-depend on the collation of the database. The two can differ only for ids with
-characters above U+FFFF. A committed reservation makes
+rows in that order too. Product-id order here compares the UTF-8 bytes of the
+ids, both in the queries (`COLLATE "C"`) and in the code, and does not depend on
+the collation of the database. A committed reservation makes
 a retried commit a no-op; a released one is committed late. A commit for a
 tracked product without a reservation row inserts a committed row under the
 unique `(tenant_id, checkout_snapshot_id, product_id)` index with `ON CONFLICT

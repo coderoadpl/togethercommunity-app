@@ -33,15 +33,17 @@ const notTracked = () => notFound('Stock tracking is not enabled for this produc
 
 const aboveStockCap = () => validation(`Stock quantities cannot exceed ${String(MAX_STOCK_QUANTITY)}`);
 
-const sortedUnique = (values: readonly string[]): string[] => [...new Set(values)].sort();
+const compareUtf8Bytes = (left: string, right: string): number => Buffer.compare(Buffer.from(left), Buffer.from(right));
 
-/** Matches the code-unit sort of `sortedUnique` and `lockOrderedQuantities`; in the database's own collation two paths could lock the same rows in opposite orders. */
+const sortedUnique = (values: readonly string[]): string[] => [...new Set(values)].sort(compareUtf8Bytes);
+
+/** Some paths sort the ids in JavaScript, which cannot reproduce the database's own collation. */
 export const stockLockOrder = (productId: typeof productStock.productId | typeof stockReservations.productId | typeof stockEvents.productId): SQL => sql`${productId} collate "C"`;
 
 const lockOrderedQuantities = (items: readonly StockQuantity[]): StockQuantity[] => {
   const invalid = items.find((item) => !Number.isSafeInteger(item.quantity) || item.quantity < 1);
   if (invalid !== undefined) throw new Error(`Stock quantity for ${invalid.productId} must be a positive integer`);
-  return mergeStockQuantities(items).sort((left, right) => left.productId < right.productId ? -1 : 1);
+  return mergeStockQuantities(items).sort((left, right) => compareUtf8Bytes(left.productId, right.productId));
 };
 
 const stockKey = (tenantId: string, productId: string) => and(eq(productStock.tenantId, tenantId), eq(productStock.productId, productId));

@@ -24,7 +24,7 @@ evidence, keeping intended future behavior distinct from shipped behavior.
 
 | Check | Evidence and limit |
 | --- | --- |
-| `pnpm run doc-lint` | Detects broken local Markdown links, stale counted test-file claims, missing documented enforcers, leaked delimiters, and environment/example drift covered by the script. It does not validate prose claims. |
+| `pnpm run doc-lint` | Detects broken local Markdown links, stored test-file counts and count tokens, missing documented enforcers, leaked delimiters, and environment/example drift covered by the script. It does not validate prose claims. |
 | `pnpm run check` and `pnpm run smoke` | Prove the current static and runtime gates only; they do not prove that a document describes those gates accurately. |
 | `pnpm run test` | Includes generated [route table](../route-table.md) drift detection; passing tests do not validate surrounding prose. |
 | `pnpm run permissions:check` | Detects drift in the generated [permission table](../permission-table.md); it does not judge whether surrounding explanations are sufficient. |

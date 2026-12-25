@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 import { distinctProductChoiceExists, formatSalesLinkVariantParam, SALES_LINK_VARIANT_PARAM, type SalesLinkVariantSelection } from './sales-link-variants.js';
-import type { StorefrontCataloguePrice, StorefrontStockState } from './storefront-catalogue.js';
+import type { StorefrontCataloguePrice } from './storefront-catalogue.js';
+import type { StorefrontStockState } from './storefront-live-offer.js';
 
 export const storefrontSalesLinkSourceSchema = z.object({
   salesLink: z.object({ slug: z.string(), heading: z.string(), description: z.string(), coverUrl: z.string().nullable() }),

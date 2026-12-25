@@ -6,7 +6,8 @@ import { createDirectSalesLinkCheckout, getPublicSalesLink, resolveDirectSalesLi
 
 import type { AppVars } from './app-vars.js';
 import type { AppDeps } from './composition.js';
-import { directSalesLinkCopy, formatDirectSalesLinkMoney, renderDirectSalesLinkPage } from './direct-sales-link-page.js';
+import { formatDirectSalesLinkMoney } from './direct-sales-link-money.js';
+import { directSalesLinkCopy, renderDirectSalesLinkPage } from './direct-sales-link-page.js';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { claimCouponPreview } from './public-rate-limit.js';
 import { storableParameter } from './public-request-text.js';

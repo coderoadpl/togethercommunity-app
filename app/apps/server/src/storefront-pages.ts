@@ -17,6 +17,7 @@ import { storefrontProductPath } from '#core/domain/surface-path.js';
 
 import { storefrontCopyEn, type StorefrontMessages } from './storefront-copy.en.js';
 import { storefrontCopyPl } from './storefront-copy.pl.js';
+import { STOREFRONT_LIVE_STOCK_SCRIPT } from './storefront-live-stock-script.js';
 import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
 import { CART_PAGE_STYLES, cartPageMarkup, type StorefrontCartPage } from './storefront-cart-page.js';
 import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
@@ -204,7 +205,7 @@ const productPage = (page: StorefrontProductPage, { shell, copy, storefront }: P
     }, storefront),
     main: productPageMarkup(page, copy, shell.language),
     styles: PRODUCT_PAGE_STYLES,
-    script: `${STOREFRONT_PRODUCT_SCRIPT}${STOREFRONT_CART_SCRIPT}`,
+    script: `${STOREFRONT_PRODUCT_SCRIPT}${STOREFRONT_LIVE_STOCK_SCRIPT}${STOREFRONT_CART_SCRIPT}`,
   };
 };
 

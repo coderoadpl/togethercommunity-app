@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { priceIntervalSchema, priceKindSchema, type PriceInterval, type PriceKind } from './commerce.js';
+import { priceIntervalSchema, priceKindSchema } from './commerce.js';
+import { storefrontLeadPrice, storefrontPrices, type StorefrontPriceTerms, type StorefrontStockState } from './storefront-live-offer.js';
 
 export const storefrontCatalogueSourceSchema = z.array(z.object({
   id: z.string(),
@@ -20,15 +21,8 @@ export const storefrontCatalogueSourceSchema = z.array(z.object({
 }));
 
 type SourceProduct = z.output<typeof storefrontCatalogueSourceSchema>[number];
-type SourcePrice = SourceProduct['prices'][number];
 
-export type StorefrontStockState = 'available' | 'low' | 'sold_out';
-
-export interface StorefrontCataloguePrice {
-  kind: PriceKind;
-  interval: PriceInterval | null;
-  amountCents: number;
-  currency: string;
+export interface StorefrontCataloguePrice extends StorefrontPriceTerms {
   from: boolean;
 }
 
@@ -43,16 +37,8 @@ export interface StorefrontCatalogueProduct {
 
 type PricedProduct = Pick<SourceProduct, 'priceCents' | 'currency' | 'prices'>;
 
-const basePrice = (product: PricedProduct): SourcePrice =>
-  ({ kind: 'one_time', interval: null, amountCents: product.priceCents, currency: product.currency });
-
-export const storefrontLeadPrice = (product: PricedProduct): SourcePrice =>
-  product.prices.find((price) => price.kind === 'one_time' && price.currency === product.currency)
-    ?? product.prices[0]
-    ?? basePrice(product);
-
-const comparablePrices = (product: PricedProduct, lead: SourcePrice): number[] =>
-  (product.prices.length === 0 ? [basePrice(product)] : product.prices)
+const comparablePrices = (product: PricedProduct, lead: StorefrontPriceTerms): number[] =>
+  storefrontPrices(product)
     .filter((price) => price.kind === lead.kind && price.interval === lead.interval && price.currency === lead.currency)
     .map((price) => price.amountCents);
 

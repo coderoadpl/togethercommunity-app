@@ -7,7 +7,7 @@ import { err, integrationNotConfigured, ok, salesLinkSchema, tenantSettingsSchem
 import { storefrontCartSourceSchema } from '#core/domain/storefront-cart.js';
 import { storefrontCatalogueSourceSchema } from '#core/domain/storefront-catalogue.js';
 import { storefrontDeliverySourceSchema, storefrontProductSourceSchema } from '#core/domain/storefront-product.js';
-import { getPublicOffer } from '#core/server/index.js';
+import { adjustProductStock, getPublicOffer, type Ctx } from '#core/server/index.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
 import { storefrontSalesLinkSourceSchema } from '#core/domain/storefront-sales-link.js';
 import { createObjectStorageFake, fakeStorageSecrets, type FakeObjectStorage } from '#core/server/testing/object-storage-fake.js';
@@ -139,8 +139,10 @@ describe('storefront documents', () => {
     expect(notFound.status).toBe(404);
     for (const response of [catalogue, notFound]) {
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
-      expect(response.headers.get('cache-control')).toBe('no-store');
     }
+    expect(catalogue.headers.get('cache-control')).toBe('private, max-age=30');
+    expect(notFound.headers.get('cache-control')).toBe('no-store');
+    expect(notFound.headers.get('etag')).toBeNull();
     expect(await catalogue.text()).toContain('Poster');
     expect(await notFound.text()).toContain(storefrontCopyEn.notFoundMessage);
   });
@@ -278,15 +280,17 @@ describe('storefront documents', () => {
     expect(html).not.toMatch(/private/iu);
   });
 
-  it('answers the product page uncached and an unknown slug with the not-found page', async () => {
+  it('answers the product page and an unknown slug with the not-found page', async () => {
     const found = await render(productRequest('/p/poster'));
     const unknown = await render(productRequest('/p/unknown?buy=1'));
 
     expect([found.status, unknown.status]).toEqual([200, 404]);
     for (const response of [found, unknown]) {
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
-      expect(response.headers.get('cache-control')).toBe('no-store');
     }
+    expect(found.headers.get('cache-control')).toBe('private, max-age=30');
+    expect(unknown.headers.get('cache-control')).toBe('no-store');
+    expect(unknown.headers.get('etag')).toBeNull();
     expect(await found.text()).toContain('<h1>Poster</h1>');
     expect(await unknown.text()).toContain(storefrontCopyEn.notFoundMessage);
   });
@@ -320,6 +324,8 @@ describe('storefront documents', () => {
     const html = await response.text();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('etag')).toBeNull();
     expect(html).toContain(`role="alert">${storefrontCopyEn[notice].replace('{max}', '3')}</p>`);
     expect(html).toContain(`max="3" step="1" value="${shown}"`);
   });
@@ -403,6 +409,103 @@ describe('storefront documents', () => {
 
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'internal' } });
+  });
+
+  const tagOf = async (renderer: ReturnType<typeof storefrontDocumentRenderer>, asked: StorefrontDocumentRequest): Promise<string> =>
+    (await renderer(asked)).headers.get('etag') ?? '';
+  const browserCopies: [string, () => StorefrontDocumentRequest][] = [
+    ['catalogue', () => request()],
+    ['product page', () => productRequest('/p/poster?quantity=2')],
+  ];
+
+  describe.each(browserCopies)('browser copy of the %s', (_name, asked) => {
+    it('may be kept for 30 seconds by the browser alone, per host and workspace header, and carries an entity tag', async () => {
+      const response = await stocked(3)(asked());
+
+      expect(Object.fromEntries(response.headers)).toEqual({
+        'content-type': 'text/html; charset=UTF-8',
+        'cache-control': 'private, max-age=30',
+        vary: 'Host, x-tenant',
+        etag: expect.stringMatching(/^W\/"storefront-t-acme-1-[0-9a-f]{32}\.[0-9a-f]{32}"$/u),
+      });
+    });
+
+    it('confirms the held copy with 304, its own tag and the same caching headers', async () => {
+      const renderer = stocked(3);
+      const held = await tagOf(renderer, asked());
+      const strong = held.replace('W/', '');
+
+      for (const ifNoneMatch of [held, strong, `W/"other", ${held}`]) {
+        const response = await renderer({ ...asked(), nonce: 'nonce-two', ifNoneMatch });
+
+        expect(response.status).toBe(304);
+        expect(await response.text()).toBe('');
+        expect(Object.fromEntries(response.headers)).toEqual({ 'cache-control': 'private, max-age=30', vary: 'Host, x-tenant', etag: held });
+      }
+    });
+
+    it.each(['*', '""', 'W/"other"', 'storefront-t-acme-1-'])('answers the page for the condition %s', async (ifNoneMatch) => {
+      expect((await stocked(3)({ ...asked(), ifNoneMatch })).status).toBe(200);
+    });
+
+    it.each<[string, (from: StorefrontDocumentRequest) => StorefrontDocumentRequest]>([
+      ['another workspace', (from) => ({ ...from, tenant: { ...tenant, id: 't-other' } })],
+      ['another host of the workspace', (from) => ({ ...from, host: 'store.example.org' })],
+      ['another language', (from) => ({ ...from, settings: settings({ defaultLanguage: 'pl' }) })],
+      ['a later content version', (from) => ({ ...from, tenant: { ...tenant, contentVersion: 2 } })],
+      ['another workspace name', (from) => ({ ...from, tenant: { ...tenant, name: 'Renamed' } })],
+    ])('has another tag and no 304 for %s', async (_other, change) => {
+      const products = ['t-acme', 't-other'].map((tenantId) => ({ ...poster, tenantId }));
+      const renderer = storefrontDocumentRenderer(offerDeps(products));
+      const held = await tagOf(renderer, asked());
+      const response = await renderer({ ...change(asked()), ifNoneMatch: held });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('etag')).toMatch(/^W\/"storefront-/u);
+      expect(response.headers.get('etag')).not.toBe(held);
+    });
+
+    it('names the copy of each nonce with its own tag', async () => {
+      const renderer = stocked(3);
+
+      expect(await tagOf(renderer, asked())).not.toBe(await tagOf(renderer, { ...asked(), nonce: 'nonce-two' }));
+      expect(await tagOf(renderer, asked())).toBe(await tagOf(renderer, asked()));
+    });
+  });
+
+  it.each(browserCopies)('stops confirming the held copy of the %s once Studio changes the stock', async (_name, asked) => {
+    const staff: Ctx = { identity: {
+      userId: 'staff-user', email: 'staff@example.com', name: 'Staff', emailVerified: true, image: null,
+      tenantAccess: 'staff', tenantId: tenant.id, tenantSlug: tenant.slug, tenantName: tenant.name, staffRole: 'admin',
+      memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: null,
+    } };
+    const product: Product = { ...poster, id: stockedId };
+    const stock = createStockRepositoryFake();
+    stock.track(tenant.id, stockedId, 3);
+    const renderer = storefrontDocumentRenderer({ ...offerDeps([product]), stock: stock.repository });
+    const held = await tagOf(renderer, asked());
+
+    expect(await adjustProductStock(staff, { productId: stockedId, delta: -3, reason: 'damaged' }, {
+      products: {
+        listByTenant: async () => [product], listPublishedByTenant: async () => [product], findById: async () => product, create: async () => 'created',
+        updateAccessItems: async () => null, setPublished: async () => undefined, bumpContentVersion: async () => undefined,
+      },
+      stock: stock.repository,
+      clock: { nowIso: () => '1998-07-12T00:00:00.000Z' },
+    })).toMatchObject({ ok: true });
+    const response = await renderer({ ...asked(), ifNoneMatch: held });
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(storefrontCopyEn.stockSoldOut);
+  });
+
+  it('has another tag on the product page once its price or the Checkout address changes', async () => {
+    const asked = productRequest('/p/poster');
+    const held = await tagOf(render, asked);
+    const repriced = storefrontDocumentRenderer(offerDeps([{ ...poster, priceCents: 3900 }]));
+
+    expect((await repriced({ ...asked, ifNoneMatch: held })).status).toBe(200);
+    expect((await render({ ...asked, checkoutOrigin: 'https://checkout.example.net', ifNoneMatch: held })).status).toBe(200);
   });
 
   const file = '5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';

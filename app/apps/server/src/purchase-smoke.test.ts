@@ -506,6 +506,7 @@ it('enumerates the mounted application surface and authorizes exactly the two cl
     [API_PATHS.checkoutSession, 'middleware:public-cors'],
     [API_PATHS.authConfig, 'middleware:public-cors'],
     [API_PATHS.authResolve, 'middleware:tenant-cors'],
+    ['/api/*', 'middleware:storable-query'],
     ['/api/*', 'middleware:session-identity'],
     ['/api/*', 'handler:auth-or-not-found'],
     ['/*', 'middleware:tenant-redirect'],

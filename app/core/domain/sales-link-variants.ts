@@ -7,6 +7,20 @@ export const salesLinkVariantSelectionSchema = z.object({
 }).strict();
 export type SalesLinkVariantSelection = z.infer<typeof salesLinkVariantSelectionSchema>;
 
+export const distinctProductChoiceExists = (choices: readonly (readonly string[])[]): boolean => {
+  const lineHolding = new Map<string, number>();
+  const assignProduct = (line: number, tried: Set<string>): boolean =>
+    (choices[line] ?? []).some((productId) => {
+      if (tried.has(productId)) return false;
+      tried.add(productId);
+      const holder = lineHolding.get(productId);
+      if (holder !== undefined && !assignProduct(holder, tried)) return false;
+      lineHolding.set(productId, line);
+      return true;
+    });
+  return choices.every((_, line) => assignProduct(line, new Set()));
+};
+
 export const formatSalesLinkVariantParam = (selection: SalesLinkVariantSelection): string =>
   `${selection.productId}.${selection.variantProductId}`;
 

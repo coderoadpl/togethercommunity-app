@@ -80,6 +80,7 @@ import type {
 } from '../ports.js';
 import type { StockRepository } from '../stock-ports.js';
 import { noProposedFiles } from './key-download-fakes.js';
+import { emptyLockedWorkspace } from './tenant-settings-fake.js';
 
 export interface FakeCatalogState {
   products: Product[];
@@ -346,29 +347,35 @@ const catalogRepositoriesOver = (
         state.products.push({ ...created });
         return 'created';
       },
-      update: async (tenantId, updated, version) => {
-        const index = state.products.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === updated.id);
+      update: async (tenantId, id, decide) => {
+        const index = state.products.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === id);
         const current = state.products[index];
         if (current === undefined) return null;
-        const saved = { ...current, ...updated };
+        const decided = decide({ ...current });
+        if (!decided.ok) return decided;
+        const saved = { ...current, ...decided.value.product };
         state.products[index] = saved;
         state.entityVersions += 1;
-        state.entityVersionAuthors.push(version.createdBy);
-        return { ...saved };
+        state.entityVersionAuthors.push(decided.value.version.createdBy);
+        return ok({ ...saved });
       },
       updateAccessItems: async (tenantId, id, accessItems, version, _checkoutConsentDefinitionIds, options = {}) => {
-        repositoryCourseLocks.push({ courseIds: (accessItems ?? []).map((item) => item.courseId), targetLocksBefore: locks.length });
-        const referenced = new Set((accessItems ?? []).map((item) => item.courseId));
+        const submitted = typeof accessItems === 'function' ? [] : accessItems ?? [];
+        repositoryCourseLocks.push({ courseIds: submitted.map((item) => item.courseId), targetLocksBefore: locks.length });
+        const referenced = new Set(submitted.map((item) => item.courseId));
         if (options.archivedCourses !== 'write'
           && state.courses.some((course) => course.tenantId === tenantId && referenced.has(course.id) && course.archivedAt)) return 'course_unavailable';
         const found = product(tenantId, id);
         if (found === null) return null;
-        if (accessItems !== null) found.accessItems = structuredClone(accessItems);
-        if (version !== undefined) {
+        const previous = version?.({ ...found });
+        if (previous?.ok === false) return previous;
+        const decided = typeof accessItems === 'function' ? accessItems({ ...found }) : accessItems;
+        if (decided !== null) found.accessItems = structuredClone(decided);
+        if (previous !== undefined) {
           state.entityVersions += 1;
-          state.entityVersionAuthors.push(version.createdBy);
+          state.entityVersionAuthors.push(previous.value.createdBy);
         }
-        return { ...found };
+        return ok({ ...found });
       },
       setPublished: async (tenantId, id, published) => {
         const found = product(tenantId, id);
@@ -403,7 +410,7 @@ const catalogRepositoriesOver = (
       changeSettings: async (tenantId, change) => {
         const found = state.settings.find((entry) => entry.tenantId === tenantId);
         if (found === undefined) return null;
-        const changes = await change(structuredClone(found.settings), { listSurfaceAssignments: async () => [] });
+        const changes = await change(structuredClone(found.settings), emptyLockedWorkspace);
         if (!changes.ok) return changes;
         found.settings = { ...found.settings, ...changes.value };
         state.contentVersionBumps += 1;

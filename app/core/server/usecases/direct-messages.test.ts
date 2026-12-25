@@ -550,7 +550,6 @@ const fixture = (
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     modules: {
@@ -558,7 +557,6 @@ const fixture = (
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     lessons: {
@@ -568,7 +566,6 @@ const fixture = (
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     grants: {

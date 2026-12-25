@@ -1,6 +1,6 @@
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import { FURGONETKA_CONFIG_GROUP, mapShipmentTrackingStatus } from '#core/domain/index.js';
-import type { FurgonetkaTrackingBinding, FurgonetkaTrackingJob, FurgonetkaTrackingRepository } from '#core/server/furgonetka-tracking-ports.js';
+import type { FurgonetkaTrackingBinding, FurgonetkaTrackingJob, FurgonetkaTrackingRepository, FurgonetkaWebhookVersion } from '#core/server/furgonetka-tracking-ports.js';
 import { tenantConfigSources, tenants } from './app-schema.js';
 import type { Db } from './client.js';
 import { furgonetkaSlots as slots, organizationFurgonetkaSlots as orgSlots } from './furgonetka-schema.js';
@@ -24,6 +24,13 @@ const byOrgBinding = (organizationId: string, binding: FurgonetkaTrackingBinding
   eq(orgSlots.companyId, binding.companyId),
   eq(orgSlots.generation, binding.generation),
 );
+const byWebhookNonce = (table: typeof slots | typeof orgSlots, nonce: string | null) => sql`(
+  CASE WHEN ${table.webhookGeneration} = ${table.generation} THEN ${table.webhookNonce} END
+) IS NOT DISTINCT FROM ${nonce}`;
+const byWebhookVersion = (tenantId: string, current: FurgonetkaWebhookVersion) =>
+  and(byBinding(tenantId, current), byWebhookNonce(slots, current.nonce));
+const byOrgWebhookVersion = (organizationId: string, current: FurgonetkaWebhookVersion) =>
+  and(byOrgBinding(organizationId, current), byWebhookNonce(orgSlots, current.nonce));
 const notInheritedSql = (tenantIdColumn: typeof slots.tenantId | typeof shipments.tenantId) => sql`NOT EXISTS (
   SELECT 1 FROM ${tenantConfigSources}
   WHERE ${tenantConfigSources.tenantId} = ${tenantIdColumn}
@@ -62,15 +69,15 @@ export const createFurgonetkaTrackingRepository = (
       nonce: row.generation === row.webhookGeneration ? row.nonce : null,
       hash: row.generation === row.webhookGeneration ? row.hash : null,
     };
-  }),
-  rotateWebhook: async (tenantId, binding, nonce, hash) => db.transaction(async (tx) => {
+  }, { isolationLevel: 'read committed' }),
+  rotateWebhook: async (tenantId, current, nonce, hash) => db.transaction(async (tx) => {
     await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
     const [inherited] = await tx.select({ source: tenantConfigSources.source }).from(tenantConfigSources).where(furgonetkaSourceWhere(tenantId)).limit(1);
     if (inherited !== undefined) return 'inherited' as const;
-    const [row] = await tx.update(slots).set({ webhookNonce: nonce, webhookHash: hash, webhookGeneration: binding.generation })
-      .where(and(active, byBinding(tenantId, binding))).returning({ tenantId: slots.tenantId });
+    const [row] = await tx.update(slots).set({ webhookNonce: nonce, webhookHash: hash, webhookGeneration: current.generation })
+      .where(and(active, byWebhookVersion(tenantId, current))).returning({ tenantId: slots.tenantId });
     return row !== undefined ? 'rotated' as const : 'conflict' as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   readOrganizationWebhook: async (organizationId, slot) => {
     const [row] = await db.select({
       ...orgBindingFields,
@@ -89,12 +96,12 @@ export const createFurgonetkaTrackingRepository = (
       hash: row.generation === row.webhookGeneration ? row.hash : null,
     };
   },
-  rotateOrganizationWebhook: async (organizationId, binding, nonce, hash, audit) => db.transaction(async (tx) => {
+  rotateOrganizationWebhook: async (organizationId, current, nonce, hash, audit) => db.transaction(async (tx) => {
     const [org] = await tx.select({ status: organizations.status }).from(organizations)
       .where(eq(organizations.id, organizationId)).for('no key update');
     if (org?.status !== 'active') return false;
-    const [row] = await tx.update(orgSlots).set({ webhookNonce: nonce, webhookHash: hash, webhookGeneration: binding.generation })
-      .where(and(orgActive, byOrgBinding(organizationId, binding))).returning({ organizationId: orgSlots.organizationId });
+    const [row] = await tx.update(orgSlots).set({ webhookNonce: nonce, webhookHash: hash, webhookGeneration: current.generation })
+      .where(and(orgActive, byOrgWebhookVersion(organizationId, current))).returning({ organizationId: orgSlots.organizationId });
     if (row === undefined) return false;
     if (audit !== undefined) {
       await tx.insert(organizationAuditEvents).values({ ...audit, organizationId });
@@ -189,7 +196,7 @@ export const createFurgonetkaTrackingRepository = (
     const ids = matched.map((row) => row.id);
     await tx.update(shipments).set({ trackingRefreshDueAt: sql`greatest(${shipments.trackingRefreshDueAt}, ${shift(now, 1)}::timestamptz)` })
       .where(and(orgScope, inArray(shipments.id, ids)));
-  }),
+  }, { isolationLevel: 'read committed' }),
   listDue: async (now) => {
     const duePredicate = and(
       carrier,

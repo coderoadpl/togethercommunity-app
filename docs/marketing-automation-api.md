@@ -277,7 +277,7 @@ curl 'https://acme.example.com/api/m2m/marketing/consents' \
   }'
 ```
 
-`memberId` defaults to `null`; `source` defaults to `api` and may be `checkout`, `panel`, `import`, `api`, or `preference_page`. `collectedAt` must be an ISO 8601 timestamp and `proofRef` must be non-empty. `ip` and `userAgent` are optional.
+`memberId` defaults to `null`; `source` defaults to `api` and may be `checkout`, `panel`, `import`, `api`, or `preference_page`. `collectedAt` must be an ISO 8601 timestamp that is not in the future, and `proofRef` must be non-empty. `collectedAt` is stored as evidence and as the consent's `occurredAt`; an old value does not shorten how long the confirmation link works or how long an unconfirmed consent is kept: both count from when the server issued the link, and the consent and its link are stored together or not at all. A consent recorded while its definition did not require confirmation has no link: if the definition later requires it, the clean-up counts from `occurredAt`, so an old `collectedAt` lets the next clean-up remove it. `ip` and `userAgent` are optional.
 
 Response (`201`), with record fields abbreviated:
 
@@ -500,6 +500,7 @@ The endpoint exposes draft and scheduled campaigns as send templates. Pass a tem
 | `broadcasts_disabled` | top-level `412` error | The SES identity, webhook, footer, or sandbox readiness gate is incomplete. | Stop the scenario and finish onboarding in the panel. |
 | `validation` | top-level `400` or nested failed item | Request, template, definition, or rendered footer validation failed. | Fix data or configuration; do not retry unchanged. |
 | `rate_limited` | top-level `429` error | The request exceeds the cached SES per-second allowance. | Wait for `Retry-After`, then retry with the same idempotency key. |
+| `unavailable` | top-level `503` error | A read, or a contact, list or suppression write, was ended by the database because of a concurrent change ([Answers to lock errors](../app/docs/data-atomicity.md#answers-to-lock-errors)). | Wait for `Retry-After`, then repeat the request. |
 
 The four M30 recipient reasons are data, not transport failures. A send request containing them still returns `202`; branch on every item in `data.results`.
 

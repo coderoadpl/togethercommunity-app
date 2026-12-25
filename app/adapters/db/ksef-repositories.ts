@@ -6,6 +6,7 @@ import {
   organizationSuspendedError,
   type FiscalArtifactRepository,
   type KsefNumberRepository,
+  type KsefSubmissionJobClaim,
   type KsefSubmissionJobRepository,
 } from '#core/server/index.js';
 
@@ -112,7 +113,7 @@ export const createKsefNumberRepository = (db: Db): KsefNumberRepository => ({
         allocatedAt: input.allocatedAt,
       });
       return ok({ p2, sequence: row.allocated });
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 
@@ -136,6 +137,13 @@ export const createFiscalArtifactRepository = (db: Db): FiscalArtifactRepository
     return rows.length > 0;
   },
 });
+
+const heldByClaim = (tenantId: string, jobId: string, claim: KsefSubmissionJobClaim) => and(
+  eq(ksefSubmissionJobs.tenantId, tenantId),
+  eq(ksefSubmissionJobs.id, jobId),
+  eq(ksefSubmissionJobs.status, 'running'),
+  eq(ksefSubmissionJobs.attempts, claim.attempts),
+);
 
 export const createKsefSubmissionJobRepository = (
   db: Db,
@@ -199,8 +207,8 @@ export const createKsefSubmissionJobRepository = (
       if (uniqueViolation(cause, 'ksef_submission_jobs_one_running_per_tenant_uidx')) return null;
       throw cause;
     }),
-  reschedule: async (tenantId, jobId, input) => {
-    await db
+  reschedule: async (tenantId, jobId, claim, input) => {
+    const rescheduled = await db
       .update(ksefSubmissionJobs)
       .set({
         status: 'queued',
@@ -208,18 +216,16 @@ export const createKsefSubmissionJobRepository = (
         lockedAt: null,
         lastError: input.error,
       })
-      .where(and(
-        eq(ksefSubmissionJobs.tenantId, tenantId),
-        eq(ksefSubmissionJobs.id, jobId),
-      ));
+      .where(heldByClaim(tenantId, jobId, claim))
+      .returning({ id: ksefSubmissionJobs.id });
+    return rescheduled.length > 0;
   },
-  complete: async (tenantId, jobId) => {
-    await db
+  complete: async (tenantId, jobId, claim) => {
+    const completed = await db
       .update(ksefSubmissionJobs)
       .set({ status: 'completed', lockedAt: null, lastError: null })
-      .where(and(
-        eq(ksefSubmissionJobs.tenantId, tenantId),
-        eq(ksefSubmissionJobs.id, jobId),
-      ));
+      .where(heldByClaim(tenantId, jobId, claim))
+      .returning({ id: ksefSubmissionJobs.id });
+    return completed.length > 0;
   },
 });

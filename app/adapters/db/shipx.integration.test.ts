@@ -671,10 +671,11 @@ describe('ShipX settings repository and parcel template', () => {
     const stand = await productsRepository.findById('workspace', 'stand');
     expect(stand?.parcelTemplate).toBe('medium');
     if (stand === null) return;
-    const updated = await productsRepository.update('workspace', { ...stand, parcelTemplate: 'large' }, {
-      id: 'version-1', entityKind: 'product', entityId: 'stand', schemaVersion: 9, payload: {}, createdBy: null, createdAt: now,
-    });
-    expect(updated?.parcelTemplate).toBe('large');
+    const updated = await productsRepository.update('workspace', 'stand', (current) => ok({
+      product: { ...current, parcelTemplate: 'large' },
+      version: { id: 'version-1', entityKind: 'product', entityId: 'stand', schemaVersion: 9, payload: {}, createdBy: null, createdAt: now },
+    }));
+    expect(updated).toMatchObject({ ok: true, value: { parcelTemplate: 'large' } });
   });
 });
 

@@ -1,13 +1,14 @@
 import { z } from 'zod';
 
-import { formatCartLinesParam, parseCartLinesParam, resolveSellableOneTimePrice, CART_LINES_PARAM, HOSTED_CART_PATH } from './checkout-cart.js';
+import { hostedCartAddress } from './checkout-cart.js';
 import { CHECKOUT_RETURN_PARAM } from './checkout-return.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import { publicProductComplianceSchema, publicProductVariantSchema, shownResponsiblePerson, type ResponsiblePerson } from './product-compliance.js';
 import { productVatRateSchema, type ProductVatRate } from './product-vat.js';
 import { productTypeSchema, type ProductImage } from './product.js';
 import { deliveryMethodSchema, publicShippingRateSchema } from './shipping.js';
-import { storefrontLeadPrice, type StorefrontCataloguePrice, type StorefrontStockState } from './storefront-catalogue.js';
+import type { StorefrontCataloguePrice } from './storefront-catalogue.js';
+import { cartTakesOffer, storefrontAvailability, storefrontPrices, type StorefrontLiveOffer, type StorefrontLiveVariant, type StorefrontStockState } from './storefront-live-offer.js';
 import { storefrontProductPath } from './surface-path.js';
 
 const complianceSourceSchema = publicProductComplianceSchema.pick({
@@ -86,36 +87,24 @@ export interface StorefrontProduct {
   slug: string;
   title: string;
   descriptionHtml: string;
+  descriptionText: string;
   images: ProductImage[];
   price: StorefrontCataloguePrice;
   otherPrices: StorefrontCataloguePrice[];
   vat: { rate: ProductVatRate; exemptionBasis: string | null } | null;
   delivery: StorefrontDelivery;
   safety: StorefrontProductSafety | null;
-  variants: { slug: string; label: string; soldOut: boolean; current: boolean }[];
+  variants: StorefrontLiveVariant[];
   stock: StorefrontStockState;
   maxQuantity: number;
+  singlePiece: boolean;
+  cartable: boolean;
 }
 
 export const storefrontGallery = (product: { coverUrl: string | null; images: readonly ProductImage[] }): ProductImage[] => {
   const { coverUrl, images } = product;
   const cover = coverUrl === null ? [] : [images.find((image) => image.url === coverUrl) ?? { url: coverUrl, alt: '' }];
   return [...cover, ...images].filter((image, index, all) => all.findIndex((candidate) => candidate.url === image.url) === index);
-};
-
-const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'currency' | 'prices' | 'personalization'>): boolean =>
-  product.personalization === null
-  && parseCartLinesParam(formatCartLinesParam([{ productId: product.id, quantity: 1 }])) !== null
-  && resolveSellableOneTimePrice(product.prices, undefined, product.currency).kind === 'selected';
-
-const quantityBound = (product: SourceProduct): number => {
-  if (product.stock.soldOut) return 0;
-  return cartHandoffTakes(product) ? product.maxQuantity : Math.min(product.maxQuantity, 1);
-};
-
-const stockState = (product: SourceProduct, maxQuantity: number): StorefrontStockState => {
-  if (maxQuantity < 1) return 'sold_out';
-  return product.stock.low ? 'low' : 'available';
 };
 
 const delivery = (product: SourceProduct, rates: SourceRates, currency: string): StorefrontDelivery => {
@@ -142,27 +131,45 @@ const safety = (compliance: SourceProduct['compliance']): StorefrontProductSafet
   instructionsUrl: compliance.instructionsUrl ?? null,
 };
 
-export const storefrontProduct = (product: SourceProduct, rates: SourceRates, descriptionHtml: string): StorefrontProduct => {
-  const lead = storefrontLeadPrice(product);
-  const maxQuantity = quantityBound(product);
+export const storefrontProduct = (
+  product: SourceProduct,
+  rates: SourceRates,
+  description: Pick<StorefrontProduct, 'descriptionHtml' | 'descriptionText'>,
+): StorefrontProduct => {
+  const [lead, ...otherPrices] = storefrontPrices(product);
+  const singlePiece = !cartTakesOffer(product);
+  const availability = storefrontAvailability(product, singlePiece);
   return {
     id: product.id,
     slug: product.slug,
     title: product.title,
-    descriptionHtml,
+    descriptionHtml: description.descriptionHtml,
+    descriptionText: description.descriptionText,
     images: storefrontGallery(product),
     price: { ...lead, from: false },
-    otherPrices: product.prices.filter((price) => price !== lead).map((price) => ({ ...price, from: false })),
+    otherPrices: otherPrices.map((price) => ({ ...price, from: false })),
     vat: product.vatRate == null ? null : { rate: product.vatRate, exemptionBasis: product.vatExemptionBasis ?? null },
     delivery: delivery(product, rates, lead.currency),
     safety: safety(product.compliance),
     variants: product.variants.length < 2 ? [] : product.variants.map(({ productId, slug, label, soldOut }) => ({
       slug, label, soldOut, current: productId === product.id,
     })),
-    stock: stockState(product, maxQuantity),
-    maxQuantity,
+    ...availability,
+    singlePiece,
+    cartable: availability.maxQuantity > 0 && !singlePiece,
   };
 };
+
+const priceTerms = ({ kind, interval, amountCents, currency }: StorefrontCataloguePrice) => ({ kind, interval, amountCents, currency });
+
+export const storefrontShownOffer = (product: StorefrontProduct): StorefrontLiveOffer => ({
+  productId: product.id,
+  singlePiece: product.singlePiece,
+  prices: [product.price, ...product.otherPrices].map(priceTerms),
+  stock: product.stock,
+  maxQuantity: product.maxQuantity,
+  variants: product.variants,
+});
 
 const wholeNumber = (value: string): number | null => /^[0-9]+$/u.test(value) ? Number(value) : null;
 
@@ -190,6 +197,5 @@ export const storefrontCheckoutAddress = (input: {
   if (quantity === 1) {
     return `${checkoutOrigin}/checkout/${encodeURIComponent(product.id)}?${new URLSearchParams({ [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;
   }
-  const lines = formatCartLinesParam([{ productId: product.id, quantity }]);
-  return `${checkoutOrigin}${HOSTED_CART_PATH}?${new URLSearchParams({ [CART_LINES_PARAM]: lines, [CHECKOUT_RETURN_PARAM]: returnAddress }).toString()}`;
+  return hostedCartAddress({ checkoutOrigin, lines: [{ productId: product.id, quantity }], returnAddress });
 };

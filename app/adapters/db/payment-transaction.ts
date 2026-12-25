@@ -41,7 +41,7 @@ export const createStripeWebhookTenantReaders = (db: Db) => ({
   tenantAccess: createTenantAccessReader(db),
 });
 
-const lockPaymentSettlement = async (db: Db, tenantId: string): Promise<void> => {
+export const lockPaymentSettlement = async (db: Db, tenantId: string): Promise<void> => {
   // Invoice events read each other's orders (a paid invoice restores access only when no other invoice is still failed).
   await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`payment-settlement:${tenantId}`}, 0))`);
 };
@@ -127,7 +127,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       return {

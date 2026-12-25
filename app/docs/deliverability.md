@@ -298,7 +298,7 @@ authentication or `MARKETING_TICK_SECRET` for operator dispatch.
 | `MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS` | unset | unset: engagement events are kept indefinitely — operator decision; set N: purged after N days |
 | Open and click provider payloads | — | Not stored on engagement events; the retention job removes payloads from existing rows while keeping the rows |
 | `MARKETING_RETENTION_RENDERED_BODIES_DAYS` | 14 | Rendered campaign body and marketing outbox payload retention |
-| `MARKETING_RETENTION_PENDING_CONSENTS_DAYS` | 30 | Unconfirmed double opt-in consent retention |
+| `MARKETING_RETENTION_PENDING_CONSENTS_DAYS` | 30 | Unconfirmed double opt-in consent retention, counted from when the server issued the confirmation link, not from the caller's `collectedAt`; a clean-up running at the same time keeps a consent whose link is stored before the clean-up locks that consent; a later link waits for the row lock and is refused if the clean-up deletes the consent; a pending consent that has no link, such as one recorded before its definition required confirmation, counts from its `occurredAt` |
 | `MARKETING_RETENTION_SCHEDULER_RUNS_DAYS` | 14 | Non-idle scheduler run retention |
 | `MARKETING_RETENTION_SCHEDULER_IDLE_RUNS_DAYS` | 2 | Idle scheduler run retention |
 
@@ -336,9 +336,11 @@ it separately if needed):
 NODE_ENV=production MARKETING_WORKER_INTERVAL_MS=1000 pnpm run worker:marketing
 ```
 
-This reuses server composition without starting an HTTP server. It waits only for the unused portion
-of the configured interval; a busy tick can start the next tick immediately. At 90% of 1/second,
-3,000 sends take about 56 minutes of send time. Lower SES quotas, sustained transactional load,
+This reuses server composition without starting an HTTP server. After a tick that returns, it waits
+only for the unused portion of the configured interval; a busy tick can start the next tick
+immediately. After a tick that throws, such as on a database deadlock, it logs the error once and waits
+the whole interval before the next tick. `SIGTERM` or `SIGINT` ends the worker during that wait, or once
+the running tick settles. At 90% of 1/second, 3,000 sends take about 56 minutes of send time. Lower SES quotas, sustained transactional load,
 provider throttling or prolonged storage/network latency can extend completion. Configure SES daily
 quota above the whole campaign plus expected transactional volume; sandbox limits cannot deliver
 3,000 recipients in an hour.

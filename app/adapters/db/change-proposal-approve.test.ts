@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, like, sql } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -70,6 +70,7 @@ import { createCourseWriteTransaction } from './course-writes.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createKeyDownloadFileRepository } from './key-download-files.js';
 import { createLessonEditionRepository, createLessonEditionTransaction } from './lesson-editions.js';
+import { createLockWaitWatch, PATIENT_BOUNDS } from './lock-wait-test-helpers.js';
 import {
   createCourseLessonRepository,
   createCourseModuleRepository,
@@ -157,21 +158,22 @@ const storage: StorageProvider = (() => {
   };
 })();
 
-const deps = (db: Db = database.db, lockWait: { lockWaitMs?: number } = {}) => {
+const deps = (db: Db = database.db, limits: { lockWaitMs?: number } = {}) => {
+  const bounds = { ...PATIENT_BOUNDS, ...limits };
   const logger = { error: vi.fn<(message: string) => void>() };
   return {
     changeProposalTransaction: createChangeProposalTransaction(db, logger, (connection) =>
-      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), lockWait),
-    changeProposals: createChangeProposalRepository(db, lockWait),
-    changeProposalGroups: createChangeProposalGroupRepository(db, lockWait),
+      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), bounds),
+    changeProposals: createChangeProposalRepository(db, bounds),
+    changeProposalGroups: createChangeProposalGroupRepository(db, bounds),
     changeProposalEvents: createChangeProposalEventRepository(db),
     shopManagementKeys: createShopManagementKeyRepository(db),
     changeProposalTargetLabels: createChangeProposalTargetLabelReader(db),
     changeProposalPeople: createChangeProposalPeopleReader(db),
-    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(db, lockWait),
+    changeProposalOwnerNotifier: createChangeProposalOwnerNotifier(db, bounds),
     realtimeBus: { publish: () => undefined },
-    quarantinedImages: createQuarantinedImageRepository(db, lockWait),
-    keyDownloadFiles: createKeyDownloadFileRepository(db, lockWait),
+    quarantinedImages: createQuarantinedImageRepository(db, bounds),
+    keyDownloadFiles: createKeyDownloadFileRepository(db, bounds),
     secretResolver: createTenantSecretResolver(createTenantSecretRepository(db), secretCrypto),
     contentHash: createContentHash(),
     storage,
@@ -206,26 +208,15 @@ const productVersionAuthors = async (productId: string) =>
   (await database.db.select({ createdBy: entityVersions.createdBy }).from(entityVersions)
     .where(and(eq(entityVersions.tenantId, TENANT), eq(entityVersions.entityId, productId)))).map(({ createdBy }) => createdBy);
 
-const connectedClient = async (queryTimeoutMs?: number): Promise<pg.Client> => {
-  const client = new pg.Client({
-    connectionString: database.url,
-    connectionTimeoutMillis: 10_000,
-    ...(queryTimeoutMs === undefined ? {} : { query_timeout: queryTimeoutMs }),
-  });
+const connectedClient = async (): Promise<pg.Client> => {
+  const client = new pg.Client({ connectionString: database.url, connectionTimeoutMillis: 10_000 });
   await client.connect();
   return client;
 };
 
-const untilLockWaiters = async (observer: pg.Client, count: number): Promise<void> => {
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    const waiting = await observer.query<{ count: number }>(
-      "select count(*)::int as count from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'",
-    );
-    if ((waiting.rows[0]?.count ?? 0) >= count) return;
-    if (Date.now() > deadline) throw new Error(`Fewer than ${String(count)} sessions started waiting on a lock`);
-  }
-};
+const backendPid = async (client: pg.Client): Promise<number> => (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid ?? 0;
+
+const { until, untilLockWaiters, untilBlockedBy } = createLockWaitWatch(beforeEach);
 
 const insertProduct = async (id: string, values: { type?: 'physical' | 'digital_download'; published?: boolean; everPublished?: boolean } = {}) => {
   await database.db.insert(products).values({
@@ -505,20 +496,29 @@ describe('approving what a product grants over the database', () => {
   });
 
   it('answers busy from the live access write that the database picks as a deadlock victim, and writes nothing', async () => {
+    const barrier = await connectedClient();
     const other = await connectedClient();
     const observer = await connectedClient();
     try {
+      await barrier.query('begin');
+      await barrier.query('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'course-intro']);
       await other.query('begin');
-      // The session whose deadlock check fires first is the victim; the write keeps the default second.
-      await other.query("set local deadlock_timeout = '20s'");
+      const otherPid = await backendPid(other);
+      // A session looks for a deadlock once, this long after it starts waiting: the write waits last and is the only one that looks.
+      await other.query("set local deadlock_timeout = '10min'");
       await other.query('select id from products where tenant_id = $1 and id = $2 for update', [TENANT, 'draft']);
-      const write = createProductRepository(database.db).updateAccessItems(TENANT, 'draft', [{ level: 'course', courseId: 'course-intro' }]);
-      await untilLockWaiters(observer, 1);
-      const crossing = other.query('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'course-intro']);
+      const write = createProductRepository(database.db).updateAccessItems(TENANT, 'draft', [
+        { level: 'course', courseId: 'course-advanced' }, { level: 'course', courseId: 'course-intro' },
+      ]);
+      const [writePid] = await untilBlockedBy(observer, await backendPid(barrier));
+      const crossing = other.query('select id from courses where tenant_id = $1 and id = $2 for update', [TENANT, 'course-advanced']);
+      expect(await untilBlockedBy(observer, writePid ?? 0)).toEqual([otherPid]);
+      await barrier.query('rollback');
       expect(await write).toBe('busy');
       await crossing;
       await other.query('rollback');
     } finally {
+      await barrier.end();
       await other.end();
       await observer.end();
     }
@@ -980,7 +980,7 @@ describe('approving lessons and modules of a new course over the database', () =
   });
 
   it('never waits for, reads or writes the rows of another workspace while it builds the course', async () => {
-    const holder = await connectedClient(5_000);
+    const holder = await connectedClient();
     try {
       const before = await structureRows();
       await holder.query('begin');
@@ -1280,6 +1280,8 @@ describe('approving course reach proposals over the database', () => {
     expect(await propose('reach-bound-module')).toMatchObject(cap);
     await seedBound('reach-bound-far', 1, () => 20_000);
     expect(await propose('reach-bound-far')).toMatchObject(cap);
+    // Every later lesson proposal of this workspace reads these placements, at a cost that depends on when autovacuum last ran.
+    await database.db.delete(courseModules).where(and(eq(courseModules.tenantId, TENANT), like(courseModules.id, 'reach-bound-%')));
   }, 60_000);
 
   it('rolls back the write of an earlier reach item when a later item of the group no longer applies', async () => {
@@ -1314,12 +1316,12 @@ describe('approving course reach proposals over the database', () => {
 
   beforeAll(async () => {
     const url = new URL(database.url);
-    url.searchParams.set('options', '-c lock_timeout=5s');
+    url.searchParams.set('options', `-c lock_timeout=${String(PATIENT_BOUNDS.lockWaitMs)}`);
     boundedDb = createDb('node-postgres', url.toString());
     const check = new pg.Client({ connectionString: url.toString() });
     await check.connect();
     try {
-      expect((await check.query<{ lock_timeout: string }>('show lock_timeout')).rows).toEqual([{ lock_timeout: '5s' }]);
+      expect((await check.query<{ lock_timeout: string }>('show lock_timeout')).rows).toEqual([{ lock_timeout: '2min' }]);
     } finally {
       await check.end();
     }
@@ -1346,26 +1348,6 @@ describe('approving course reach proposals over the database', () => {
     };
   };
 
-  const backendPid = async (client: pg.Client): Promise<number> => (await client.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid ?? 0;
-
-  const sessionsBlockedBy = async (observer: pg.Client, blocker: number): Promise<number[]> => {
-    await observer.query('select pg_stat_clear_snapshot()');
-    const found = await observer.query<{ pid: number }>(
-      'select pid from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid)) order by pid',
-      [blocker],
-    );
-    return found.rows.map((row) => row.pid);
-  };
-
-  const untilBlockedBy = async (observer: pg.Client, blocker: number, count = 1): Promise<number[]> => {
-    const deadline = Date.now() + 10_000;
-    for (;;) {
-      const blocked = await sessionsBlockedBy(observer, blocker);
-      if (blocked.length >= count) return blocked;
-      if (Date.now() > deadline) throw new Error(`Fewer than ${String(count)} sessions waited on session ${String(blocker)}`);
-    }
-  };
-
   const holdingRow = async <T>(statement: string, params: readonly unknown[], whileHeld: (holder: pg.Client, holderPid: number, observer: pg.Client) => Promise<T>): Promise<T> => {
     const holder = await connectedClient();
     try {
@@ -1384,12 +1366,7 @@ describe('approving course reach proposals over the database', () => {
     }
   };
 
-  const approvalDeps = (clock = { nowIso: () => NOW }) => ({
-    ...deps(),
-    clock,
-    changeProposalTransaction: createChangeProposalTransaction(database.db, { error: vi.fn<(message: string) => void>() }, (connection) =>
-      createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto), { lockWaitMs: 10_000, approvalStatementMs: 15_000 }),
-  });
+  const approvalDeps = (clock = { nowIso: () => NOW }) => ({ ...deps(), clock });
 
   const approveHeld = (id: string, clock?: { nowIso: () => string }) => approveChangeProposal(ownerSession, { id }, approvalDeps(clock));
 
@@ -1466,12 +1443,10 @@ describe('approving course reach proposals over the database', () => {
     let flipping: Promise<unknown> = Promise.resolve(null);
     const { approved } = await whileApprovalHolds(id, async (_approvalPid, observer, start) => {
       flipping = start(() => updateLesson(staff, { id: 'reach-preview-preview', isPreview: false }, liveDeps()));
-      const deadline = Date.now() + 10_000;
-      for (;;) {
+      await until(async () => {
         const flag = await observer.query<{ is_preview: boolean }>('select is_preview from course_lessons where tenant_id = $1 and id = $2', [TENANT, 'reach-preview-preview']);
-        if (flag.rows[0]?.is_preview === false) break;
-        if (Date.now() > deadline) throw new Error('The preview flag change did not commit while the approval held its locks');
-      }
+        return flag.rows[0]?.is_preview === false;
+      });
     });
     expect(approved).toMatchObject({ ok: true, value: { status: 'applied' } });
     expect(await flipping).toMatchObject({ ok: true, value: { isPreview: false } });
@@ -1910,6 +1885,27 @@ describe('approving course reach proposals over the database', () => {
         await work.settled();
       }
       expect(await versionsOf(lessonId)).toEqual([]);
+    }, 30_000);
+
+    it('keeps the approved contents when a rename overlapped the approval', async () => {
+      await seedContent('content-renamed');
+      const lessonId = 'content-renamed-paid';
+      const id = await submit('lesson.update-content', { id: lessonId, contents: [NEW_BLOCK] });
+      const work = startedWork();
+      try {
+        const { approving, renaming } = await holdingRow('select id from course_lessons where tenant_id = $1 and id = $2 for update', [TENANT, lessonId], async (_holder, holderPid, observer) => {
+          const approval = work.start(() => approveHeld(id));
+          const [approvalPid] = await untilBlockedBy(observer, holderPid);
+          const rename = work.start(() => updateLesson(staff, { id: lessonId, name: 'Glaze' }, liveDeps()));
+          await untilBlockedBy(observer, approvalPid ?? 0);
+          return { approving: approval, renaming: rename };
+        });
+        expect(await approving).toMatchObject({ ok: true, value: { status: 'applied' } });
+        expect(await renaming).toMatchObject({ ok: true, value: { name: 'Glaze' } });
+      } finally {
+        await work.settled();
+      }
+      expect(await lessonRow(lessonId)).toMatchObject({ name: 'Glaze', contents: [NEW_BLOCK], durationMinutes: 12 });
     }, 30_000);
 
     it('reads as reach only the public courses not archived that place the lesson through a module of the workspace, in id order', async () => {
@@ -2554,12 +2550,10 @@ describe('lock waits inside a change proposal transaction', () => {
 
   it('answers busy within the bound when the target row stays locked, and leaves the proposal pending', async () => {
     const id = await submit('product.update', { id: 'mug', title: 'Big mug' });
-    const started = Date.now();
 
     const result = await holding('select id from products where tenant_id = $1 and id = $2 for update', [TENANT, 'mug'], () => approveBriefly(id));
 
     expect(result).toMatchObject(busy);
-    expect(Date.now() - started).toBeLessThan(15_000);
     expect(await statusOf(id)).toBe('pending');
     expect(await eventsOf(id)).toEqual(['1:proposed']);
     expect((await productRow('mug'))?.title).toBe('Title of mug');

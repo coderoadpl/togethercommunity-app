@@ -158,6 +158,12 @@ routes revoke the stored sessions through `revokeSessions` in
 `adapters/auth/create-auth.ts` and do not send an expiry cookie; that behaviour
 is unchanged.
 
+On every API route, a path or query parameter that decodes to a NUL, which
+PostgreSQL cannot store, keeps the text `%00`: permission checks run as for any
+other value, then the route answers as for any unknown value. A list cursor or
+tag list that a route decodes again, and a course, lesson, module or coupon id on
+a shop management route, is refused with `400` instead.
+
 ## Session tokens and browsers
 
 Better Auth's bearer plugin copies the session cookie value into a readable
@@ -373,7 +379,8 @@ request reads again. How the refusal reaches the client differs by path:
 
 - The request origin check rejects when either the domain list or the surface
   assignments cannot be read, and the request ends in `500` through the server
-  error seam.
+  error seam, or in a retryable `503` for a lock error on a request that is safe
+  to repeat ([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)).
 - When the trusted-origin list cannot be computed as the sign-in handler
   starts, the handler rejects and the request also ends in `500` through the
   server error seam.
@@ -535,6 +542,7 @@ marker is removed, from the request's `Cookie` header and, as its own
 directions.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
+(or the retryable `503` of [Answers to lock errors](data-atomicity.md#answers-to-lock-errors))
 and never reaches its handler. An `any` or `platform` route that needs the
 lookup is then handled as on a public host, so health checks and webhooks keep
 answering.
@@ -755,7 +763,11 @@ A magic link is consumed before the user is looked up or created and before the
 session is written. When one of those steps fails with an infrastructure error
 (not a refusal), the same unexpired link is stored again so the buyer can retry
 it; a failed restore is logged with `reason=restore_failed` and only the name
-and code of the error. Once the session exists, the link stays consumed.
+and code of the error. Once the session exists, the link stays consumed. The
+address comparisons under the account lock are refusals: when one finds that the
+account moved to another address or no longer exists, the answer redirects with
+`error=INVALID_TOKEN` and the link stays consumed; see
+[the transaction guide](data-atomicity.md).
 
 A zero-value checkout never reaches the payment provider, so nothing would
 redeliver its completion. The checkout stores the synthetic event before it
@@ -863,25 +875,119 @@ Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
 
-Storefront documents — the shop pages, the storefront not-found page and
+Storefront documents — the shop pages, the sales-link page, the storefront not-found page and
 `/brand.css` that the server renders while the [built-in
 storefront](shop.md#built-in-storefront) is on — replace the whole policy
 instead of extending it:
 `default-src 'self'; script-src 'self' 'nonce-<nonce>'; style-src 'self' 'nonce-<nonce>'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self' <Checkout origin>; frame-ancestors 'none'`.
-The `/offer/<slug>` redirect (302) to the Checkout origin that a Storefront host
-without Checkout answers with carries the same policy.
+Two redirects (302) to the Checkout origin carry the same policy: the
+`/offer/<slug>` one that a Storefront host without Checkout answers with for
+`status=success` and `status=cancelled`, and the one that answers "Buy now" on the
+product page.
 No third-party source of any kind is listed, no `data:` or `https:` scheme is
 allowed, and the only address outside the document's own origin is the
 workspace's Checkout origin as a form target. The pages carry no
 inline style attribute and no event handler; their only inline stylesheet
-carries the request nonce. The product page alone carries one inline script, with
-the same nonce: it contains no workspace data, requests only `/p/<slug>` addresses
-of its own origin and never executes scripts from the page it loads. The "Buy now"
-form targets the page itself, and the server builds the address of the redirect to
-the Checkout origin from the product and the workspace's own origins, never from an
-address in the request. The storefront responses never set a cookie, also when the
-request carries a session cookie, and their content does not depend on it. Workspace-controlled text is HTML-escaped,
-product titles included; logo, favicon and product cover addresses are kept only
+carries the request nonce. Only the product page and the cart carry an executable
+script, one inline element with the same nonce, which on the product page stands
+beside its structured data block: it contains no workspace data, requests only
+`/p/<slug>` and `/cart` addresses and `GET /api/public/offer` of its own origin,
+writes what the offer answers as text and never executes scripts from
+the page it loads. The offer state it compares with is public offer data in escaped
+data attributes. The cart in the browser's local storage is untrusted input. The
+script keeps only lines whose product id is a UUID and whose quantity is within the
+limits of the hosted cart, and sends them to `/cart`. The server parses them again
+with the hosted cart's own rule, renders the products from the public offer with
+HTML escaping, and builds the checkout and return addresses from the workspace's
+own origins. The return address of a buyer on another host of the workspace
+names that host in the `host` parameter of `/cart` on the Storefront origin.
+`/cart` answers the parameter with a redirect (302) only when it names another
+host that serves this workspace's storefront according to its domains and
+surface assignments, which the server can hold for up to 60 seconds after a
+change, and takes the host of the target from the workspace's stored domains or
+its platform address, never from the parameter as written; any other value is
+ignored, so the parameter cannot send a buyer outside the workspace. The script
+itself opens another origin in one case: when the browser is not at the origin
+the server wrote into the page, which comes from the same stored domains or
+platform address and never from the request as written. Before it moves, it
+writes only a note to the session storage of the tab, whose key holds the path
+and query of the page. While the note is there, the tab does not move from the
+same path and query at that origin again, whatever fragment the address carries,
+and when the note cannot be kept the page does not move. The note is never
+sent anywhere and only decides whether the page moves. The cart holds no
+address, title or price, and `status` in the address of the cart only selects a
+message (for `sold_out`, together with `product`, about a line that is already in
+the cart) and, for `paid`, empties the cart of that browser when the address
+carries the id that the browser stored when the buyer last followed a checkout
+link there and the cart has not been opened since. The server makes a random id
+each time it renders the cart with a checkout link, and the return address
+carries it in `handoff`. The id belongs to the link of that one rendered cart
+page: two openings of the same link share it, and if the browser stored it and
+unless the cart was opened or another checkout link was followed in between, the
+first paid return of either empties the cart, also while the other checkout is
+still open. The script records the id of the followed link in a second local
+storage value, in place of an earlier one, compares it with `handoff` and
+removes it on every visit to `/cart` on the host that keeps the cart. When the
+browser cannot store the id, an earlier one or none stays and the paid return of
+that checkout keeps the cart, unless the earlier one is the same id. A link with
+`status=paid` alone, or with an id other than the stored one, keeps the cart,
+but like every such visit it removes the stored id, so the paid return of a
+checkout that is open at that moment then keeps the cart too, unless the link of
+that checkout is followed again after that visit. The id grants no access. The
+server keeps it as part of the return address stored with the checkout and
+decides nothing from it. The origin of that stored address is checked again when
+the paid page reads the session status: once the workspace no longer accepts it,
+the buyer gets no return link. A match proves only that this checkout link was
+followed in this browser, not that a checkout opened from it was paid. The
+product identifiers and quantities of a cart are therefore part of request
+addresses and can appear in request logs.
+
+The checkout sends a buyer back to the cart after a stock refusal only when the
+`return` parameter it was opened with, once decoded, has exactly the form the cart
+writes: `/cart` on the workspace's own Storefront origin with a non-empty `handoff`,
+alone or after a non-empty `host`. The comparison uses the parameter as received, so an
+address with a further parameter or a fragment is refused.
+The checkout builds the new address from that origin and the refused product, and
+copies nothing but the value of `host`, URL-encoded; the cart then applies the
+rule for `host` described above.
+
+The server renders the catalogue and the product page for every request, and every
+answer with a page carries a new nonce. Only the browser that asked may keep the
+answer, for 30 seconds (`Cache-Control: private, max-age=30`); a shared cache must not
+store it, so no copy with its nonce reaches a second browser that way. The browser
+reuses its own copy with the nonce of that copy. The 30 seconds are the time until it
+has to ask the server again: when the page is the same at that moment, a `304` makes
+the same copy fresh for another 30 seconds. The answer to a submitted "Buy now" form,
+the cart, the sales-link page, the not-found page and the redirects stay `no-store`.
+
+The entity tag names the copy, and the application sends a `304` for these pages
+without a policy. A browser stores the headers of a `304` over those of its copy, so a
+policy added on the way would replace the one that names the nonce of the copy and
+block its script. When the application answers for these pages without a policy, the
+Caddy edge in this repository adds its default policy, except to a `304`, so the
+browser keeps the policy its copy came with. An error the edge raises itself, such as
+a `502` when the application does not answer or a `413` for a request body that is too
+large, carries neither this policy nor the other headers of the generated rules. In a
+deployment without this edge the browser keeps the policy of its copy only while no
+other proxy adds a policy to a `304`.
+
+The "Buy now" form targets the page itself, and the server builds the address of
+the redirect to the Checkout origin from the product and the workspace's own
+origins, never from an address in the request. The storefront responses never set a cookie, also when the
+request carries a session cookie, and their content does not depend on it.
+Workspace-controlled text
+is HTML-escaped, product titles and page tags included. The exceptions are the
+description on the sales-link page, which is the sanitised Markdown the checkout
+page shows, and the description and safety warnings on the product page, which
+pass the server's HTML sanitizer.
+Each output format has one escaping function: `escapeHtml` in
+`apps/server/src/storefront-markup.ts` for markup, and `escapeXmlText` for the
+sitemap and `serializeJsonForScript` for the structured data block, both in
+`core/domain/markup-escape.ts`. The last one writes `<`, `>` and `&` as JSON
+escapes, so a value cannot close the script element; the block has the type
+`application/ld+json`, which browsers do not execute, and carries the request
+nonce. Slugs are percent-encoded in addresses. Logo, favicon, cover and product
+gallery addresses, also as preview images, are kept only
 when they are paths on the request host:
 the host name must match without regard to letter case and the port must be the
 same, where a missing port counts as 443 for the request host and an `https:`
@@ -895,12 +1001,21 @@ a product in the public offer of the request host's workspace and that workspace
 own logo and favicon, within the 5 MB image limit. It serves raster types
 recognised from the file's bytes, never SVG, with `X-Content-Type-Options: nosniff`
 and the policy `default-src 'none'; frame-ancestors 'none'; sandbox`, so an image
-opened directly cannot run anything. A storage failure answers without the storage
-address or key. The catalogue and the product page render only fields that
-the public offer route answers for the same workspace; product descriptions and
-safety warnings pass the server's HTML sanitizer, which keeps no script, style,
-event handler or image;
-legal, support and social links are kept only with an `http:` or `https:`
+opened directly cannot run anything; a `304` keeps that policy. An image request
+reads at most one product, scoped to the workspace, and at most one file. The
+`storefront-image:ip` bucket allows 600 of them per five minutes and client address
+in production, the window of the checkout status read. It is spent after the
+workspace, its stored redirects and the surface that owns the path are known, only
+for a path that names an image the built-in storefront answers on that host, and
+answers `429` with `Retry-After` before a product or a file is read. A redirect and
+the not-found page of any other path under `/shop/images/` spend nothing and stay
+the same once the limit is reached. A storage failure answers without the storage
+address or key. The catalogue, the product page, the sales-link page and the
+sitemap use only fields that the public offer and public sales-link routes answer
+for the same workspace; product descriptions and safety warnings pass the
+server's HTML sanitizer, which keeps no script, style, event handler or image;
+legal, support and social links and the safety instructions link on the product
+page are kept only with an `http:` or `https:`
 scheme and are rendered as plain links; and the accent colours in
 `/brand.css` pass the same `#rrggbb` validation as the settings, falling back
 to the default accent otherwise. The checkout document policies above are
@@ -1205,14 +1320,17 @@ affected members by member id, never by address; the labels shown in the log
 are read from the members at display time. Like every other team activity
 entry, it also records the account id and e-mail address of the acting staff
 member; both stay in the entry after that person's data is erased (see
-[Member erasure](member-erasure.md)). After the commit a notice is queued for the old and for the new
-address through the transactional outbox: the old address sees the new one
-only masked, the new address sees no old one, and neither notice carries a
-link. Unlike the self-service flow, the notices are not part of the commit:
-queueing or delivery of either notice can fail, and a failed notice neither
-undoes the change nor stops the other notice, so the old address may not be
-told. The activity entry still records the actor, the time, the action and the
-member ids.
+[Member erasure](member-erasure.md)). The same transaction queues a notice
+to the old and to the new address in the transactional outbox: the old address
+sees the new one only masked, the new address sees no old one, and neither
+notice carries a link. As in the self-service flow, if either notice cannot be
+queued, the whole transaction rolls back: the membership, the grants and the
+activity log stay as they were, no notice is queued, and staff can repeat the
+action. A stored change always has both notices queued. Delivery starts only
+after the commit and can still fail: the outbox retries a failed send a limited
+number of times and then gives up, which does not undo the change, so the old
+address may not be told. The activity entry still records the actor, the time,
+the action and the member ids.
 
 ## Staff refunds
 
@@ -1538,7 +1656,8 @@ secrets, sender fields, verified custom domain ownership and sibling domain
 non-overlap, and refuses switching in either direction with
 `email_delivery_in_progress` while a marketing campaign is `running` or any
 marketing outbox row is `pending`, `dispatching` or `retry` (serialized against
-campaign start and outbox enqueue on the workspace row lock). Switching resets
+campaign start, outbox enqueue and the operator retry of uncertain messages on
+the workspace row lock). Switching resets
 account-bound SES state (identity verification, configuration set, SNS topic and
 subscription, webhook verification, quota, sandbox flag, tracking and
 broadcasts) atomically and writes `config_source.changed` audit events to both

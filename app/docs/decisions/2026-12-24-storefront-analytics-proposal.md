@@ -40,8 +40,7 @@ deployed storefront could measure that in its own way; the built-in one cannot.
 
 ### Storefront pages
 
-The server renders the storefront shell, but no products yet. The statements
-marked "planned" come from the PRD, not from running code.
+The server renders the catalogue, the product page, the cart and the sales-link page.
 
 - **Documents.** `/shop`, `/p`, `/cart` and `/brand.css` are storefront paths
   (`core/domain/surface-path.ts`). While `BUILTIN_STOREFRONT` is `disabled`, the
@@ -49,26 +48,37 @@ marked "planned" come from the PRD, not from running code.
   `external`, they answer `404` with `Cache-Control: no-store`
   (`core/server/usecases/surface-document.ts`,
   `apps/server/src/surface-document-guard.ts`). With the variable `enabled` and
-  the setting `builtin`, a Storefront host gets the shell with an empty
-  catalogue, the storefront not-found page, which `/p/*` and `/cart` answer too,
-  and `/brand.css` (`apps/server/src/storefront-pages.ts`, asserted in
-  `apps/server/src/app.test.ts`). These pages carry no script. Planned: the
-  products in the catalogue, the product page, the cart and a sales-link page
-  rendered by the server (FR-24), readable without scripts, with one small
-  first-party script for the cart, variant choice and live stock (FR-26).
+  the setting `builtin`, a Storefront host answers with the catalogue of the
+  workspace's products, a page per product at `/p/<slug>`, the cart, the storefront
+  not-found page for any other address below `/p`, and `/brand.css`. A Storefront
+  host without Checkout also answers `/offer/<slug>` with the sales-link page
+  (`apps/server/src/storefront-documents.ts` answers the request,
+  `apps/server/src/storefront-pages.ts` renders the page).
+- **Scripts.** The catalogue, the sales-link page and the not-found page carry none.
+  The product page carries one inline first-party script for variant choice, live
+  stock and "Add to cart"; the cart page carries one for the cart and its live stock
+  (`apps/server/src/storefront-product-script.ts`,
+  `apps/server/src/storefront-live-stock-script.ts` and
+  `apps/server/src/storefront-cart-script.ts`). The catalogue and the product page
+  can be read, and a product bought, without scripts; the cart needs them (FR-26).
+  Beside its script, the product page carries a structured data block that browsers do
+  not execute.
+  The scripts send requests only to the page's own origin: the public offer, the
+  product page and the cart.
 - **Content security policy.** Storefront documents carry their own policy: the
   page's own origin, a per-response nonce for scripts and styles, and no
   third-party source (`storefrontDocumentPolicy` in `apps/server/src/app.ts`;
   FR-23, D9). A request from the page to its own origin fits that policy; a
   vendor script does not.
-- **Caching.** The pages answer with `Cache-Control: no-store`; only `/brand.css`
-  may be cached, for 30 seconds (`apps/server/src/storefront-pages.ts`). Planned
-  for the pages: a 30-second shared cache and an entity tag from the workspace's
-  `contentVersion` (US-016). Public API responses already send
-  `Vary: Host` plus the tenant header (`publicHeaders` in
-  `apps/server/src/public-app.ts`). A page in a shared cache is the same for
-  every visitor, so the server cannot decide anything per visitor in it,
-  including consent.
+- **Caching.** The browser may keep its own copy of the catalogue and the product page
+  for 30 seconds; a shared cache must not store them, because every answer carries its
+  own nonce. Both carry an entity tag that covers the workspace's `contentVersion`
+  and the rendered page (US-016); `/brand.css` may be cached for 30 seconds. The
+  cart, the sales-link page, the not-found page, the redirects and the answer to a
+  submitted form are `no-store` (`apps/server/src/storefront-documents.ts`). Public
+  API responses send `Vary: Host` plus the tenant header (`publicHeaders` in
+  `apps/server/src/public-app.ts`). Apart from the nonce, the server renders the same
+  page for every visitor and decides nothing per visitor in it, including consent.
 - **Sessions.** On a workspace's platform subdomain the session cookie is set for
   the base domain; on a verified custom domain it is bound to that host
   (`adapters/auth/create-auth.ts`). A host that serves only Storefront or
@@ -96,9 +106,12 @@ marked "planned" come from the PRD, not from running code.
   from its own address and stores them with the order; Studio shows, filters and
   exports them (`core/domain/attribution.ts`,
   [Order campaign attribution](../payments.md#order-campaign-attribution)). The
-  PRD's handoff from the shop to checkout names the variant, lines and `return`
-  address, not these parameters (US-014, US-015). Built to the letter, a visitor
-  who lands on a product page from a campaign produces an order without a source.
+  handoff from a product page or the cart to checkout names the variant, lines and
+  `return` address, not these parameters (US-014, US-015;
+  `core/domain/storefront-product.ts`, `core/domain/storefront-cart.ts`). A visitor who lands on a product page from a
+  campaign therefore produces an order without a source. The "Buy" link of the
+  sales-link page keeps the query of the page, these parameters included
+  (`core/domain/storefront-sales-link.ts`).
 - **First-party counts.** Tenant redirects already have an aggregate hit counter
   without visitor data. A per-minute limit makes it a lower bound during a flood
   (`apps/server/src/tenant-redirects.ts`,
@@ -127,7 +140,7 @@ server adds one to a counter for that workspace, product and day.
 | --- | --- |
 | Code | A counter table, a public recording route with its own rate limit, a call in the storefront script, a read route, a Studio view and a CLI command |
 | Content security policy | No change: the request goes to the page's own origin |
-| Caching | No change: the page stays the same for everyone, and views of a cached page still count |
+| Caching | No change: the page stays the same for everyone apart from the nonce, and views of the copy a browser keeps still count |
 | Consent and privacy | Stores workspace, product, day and a number. No cookie or browser storage, and no IP address, user agent, referrer or visitor identifier in the counter. The request itself still reaches the server, and a per-address limit would use the address briefly, as other public limits do |
 | Workspace owner sees | Views per product and day in Studio, next to paid orders |
 | Work | 3 tasks: storage and recording; storefront call; Studio, CLI and docs |
@@ -141,8 +154,9 @@ blocker are missing, automated browsers may be included, and anyone can send
 false views up to the limit. It must not be used for billing or payouts.
 
 **Variant not recommended.** Counting while the server renders the page needs no
-script, but misses every view answered from a cache and counts crawlers. Making
-the page uncacheable to fix that would give up the cache planned in US-016.
+script, but misses every view answered from the browser's own copy and counts crawlers.
+Making the page uncacheable to fix that would give up that copy and rule out the shared
+cache US-016 asks for.
 
 ## Option C: the workspace's own analytics tag under consent
 
@@ -154,7 +168,7 @@ workspace-authored scripts stay excluded.
 | --- | --- |
 | Code | A loader for storefront pages, product-view events, changed wording in the analytics settings, browser tests |
 | Content security policy | `script-src` gains the two vendor sources, and `connect-src` and `img-src` must allow the vendors' endpoints. This could apply only where a workspace has configured analytics |
-| Caching | The page can stay cacheable only if the browser evaluates consent and the page is identical for every visitor. Vendor downloads come on top of the 100 kB page target in the PRD |
+| Caching | A copy shared between visitors stays possible only if the browser evaluates consent and the page is identical for every visitor. Vendor downloads come on top of the 100 kB page target in the PRD |
 | Consent and privacy | The vendors receive data about people who only browse, and their libraries can set cookies. The consent cookie must be readable on the shop's host, so the workspace needs a consent banner there; the platform does not provide one |
 | Workspace owner sees | Product views in their own vendor accounts; nothing new in Studio |
 | Work | 3–4 tasks (policy, loader and events, settings and docs, browser tests) and an independent security review |

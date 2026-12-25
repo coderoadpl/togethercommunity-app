@@ -136,7 +136,9 @@ landed is observe-only, and the monitor arms itself on its next green run.
   remaining total connections, idle connections and callers waiting for a client.
 
 A failed verified-domain lookup during sign-in or the request origin check
-ends that request in `500` with the error code `internal`. On a custom domain
+ends that request in `500` with the error code `internal`; a lock error on a
+request that is safe to repeat ends in a retryable `503` instead
+([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)). On a custom domain
 every `/api/auth/*` request fails at the host class guard, before the sign-in
 adapter runs. On the platform host and workspace subdomains the sign-in handler
 fails while it computes its trusted origins, and a signed-in request fails at

@@ -1,6 +1,6 @@
 import type { AppError, Member, ProductGrant, Result } from '#core/domain/index.js';
 
-import type { AuthPort, MemberRepository, ProductGrantRepository, TenantAuditEventRepository } from './ports.js';
+import type { AuthPort, EmailOutboxRepository, MemberRepository, ProductGrantRepository, TenantAuditEventRepository } from './ports.js';
 
 export type TransferableGrant = ProductGrant & { transferredFromMemberId: string | null };
 
@@ -30,6 +30,7 @@ export type MemberEmailReassignmentRepositories = {
   grants: ProductGrantRepository;
   store: MemberEmailReassignmentStore;
   auditEvents: Pick<TenantAuditEventRepository, 'record'>;
+  emailOutbox: Pick<EmailOutboxRepository, 'enqueue'>;
 };
 
 export interface MemberEmailReassignmentTransaction {

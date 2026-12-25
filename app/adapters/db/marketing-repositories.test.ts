@@ -1,20 +1,37 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { emailEventSchema, type Campaign, type CampaignSend, type ConsentDefinition, type ConsentDefinitionVersion, type EmailLayout, type MarketingConsent, type Suppression, type TenantDocument, type TenantDocumentVersion } from '#core/domain/index.js';
-import { consentEvidenceRetentionCutoff } from '#core/server/index.js';
+import {
+  confirmMarketingConsent,
+  consentEvidenceRetentionCutoff,
+  createMarketingSignupForm,
+  getPublicOffer,
+  publishTenantDocument,
+  recordCheckoutMarketingConsents,
+  recordMarketingConsent,
+  saveTenantDocumentDraft,
+  submitMarketingSignupForm,
+  updateMarketingConsentDefinition,
+  withdrawMarketingConsent,
+} from '#core/server/index.js';
 
+import { createContentHash } from '../crypto/content-hash.js';
+import { createEmailHmac } from '../crypto/email-hmac.js';
 import type { Db } from './client.js';
 import { createEmailEventRepository } from './email-events.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import {
   createAutomationIdempotencyRepository,
   createCampaignRepository,
   createCampaignSendRepository,
+  createConsentConfirmationTokenRepository,
   createConsentDefinitionRepository,
   createEmailLayoutRepository,
   createMarketingJobRepository,
@@ -24,7 +41,18 @@ import {
   createSuppressionRepository,
   createTenantDocumentRepository,
 } from './marketing-repositories.js';
-import { campaignSends, consents, emailEvents, emailOutbox, marketingConsents, marketingOutbox, members, schedulerRuns, schedulerRunTenants, tenantSesSettings, tenants } from './schema.js';
+import { deliveryCtx } from './marketing-delivery-test-fixture.js';
+import { createMarketingContactRepository, createMarketingListRepository } from './marketing-contact-repositories.js';
+import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
+import {
+  createCourseLessonRepository,
+  createCourseRepository,
+  createMemberRepository,
+  createProductPriceRepository,
+  createProductRepository,
+  createTenantRepository,
+} from './repositories.js';
+import { campaignSends, consentConfirmationTokens, consents, emailEvents, emailOutbox, marketingConsents, marketingOutbox, members, products, schedulerRuns, schedulerRunTenants, tenantDocumentVersions, tenantSesSettings, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -33,6 +61,7 @@ const STALE_CONSENT_AT = '1992-07-21T10:00:00.000Z';
 let db: Db;
 let testUrl: string;
 let closeTestDatabase: () => Promise<void>;
+const { takeAfterHolderCommits, untilBlockedBy } = createLockWaitWatch(beforeEach);
 
 afterAll(async () => {
   await closeTestDatabase();
@@ -69,6 +98,26 @@ const campaign = (tenantId: string): Campaign => ({
   cursorMemberId: null, toSend: 0, sent: 0, failed: 0, lockedUntil: null, lockedBy: null,
   errorCount: 0, pausedReason: null, audienceNameSnapshot: null, consentLabelSnapshot: null,
   startedAt: NOW, finishedAt: null, createdAt: NOW,
+});
+
+const withObserver = async (operation: (observer: pg.Client) => Promise<void>) => {
+  const observer = new pg.Client({ connectionString: testUrl });
+  await observer.connect();
+  try {
+    await operation(observer);
+  } finally {
+    await observer.end();
+  }
+};
+
+const whileUncommitted = async <Outcome>(
+  change: (tx: Db) => Promise<unknown>,
+  overlap: (blockerPid: number) => Promise<Outcome>,
+): Promise<Outcome> => db.transaction(async (tx) => {
+  await change(tx);
+  const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
+  if (backend === undefined) throw new Error('The session has no backend id');
+  return overlap(backend.pid);
 });
 
 describe('marketing database repositories', () => {
@@ -508,6 +557,372 @@ describe('marketing database repositories', () => {
     await expect(db.select({ consentRowId: campaignSends.consentRowId }).from(campaignSends)
       .where(eq(campaignSends.id, 'send-retention-pending')))
       .resolves.toEqual([{ consentRowId: null }]);
+  });
+
+  describe('unconfirmed consent posted with a caller-supplied collection time', () => {
+    const tenantId = 'pending-period';
+    const definitionId = `definition-${tenantId}`;
+    const otherTenantId = 'pending-period-other';
+    const erasedMemberId = 'pending-period-erased';
+    const otherDefinitionId = `definition-${otherTenantId}`;
+    const confirmationBaseUrl = 'https://example.test/confirm';
+    const collectedAt = STALE_CONSENT_AT;
+    const storedAt = '1998-07-22T00:00:00.000Z';
+    let issuedIds = 0;
+    const ids = { nextId: () => `pending-period-${String(++issuedIds)}` };
+    const directoryDeps = {
+      clock: { nowIso: () => storedAt }, ids,
+      hmac: createEmailHmac(Buffer.alloc(32, 1).toString('base64')), contentHash: createContentHash(),
+    };
+    const depsAt = (now: string, token: string) => ({
+      definitions: createConsentDefinitionRepository(db), consents: createMarketingConsentRepository(db),
+      confirmations: createConsentConfirmationTokenRepository(db), members: createMemberRepository(db),
+      tenants: createTenantRepository(db), outbox: createEmailOutboxRepository(db),
+      forms: createMarketingSignupFormRepository(db, directoryDeps), contacts: createMarketingContactRepository(db, directoryDeps),
+      lists: createMarketingListRepository(db, directoryDeps),
+      ids, tokens: { nextToken: () => token }, clock: { nowIso: () => now },
+    });
+    const postConsent = async (email: string, evidenceTime: string, token: string) => recordMarketingConsent(deliveryCtx(tenantId), {
+      email, memberId: null, definitionId, evidence: { collectedAt: evidenceTime, proofRef: 'form-1' }, source: 'api', confirmationBaseUrl,
+    }, depsAt(storedAt, token));
+    const storedConsent = async (email: string) => createMarketingConsentRepository(db).listByEmail(tenantId, email, definitionId);
+    const purge = (olderThan: string) => createMarketingConsentRepository(db).purgeStalePending(tenantId, olderThan, [definitionId], NOW);
+    const pendingConsent = (id: string): MarketingConsent => ({
+      id, tenantId, memberId: null, email: `${id}@example.test`, definitionId, definitionVersion: 1,
+      wordingSnapshot: 'Newsletter', documentRefSnapshot: { mode: 'url', url: 'https://example.test/legal' },
+      status: 'granted', previousId: null, source: 'api', evidence: { collectedAt }, occurredAt: collectedAt,
+    });
+
+    const confirmationLink = (id: string, createdAt: string) => ({
+      id, tenantId, token: `${id}_0123456789abcdef0123456789`, marketingConsentRowId: id,
+      createdAt, expiresAt: '1998-07-23T00:00:00.000Z', usedAt: null,
+    });
+    const purgeWaitingFor = (hold: (tx: Db) => Promise<unknown>, sessionDefault: (typeof SESSION_DEFAULTS)[number] = 'read committed') =>
+      takeAfterHolderCommits({
+        databaseUrl: testUrl, sessionDefault, hold,
+        take: (taker) => createMarketingConsentRepository(taker).purgeStalePending(tenantId, storedAt, [definitionId], NOW),
+      });
+    const purgeAfterCommitOf = (heldTable: typeof marketingConsents | typeof consentConfirmationTokens, change: (tx: Db) => Promise<unknown>) =>
+      purgeWaitingFor(async (tx) => {
+        await tx.execute(sql`lock table ${heldTable} in access exclusive mode`);
+        await change(tx);
+      });
+
+    beforeAll(async () => {
+      for (const id of [tenantId, otherTenantId]) {
+        await db.insert(tenants).values({ id, slug: id, name: 'Pending period', createdAt: NOW });
+        await createConsentDefinitionRepository(db).create(id, definition(id), version(id));
+      }
+      await createCampaignRepository(db).create(tenantId, campaign(tenantId));
+      await db.insert(members).values({
+        id: erasedMemberId, tenantId, userId: erasedMemberId, email: `${erasedMemberId}@example.test`, createdAt: NOW, deletedAt: NOW,
+      });
+    });
+
+    it('keeps an old collection time as evidence and its confirmation link working through the clean-up', async () => {
+      const email = 'imported@example.test';
+      const token = 'pending_period_link_0123456789abcdef';
+      expect(await postConsent(email, collectedAt, token)).toMatchObject({ ok: true, value: { state: 'pending_confirmation' } });
+
+      expect(await purge(storedAt)).toBe(0);
+
+      expect(await storedConsent(email)).toMatchObject([
+        { status: 'granted', evidence: { collectedAt, proofRef: 'form-1' }, occurredAt: collectedAt },
+      ]);
+      const confirmedAt = '1998-07-22T23:59:59.000Z';
+      expect(await confirmMarketingConsent(deliveryCtx(tenantId), { token, evidence: { collectedAt: confirmedAt } }, depsAt(confirmedAt, token)))
+        .toMatchObject({ ok: true });
+      expect((await storedConsent(email)).map(({ status }) => status)).toEqual(['granted', 'confirmed']);
+    });
+
+    it('purges it with its link once the server stored it before the cutoff', async () => {
+      const email = 'unconfirmed@example.test';
+      const token = 'pending_period_stale_0123456789abcdef';
+      expect(await postConsent(email, collectedAt, token)).toMatchObject({ ok: true });
+
+      expect(await purge('1998-07-22T00:00:00.001Z')).toBe(1);
+
+      expect(await storedConsent(email)).toEqual([]);
+      expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, token)).toBeNull();
+    });
+
+    it.each([
+      {
+        reference: 'fresh link',
+        refer: (consentId: string) => createConsentConfirmationTokenRepository(db).create(otherTenantId, {
+          ...confirmationLink('other-fresh-link', storedAt), tenantId: otherTenantId, marketingConsentRowId: consentId,
+        }),
+      },
+      {
+        reference: 'newer consent',
+        refer: (consentId: string) => createMarketingConsentRepository(db).record(otherTenantId, {
+          ...pendingConsent('other-newer-consent'), tenantId: otherTenantId, definitionId: otherDefinitionId, previousId: consentId, occurredAt: storedAt,
+        }),
+      },
+    ])('purges it although a $reference of another workspace refers to it', async ({ reference, refer }) => {
+      const stale = pendingConsent(`referred-by-${reference.replace(' ', '-')}`);
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+      await refer(stale.id);
+
+      expect(await purge(storedAt)).toBe(1);
+
+      expect(await storedConsent(stale.email)).toEqual([]);
+    });
+
+    it('leaves the old pending consents and links of another workspace untouched', async () => {
+      const own = pendingConsent('own-stale');
+      const other = { ...pendingConsent('other-stale'), tenantId: otherTenantId, definitionId: otherDefinitionId };
+      const otherLink = { ...confirmationLink(other.id, collectedAt), tenantId: otherTenantId };
+      const repository = createMarketingConsentRepository(db);
+      await repository.record(tenantId, own, confirmationLink(own.id, collectedAt));
+      await repository.record(otherTenantId, other, otherLink);
+
+      expect(await repository.purgeStalePending(tenantId, storedAt, [definitionId, otherDefinitionId], NOW)).toBe(1);
+
+      expect(await storedConsent(own.email)).toEqual([]);
+      expect(await repository.listByEmail(otherTenantId, other.email, otherDefinitionId)).toMatchObject([{ id: other.id }]);
+      expect(await createConsentConfirmationTokenRepository(db).findByToken(otherTenantId, otherLink.token)).toMatchObject({ marketingConsentRowId: other.id });
+    });
+
+    it('does not wait for a link another workspace is storing for its own old consent', async () => {
+      const own = pendingConsent('own-while-other-links');
+      const other = { ...pendingConsent('other-being-linked'), tenantId: otherTenantId, definitionId: otherDefinitionId };
+      const repository = createMarketingConsentRepository(db);
+      await repository.record(tenantId, own, confirmationLink(own.id, collectedAt));
+      await repository.record(otherTenantId, other);
+
+      await withObserver(async (observer) => {
+        const firstOutcome = await whileUncommitted(
+          (tx) => createConsentConfirmationTokenRepository(tx).create(otherTenantId, { ...confirmationLink(other.id, storedAt), tenantId: otherTenantId }),
+          (linkingPid) => Promise.race([
+            repository.purgeStalePending(tenantId, storedAt, [definitionId, otherDefinitionId], NOW),
+            untilBlockedBy(observer, linkingPid).then(() => 'waited for the other workspace'),
+          ]),
+        );
+        expect(firstOutcome).toBe(1);
+      });
+
+      expect(await storedConsent(own.email)).toEqual([]);
+    });
+
+    it('does not delete a locked consent that belongs to another workspace by the time of the delete', async () => {
+      const moved = pendingConsent('moved-before-delete');
+      const undoMove = new Error('Undo the move');
+
+      await expect(db.transaction(async (tx) => {
+        const repository = createMarketingConsentRepository(tx);
+        await repository.record(tenantId, moved, confirmationLink(moved.id, collectedAt));
+        await tx.execute(sql`create function move_locked_consent() returns trigger language plpgsql as $$
+          begin update marketing_consents set tenant_id = 'pending-period-other' where id = 'moved-before-delete'; return null; end $$`);
+        await tx.execute(sql`create trigger move_locked_consent after update on ${campaignSends} for each statement execute function move_locked_consent()`);
+
+        expect(await repository.purgeStalePending(tenantId, storedAt, [definitionId], NOW)).toBe(0);
+
+        expect(await repository.listByEmail(otherTenantId, moved.email, definitionId)).toMatchObject([{ id: moved.id }]);
+        throw undoMove;
+      })).rejects.toBe(undoMove);
+    });
+
+    it.each(['api', 'checkout'] as const)('keeps a consent from the %s path when the clean-up runs before its link is stored', async (path) => {
+      const email = `overlap-${path}@example.test`;
+      const token = `pending_period_overlap_${path}_0123456789abcdef`;
+      const releaseLink = new Error('Release the link');
+      const store = {
+        api: () => postConsent(email, collectedAt, token),
+        checkout: () => recordCheckoutMarketingConsents(deliveryCtx(tenantId), {
+          email, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId],
+          evidence: { collectedAt, proofRef: 'order-1' }, confirmationBaseUrl,
+        }, depsAt(storedAt, token)),
+      }[path];
+      const overlap: { purged?: number; storing?: Promise<unknown> } = {};
+
+      await withObserver(async (observer) => {
+        await expect(whileUncommitted(async (tx) => {
+          const holderId = `holder-${path}`;
+          await createMarketingConsentRepository(tx).record(tenantId, {
+            ...pendingConsent(holderId), occurredAt: storedAt,
+          });
+          await createConsentConfirmationTokenRepository(tx).create(tenantId, {
+            id: holderId, tenantId, token, marketingConsentRowId: holderId, createdAt: storedAt, expiresAt: storedAt, usedAt: null,
+          });
+        }, async (holderPid) => {
+          overlap.storing = Promise.allSettled([store()]);
+          await untilBlockedBy(observer, holderPid);
+          overlap.purged = await purge(storedAt);
+          throw releaseLink;
+        })).rejects.toBe(releaseLink);
+      });
+
+      expect({ purged: overlap.purged, stored: await overlap.storing })
+        .toMatchObject({ purged: 0, stored: [{ status: 'fulfilled', value: { ok: true } }] });
+      expect(await confirmMarketingConsent(deliveryCtx(tenantId), { token, evidence: { collectedAt: storedAt } }, depsAt(storedAt, token)))
+        .toMatchObject({ ok: true });
+    });
+
+    it.each([
+      { read: 'consents', heldTable: marketingConsents },
+      { read: 'links', heldTable: consentConfirmationTokens },
+    ])('keeps a sign-up committed while the clean-up waits to read the $read', async ({ read, heldTable }) => {
+      const stale = pendingConsent(`before-${read}-read`);
+      const signUp = pendingConsent(`during-${read}-read`);
+      const link = confirmationLink(signUp.id, storedAt);
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+
+      expect(await purgeAfterCommitOf(heldTable, (tx) => createMarketingConsentRepository(tx).record(tenantId, signUp, link))).toBe(1);
+
+      expect(await storedConsent(stale.email)).toEqual([]);
+      expect(await storedConsent(signUp.email)).toMatchObject([{ id: signUp.id }]);
+      expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, link.token)).toMatchObject({ marketingConsentRowId: signUp.id });
+    });
+
+    it('keeps an old consent withdrawn after the clean-up looked for newer rows', async () => {
+      const old = pendingConsent('withdrawn-meanwhile');
+      await createMarketingConsentRepository(db).record(tenantId, old, confirmationLink(old.id, collectedAt));
+
+      expect(await purgeAfterCommitOf(consentConfirmationTokens, async (tx) => {
+        expect(await withdrawMarketingConsent(deliveryCtx(tenantId), { email: old.email, definitionId, evidence: { collectedAt: storedAt } }, {
+          consents: createMarketingConsentRepository(tx), ids, clock: { nowIso: () => storedAt },
+        })).toMatchObject({ ok: true, value: { consent: { previousId: old.id } } });
+      })).toBe(0);
+
+      expect((await storedConsent(old.email)).map(({ status }) => status)).toEqual(['granted', 'withdrawn']);
+    });
+
+    describe.each(SESSION_DEFAULTS)('with %s as the session default', (sessionDefault) => {
+      const letReadsPassButNotRowLocks = (tx: Db) => tx.execute(sql`lock table ${marketingConsents} in exclusive mode`);
+
+      it.each([
+        { link: 'again, before the locking starts', slug: 'reissued-before-lock', earlierLink: true, gate: letReadsPassButNotRowLocks },
+        { link: 'again, holding only its key lock', slug: 'reissued-key-lock', earlierLink: true, gate: null },
+        { link: 'first, in its own transaction', slug: 'first-on-its-own', earlierLink: false, gate: null },
+      ])('keeps an old consent when a link is committed meanwhile: $link', async ({ slug, earlierLink, gate }) => {
+        const id = `${slug}-${sessionDefault.replace(' ', '-')}`;
+        const kept = { ...pendingConsent(id), memberId: erasedMemberId };
+        const stale = pendingConsent(`${id}-stale`);
+        const link = { ...confirmationLink(`${id}-fresh`, storedAt), marketingConsentRowId: id };
+        const sendId = `send-${id}`;
+        await createMarketingConsentRepository(db).record(tenantId, kept, earlierLink ? confirmationLink(id, collectedAt) : undefined);
+        await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+        await db.insert(campaignSends).values({
+          id: sendId, tenantId, campaignId: `campaign-${tenantId}`, source: 'broadcast', email: kept.email, subject: 'Subject',
+          consentRowId: id, status: 'skipped', skipReason: 'pending_confirmation', createdAt: NOW,
+        });
+
+        expect(await purgeWaitingFor(async (tx) => {
+          await gate?.(tx);
+          await createConsentConfirmationTokenRepository(tx).create(tenantId, link);
+        }, sessionDefault)).toBe(1);
+
+        expect(await storedConsent(stale.email)).toEqual([]);
+        expect(await storedConsent(kept.email)).toMatchObject([{ id }]);
+        expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, link.token)).toMatchObject({ marketingConsentRowId: id });
+        expect(await db.select({ email: campaignSends.email, redactedAt: campaignSends.redactedAt }).from(campaignSends).where(eq(campaignSends.id, sendId)))
+          .toEqual([{ email: kept.email, redactedAt: null }]);
+      });
+    });
+
+    it('purges an old consent although another workspace links to it while the clean-up waits for its lock', async () => {
+      const stale = pendingConsent('linked-by-other-meanwhile');
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+
+      expect(await purgeWaitingFor((tx) => createConsentConfirmationTokenRepository(tx).create(otherTenantId, {
+        ...confirmationLink('other-link-meanwhile', storedAt), tenantId: otherTenantId, marketingConsentRowId: stale.id,
+      }))).toBe(1);
+
+      expect(await storedConsent(stale.email)).toEqual([]);
+    });
+
+    it('refuses a link for a consent the clean-up has already locked', async () => {
+      const stale = pendingConsent('linked-too-late');
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+      const overlap: { purging?: Promise<number>; linking?: Promise<unknown> } = {};
+
+      await withObserver((observer) => whileUncommitted(
+        (tx) => tx.execute(sql`lock table ${campaignSends} in access exclusive mode`),
+        async (holderPid) => {
+          overlap.purging = purge(storedAt);
+          const [purgePid] = await untilBlockedBy(observer, holderPid);
+          if (purgePid === undefined) throw new Error('The clean-up did not wait');
+          overlap.linking = Promise.allSettled([createConsentConfirmationTokenRepository(db).create(tenantId, {
+            ...confirmationLink('too-late-link', storedAt), marketingConsentRowId: stale.id,
+          })]);
+          await untilBlockedBy(observer, purgePid);
+        },
+      ));
+
+      expect(await overlap.purging).toBe(1);
+      expect(await overlap.linking).toMatchObject([{ status: 'rejected', reason: { cause: { code: '23503' } } }]);
+      expect(await storedConsent(stale.email)).toEqual([]);
+    });
+
+    it('stores a link that waited for the lock of a consent the clean-up then keeps', async () => {
+      const kept = pendingConsent('linked-while-locked');
+      const stale = pendingConsent('purged-beside-linked');
+      const repository = createMarketingConsentRepository(db);
+      const links = createConsentConfirmationTokenRepository(db);
+      const laterLink = { ...confirmationLink('link-after-lock', storedAt), marketingConsentRowId: kept.id };
+      await repository.record(tenantId, kept, confirmationLink(kept.id, collectedAt));
+      await repository.record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+      const overlap: { purging?: Promise<number>; linking?: Promise<unknown> } = {};
+
+      await withObserver((observer) => whileUncommitted(
+        (tx) => tx.execute(sql`lock table ${campaignSends} in access exclusive mode`),
+        async (holderPid) => {
+          overlap.purging = purgeWaitingFor((tx) => createConsentConfirmationTokenRepository(tx).create(tenantId, {
+            ...confirmationLink('link-before-lock', storedAt), marketingConsentRowId: kept.id,
+          }));
+          const [purgePid] = await untilBlockedBy(observer, holderPid);
+          if (purgePid === undefined) throw new Error('The clean-up did not wait');
+          overlap.linking = Promise.allSettled([links.create(tenantId, laterLink)]);
+          await untilBlockedBy(observer, purgePid);
+        },
+      ));
+
+      expect(await overlap.purging).toBe(1);
+      expect(await overlap.linking).toMatchObject([{ status: 'fulfilled' }]);
+      expect(await storedConsent(stale.email)).toEqual([]);
+      expect(await storedConsent(kept.email)).toMatchObject([{ id: kept.id }]);
+      expect(await links.findByToken(tenantId, laterLink.token)).toMatchObject({ marketingConsentRowId: kept.id });
+    });
+
+    it('reads the links once however many old consents wait for confirmation', async () => {
+      const waiting = Array.from({ length: 20 }, (_, index) => pendingConsent(`waiting-${String(index)}`));
+      await db.insert(marketingConsents).values(waiting);
+      await db.insert(consentConfirmationTokens).values(waiting.map(({ id }) => confirmationLink(id, storedAt)));
+      await db.execute(sql`analyze ${marketingConsents}, ${consentConfirmationTokens}`);
+
+      const scans = await db.transaction(async (tx) => {
+        const linkScans = async () => {
+          const [links] = await tx.select({ scans: sql<number>`(seq_scan + coalesce(idx_scan, 0))::int` }).from(sql`pg_stat_xact_user_tables`)
+            .where(sql`relname = 'consent_confirmation_tokens'`);
+          return links?.scans ?? 0;
+        };
+        await tx.execute(sql`set local enable_hashjoin = off`);
+        await tx.execute(sql`set local enable_mergejoin = off`);
+        await tx.execute(sql`set local enable_material = off`);
+        const before = await linkScans();
+        expect(await createMarketingConsentRepository(tx).purgeStalePending(tenantId, storedAt, [definitionId], NOW)).toBe(0);
+        return await linkScans() - before;
+      });
+
+      expect(scans).toBe(1);
+    });
+
+    it('stores neither the consent nor its link when the link is refused', async () => {
+      const token = 'pending_period_taken_0123456789abcdef';
+      expect(await postConsent('first@example.test', collectedAt, token)).toMatchObject({ ok: true });
+
+      await expect(postConsent('second@example.test', collectedAt, token)).rejects.toThrow();
+
+      expect(await storedConsent('second@example.test')).toEqual([]);
+    });
+
+    it('stores nothing for a future collection time', async () => {
+      const email = 'future@example.test';
+      expect(await postConsent(email, '1999-07-22T00:00:00.000Z', 'pending_period_future_0123456789abcdef'))
+        .toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await storedConsent(email)).toEqual([]);
+    });
   });
 
   it('claims idempotency keys by unique insert and returns original metadata on reuse', async () => {
@@ -1028,11 +1443,11 @@ describe('marketing database repositories', () => {
       version: { id: first.id, version: 1 },
     });
     expect(await repository.findPublishedVersionById('tenant-b', first.id)).toBeNull();
-    const second: TenantDocumentVersion = {
-      ...first, id: 'document-version-a-2', version: 2, content: '# Second', createdAt: '1998-07-22T01:00:00.000Z',
-    };
-    await repository.saveDraft('tenant-a', { ...document, status: 'published' }, second);
-    await repository.saveDraft('tenant-a', { ...document, status: 'published' }, { ...second, content: '# Revised second' });
+    const second = { id: 'document-version-a-2', content: '# Second', createdAt: '1998-07-22T01:00:00.000Z', createdBy: 'staff' };
+    const change = { title: 'Privacy', updatedAt: second.createdAt };
+    expect(await repository.saveDraft('tenant-b', document.id, change, second)).toBeNull();
+    await repository.saveDraft('tenant-a', document.id, change, second);
+    await repository.saveDraft('tenant-a', document.id, change, { ...second, content: '# Revised second' });
     expect((await repository.listVersions('tenant-a', document.id)).map(({ version, content, publishedAt }) => ({ version, content, publishedAt }))).toEqual([
       { version: 1, content: '# First', publishedAt: NOW },
       { version: 2, content: '# Revised second', publishedAt: null },
@@ -1111,5 +1526,298 @@ describe('marketing database repositories', () => {
         transport: 'tenant-ses',
       },
     }));
+  });
+});
+
+describe('hosted document drafts saved during another change of the same document', () => {
+  const TENANT = 'tenant-a';
+  const PUBLISHED_AT = '1998-07-22T02:00:00.000Z';
+  const SAVED_AT = '1998-07-22T03:00:00.000Z';
+  type DocumentRepository = ReturnType<typeof createTenantDocumentRepository>;
+
+  const createDraft = async (documentId: string) => {
+    await createTenantDocumentRepository(db).create(TENANT, {
+      id: documentId, tenantId: TENANT, slug: documentId, title: 'Terms', status: 'draft', createdAt: NOW, updatedAt: NOW,
+    }, {
+      id: `${documentId}-v1`, tenantId: TENANT, documentId, version: 1,
+      content: '# First', publishedAt: null, createdAt: NOW, createdBy: 'staff',
+    });
+  };
+
+  const save = (documents: DocumentRepository, documentId: string, content: string) => saveTenantDocumentDraft(
+    deliveryCtx(TENANT), { documentId, title: `Terms ${content}`, content },
+    { documents, ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => SAVED_AT } },
+  );
+  const publish = (documents: DocumentRepository, documentId: string) => publishTenantDocument(
+    deliveryCtx(TENANT), { documentId }, { documents, clock: { nowIso: () => PUBLISHED_AT } },
+  );
+
+  const saveWaitingFor = async (documentId: string, change: (documents: DocumentRepository) => Promise<unknown>) => {
+    let saving: Promise<PromiseSettledResult<Awaited<ReturnType<typeof save>>>[]> = Promise.resolve([]);
+    await withObserver(async (observer) => {
+      await whileUncommitted((tx) => change(createTenantDocumentRepository(tx)), async (blockerPid) => {
+        saving = Promise.allSettled([save(createTenantDocumentRepository(db), documentId, '# Next')]);
+        await untilBlockedBy(observer, blockerPid);
+      });
+    });
+    return saving;
+  };
+
+  const storedVersions = async (documentId: string) =>
+    (await createTenantDocumentRepository(db).listVersions(TENANT, documentId))
+      .map(({ version, content, publishedAt }) => ({ version, content, publishedAt }));
+
+  it('keeps the first publication that commits while the save waits', async () => {
+    const documentId = 'document-first-publication';
+    await createDraft(documentId);
+
+    const saved = await saveWaitingFor(documentId, (documents) => publish(documents, documentId));
+
+    expect(await createTenantDocumentRepository(db).findLatestPublished(TENANT, documentId)).toMatchObject({
+      document: { status: 'published', title: 'Terms # Next', updatedAt: SAVED_AT },
+      version: { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+    });
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Next', publishedAt: null },
+    ]);
+    expect(saved).toMatchObject([{ status: 'fulfilled', value: { ok: true, value: { document: { status: 'published' } } } }]);
+  });
+
+  it('numbers the draft after a version that was published while the save waited', async () => {
+    const documentId = 'document-next-publication';
+    await createDraft(documentId);
+    await publish(createTenantDocumentRepository(db), documentId);
+
+    const saved = await saveWaitingFor(documentId, async (documents) => {
+      await save(documents, documentId, '# Second');
+      await publish(documents, documentId);
+    });
+
+    expect(saved).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Second', publishedAt: PUBLISHED_AT },
+      { version: 3, content: '# Next', publishedAt: null },
+    ]);
+  });
+
+  it('completes a save that overlaps a publication waiting for the same version', async () => {
+    const documentId = 'document-lock-order';
+    await createDraft(documentId);
+    const documents = createTenantDocumentRepository(db);
+    let overlapping: Promise<PromiseSettledResult<{ ok: boolean }>[]> = Promise.resolve([]);
+
+    await withObserver(async (observer) => {
+      await whileUncommitted(
+        (tx) => tx.select().from(tenantDocumentVersions).where(eq(tenantDocumentVersions.documentId, documentId)).for('update'),
+        async (blockerPid) => {
+          const publishing = publish(documents, documentId);
+          const [publisherPid] = await untilBlockedBy(observer, blockerPid);
+          if (publisherPid === undefined) throw new Error('The publication did not wait');
+          overlapping = Promise.allSettled([publishing, save(documents, documentId, '# Next')]);
+          await untilBlockedBy(observer, publisherPid);
+        },
+      );
+    });
+
+    expect(await overlapping).toMatchObject([
+      { status: 'fulfilled', value: { ok: true } }, { status: 'fulfilled', value: { ok: true } },
+    ]);
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Next', publishedAt: null },
+    ]);
+  });
+});
+
+describe('consent definition updates during another update of the same definition', () => {
+  const TENANT = 'tenant-a';
+  const LEGAL_URL = 'https://example.test/legal';
+  const UPDATED_AT = '1998-07-22T04:00:00.000Z';
+  type Change = Omit<Parameters<typeof updateMarketingConsentDefinition>[1], 'definitionId'>;
+
+  const ids = { nextId: (): string => crypto.randomUUID() };
+  const clock = { nowIso: () => UPDATED_AT };
+  const tokens = { nextToken: () => crypto.randomUUID() };
+  const relabelled = (label: string): Change => ({
+    label, doubleOptIn: false, footerLabel: `${label} footer`, documentRef: { mode: 'url', url: LEGAL_URL }, status: 'active',
+  });
+
+  const createDefinition = async (definitionId: string) => {
+    await createConsentDefinitionRepository(db).create(
+      TENANT,
+      { ...definition(TENANT), id: definitionId, key: definitionId, doubleOptIn: false },
+      { ...version(TENANT), id: `${definitionId}-v1`, definitionId },
+    );
+  };
+
+  const update = (connection: Db, definitionId: string, change: Change, tenantId = TENANT, nextIds = ids) => updateMarketingConsentDefinition(
+    deliveryCtx(tenantId), { definitionId, ...change },
+    { definitions: createConsentDefinitionRepository(connection), ids: nextIds, clock },
+  );
+
+  const updateWaitingFor = async (definitionId: string, change: Change, earlier: (tx: Db) => Promise<unknown>) => {
+    let updating: Promise<PromiseSettledResult<Awaited<ReturnType<typeof update>>>[]> = Promise.resolve([]);
+    await withObserver(async (observer) => {
+      await whileUncommitted(earlier, async (blockerPid) => {
+        updating = Promise.allSettled([update(db, definitionId, change)]);
+        await untilBlockedBy(observer, blockerPid);
+      });
+    });
+    return updating;
+  };
+
+  const storedWordings = async (definitionId: string) =>
+    (await createConsentDefinitionRepository(db).listVersions(TENANT, definitionId)).map((row) => ({ version: row.version, label: row.label }));
+
+  const signupFormWording = async (definitionId: string) => {
+    const infrastructure = { clock, ids, hmac: createEmailHmac(Buffer.alloc(32, 1).toString('base64')), contentHash: createContentHash() };
+    const deps = {
+      ...infrastructure, tokens, dispatchEmail: () => undefined,
+      forms: createMarketingSignupFormRepository(db, infrastructure), transaction: createMarketingSignupTransaction(db, infrastructure),
+    };
+    const created = await createMarketingSignupForm(deliveryCtx(TENANT), {
+      slug: definitionId, name: 'Newsletter', consentDefinitionId: definitionId, status: 'active', successText: { en: 'Thank you', pl: 'Thank you' },
+    }, deps);
+    if (!created.ok) throw new Error(created.error.message);
+    const email = `signup-${definitionId}@example.test`;
+    const submitted = await submitMarketingSignupForm(TENANT, definitionId, { email, token: created.value.form.token }, {
+      ipHash: 'ip-hash', userAgent: 'Test client', language: 'en', confirmationBaseUrl: 'https://example.test/confirm',
+    }, deps);
+    if (!submitted.ok) throw new Error(submitted.error.message);
+    return { form: created.value.form.consentVersion.label, recorded: await recordedWording(definitionId, email) };
+  };
+
+  const recordedWording = async (definitionId: string, email: string) =>
+    (await createMarketingConsentRepository(db).listByEmail(TENANT, email, definitionId))
+      .map((row) => ({ version: row.definitionVersion, label: row.wordingSnapshot }));
+
+  const consentRecordWordings = async (definitionId: string) => {
+    const deps = {
+      definitions: createConsentDefinitionRepository(db), consents: createMarketingConsentRepository(db),
+      confirmations: createConsentConfirmationTokenRepository(db), members: createMemberRepository(db),
+      tenants: createTenantRepository(db), outbox: createEmailOutboxRepository(db), ids, tokens, clock,
+    };
+    const evidence = { collectedAt: UPDATED_AT, proofRef: 'consent-definition-overlap' };
+    const memberEmail = `member-${definitionId}@example.test`;
+    const checkoutEmail = `checkout-${definitionId}@example.test`;
+    const confirmationBaseUrl = 'https://example.test/confirm';
+    expect(await recordMarketingConsent(deliveryCtx(TENANT), {
+      email: memberEmail, memberId: null, definitionId, evidence, source: 'api', confirmationBaseUrl,
+    }, deps)).toMatchObject({ ok: true });
+    expect(await recordCheckoutMarketingConsents(deliveryCtx(TENANT), {
+      email: checkoutEmail, selectedDefinitionIds: [definitionId], attachedDefinitionIds: [definitionId], evidence, confirmationBaseUrl,
+    }, deps)).toMatchObject({ ok: true, value: { recorded: 1 } });
+    return { member: await recordedWording(definitionId, memberEmail), checkout: await recordedWording(definitionId, checkoutEmail) };
+  };
+
+  const offeredWording = async (definitionId: string) => {
+    const productId = `product-${definitionId}`;
+    await db.insert(products).values({
+      id: productId, tenantId: TENANT, slug: productId, type: 'digital_download', title: 'Download', description: '',
+      priceCents: 100, currency: 'PLN', published: true, checkoutConsentDefinitionIds: [definitionId], createdAt: NOW,
+    });
+    const tenantRepository = createTenantRepository(db);
+    const tenant = await tenantRepository.findById(TENANT);
+    if (tenant === null) throw new Error('The tenant is missing');
+    const offer = await getPublicOffer(tenant, {
+      courses: createCourseRepository(db), lessons: createCourseLessonRepository(db), products: createProductRepository(db),
+      prices: createProductPriceRepository(db), tenants: tenantRepository, definitions: createConsentDefinitionRepository(db),
+      documents: createTenantDocumentRepository(db),
+    }, productId);
+    if (!offer.ok) throw new Error(offer.error.message);
+    return offer.value.products.flatMap(({ marketingConsents: offered }) => offered.map(({ label }) => label));
+  };
+
+  it('numbers the wording after the version that committed while the update waited', async () => {
+    const definitionId = 'consent-next-wording';
+    await createDefinition(definitionId);
+
+    const updated = await updateWaitingFor(definitionId, relabelled('Third'), (tx) => update(tx, definitionId, relabelled('Second')));
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true, value: {
+      definition: { footerLabel: 'Third footer' }, versions: [{ version: 1 }, { version: 2 }, { version: 3, label: 'Third' }],
+    } } }]);
+    expect(await storedWordings(definitionId)).toEqual([
+      { version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }, { version: 3, label: 'Third' },
+    ]);
+    expect(await createConsentDefinitionRepository(db).findById(TENANT, definitionId)).toMatchObject({ footerLabel: 'Third footer' });
+  });
+
+  it('gives every reader the wording of the last update when it restores the one replaced while it waited', async () => {
+    const definitionId = 'consent-restored-wording';
+    await createDefinition(definitionId);
+
+    const updated = await updateWaitingFor(definitionId, relabelled('Newsletter'), (tx) => update(tx, definitionId, relabelled('Second')));
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect(await storedWordings(definitionId)).toEqual([
+      { version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }, { version: 3, label: 'Newsletter' },
+    ]);
+    const last = { version: 3, label: 'Newsletter' };
+    expect(await signupFormWording(definitionId)).toEqual({ form: 'Newsletter', recorded: [last] });
+    expect(await consentRecordWordings(definitionId)).toEqual({ member: [last], checkout: [last] });
+    expect(await offeredWording(definitionId)).toEqual(['Newsletter']);
+  });
+
+  it('adds one version when both updates carry the same wording', async () => {
+    const definitionId = 'consent-same-wording';
+    await createDefinition(definitionId);
+
+    const updated = await updateWaitingFor(definitionId, relabelled('Second'), (tx) => update(tx, definitionId, relabelled('Second')));
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect(await storedWordings(definitionId)).toEqual([{ version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }]);
+  });
+
+  it('refers to the hosted document version that was published while the update waited', async () => {
+    const definitionId = 'consent-hosted-wording';
+    const documentId = 'document-consent-wording';
+    const documentClock = { nowIso: () => NOW };
+    await createDefinition(definitionId);
+    await createTenantDocumentRepository(db).create(TENANT, {
+      id: documentId, tenantId: TENANT, slug: documentId, title: 'Terms', status: 'draft', createdAt: NOW, updatedAt: NOW,
+    }, {
+      id: `${documentId}-v1`, tenantId: TENANT, documentId, version: 1, content: '# First', publishedAt: null, createdAt: NOW, createdBy: 'staff',
+    });
+    const publish = (connection: Db) => publishTenantDocument(
+      deliveryCtx(TENANT), { documentId }, { documents: createTenantDocumentRepository(connection), clock: documentClock },
+    );
+    await publish(db);
+    const hosted = (label: string): Change => ({ ...relabelled(label), documentRef: { mode: 'hosted', documentId } });
+
+    const updated = await updateWaitingFor(definitionId, hosted('Third'), async (tx) => {
+      await saveTenantDocumentDraft(deliveryCtx(TENANT), { documentId, title: 'Terms', content: '# Second' }, {
+        documents: createTenantDocumentRepository(tx), ids: { nextId: () => `${documentId}-v2` }, clock: documentClock,
+      });
+      await publish(tx);
+      await update(tx, definitionId, hosted('Second'));
+    });
+
+    expect(updated).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect((await createConsentDefinitionRepository(db).listVersions(TENANT, definitionId)).at(-1)).toMatchObject({
+      version: 3, label: 'Third', documentVersionRef: { mode: 'hosted', documentVersionId: `${documentId}-v2` },
+    });
+  });
+
+  it('keeps the definition unchanged when its new wording cannot be stored', async () => {
+    const definitionId = 'consent-unstored-wording';
+    await createDefinition(definitionId);
+    const before = await createConsentDefinitionRepository(db).findById(TENANT, definitionId);
+
+    await expect(update(db, definitionId, relabelled('Second'), TENANT, { nextId: () => `${definitionId}-v1` })).rejects.toThrow();
+
+    expect(await createConsentDefinitionRepository(db).findById(TENANT, definitionId)).toEqual(before);
+    expect(await storedWordings(definitionId)).toEqual([{ version: 1, label: 'Newsletter' }]);
+  });
+
+  it('refuses a definition of another workspace', async () => {
+    const definitionId = 'consent-other-workspace';
+    await createDefinition(definitionId);
+
+    expect(await update(db, definitionId, relabelled('Second'), 'tenant-b')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+
+    expect(await storedWordings(definitionId)).toEqual([{ version: 1, label: 'Newsletter' }]);
   });
 });

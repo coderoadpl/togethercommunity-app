@@ -164,7 +164,6 @@ const courses: CourseRepository = {
   findById: async (_tenantId, id) => id === course.id ? course : null,
   findByIds: async (_tenantId, ids) => ids.includes(course.id) ? [course] : [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -175,7 +174,6 @@ const lessons: CourseLessonRepository = {
   findById: async (_tenantId, id) => id === lesson.id ? lesson : null,
   findByIds: async (_tenantId, ids) => ids.includes(lesson.id) ? [lesson] : [],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 

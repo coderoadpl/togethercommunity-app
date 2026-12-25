@@ -1656,6 +1656,7 @@ describe('workspace payment source repository', () => {
             price: { id: providerPriceId, amountCents: 1000, currency: 'EUR', interval: 'month', intervalCount: 1 } }) },
           paymentSource: createPaymentSourceReader(h.target.db, crypto),
           stripeWebhookOwnership: { hasForeignOwner: async (tenantId, ids) => { await beforeClaim(); return ownership.hasForeignOwner(tenantId, ids); } },
+          subscriptions: createMemberSubscriptionRepository(h.target.db),
           subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(h.target.db),
           clock: { nowIso: () => at }, ids: { nextId: () => `${h.tenantId}-adoption-${++next}` },
         };

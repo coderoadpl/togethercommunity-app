@@ -57,6 +57,13 @@ const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, r
     const { url } = await actions.furgonetka.start({ slot, ...(replaceCompany ? { replaceCompany: true } : {}) });
     window.location.assign(url);
   };
+  const rotateWebhook = async () => {
+    try {
+      await actions.furgonetka.rotateWebhook(slot);
+    } finally {
+      await webhook.refetch();
+    }
+  };
   const disabled = !canEdit || busy;
   const connectionDisabled = disabled || inherited;
   const mapDisabled = disabled || organizationSuspended || (inherited && view.companyId === null);
@@ -102,12 +109,12 @@ const SlotSettings = ({ slot, view, canEdit, inherited, organizationSuspended, r
           {webhook.data?.url == null ? null : <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => void navigator.clipboard?.writeText(webhook.data?.url ?? '')}>{m.copyWebhook}</Button>}
           {webhook.data === undefined ? null : <Button variant="outlined" sx={{ alignSelf: 'flex-start' }} disabled={disabled} onClick={() => {
             if (webhook.data.url !== null) { setConfirmRotation(true); return; }
-            void rerun(async () => { await actions.furgonetka.rotateWebhook(slot); await webhook.refetch(); });
+            void rerun(rotateWebhook);
           }}>{webhook.data.url === null ? m.generateWebhook : m.rotateWebhook}</Button>}
           <ConfirmDialog open={confirmRotation} title={m.rotateWebhook} body={m.rotateWebhookWarning} cancelLabel={t.common.cancel} confirmLabel={m.rotateWebhook} pending={busy}
             onClose={() => setConfirmRotation(false)} onConfirm={() => {
               setConfirmRotation(false);
-              void rerun(async () => { await actions.furgonetka.rotateWebhook(slot); await webhook.refetch(); });
+              void rerun(rotateWebhook);
             }} />
           <Divider />
         </> : null}

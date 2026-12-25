@@ -24,6 +24,7 @@ export interface ScreenSpec {
   prepare?: (page: Page) => Promise<ScreenPreparation>;
   ready: (page: Page) => Promise<void>;
   settled?: (page: Page) => Promise<void>;
+  beforeShot?: (page: Page) => Promise<void>;
   waitForNetworkIdle?: boolean;
   minBytes?: number;
   fullPage?: boolean;
@@ -154,6 +155,12 @@ export const repaintLocator = (page: Page, locator: Locator): Promise<void> => r
   },
   repaint: () => waitForPaint(page),
 });
+
+// The sticky sidebar can keep a raster from before a scroll, leaving its labels in one of several states.
+export const repaintPanelSidebarOnDesktop = async (page: Page): Promise<void> => {
+  if ((page.viewportSize()?.width ?? 0) < 900) return;
+  await repaintLocator(page, page.locator('aside').filter({ has: page.getByTestId('navigation-scroll') }));
+};
 
 // Repainting the badge alone can change antialiasing where it overlaps the bell.
 const repaintNotificationBellAndBadge = (page: Page): Promise<void> =>
@@ -792,10 +799,7 @@ export const SCREENS: readonly ScreenSpec[] = [
       await page.evaluate(() => window.scrollTo(0, 0));
       await waitForPaint(page);
       await scrollSettingsSectionIntoView(page, 'storefront-settings');
-      if ((page.viewportSize()?.width ?? 0) >= 900) {
-        // The sticky sidebar kept a raster from before the scroll, leaving its labels in one of several states.
-        await repaintLocator(page, page.locator('aside').filter({ has: page.getByTestId('navigation-scroll') }));
-      }
+      await repaintPanelSidebarOnDesktop(page);
     },
   },
   {
@@ -1045,6 +1049,11 @@ export const SCREENS: readonly ScreenSpec[] = [
     auth: 'creator',
     path: '/panel/courses',
     ready: (page) => page.getByTestId('course-row').first().waitFor(visible),
+    settled: async (page) => {
+      if ((page.viewportSize()?.width ?? 0) >= 900) {
+        await repaintLocator(page, page.locator('a:has(> .NewCourseCard-icon)'));
+      }
+    },
   },
   {
     name: 'panel-members',

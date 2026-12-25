@@ -5,8 +5,8 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import { chromium, type Browser } from 'playwright-core';
 import { z } from 'zod';
-import { createVisualCapture, rasterizeFullDocument, settlePage, waitForPaint, waitForVisibleFramePaints } from './visual-browser-setup.js';
-import { captureDiagnosticFields } from './storybook-capture-diagnostics.js';
+import { createVisualCapture, pinMonospaceFont, rasterizeFullDocument, settlePage, waitForPaint, waitForVisibleFramePaints } from './visual-browser-setup.js';
+import { captureDiagnosticFields, requireSuccessfulPlay } from './storybook-capture-diagnostics.js';
 import { captureScreenshot } from './storybook-clip-capture.js';
 import { componentScreenNames, componentScreens, componentStoryId } from './storybook-component-screens.js';
 import { pageScreens, pageStoryId, serverHtmlScreenNames } from './storybook-page-screens.js';
@@ -164,6 +164,9 @@ try {
         try {
           const host = spec.host ?? `${spec.tenantSlug ?? 'studio'}.localhost`;
           await page.goto(`http://${host}:${address.port}/iframe.html?id=${id}&viewMode=story`, { waitUntil: 'load' });
+          // A document-sized screenshot always ends in Chrome's own monospace font, so full-page goldens need no pin.
+          if (!spec.fullPage) await page.evaluate(pinMonospaceFont);
+          await requireSuccessfulPlay(page, id);
           await spec.ready(page);
           if (!serverHtmlScreenNames.has(screen) && !componentScreenNames.has(screen)) await page.waitForFunction(() => document.documentElement.dataset['fixtureReady'] === 'true');
           await settlePage(page, {
@@ -178,7 +181,7 @@ try {
           }
           if (spec.fullPage) await rasterizeFullDocument(page);
         } catch (error) { failure = String(error); }
-        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [] })
+        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [], beforeShot: async () => { if (failure === undefined) await spec.beforeShot?.(page); } })
           .catch((error: unknown) => { throw new Error([file, failure, String(error)].filter(Boolean).join(': '), { cause: error }); });
         const size = (await stat(join(shots, `${file}.png`))).size;
         const minBytes = spec.minBytes ?? 10 * 1024;

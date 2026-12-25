@@ -14,7 +14,7 @@ import {
 } from '#core/domain/index.js';
 
 import type { Ctx } from '../context.js';
-import type { EntityVersionRecord, ImportContentMutation } from '../ports.js';
+import type { EntityVersionRecord, ImportContentMutation, ImportContentPlan, ImportLockedTarget } from '../ports.js';
 import {
   claimM2mImportRateLimit,
   importM2mContent,
@@ -127,6 +127,7 @@ const customDomain = (domain = 'courses.example.org'): TenantDomain => ({
 const harness = () => {
   let sequence = 0;
   let commitCalls = 0;
+  let beforeCommit = (): void => undefined;
   const courses = new Map<string, Course>();
   const modules = new Map<string, CourseModule>();
   const lessons = new Map<string, CourseLesson>();
@@ -143,6 +144,18 @@ const harness = () => {
     if (mutation.kind === 'lesson') lessons.set(mutation.resource.id, mutation.resource);
     if (mutation.kind === 'product') products.set(mutation.resource.id, mutation.resource);
     audits.set(`${mutation.kind}:${mutation.event.importKey}`, mutation.event);
+  };
+  const lockedTarget = ({ kind, resourceId }: ImportContentPlan): ImportLockedTarget | null => {
+    if (kind === 'course') {
+      const course = courses.get(resourceId);
+      return course === undefined ? null : { kind, createdAt: course.createdAt, archivedAt: course.archivedAt ?? null };
+    }
+    if (kind === 'product') {
+      const product = products.get(resourceId);
+      return product === undefined ? null : { kind, createdAt: product.createdAt, product };
+    }
+    const target = (kind === 'module' ? modules : lessons).get(resourceId);
+    return target === undefined ? null : { kind, createdAt: target.createdAt };
   };
   const deps: M2mImportContentDeps & M2mImportValidationDeps = {
     courses: { findById: async (_tenantId, id) => courses.get(id) ?? null },
@@ -166,9 +179,17 @@ const harness = () => {
     baseDomain: 'localhost',
     singleTenantMode: false,
     importContent: {
-      commit: async (_tenantId, mutation) => {
+      commit: async (_tenantId, plan, decide) => {
         commitCalls += 1;
-        save(mutation);
+        beforeCommit();
+        const decided = decide({
+          latestEvent: audits.get(`${plan.kind}:${plan.importKey}`) ?? null,
+          target: lockedTarget(plan),
+          publishedProducts: [...products.values()].filter((product) => product.published),
+          modules: [...modules.values()],
+        });
+        if (!decided.ok) return { refused: decided.error };
+        save(decided.value);
         return 'saved';
       },
     },
@@ -201,6 +222,9 @@ const harness = () => {
     versions,
     mutations,
     commitCalls: () => commitCalls,
+    beforeCommits: (hook: () => void) => {
+      beforeCommit = hook;
+    },
     resetCommitCalls: () => {
       commitCalls = 0;
     },
@@ -611,6 +635,77 @@ describe('m2m content import', () => {
     expect(h.lessons.get('lesson-source')?.name).toBe('Lesson');
     expect(h.modules.get('module-source')?.title).toBe('Module');
     expect(h.courses.get('course-source')?.name).toBe('Course');
+  });
+
+  it.each([
+    { kind: 'lesson' as const, record: lessonRecord('Replaced'), message: 'Imported lesson "lesson-source" is reachable from a published product and cannot be updated' },
+    { kind: 'lesson' as const, record: { ...lessonRecord('Replaced'), edition: { number: '2' } }, message: 'Imported lesson "lesson-source" is reachable from a published product and cannot be updated' },
+    { kind: 'course' as const, record: courseRecord('Replaced'), message: 'Imported course "course-source" is reachable from a published product and cannot be updated' },
+    { kind: 'module' as const, record: moduleRecord('Replaced'), message: 'Imported module "module-source" would attach to a course reachable from a published product' },
+  ])('refuses a $kind the write finds reachable after the batch read it as a draft', async ({ kind, record, message }) => {
+    const h = harness();
+    await seedImportedProduct(h);
+    const written = h.mutations.length;
+    h.beforeCommits(() => publishImportedProduct(h));
+
+    const result = await importM2mContent(ctx, apiKey, kind, { datasetVersion: 'together-import/v1', records: [record] }, h.deps);
+
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        results: [{ importKey: record.importKey, action: 'error', error: { code: 'conflict', message } }],
+        summary: { created: 0, updated: 0, unchanged: 0, failed: 1 },
+      },
+    });
+    expect(h.mutations).toHaveLength(written);
+  });
+
+  it('completes an omitted sales channel and gallery from the product read under the lock', async () => {
+    const h = harness();
+    await seedImportedProduct(h);
+    const saved = { salesChannel: 'sales_links_only' as const, images: [{ url: 'https://images.example.org/studio.jpg', alt: '' }] };
+    h.beforeCommits(() => {
+      const product = h.products.get('product-source');
+      if (product !== undefined) h.products.set(product.id, { ...product, ...saved });
+    });
+
+    const result = await importM2mContent(ctx, apiKey, 'product', {
+      datasetVersion: 'together-import/v1', records: [{ ...productRecord(), title: 'Renamed' }],
+    }, h.deps);
+
+    expect(result).toMatchObject({ ok: true, value: { summary: { updated: 1, failed: 0 } } });
+    expect(h.products.get('product-source')).toMatchObject({ title: 'Renamed', ...saved });
+  });
+
+  it('refuses a record whose key another import wrote after the planning read', async () => {
+    const h = harness();
+    await seedImportedProduct(h);
+    const written = h.mutations.length;
+    h.beforeCommits(() => {
+      const event = h.audits.get('lesson:lesson-source');
+      if (event !== undefined) h.audits.set('lesson:lesson-source', { ...event, payloadHash: 'another payload' });
+    });
+
+    const result = await importM2mContent(ctx, apiKey, 'lesson', {
+      datasetVersion: 'together-import/v1', records: [lessonRecord()],
+    }, h.deps);
+
+    expect(result).toMatchObject({ ok: true, value: { results: [{
+      action: 'error', error: { code: 'conflict', message: 'Imported lesson "lesson-source" changed concurrently' },
+    }] } });
+    expect(h.mutations).toHaveLength(written);
+  });
+
+  it('replays an unchanged lesson that became reachable before the write', async () => {
+    const h = harness();
+    await seedImportedProduct(h);
+    h.beforeCommits(() => publishImportedProduct(h));
+
+    const result = await importM2mContent(ctx, apiKey, 'lesson', {
+      datasetVersion: 'together-import/v1', records: [lessonRecord()],
+    }, h.deps);
+
+    expect(result).toMatchObject({ ok: true, value: { summary: { unchanged: 1, failed: 0 } } });
   });
 
   it('still updates imported draft content while its product is unpublished', async () => {

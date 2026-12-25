@@ -87,8 +87,9 @@ describe('dispatchKsefJob', () => {
         },
         complete: async (_tenantId, jobId) => {
           completed.push(jobId);
+          return true;
         },
-        reschedule: async () => undefined,
+        reschedule: async () => true,
       },
       invoices: {
         findById: async (_tenantId, invoiceId) => state === 'succeeded' ? succeededInvoice(invoiceId) : {
@@ -133,6 +134,7 @@ describe('dispatchKsefJob', () => {
       ids: { nextId: () => 'id-1' },
       clock: { nowIso: () => now },
       retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      logger: { warn: () => undefined },
     };
 
     expect(await dispatchKsefJob(deps)).toMatchObject({
@@ -198,14 +200,22 @@ describe('dispatchKsefJob', () => {
         },
         complete: async (tenantId, jobId) => {
           completed.push({ tenantId, jobId });
+          return true;
         },
-        reschedule: async (tenantId, jobId, input) => {
+        reschedule: async (tenantId, jobId, _claim, input) => {
           rescheduled.push({ tenantId, jobId, nextAttemptAt: input.nextAttemptAt, error: input.error });
+          return true;
         },
       },
       invoices: {
-        findById: async (_tenantId, invoiceId) => storedInvoices.get(invoiceId) ?? null,
-        checkpointKsef: async (_tenantId, invoice) => {
+        findById: async (tenantId, invoiceId) => {
+          const stored = storedInvoices.get(invoiceId);
+          return stored?.tenantId === tenantId ? stored : null;
+        },
+        checkpointKsef: async (tenantId, invoice) => {
+          const stored = storedInvoices.get(invoice.id);
+          if (stored?.tenantId !== tenantId
+            || (stored.ksef?.version ?? -1) !== (invoice.ksef?.version ?? 0) - 1) return null;
           storedInvoices.set(invoice.id, invoice);
           return invoice;
         },
@@ -255,6 +265,7 @@ describe('dispatchKsefJob', () => {
       ids: { nextId: () => 'id-1' },
       clock: { nowIso: () => now },
       retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      logger: { warn: () => undefined },
     };
 
     expect(await dispatchKsefJob(deps)).toEqual(ok({
@@ -299,8 +310,8 @@ describe('dispatchKsefJob', () => {
             ? null
             : { ...next, status: 'running', attempts: 1, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now };
         },
-        complete: async (_tenantId, jobId) => { completed.push(jobId); },
-        reschedule: async (_tenantId, jobId) => { rescheduled.push(jobId); },
+        complete: async (_tenantId, jobId) => { completed.push(jobId); return true; },
+        reschedule: async (_tenantId, jobId) => { rescheduled.push(jobId); return true; },
       },
       invoices: {
         findById: async () => ({
@@ -311,7 +322,7 @@ describe('dispatchKsefJob', () => {
           issuedAt: null,
           ksef: { ...succeededKsef('invoice-other'), state: 'queued', sessionReference: null, invoiceReference: null, ksefNumber: null },
         }),
-        checkpointKsef: async (_tenantId, invoice) => invoice,
+        checkpointKsef: async () => null,
       },
       artifacts: {
         findByKey: async (tenantId, key) => ({
@@ -344,10 +355,176 @@ describe('dispatchKsefJob', () => {
       ids: { nextId: () => 'id-1' },
       clock: { nowIso: () => now },
       retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      logger: { warn: () => undefined },
     };
 
     expect(await dispatchKsefJob(deps)).toEqual(err(forbidden('Other forbidden failure')));
     expect(completed).toEqual([]);
     expect(rescheduled).toEqual(['job-other']);
+  });
+
+  it.each(['complete', 'reschedule'] as const)('leaves a job to its later claim when %s is refused and goes on to the next job', async (refused) => {
+    const lostInvoice = succeededInvoice('invoice-lost');
+    const invoicesById = new Map<string, Invoice>([
+      ['invoice-lost', refused === 'complete'
+        ? lostInvoice
+        : { ...lostInvoice, status: 'queued', ksef: { ...succeededKsef('invoice-lost'), state: 'queued' } }],
+      ['invoice-next', succeededInvoice('invoice-next')],
+    ]);
+    const due = [{ invoiceId: 'invoice-lost', attempts: 3 }, { invoiceId: 'invoice-next', attempts: 1 }];
+    const writes: Array<{ method: string; jobId: string; attempts: number }> = [];
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const deps: DispatchKsefJobDeps = {
+      jobs: {
+        claimDue: async () => {
+          const next = due.shift();
+          return next === undefined ? null : {
+            ...next, id: `job-${next.invoiceId}`, tenantId: 'tenant-1', status: 'running',
+            nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now,
+          };
+        },
+        complete: async (_tenantId, jobId, { attempts }) => {
+          writes.push({ method: 'complete', jobId, attempts });
+          return jobId !== 'job-invoice-lost';
+        },
+        reschedule: async (_tenantId, jobId, { attempts }) => {
+          writes.push({ method: 'reschedule', jobId, attempts });
+          return jobId !== 'job-invoice-lost';
+        },
+      },
+      invoices: { findById: async (_tenantId, invoiceId) => invoicesById.get(invoiceId) ?? null, checkpointKsef: unexpected },
+      artifacts: { findByKey: async () => null, store: unexpected },
+      credentials: { resolve: unexpected },
+      ksef: {
+        validateCredentials: unexpected,
+        openSession: unexpected,
+        submitInvoice: unexpected,
+        listSessionInvoices: unexpected,
+        getInvoiceStatus: unexpected,
+        downloadUpo: unexpected,
+        verifyDuplicateOriginal: unexpected,
+        closeSession: unexpected,
+      },
+      hash: { sha256: () => 'a'.repeat(64) },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => now },
+      retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      logger: { warn: () => undefined },
+    };
+
+    expect(await dispatchKsefJob(deps)).toEqual(ok({ processed: true, invoiceId: 'invoice-next', processedCount: 1 }));
+    expect(writes).toEqual([
+      { method: refused, jobId: 'job-invoice-lost', attempts: 3 },
+      { method: 'complete', jobId: 'job-invoice-next', attempts: 1 },
+    ]);
+  });
+
+  it.each([true, false])('skips a job whose invoice checkpoint was refused and goes on to the next job (claim held: %s)', async (claimHeld) => {
+    const overtaken = succeededInvoice('invoice-overtaken');
+    const invoicesById = new Map<string, Invoice>([
+      ['invoice-overtaken', {
+        ...overtaken, status: 'queued',
+        ksef: { ...succeededKsef('invoice-overtaken'), state: 'session_opened', invoiceReference: null, ksefNumber: null },
+      }],
+      ['invoice-next', succeededInvoice('invoice-next')],
+    ]);
+    const due = [{ invoiceId: 'invoice-overtaken', attempts: 3 }, { invoiceId: 'invoice-next', attempts: 1 }];
+    const writes: Array<{ method: string; jobId: string; attempts: number; nextAttemptAt?: string }> = [];
+    const warnings: string[] = [];
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const deps: DispatchKsefJobDeps = {
+      jobs: {
+        claimDue: async () => {
+          const next = due.shift();
+          return next === undefined ? null : {
+            ...next, id: `job-${next.invoiceId}`, tenantId: 'tenant-1', status: 'running',
+            nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now,
+          };
+        },
+        complete: async (_tenantId, jobId, { attempts }) => {
+          writes.push({ method: 'complete', jobId, attempts });
+          return true;
+        },
+        reschedule: async (_tenantId, jobId, { attempts }, { nextAttemptAt }) => {
+          writes.push({ method: 'reschedule', jobId, attempts, nextAttemptAt });
+          return claimHeld;
+        },
+      },
+      invoices: { findById: async (_tenantId, invoiceId) => invoicesById.get(invoiceId) ?? null, checkpointKsef: async () => null },
+      artifacts: {
+        findByKey: async (tenantId, key) => ({
+          key, tenantId, invoiceId: 'invoice-overtaken', kind: 'fa3', content: 'x',
+          sha256: 'a'.repeat(64), byteSize: 1, createdAt: now,
+        }),
+        store: unexpected,
+      },
+      credentials: {
+        resolve: async (tenantId, mode = 'live') =>
+          ok({ tenantId, credentialSlot: mode, token: 'synthetic-token', contextNip: '5555555555' }),
+      },
+      ksef: {
+        validateCredentials: unexpected,
+        openSession: unexpected,
+        submitInvoice: unexpected,
+        listSessionInvoices: unexpected,
+        getInvoiceStatus: unexpected,
+        downloadUpo: unexpected,
+        verifyDuplicateOriginal: unexpected,
+        closeSession: unexpected,
+      },
+      hash: { sha256: () => 'a'.repeat(64) },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => now },
+      retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      logger: { warn: (message) => { warnings.push(message); } },
+    };
+
+    expect(await dispatchKsefJob(deps)).toEqual(ok({ processed: true, invoiceId: 'invoice-next', processedCount: 1 }));
+    expect(writes).toEqual([
+      { method: 'reschedule', jobId: 'job-invoice-overtaken', attempts: 3, nextAttemptAt: '2026-07-27T10:01:00.000Z' },
+      { method: 'complete', jobId: 'job-invoice-next', attempts: 1 },
+    ]);
+    expect(warnings).toEqual([
+      '[ksef] skipped job job-invoice-overtaken (tenant tenant-1, claim 3): The stored KSeF invoice is missing or no longer has the version this checkpoint was based on',
+    ]);
+  });
+
+  it('logs the error of a job whose claim was lost and does not return it', async () => {
+    const due = [{ id: 'job-lost', tenantId: 'tenant-1', invoiceId: 'invoice-missing' }];
+    const warnings: string[] = [];
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected call'); };
+    const deps: DispatchKsefJobDeps = {
+      jobs: {
+        claimDue: async () => {
+          const next = due.shift();
+          return next === undefined
+            ? null
+            : { ...next, status: 'running', attempts: 2, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now };
+        },
+        complete: unexpected,
+        reschedule: async () => false,
+      },
+      invoices: { findById: async () => null, checkpointKsef: unexpected },
+      artifacts: { findByKey: unexpected, store: unexpected },
+      credentials: { resolve: unexpected },
+      ksef: {
+        validateCredentials: unexpected,
+        openSession: unexpected,
+        submitInvoice: unexpected,
+        listSessionInvoices: unexpected,
+        getInvoiceStatus: unexpected,
+        downloadUpo: unexpected,
+        verifyDuplicateOriginal: unexpected,
+        closeSession: unexpected,
+      },
+      hash: { sha256: () => 'a'.repeat(64) },
+      ids: { nextId: () => 'id-1' },
+      clock: { nowIso: () => now },
+      retry: { baseMs: 1000, capMs: 60_000, jitter: () => 0 },
+      logger: { warn: (message) => { warnings.push(message); } },
+    };
+
+    expect(await dispatchKsefJob(deps)).toEqual(ok({ processed: false, invoiceId: null, processedCount: 0 }));
+    expect(warnings).toEqual(['[ksef] skipped job job-lost (tenant tenant-1, claim 2): KSeF invoice state is unavailable']);
   });
 });

@@ -109,7 +109,7 @@ export const recordMemberSignIn = async (db: Db, tenantId: string, input: Member
     || current.accountIncarnation !== proof.binding.accountIncarnation
     || current.membershipIncarnation !== proof.binding.membershipIncarnation) return;
   await tx.insert(memberSignInProofs).values({ tenantId, eventId, memberId: member.id, userId: input.userId });
-});
+}, { isolationLevel: 'read committed' });
 
 // The persisted revision distinguishes transitions even when their timestamps and windows match.
 type GrantMemberEvent = Extract<MemberEvent, { type: 'grant' | 'revoke' }>;

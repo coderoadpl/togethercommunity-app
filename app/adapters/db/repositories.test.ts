@@ -1,5 +1,7 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   NO_DM_BLOCKS,
@@ -37,6 +39,8 @@ import type {
   TenantSecret,
 } from '#core/domain/index.js';
 
+import type { AutoInvoiceJob, AutoInvoiceJobRepository, EntityVersionRecord, ProductMetadataUpdate } from '#core/server/index.js';
+import { createAutoInvoiceJobFake } from '#core/server/testing/auto-invoice-job-fake.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import type { Db } from './client.js';
 import {
@@ -142,6 +146,8 @@ import {
   user,
 } from './schema.js';
 import { createNotificationFanoutJobRepository, insertFanoutJob } from './notification-fanout-jobs.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import * as dbSchema from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -154,6 +160,7 @@ const ACME = 'tenant-acme';
 const GLOBEX = 'tenant-globex';
 
 let db: Db;
+let testDatabaseUrl: string;
 let closeTestDatabase: () => Promise<void>;
 const emailHmac = { compute: (tenantId: string, email: string) => `${tenantId}:${email.trim().toLowerCase()}` };
 
@@ -249,6 +256,7 @@ const member = (over: Partial<Member> & { id: string; tenantId: string; userId: 
 beforeAll(async () => {
   const testDatabase = await createTestDatabase('together_repositories_test', baseDatabaseUrl);
   db = testDatabase.db;
+  testDatabaseUrl = testDatabase.url;
   closeTestDatabase = testDatabase.close;
 
   await db.insert(user).values([
@@ -330,6 +338,9 @@ describe('dev sink purge', () => {
 });
 
 describe('product repository', () => {
+  const save = (product: ProductMetadataUpdate, version: EntityVersionRecord) =>
+    createProductRepository(db).update(GLOBEX, product.id, () => ok({ product, version }));
+
   it('lists only the calling tenant products and honours the published filter', async () => {
     const repo = createProductRepository(db);
     const all = await repo.listByTenant(ACME);
@@ -376,13 +387,13 @@ describe('product repository', () => {
       payload: stored, createdAt: NOW, createdBy: null,
     };
     const reordered = [...gallery].reverse();
-    expect(await repo.update(GLOBEX, { ...stored, images: reordered }, version)).toMatchObject({ images: reordered });
+    expect(await save({ ...stored, images: reordered }, version)).toMatchObject({ ok: true, value: { images: reordered } });
     expect(await repo.findById(GLOBEX, 'prod-globex-gallery')).toMatchObject({ images: reordered });
     const withoutGallery = { ...stored, title: 'Renamed' };
     delete withoutGallery.images;
-    expect(await repo.update(GLOBEX, withoutGallery, { ...version, id: 'version-gallery-keep' }))
-      .toMatchObject({ title: 'Renamed', images: reordered });
-    expect(await repo.update(GLOBEX, { ...stored, images: [] }, { ...version, id: 'version-gallery-2' })).toMatchObject({ images: [] });
+    expect(await save(withoutGallery, { ...version, id: 'version-gallery-keep' }))
+      .toMatchObject({ ok: true, value: { title: 'Renamed', images: reordered } });
+    expect(await save({ ...stored, images: [] }, { ...version, id: 'version-gallery-2' })).toMatchObject({ ok: true, value: { images: [] } });
     expect(await repo.findById(ACME, 'prod-globex-gallery')).toBeNull();
   });
 
@@ -392,7 +403,7 @@ describe('product repository', () => {
     await db.update(products).set({ accessItems: [{ level: 'course', courseId: 'course-kept' }] })
       .where(and(eq(products.tenantId, GLOBEX), eq(products.id, 'prod-globex-consents')));
     expect(await repo.updateAccessItems(GLOBEX, 'prod-globex-consents', null, undefined, ['consent-kept']))
-      .toMatchObject({ accessItems: [{ level: 'course', courseId: 'course-kept' }], checkoutConsentDefinitionIds: ['consent-kept'] });
+      .toMatchObject({ ok: true, value: { accessItems: [{ level: 'course', courseId: 'course-kept' }], checkoutConsentDefinitionIds: ['consent-kept'] } });
   });
 
   it('stores the sales channel, defaults it to any, and returns it on every product read', async () => {
@@ -411,15 +422,15 @@ describe('product repository', () => {
       id: 'version-sales-channel', entityKind: 'product' as const, entityId: linkOnly.id, schemaVersion: 10,
       payload: linkOnly, createdAt: NOW, createdBy: null,
     };
-    const staleRead = await repo.update(GLOBEX, { ...linkOnly, salesChannel: 'any' }, version);
-    expect(staleRead).toMatchObject({ salesChannel: 'any' });
-    expect(await repo.update(GLOBEX, { ...linkOnly, salesChannel: 'sales_links_only' }, { ...version, id: 'version-sales-channel-2' }))
-      .toMatchObject({ salesChannel: 'sales_links_only' });
-    if (staleRead === null) throw new Error('Stale read missing');
-    const { salesChannel: staleChannel, ...staleWithoutChannel } = staleRead;
+    const staleRead = await save({ ...linkOnly, salesChannel: 'any' }, version);
+    expect(staleRead).toMatchObject({ ok: true, value: { salesChannel: 'any' } });
+    expect(await save({ ...linkOnly, salesChannel: 'sales_links_only' }, { ...version, id: 'version-sales-channel-2' }))
+      .toMatchObject({ ok: true, value: { salesChannel: 'sales_links_only' } });
+    if (!staleRead?.ok) throw new Error('Stale read missing');
+    const { salesChannel: staleChannel, ...staleWithoutChannel } = staleRead.value;
     expect(staleChannel).toBe('any');
-    expect(await repo.update(GLOBEX, { ...staleWithoutChannel, title: 'Renamed link-only' }, { ...version, id: 'version-sales-channel-3' }))
-      .toMatchObject({ title: 'Renamed link-only', salesChannel: 'sales_links_only' });
+    expect(await save({ ...staleWithoutChannel, title: 'Renamed link-only' }, { ...version, id: 'version-sales-channel-3' }))
+      .toMatchObject({ ok: true, value: { title: 'Renamed link-only', salesChannel: 'sales_links_only' } });
 
     await createMemberRepository(db).create(GLOBEX, member({ id: 'mem-globex-link', tenantId: GLOBEX, userId: 'user-globex-link', email: 'link-buyer@together.dev' }));
     await createProductGrantRepository(db).createGrant(GLOBEX, grant({ id: 'grant-globex-link', tenantId: GLOBEX, memberId: 'mem-globex-link', productId: 'prod-globex-link-only' }));
@@ -890,6 +901,86 @@ describe('post report repository', () => {
         .from(postReportEvents)
         .where(eq(postReportEvents.postId, memberReport.postId)),
     ).toHaveLength(4);
+  });
+
+  describe('when resolutions of one post overlap', () => {
+    const lockWaits = createLockWaitWatch(beforeEach);
+    const resolver = { resolvedAt: FUTURE, resolvedByUserId: 'user-acme-owner' };
+
+    const openReports = async (postId: string): Promise<{ memberReportId: string; heuristicReportId: string }> => {
+      await db.insert(posts).values({
+        id: postId, tenantId: ACME, contextKind: 'space', contextId: 'space-acme', parentPostId: null, rootPostId: postId,
+        authorUserId: 'user-acme-owner', authorDisplay: 'Acme Owner', authorIsStaff: true, body: 'Report target', createdAt: NOW,
+      });
+      const ids = { memberReportId: `${postId}-member`, heuristicReportId: `${postId}-heuristic` };
+      const report = {
+        tenantId: ACME, postId, reason: 'spam' as const, note: null, status: 'open' as const,
+        createdAt: NOW, resolvedAt: null, resolvedByUserId: null,
+      };
+      const opened = (reportId: string) => ({
+        id: `${reportId}-opened`, tenantId: ACME, reportId, postId, type: 'opened' as const, occurredAt: NOW,
+      });
+      const repo = createPostReportRepository(db);
+      await repo.open(ACME, {
+        ...report, id: ids.memberReportId, reporterUserId: 'user-acme-member', reporterDisplay: 'Acme Member', source: 'member', signals: null,
+      }, opened(ids.memberReportId));
+      await repo.open(ACME, {
+        ...report, id: ids.heuristicReportId, reporterUserId: null, reporterDisplay: null, source: 'heuristic', signals: ['link-flood'],
+      }, opened(ids.heuristicReportId));
+      return ids;
+    };
+
+    const resolveAll = (target: Db, postId: string, caller: string): Promise<number> =>
+      createPostReportRepository(target).resolveAllForPost(ACME, { postId, ...resolver }, (reportId) => ({
+        id: `${reportId}-${caller}`, tenantId: ACME, reportId, postId, type: 'post_removed', occurredAt: FUTURE,
+      }));
+
+    const resolveAllBehind = async (postId: string, first: (tx: Db) => Promise<unknown>): Promise<number> => {
+      const observer = new pg.Client({ connectionString: testDatabaseUrl });
+      await observer.connect();
+      try {
+        const late = await db.transaction(async (tx) => {
+          await first(tx);
+          const pending = resolveAll(db, postId, 'second');
+          await lockWaits.untilLockWaiters(observer, 1);
+          return { pending };
+        }, { isolationLevel: 'read committed' });
+        return await late.pending;
+      } finally {
+        await observer.end();
+      }
+    };
+
+    const resolutionEvents = async (postId: string): Promise<string[]> =>
+      (await db.select({ id: postReportEvents.id }).from(postReportEvents)
+        .where(and(eq(postReportEvents.postId, postId), ne(postReportEvents.type, 'opened')))
+        .orderBy(postReportEvents.id)).map((row) => row.id);
+
+    it('writes no events for reports the other resolution of the whole post resolved', async () => {
+      const postId = 'post-acme-overlap-all';
+      const { memberReportId, heuristicReportId } = await openReports(postId);
+
+      const resolved = await resolveAllBehind(postId, (tx) => resolveAll(tx, postId, 'first'));
+
+      expect(await resolutionEvents(postId)).toEqual([`${heuristicReportId}-first`, `${memberReportId}-first`]);
+      expect(resolved).toBe(0);
+    });
+
+    it('writes events only for the reports left open by a dismissal it waited for', async () => {
+      const postId = 'post-acme-overlap-dismissal';
+      const { memberReportId, heuristicReportId } = await openReports(postId);
+
+      const resolved = await resolveAllBehind(postId, (tx) => createPostReportRepository(tx).resolve(
+        ACME,
+        { id: memberReportId, status: 'dismissed', ...resolver },
+        { id: `${memberReportId}-dismissed`, tenantId: ACME, reportId: memberReportId, postId, type: 'dismissed', occurredAt: FUTURE },
+      ));
+
+      expect(await resolutionEvents(postId)).toEqual([`${heuristicReportId}-second`, `${memberReportId}-dismissed`]);
+      expect(resolved).toBe(1);
+      expect(await createPostReportRepository(db).findById(ACME, memberReportId)).toMatchObject({ status: 'dismissed' });
+      expect(await createPostReportRepository(db).findById(ACME, heuristicReportId)).toMatchObject({ status: 'resolved' });
+    });
   });
 });
 
@@ -2668,7 +2759,7 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
       lockedAt: expect.any(String),
     });
     if (claimed === null) throw new Error('Automatic invoice job was not claimed');
-    await repository.complete(ACME, claimed.id);
+    expect(await repository.complete(ACME, claimed.id, claimed)).toBe(true);
     expect(await repository.claimDue(NOW)).toBeNull();
     expect(
       await db
@@ -2762,6 +2853,164 @@ describe('tenant, api-key, secret and processed-event repositories', () => {
   });
 });
 
+describe('automatic invoice job claims after a lost lease', () => {
+  const minutesLater = (minutes: number): string => new Date(Date.parse(NOW) + minutes * 60_000).toISOString();
+  const LEASE_OVER = minutesLater(16);
+  const orderIds = ['order-auto-invoice-claim-1', 'order-auto-invoice-claim-2'];
+  const lockWaits = createLockWaitWatch(beforeEach);
+  let sessionA: pg.Client;
+  let sessionB: pg.Client;
+
+  const onSession = (client: pg.Client): Db => drizzle(client, { schema: dbSchema });
+
+  beforeAll(async () => {
+    sessionA = new pg.Client({ connectionString: testDatabaseUrl });
+    sessionB = new pg.Client({ connectionString: testDatabaseUrl });
+    await Promise.all([sessionA.connect(), sessionB.connect()]);
+    for (const id of orderIds) {
+      await createOrderRepository(db).create(ACME, order({ id, tenantId: ACME, memberId: 'mem-acme', productId: 'prod-acme' }));
+    }
+  });
+
+  afterAll(async () => {
+    await Promise.all([sessionA.end(), sessionB.end()]);
+  });
+
+  beforeEach(async () => {
+    await db.delete(autoInvoiceJobs);
+  });
+
+  type JobStore = {
+    workerA: AutoInvoiceJobRepository;
+    workerB: AutoInvoiceJobRepository;
+    stored: (id: string) => Promise<AutoInvoiceJob | undefined>;
+  };
+
+  const databaseStore = (): JobStore => ({
+    workerA: createAutoInvoiceJobRepository(onSession(sessionA)),
+    workerB: createAutoInvoiceJobRepository(onSession(sessionB)),
+    stored: async (id) => (await db.select().from(autoInvoiceJobs).where(eq(autoInvoiceJobs.id, id)))[0],
+  });
+
+  const fakeStore = (): JobStore => {
+    const { repository, jobs } = createAutoInvoiceJobFake();
+    return { workerA: repository, workerB: repository, stored: async (id) => structuredClone(jobs.find((job) => job.id === id)) };
+  };
+
+  const enqueueJobs = async (repository: AutoInvoiceJobRepository, count: number): Promise<void> => {
+    for (const [index, orderId] of orderIds.slice(0, count).entries()) {
+      await repository.enqueue(ACME, {
+        id: `job-${orderId}`, tenantId: ACME, webhookEventId: `event-${orderId}`, orderId, status: 'queued', attempts: 0,
+        nextAttemptAt: NOW, lockedAt: null, lastError: null, createdAt: minutesLater(index),
+      });
+    }
+  };
+
+  const claim = async (repository: AutoInvoiceJobRepository, at: string): Promise<AutoInvoiceJob> => {
+    const claimed = await repository.claimDue(at);
+    if (claimed === null) throw new Error('Expected a due automatic invoice job');
+    return claimed;
+  };
+
+  const lateWrites = {
+    reschedule: (repository: AutoInvoiceJobRepository, lost: AutoInvoiceJob) =>
+      repository.reschedule(ACME, lost.id, lost, { nextAttemptAt: NOW, error: 'lost claim' }),
+    complete: (repository: AutoInvoiceJobRepository, lost: AutoInvoiceJob) => repository.complete(ACME, lost.id, lost),
+  };
+
+  const laterClaimEndings = {
+    'is running': async () => true,
+    'was rescheduled': (repository: AutoInvoiceJobRepository, current: AutoInvoiceJob) =>
+      repository.reschedule(ACME, current.id, current, { nextAttemptAt: minutesLater(60), error: 'retry in an hour' }),
+    'was completed': (repository: AutoInvoiceJobRepository, current: AutoInvoiceJob) => repository.complete(ACME, current.id, current),
+  };
+
+  describe.each([
+    { store: 'database', open: databaseStore },
+    { store: 'in-memory fake', open: fakeStore },
+  ])('in the $store', ({ open }) => {
+    it.each([
+      { write: 'reschedule', ending: 'is running' },
+      { write: 'reschedule', ending: 'was rescheduled' },
+      { write: 'reschedule', ending: 'was completed' },
+      { write: 'complete', ending: 'is running' },
+      { write: 'complete', ending: 'was rescheduled' },
+    ] as const)('refuses a late $write of the lost claim while the later claim $ending', async ({ write, ending }) => {
+      const { workerA, workerB, stored } = open();
+      await enqueueJobs(workerA, 1);
+      const lost = await claim(workerA, NOW);
+      const current = await claim(workerB, LEASE_OVER);
+      expect(current).toMatchObject({ id: lost.id, status: 'running', attempts: lost.attempts + 1 });
+      await laterClaimEndings[ending](workerB, current);
+      const before = await stored(lost.id);
+
+      const held = await lateWrites[write](workerA, lost);
+
+      expect(await stored(lost.id)).toEqual(before);
+      expect(held).toBe(false);
+    });
+
+    it('ends a claim with its first write', async () => {
+      const { workerA, stored } = open();
+      await enqueueJobs(workerA, 1);
+      const claimed = await claim(workerA, NOW);
+      const rescheduled = await workerA.reschedule(ACME, claimed.id, claimed, { nextAttemptAt: minutesLater(1), error: 'retry' });
+      const before = await stored(claimed.id);
+
+      const completed = await workerA.complete(ACME, claimed.id, claimed);
+
+      expect(await stored(claimed.id)).toEqual(before);
+      expect(before).toMatchObject({ status: 'queued', attempts: 1, lockedAt: null, lastError: 'retry' });
+      expect([rescheduled, completed]).toEqual([true, false]);
+    });
+
+    it('keeps a claim past its lease until a later claim returns the job to the queue', async () => {
+      const { workerA, workerB, stored } = open();
+      await enqueueJobs(workerA, 2);
+      const overdue = await claim(workerA, NOW);
+      const other = await claim(workerB, minutesLater(15));
+      expect(other.id).not.toBe(overdue.id);
+
+      expect(await workerA.complete(ACME, overdue.id, overdue)).toBe(true);
+      expect(await stored(overdue.id)).toMatchObject({ status: 'completed', attempts: 1, lockedAt: null });
+      expect(await stored(other.id)).toEqual(other);
+    });
+
+    it('refuses the claim of another workspace', async () => {
+      const { workerA, stored } = open();
+      await enqueueJobs(workerA, 1);
+      const claimed = await claim(workerA, NOW);
+
+      expect(await workerA.reschedule(GLOBEX, claimed.id, claimed, { nextAttemptAt: NOW, error: 'other workspace' })).toBe(false);
+      expect(await workerA.complete(GLOBEX, claimed.id, claimed)).toBe(false);
+      expect(await stored(claimed.id)).toEqual(claimed);
+    });
+  });
+
+  it.each(['reschedule', 'complete'] as const)('refuses a late %s that waited for the later claim to commit', async (write) => {
+    const { workerA, stored } = databaseStore();
+    await enqueueJobs(workerA, 1);
+    const lost = await claim(workerA, NOW);
+    const observer = new pg.Client({ connectionString: testDatabaseUrl });
+    await observer.connect();
+    try {
+      const { current, late } = await onSession(sessionB).transaction(async (tx) => {
+        const claimed = await claim(createAutoInvoiceJobRepository(tx), LEASE_OVER);
+        const pending = lateWrites[write](workerA, lost);
+        await lockWaits.untilLockWaiters(observer, 1);
+        return { current: claimed, late: { pending } };
+      }, { isolationLevel: 'read committed' });
+
+      const held = await late.pending;
+
+      expect(await stored(lost.id)).toEqual(current);
+      expect(held).toBe(false);
+    } finally {
+      await observer.end();
+    }
+  });
+});
+
 describe('order billing snapshots', () => {
   it('rejects billing changes after payment', async () => {
     await expect(
@@ -2801,8 +3050,6 @@ describe('course/module/lesson repositories', () => {
 
     expect(await courses.findById(ACME, course.id)).toMatchObject({ salesUrl: 'https://courses.example.org/offer' });
     expect(await courses.findById(GLOBEX, course.id)).toBeNull();
-    expect(await courses.update(ACME, { ...course, salesUrl: null })).toMatchObject({ salesUrl: null });
-    expect(await courses.findById(ACME, course.id)).toMatchObject({ salesUrl: null });
     expect((await courses.list(ACME)).map((c) => c.id)).toEqual(['course-acme']);
     expect(await courses.list(GLOBEX)).toEqual([]);
     expect(await modules.findById(ACME, 'module-acme')).toMatchObject({ courseIds: ['course-acme'] });
@@ -3293,15 +3540,15 @@ describe('space event repositories', () => {
     const stored = await repository.findById(ACME, 'event-soon');
     if (stored === null) throw new Error('Expected the stored event');
 
-    const updated = await repository.update(ACME, {
-      ...stored,
-      title: 'Event renamed',
-      location: 'Online',
-      updatedAt: FUTURE,
-    });
+    const updated = await repository.update(ACME, 'event-soon', { title: 'Event renamed', location: 'Online' }, FUTURE);
 
-    expect(updated).toMatchObject({ title: 'Event renamed', location: 'Online', updatedAt: FUTURE });
-    expect(await repository.update(GLOBEX, { ...stored, title: 'Nope' })).toBeNull();
+    const renamed = { ...stored, title: 'Event renamed', location: 'Online', updatedAt: FUTURE };
+    expect(updated).toEqual({ ok: true, value: renamed });
+    expect(await repository.update(GLOBEX, 'event-soon', { title: 'Nope' }, FUTURE)).toMatchObject({
+      ok: false,
+      error: { code: 'not_found' },
+    });
+    expect(await repository.findById(ACME, 'event-soon')).toEqual(renamed);
   });
 
   it('keeps one rsvp per viewer and counts both answers', async () => {
@@ -4318,6 +4565,7 @@ describe('member erasure repository', () => {
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl: ERASURE_AVATAR_URL,
+      closedSubscriptions: [{ id: 'sub-erasure', provider: 'stripe', providerSubscriptionId: 'psub-erasure', mode: 'live' }],
     });
 
     const rows = await db.select().from(members).where(eq(members.id, 'mem-erasure'));
@@ -4506,6 +4754,7 @@ describe('member erasure repository', () => {
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl: null,
+      closedSubscriptions: [],
     });
   });
 
@@ -4522,6 +4771,7 @@ describe('member erasure repository', () => {
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl: null,
+      closedSubscriptions: [],
     });
 
     const authRows = await db.select().from(user).where(eq(user.id, 'user-erasure-shared'));

@@ -2,9 +2,11 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { SyntheticEvent } from 'react';
 
 import type { Language } from '#core/domain/index.js';
+import type { StorefrontCart, StorefrontCartItem } from '#core/domain/storefront-cart.js';
 import type { StorefrontCataloguePrice, StorefrontCatalogueProduct } from '#core/domain/storefront-catalogue.js';
 import { storefrontImagePath } from '#core/domain/storefront-image.js';
 import type { StorefrontProduct } from '#core/domain/storefront-product.js';
+import type { StorefrontSalesLink } from '#core/domain/storefront-sales-link.js';
 import { storefrontBrandStylesheet, type StorefrontShell } from '#core/domain/storefront-shell.js';
 
 import { renderStorefrontPage, type StorefrontPage } from './storefront-pages.js';
@@ -41,6 +43,22 @@ const filledCatalogue = catalogue([
   { id: 'sample-lesson', slug: 'sample-lesson', title: 'Sample lesson', coverUrl: null, price: price(0), stock: 'available' },
 ]);
 
+const salesLinkPage = (stock: StorefrontSalesLink['stock']): StorefrontPage => ({
+  kind: 'sales_link',
+  host: window.location.host,
+  checkoutUrl: 'https://pay.example.com/offer/watercolour-starter-set',
+  salesLink: {
+    slug: 'watercolour-starter-set',
+    heading: 'Watercolour starter set',
+    descriptionHtml: '<p>Everything for the first month of painting, in <strong>one order</strong>.</p><h2>In the set</h2><ul><li><p>The Watercolour basics course</p></li><li><p>A linen sketchbook with cotton paper</p></li></ul>',
+    descriptionText: 'Everything for the first month of painting, in one order.',
+    coverUrl: null,
+    price: price(22900),
+    stock,
+    selections: [],
+  },
+});
+
 const printVariants = [
   { slug: 'autumn-print', label: '30 × 40 cm', soldOut: false },
   { slug: 'autumn-print-large', label: '50 × 70 cm', soldOut: false },
@@ -52,6 +70,7 @@ const autumnPrint: StorefrontProduct = {
   slug: 'autumn-print',
   title: 'Autumn print, signed and numbered',
   descriptionHtml: '<p>Printed on <strong>heavyweight cotton paper</strong> in a run of two hundred.</p><ul><li>Signed by the artist</li><li>Packed flat</li></ul>',
+  descriptionText: 'Printed on heavyweight cotton paper in a run of two hundred.',
   images: [{ url: STORED_COVER, alt: 'The print on a wall' }, ...['front', 'side'].map((view) => ({ url: `/api/public/assets/product-gallery/stand-${view}.svg`, alt: '' }))],
   price: price(25000),
   otherPrices: [],
@@ -67,10 +86,12 @@ const autumnPrint: StorefrontProduct = {
   variants: printVariants.map((variant) => ({ ...variant, current: variant.slug === 'autumn-print' })),
   stock: 'available',
   maxQuantity: 10,
+  singlePiece: false,
+  cartable: true,
 };
 
 const productPage = (product: StorefrontProduct, quantity = 1): StorefrontPage =>
-  ({ kind: 'product', product, host: window.location.host, quantity, quantityRefusal: null });
+  ({ kind: 'product', product, host: window.location.host, cartOrigin: window.location.origin, quantity, quantityRefusal: null });
 
 const soldOutPrint: StorefrontProduct = {
   ...autumnPrint,
@@ -78,14 +99,45 @@ const soldOutPrint: StorefrontProduct = {
   variants: printVariants.map((variant) => ({ ...variant, current: variant.slug === 'autumn-print-framed' })),
   stock: 'sold_out',
   maxQuantity: 0,
+  cartable: false,
 };
+
+const cartPage = (cart: StorefrontCart): StorefrontPage => ({ kind: 'cart', cart, cartOrigin: window.location.origin });
+
+const emptyCart = cartPage({ items: [], handoff: null });
+
+const cartItems: StorefrontCartItem[] = [
+  { productId: 'autumn-print', slug: 'autumn-print', title: 'Autumn print, signed and numbered', quantity: 2, offerTerms: '', state: 'ready', unitPrice: { amountCents: 25000, currency: 'PLN' }, maxQuantity: 10 },
+  { productId: 'watercolour-basics', slug: 'watercolour-basics', title: 'Watercolour basics', quantity: 1, offerTerms: '', state: 'ready', unitPrice: { amountCents: 19900, currency: 'PLN' }, maxQuantity: 1 },
+];
+
+const filledCart = cartPage({
+  items: cartItems,
+  handoff: { kind: 'open', id: 'story', address: 'https://pay.example.com/checkout/cart/pay', total: { amountCents: 69900, currency: 'PLN' } },
+});
+
+const blockedCart = cartPage({
+  items: [
+    ...cartItems,
+    { productId: 'linen-sketchbook', slug: 'linen-sketchbook', title: 'Linen sketchbook', quantity: 4, offerTerms: '', state: 'above_maximum', unitPrice: { amountCents: 4900, currency: 'PLN' }, maxQuantity: 2 },
+    { productId: 'autumn-print-framed', slug: 'autumn-print-framed', title: 'Autumn print, framed', quantity: 1, offerTerms: '', state: 'sold_out' },
+    { productId: 'retired-print', quantity: 1, offerTerms: '', state: 'missing' },
+  ],
+  handoff: { kind: 'blocked', reason: 'lines' },
+});
+
+const asShownByItsScript = (html: string): string => html
+  .replace(/<script nonce="[^"]*">.*<\/script>/su, '')
+  .replace('<html ', '<html data-scripts ')
+  .replace('data-testid="storefront-cart" hidden', 'data-testid="storefront-cart"');
 
 const storyDocument = (page: StorefrontPage, language: Language, scheme: 'light' | 'dark'): string => {
   const brand = shell(language);
-  return renderStorefrontPage({ shell: brand, page, cataloguePath: '/', nonce: 'story' })
+  const html = renderStorefrontPage({ shell: brand, page, cataloguePath: '/', storefront: { origin: 'https://shop.example.com', cataloguePath: '/' }, nonce: 'story' });
+  return asShownByItsScript(html)
     .replace('<link rel="stylesheet" href="/brand.css">', `<style>${storefrontBrandStylesheet(brand.accent)}</style>`)
     .replace(storefrontImagePath({ kind: 'product_cover', productId: 'watercolour-basics' }), STORED_COVER_FIXTURE)
-    .replace(storefrontImagePath({ kind: 'product_page', productId: 'autumn-print', position: 0 }), STORED_COVER_FIXTURE)
+    .replaceAll(storefrontImagePath({ kind: 'product_page', productId: 'autumn-print', position: 0 }), STORED_COVER_FIXTURE)
     .replaceAll('@media (prefers-color-scheme: dark)', scheme === 'dark' ? '@media all' : '@media not all');
 };
 
@@ -117,7 +169,13 @@ export const CatalogueProductsLightDesktop: Story = { render: () => frame(filled
 export const CatalogueProductsDarkMobile: Story = { render: () => frame(filledCatalogue, 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const NotFoundLightMobile: Story = { render: () => frame({ kind: 'not_found' }, 'light'), globals: { viewport: { value: 'mobile' } } };
 export const NotFoundPolishDarkDesktop: Story = { render: () => frame({ kind: 'not_found' }, 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };
+export const SalesLinkLightDesktop: Story = { render: () => frame(salesLinkPage('available'), 'light'), globals: { viewport: { value: 'desktop' } } };
+export const SalesLinkSoldOutDarkMobile: Story = { render: () => frame(salesLinkPage('sold_out'), 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const ProductLightDesktop: Story = { render: () => frame(productPage(autumnPrint, 2), 'light'), globals: { viewport: { value: 'desktop' } } };
 export const ProductDarkMobile: Story = { render: () => frame(productPage(autumnPrint), 'dark'), globals: { viewport: { value: 'mobile' } } };
 export const ProductSoldOutLightMobile: Story = { render: () => frame(productPage(soldOutPrint), 'light'), globals: { viewport: { value: 'mobile' } } };
 export const ProductSoldOutPolishDarkDesktop: Story = { render: () => frame(productPage(soldOutPrint), 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };
+export const CartEmptyLightMobile: Story = { render: () => frame(emptyCart, 'light'), globals: { viewport: { value: 'mobile' } } };
+export const CartEmptyPolishDarkDesktop: Story = { render: () => frame(emptyCart, 'dark', 'pl'), globals: { viewport: { value: 'desktop' } } };
+export const CartLightDesktop: Story = { render: () => frame(filledCart, 'light'), globals: { viewport: { value: 'desktop' } } };
+export const CartBlockedDarkMobile: Story = { render: () => frame(blockedCart, 'dark'), globals: { viewport: { value: 'mobile' } } };

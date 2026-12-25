@@ -359,6 +359,71 @@ describe('email outbox database adapter', () => {
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, 'email-rollback'))).toEqual([]);
   });
 
+  it.each(['sent', 'sending'] as const)('ignores a late failure from a worker whose lease another worker recovered and left %s', async (status) => {
+    const repo = createEmailOutboxRepository(db);
+    const id = `late-failure-${status}`;
+    const recoveredAt = new Date(Date.parse(NOW) + 16 * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string) => repo.claimBatch({ now, limit: 10, attemptsCap: 5, runId });
+    await enqueue(id, NOW, 'tenant-outbox');
+    expect(await claim('worker-a', NOW)).toMatchObject({ ok: true, value: [{ id, attempts: 0 }] });
+    expect(await claim('worker-b', recoveredAt)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    if (status === 'sent') {
+      expect(await repo.markSent({ id, sentAt: recoveredAt, sesMessageId: 'accepted-b', transport: 'platform', runId: 'worker-b' })).toEqual(ok(undefined));
+    }
+    const readRow = async () => (await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))[0];
+    const held = await readRow();
+
+    const lateFailure = await repo.markFailed({
+      id, attempts: 1, nextAttemptAt: recoveredAt, failedAt: recoveredAt, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId: 'worker-a',
+    });
+
+    expect(held).toMatchObject({ status, attempts: 1, sesMessageId: status === 'sent' ? 'accepted-b' : null });
+    expect(await readRow()).toEqual(held);
+    expect((await db.select({ type: emailEvents.type }).from(emailEvents).where(eq(emailEvents.refId, id))).map((event) => event.type)).not.toContain('failed');
+    expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
+    expect(lateFailure).toEqual(ok({ redacted: true }));
+  });
+
+  it('does not send a platform message again after a late failure', async () => {
+    const repo = createEmailOutboxRepository(db);
+    const id = 'late-platform-failure';
+    const recoveredAt = new Date(Date.parse(NOW) + 16 * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string) => repo.claimBatch({ now, limit: 10, attemptsCap: 5, runId });
+    await enqueue(id);
+    expect(await claim('worker-a', NOW)).toMatchObject({ ok: true, value: [{ id, tenantId: null, attempts: 0 }] });
+    expect(await claim('worker-b', recoveredAt)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    expect(await repo.markSent({ id, sentAt: recoveredAt, sesMessageId: 'accepted-b', transport: 'platform', runId: 'worker-b' })).toEqual(ok(undefined));
+    expect(await repo.markFailed({ id, attempts: 1, nextAttemptAt: recoveredAt, failedAt: recoveredAt, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId: 'worker-a' })).toMatchObject({ ok: true });
+
+    expect(await claim('worker-c', recoveredAt)).toEqual(ok([]));
+    expect(await db.select({ status: emailOutbox.status, sesMessageId: emailOutbox.sesMessageId }).from(emailOutbox)).toEqual([{ status: 'sent', sesMessageId: 'accepted-b' }]);
+  });
+
+  it('never repeats a claim attempt count when a process with a lower attempts cap recovers the lease', async () => {
+    const repo = createEmailOutboxRepository(db);
+    const id = 'mixed-attempts-caps';
+    const later = (minutes: number) => new Date(Date.parse(NOW) + minutes * 60 * 1000).toISOString();
+    const claim = (runId: string, now: string, attemptsCap: number) => repo.claimBatch({ now, limit: 10, attemptsCap, runId });
+    const fail = (runId: string, now: string, attempts: number) => repo.markFailed({
+      id, attempts, nextAttemptAt: now, failedAt: now, error: 'Provider unavailable', errorCode: 'unavailable', transport: 'platform', runId,
+    });
+    const readRow = async () => (await db.select().from(emailOutbox).where(eq(emailOutbox.id, id)))[0];
+    await enqueue(id);
+    expect(await claim('first', NOW, 5)).toMatchObject({ ok: true, value: [{ id, attempts: 0 }] });
+    await fail('first', NOW, 1);
+    expect(await claim('worker-a', NOW, 5)).toMatchObject({ ok: true, value: [{ id, attempts: 1 }] });
+    expect(await claim('lower-cap', later(16), 1)).toEqual(ok([]));
+    expect.soft(await readRow()).toMatchObject({ status: 'failed', attempts: 2 });
+    expect.soft(await claim('worker-b', later(16), 5)).toMatchObject({ ok: true, value: [{ id, attempts: 2 }] });
+    const held = await readRow();
+
+    await fail('worker-a', later(16), 2);
+
+    expect(await readRow()).toEqual(held);
+    expect(held).toMatchObject({ status: 'sending' });
+    expect(await claim('worker-c', later(16), 5)).toEqual(ok([]));
+  });
+
   it('reclaims stale sending rows without touching fresh leases or exceeding the attempts cap', async () => {
     await Promise.all([
       enqueue('stale-sending'),

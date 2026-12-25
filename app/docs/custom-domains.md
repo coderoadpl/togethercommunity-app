@@ -310,9 +310,10 @@ domains or another workspace's data. An unknown host gets the same uncached
 `tenant_not_found` envelope as other public routes.
 
 The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
-`Vary: Host, x-tenant`), the same shared-cache lifetime as storefront pages
-built on the same resolver, whose in-process cache keeps a workspace's
-assignments for up to 60 seconds. Read it from the command line with
+`Vary: Host, x-tenant`). A browser may keep the catalogue and the product page of the
+storefront equally long, but a shared cache must not store them. Those pages are built
+on the same resolver, whose in-process cache keeps a workspace's assignments for up to
+60 seconds. Read it from the command line with
 `pnpm --silent run cli public surfaces` (`--json` prints the envelope).
 
 ## API on a public host
@@ -510,13 +511,14 @@ and the surfaces the request host serves:
 | a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
 | `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
 | `/checkout/*` on a host without Checkout | `302` to the same path and query on the Checkout origin |
-| `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin while the built-in storefront is off; while it is on, `302` to the Storefront origin, and a Storefront host without Checkout answers `302` to the same path and query on the Checkout origin |
+| `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin while the built-in storefront is off; while it is on, `302` to the Storefront origin, and a Storefront host without Checkout answers the [sales-link page](shop.md#sales-link-page), or `302` to the same path and query on the Checkout origin with `status=success` or `status=cancelled` |
 | `/shop`, `/p/*`, `/cart` or `/brand.css` while the built-in storefront is off | `404` on every host |
 | `/shop`, `/p/*`, `/cart` or `/brand.css` on a host without the Storefront while it is on | `302` to the same path and query on the Storefront origin |
 | `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
 | `/shop/images/*` on a Storefront host while it is on | a [stored image](shop.md#stored-images) the storefront pages show, or the storefront not-found page, `404` |
 | `/p/<slug>` on a Storefront host while it is on | the [product page](shop.md#product-page), `302` to the hosted checkout on the Checkout origin for "Buy now", or the storefront not-found page, `404`, for an unknown product |
-| `/p`, a path below `/p/<slug>`, `/cart` or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
+| `/cart` on a Storefront host while it is on | the [cart](shop.md#cart), `200`; with a `host` parameter that names another host serving this workspace's Storefront, `302` to `/cart` on that host with the rest of the query unchanged |
+| `/p`, a path below `/p/<slug>` or `/cart`, or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
 | `/brand.css` on a Storefront host while it is on | the workspace's brand stylesheet |
 | `/` on a host with the Member area | the home page as before |
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
@@ -525,8 +527,9 @@ and the surfaces the request host serves:
 | `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
-the path and query string unchanged. The target origin comes from the
-workspace's surface assignments only: the path is appended to that origin, so a
+the path and query string unchanged, except that the cart's redirect to another
+host drops the `host` parameter. The target origin comes from the workspace's
+domains, platform address and surface assignments only: the path is appended to that origin, so a
 request path that starts with `//`, a backslash or an encoded form of either
 still redirects to the surface origin. Dot segments that the URL itself
 resolves (`/panel/../legal`, `/panel/%2e%2e/legal`) are resolved first. The path
@@ -559,7 +562,7 @@ surface. Files under `/assets/`, files at the root that belong to no surface
 because the server answers them without this rule. This is deliberate:
 answering a document without knowing the assignments could serve Studio on a
 public host. `/robots.txt` and `/sitemap.xml` answer `500` as well, because
-they name the Member area origin, which the server reads from the same
+they name surface origins, which the server reads from the same
 assignments.
 
 The checkout documents carry the content security policy that `app/CLAUDE.md`
@@ -582,13 +585,37 @@ storefront-off answers as well; the redirect to its external address is not
 built yet. The server reads the storefront setting for these answers only while
 the deployment setting is on, and only where the setting can change the answer:
 for the Storefront paths on every host, for `/` on a Storefront host without the
-Member area and on a host serving only Checkout, and for `/offer/*` on a host
-without Checkout. The storefront pages are described in
+Member area and on a host serving only Checkout, for `/offer/*` on a host
+without Checkout, and for `/robots.txt` and `/sitemap.xml` on a Storefront host. The storefront pages are described in
 [Shop](shop.md#built-in-storefront).
 
 On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`
 reach these answers; on Kubernetes deployments every non-API path does.
+
+### Robots and sitemap per host
+
+| Host | `/robots.txt` | `/sitemap.xml` |
+|---|---|---|
+| serves only Studio | disallows everything and names no sitemap | the Member area entries |
+| serves the Storefront while the built-in storefront is on | the shared rules, with a `Sitemap:` line for the Storefront origin | the catalogue and product pages on the Storefront origin, then the Member area entries only when both share one origin |
+| any other host, and every host except a Studio-only one while the built-in storefront is off or the storefront is external | the shared rules, with a `Sitemap:` line for the Member area origin | the Member area entries |
+| belongs to no workspace | `404` | `404` |
+
+The shared rules allow `/` and disallow the signed-in Member area, `/panel`,
+`/api` and `/login`. Under `/api` they allow only `/api/public/assets/`, the
+images uploaded to the workspace (course and product covers, product images,
+logos, favicons and share images), including those link previews name, and keep
+member avatars (`/api/public/assets/avatar/`) disallowed. A crawler that follows
+the robots standard applies the longest matching rule, so the order of the lines
+does not matter to it. The Member area entries are its home page, public courses
+and public community spaces, on the Member area origin. A Studio-only host
+disallows everything whether or not the built-in storefront is on. A request that
+names its workspace only through the `x-tenant` header gets the answers of a
+deployment without the built-in storefront. Both files carry
+`Cache-Control: public, max-age=300` and `Vary: Host, x-tenant`. The storefront
+entries, the size limit and the time a change takes are described in
+[Shop](shop.md#search-engines-and-link-previews).
 
 ### What the web app renders on a host
 
@@ -663,7 +690,10 @@ A domain moved onto Together usually carries years of links that were minted by
 the site it used to serve: links inside lesson content, bookmarks, and search
 results. Together keeps a redirect table per workspace and answers it on every
 tenant host — custom domains and workspace subdomains alike — so those links
-keep landing on the right page instead of a not-found screen.
+keep landing on the right page instead of a not-found screen. For a shop address
+that an external storefront serves today, the [switch
+runbook](storefront-switch-runbook.md) says when to add the redirects and how to
+check them.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the
@@ -733,6 +763,28 @@ counter failure never prevents the redirect response, so counts are a lower
 bound during a traffic flood.
 `PUBLIC_RATE_LIMIT_REDIRECT_HITS_PER_REDIRECT_PER_MINUTE` overrides the limit,
 and zero disables the bucket.
+
+A destination written directly to the database can contain whitespace, `?` or
+`#`. The list shows these characters percent-encoded, as the redirect answers
+them, and the search compares that shown form: `/a%20b` and `/a b` both find a
+stored `/a b`.
+
+After that encoding, a directly written row whose field values fail the redirect
+schema (for example a destination that is not a local path, or an invalid anchor)
+is left out of the list, and visits are answered as if the row did not exist. The
+count still includes the row, and the row blocks only its exact stored source
+path: an otherwise valid create request answers `409` when its normalised source
+path equals the stored one. When the two differ (for example because the stored
+path has uppercase letters, no leading slash, an extra slash or a query part),
+the request can succeed and store its normalised path beside the row. Editing or
+deleting the row answers `500`, so correct or remove it in the database.
+
+A row whose creation or last-hit time cannot be read as a date (for example
+`infinity`) is not left out: the list pages that include it answer `500`, and so
+does a visit, a create request, an edit or a deletion that reads the row. A visit
+or a create request reads it only when its normalised path equals the stored
+source path.
+
 Adding, editing, and deleting need the same permission as editing the workspace
 settings and custom domains, and each change is recorded in the team audit log.
 
@@ -740,7 +792,11 @@ Adding a redirect takes a source path, which is normalised as it is typed and
 shown in its stored form before it is saved, and a destination: a course, a
 lesson inside a course, or a path in this workspace. A path that another
 redirect already answers is refused, and so is a redirect whose destination
-normalises back to its own source. A source path the platform serves itself is
+normalises back to its own source. A NUL character or an unpaired surrogate in
+the source path or the destination is refused as an invalid payload (`400`), and
+so is one in the destination when a redirect is edited. The source path is
+checked before it is normalised, so this includes a query or fragment that
+normalisation would drop. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,

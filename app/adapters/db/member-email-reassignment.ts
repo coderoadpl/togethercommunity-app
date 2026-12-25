@@ -10,6 +10,7 @@ import type {
 import { createChangeProposalPeopleReader } from './change-proposal-people.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createEmailOutboxRepository } from './email-outbox.js';
 import { appendGrantMemberEvent } from './member-events.js';
 import { createTenantAuditEventRepository } from './impersonation.js';
 import { createMemberRepository, createProductGrantRepository } from './repositories.js';
@@ -151,13 +152,14 @@ export const createMemberEmailReassignmentTransaction = (
           grants: createProductGrantRepository(tx),
           store: createMemberEmailReassignmentStore(tx),
           auditEvents: createTenantAuditEventRepository(tx),
+          emailOutbox: createEmailOutboxRepository(tx),
         });
         if (!result.ok) {
           rejected = result;
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       throw cause;

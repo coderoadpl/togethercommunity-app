@@ -252,10 +252,15 @@ network failures.
 
 [Migration release classes](docs/migration-release-classes.md) declare scheduling
 constraints for every SQL migration. The existing migration lint validates them;
-they do not change the runner or authorize execution.
+they do not change the runner or authorize execution. The
+[promotion preparation](docs/promotion-preparation-staging-next.md) plans the
+release of the migrations that `staging-next` has and `staging` lacks.
 
-The Vitest projects discover <!--count:test-files-->1174<!--/count-->
-test files across the Node suite and the web suite, which runs in jsdom. The
+`pnpm exec vitest list --filesOnly` lists the test files that the Vitest
+projects discover across the Node suite and the web suite, which runs in jsdom.
+Documents do not repeat their number: `doc-lint` refuses a `count:` token in any
+Markdown file and the literal form "N test files" in any Markdown file outside
+`app/tasks/`. It does not recognise other wordings of the number. The
 separate `poc` end-to-end leg checks workspace isolation for staff sessions,
 member sessions, and shop keys, shop key scopes and revocation, staff refunds,
 and automatic sold-out refunds.
@@ -278,7 +283,9 @@ checks where required. `Ctx` entry points carry identity; public checkout,
 terms-consent helpers, and Stripe webhook processing instead take explicit
 tenant inputs. The permission inventory covers exported `Ctx` functions, not
 every function in the use-case directory. Tenant-scoped repository operations
-require `tenantId`, with named platform exceptions in the tenant-scope checker.
+require `tenantId`, and query-builder reads, updates and deletes on tenant-owned
+tables need a tenant condition, with named exceptions in the tenant-scope checker;
+raw `sql` statements and inserts are not checked.
 Session tenant creation follows `TENANT_CREATION`; an operator can add another
 workspace using the [operator provisioning runbook](docs/tenant-provisioning.md)
 without reopening public creation.

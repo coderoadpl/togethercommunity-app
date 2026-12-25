@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { tenantSettingsSchema, updateProductInputSchema } from '#core/domain/index.js';
+import { ok, tenantSettingsSchema, updateProductInputSchema } from '#core/domain/index.js';
 import { diffManifestProduct, productMetadata, productVatConvergenceError, shopManifestProductSchema } from '#core/domain/shop-manifest.js';
 
 import type {
@@ -55,20 +55,23 @@ const fakeRepo = (initial: Product[] = []) => {
       store.push(product);
       return 'created';
     },
-    update: async (tenantId, product, version) => {
-      const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === product.id);
+    update: async (tenantId, id, decide) => {
+      const index = store.findIndex((candidate) => candidate.tenantId === tenantId && candidate.id === id);
       const current = store[index];
       if (current === undefined) return null;
-      const saved = { ...current, ...product };
+      const decided = decide(current);
+      if (!decided.ok) return decided;
+      const saved = { ...current, ...decided.value.product };
       store[index] = saved;
-      entityVersions.push(version);
-      return saved;
+      entityVersions.push(decided.value.version);
+      return ok(saved);
     },
     updateAccessItems: async (tenantId, id, accessItems) => {
       const product = store.find((p) => p.tenantId === tenantId && p.id === id);
       if (!product) return null;
-      if (accessItems !== null) product.accessItems = accessItems;
-      return product;
+      const decided = typeof accessItems === 'function' ? accessItems(product) : accessItems;
+      if (decided !== null) product.accessItems = decided;
+      return ok(product);
     },
     setPublished: async (tenantId, id, published) => {
       const product = store.find((p) => p.tenantId === tenantId && p.id === id);

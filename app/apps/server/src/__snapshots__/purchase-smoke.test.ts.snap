@@ -17,6 +17,7 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "ALL | /api/* | middleware:route-existence | session |  |  | deny",
   "ALL | /api/* | middleware:host-class | session |  |  | deny",
   "ALL | /api/* | middleware:request-origin | session |  |  | deny",
+  "ALL | /api/* | middleware:storable-query | session |  |  | deny",
   "ALL | /api/* | middleware:session-identity | session |  |  | deny",
   "ALL | /api/* | handler:auth-or-not-found | session |  |  | deny",
   "GET | /api/api-keys |  | session |  |  | deny",

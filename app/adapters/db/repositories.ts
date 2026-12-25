@@ -6,9 +6,10 @@ import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
 import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
-import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { DEFAULT_PARCEL_TEMPLATE, SES_CREDENTIAL_KEYS, isSameMoment, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
 import { assignmentsAfterRemoval, assignmentsAfterVerification } from '#core/domain/surface-domain.js';
 import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
@@ -26,6 +27,7 @@ import {
   type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
   SUBSCRIPTION_GRACE_DAYS,
+  applySpaceEventChange,
   computeCourseModuleName,
   effectiveStaffGrant,
   isDpdShipping,
@@ -276,6 +278,13 @@ const parseStaffRole = (raw: string): StaffRole | null => {
 
 const parseProduct = (product: Omit<Product, 'compliance'> & { compliance?: StoredProductCompliance | null }): Product => productSchema.parse(product);
 
+export const lockProduct = async (tx: Db, tenantId: string, id: string): Promise<Product | null> => {
+  // The strength the update itself takes; `for update` would also block the foreign-key checks of orders and stock events on this product.
+  const [row] = await tx.select().from(products)
+    .where(and(eq(products.tenantId, tenantId), eq(products.id, id))).for('no key update');
+  return row === undefined ? null : parseProduct(row);
+};
+
 const parseLessonAttachment = (attachment: LessonAttachment): LessonAttachment =>
   lessonAttachmentSchema.parse(attachment);
 
@@ -333,7 +342,7 @@ const replaceEmailInMeta = (
     ]),
   );
 
-const parseLesson = (
+export const parseLesson = (
   lesson: Omit<CourseLesson, 'durationMinutes'> & { durationMinutes: number | null },
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
@@ -493,7 +502,12 @@ export const createProductRepository = (
       throw cause;
     }
   },
-  update: async (tenantId, product, version) => db.transaction(async (tx) => {
+  update: async (tenantId, id, decide) => db.transaction(async (tx) => {
+    const current = await lockProduct(tx, tenantId, id);
+    if (current === null) return null;
+    const decided = decide(current);
+    if (!decided.ok) return decided;
+    const { product, version } = decided.value;
     await insertEntityVersion(tx, tenantId, version);
     const rows = await tx
       .update(products)
@@ -514,18 +528,25 @@ export const createProductRepository = (
         vatRate: product.vatRate ?? null,
         vatExemptionBasis: product.vatExemptionBasis ?? null,
       })
-      .where(and(eq(products.tenantId, tenantId), eq(products.id, product.id)))
+      .where(and(eq(products.tenantId, tenantId), eq(products.id, id)))
       .returning();
     const row = rows[0];
-    return row ? parseProduct(row) : null;
+    return row ? ok(parseProduct(row)) : null;
   }),
   updateAccessItems: async (tenantId, id, accessItems, version, checkoutConsentDefinitionIds, options = {}) =>
     busyAfterRollback(() => db.transaction(async (tx) => {
-      const active = await lockActiveCourses(tx, tenantId, (accessItems ?? []).map((item) => item.courseId));
+      const submitted = typeof accessItems === 'function' ? [] : accessItems ?? [];
+      const active = await lockActiveCourses(tx, tenantId, submitted.map((item) => item.courseId));
       if (!active && options.archivedCourses !== 'write') return 'course_unavailable';
-      if (version) await insertEntityVersion(tx, tenantId, version);
+      const current = await lockProduct(tx, tenantId, id);
+      if (current === null) return null;
+      const decided = typeof accessItems === 'function' ? accessItems(current) : accessItems;
+      if (decided === null && checkoutConsentDefinitionIds === undefined) return ok(current);
+      const previous = version?.(current);
+      if (previous?.ok === false) return previous;
+      if (previous) await insertEntityVersion(tx, tenantId, previous.value);
       const changes = {
-        ...(accessItems === null ? {} : { accessItems }),
+        ...(decided === null ? {} : { accessItems: decided }),
         ...(checkoutConsentDefinitionIds === undefined ? {} : { checkoutConsentDefinitionIds }),
       };
       const rows = await tx
@@ -534,7 +555,7 @@ export const createProductRepository = (
         .where(and(eq(products.tenantId, tenantId), eq(products.id, id)))
         .returning();
       const row = rows[0];
-      return row ? parseProduct(row) : null;
+      return row ? ok(parseProduct(row)) : null;
     }), 'busy' as const),
   setPublished: async (tenantId, id, published) => {
     await db
@@ -576,30 +597,6 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
   create: async (tenantId, course) => {
     await db.insert(courses).values({ ...course, tenantId });
   },
-  update: async (tenantId, course, version) => {
-    const apply = async (executor: Db): Promise<Course | null> => {
-      const rows = await executor
-        .update(courses)
-        .set({
-          name: course.name,
-          description: course.description,
-          imageUrl: course.imageUrl,
-          salesUrl: course.salesUrl ?? null,
-          moduleOrder: course.moduleOrder,
-          publiclyVisible: course.publiclyVisible,
-          legacyId: course.legacyId,
-        })
-        .where(and(eq(courses.tenantId, tenantId), eq(courses.id, course.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseCourse(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
-    });
-  },
   rename: async (tenantId, courseId, name, version) => db.transaction(async (tx) => {
     await insertEntityVersion(tx, tenantId, version);
     const [saved] = await tx.update(courses).set({ name })
@@ -627,7 +624,7 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
     const [saved] = await tx.update(courses).set({ archivedAt })
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
     return saved ? { kind: 'saved', course: parseCourse(saved) } : { kind: 'not_found' };
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, id) => {
     const rows = await db
       .delete(courses)
@@ -674,28 +671,6 @@ export const createCourseModuleRepository = (db: Db): CourseModuleRepository => 
       chapters: module.chapters,
       legacyId: module.legacyId,
       createdAt: module.createdAt,
-    });
-  },
-  update: async (tenantId, module, version) => {
-    const apply = async (executor: Db): Promise<CourseModule | null> => {
-      const rows = await executor
-        .update(courseModules)
-        .set({
-          courseIds: module.courseIds,
-          title: module.title,
-          prefix: module.prefix,
-          chapters: module.chapters,
-          legacyId: module.legacyId,
-        })
-        .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, module.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseModule(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
     });
   },
   delete: async (tenantId, id) => {
@@ -793,28 +768,6 @@ export const createCourseLessonRepository = (db: Db): CourseLessonRepository & C
   },
   create: async (tenantId, lesson) => {
     await db.insert(courseLessons).values({ ...lesson, tenantId });
-  },
-  update: async (tenantId, lesson, version) => {
-    const apply = async (executor: Db): Promise<CourseLesson | null> => {
-      const rows = await executor
-        .update(courseLessons)
-        .set({
-          name: lesson.name,
-          isPreview: lesson.isPreview,
-          contents: lesson.contents,
-          durationMinutes: lesson.durationMinutes ?? null,
-          legacyId: lesson.legacyId,
-        })
-        .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, lesson.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseLesson(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
-    });
   },
   delete: async (tenantId, id) => {
     const rows = await db
@@ -953,7 +906,7 @@ export const createProductDownloadAssetRepository = (db: Db): ProductDownloadAss
       .set({ status: 'ready', sizeBytes, lineageId, versionNumber, versionNote: version.versionNote, replacesAssetId: null })
       .where(scope).returning();
     return ready ? parseProductDownloadAsset(ready) : null;
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, assetId) => db.transaction(async (tx) => {
     const scope = and(eq(productDownloadAssets.tenantId, tenantId), eq(productDownloadAssets.id, assetId));
     const [initial] = await tx.select().from(productDownloadAssets).where(scope);
@@ -975,7 +928,7 @@ export const createProductDownloadAssetRepository = (db: Db): ProductDownloadAss
       ));
     }
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 /**
@@ -1784,16 +1737,7 @@ export const createPostReportRepository = (db: Db): PostReportRepository => ({
     }),
   resolveAllForPost: async (tenantId, input, event) =>
     db.transaction(async (tx) => {
-      const open = await tx
-        .select({ id: postReports.id })
-        .from(postReports)
-        .where(and(
-          eq(postReports.tenantId, tenantId),
-          eq(postReports.postId, input.postId),
-          eq(postReports.status, 'open'),
-        ));
-      if (open.length === 0) return 0;
-      await tx
+      const resolved = await tx
         .update(postReports)
         .set({
           status: 'resolved',
@@ -1804,9 +1748,11 @@ export const createPostReportRepository = (db: Db): PostReportRepository => ({
           eq(postReports.tenantId, tenantId),
           eq(postReports.postId, input.postId),
           eq(postReports.status, 'open'),
-        ));
-      await tx.insert(postReportEvents).values(open.map(({ id }) => ({ ...event(id), tenantId })));
-      return open.length;
+        ))
+        .returning({ id: postReports.id });
+      if (resolved.length === 0) return 0;
+      await tx.insert(postReportEvents).values(resolved.map(({ id }) => ({ ...event(id), tenantId })));
+      return resolved.length;
     }),
 });
 
@@ -2003,8 +1949,13 @@ export const createSpaceEventRepository = (db: Db): SpaceEventRepository => ({
     if (!row) throw new Error('space_events insert returned no row');
     return parseSpaceEvent(row);
   },
-  update: async (tenantId, event) => {
-    const rows = await db
+  update: async (tenantId, eventId, change, updatedAt) => db.transaction(async (tx) => {
+    const ownEvent = and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, eventId));
+    const [locked] = await tx.select().from(spaceEvents).where(ownEvent).for('no key update');
+    const changed = applySpaceEventChange(locked === undefined ? null : parseSpaceEvent(locked), change, updatedAt);
+    if (!changed.ok) return changed;
+    const event = changed.value;
+    await tx
       .update(spaceEvents)
       .set({
         title: event.title,
@@ -2015,19 +1966,16 @@ export const createSpaceEventRepository = (db: Db): SpaceEventRepository => ({
         url: event.url,
         liveEmbedUrl: event.liveEmbedUrl,
         replayUrl: event.replayUrl,
-        discussionRootPostId: event.discussionRootPostId,
         updatedAt: event.updatedAt,
       })
-      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, event.id)))
-      .returning();
-    const row = rows[0];
-    return row ? parseSpaceEvent(row) : null;
-  },
+      .where(ownEvent);
+    return changed;
+  }, { isolationLevel: 'read committed' }),
   softDelete: async (tenantId, input) => {
     const rows = await db
       .update(spaceEvents)
       .set({ deletedAt: input.deletedAt })
-      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, input.id)))
+      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, input.id), isNull(spaceEvents.deletedAt)))
       .returning();
     const row = rows[0];
     return row ? parseSpaceEvent(row) : null;
@@ -2941,6 +2889,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: 0,
           erasureRequestId: null,
           avatarUrl: null,
+          closedSubscriptions: [],
         };
       }
       await tx.select({ id: user.id }).from(user).where(eq(user.id, member.userId)).for('update');
@@ -3101,7 +3050,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           ),
         );
 
-      await tx
+      const closedSubscriptions = await tx
         .update(memberSubscriptions)
         .set({ status: 'canceled', cancelAtPeriodEnd: true, updatedAt: input.deletedAt })
         .where(
@@ -3110,7 +3059,13 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
             eq(memberSubscriptions.memberId, input.memberId),
             ne(memberSubscriptions.status, 'canceled'),
           ),
-        );
+        )
+        .returning({
+          id: memberSubscriptions.id,
+          provider: memberSubscriptions.provider,
+          providerSubscriptionId: memberSubscriptions.providerSubscriptionId,
+          mode: memberSubscriptions.mode,
+        });
 
       await tx
         .update(posts)
@@ -3283,6 +3238,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: deletedInvitations.length,
           erasureRequestId: openErasureRequest?.id ?? null,
           avatarUrl: member.avatarUrl,
+          closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
         };
       }
@@ -3294,9 +3250,10 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         deletedTeamInvitations: deletedInvitations.length,
         erasureRequestId: openErasureRequest?.id ?? null,
         avatarUrl: member.avatarUrl,
+        closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 // A legacy (tenant, member, product) unique index still predates the mode column and remains
@@ -3393,6 +3350,9 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .for('update');
     if (current === undefined) return null;
+    const { expected } = window;
+    if (expected !== undefined && (current.memberId !== expected.memberId
+      || !isSameMoment(current.startsAt, expected.startsAt) || !isSameMoment(current.expiresAt, expected.expiresAt))) return 'changed';
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
       if (current.transferredFromMemberId !== null) {
         await tx.update(productGrants)
@@ -3737,7 +3697,7 @@ export const createOrderRepository = (
         },
         occurredAt: row.createdAt,
       }));
-    }),
+    }, { isolationLevel: 'read committed' }),
     findById: async (tenantId, id) => {
       const rows = await db
         .select({
@@ -4200,7 +4160,8 @@ export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRe
         occurredAt: row.updatedAt,
       }));
     }),
-    update: async (tenantId, subscription) => db.transaction(async (tx) => {
+    update: async (tenantId, subscription, changeId) => db.transaction(async (tx) => {
+      const changeSuffix = changeId === undefined ? '' : `:${changeId}`;
       const rows = await tx
         .update(memberSubscriptions)
         .set({
@@ -4216,7 +4177,7 @@ export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRe
       const row = rows[0];
       if (row === undefined) return null;
       await appendMemberEvent(tx, memberEventSchema.parse({
-        id: `subscription-change:${row.id}:${row.updatedAt}:${row.status}:${row.currentPeriodEnd}`,
+        id: `subscription-change:${row.id}:${row.updatedAt}:${row.status}:${row.currentPeriodEnd}${changeSuffix}`,
         tenantId,
         memberId: row.memberId,
         type: 'subscription-change',
@@ -4403,13 +4364,14 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
   },
 });
 
-const WORKSPACE_STRIPE_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+const WORKSPACE_ROW_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  ...SES_CREDENTIAL_KEYS,
   'stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.webhookEndpointId',
   'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId',
 ]);
 
-// A payment source switch locks the workspace row before it compares these rows, so a credential write or deletion
-// either commits before that comparison or waits until the switch has committed.
+// A payment source switch and an SES quota refresh lock the workspace row before they compare these rows, so a credential
+// write or deletion either commits before that comparison or waits until the switch or the refresh has committed.
 const shareWorkspaceRow = async (tx: Db, tenantId: string): Promise<void> => {
   await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
 };
@@ -4461,7 +4423,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       if (!row) throw new Error('tenant_secrets upsert returned no row');
       return parseSecret(row);
     };
-    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key)) return write(db);
+    if (!WORKSPACE_ROW_CREDENTIAL_KEYS.has(secret.key)) return write(db);
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return write(tx);
@@ -4469,8 +4431,8 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
   },
   upsertMany: async (tenantId, secrets, options) => {
     if (secrets.length === 0) return [];
-    const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
     const removed = options?.remove ?? [];
+    const needsWorkspaceLock = [...secrets.map((secret) => secret.key), ...removed].some((key) => WORKSPACE_ROW_CREDENTIAL_KEYS.has(key));
     return db.transaction(async (tx) => {
       if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
       if (removed.length > 0) {
@@ -4507,7 +4469,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       .delete(tenantSecrets)
       .where(and(eq(tenantSecrets.tenantId, tenantId), eq(tenantSecrets.key, key)))
       .returning({ id: tenantSecrets.id })).length > 0;
-    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(key)) return remove(db);
+    if (!WORKSPACE_ROW_CREDENTIAL_KEYS.has(key)) return remove(db);
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return remove(tx);
@@ -4525,7 +4487,7 @@ export const createTenantSecretScan = (db: Db): TenantSecretScanPort => ({
     ).map(parseSecret),
   deleteById: async (id) => db.transaction(async (tx) => {
     const [stored] = await tx.select({ tenantId: tenantSecrets.tenantId, key: tenantSecrets.key }).from(tenantSecrets).where(eq(tenantSecrets.id, id));
-    if (stored !== undefined && WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
+    if (stored !== undefined && WORKSPACE_ROW_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
     const rows = await tx
       .delete(tenantSecrets)
       .where(eq(tenantSecrets.id, id))
@@ -4829,7 +4791,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt },
     );
     return toTenantDomain(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   remove: async (tenantId, id, change) => db.transaction(async (tx) => {
     if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
     await reconcileSurfaceAssignments(
@@ -4843,7 +4805,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
-  }),
+  }, { isolationLevel: 'read committed' }),
   listOldestPendingPerTenant: async (limit, providers) => {
     const ranked = db
       .select({
@@ -5095,7 +5057,11 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current, { listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId) });
+    const changes = await change(current, {
+      listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId),
+      findSpace: (lockedTenantId, spaceId) => createSpaceRepository(tx).findById(lockedTenantId, spaceId),
+      firstDestinationChoiceSaleDate: (lockedTenantId) => createOrderVatDecisionRepository(tx).firstDestinationChoiceSaleDate(lockedTenantId),
+    });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)
@@ -5147,7 +5113,7 @@ export const createTenantRepository = (
         await tx.insert(tenantAuditEvents).values(input.provisionAudit);
       }
       return tenant;
-    }),
+    }, { isolationLevel: 'read committed' }),
   hasAny: async () => {
     const rows = await db.select({ id: tenants.id }).from(tenants).limit(1);
     return rows.length > 0;
@@ -5320,7 +5286,7 @@ export const createTenantTeamRepository = (db: Db): TenantTeamRepository => ({
     if (rows.length === 0) return false;
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   activateInvitation: async (tenantId, userId, id, audit) => db.transaction(async (tx) => {
     const accounts = await tx.select({ email: user.email, emailVerified: user.emailVerified }).from(user)
       .where(eq(user.id, userId)).for('update');
@@ -5335,7 +5301,7 @@ export const createTenantTeamRepository = (db: Db): TenantTeamRepository => ({
       .onConflictDoNothing({ target: [tenantAdmins.tenantId, tenantAdmins.userId] });
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   revokeInvitation: async (tenantId, userId, audit) => db.transaction(async (tx) => {
     const rows = await tx.delete(tenantAdminInvitations).where(and(
       eq(tenantAdminInvitations.tenantId, tenantId), eq(tenantAdminInvitations.userId, userId),

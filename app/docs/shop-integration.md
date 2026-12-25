@@ -7,6 +7,29 @@ storefront needs only the public offer and checkout interfaces, never a staff
 credential. These are source-level interfaces, not evidence that a particular
 deployment, payment provider or mail delivery is configured correctly.
 
+## Built-in or external storefront
+
+A workspace chooses one of the two in its [storefront
+setting](settings.md#storefront). Both sell the same products through the same
+hosted checkout.
+
+| | Built-in (`builtin`) | External (`external`) |
+| --- | --- | --- |
+| Who renders the shop | the platform, on the workspace's Storefront host, while the deployment has it on | your own site |
+| Catalogue, product and sales-link pages | [ready-made](shop.md#built-in-storefront), without code | yours, from the public offer (section 6) |
+| Storefront paths on the workspace's hosts | the shop pages | `404` |
+| `/offer/<slug>` | a page on a Storefront host without Checkout, the handoff on a host with it | the handoff on the Checkout host |
+| Return address after checkout | set by the storefront page | sent by your site; the saved external address is accepted without being listed |
+| Sitemap and link previews | [provided](shop.md#search-engines-and-link-previews) | yours |
+
+Before a shop address moves from one to the other, [compare the two
+origins](shop.md#compare-two-storefront-origins) path by path. The [switch
+runbook](storefront-switch-runbook.md) lists every step of the move to the
+built-in storefront, with its check and its rollback.
+
+The rest of this guide covers the external storefront and the management
+interfaces, which work the same with either choice.
+
 ## Coupon-unlocked delivery in an external storefront
 
 Staff may store `unlockedByCouponIds` on a delivery option: 1–20 distinct nonempty

@@ -568,6 +568,11 @@ const snsDeliveryRecorder = (deps: AppDeps, marketing: MarketingAppDeps, c: Cont
     });
   };
 
+const FORM_MEDIA_TYPES = new Set(['application/x-www-form-urlencoded', 'multipart/form-data']);
+
+export const isFormContentType = (contentType: string | undefined): boolean =>
+  FORM_MEDIA_TYPES.has((contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '');
+
 export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): void => {
   app.post('/api/webhooks/ses/:webhookToken', async (c) => {
     const marketing = requireMarketing(deps);
@@ -592,7 +597,7 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
       await recordDelivery({
         tenantId: settings.tenantId, outcome: 'signature_failed', errorMessage: verified.error.message,
       });
-      return response(verified);
+      return response(err(appError(verified.error.code, 'SNS message refused')));
     }
     if (verified.value.topicArn !== settings.snsTopicArn) {
       logSnsDelivery(deps, {
@@ -688,7 +693,9 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
     const resolved = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
     if (!resolved.ok || resolved.value === null) return response(resolved.ok ? err(tenantNotFound()) : resolved);
     const token = c.req.param('token');
-    const form = await c.req.formData();
+    if (!isFormContentType(c.req.header('content-type'))) return c.body(null, 415);
+    const form = await c.req.formData().catch(() => null);
+    if (form === null) return tokenFailurePage(c, resolved.value.tenant, token, validation('Malformed preferences form'));
     const selectedDefinitionIds = form.getAll('consent').filter((value): value is string => typeof value === 'string');
     const presentDefinitionIds = form.getAll('present-consent').filter((value): value is string => typeof value === 'string');
     const result = await saveMarketingConsentPreferences(tokenCtx(resolved.value.tenant), {

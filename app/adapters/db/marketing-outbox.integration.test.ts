@@ -1,21 +1,31 @@
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
-import { eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, err, memberTombstone } from '#core/domain/index.js';
-import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
+import { applyVerifiedSesEvent, pauseCampaign, sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
 import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatch.js';
+import { markCampaignUncertainNotSent } from '#core/server/usecases/marketing-uncertain.js';
 
+import { createCronMarketingScheduler } from '../scheduler/marketing.js';
+import type { Db } from './client.js';
+import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createMarketingDirectoryEventRepository } from './marketing-contact-repositories.js';
+import { createMarketingOutboxRepository } from './marketing-outbox.js';
+import { createMarketingAudienceRepository } from './marketing-repositories.js';
 import { createMemberErasureRepository } from './repositories.js';
-import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
-import { marketingOutbox, campaignSends, campaigns, unsubscribeTokens, emailEvents, marketingContacts, marketingSnsInbox, members, user } from './schema.js';
+import { createDeliveryFixture, deliveryCtx, deliveryWebhookCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { marketingOutbox, campaignSends, campaigns, unsubscribeTokens, emailEvents, marketingContacts, marketingSnsInbox, members, organizations, tenantAdmins, tenantConfigSources, tenants, tenantSesSettings, user } from './schema.js';
+import { createWorkspaceEmailSourceRepository } from './workspace-email-source.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
 const message = (to: string) => ({ to, memberId: null, campaignId: null, source: 'api' as const, consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p><a href="https://courses.example.org/course">Learn</a></p>', data: {} });
 
 describe('durable marketing outbox', () => {
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
+
   it.each(['sole', 'reassigned', 'ambiguous', 'no-contact', 'staff-set-source', 'erasure-contact', 'other-member-contact', 'erased-member'])('records ownership only for a consent member who is the sole holder (%s)', async (scenario) => {
     fixture = await createDeliveryFixture();
     const email = 'member@example.test';
@@ -190,6 +200,7 @@ describe('durable marketing outbox', () => {
     const outbox = fixture.deps.marketingOutbox;
     expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T11:00:00.000Z', cutoff: '2026-09-09T11:00:00.000Z', limit: 100 })).toBe(2);
     await fixture.db.update(campaigns).set({ status: 'finished', finishedAt: '2026-09-09T11:00:00.000Z' });
+    await fixture.db.update(tenantSesSettings).set({ snsSubscriptionConfirmedAt: DELIVERY_NOW });
     const retry = (quarantineBefore: string, expectedCount = 2, subscriptionConfirmed = true) => outbox.retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: '2026-09-09T11:30:00.000Z', quarantineBefore, expectedCount, subscriptionConfirmed });
     expect(await retry('2026-09-09T11:00:00.000Z', 2, false)).toEqual(err('sns_subscription_unconfirmed'));
     await fixture.db.insert(marketingSnsInbox).values({ id: 'inbox-dead', tenantId: 'delivery-a', topicArn: 'topic-a', snsMessageId: 'sns-dead', messageType: 'Notification', bodySha256: 'sha', verifiedAt: '2026-09-09T10:30:00.000Z', receivedAt: '2026-09-09T10:30:00.000Z', status: 'dead_letter', nextAttemptAt: '2026-09-09T10:30:00.000Z' });
@@ -200,7 +211,7 @@ describe('durable marketing outbox', () => {
     expect(await retry('2026-09-09T11:00:00.000Z')).toEqual({ ok: true, value: { affected: 2, remaining: 0 } });
     expect(await fixture.db.select({ status: marketingOutbox.status, resolution: marketingOutbox.resolution, operatorRetries: marketingOutbox.operatorRetries }).from(marketingOutbox))
       .toEqual([{ status: 'retry', resolution: 'operator_retry', operatorRetries: 1 }, { status: 'retry', resolution: 'operator_retry', operatorRetries: 1 }]);
-    expect(await fixture.db.select({ status: campaigns.status, failed: campaigns.failed, finishedAt: campaigns.finishedAt }).from(campaigns)).toEqual([{ status: 'running', failed: 0, finishedAt: null }]);
+    expect(await fixture.db.select({ status: campaigns.status, failed: campaigns.failed, finishedAt: campaigns.finishedAt, runNumber: campaigns.runNumber }).from(campaigns)).toEqual([{ status: 'running', failed: 0, finishedAt: null, runNumber: 1 }]);
     expect((await fixture.db.select({ status: campaignSends.status }).from(campaignSends)).map((row) => row.status)).toEqual(['pending', 'pending']);
     fixture.setNow('2026-09-09T11:31:00.000Z');
     const again = await dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'retry', deadlineAt: '2026-09-09T11:31:50.000Z', maxSends: 10 }, { ...fixture.deps, ...ambiguous });
@@ -208,6 +219,333 @@ describe('durable marketing outbox', () => {
     expect(uncertainAgain).toBeGreaterThan(0);
     expect(await outbox.expireUncertain('delivery-a', { now: '2026-09-09T13:00:00.000Z', cutoff: '2026-09-09T13:00:00.000Z', limit: 100 })).toBe(uncertainAgain);
     expect(await retry('2026-09-09T13:00:00.000Z')).toEqual(err('none_eligible'));
+  }, 60000);
+
+  const RETRY_AT = '2026-09-09T11:30:00.000Z';
+  const closedCampaign = async () => {
+    const current = await uncertainCampaign(['one@example.test']);
+    const { db, deps } = current;
+    await deps.marketingOutbox.expireUncertain('delivery-a', { now: '2026-09-09T11:00:00.000Z', cutoff: '2026-09-09T11:00:00.000Z', limit: 100 });
+    await db.update(campaigns).set({ status: 'finished', finishedAt: '2026-09-09T11:00:00.000Z' });
+    await db.update(tenantSesSettings).set({ snsSubscriptionConfirmedAt: DELIVERY_NOW });
+    await db.insert(organizations).values({ id: 'organization-a', slug: 'organization-a', name: 'Organization', status: 'active', maxWorkspaces: 5, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW });
+    await db.update(tenants).set({ organizationId: 'organization-a' }).where(eq(tenants.id, 'delivery-a'));
+    await db.insert(tenantAdmins).values({ id: 'owner-grant', tenantId: 'delivery-a', userId: 'owner', role: 'owner' });
+    await db.insert(tenantConfigSources).values({ tenantId: 'delivery-a', configGroup: 'email_transport', source: 'organization', updatedAt: DELIVERY_NOW, updatedByUserId: 'owner' });
+    const audit = { kind: 'config_source.changed' as const, actorUserId: 'owner', actorEmail: 'owner@example.test', at: RETRY_AT };
+    return {
+      db, deps, consent: current.consent,
+      retry: () => deps.marketingOutbox.retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: RETRY_AT, quarantineBefore: '2026-09-09T11:00:00.000Z', expectedCount: 1, subscriptionConfirmed: true }),
+      switchToWorkspace: () => createWorkspaceEmailSourceRepository(db).change('delivery-a', {
+        organizationId: 'organization-a', source: 'workspace', expectedSource: 'organization', actor: { side: 'workspace', userId: 'owner' },
+        expectedOrganizationSecrets: {}, expectedSender: null,
+        organizationAudit: { ...audit, id: 'organization-audit', actorKeyId: null, subjectTenantId: 'delivery-a', subjectUserId: null },
+        tenantAudit: { ...audit, id: 'tenant-audit', subjectMemberId: null },
+      }),
+      state: async () => ({
+        campaign: (await db.select({ status: campaigns.status }).from(campaigns))[0]?.status,
+        message: (await db.select({ status: marketingOutbox.status }).from(marketingOutbox))[0]?.status,
+        source: (await db.select({ source: tenantConfigSources.source }).from(tenantConfigSources))[0]?.source ?? 'workspace',
+      }),
+    };
+  };
+
+  const holdLock = async (db: Db, acquire: (tx: Db) => Promise<unknown>) => {
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let done: Promise<void> = Promise.resolve();
+    const pid = await new Promise<number>((resolve, reject) => {
+      done = db.transaction(async (tx) => {
+        await acquire(tx);
+        const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`(select pg_backend_pid() as pid) as backend`);
+        resolve(backend?.pid ?? 0);
+        await released;
+      });
+      done.catch(reject);
+    });
+    return { pid, release: async () => { release(); await done; } };
+  };
+  const releasing = async <T>(lock: { release: () => Promise<void> }, run: (started: <P extends Promise<unknown>>(operation: P) => P) => Promise<T>) => {
+    const operations: Promise<unknown>[] = [];
+    try {
+      return await run((operation) => { operations.push(operation); return operation; });
+    } finally {
+      await lock.release();
+      await Promise.allSettled(operations);
+    }
+  };
+  const waitingOn = async (db: Db, pid: number) => (await db.select({ pid: sql<number>`pid` }).from(sql`pg_stat_activity`)
+    .where(sql`datname = current_database() and ${pid}::integer = any(pg_blocking_pids(pid))`)).map((row) => row.pid);
+  const untilWaitingOn = async (db: Db, pid: number) => vi.waitFor(async () => {
+    const [waiter] = await waitingOn(db, pid);
+    if (waiter === undefined) throw new Error('No transaction waits on this backend yet');
+    return waiter;
+  }, { timeout: 10_000 });
+  const untilSettledOrWaitingOn = async (db: Db, operation: Promise<unknown>, pid: number) => {
+    let settled = false;
+    const observe = () => { settled = true; };
+    operation.then(observe, observe);
+    await vi.waitFor(async () => {
+      if (!settled && (await waitingOn(db, pid)).length === 0) throw new Error('The operation neither settled nor waits on this backend yet');
+    }, { timeout: 10_000 });
+  };
+
+  it('makes an operator retry wait for an e-mail source switch and act on the settings it left', async () => {
+    const h = await closedCampaign();
+    const settings = await holdLock(h.db, (tx) => tx.select().from(tenantSesSettings).where(eq(tenantSesSettings.tenantId, 'delivery-a')).for('update'));
+    const operations = await releasing(settings, async (started) => {
+      const switched = started(h.switchToWorkspace());
+      const switchPid = await untilWaitingOn(h.db, settings.pid);
+      const retried = started(h.retry());
+      await untilSettledOrWaitingOn(h.db, retried, switchPid);
+      return [switched, retried];
+    });
+
+    expect(await Promise.all(operations)).toEqual([{ status: 'changed' }, err('sns_subscription_unconfirmed')]);
+    expect(await h.state()).toEqual({ campaign: 'finished', message: 'failed', source: 'workspace' });
+  }, 60000);
+
+  it('refuses an e-mail source switch that waited for an operator retry', async () => {
+    const h = await closedCampaign();
+    const campaign = await holdLock(h.db, (tx) => tx.select().from(campaigns).where(eq(campaigns.id, 'campaign-a')).for('update'));
+    const operations = await releasing(campaign, async (started) => {
+      const retried = started(h.retry());
+      const retryPid = await untilWaitingOn(h.db, campaign.pid);
+      const switched = started(h.switchToWorkspace());
+      await untilSettledOrWaitingOn(h.db, switched, retryPid);
+      return [switched, retried];
+    });
+
+    expect(await Promise.all(operations)).toEqual([{ status: 'email_delivery_in_progress' }, { ok: true, value: { affected: 1, remaining: 0 } }]);
+    expect(await h.state()).toEqual({ campaign: 'running', message: 'retry', source: 'organization' });
+  }, 60000);
+
+  it.each(['retry', 'delivery'] as const)('finishes an operator retry and a marketing delivery without a deadlock when the %s starts first', async (first) => {
+    const h = await closedCampaign();
+    await h.consent('two@example.test');
+    const erasure = await holdLock(h.db, (tx) => lockEmailEventErasure(tx, 'delivery-a'));
+    const deliver = () => sendMarketingMessages(deliveryCtx(), [message('two@example.test')], withWorkspaceEmailTransport(h.deps));
+    const { retried, delivered } = await releasing(erasure, async (started) => {
+      const start = { retry: () => ({ retried: started(h.retry()) }), delivery: () => ({ delivered: started(deliver()) }) };
+      const leading = start[first]();
+      const leadingPid = await untilWaitingOn(h.db, erasure.pid);
+      const following = first === 'retry' ? start.delivery() : start.retry();
+      await vi.waitFor(async () => {
+        const waiting = new Set([...await waitingOn(h.db, erasure.pid), ...await waitingOn(h.db, leadingPid)]);
+        expect(waiting.size).toBe(2);
+      }, { timeout: 10_000 });
+      return { retried: undefined, delivered: undefined, ...leading, ...following };
+    });
+
+    expect(await retried).toEqual({ ok: true, value: { affected: 1, remaining: 0 } });
+    expect(await delivered).toMatchObject({ ok: true, value: [{ status: 'queued' }] });
+  }, 60000);
+
+  const LEASE_EXPIRED_AT = '2026-09-09T10:05:00.000Z';
+  const abandonedCampaign = async () => {
+    const current = await createDeliveryFixture();
+    fixture = current;
+    const emails = ['one@example.test', 'two@example.test'];
+    await current.db.insert(campaigns).values({ id: 'campaign-a', tenantId: 'delivery-a', name: 'News', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>', consentDefinitionId: 'consent', status: 'running', toSend: emails.length, createdAt: DELIVERY_NOW });
+    for (const email of emails) await current.consent(email);
+    await sendMarketingMessages(deliveryCtx(), emails.map(message), withWorkspaceEmailTransport(current.deps));
+    await current.db.update(campaignSends).set({ campaignId: 'campaign-a' });
+    let attempts = 0;
+    const delivery: typeof current.deps.delivery = { run: async (tenantId, operation) => {
+      if (attempts === emails.length) throw new Error('Worker stopped');
+      return current.deps.delivery.run(tenantId, operation);
+    } };
+    const stoppingWorker = { ...current.deps, delivery, ses: { send: async () => { attempts += 1; return ambiguous.ses.send(); } } };
+    await expect(dispatchMarketingOutbox(deliveryWorkerCtx(), { workerId: 'worker', deadlineAt: '2026-09-09T10:00:50.000Z', maxSends: 10 }, stoppingWorker)).rejects.toThrow('Worker stopped');
+    expect(await messageStatuses(current.db)).toEqual(['dispatching', 'uncertain']);
+    current.setNow(LEASE_EXPIRED_AT);
+    return current;
+  };
+  const setCampaignPaused = (current: Awaited<ReturnType<typeof createDeliveryFixture>>, paused: boolean) =>
+    pauseCampaign(deliveryCtx(), { campaignId: 'campaign-a', resume: !paused }, { ...current.deps, audience: createMarketingAudienceRepository(current.db), scheduler: createCronMarketingScheduler() });
+  const messageStatuses = async (db: Db) => (await db.select({ status: marketingOutbox.status }).from(marketingOutbox)).map((row) => row.status).sort();
+  const markNotSent = (current: Awaited<ReturnType<typeof createDeliveryFixture>>, expectedCount: number, db: Db = current.db) =>
+    markCampaignUncertainNotSent(deliveryCtx(), { campaignId: 'campaign-a', expectedCount }, { ...current.deps, marketingOutbox: createMarketingOutboxRepository(db) });
+
+  it('closes nothing when a lease expiry adds an unconfirmed message while the operator confirms the earlier count', async () => {
+    const h = await abandonedCampaign();
+    const expiry = await holdLock(h.db, async (tx) => {
+      await tx.execute(sql`LOCK TABLE ${marketingOutbox} IN EXCLUSIVE MODE`);
+      expect(await createMarketingOutboxRepository(tx).recoverExpired('delivery-a', LEASE_EXPIRED_AT)).toBe(1);
+    });
+    const marked = await releasing(expiry, async (started) => {
+      const operation = started(markNotSent(h, 1));
+      await untilWaitingOn(h.db, expiry.pid);
+      return { operation };
+    });
+
+    expect(await marked.operation).toMatchObject({ ok: false, error: { code: 'conflict', details: { gate: 'count_mismatch' } } });
+    expect(await messageStatuses(h.db)).toEqual(['uncertain', 'uncertain']);
+    expect(await failedCount()).toBe(0);
+  }, 60000);
+
+  it('confirms the full open count above the batch limit, closes the oldest 10,000 and reports the rest', async () => {
+    const h = await uncertainCampaign(['newest@example.test']);
+    const older = Array.from({ length: 10_000 }, (_, index) => ({ send: `older-send-${String(index)}`, outbox: `older-${String(index)}` }));
+    for (let offset = 0; offset < older.length; offset += 2_500) {
+      const chunk = older.slice(offset, offset + 2_500);
+      await h.db.insert(campaignSends).values(chunk.map((row) => ({
+        id: row.send, tenantId: 'delivery-a', campaignId: 'campaign-a', source: 'broadcast' as const, email: `${row.send}@example.test`, subject: 'News', status: 'sending' as const, createdAt: DELIVERY_NOW,
+      })));
+      await h.db.insert(marketingOutbox).values(chunk.map((row) => ({
+        id: row.outbox, tenantId: 'delivery-a', campaignSendId: row.send, payload: null, status: 'uncertain' as const, attempts: 1, nextAttemptAt: DELIVERY_NOW,
+        uncertainAt: '2026-09-09T09:00:00.000Z', uncertainCause: 'timeout', createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+      })));
+    }
+
+    expect(await markNotSent(h, 10_000)).toMatchObject({ ok: false, error: { details: { gate: 'count_mismatch' } } });
+    expect(await markNotSent(h, 10_001)).toEqual({ ok: true, value: { affected: 10_000, remaining: 1 } });
+    expect(await h.db.select({ email: campaignSends.email }).from(campaignSends).where(eq(campaignSends.status, 'sending'))).toEqual([{ email: 'newest@example.test' }]);
+    expect(await failedCount()).toBe(10_000);
+  }, 60000);
+
+  it('leaves a message open when its lease expires after the operator action locked its rows, beside a purge and a pause', async () => {
+    const h = await abandonedCampaign();
+    const campaign = await holdLock(h.db, (tx) => tx.select().from(campaigns).where(eq(campaigns.id, 'campaign-a')).for('update'));
+    const operations = await releasing(campaign, async (started) => {
+      const marked = started(markNotSent(h, 1));
+      const markPid = await untilWaitingOn(h.db, campaign.pid);
+      expect(await h.deps.marketingOutbox.recoverExpired('delivery-a', LEASE_EXPIRED_AT)).toBe(1);
+      expect(await h.deps.marketingOutbox.purge('delivery-a', '2026-09-09T12:00:00.000Z', LEASE_EXPIRED_AT)).toBe(0);
+      const paused = started(setCampaignPaused(h, true));
+      await vi.waitFor(async () => {
+        const waiting = new Set([...await waitingOn(h.db, campaign.pid), ...await waitingOn(h.db, markPid)]);
+        expect(waiting.size).toBe(2);
+      }, { timeout: 10_000 });
+      return { marked, paused };
+    });
+
+    expect(await operations.marked).toEqual({ ok: true, value: { affected: 1, remaining: 1 } });
+    expect(await operations.paused).toMatchObject({ ok: true, value: { status: 'paused' } });
+    expect(await messageStatuses(h.db)).toEqual(['failed', 'uncertain']);
+    expect(await failedCount()).toBe(1);
+    expect(await setCampaignPaused(h, false)).toMatchObject({ ok: true, value: { status: 'running' } });
+    expect(await markNotSent(h, 1)).toEqual({ ok: true, value: { affected: 1, remaining: 0 } });
+  }, 60000);
+
+  it('refuses the earlier count when a lease expiry commits during the wait and the session default is repeatable read', async () => {
+    const h = await abandonedCampaign();
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault: 'repeatable read',
+      hold: async (tx) => {
+        await lockEmailEventErasure(tx, 'delivery-a');
+        await createMarketingOutboxRepository(tx).recoverExpired('delivery-a', LEASE_EXPIRED_AT);
+      },
+      take: (session) => markNotSent(h, 1, session),
+    })).toMatchObject({ ok: false, error: { code: 'conflict', details: { gate: 'count_mismatch' } } });
+    expect(await messageStatuses(h.db)).toEqual(['uncertain', 'uncertain']);
+    expect(await failedCount()).toBe(0);
+  }, 60000);
+
+  it.each(SESSION_DEFAULTS.flatMap((sessionDefault) => [
+    { sessionDefault, outcome: 'closes nothing', expectedCount: 2, marked: { ok: false, error: { code: 'conflict', details: { gate: 'count_mismatch' } } }, statuses: ['sent', 'uncertain'], failed: 0 },
+    { sessionDefault, outcome: 'closes the remaining message', expectedCount: 1, marked: { ok: true, value: { affected: 1, remaining: 0 } }, statuses: ['failed', 'sent'], failed: 1 },
+  ]))('$outcome for a confirmed count of $expectedCount when one of two messages leaves during the wait and the session default is $sessionDefault', async ({ sessionDefault, expectedCount, marked, statuses, failed }) => {
+    const h = await uncertainCampaign(['one@example.test', 'two@example.test']);
+    const [leaving] = await h.db.select({ id: marketingOutbox.id }).from(marketingOutbox).limit(1);
+    if (leaving === undefined) throw new Error('Message is missing');
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault,
+      hold: (tx) => tx.update(marketingOutbox).set({ status: 'sent' }).where(eq(marketingOutbox.id, leaving.id)),
+      take: (session) => markNotSent(h, expectedCount, session),
+    })).toMatchObject(marked);
+    expect(await messageStatuses(h.db)).toEqual(statuses);
+    expect(await failedCount()).toBe(failed);
+  }, 60000);
+
+  it('finishes the operator action and a lease recovery without a deadlock when messages become unconfirmed in the opposite order', async () => {
+    const h = await createDeliveryFixture();
+    fixture = h;
+    const ids = { first: 'message-1', second: 'message-2', third: 'message-3' };
+    await h.db.insert(campaigns).values({ id: 'campaign-a', tenantId: 'delivery-a', name: 'News', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>', consentDefinitionId: 'consent', status: 'running', toSend: 3, createdAt: DELIVERY_NOW });
+    for (const [index, id] of Object.values(ids).entries()) {
+      await h.db.insert(campaignSends).values({ id: `${id}-send`, tenantId: 'delivery-a', campaignId: 'campaign-a', source: 'broadcast', email: `${id}@example.test`, subject: 'News', status: 'sending', createdAt: DELIVERY_NOW });
+      await h.db.insert(marketingOutbox).values({
+        id, tenantId: 'delivery-a', campaignSendId: `${id}-send`, payload: null, status: 'dispatching', attempts: 1, nextAttemptAt: `2026-09-09T10:00:0${String(index)}.000Z`,
+        lockedBy: 'worker', lockedUntil: DELIVERY_NOW, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+      });
+    }
+    const becomeUncertain = (db: Db, id: string, uncertainAt: string) => db.update(marketingOutbox)
+      .set({ status: 'uncertain', uncertainAt, uncertainCause: 'timeout', lockedBy: null, lockedUntil: null }).where(eq(marketingOutbox.id, id));
+
+    const firstHolder = await holdLock(h.db, (tx) => becomeUncertain(tx, ids.first, '2026-09-09T10:04:00.000Z'));
+    const secondHolder = await holdLock(h.db, (tx) => tx.select().from(marketingOutbox).where(eq(marketingOutbox.id, ids.second)).for('update'));
+    const { recovered, marked } = await releasing(firstHolder, () => releasing(secondHolder, async (started) => {
+      const recovery = started(h.deps.marketingOutbox.recoverExpired('delivery-a', LEASE_EXPIRED_AT));
+      await untilSettledOrWaitingOn(h.db, recovery, firstHolder.pid);
+      const recoveryPid = (await waitingOn(h.db, firstHolder.pid))[0];
+      await becomeUncertain(h.db, ids.third, '2026-09-09T10:03:00.000Z');
+      await firstHolder.release();
+      await untilSettledOrWaitingOn(h.db, recovery, secondHolder.pid);
+      const operation = started(markNotSent(h, 2));
+      await untilSettledOrWaitingOn(h.db, operation, recoveryPid ?? secondHolder.pid);
+      return { recovered: recovery, marked: operation };
+    }));
+
+    const [recovery, mark] = await Promise.allSettled([recovered, marked]);
+    expect(mark).toEqual({ status: 'fulfilled', value: { ok: true, value: { affected: 2, remaining: 0 } } });
+    expect(recovery).toEqual({ status: 'fulfilled', value: 1 });
+    expect(await messageStatuses(h.db)).toEqual(['dispatching', 'failed', 'failed']);
+    expect(await failedCount()).toBe(2);
+    expect(await h.db.select({ refId: emailEvents.refId }).from(emailEvents).where(eq(emailEvents.type, 'failed')).orderBy(emailEvents.refId))
+      .toEqual([{ refId: 'message-1-send' }, { refId: 'message-3-send' }]);
+    expect(await h.deps.marketingOutbox.recoverExpired('delivery-a', LEASE_EXPIRED_AT)).toBe(1);
+    expect(await messageStatuses(h.db)).toEqual(['failed', 'failed', 'uncertain']);
+  }, 60000);
+
+  type Fixture = Awaited<ReturnType<typeof createDeliveryFixture>>;
+  const neighbours = {
+    retry: (h: Fixture) => h.deps.marketingOutbox.retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: RETRY_AT, quarantineBefore: '2026-09-09T11:00:00.000Z', expectedCount: 1, subscriptionConfirmed: true }),
+    expiry: (h: Fixture) => h.deps.marketingOutbox.expireUncertain('delivery-a', { now: RETRY_AT, cutoff: RETRY_AT, limit: 100 }),
+    feedback: async (h: Fixture) => {
+      const [send] = await h.deps.sends.listByCampaign('delivery-a', 'campaign-a');
+      if (send === undefined) throw new Error('Send is missing');
+      return h.deps.delivery.run('delivery-a', (repos) => applyVerifiedSesEvent(deliveryWebhookCtx(), {
+        kind: 'send', topicArn: 'topic-a', messageId: 'ses-late', campaignSendId: send.id, occurredAt: RETRY_AT, raw: {}, recipient: send.email,
+      }, { ...h.deps, ...repos }));
+    },
+    delivery: (h: Fixture) => sendMarketingMessages(deliveryCtx(), [message('two@example.test')], withWorkspaceEmailTransport(h.deps)),
+  };
+  const closedOne = { ok: true, value: { affected: 1, remaining: 0 } };
+  const noneOpen = { ok: false, error: { code: 'conflict', details: { gate: 'none_eligible' } } };
+  const queued = { ok: true, value: [{ status: 'queued' }] };
+  const applied = { ok: true, value: { kind: 'applied' } };
+
+  it.each([
+    { neighbour: 'retry', first: 'mark', marked: closedOne, other: closedOne, statuses: ['retry'], failed: 0 },
+    { neighbour: 'retry', first: 'neighbour', marked: noneOpen, other: closedOne, statuses: ['retry'], failed: 0 },
+    { neighbour: 'expiry', first: 'mark', marked: closedOne, other: 0, statuses: ['failed'], failed: 1 },
+    { neighbour: 'expiry', first: 'neighbour', marked: noneOpen, other: 1, statuses: ['failed'], failed: 1 },
+    { neighbour: 'feedback', first: 'mark', marked: closedOne, other: applied, statuses: ['sent'], failed: 0 },
+    { neighbour: 'feedback', first: 'neighbour', marked: noneOpen, other: applied, statuses: ['sent'], failed: 0 },
+    { neighbour: 'delivery', first: 'mark', marked: closedOne, other: queued, statuses: ['failed', 'pending'], failed: 1 },
+    { neighbour: 'delivery', first: 'neighbour', marked: closedOne, other: queued, statuses: ['failed', 'pending'], failed: 1 },
+  ] as const)('takes turns with $neighbour without a deadlock when the $first starts first', async ({ neighbour, first, marked, other, statuses, failed }) => {
+    const h = await uncertainCampaign(['one@example.test']);
+    await h.db.update(tenantSesSettings).set({ snsSubscriptionConfirmedAt: DELIVERY_NOW });
+    await h.consent('two@example.test');
+    const erasure = await holdLock(h.db, (tx) => lockEmailEventErasure(tx, 'delivery-a'));
+    const operations = await releasing(erasure, async (started) => {
+      const mark = () => started(markNotSent(h, 1));
+      const run = () => started<Promise<unknown>>(neighbours[neighbour](h));
+      const leading = first === 'mark' ? mark() : run();
+      await untilWaitingOn(h.db, erasure.pid);
+      const following = first === 'mark' ? run() : mark();
+      await vi.waitFor(async () => { expect(await waitingOn(h.db, erasure.pid)).toHaveLength(2); }, { timeout: 10_000 });
+      return first === 'mark' ? { marked: leading, other: following } : { marked: following, other: leading };
+    });
+
+    const outcomes = { marked: await operations.marked, other: await operations.other };
+    expect(outcomes).toMatchObject({ marked, other });
+    expect(await messageStatuses(h.db)).toEqual(statuses);
+    expect(await failedCount()).toBe(failed);
   }, 60000);
 
   it('does not expose or mutate another tenant campaign or outbox rows', async () => {

@@ -51,6 +51,7 @@ import type {
   CourseArchiveRepository,
   CourseDescriptionRepository,
   CourseFieldChanges,
+  CourseLessonFieldChanges,
   CourseLessonRepository,
   CourseModuleFieldChanges,
   CourseModuleRepository,
@@ -153,9 +154,12 @@ const coursesReferencingLesson = async (
 const previewAllowed = async (
   tenantId: string,
   lessonId: string,
-  deps: Pick<CourseManagementDeps, 'courses' | 'modules'>,
-): Promise<boolean> =>
-  (await coursesReferencingLesson(tenantId, lessonId, deps)).some((course) => course.publiclyVisible);
+  repositories: { courses: Pick<CourseRepository, 'list'>; modules: Pick<CourseModuleRepository, 'list'> },
+): Promise<boolean> => {
+  const courses = await repositories.courses.list(tenantId);
+  const modules = await repositories.modules.list(tenantId);
+  return coursesContainingLesson(lessonId, courses, modules).some((course) => course.publiclyVisible);
+};
 
 const validateChapterLessons = async (
   tenantId: string,
@@ -730,40 +734,39 @@ export const createLesson = async (
 export const updateLesson = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<CourseLesson, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
   const parsed = updateCourseLessonInputSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid lesson update', parsed.error.flatten()));
+  const request = parsed.data;
 
-  const existing = await deps.lessons.findById(tenant.value, parsed.data.id);
-  if (!existing) return err(notFound(`No lesson "${parsed.data.id}" in this tenant`));
+  const written = await deps.courseWrites.run(tenant.value, { lessonId: request.id }, async (locked, repositories) => {
+    const existing = locked.lesson;
+    if (existing === null) return err(notFound(`No lesson "${request.id}" in this tenant`));
 
-  if (parsed.data.isPreview === true && !existing.isPreview) {
-    const allowed = await previewAllowed(tenant.value, existing.id, deps);
-    if (!allowed) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
-  }
+    if (request.isPreview === true && !existing.isPreview) {
+      const allowed = await previewAllowed(tenant.value, existing.id, repositories);
+      if (!allowed) return err(validation(LESSON_PREVIEW_NEEDS_PUBLIC_COURSE));
+    }
 
-  const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
-  if (!snapshot.ok) return snapshot;
+    const snapshot = snapshotOf(ctx, 'course_lesson', existing.id, existing, deps);
+    if (!snapshot.ok) return snapshot;
 
-  const { durationMinutes: existingDuration, ...base } = existing;
-  const nextDuration =
-    parsed.data.durationMinutes === undefined
-      ? existingDuration
-      : parsed.data.durationMinutes ?? undefined;
-  const updated: CourseLesson = {
-    ...base,
-    name: parsed.data.name ?? existing.name,
-    isPreview: parsed.data.isPreview ?? existing.isPreview,
-    contents: parsed.data.contents ?? existing.contents,
-    ...(nextDuration === undefined ? {} : { durationMinutes: nextDuration }),
-  };
-  const saved = await deps.lessons.update(tenant.value, updated, snapshot.value);
-  if (!saved) return err(notFound(`No lesson "${parsed.data.id}" in this tenant`));
-  if (existing.isPreview || saved.isPreview) await deps.products.bumpContentVersion(tenant.value);
-  return ok(saved);
+    const changes: CourseLessonFieldChanges = {
+      ...(request.name === undefined ? {} : { name: request.name }),
+      ...(request.isPreview === undefined ? {} : { isPreview: request.isPreview }),
+      ...(request.contents === undefined ? {} : { contents: request.contents }),
+      ...(request.durationMinutes === undefined ? {} : { durationMinutes: request.durationMinutes }),
+    };
+    const saved = await repositories.lessons.updateFields(tenant.value, existing.id, changes, snapshot.value);
+    if (saved === null) return err(notFound(`No lesson "${request.id}" in this tenant`));
+    return ok({ lesson: saved, reachesPreview: existing.isPreview || saved.isPreview });
+  });
+  if (!written.ok) return written;
+  if (written.value.reachesPreview) await deps.products.bumpContentVersion(tenant.value);
+  return ok(written.value.lesson);
 };
 
 export const attachModuleToCourse = async (
@@ -906,17 +909,10 @@ const withoutLesson = (item: AccessItem, lessonId: string): AccessItem | null =>
 
 const LESSON_CLEANUP_ATTEMPTS = 3;
 
-const lessonCleanupBusy = (productIds: string[]): AppError =>
-  appError(
-    'unavailable',
-    'The lesson was deleted, but products that granted it were busy and still name it in their access lists; remove it from their lists',
-    { productIds },
-  );
-
 export const deleteLesson = async (
   ctx: Ctx,
   input: unknown,
-  deps: CourseManagementDeps,
+  deps: CourseWriteDeps,
 ): Promise<Result<LessonReferences, AppError>> => {
   const tenant = requireStaffTenant(ctx, 'course:write');
   if (!tenant.ok) return tenant;
@@ -932,37 +928,75 @@ export const deleteLesson = async (
 
   const deleted = await deps.lessons.delete(tenant.value, lesson.id);
   if (!deleted) return err(notFound(`No lesson "${parsed.data.id}" in this tenant`));
-  if (lesson.isPreview) await deps.products.bumpContentVersion(tenant.value);
+  const cleaned = await removeDeletedLessonReferences(ctx, tenant.value, lesson, deps);
 
-  const modules = await deps.modules.list(tenant.value);
-  for (const module of modules) {
-    const referencesLesson = module.chapters.some((chapter) =>
-      chapter.contents.some((content) => content.lessonId === lesson.id),
-    );
-    if (!referencesLesson) continue;
+  return cleaned.ok ? ok(references) : cleaned;
+};
+
+const removeDeletedLessonReferences = async (
+  ctx: Ctx,
+  tenantId: string,
+  lesson: CourseLesson,
+  deps: CourseWriteDeps,
+): Promise<Result<void, AppError>> => {
+  const passOverBusy = (subject: string, cleaned: Result<void, AppError> | 'busy'): Result<void, AppError> => {
+    if (cleaned !== 'busy') return cleaned;
+    deps.logger.error(`[lesson-delete] tenant "${tenantId}" deleted lesson "${lesson.id}" but could not update ${subject}: it stayed busy`);
+    return ok(undefined);
+  };
+
+  if (lesson.isPreview) {
+    const bumped = passOverBusy('the content version', await bumpContentVersionUnlessBusy(tenantId, deps));
+    if (!bumped.ok) return bumped;
+  }
+  for (const listed of await deps.modules.list(tenantId)) {
+    if (!moduleNamesLesson(listed, lesson.id)) continue;
+    const cleaned = passOverBusy(`module "${listed.id}"`, await removeLessonFromModule(ctx, tenantId, listed.id, lesson.id, deps));
+    if (!cleaned.ok) return cleaned;
+  }
+  for (const listed of await deps.products.listByTenant(tenantId)) {
+    if (!namesLesson(listed, lesson.id)) continue;
+    const cleaned = passOverBusy(`product "${listed.id}"`, await removeLessonFromProduct(ctx, tenantId, listed.id, lesson.id, deps));
+    if (!cleaned.ok) return cleaned;
+  }
+  return ok(undefined);
+};
+
+const bumpContentVersionUnlessBusy = (tenantId: string, deps: CourseWriteDeps): Promise<Result<void, AppError> | 'busy'> =>
+  deps.courseWrites.runUnlessBusy(tenantId, {}, async (_locked, repositories) => {
+    await repositories.products.bumpContentVersion(tenantId);
+    return ok(undefined);
+  });
+
+const moduleNamesLesson = (module: CourseModule, lessonId: string): boolean =>
+  module.chapters.some((chapter) => chapter.contents.some((content) => content.lessonId === lessonId));
+
+const removeLessonFromModule = (
+  ctx: Ctx,
+  tenantId: string,
+  moduleId: string,
+  lessonId: string,
+  deps: CourseWriteDeps,
+): Promise<Result<void, AppError> | 'busy'> =>
+  deps.courseWrites.runUnlessBusy(tenantId, { moduleId }, async ({ module }, repositories) => {
+    if (module === null || !moduleNamesLesson(module, lessonId)) return ok(undefined);
     const chapters: Chapter[] = module.chapters.map((chapter) => ({
       ...chapter,
-      contents: chapter.contents.filter((content) => content.lessonId !== lesson.id),
+      contents: chapter.contents.filter((content) => content.lessonId !== lessonId),
     }));
     const snapshot = snapshotOf(ctx, 'course_module', module.id, module, deps);
     if (!snapshot.ok) return snapshot;
-    await deps.modules.update(tenant.value, { ...module, chapters }, snapshot.value);
-  }
-
-  const busyProductIds: string[] = [];
-  for (const listed of await deps.products.listByTenant(tenant.value)) {
-    if (!namesLesson(listed, lesson.id)) continue;
-    const cleaned = await removeLessonFromProduct(ctx, tenant.value, listed.id, lesson.id, deps);
-    if (!cleaned.ok) return cleaned;
-    if (cleaned.value === 'busy') busyProductIds.push(listed.id);
-  }
-  if (busyProductIds.length > 0) return err(lessonCleanupBusy(busyProductIds));
-
-  return ok(references);
-};
+    await repositories.modules.updateFields(tenantId, module.id, { chapters }, snapshot.value);
+    return ok(undefined);
+  });
 
 const namesLesson = (product: Product, lessonId: string): boolean =>
   product.accessItems.some((item) => item.level === 'lessons' && item.lessonIds.includes(lessonId));
+
+const accessItemsWithoutLesson = (product: Product, lessonId: string): AccessItem[] | null =>
+  namesLesson(product, lessonId)
+    ? product.accessItems.map((item) => withoutLesson(item, lessonId)).filter((item): item is AccessItem => item !== null)
+    : null;
 
 const removeLessonFromProduct = async (
   ctx: Ctx,
@@ -970,19 +1004,19 @@ const removeLessonFromProduct = async (
   productId: string,
   lessonId: string,
   deps: CourseManagementDeps,
-): Promise<Result<'done' | 'busy', AppError>> => {
+): Promise<Result<void, AppError> | 'busy'> => {
   for (let attempt = 0; attempt < LESSON_CLEANUP_ATTEMPTS; attempt += 1) {
-    const product = await deps.products.findById(tenantId, productId);
-    if (!product || !namesLesson(product, lessonId)) return ok('done');
-    const accessItems = product.accessItems
-      .map((item) => withoutLesson(item, lessonId))
-      .filter((item): item is AccessItem => item !== null);
-    const snapshot = snapshotOf(ctx, 'product', product.id, product, deps);
-    if (!snapshot.ok) return snapshot;
-    const cleaned = await deps.products.updateAccessItems(tenantId, product.id, accessItems, snapshot.value);
-    if (cleaned !== 'busy') return ok('done');
+    const cleaned = await deps.products.updateAccessItems(
+      tenantId,
+      productId,
+      (product) => accessItemsWithoutLesson(product, lessonId),
+      (product) => snapshotOf(ctx, 'product', product.id, product, deps),
+    );
+    if (cleaned === 'busy') continue;
+    if (cleaned !== null && cleaned !== 'course_unavailable' && !cleaned.ok) return cleaned;
+    return ok(undefined);
   }
-  return ok('busy');
+  return 'busy';
 };
 
 type ProductAccessItemsDeps = ProductAccessCatalog & Pick<CourseManagementDeps, 'products' | 'ids' | 'clock'> & { accessCheck?: ProductAccessCheck };
@@ -1015,14 +1049,11 @@ export const updateProductAccessItems = async (
     if (!checked.ok) return checked;
   }
 
-  const snapshot = snapshotOf(ctx, 'product', product.id, product, deps);
-  if (!snapshot.ok) return snapshot;
-
   const updated = await deps.products.updateAccessItems(
     tenant.value,
     product.id,
     accessItems,
-    snapshot.value,
+    (replaced) => snapshotOf(ctx, 'product', replaced.id, replaced, deps),
     parsed.data.checkoutConsentDefinitionIds,
     { archivedCourses: accessCheck === 'now' ? 'refuse' : 'write' },
   );
@@ -1030,8 +1061,9 @@ export const updateProductAccessItems = async (
     return err(validation(PRODUCT_ACCESS_COURSE_MESSAGE));
   }
   if (updated === 'busy') return err(productAccessBusy());
-  if (updated && parsed.data.checkoutConsentDefinitionIds !== undefined) {
+  if (updated === null) return err(notFound(`No product "${parsed.data.id}" in this tenant`));
+  if (updated.ok && parsed.data.checkoutConsentDefinitionIds !== undefined) {
     await deps.products.bumpContentVersion(tenant.value);
   }
-  return updated ? ok(updated) : err(notFound(`No product "${parsed.data.id}" in this tenant`));
+  return updated;
 };

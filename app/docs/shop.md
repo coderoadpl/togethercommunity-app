@@ -46,8 +46,10 @@ Every page shares one shell. The header shows the workspace logo and name and
 a link to the catalogue; the footer shows the workspace's terms, privacy and
 support links, its social links and its name. The pages are plain HTML that
 works without scripts: the layout uses one stylesheet carried inline with the
-request nonce and the workspace's `/brand.css`. Only the product page carries a
-script, and only to change the variant without a full page load. The shell shows the same public
+request nonce and the workspace's `/brand.css`. Only the product page and the
+cart carry a script: on the product page it changes the variant without a full
+page load, keeps the shown [stock](#live-stock) current and adds products to the
+cart, and the cart works only with it. The shell shows the same public
 data as the public offer read: the workspace name, logo, favicon, accent
 colours and links; it never shows the support e-mail address.
 
@@ -57,16 +59,37 @@ colours and links; it never shows the support e-mail address.
 - `/shop/images/*` answers the stored images the pages show; see
   [Stored images](#stored-images).
 - `/p/<slug>` is the page of one product; see [Product page](#product-page).
-- `/cart`, a deeper path under `/p` and any other path under `/shop` answer the
-  storefront not-found page with status `404`.
-- `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
-  same path and query on the Checkout origin until the storefront offer page
-  exists.
+- `/cart` is the cart; see [Cart](#cart).
+- A path below `/cart`, a deeper path under `/p` and any other path under `/shop`
+  answer the storefront not-found page with status `404`.
+- `/offer/<slug>` on a Storefront host without Checkout is the
+  [sales-link page](#sales-link-page). On a host that serves Checkout the path
+  keeps the checkout handoff described in [Sales links](sales-links.md).
+- `/sitemap.xml` and `/robots.txt` name the storefront addresses; see
+  [Search engines and link previews](#search-engines-and-link-previews).
 - `/brand.css` holds the accent colours as the custom properties
   `--brand-accent`, `--brand-accent-light-scheme` and
   `--brand-accent-dark-scheme`, with the dark accent applied under
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
-  `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
+  `Host` and `x-tenant`.
+
+The browser may keep its own copy of the catalogue and the product page for 30
+seconds: `Cache-Control: private, max-age=30`, `Vary: Host, x-tenant` and an entity
+tag. A shared cache must not store these pages, because every answer carries its own
+[nonce](security.md#account-and-delivery-boundaries). A copy shared between visitors
+waits for the owner's decision on D9.
+
+The tag is built from the workspace, its content version, the request host, the
+Checkout origin, the rendered page and the nonce of the copy; the rendered page is part
+of it because a stock change alone does not move the content version. The nonce does not
+take part in the comparison. A request whose `If-None-Match` names a copy of the
+current page gets a `304` with the same caching headers, which the application sends
+without a content security policy. The Caddy edge in this repository adds none to a
+`304`, so the browser keeps the policy its copy came with; without this edge, no other
+proxy may add a policy to a `304`
+([reason](security.md#account-and-delivery-boundaries)). The cart, the sales-link
+page, the not-found page, the redirects, the answer to a submitted "Buy now" form and
+errors carry `Cache-Control: no-store`.
 
 These addresses answer only for a workspace the request host names (a registered
 domain or the platform subdomain) or the workspace of a single-tenant
@@ -129,8 +152,8 @@ listed. Each product shows:
 A workspace with no public product gets an empty page, status `200`, with a link
 to its Member area. There is no search, filter, category tree or comparison.
 
-The page is not cached, so a change to a product, price or stock shows on the
-next page load.
+A change to a product, price or stock shows on a page load at most 30 seconds
+later.
 
 ### Product page
 
@@ -159,9 +182,11 @@ The page shows:
   sold-out variant says so in its link; its page can be opened, but not bought
   from.
 - **Quantity and "Buy now".** The quantity goes up to the offer's `maxQuantity`,
-  which already accounts for the available stock. The control is left out when
-  only one piece can be bought, which includes recurring and personalized
-  products.
+  which already accounts for the available stock. The server leaves the control
+  out of a page it renders while only one piece can be bought, which includes
+  recurring and personalized products and products without a VAT rate (see
+  [Cart](#cart)). How an open page follows a later change is described under
+  [Live stock](#live-stock).
 - **Sold out.** A sold-out product shows the "Sold out" label and no form, input
   or button.
 - **Description, delivery and product safety.** The description and the safety
@@ -187,7 +212,357 @@ hosted cart address. When the requested quantity is above the highest available
 one, the page comes back with the highest available quantity and a notice instead
 of opening the checkout. A quantity that is not a whole number of at least 1
 brings the page back with quantity 1 and a notice that says so. A sold-out product
-never leads to the checkout. The page and the redirect are not cached.
+never leads to the checkout. The redirect and the page answering the form are not
+cached.
+
+#### Live stock
+
+The copy a browser keeps can be up to 30 seconds old, so the product page script reads
+`GET /api/public/offer?productRef=<product id>` again when the page opens, when the
+browser brings it back from its history, after a variant link has loaded the product
+section again, after a step in the browser history that keeps the page open, and before
+"Buy now" leaves the page. A plain click on any variant link loads the section, also on
+the link of the variant already shown. A step in the history loads it only when the path
+or the query differs from the one shown; the read follows that load. Caches ask the
+server on every such read, and the entity tag of the answer covers stock, so the answer
+normally states the stock at the moment of the read. There is one exception: when the
+stock changes while the server puts an answer together, the answer can carry the stock
+of one moment and the entity tag of another. A cache that holds that answer then gets it
+confirmed with `304` for as long as the tag matches, so the page can show an outdated
+limit until the stock or the workspace's content changes again. The checks at "Buy now"
+on the server and at the checkout do not use this answer.
+
+- The script corrects the prices, the stock label, the highest quantity, the
+  sold-out mark of each listed variant and whether "Add to cart" is offered. Apart from
+  the copy of the product section described below it changes nothing else; a new variant
+  or a new description shows after a reload.
+- Whether a cart takes the product is decided from the offer that was read, by the same
+  function the server uses for the page and the cart. When a read finds that it does not,
+  for example because the VAT rate is gone, "Add to cart" is hidden and switched off and
+  the highest quantity is one. When a later read finds that a cart takes it again, the
+  button and the limit come back. A page the server rendered without the button gets it
+  from a copy of the page, as described below.
+- A product that sold out, or that the workspace no longer offers, loses its form
+  and shows "Sold out". "Buy now" then does not leave the page.
+- When a read changes the highest quantity and the quantity field shows more than
+  that, the script lowers the field to it and shows the notice described above. A "Buy
+  now" that was waiting for this read stays on the page. "Add to cart" follows the same
+  corrected limit.
+- "Buy now" continues only when the field shows the same quantity at the end of the read
+  as at the click. The script compares these two moments only, so a quantity the buyer
+  changed and set back in between does not stop it. When the two differ, the page stays
+  open, and no new notice appears unless the script lowered the field.
+- "Buy now" also does not continue when, after the click, a variant link starts to load the
+  product section, whichever answer arrives first. This holds for every variant link,
+  including the link of the variant already shown. A step in the browser history that
+  keeps the page open, or a return to the page from the history, drops the waiting
+  purchase as well. The buyer clicks "Buy now" again; the next click the script takes
+  applies to the variant shown then.
+- A click on "Buy now" while the read of an earlier click is still running is not
+  taken, also when the buyer changed the quantity between the two clicks. The buyer goes
+  on with the next click after that read has ended; it reads the offer again and
+  follows the same rules for the quantity then in the field. The one exception is a newer
+  read that started after the earlier click, because a variant link has loaded the section
+  again, also that of the variant already shown, or because of a return from the browser
+  history or a step in it: the next click then starts a read of its own, and the earlier
+  one leads nowhere.
+- A price change alone corrects the price and does not stop "Buy now"; the
+  checkout shows the current price before payment.
+- When a read finds that the product can be bought and the page lacks a control for it,
+  the script loads another copy of the page, from the address the browser shows at that
+  moment without its `buy` parameter, to show its product section. The controls are the form, the quantity field when
+  more than one piece can be bought, and "Add to cart" when a cart takes the product. The
+  script uses the copy only when it shows the product that was read and when, since the
+  copy was requested, no newer read has started and neither a variant link, also that of
+  the variant already shown, nor a step in the browser history has started to load the
+  section. A page without a form takes any such copy that has one, also one without the
+  other controls; a page with a form takes only a copy that has every control the read
+  calls for.
+- The copy comes from the server, not from the browser's cache. It can still differ from
+  the offer that was read when the stock changes between the two. When the script does
+  not use the copy, or cannot load it, the product section is not replaced, but the
+  corrections from the offer that was read stay in place. A page without a form then
+  shows the current price and stock label and still no "Buy now". The script tries again
+  at the next read that finds a control missing. When it uses the copy, it corrects the
+  copy with the same offer, as described above; everything else in the section, for
+  example the description, is what the copy says. While a form has no quantity field,
+  "Buy now" buys one piece and "Add to cart" adds one per click.
+- When the read fails or takes longer than four seconds, the page stays as it is
+  and does not stop "Buy now"; the rules about a changed quantity and about a variant link,
+  a step in the browser history or a return from it still apply. The server reads the
+  offer again in every case, and the checkout has the last word on stock.
+
+Without scripts the server's own check at "Buy now" applies.
+
+The rules are pure functions in `core/domain/storefront-live-offer.ts`. The page
+carries them as the generated file
+`apps/server/src/storefront-live-stock-script.ts`; after a change to the rules, to
+`storefront-live-stock-client.ts`, to `storefront-offer-read.ts`, to
+`core/domain/storefront-cart-lines.ts` or to the shared markup run `pnpm run storefront-live-stock-script:generate`. A test fails when the
+file is out of date. The cart below has a script of its own that shares
+`storefront-live-offer.ts`, `storefront-cart-lines.ts` and `storefront-offer-read.ts`.
+After a change to one of these files run `pnpm run storefront-cart-script:generate` as well; each command regenerates
+one script only.
+
+### Cart
+
+`/cart` collects several products for one checkout. The cart lives in the
+browser's local storage, separately for every storefront origin. The server sets
+no cookie and stores nothing for it.
+
+"Add to cart" stands beside "Buy now" on the page of every product the hosted cart
+takes: one that is not sold out, has a VAT rate and a one-time price the cart can choose,
+is neither personalized nor a membership, and has an id the cart address can carry (a
+UUID). The cart can choose the only one-time price, or the only one in the product's base
+currency. The VAT rate is the product's own or, when it
+has none, the default from the workspace's invoicing settings; an exemption counts as
+a rate. The button appears once its script runs, and a link to the cart follows it. An
+open page follows a later change of these terms as described under
+[Live stock](#live-stock); the link to the cart stays.
+
+- **What is stored.** A version number and, for each line, the product id and the
+  quantity. Variants are products of their own, so adding the same variant again
+  raises the quantity of its line. A stored value that is damaged or has another
+  version reads as an empty cart; an unusable line is dropped.
+- **Limits.** 20 lines, 200 items in total, 99 of a product and never more than the
+  product's `maxQuantity`. The first three are the constants of the hosted cart
+  (`core/domain/cart-lines.ts`). A change beyond a limit is refused with a message
+  and leaves the cart as it was.
+- **What the page shows.** The script asks the shop for
+  `/cart?lines=<product id>.<quantity>~…`, the notation of the hosted cart, and
+  shows the section the server renders from the public offer: titles, prices,
+  the total and the availability of each product. The answer is not cached. A quantity
+  the buyer is still typing when an answer arrives stays in its field: the page keeps the
+  section it shows, without a checkout link, until the buyer confirms the quantity or
+  leaves the field, and then asks the shop again.
+- **What blocks the checkout.** A product that left the offer, sold out or can no
+  longer be bought through a cart, for example because it has no VAT rate, is marked
+  and has to be removed. A quantity above the current maximum has to be lowered, and
+  products priced in different currencies cannot be paid for together. Until then the
+  page has no checkout link.
+- **Live stock.** The script checks the lines against
+  `GET /api/public/offer?productRef=<product id>` when the cart opens, when the browser
+  brings it back from its history and before "Go to checkout". One check reads four
+  lines at a time and reads for at most four seconds for the whole cart. A newer check, or a
+  change of the cart, stops an older check from starting further reads, but the up to
+  four reads it has already sent run on until they are answered or its four seconds are
+  over. A click on "Go to checkout" during the check at opening can therefore have eight
+  reads open at once, and every further check started in that time can add four.
+- **What a check compares.** Whether the product is still offered, its prices, highest
+  quantity and base currency, and whether its type, its VAT rate and its personalization let a cart take
+  it. A change of anything else, for example of the title, starts no correction and shows
+  when the section is next loaded. At the first difference the check starts no more
+  reads, waits for those already sent and loads the whole section from the server again.
+  A price change that leaves the cart payable corrects the cart and lets the checkout
+  open; a line that sold out, has too few pieces left or can no longer be bought through
+  a cart blocks it as described above. The exception about an answer put together during
+  a stock change, described under [Live stock](#live-stock), applies here too. A line
+  whose read fails or takes too long does not stop the buyer. When an
+  offer changed but the section cannot be loaded, the page says so and does not open
+  the checkout. Loading the section fails the same way after ten seconds without a
+  complete answer. "Go to checkout" is shown as busy while the check it started runs;
+  when the check corrected the cart, the checkout opens through the new link of the
+  corrected cart. Opening the checkout in a new tab with the middle button or a
+  modifier key skips this check.
+- **A quantity changed during the check before "Go to checkout".** When the buyer has
+  typed a quantity and not confirmed it by the time the check ends, the checkout does not
+  open, and the buyer clicks again after confirming it. A confirmed quantity that the cart accepts does not open it either: the cart
+  loads its section again, and the buyer clicks again once the new link is there. A
+  confirmed quantity that is refused, for example one above the limit, stops nothing: the
+  field returns to the stored quantity, the page shows the message, and the checkout
+  still opens with the stored quantity when the check allows it. A further click while
+  the check runs starts no second one unless the cart was changed or checked anew since.
+- **Where the cart is kept.** Each host that serves the storefront keeps a cart of
+  its own, at one address: the origin the server builds from the stored name of that
+  host or from the platform address. The product page and the cart carry this origin.
+  When the browser is at another one, for example because the host name was written
+  with a trailing dot or with another port, the script opens the same page at the
+  stored origin before it reads or stores a cart. Before it moves, it notes the page's
+  path and query in the session storage of the tab, at the origin it leaves, and it adds
+  `#cart-origin` to the address it opens. While that note is there, the tab does not move
+  from the same path and query at that origin again, whatever fragment a proxy that sends
+  it back uses; an address that already ends in `#cart-origin` does not move either. In
+  these cases, and when the browser cannot keep the note, the page stays and offers no
+  cart: it says that the cart does not work at this address and names "Buy now". Another
+  path or query opened in the same tab has a note of its own. A page the server rendered for a
+  product that cannot go in the cart, for example a sold-out one, has no place for cart messages and says nothing
+  about it; the message appears once the buyer chooses a variant that can.
+- **"Go to checkout"** opens
+  `<Checkout origin>/checkout/cart/pay?lines=…&return=<return address>`. The server
+  builds both addresses from the origins of the workspace. The checkout link carries an
+  id that the server makes each time it renders a cart that can be paid for: when the
+  page is opened or reloaded, and again after a change of its lines or a correction by
+  the live stock check. The id belongs to that one rendered link, not to a single
+  opening of it.
+- **The return address** is `<Storefront origin>/cart?handoff=<id>`. A checkout accepts a
+  return address on the workspace's listed `checkoutReturnOrigins`, on its Storefront and
+  Checkout origins and, in `external` mode, on its saved external address, `https` only
+  (see [Storefront](settings.md#storefront)). An alias domain or the platform subdomain
+  can serve the storefront without being one of these origins. For a buyer on such a host
+  the return address is
+  `<Storefront origin>/cart?host=<stored name of that host>&handoff=<id>`, and `/cart`
+  there answers `302` to `/cart` on that host with the rest of the query unchanged. A
+  host that does not serve this workspace's storefront is ignored. The server decides
+  this from the workspace's domains and surface assignments, which it can hold for up
+  to 60 seconds after a change.
+- **Coming back.** Following "Go to checkout" stores the id of that link beside the
+  cart, as a marker, in place of an earlier one. When the browser cannot store it, for
+  example because its storage is full, the checkout opens all the same, an earlier marker
+  or none stays, and the paid return of this checkout keeps the cart unless the earlier
+  marker holds the same id. `status=paid` empties the cart only when
+  `handoff` in the address equals the marker; `status=paid` alone never does. Without a
+  marker, or with an id other than the marker, the cart stays, and if it holds products
+  the page asks a buyer who has already paid to remove them. `status=pending` keeps the
+  cart and asks the buyer not to pay again. Any other return, a cancelled payment
+  included, keeps it. Every visit to `/cart` on the host that keeps the cart removes the
+  marker, so a buyer who opens that cart again during the checkout returns to a cart that
+  is kept, unless they follow the link of that checkout once more after that visit.
+  Opening the checkout from the browser's context menu, or with a long press on a phone,
+  stores no marker, so its paid return keeps the cart too, unless the same link was also
+  followed with a click and the marker still holds its id.
+- **One link opened twice.** Two openings of the same link, for example two middle
+  clicks on one page, share its id. If the browser stored that id, and unless the cart
+  was opened or another checkout link was followed in between, the first paid return of
+  either empties the cart, also while the other checkout is still open. A changed
+  quantity renders a new link on the same open page, so following that one counts as
+  another link. When the first return is answered by the host that keeps the cart, it
+  removes the marker, also when it keeps the cart. The later return then finds no
+  marker, or that of another link followed since, and keeps whatever the cart holds by
+  then, unless the same link was followed again after the first return. A return
+  answered by another host leaves this marker and this cart as they are.
+- **Sold out at the checkout.** The checkout has the last word on stock. When it
+  refuses an order because a product from the cart has too few pieces left, it
+  returns the buyer to `<Storefront origin>/cart?status=sold_out&product=<product id>`.
+  The address of a buyer from another host of the workspace keeps its `host`
+  parameter, so `/cart` sends the buyer on to the host that stores their cart. The
+  address carries no `handoff`, and like every other visit this one removes the marker.
+  The cart is kept, shows the current stock and says the same as the checkout:
+  that not enough of that product is left. An address that names a product outside
+  the cart shows no message. This applies only when the `return` parameter of the
+  checkout's address, once decoded, has exactly the form in which the cart of the
+  workspace's own built-in storefront writes it (see "The return address"), and the
+  refused product was among the lines the checkout was opened with. The checkout does not
+  compare the value of `handoff` or `host` with a stored one; it only requires that they
+  are not empty. A further parameter or a fragment is enough to rule the return out. In
+  every other case the checkout shows its message on its own page.
+- **When the Storefront moves during the checkout.** The return address is stored with
+  the checkout, and its origin is checked again when the paid page reads the session
+  status, against the origins accepted at that moment. The cases below are about a paid
+  order with an amount to pay. The confirmation page of an order with a zero amount never
+  offers the return link to the cart (see
+  [Free checkout](shop-integration.md#free-checkout)), so that checkout empties no cart.
+  When the page finds an order cancelled because a product sold out, also one with a zero
+  amount, its "Back to shop" opens the workspace home without `status=paid`, which empties
+  no cart either.
+  - The old origin is still accepted, for example because it is listed or is the Checkout
+    origin: the paid page shows "Back to shop". What `/cart` on the old host answers
+    depends on whether that host still serves the storefront. If it does, for example
+    because the main domain changed, no host is assigned to the Storefront and the old
+    main domain stayed a domain of the workspace, it answers a plain `/cart`, and a return
+    to which the redirect through `host` described under "The return address" does not
+    apply, with its own cart page; a paid return of that kind empties the cart there when
+    its `handoff` equals the marker there. A paid return whose `host` names another host
+    that serves this workspace's storefront is answered with `302` to that host: the
+    return can empty the cart of that host, and the cart of the old host stays. If the old
+    host is still a domain of the workspace but no longer serves the storefront, it
+    redirects to the Storefront. When the host that answers is not the one the paid cart is kept on, its
+    cart stays, because it does not hold the marker of this link; the paid cart stays in
+    the browser on its own host and is not shown while that host does not serve the
+    storefront.
+  - The old origin is no longer accepted: the paid page has no "Back to shop" link, so
+    this checkout empties no cart.
+  - The Storefront origin stays, but the host the buyer shopped on no longer serves the
+    storefront: the paid page shows "Back to shop", the `host` parameter is ignored,
+    the cart on the Storefront origin stays, because it does not hold the marker of this
+    link, and the paid cart stays in the browser on its own host.
+
+Without scripts the page says that the cart needs them and names "Buy now" as the
+way to buy.
+
+The browser script is `apps/server/src/storefront-cart-client.ts`. After changing it,
+`storefront-offer-read.ts` or the rules in `core/domain/storefront-cart-lines.ts` and
+`core/domain/storefront-live-offer.ts`, run
+`pnpm run storefront-cart-script:generate`; a test fails while the generated
+`storefront-cart-script.ts` differs.
+
+### Sales-link page
+
+A Storefront host without Checkout shows an active sales link as a page: its
+heading, description, total price, availability and a "Buy" link. It reads the
+same use-case as `GET /api/public/sales-links/<slug>`, and a test compares the
+fields the page reads with that route's response shape.
+
+- **Buy** opens `/offer/<slug>` on the Checkout origin, where the handoff
+  continues. The link carries the query of the page, so `currency` and
+  `checkout=together` are kept, with `variant` holding only the choices that
+  apply. It sets `return` to the sales-link page on the Storefront origin, with
+  the `currency` but without the variant choices. A `return` already in the
+  page's query is replaced.
+- **Description** is the sanitised Markdown the checkout page shows. An image in
+  it is replaced by its alternative text.
+- **Price** is the total of the products chosen by the page's `variant`
+  parameters, or of the link's own products when none of them applies, in the
+  requested `currency` or in the default currency without one. The parameters
+  and the choices that are ignored are described in
+  [Variant choices](sales-links.md#variant-choices).
+- **Availability** is available or sold out. A sold-out link has no "Buy" link.
+  When at least one variant choice in the address applies, the page judges
+  exactly the set of products it shows. When none applies, also because the
+  choices were discarded together, the link is available when a different product
+  in stock can be chosen for every line; the checkout asks for the choice.
+
+An unknown, inactive or expired link, a link of another workspace and an
+unknown or repeated `currency` answer the storefront not-found page with `404`.
+`/offer/<slug>?status=success` and `?status=cancelled` are the checkout's own
+return pages, so they answer `302` to the same path and query on the Checkout
+origin. The page is not cached.
+
+### Search engines and link previews
+
+Every storefront page has a title and a description. Every page except the
+not-found page also has a canonical address and Open Graph tags on the
+Storefront origin, whichever host or query the request used. The not-found page
+is marked `noindex` and names no address.
+
+| Page | Description | Preview image |
+|---|---|---|
+| Catalogue | a sentence with the workspace name | the workspace logo |
+| Product | the start of its description, up to 200 characters, or its title and price when it has none | the first gallery image the request host serves; otherwise the workspace logo |
+| Cart | a sentence with the workspace name | the workspace logo |
+| Sales link | the start of its description, up to 200 characters, or its heading and price when it has none | the link's cover, or the cover of its only product, when the request host serves it; otherwise the workspace logo |
+
+A product page also carries `Product` structured data (schema.org JSON-LD): the
+title, description, address and preview image from the tags above, and an offer
+with the price the page leads with, its currency and `InStock` or `OutOfStock`.
+A recurring price adds its billing interval. The block holds only values the
+public offer answers. An `unlisted` product has the same tags and structured data
+on its own address and is left out of the sitemap. An unpublished or unknown
+product answers the not-found page, without structured data.
+
+The link-preview text and image from the workspace's branding settings are used
+in the Member area only: the public offer does not answer them, and storefront
+pages show no field it does not.
+
+`/sitemap.xml` on a Storefront host lists the catalogue and `/p/<slug>` of every
+product in the catalogue, on the Storefront origin. When the Member area has the
+same origin, its home page, public courses and public spaces follow in the same
+file; with an origin of its own the Member area has its own sitemap there. Sales
+links are not listed. A sitemap holds at most 50,000 addresses, the limit of the
+sitemap protocol; addresses above it are left out from the end, so on a shared
+origin the storefront addresses are kept first. The answers of other hosts are in [Custom domains](custom-domains.md#robots-and-sitemap-per-host).
+
+How long a change takes to show:
+
+- on the catalogue and the product page, in their tags and in the structured data: a
+  page load at most 30 seconds later;
+- on the cart and the sales-link page: the next page load;
+- in `/sitemap.xml`: up to 5 minutes, because it carries
+  `Cache-Control: public, max-age=300`;
+- after a change of the workspace's surface addresses: up to 60 seconds more,
+  because each server process keeps the assignments that long.
+
+Search engines and preview services keep their own copies and decide themselves
+when to read the page again.
 
 ### Stored images
 
@@ -205,22 +580,115 @@ storefront pages:
 
 The path names what the image is, never a file: the server finds the file from
 the product or the branding settings. A product that the public offer does not
-answer, a position outside the gallery, a product of another workspace, an unknown path, an address that is not an
+answer, a position outside the gallery, a product of another workspace, an
+identifier the database cannot store as text (one with an encoded NUL or an
+unpaired surrogate), an unknown path, an address that is not an
 uploaded image of the matching kind and a file missing from storage all answer
-the storefront not-found page with `404`. When the storage does not answer, the
-response is an error with status `503` that names no storage address.
+the storefront not-found page with `404`. The route sets no identifier length
+limit. Requests exceeding the Node.js HTTP parser's configured header-size limit
+(16 KiB by default, including the request target) receive `431` before reaching
+the application. When the storage does not answer, the response is an error with
+status `503` that names no storage address. For a product image the server reads
+that one product of the workspace, not the whole offer, and applies the rules of
+the public offer to it.
 
 Only PNG, JPEG and WebP images are served, and ICO for the favicon. The type is
 read from the first bytes of the file, not from its name; a file of another type
 answers `404`. An uploaded SVG is not served, because SVG can carry scripts: the
 product gets the neutral tile and the shell leaves the logo or favicon out.
 
-A successful image response carries `Cache-Control: public, max-age=60` and
-`Vary: Host, x-tenant`; the not-found page and an error carry
-`Cache-Control: no-store` without that `Vary`. The path is the same for every
-workspace, so a shared cache must keep the answers of different hosts apart, and
-a replaced cover keeps its path, so a cache may show the previous one for at
-most a minute.
+A successful image response carries `Cache-Control: public, max-age=30`,
+`Vary: Host, x-tenant` and an `ETag` computed from the bytes of the image. A
+request whose `If-None-Match` lists that tag, as a strong or a weak one, or is
+exactly `*` gets `304` without a body and with the same three headers. The not-found page and an error carry
+`Cache-Control: no-store` without an `ETag` or that `Vary`. The path is the same
+for every workspace, so a shared cache must keep the answers of different hosts
+apart, and a replaced cover keeps its path, so a cache may show the previous one
+for at most 30 seconds.
+
+Each client address can send 600 image requests in five minutes. Above that the
+answer is `429` with `Retry-After`, before a product or a file is read. A request
+counts when its path names an image from the table above and the built-in
+storefront answers it on that host, also when the image turns out to be missing;
+a redirect and the not-found page of any other path do not count and stay available. The
+number is the production default of the checkout status limit, and
+`PUBLIC_RATE_LIMIT_CHECKOUT_STATUS_PER_IP_PER_5_MINUTES` changes both; the two
+are counted separately.
+
+### Compare two storefront origins
+
+Before a shop address moves to another storefront, `storefront:compare` checks
+that every address that works today also works on the other origin. It only sends
+`GET` requests to the two origins it is given and changes nothing. Run it from
+`app/`:
+
+```sh
+pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --sitemap /sitemap.xml
+pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --paths paths.txt --json > before.json
+pnpm --silent run storefront:compare -- --saved before.json --second https://shop.example.com
+```
+
+The paths come from a file (one path, or one address on the first origin, per
+line) or from a sitemap on the first origin. A sitemap index is followed one level
+deep. Sitemap entries on another origin are skipped and counted, and that includes
+`http` entries of an `https` origin. The third form repeats the check against a
+saved `--json` report, for the time after the switch when the first storefront no
+longer answers at its address.
+
+For each path the report gives the status codes on both origins, the final address
+on the second, and a separate verdict for the product and for the price: `same`,
+`differs` or `could not compare`, with the source it used:
+
+1. structured data: the name and price of the page's one schema.org `Product` in
+   JSON-LD. Of several offers the lowest price counts, and the billing interval of
+   a recurring price is not compared;
+2. head tags, for what structured data does not state: `og:title` without the
+   `og:site_name` at its end, and `product:price:amount` or `og:price:amount` with
+   its currency.
+
+A page without structured data is therefore compared by its title. The built-in
+storefront states no price in its head tags, so the price of a sales-link page is
+`could not compare`; check it by eye.
+
+`--help` prints the same rules:
+
+```text
+A path ANSWERS on an origin when the request, after at most 5 redirects that all
+stay on that origin, ends with a status from 200 to 299 within 20 seconds per request.
+
+A path has NO ANSWER on an origin when:
+- the last status is anything else (4xx, 5xx, or 3xx without a usable address);
+- a redirect leaves the origin (its target is reported and never requested);
+- there are more than 5 redirects;
+- the connection fails, or a request takes longer than 20 seconds;
+- on the second origin only: the page is the one that origin also returns for a
+  made-up address, so its 2xx status says nothing about the path. Only the
+  requested path / is exempt; a path that is redirected to / is not.
+
+Exit status:
+0  every path that answers on the first origin answers on the second
+1  at least one path answers on the first origin and has no answer on the second
+2  the comparison is incomplete: wrong arguments, an unusable path list, a failed
+   request for the made-up address on the second origin (connection, time-out,
+   429, 5xx or a page over the size limit), no path that answers on the first
+   origin, or a path whose first request failed there (connection, time-out, 429
+   or 5xx)
+When one path calls for 1 and another for 2, the status is 1. Wrong arguments, an
+unusable path list and a failed made-up address request end the run with 2 before
+any path is compared.
+A different product or price does not change the exit status.
+
+Limits: 2 MiB read per response (a larger page keeps its status and is not
+compared), 5000 paths per run, 50 sitemap files, 4 paths at a time.
+```
+
+The made-up address rule exists because a server can answer an unknown path with
+its web-app document and status `200`, as this app does. A page that only its
+scripts fill in looks the same, so the Member area pages of the web app count as no
+answer too; leave them out of the path list.
+
+The [switch runbook](storefront-switch-runbook.md) says when to run each form
+while a shop address moves to the built-in storefront, and how to read the result.
 
 ## Delivery methods
 
@@ -1832,7 +2300,11 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
    `{"status":"OK"}` for an accepted request, including a sample package that
    does not belong to the workspace. This confirms receipt, not shipment
    status. If the URL is exposed, replace it in Studio and update the
-   provider configuration; the old URL stops working immediately.
+   provider configuration; the old URL stops working immediately. If
+   someone else's new URL is saved after your request read the current one and
+   before it saves its own, yours is not saved: you get a conflict message
+   (`409 conflict`) and Studio reloads the saved URL. A request that reads the
+   current URL after that replaces the other person's new URL.
 
 The webhook records sanitized status metadata for a matched package and
 schedules a refresh. Notifications alone never authorize dispatch. Without a usable package
@@ -1874,6 +2346,15 @@ bindings per slot (`sandbox` and `production`).
   linked company are refused with `409 conflict` (`config_inherited`).
   Reconnecting the same company remains permitted to recover from
   `reconnect_required`.
+- At the `READ COMMITTED` isolation level, generating or replacing the
+  organization's tracking webhook URL is refused with `409 conflict` when
+  another new URL is saved after the request read the current one and before it
+  saves its own. The rotation sets no isolation level itself: with
+  `REPEATABLE READ` as the session default, a request that starts to save before
+  the other save is committed fails with a serialization error instead. In both
+  cases nothing is saved for the losing request; read the URL again to get the
+  saved one. A request that reads the current URL after another one was saved
+  replaces that URL.
 - Suspended organizations fail closed everywhere: checkout, fulfilment,
   webhooks, and workspace settings return unconfigured/unavailable without
   falling back to dormant workspace credentials or slots.

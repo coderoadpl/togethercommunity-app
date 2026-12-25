@@ -81,8 +81,8 @@ const listAll = async (tenantId: string, after?: string): Promise<OrderChange[]>
   }
 };
 
-const settledCursor = async (tenantId: string): Promise<string | undefined> => {
-  await waitForSettledOrderChanges(database.db, tenantId);
+const settledCursor = async (signal: AbortSignal, tenantId: string): Promise<string | undefined> => {
+  await waitForSettledOrderChanges(signal, database.db, tenantId);
   return (await listAll(tenantId)).at(-1)?.cursor;
 };
 
@@ -129,7 +129,7 @@ describe('order change log on Postgres', () => {
   it('holds back a committed change while an earlier transaction that touched an order is still open', async ({ signal }) => {
     const first = await createOrder('workspace');
     const second = await createOrder('workspace');
-    const cursor = await settledCursor('workspace');
+    const cursor = await settledCursor(signal, 'workspace');
     await withClients(async (open, committed) => {
       await open.query('BEGIN');
       await touch(open, first);
@@ -147,7 +147,7 @@ describe('order change log on Postgres', () => {
   it('still returns a lower-id change that commits after a higher-id change was already read', async ({ signal }) => {
     const lowerId = await createOrder('workspace');
     const higherId = await createOrder('workspace');
-    const cursor = await settledCursor('workspace');
+    const cursor = await settledCursor(signal, 'workspace');
     let afterHigher: string | undefined;
     await withClients(async (late, early) => {
       await early.query('BEGIN');
@@ -174,7 +174,7 @@ describe('order change log on Postgres', () => {
   });
 
   it('records every existing order write path without touching the repository methods', async ({ signal }) => {
-    const cursor = await settledCursor('workspace');
+    const cursor = await settledCursor(signal, 'workspace');
     const physical = await createOrder('workspace', { shipping, fulfilmentStatus: 'to_pack' });
     const issued = await createOrderVerificationRepository(database.db).issueLine('workspace', { orderId: physical, productId: 'accessory', count: 1, staffUserId: 'staff', occurredAt: now });
     expect(issued.ok).toBe(true);
@@ -197,7 +197,7 @@ describe('order change log on Postgres', () => {
 
   it('logs the order when its invoice is issued or changed', async ({ signal }) => {
     const orderId = await createOrder('workspace');
-    const cursor = await settledCursor('workspace');
+    const cursor = await settledCursor(signal, 'workspace');
     const repository = createInvoiceRepository(database.db);
     const invoice = invoiceSchema.parse({
       id: `invoice-${orderId}`, tenantId: 'workspace', orderId, status: 'requested', provider: 'simulated', providerInvoiceId: null,
@@ -208,7 +208,7 @@ describe('order change log on Postgres', () => {
     });
     expect(await repository.create('workspace', invoice, event('requested'))).toBe(true);
     await eventually(signal, 'workspace', cursor, [orderId]);
-    const afterRequest = await settledCursor('workspace');
+    const afterRequest = await settledCursor(signal, 'workspace');
     expect(await repository.update('workspace', { ...invoice, status: 'issued', invoiceNumber: 'FV/1/2026', issuedAt: now }, event('issued')))
       .toMatchObject({ status: 'issued' });
     await eventually(signal, 'workspace', afterRequest, [orderId]);
@@ -216,8 +216,8 @@ describe('order change log on Postgres', () => {
 
   it('keeps an invoice whose workspace differs from its order out of every feed without refusing the invoice', async ({ signal }) => {
     const orderId = await createOrder('workspace');
-    const ownCursor = await settledCursor('workspace');
-    const otherCursor = await settledCursor('other');
+    const ownCursor = await settledCursor(signal, 'workspace');
+    const otherCursor = await settledCursor(signal, 'other');
     await database.db.insert(invoices).values({ id: `foreign-${orderId}`, tenantId: 'other', orderId, status: 'issued', provider: 'simulated', createdAt: now });
     const later = await createOrder('workspace');
     await eventually(signal, 'workspace', ownCursor, [later]);
@@ -226,15 +226,15 @@ describe('order change log on Postgres', () => {
 
   it('does not log an update that leaves the order row unchanged', async ({ signal }) => {
     const orderId = await createOrder('workspace');
-    const cursor = await settledCursor('workspace');
+    const cursor = await settledCursor(signal, 'workspace');
     await database.db.execute(sql`UPDATE orders SET status = status, lines = lines WHERE tenant_id = 'workspace' AND id = ${orderId}`);
     const later = await createOrder('workspace');
     await eventually(signal, 'workspace', cursor, [later]);
   });
 
   it('keeps each workspace to its own changes', async ({ signal }) => {
-    const ownCursor = await settledCursor('workspace');
-    const otherCursor = await settledCursor('other');
+    const ownCursor = await settledCursor(signal, 'workspace');
+    const otherCursor = await settledCursor(signal, 'other');
     const foreign = await createOrder('other');
     const own = await createOrder('workspace');
     await eventually(signal, 'workspace', ownCursor, [own]);
@@ -242,7 +242,7 @@ describe('order change log on Postgres', () => {
   });
 
   it('pages within the limit and continues from the returned cursor', async ({ signal }) => {
-    const cursor = await settledCursor('workspace');
+    const cursor = await settledCursor(signal, 'workspace');
     const created = [await createOrder('workspace'), await createOrder('workspace'), await createOrder('workspace')];
     await eventually(signal, 'workspace', cursor, created);
     const repository = changes(database.db);
@@ -258,7 +258,7 @@ describe('order change log on Postgres', () => {
 describe('order change feed epoch on Postgres', () => {
   it('answers a cursor of another epoch with a fresh cursor at the end of the log that then returns only later changes', async ({ signal }) => {
     const delivered = await createOrder('workspace');
-    const tail = await settledCursor('workspace');
+    const tail = await settledCursor(signal, 'workspace');
     const reset = resetOf(await changes(database.db).listOrderChanges('workspace', { after: withEpoch(tail, 'f'.repeat(32)), limit: 200 }));
     expect(reset).toBe(tail);
     expect(changesOf(await changes(database.db).listOrderChanges('workspace', { after: reset, limit: 200 })).map((change) => change.orderId)).not.toContain(delivered);
@@ -267,8 +267,8 @@ describe('order change feed epoch on Postgres', () => {
   });
 
   it('answers a cursor the database has not reached with a fresh cursor of that workspace only and writes nothing', async ({ signal }) => {
-    const tail = await settledCursor('workspace');
-    const otherTail = await settledCursor('other');
+    const tail = await settledCursor(signal, 'workspace');
+    const otherTail = await settledCursor(signal, 'other');
     const before = await databaseState();
     const transaction = vi.spyOn(database.db, 'transaction');
     try {
@@ -283,10 +283,10 @@ describe('order change feed epoch on Postgres', () => {
     await eventually(signal, 'other', otherTail, [foreign]);
   });
 
-  it('gives each workspace a fresh cursor of its own log and never one that reveals another workspace', async () => {
-    const ownTail = await settledCursor('workspace');
+  it('gives each workspace a fresh cursor of its own log and never one that reveals another workspace', async ({ signal }) => {
+    const ownTail = await settledCursor(signal, 'workspace');
     const foreign = await createOrder('other');
-    await settledCursor('other');
+    await settledCursor(signal, 'other');
     const stale = withEpoch(ownTail, 'f'.repeat(32));
     const epoch = await storedEpoch();
     expect(resetOf(await changes(database.db).listOrderChanges('workspace', { after: stale, limit: 200 }))).toBe(withEpoch(ownTail, epoch));
@@ -296,8 +296,8 @@ describe('order change feed epoch on Postgres', () => {
     expect(changesOf(await changes(database.db).listOrderChanges('quiet', { after: `${epoch}.0.0`, limit: 200 }))).toEqual([]);
   });
 
-  it('rotates the epoch on demand so every earlier cursor is answered with a reset', async () => {
-    const tail = await settledCursor('workspace');
+  it('rotates the epoch on demand so every earlier cursor is answered with a reset', async ({ signal }) => {
+    const tail = await settledCursor(signal, 'workspace');
     const before = await storedEpoch();
     const rotated = await rotateOrderFeedEpoch(database.db);
     expect(rotated).toMatch(/^[0-9a-f]{32}$/);

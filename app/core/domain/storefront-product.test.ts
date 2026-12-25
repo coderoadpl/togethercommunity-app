@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { HOSTED_CART_PATH, parseCartLinesParam } from './checkout-cart.js';
+import { formatCartLinesParam, HOSTED_CART_PATH, parseCartLinesParam, resolveSellableOneTimePrice } from './checkout-cart.js';
 import { resolveHostedCheckoutReturnUrl } from './checkout-return.js';
+import { productTypeSchema } from './product.js';
+import { cartTakesOffer, freshStorefrontOffer } from './storefront-live-offer.js';
 import {
   storefrontCheckoutAddress,
   storefrontGallery,
   storefrontProduct,
   storefrontQuantity,
   storefrontQuantityRefusal,
+  storefrontShownOffer,
 } from './storefront-product.js';
 import { storefrontProductPath } from './surface-path.js';
 
@@ -28,6 +31,7 @@ const source = (overrides: Partial<Source> = {}): Source => ({
   priceCents: 4900,
   currency: 'EUR',
   prices: [],
+  vatRate: 23,
   compliance: null,
   personalization: null,
   variants: [],
@@ -37,7 +41,7 @@ const source = (overrides: Partial<Source> = {}): Source => ({
 });
 const oneTime = (amountCents: number, currency = 'EUR'): Source['prices'][number] => ({ kind: 'one_time', interval: null, amountCents, currency });
 const monthly = (amountCents: number): Source['prices'][number] => ({ kind: 'recurring', interval: 'month', amountCents, currency: 'EUR' });
-const shown = (overrides: Partial<Source> = {}, rates: Rates = []) => storefrontProduct(source(overrides), rates, '<p>Shown</p>');
+const shown = (overrides: Partial<Source> = {}, rates: Rates = []) => storefrontProduct(source(overrides), rates, { descriptionHtml: '<p>Shown</p>', descriptionText: 'Shown' });
 
 const compliance: NonNullable<Source['compliance']> = {
   manufacturerName: 'Example Works',
@@ -53,7 +57,7 @@ const compliance: NonNullable<Source['compliance']> = {
 
 describe('storefront product', () => {
   it('shows the given description, never the stored source of it', () => {
-    expect(shown()).toMatchObject({ slug: 'poster', title: 'Poster', descriptionHtml: '<p>Shown</p>' });
+    expect(shown()).toMatchObject({ slug: 'poster', title: 'Poster', descriptionHtml: '<p>Shown</p>', descriptionText: 'Shown' });
     expect(JSON.stringify(shown())).not.toContain('raw');
   });
 
@@ -66,7 +70,7 @@ describe('storefront product', () => {
   });
 
   it('has a VAT note only where the offer has a rate', () => {
-    expect(shown().vat).toBeNull();
+    expect(shown({ vatRate: undefined }).vat).toBeNull();
     expect(shown({ vatRate: null }).vat).toBeNull();
     expect(shown({ vatRate: 23 }).vat).toEqual({ rate: 23, exemptionBasis: null });
     expect(shown({ vatRate: 'exempt', vatExemptionBasis: 'Art. 113' }).vat).toEqual({ rate: 'exempt', exemptionBasis: 'Art. 113' });
@@ -118,8 +122,41 @@ describe('storefront product', () => {
     ['a personalization option', { personalization: { label: 'Engraving' } }, 1, 'available'],
     ['no one-time price', { prices: [monthly(900)] }, 1, 'available'],
     ['an id the cart address cannot carry', { id: 'poster' }, 1, 'available'],
+    ['no VAT rate', { vatRate: null }, 1, 'available'],
   ])('bounds the quantity for %s', (_name, overrides, maxQuantity, stock) => {
     expect(shown({ prices: [oneTime(4900)], ...overrides })).toMatchObject({ maxQuantity, stock });
+  });
+
+  it('offers the cart only for a product the hosted cart takes', () => {
+    const prices = [oneTime(4900)];
+
+    expect(shown({ prices }).cartable).toBe(true);
+    expect(shown({ prices, vatRate: 'exempt' }).cartable).toBe(true);
+    expect(shown({ prices, vatRate: null }).cartable).toBe(false);
+  });
+
+  const priceLists = [[], [oneTime(4900)], [monthly(900)], [oneTime(4900), oneTime(900)], [oneTime(4900), oneTime(19900, 'PLN')], [oneTime(19900, 'PLN')], [oneTime(100, 'PLN'), oneTime(200, 'USD')]];
+  const terms = productTypeSchema.options.flatMap((type) => ([23, 'exempt', null] as const).flatMap((vatRate) =>
+    [null, { label: 'Engraving' }].flatMap((personalization) => priceLists.map((prices) => ({ type, vatRate, personalization, prices })))));
+
+  it('lets the cart take what the hosted cart address and its one-time price rule take', () => {
+    for (const id of [posterId, 'poster']) {
+      for (const prices of priceLists) {
+        const hosted = parseCartLinesParam(formatCartLinesParam([{ productId: id, quantity: 1 }])) !== null
+          && resolveSellableOneTimePrice(prices, undefined, 'EUR').kind === 'selected';
+        expect(cartTakesOffer(source({ id, prices })), JSON.stringify({ id, prices })).toBe(hosted);
+      }
+    }
+  });
+
+  it('brings an open page to the offer the server would render, whatever terms the page was served with', () => {
+    const served = ([{ vatRate: 23 }, { vatRate: null }] as const).map((change) => storefrontShownOffer(shown({ prices: [oneTime(4900)], ...change })));
+    for (const change of terms) {
+      const rendered = storefrontShownOffer(shown(change));
+      for (const page of served) {
+        expect(freshStorefrontOffer(page, { kind: 'offered', product: source(change) }), JSON.stringify(change)).toEqual(rendered);
+      }
+    }
   });
 
   it('puts the cover first and shows every image once', () => {

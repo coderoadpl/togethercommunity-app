@@ -1842,6 +1842,11 @@ applied, and a proposal being decided stays `pending`. A deadlock that the
 database detects inside the transaction is answered the same way, busy, like a
 lock wait that ran out.
 
+A content import that creates or updates a course, module or lesson holds the
+lock that dry runs and approvals of the workspace queue on, in shared mode, for
+the transaction of that one record. It therefore waits for an open dry run or
+approval, and a dry run or an approval waits for it within the same bound.
+
 The owner notification that follows a stored proposal has its own, shorter
 bound (500 ms for each lock wait and statement, and 500 ms in all for the
 submission's wait, see [Owner view](#owner-view)); running out of it never
@@ -3540,23 +3545,28 @@ Three paths write access items without the check: the content import
 (`adapters/db/importer.ts`), and lesson deletion (`deleteLesson`), which removes
 the deleted lesson from every `lessons` item. Lesson deletion deletes the lesson
 first and then writes each product that names it, up to 3 times when the
-product is busy. Only a busy write is reported: when the list left after the
-removal names an archived course, the repository refuses the write, the
-product keeps the id of the deleted lesson, and the lesson deletion still
-answers success without flagging that failure. Its answer is the lesson's
-references collected before the deletion, whose `products` name that product
-by id and title when it named the lesson then. Every attempt reads the product again and removes the lesson
-from the list stored at that moment, so a retry never writes back a list an
-editor replaced in the meantime; a write that is not busy is not compared with
-what was read, so an editor's change committed between that read and that write
-is still overwritten. A product that stays busy does not stop the cleanup of
-the other products: after all of them the request answers `503 unavailable`
-("The lesson was deleted, but products that granted it were busy and still
-name it in their access lists; remove it from their lists") with the ids of
-those products in `details.productIds`. Each of them keeps the id of the
-deleted lesson, which grants nothing, until a list without that id is saved:
-saving the unchanged list keeps it, and deleting the lesson again answers
-`404`, so the operator removes the id from each named product's list. An import key with
+product is busy. An attempt that gets the lock on the product row removes the
+lesson from the list stored in it, so it never writes back a list an editor
+replaced in the meantime. It adds no course, so it neither locks nor checks the
+courses the list names, and an archived course in the list does not stop the
+cleanup. A successful answer is the lesson's references collected before the
+deletion. A product that stays busy does not stop the cleanup of the other
+products and the request still answers success; the server log names that
+product, and the answer does not. A product that is gone, or no longer names the
+lesson, when its row is locked needs no cleanup: nothing is written or logged for
+it and the request goes on. Any other error during the cleanup, thrown by the
+database or returned because the previous version of the product cannot be
+recorded, stops it and answers `500`, although the lesson is already deleted:
+products cleaned before it stay cleaned, the one that failed and those after it
+are left as they were, and neither the answer nor the server log names them. In
+every case deleting the lesson again answers `404`. A product that was not
+cleaned keeps the id of the deleted lesson and
+records no version until a list without that id is saved; saving the unchanged
+list keeps it. The id opens no lesson. When a module also still names the
+lesson, a member who holds the product sees that entry as accessible and its
+course as at least partly accessible, and opening the entry answers `404`. The
+access issues report lists the id under the product's `missingLessonIds`, so
+the operator finds the product there and removes the id from its list. An import key with
 `import:content-write` updates a product it imported only while that product is
 unpublished, but an unpublished product can still have members with active
 grants from earlier sales or owner grants. A re-import therefore changes what
@@ -4985,8 +4995,9 @@ confirmation under "When you approve:", and on the item's step in a group
 view and a group confirmation, each with the target line. An item the review
 cannot read lists its stored fields.
 
-**Recorded limits.** A live lesson save can put earlier content back after an
-approval (see [Residual lost update](#residual-lost-update)). The proposal row
+**Recorded limits.** A live lesson save that sends content replaces the
+approved content, also when its sender loaded the lesson before the approval
+(see [Residual lost update](#residual-lost-update)). The proposal row
 keeps the earlier and the new content (see [Retention](#not-yet-available)).
 An approved address leads to a page this workspace does not control, which
 can change what it serves later, and an embed loads the video the key chose
@@ -5321,9 +5332,9 @@ stated", in a single confirmation under "When you approve:", and on the
 item's step in a group view and a
 group confirmation. An item the review cannot read lists its stored fields.
 
-**Recorded limits.** A live lesson save reads the lesson without a lock and
-writes the whole row, so a save that read before an approval can put the
-earlier duration or flag back (see [Residual lost update](#residual-lost-update)).
+**Recorded limits.** A live lesson save that sends a duration or a preview flag
+replaces the approved one, also when its sender loaded the lesson before the
+approval (see [Residual lost update](#residual-lost-update)).
 
 ## Coupons
 
@@ -5685,28 +5696,28 @@ overwrite the applied change afterwards. That lost update exists between two
 writers that replace the same field from an older read; closing it needs a
 revision column and is out of scope.
 
-Two live writes reach a renamed lesson or module this way. A live lesson save
-reads the lesson and then writes it without a lock taken first: when an
-approval holds the lesson row, the save waits for the approval to commit, and
-its write counts as made after the approval. The save writes the name its
-request supplies or, when it supplies none, the name it read, so it can write
-the earlier name back over an approved rename. Deleting a lesson reads every module and then
-rewrites the whole row of each module that placed the lesson from that read,
-so it can write a module's earlier title or prefix back over a rename
-approved in between.
+A live lesson save reaches a renamed lesson this way only when its request
+supplies a name. The save locks the lesson row before it reads it: when an
+approval holds the row, the save waits for the approval to commit, reads the
+approved lesson and writes only the fields its request supplies. A request
+that supplies no name keeps the approved one; a request that supplies the name
+its sender loaded before the approval writes that earlier name back. The
+lesson form in Studio supplies every field, so a form opened before an
+approval does this when it is saved after it. In each module that placed it,
+deleting a lesson writes only the chapters, so a title or prefix approved
+before that write stays.
 
-The same live lesson save reaches approved content: it writes the content its
-request supplies or, when it supplies none, the content it read, so a save
-that read the lesson before an approval and writes after it puts the earlier
-content back. An import that updates a lesson it imported earlier writes the
+The same live lesson save reaches approved content when its request supplies
+content. An import that updates a lesson it imported earlier writes the
 whole lesson from its record, content included, unless a published product
 reaches the lesson; run after an approval, it replaces the approved
 content.
 
 An approved duration or preview flag is reached the same way: the live lesson
-save writes the duration and the flag its request supplies or, when it
-supplies none, the ones it read, so a save that read the lesson before an
-approval and writes after it puts the earlier duration or flag back.
+save replaces the duration only when its request supplies one, and the flag
+only when its request supplies one. Restoring an earlier version of a lesson
+from its history supplies the name, the content, the duration and the flag, so
+a restore run after an approval replaces all four.
 
 An approved course description is reached by the course editor, which sends
 a description only when the text in its form differs from the one it loaded:

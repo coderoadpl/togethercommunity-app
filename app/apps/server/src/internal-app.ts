@@ -1663,7 +1663,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const parsed = marketingConsentDefinitionUpdateInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid consent definition payload', parsed.error.flatten())));
     return respond(await updateMarketingConsentDefinition(ctxOf(c), parsed.data, {
-      definitions: deps.marketing.definitions, documents: deps.marketing.documents, ids: deps.ids, clock: deps.clock,
+      definitions: deps.marketing.definitions, ids: deps.ids, clock: deps.clock,
     }));
   });
 
@@ -2559,11 +2559,15 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   });
 
   app.post(API_PATHS.memberEmailChange, async (c) => {
-    return respond(await changeMemberEmail(ctxOf(c), await readJson(c.req.raw), deps));
+    const ctx = ctxOf(c);
+    const result = await changeMemberEmail(ctx, await readJson(c.req.raw), deps);
+    return respond(result.ok ? result : err(plainInternalError(result.error, deps.logger, `[member-email-change] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   app.post(API_PATHS.memberAccessTransfer, async (c) => {
-    return respond(await transferMemberAccess(ctxOf(c), await readJson(c.req.raw), deps));
+    const ctx = ctxOf(c);
+    const result = await transferMemberAccess(ctx, await readJson(c.req.raw), deps);
+    return respond(result.ok ? result : err(plainInternalError(result.error, deps.logger, `[member-access-transfer] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   app.get(API_PATHS.memberGrants, async (c) => {
@@ -3173,7 +3177,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       return respond(err(validation('Invalid product access items payload', parsed.error.flatten())));
     }
     const result = await updateProductAccessItems(ctxOf(c), parsed.data, deps);
-    return respond(result.ok ? ok({ product: result.value }) : result);
+    return respond(
+      result.ok ? ok({ product: result.value }) : result,
+      result.ok ? {} : { headers: retryAfterHeaders(result.error) },
+    );
   });
 
   app.get(API_PATHS.productsAccessIssues, async (c) => {
@@ -3361,7 +3368,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return response;
   };
 
-  const previewOrderId = z.string().min(1).max(255).refine((id) => !id.includes('\u0000'));
+  const previewOrderId = z.string().min(1).max(255);
   const previewOrderNotFound = () => privateInvoicePreviewResponse(respond(err(notFound('Order was not found'))));
 
   app.get(API_PATHS.invoicePreview, async (c) => {

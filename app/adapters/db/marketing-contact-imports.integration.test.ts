@@ -1,17 +1,20 @@
 import { sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, memberTombstone, type MarketingImportRowReceipt } from '#core/domain/index.js';
 import { mapMarketingImportCsv, parseMarketingImportCsv } from '#core/domain/marketing-import-csv.js';
 import { appendMarketingContactImportRows, commitMarketingContactImport, createMarketingContactImport, processMarketingContactImport, processMarketingContactImportPreview, getMarketingContactImport, getMarketingContactImportRows, retryMarketingContactImport, uploadMarketingContactImport, previewMarketingContactImport, validateMarketingContactImport, upsertMarketingContact } from '#core/server/index.js';
+import { changeConsentDefinition } from '#core/server/testing/marketing-fakes.js';
 
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { createDirectoryFixture, directoryCtx, directoryWorkerCtx, directoryValue, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { erasedMemberImports, members, user } from './schema.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 const attest = (importId: string, validationHash: string) => ({ importId, validationHash, attestation: { accepted: true, version: MARKETING_IMPORT_ATTESTATION_VERSION, locale: 'en', note: 'Synthetic newsletter export; permission evidence retained in test records.' } });
@@ -22,7 +25,8 @@ const stage = async (key: string, rows: Record<string, unknown>[], consentDefini
   const preview = directoryValue(await validateMarketingContactImport(directoryCtx(), { importId: batch.id }, fixture.deps));
   return { batch, preview, metadata };
 };
-const commit = async (importId: string, hash: string) => directoryValue(await commitMarketingContactImport(directoryCtx(), attest(importId, hash), { ...fixture.deps, actor: { kind: 'api_key', apiKeyId: 'actual-marketing-key' } }));
+const requestCommit = (importId: string, hash: string, deps = fixture.deps) => commitMarketingContactImport(directoryCtx(), attest(importId, hash), { ...deps, actor: { kind: 'api_key', apiKeyId: 'actual-marketing-key' } });
+const commit = async (importId: string, hash: string) => directoryValue(await requestCommit(importId, hash));
 const processBatch = async (importId: string, maxRows = 200) => directoryValue(await processMarketingContactImport(directoryWorkerCtx(), { importId, workerId: crypto.randomUUID(), maxRows, deadlineAt: '2026-09-08T10:01:00.000Z' }, fixture.deps));
 const eraseAddress = async (email: string, tombstoneEmail: string) => {
   directoryValue(await upsertMarketingContact(directoryCtx(), { email }, fixture.deps));
@@ -186,9 +190,9 @@ describe('durable contact imports', () => {
     directoryValue(await processMarketingContactImportPreview(directoryWorkerCtx(), { importId: started.import.id, workerId: 'preview-worker', maxRows: 600 }, fixture.deps));
     const definition = await fixture.deps.definitions.findById('directory-a', 'newsletter');
     if (definition === null) throw new Error('Expected definition');
-    await fixture.deps.definitions.update('directory-a', { ...definition, status: 'archived' });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { status: 'archived' });
     expect(await processMarketingContactImportPreview(directoryWorkerCtx(), { importId: started.import.id, workerId: 'preview-worker', maxRows: 600 }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
-    await fixture.deps.definitions.update('directory-a', definition);
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', definition);
     expect(await fixture.deps.imports.findById('directory-a', started.import.id)).toMatchObject({ status: 'draft', lockedBy: null, lastError: 'Select an active optional marketing consent definition' });
     expect(await fixture.deps.imports.runnable('directory-a', '2026-09-08T10:05:00.000Z')).not.toContain(started.import.id);
   });
@@ -340,11 +344,11 @@ describe('durable contact imports', () => {
     expect(await commitMarketingContactImport(directoryCtx(), attest(valid.batch.id, 'stale'), { ...fixture.deps, actor: { kind: 'user', userId: 'owner' } })).toMatchObject({ ok: false, error: { code: 'conflict' } });
     const definition = await fixture.deps.definitions.findById('directory-a', 'newsletter');
     if (definition === null) throw new Error('Expected definition');
-    await fixture.deps.definitions.update('directory-a', { ...definition, updatedAt: '2026-09-08T10:00:01.000Z' });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { updatedAt: '2026-09-08T10:00:01.000Z' });
     expect(await commitMarketingContactImport(directoryCtx(), attest(valid.batch.id, valid.preview.validationHash), { ...fixture.deps, actor: { kind: 'user', userId: 'owner' } })).toMatchObject({ ok: false, error: { code: 'conflict' } });
-    await fixture.deps.definitions.update('directory-a', { ...definition, doubleOptIn: true });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { ...definition, doubleOptIn: true });
     expect(await createMarketingContactImport(directoryCtx(), { ...valid.metadata, idempotencyKey: 'doi' }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
-    await fixture.deps.definitions.update('directory-a', definition);
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', definition);
   });
   it('preserves every suppression signal for repeated addresses within a batch', async () => {
     const staged = await stage('suppression-signals', [
@@ -450,5 +454,16 @@ describe('durable contact imports', () => {
     const rows = await fixture.deps.imports.rows('directory-a', batch?.id ?? '');
     expect(rows[0]).toMatchObject({ stagedPayload: null, normalizedPayload: null, outcome: 'created' });
     expect(rows[0]?.normalizedEmailHmac).toBeTruthy();
+  });
+  it.each(SESSION_DEFAULTS)('refuses to commit a batch the staging purge cancelled during the wait, with %s as the session default', async (sessionDefault) => {
+    const purgedAt = '2026-10-12T10:00:00.000Z';
+    const { batch, preview } = await stage(`purged-${sessionDefault}`, [{ email: 'purged@example.test' }], null);
+    expect(await takeAfterHolderCommits({
+      databaseUrl: fixture.url,
+      sessionDefault,
+      hold: (tx) => fixture.depsOn(tx).imports.purgeStaging('directory-a', purgedAt),
+      take: (db) => requestCommit(batch.id, preview.validationHash, fixture.depsOn(db)),
+    })).toMatchObject({ ok: false, error: { code: 'conflict', message: 'Validate this import before committing' } });
+    expect(await fixture.deps.imports.findById('directory-a', batch.id)).toMatchObject({ status: 'cancelled', stagedDataPurgedAt: purgedAt });
   });
 });

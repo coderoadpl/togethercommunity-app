@@ -366,7 +366,7 @@ For each cut:
 8. Confirm that `/api/health` reports the merged commit and `schemaCurrent`, and that
    the `ci` and `staging-smoke` push runs are green. Re-run a smoke push run that ended
    before the rollout. From cut 9 the smoke's mail check passes only in a release that
-   has `GET /api/me/sign-in-mail/latest`, which releasing commit `889116d03` brings and no
+   has `GET /api/me/sign-in-mail/latest`, which releasing commit `f3168fe4e` brings and no
    cut listed here contains; read
    [Operator routes and the smoke](staging.md#operator-routes-and-the-smoke) first.
 9. To keep the split in production, follow the [production promotion](promotion.md)

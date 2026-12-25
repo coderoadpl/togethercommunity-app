@@ -156,7 +156,8 @@ to serve the pushed commit, then checks:
 - the public offer and storefront page of `acme`;
 - the seeded member: password sign-in, membership, course list and lesson
   playback;
-- delivery of a sign-in message, read back with that member's own session.
+- acceptance of a sign-in message by the mail transport, checked with the
+  member's own session.
 
 It signs in as the seeded member, not as the Studio account, and does not open
 Studio. [Staging smoke](observability.md#staging-smoke) lists every check, secret

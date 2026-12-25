@@ -850,7 +850,13 @@ detach the course's module order and the module's course list, and a module
 edit the title, prefix and chapters it was sent. Lesson deletion lists the
 modules after it deletes the lesson and runs one such transaction for each
 listed module that names it: it locks that module row and, when the locked
-chapters still name the lesson, writes them without it. Attach and detach
+chapters still name the lesson, writes them without it. The deletion is
+committed by then, so the request answers success even when such a transaction
+fails: the failure is logged with the module's id, the other modules and the
+products are still cleaned, and that module keeps the entry of the deleted
+lesson, with no version recorded, until a chapter edit without it is saved.
+When the deleted lesson was a preview, the content version bump runs before
+the modules, and its failure is logged the same way. Attach and detach
 commit or roll back the list changes they need as a unit. A write that waited
 for a lock therefore keeps a change another writer committed meanwhile to a
 column it does not write. Two requests that both send a value for the same field end
@@ -883,7 +889,9 @@ clears the VAT exemption basis when the rate is not exempt, and checks the VAT,
 delivery, sales channel and personalization rules against that row; the
 workspace's default VAT exemption basis comes from the settings read before the
 lock. Lesson deletion removes the lesson from the access list stored in that row
-and locks no course; a product that stays busy keeps the lesson in its list. An
+and locks no course; a product that stays busy keeps the lesson in its list,
+and the deletion still answers success
+([Product access](change-proposals.md#product-access)). An
 access list save compares the submitted list with the one it read before the
 lock. When they differ, it locks the courses the submitted list names, ordered
 by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two

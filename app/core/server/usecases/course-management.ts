@@ -46,6 +46,7 @@ import {
 
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
+import { serializeErrorChain } from '../log-safety.js';
 import type {
   Clock,
   CourseArchiveRepository,
@@ -909,13 +910,6 @@ const withoutLesson = (item: AccessItem, lessonId: string): AccessItem | null =>
 
 const LESSON_CLEANUP_ATTEMPTS = 3;
 
-const lessonCleanupBusy = (productIds: string[]): AppError =>
-  appError(
-    'unavailable',
-    'The lesson was deleted, but products that granted it were busy and still name it in their access lists; remove it from their lists',
-    { productIds },
-  );
-
 export const deleteLesson = async (
   ctx: Ctx,
   input: unknown,
@@ -935,24 +929,49 @@ export const deleteLesson = async (
 
   const deleted = await deps.lessons.delete(tenant.value, lesson.id);
   if (!deleted) return err(notFound(`No lesson "${parsed.data.id}" in this tenant`));
-  if (lesson.isPreview) await deps.products.bumpContentVersion(tenant.value);
-
-  for (const listed of await deps.modules.list(tenant.value)) {
-    if (!moduleNamesLesson(listed, lesson.id)) continue;
-    const cleaned = await removeLessonFromModule(ctx, tenant.value, listed.id, lesson.id, deps);
-    if (!cleaned.ok) return cleaned;
-  }
-
-  const busyProductIds: string[] = [];
-  for (const listed of await deps.products.listByTenant(tenant.value)) {
-    if (!namesLesson(listed, lesson.id)) continue;
-    const cleaned = await removeLessonFromProduct(ctx, tenant.value, listed.id, lesson.id, deps);
-    if (!cleaned.ok) return cleaned;
-    if (cleaned.value === 'busy') busyProductIds.push(listed.id);
-  }
-  if (busyProductIds.length > 0) return err(lessonCleanupBusy(busyProductIds));
+  await removeDeletedLessonReferences(ctx, tenant.value, lesson, deps);
 
   return ok(references);
+};
+
+const removeDeletedLessonReferences = async (
+  ctx: Ctx,
+  tenantId: string,
+  lesson: CourseLesson,
+  deps: CourseWriteDeps,
+): Promise<void> => {
+  const logFailure = (subject: string, reason: string): void => {
+    deps.logger.error(`[lesson-delete] tenant "${tenantId}" deleted lesson "${lesson.id}" but could not update ${subject}: ${reason}`);
+  };
+  const attempt = async (subject: string, cleanup: () => Promise<Result<void, AppError>>): Promise<void> => {
+    try {
+      const cleaned = await cleanup();
+      if (!cleaned.ok) logFailure(subject, cleaned.error.message);
+    } catch (cause) {
+      logFailure(subject, serializeErrorChain(cause));
+    }
+  };
+
+  if (lesson.isPreview) {
+    await attempt('the content version', async () => {
+      await deps.products.bumpContentVersion(tenantId);
+      return ok(undefined);
+    });
+  }
+  await attempt('the modules that name it', async () => {
+    for (const listed of await deps.modules.list(tenantId)) {
+      if (!moduleNamesLesson(listed, lesson.id)) continue;
+      await attempt(`module "${listed.id}"`, () => removeLessonFromModule(ctx, tenantId, listed.id, lesson.id, deps));
+    }
+    return ok(undefined);
+  });
+  await attempt('the products that grant it', async () => {
+    for (const listed of await deps.products.listByTenant(tenantId)) {
+      if (!namesLesson(listed, lesson.id)) continue;
+      await attempt(`product "${listed.id}"`, () => removeLessonFromProduct(ctx, tenantId, listed.id, lesson.id, deps));
+    }
+    return ok(undefined);
+  });
 };
 
 const moduleNamesLesson = (module: CourseModule, lessonId: string): boolean =>
@@ -991,7 +1010,7 @@ const removeLessonFromProduct = async (
   productId: string,
   lessonId: string,
   deps: CourseManagementDeps,
-): Promise<Result<'done' | 'busy', AppError>> => {
+): Promise<Result<void, AppError>> => {
   for (let attempt = 0; attempt < LESSON_CLEANUP_ATTEMPTS; attempt += 1) {
     const cleaned = await deps.products.updateAccessItems(
       tenantId,
@@ -1001,9 +1020,9 @@ const removeLessonFromProduct = async (
     );
     if (cleaned === 'busy') continue;
     if (cleaned !== null && cleaned !== 'course_unavailable' && !cleaned.ok) return cleaned;
-    return ok('done');
+    return ok(undefined);
   }
-  return ok('busy');
+  return err(appError('unavailable', 'the product stayed busy'));
 };
 
 type ProductAccessItemsDeps = ProductAccessCatalog & Pick<CourseManagementDeps, 'products' | 'ids' | 'clock'> & { accessCheck?: ProductAccessCheck };

@@ -3550,14 +3550,14 @@ lesson from the list stored in it, so it never writes back a list an editor
 replaced in the meantime. It adds no course, so it neither locks nor checks the
 courses the list names, and an archived course in the list does not stop the
 cleanup. A successful answer is the lesson's references collected before the
-deletion. A product that stays busy does not stop the cleanup of the other
-products: after all of them the request answers `503 unavailable`
-("The lesson was deleted, but products that granted it were busy and still
-name it in their access lists; remove it from their lists") with the ids of
-those products in `details.productIds`. Each of them keeps the id of the
-deleted lesson, which grants nothing, until a list without that id is saved:
-saving the unchanged list keeps it, and deleting the lesson again answers
-`404`, so the operator removes the id from each named product's list. An import key with
+deletion. Once the deletion is stored the request answers success, whatever
+happens to the cleanup. A product that stays busy, or whose write fails, does
+not stop the cleanup of the other products; the server log names it, and the
+answer does not. It keeps the id of the deleted lesson, which grants nothing,
+and records no version, until a list without that id is saved: saving the
+unchanged list keeps it, and deleting the lesson again answers `404`. The
+access issues report lists the id under the product's `missingLessonIds`, so
+the operator finds the product there and removes the id from its list. An import key with
 `import:content-write` updates a product it imported only while that product is
 unpublished, but an unpublished product can still have members with active
 grants from earlier sales or owner grants. A re-import therefore changes what

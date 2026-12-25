@@ -961,14 +961,15 @@ describe('course management use-cases', () => {
     expect(errors).toEqual([expect.stringContaining('tenant "t-acme" could not delete storage object "lesson-attachments/l1/attachment-1/handout.pdf"')]);
   });
 
-  it('retries a busy product cleanup and reports a cleanup that stays busy, after the lesson is gone', async () => {
+  it('retries a busy product cleanup and logs a cleanup that stays busy, after the lesson is gone', async () => {
     const setup = () => {
       const lessons = [lesson('l1', 't-acme')];
       const products = [{ ...product('p1', 't-acme'), accessItems: [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }] }];
-      const d = deps({ lessons, products, ids: ['snap-p1-1', 'snap-p1-2', 'snap-p1-3'] });
+      const errors: string[] = [];
+      const d = deps({ lessons, products, errors, ids: ['snap-p1-1', 'snap-p1-2', 'snap-p1-3'] });
       const write = d.products.updateAccessItems;
       let calls = 0;
-      return { lessons, products, d, write, calls: () => calls, count: () => { calls += 1; } };
+      return { lessons, products, errors, d, write, calls: () => calls, count: () => { calls += 1; } };
     };
 
     const once = setup();
@@ -976,17 +977,12 @@ describe('course management use-cases', () => {
     expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, once.d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
     expect(once.calls()).toBe(2);
     expect(once.products[0]?.accessItems).toEqual([]);
+    expect(once.errors).toEqual([]);
 
     const stuck = setup();
     stuck.d.products.updateAccessItems = async () => { stuck.count(); return 'busy'; };
-    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, stuck.d)).toMatchObject({
-      ok: false,
-      error: {
-        code: 'unavailable',
-        message: 'The lesson was deleted, but products that granted it were busy and still name it in their access lists; remove it from their lists',
-        details: { productIds: ['p1'] },
-      },
-    });
+    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, stuck.d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
+    expect(stuck.errors).toEqual(['[lesson-delete] tenant "t-acme" deleted lesson "l1" but could not update product "p1": the product stayed busy']);
     expect(stuck.calls()).toBe(3);
     expect(stuck.lessons).toHaveLength(0);
   });
@@ -1017,22 +1013,38 @@ describe('course management use-cases', () => {
     expect(versions.at(-1)).toMatchObject({ id: 'snap-1', payload: expect.objectContaining({ accessItems: [{ level: 'lessons', courseId: 'c1', lessonIds: ['l1'] }] }) });
   });
 
-  it('cleans every later product when one stays busy and names the busy ones at the end', async () => {
+  it('cleans every later product when one stays busy and logs only the busy one', async () => {
     const lessons = [lesson('l1', 't-acme')];
     const grant = [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }];
     const products = [
       { ...product('p1', 't-acme'), accessItems: grant },
       { ...product('p2', 't-acme'), accessItems: grant },
     ];
-    const d = deps({ lessons, products, ids: ['s1', 's2', 's3', 's4'] });
+    const errors: string[] = [];
+    const d = deps({ lessons, products, errors, ids: ['s1', 's2', 's3', 's4'] });
     const write = d.products.updateAccessItems;
     d.products.updateAccessItems = async (tenantId, id, ...rest) => (id === 'p1' ? 'busy' : write(tenantId, id, ...rest));
 
-    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({
-      ok: false, error: { code: 'unavailable', details: { productIds: ['p1'] } },
-    });
+    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
+    expect(errors).toEqual([expect.stringContaining('could not update product "p1"')]);
     expect(products[0]?.accessItems).toEqual(grant);
     expect(products[1]?.accessItems).toEqual([]);
+  });
+
+  it('answers success and still cleans the products when the modules cannot be read after the deletion', async () => {
+    const lessons = [lesson('l1', 't-acme')];
+    const products = [{ ...product('p1', 't-acme'), accessItems: [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }] }];
+    const errors: string[] = [];
+    const d = deps({ lessons, products, errors, ids: ['snap-p1'] });
+    const list = d.modules.list;
+    d.modules.list = async (tenantId) => {
+      if (lessons.length === 0) throw new Error('connection lost');
+      return list(tenantId);
+    };
+
+    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
+    expect(products[0]?.accessItems).toEqual([]);
+    expect(errors).toEqual([expect.stringMatching(/could not update the modules that name it: .*connection lost/)]);
   });
 
   it('keeps a chapter added by an overlapping module edit when a deleted lesson is removed', async () => {

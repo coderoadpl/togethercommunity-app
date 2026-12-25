@@ -255,6 +255,57 @@ describe('tenant redirect repository', () => {
     }
   });
 
+  it('lists the other redirects when a directly written row cannot be shown', async () => {
+    const repository = createTenantRedirectRepository(db);
+    const search = '/unlistable';
+    expect(await repository.create(TENANT_ID, mutation({ id: 'redirect-listable', fromPath: `${search}/a` }).resource))
+      .toBe('saved');
+
+    for (const unusable of [
+      { targetPath: '' },
+      { targetPath: 'relative' },
+      { targetPath: '//other.example/x' },
+      { targetPath: 'https://example.org/x' },
+      { targetPath: `/${' '.repeat(700)}` },
+      { targetAnchor: 'Not An Anchor' },
+      { fromPath: `${search}/b c` },
+    ]) {
+      await db.insert(tenantRedirects).values({
+        ...mutation({ id: 'redirect-unlistable', fromPath: `${search}/b` }).resource,
+        ...unusable,
+      });
+      const page = await repository.listPage(TENANT_ID, { limit: 50, offset: 0, search });
+      await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-unlistable'));
+      expect(page.redirects.map((entry) => entry.id)).toEqual(['redirect-listable']);
+      expect(page.total).toBe(2);
+    }
+    await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-listable'));
+  });
+
+  it('finds a directly written target path by the form the list shows', async () => {
+    const repository = createTenantRedirectRepository(db);
+    const everyEncodedCharacter = Array.from({ length: 0x10000 }, (_, code) => String.fromCharCode(code))
+      .filter((character) => /[\s?#]/u.test(character));
+    const findIds = async (search: string) =>
+      (await repository.listPage(TENANT_ID, { limit: 50, offset: 0, search })).redirects.map((entry) => entry.id);
+
+    for (const targetPath of [
+      '/direct-target/a b%20c',
+      `/direct-target/${everyEncodedCharacter.join('-')}`,
+    ]) {
+      await db.insert(tenantRedirects).values({
+        ...mutation({ id: 'redirect-shown', fromPath: '/shown' }).resource,
+        targetPath,
+      });
+      const shown = (await repository.findById(TENANT_ID, 'redirect-shown'))?.targetPath ?? '';
+      expect(shown).not.toBe(targetPath);
+      expect(await findIds(shown)).toEqual(['redirect-shown']);
+      expect(await findIds(targetPath)).toEqual(['redirect-shown']);
+      expect(await findIds(shown.replace('%20', '_20'))).toEqual([]);
+      await db.delete(tenantRedirects).where(eq(tenantRedirects.id, 'redirect-shown'));
+    }
+  });
+
   it('refuses to let an import update a manual row', async () => {
     const repository = createTenantRedirectRepository(db);
     const manual = {

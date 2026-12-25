@@ -759,6 +759,14 @@ counter failure never prevents the redirect response, so counts are a lower
 bound during a traffic flood.
 `PUBLIC_RATE_LIMIT_REDIRECT_HITS_PER_REDIRECT_PER_MINUTE` overrides the limit,
 and zero disables the bucket.
+
+A destination written directly to the database can contain whitespace, `?` or
+`#`. The list shows these characters percent-encoded, as the redirect answers
+them, and the search compares that shown form: `/a%20b` and `/a b` both find a
+stored `/a b`. A directly written row that cannot be shown as a redirect (for
+example a destination that is not a local path, or an invalid anchor) is left out
+of the list, as it is left out of public answers, but the count still includes it.
+
 Adding, editing, and deleting need the same permission as editing the workspace
 settings and custom domains, and each change is recorded in the team audit log.
 
@@ -766,7 +774,9 @@ Adding a redirect takes a source path, which is normalised as it is typed and
 shown in its stored form before it is saved, and a destination: a course, a
 lesson inside a course, or a path in this workspace. A path that another
 redirect already answers is refused, and so is a redirect whose destination
-normalises back to its own source. A source path the platform serves itself is
+normalises back to its own source. A NUL character or an unpaired surrogate in
+the source path or the destination is refused as an invalid payload (`400`), also
+when a redirect is edited. A source path the platform serves itself is
 refused too: the workspace root `/`, and `/api`, `/panel`, `/my`, `/login`,
 `/register`, `/account`, `/checkout`, `/community`, `/messages`,
 `/notifications`, `/offer`, `/search`, `/start`, `/survey`, `/assets`,

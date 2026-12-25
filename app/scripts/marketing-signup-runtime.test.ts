@@ -123,6 +123,18 @@ describe('public signup HTTP boundary', () => {
 });
 
 
+describe('text the database refuses', () => {
+  it.each([['a NUL character', 'a\0b'], ['an unpaired surrogate', 'a\ud800b']])('refuses to create a signup form or a redirect with %s', async (_name, text) => {
+    const create = (path: string, body: object) => request(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const form = await create('/api/marketing/forms', { slug: 'refused-text', name: text, consentDefinitionId: 'newsletter', successText: { en: 'Thank you', pl: 'Thank you' } });
+    expect(form.status).toBe(400);
+    expect(await form.json()).toMatchObject({ error: { code: 'validation', message: 'Invalid signup form' } });
+    const redirect = await create('/api/tenant/redirects', { fromPath: `/${text}`, target: { kind: 'path', path: '/my' } });
+    expect(redirect.status).toBe(400);
+    expect(await redirect.json()).toMatchObject({ error: { code: 'validation', message: 'Invalid redirect payload' } });
+  });
+});
+
 describe('signup lifecycle projections', () => {
   it('preserves confirmation counters when consent evidence is purged', async () => {
     if (deps.marketingSignup === undefined) throw new Error('Signup forms are unavailable');

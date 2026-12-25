@@ -28,7 +28,7 @@ import {
 import { marketingSignupCorsMiddleware } from './marketing-signup-routes.js';
 import { memberDownloadNavigation } from './member-download-navigation.js';
 import { registerPublicRoutes } from './public-app.js';
-import { publicRequestPath } from './public-request-text.js';
+import { storableRequestPath, withStorableQuery } from './public-request-text.js';
 import { signInTimingMiddleware } from './sign-in-timing.js';
 import { publicRateLimitMiddleware } from './public-rate-limit.js';
 import { respond } from './respond.js';
@@ -105,7 +105,7 @@ const sensitiveCarrier = (path: string): 'ShipX' | 'Furgonetka' | null => {
 };
 
 export const buildApp = (deps: AppDeps) => {
-  const app = new Hono<AppVars>({ getPath: publicRequestPath });
+  const app = new Hono<AppVars>({ getPath: (request): string => storableRequestPath(request, app.routes) });
 
   app.use('*', async (c, next) => {
     const privateResponse = sensitiveCarrier(c.req.path) !== null;
@@ -224,6 +224,10 @@ export const buildApp = (deps: AppDeps) => {
   const publicRouteStart = app.routes.length;
   registerPublicRoutes(app, deps);
   assertPublicRouteManifest(app.routes.slice(publicRouteStart), PUBLIC_ROUTE_MANIFEST);
+  app.use('/api/*', async (c, next) => {
+    c.req.raw = withStorableQuery(c.req.raw);
+    await next();
+  });
   registerInternalRoutes(app, deps);
   app.all('/api/*', (c) =>
     c.req.path.startsWith(betterAuthPathPrefix)

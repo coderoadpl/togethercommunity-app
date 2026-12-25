@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { StaffRole } from './identity.js';
+import { storableText } from './storable-text.js';
 
 export const IMPERSONATION_TTL_MS = 3_600_000;
 
@@ -95,6 +96,7 @@ const tenantAuditEventCursorSchema = z.string().min(1).superRefine((value, ctx) 
       parts.length !== 2
       || !z.string().datetime().safeParse(decodeURIComponent(parts[0] ?? '')).success
       || decodeURIComponent(parts[1] ?? '').length === 0
+      || !storableText(decodeURIComponent(value))
     ) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid audit event cursor' });
     }

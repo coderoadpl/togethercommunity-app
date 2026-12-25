@@ -201,7 +201,6 @@ const lessonsRepo: CourseLessonRepository = {
   findById: async (tenantId, id) => (tenantId === 't1' && ['l1', 'l2'].includes(id) ? lesson(id) : null),
   findByIds: async (_tenantId, ids) => ids.map(lesson),
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 

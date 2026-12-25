@@ -35,9 +35,8 @@ transaction's level.
 
 - Content history: `ProductMetadataRepository.update`,
   `ProductRepository.updateAccessItems`,
-  `CourseRepository.update`, `CourseArchiveRepository.setArchived`,
-  `CourseModuleRepository.update`, and
-  `CourseLessonRepository.update` write the previous version with the mutation.
+  `CourseRepository.update`, `CourseArchiveRepository.setArchived`, and
+  `CourseModuleRepository.update` write the previous version with the mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
   course editor save, a course or lesson history restore, a module attach or
   detach, a module edit, a lesson edit, the removal of a deleted lesson from a

@@ -31,8 +31,8 @@ const answerOf = async (method: string, path: string, value: string, init: { hos
   const response = await app.request(`http://${host}${path.replace('{value}', value)}`, {
     method, headers: { host, ...init.headers }, ...(init.body === undefined ? {} : { body: init.body }),
   });
-  const decodedValue = value.replace(/%%30%30|%0%30/u, '%00');
-  const echoedValue = new RegExp(`${decodedValue.replace('%00', '%2500')}|${decodedValue}|${value}`, 'giu');
+  const decodedValue = value.replaceAll(/%%30%30|%0%30/gu, '%00');
+  const echoedValue = new RegExp(`${decodedValue.replaceAll('%00', '%2500')}|${decodedValue}|${value}`, 'giu');
   return {
     status: response.status,
     contentType: response.headers.get('content-type'),

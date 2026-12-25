@@ -641,13 +641,12 @@ the live rules under
 [go-live item 16](go-live-checklist.md#16-production-branch-and-approval-wall).
 
 The staging smoke also requests a magic-link sign-in for the seeded tenant
-member without reading or following the link, then polls an operator-secret-gated
-internal projection for up to 90 seconds. The `auth-mail-serverless` check passes
+member without reading or following the link, then polls that member's own
+staging-only send evidence with the member's session for up to 90 seconds. The `auth-mail-serverless` check passes
 only when the redacted platform auth send log created after that request settles
 as `sent`, proving that the deployed serverless runtime completed its off-request
-mail delivery work before returning. The projection needs the staging operator
-secret: without it the check is skipped with the name of the repository secret to
-create, and every other staging check still runs.
+mail delivery work before returning. The read needs no operator secret and
+answers 404 on every deployment whose `APP_ENV` is not `staging`.
 
 Before a serverless deployment on Vercel, confirm
 `NODEJS_HELPERS=0` is set for the target environment. Vercel project linkage,

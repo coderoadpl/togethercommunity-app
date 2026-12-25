@@ -268,8 +268,9 @@ behaviour, regardless of the configured address or query parameter.
 User agents matching the edge crawler list receive the same metadata without
 scripts or forms: facebookexternalhit, Twitterbot, LinkedInBot, Slackbot,
 Discordbot, WhatsApp, TelegramBot, Googlebot, redditbot and Applebot. The checkout
-POST also refuses these crawlers. The edge forwards crawler requests before
-browser fallbacks, including `?checkout=together` and `status=success|cancelled`.
+POST also refuses these crawlers. The hosted edge forwards crawler requests before
+browser fallbacks, including `?checkout=together` and `status=success|cancelled`;
+the Kubernetes edge forwards every request.
 
 Staff test purchases use the Together checkout page at `/checkout/<productRef>`
 or `/offer/<slug>?checkout=together` and its **Stripe test mode** switch.

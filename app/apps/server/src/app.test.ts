@@ -95,6 +95,7 @@ import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '#core
 import { canonicalTenantDomain, type SurfaceKey } from '#core/domain/surface-domain.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { htmlElements, htmlScripts, htmlStructuredData } from '#core/server/testing/html-document.js';
+import { committedCaddyEdge } from '../../../config-regression/caddy-edge-emulator.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/web-route-source.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
@@ -17300,7 +17301,7 @@ describe('surface document guard', () => {
     expect(policyOf(await get(app, hosts.main, '/my/products'))).not.toContain('stripe');
   });
 
-  it('renders the sales-link checkout only on the Checkout host and redirects to it elsewhere', async () => {
+  const splitSurfaceSalesLinkApp = async () => {
     const h = await directSalesLinkApp();
     h.base.tenantDomains = tenantDomainRepositoryStub({
       findByDomain: async (domain) => surfaceDomains.find((candidate) => candidate.domain === domain) ?? null,
@@ -17312,6 +17313,11 @@ describe('surface document guard', () => {
       tenantDomains: { listByTenant: async () => surfaceDomains },
       surfaceAssignments: { listByTenant: async () => assigned.map(({ role, domainId }) => ({ role, domainId })) },
     };
+    return h;
+  };
+
+  it('renders the sales-link checkout only on the Checkout host and redirects to it elsewhere', async () => {
+    const h = await splitSurfaceSalesLinkApp();
 
     const page = await get(h.app, hosts.pay, '/offer/bundle?utm_source=mail');
     expect(page.status).toBe(200);
@@ -17321,6 +17327,47 @@ describe('surface document guard', () => {
       expect(response.status, host).toBe(302);
       expect(response.headers.get('location'), host).toBe(`${checkoutOrigin}/offer/bundle?utm_source=mail`);
     }
+  });
+
+  describe('behind the Kubernetes edge', () => {
+    const edge = committedCaddyEdge();
+    const appBehindEdge = async () => {
+      const { app } = await splitSurfaceSalesLinkApp();
+      app.get('*', forwardedPathNotFound);
+      app.get('*', (c) => c.html(`<main>Web app ${c.req.path}</main>`));
+      return async (host: string, path: string) => {
+        const { rewrite } = edge(path);
+        const response = await get(app, host, rewrite === undefined ? path : `${rewrite}${new URL(path, checkoutOrigin).search}`);
+        const { headers } = edge(path, response.headers, '', response.status);
+        return new Response(response.body, { status: response.status, headers });
+      };
+    };
+    const offerDocuments = [
+      '/offer/bundle?checkout=together', '/offer/bundle?status=success', '/offer/bundle?status=cancelled',
+      '/offer/bundle?checkout=together&status=success', '/offer/bundle?utm_source=mail&checkout=together',
+    ];
+
+    it.each(offerDocuments)('redirects %s to the Checkout host from every other host', async (path) => {
+      const request = await appBehindEdge();
+      for (const host of [hosts.main, hosts.alias, hosts.shop, hosts.studio, hosts.platform]) {
+        const response = await request(host, path);
+        expect(response.status, host).toBe(302);
+        expect(response.headers.get('location'), host).toBe(`${checkoutOrigin}${path}`);
+        expect(policyOf(response), host).not.toMatch(/stripe|inpost|googletagmanager|facebook/u);
+      }
+    });
+
+    it.each(offerDocuments)('serves the web app for %s on the Checkout host at its own path', async (path) => {
+      const request = await appBehindEdge();
+      const response = await request(hosts.pay, path);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('<main>Web app /offer/bundle</main>');
+    });
+
+    it.each(['/assets/app.js', '/favicon.ico'])('serves the shared file %s on every host', async (path) => {
+      const request = await appBehindEdge();
+      for (const host of Object.values(hosts)) expect((await request(host, path)).status, host).toBe(200);
+    });
   });
 
   it('hands built-in storefront documents to the storefront seam and answers 404 without one', async () => {

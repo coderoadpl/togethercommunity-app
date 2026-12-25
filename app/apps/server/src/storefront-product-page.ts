@@ -1,12 +1,13 @@
 import type { Language, ResponsiblePerson } from '#core/domain/index.js';
 import { STOREFRONT_CART_PATH } from '#core/domain/storefront-cart-lines.js';
 import { storefrontImageSource } from '#core/domain/storefront-image.js';
-import type {
-  StorefrontDelivery,
-  StorefrontDeliveryRate,
-  StorefrontProduct,
-  StorefrontProductSafety,
-  StorefrontQuantityRefusal,
+import {
+  storefrontShownOffer,
+  type StorefrontDelivery,
+  type StorefrontDeliveryRate,
+  type StorefrontProduct,
+  type StorefrontProductSafety,
+  type StorefrontQuantityRefusal,
 } from '#core/domain/storefront-product.js';
 import { sameHostAssetPath } from '#core/domain/storefront-shell.js';
 import { storefrontProductPath } from '#core/domain/surface-path.js';
@@ -14,7 +15,8 @@ import { webAddress } from '#core/domain/web-address.js';
 
 import type { StorefrontMessages } from './storefront-copy.en.js';
 import { cartNotice } from './storefront-cart-page.js';
-import { escapeHtml, priceLabel, stockLabel } from './storefront-markup.js';
+import { storefrontLiveCopy } from './storefront-live-copy.js';
+import { escapeHtml, priceLabel, quantityAboveLimitNotice, stockLabel, variantLabel } from './storefront-markup.js';
 
 export interface StorefrontProductPage {
   kind: 'product';
@@ -99,10 +101,9 @@ const variantLinks = (page: StorefrontProductPage, copy: StorefrontMessages): st
   if (product.variants.length === 0) return '';
   const query = quantity > 1 ? `?quantity=${String(quantity)}` : '';
   const links = product.variants.map((variant) => {
-    const label = variant.soldOut ? `${variant.label} · ${copy.stockSoldOut}` : variant.label;
     return `<li><a href="${escapeHtml(`${storefrontProductPath(variant.slug)}${query}`)}" data-variant${variant.current ? ' aria-current="page"' : ''}${
       variant.soldOut ? ' class="sold-out"' : ''
-    }>${escapeHtml(label)}</a></li>`;
+    }>${escapeHtml(variantLabel(variant, copy))}</a></li>`;
   }).join('');
   return `<nav aria-label="${escapeHtml(copy.variants)}"><h2>${escapeHtml(copy.variants)}</h2><ul class="variants" data-testid="storefront-product-variants">${links}</ul></nav>`;
 };
@@ -119,7 +120,7 @@ const purchase = (page: StorefrontProductPage, copy: StorefrontMessages): string
   const { product, quantity, quantityRefusal } = page;
   if (product.maxQuantity < 1) return `<p class="sold-out-label" data-testid="storefront-product-sold-out">${escapeHtml(copy.stockSoldOut)}</p>`;
   const refusals: Record<StorefrontQuantityRefusal, string> = {
-    above_limit: copy.quantityAboveLimit.replace('{max}', () => String(product.maxQuantity)),
+    above_limit: quantityAboveLimitNotice(product.maxQuantity, copy.quantityAboveLimit),
     invalid: copy.quantityInvalid,
   };
   const notice = quantityRefusal === null ? '' : `<p class="notice" role="alert">${escapeHtml(refusals[quantityRefusal])}</p>`;
@@ -181,12 +182,17 @@ const safetySection = (safety: StorefrontProductSafety | null, copy: StorefrontM
   return `<section data-testid="storefront-product-safety"><h2>${escapeHtml(copy.safety)}</h2>${warnings}<ul class="facts">${facts}</ul></section>`;
 };
 
+const liveState = (product: StorefrontProduct, copy: StorefrontMessages): string =>
+  ` data-live-offer="${escapeHtml(JSON.stringify(storefrontShownOffer(product)))}" data-live-copy="${escapeHtml(JSON.stringify(storefrontLiveCopy(copy)))}"${
+    product.maxQuantity > 1 ? ` data-quantity-limit="${escapeHtml(copy.quantityAboveLimit)}"` : ''
+  }`;
+
 export const productPageMarkup = (page: StorefrontProductPage, copy: StorefrontMessages, language: Language): string => {
   const { product } = page;
   const images = gallery(page, copy);
   const description = product.descriptionHtml.trim() === '' ? ''
     : `<section data-testid="storefront-product-description"><h2>${escapeHtml(copy.description)}</h2><div class="rich-text">${product.descriptionHtml}</div></section>`;
-  return `<article class="product-page${images === '' ? ' without-gallery' : ''}" data-storefront-product data-shop-origin="${escapeHtml(page.cartOrigin)}" data-testid="storefront-product">${images}<div class="product-details"><h1>${
+  return `<article class="product-page${images === '' ? ' without-gallery' : ''}" data-storefront-product data-shop-origin="${escapeHtml(page.cartOrigin)}" data-testid="storefront-product">${images}<div class="product-details"${liveState(product, copy)}><h1>${
     escapeHtml(product.title)
   }</h1>${offerTerms(product, copy, language)}${variantLinks(page, copy)}${purchase(page, copy)}${description}${deliverySection(product.delivery, copy, language)}${
     safetySection(product.safety, copy)

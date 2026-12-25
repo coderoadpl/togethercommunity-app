@@ -7,6 +7,7 @@
     "eslint-plugin-together/rules/*.test.js",
     "adapters/auth/auth.generate.ts",
     "adapters/db/demo-password-check.ts",
+    "apps/server/src/storefront-live-stock-client.ts",
     "core/domain/snapshots/*/v*.ts",
     "scripts/*.{ts,mjs}",
     ".storybook/**/*.{ts,tsx}",

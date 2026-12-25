@@ -202,6 +202,17 @@ transaction's level.
   `FurgonetkaTrackingRepository.rotateWebhook` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, so a switch of the
   Furgonetka configuration source they waited for is visible to them.
+  `FurgonetkaTrackingRepository.rotateWebhook` and
+  `FurgonetkaTrackingRepository.rotateOrganizationWebhook` store a new webhook
+  link only while the slot still holds the connection and the link, or the
+  absence of a link, that the caller read before. Of two overlapping rotations
+  that read the same link, at most one is stored. The other changes no row,
+  writes no organization audit event and, at `READ COMMITTED`, is answered with
+  a conflict. `rotateOrganizationWebhook` does not set that level itself: with
+  `REPEATABLE READ` as the session default, a rotation that starts to save
+  before the other one is committed fails with a serialization error instead and
+  writes nothing. The read and the write are separate transactions, so a
+  rotation that reads the link after another one has committed replaces it.
 - Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
   `FurgonetkaSettingsStore.changeMap` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the
@@ -283,6 +294,17 @@ transaction's level.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
+  `PostReportRepository.resolveAllForPost` changes the open reports of a post
+  in one conditional `UPDATE` and writes a `post_removed` event only for the
+  reports that update changed, in the same transaction. When it waits for
+  another resolution of the same reports, it writes nothing for the reports
+  that resolution closed. Its caller, the use case that removes a reported
+  post, does not check how many reports were resolved, so the second of two
+  overlapping removals can answer success although it resolved nothing. The
+  post is deleted before, in a separate write: when the resolution then fails,
+  the post stays deleted and its reports stay open. A report opened while the
+  update runs, or later by a request that read the post before its deletion,
+  can stay open.
 - Marketing: `ConsentDefinitionRepository.create`,
   `TenantDocumentRepository.create`, `TenantDocumentRepository.saveDraft`,
   `TenantDocumentRepository.publishDraft`,

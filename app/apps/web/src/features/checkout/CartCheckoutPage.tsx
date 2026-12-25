@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useContext, useLayoutEffect, useEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -39,11 +39,12 @@ import {
   resolveHostedCheckoutReturnUrl,
   type CartLine,
 } from '#core/domain/index.js';
+import { storefrontCartStockReturn } from '#core/domain/storefront-cart-lines.js';
 import { ApiError } from '#core/client/index.js';
 import type { PublicOfferOutput } from '#core/contract/index.js';
 
 import { actions } from '../../api.js';
-import { useHostSession } from '../../host-surfaces.js';
+import { HostStorefrontContext, HostSurfaceOriginsContext, useHostSession } from '../../host-surfaces.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
@@ -100,6 +101,17 @@ const cartItem = (line: CartLine, product: OfferProduct | undefined, requestedCu
 };
 
 const soldOutDetailsSchema = z.object({ productId: z.string() });
+
+const useStorefrontCartStockReturn = (returnUrl: string | null, handedOver: readonly CartLine[]) => {
+  const storefront = useContext(HostStorefrontContext);
+  const storefrontOrigin = useContext(HostSurfaceOriginsContext)?.storefront;
+  return (refusal: unknown): string | null => {
+    const refused = soldOutDetailsSchema.safeParse(refusal).data;
+    if (storefront?.mode !== 'builtin' || storefrontOrigin === undefined || refused === undefined) return null;
+    if (!handedOver.some((line) => line.productId === refused.productId)) return null;
+    return storefrontCartStockReturn({ returnUrl, storefrontOrigin, productId: refused.productId });
+  };
+};
 
 const cartLineNote = (item: Extract<CartItem, { kind: 'ready' }>, t: Translations): string | null => {
   if (item.quantityLowered) return t.checkout.cartStockLowered({ count: item.max });
@@ -276,7 +288,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const search = new URLSearchParams(window.location.search);
   const requestedCurrency = currencyParameterSchema.safeParse(search.getAll('currency')).data;
   const initialCouponCode = search.get('code') ?? '';
-  const returnUrl = resolveHostedCheckoutReturnUrl(search.get(CHECKOUT_RETURN_PARAM), paymentConfig.data?.checkoutReturnOrigins ?? []);
+  const requestedReturn = search.get(CHECKOUT_RETURN_PARAM);
+  const returnUrl = resolveHostedCheckoutReturnUrl(requestedReturn, paymentConfig.data?.checkoutReturnOrigins ?? []);
+  const stockReturn = useStorefrontCartStockReturn(returnUrl === null ? null : requestedReturn, initialLines);
   const [checkoutState, dispatchCheckout] = useReducer(reduceCheckoutState, initialCouponCode, createCheckoutState);
   const checkLocker = useLockerCheck(checkoutState, dispatchCheckout);
   const { couponVisible, couponCode } = checkoutState;
@@ -349,6 +363,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       if (checkoutModeChanged(error)) void paymentConfig.refetch();
       if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
       if (error.appError.code === 'sold_out') {
+        const storefrontCartAddress = stockReturn(error.appError.details);
+        if (storefrontCartAddress !== null) {
+          window.location.assign(storefrontCartAddress);
+          return;
+        }
         for (const { offer } of offers) void offer.refetch();
         if (lines.some((line) => !initialLines.some((entry) => entry.productId === line.productId))) void catalogue.refetch();
       }

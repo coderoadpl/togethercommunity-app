@@ -74,6 +74,10 @@ const isNodeRewrite = (rule: Rewrite): boolean => {
     || (rule.source === '/(.*)' && rule.destination === '/index.html');
 };
 
+// A browser stores the headers of a 304 over those of its cached copy, so a default policy there would replace the
+// copy's own policy and block its nonced scripts. Caddy cannot negate a response status, hence the list.
+const everyFinalStatusExceptNotModified = 'match status 2xx 300 301 302 303 305 306 307 308 4xx 5xx';
+
 const emitMatcher = (name: string, expression: string): string => `@${name} expression \`${expression}\``;
 const headerKeys = (headers: readonly { key: string }[]): string[] => headers.map(({ key }) => key.toLowerCase());
 const headersConflict = (left: readonly string[], right: readonly string[]): boolean => {
@@ -109,12 +113,20 @@ export const generateCaddyRoutes = (source: unknown): string => {
     const headerMatch = parenthesize(expression);
     const rewritten = rewriteRules.filter((other) => other.source === rule.source)
       .map((other) => parenthesize(other.expression)).join(' || ');
-    const renderHeaders = (name: string, match: string, overrides: boolean): string => [
-      emitMatcher(name, match),
-      `header @${name} {`,
-      ...rule.headers.map(({ key, value }) => `\t${overrides || !['Cache-Control', 'Content-Security-Policy'].includes(key) ? '>' : '?'}${key} ${JSON.stringify(value)}`),
-      '}',
-    ].join('\n');
+    const renderHeaders = (name: string, match: string, overrides: boolean): string => {
+      const isDefaultPolicy = ({ key }: { key: string }): boolean => !overrides && key === 'Content-Security-Policy';
+      const renderBlock = (fields: typeof rule.headers, ...conditions: string[]): string[] => fields.length === 0 ? [] : [
+        `header @${name} {`,
+        ...conditions.map((condition) => `\t${condition}`),
+        ...fields.map(({ key, value }) => `\t${overrides || !['Cache-Control', 'Content-Security-Policy'].includes(key) ? '>' : '?'}${key} ${JSON.stringify(value)}`),
+        '}',
+      ];
+      return [
+        emitMatcher(name, match),
+        ...renderBlock(rule.headers.filter(isDefaultPolicy), everyFinalStatusExceptNotModified),
+        ...renderBlock(rule.headers.filter((header) => !isDefaultPolicy(header))),
+      ].join('\n');
+    };
     const name = `vercel_header_${index}_0`;
     if (rewritten === '') return [renderHeaders(name, expression, false)];
     return [renderHeaders(name, `${headerMatch} && ${not(rewritten)}`, false),

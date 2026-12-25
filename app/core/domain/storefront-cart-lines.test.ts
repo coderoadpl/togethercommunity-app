@@ -9,6 +9,9 @@ import {
   storedStorefrontCart,
   storefrontCartAddress,
   storefrontCartReturn,
+  storefrontCartReturnAddress,
+  storefrontCartSoldOutProduct,
+  storefrontCartStockReturn,
   type StorefrontCartLine,
   type StorefrontCartReturn,
 } from './storefront-cart-lines.js';
@@ -130,6 +133,7 @@ describe('storefront cart addresses', () => {
     [`?status=paid&handoff=${otherHandoffId}`, 'paid_without_handoff'],
     ['?checkout_ref=one&status=paid', 'paid_without_handoff'],
     ['?status=pending', 'pending'],
+    ['?status=sold_out&product=one', 'sold_out'],
     ['', null],
     ['?status=cancelled', null],
     ['?status=PAID', null],
@@ -146,6 +150,41 @@ describe('storefront cart addresses', () => {
     expect(storefrontCartReturn(`?handoff=${handoffId}&status=paid`, marker)).toBe('paid_without_handoff');
     expect(storefrontCartReturn('?status=pending', marker)).toBe('pending');
     expect(storefrontCartReturn('?status=cancelled', marker)).toBeNull();
+  });
+
+  it('sends the buyer of a refused order back to the cart with the product that is short', () => {
+    const returnUrl = storefrontCartReturnAddress({ storefrontOrigin: 'https://shop.example.net', otherCartHost: null, handoffId });
+    const address = storefrontCartStockReturn({ returnUrl, storefrontOrigin: 'https://shop.example.net', productId: id(1) });
+
+    expect(returnUrl).toBe(`https://shop.example.net/cart?handoff=${handoffId}`);
+    expect(address).toBe(`https://shop.example.net/cart?status=sold_out&product=${id(1)}`);
+    expect(storefrontCartSoldOutProduct(new URL(address ?? '').search)).toBe(id(1));
+  });
+
+  it('keeps the host that stores the cart in the address of a refused order', () => {
+    const returnUrl = storefrontCartReturnAddress({ storefrontOrigin: 'https://shop.example.net', otherCartHost: 'alias.example.net', handoffId });
+    const address = storefrontCartStockReturn({ returnUrl, storefrontOrigin: 'https://shop.example.net', productId: id(1) });
+
+    expect(returnUrl).toBe(`https://shop.example.net/cart?host=alias.example.net&handoff=${handoffId}`);
+    expect(address).toBe(`https://shop.example.net/cart?host=alias.example.net&status=sold_out&product=${id(1)}`);
+  });
+
+  it.each([
+    null, 'https://shop.example.net/', 'https://shop.example.net/cart', 'https://shop.example.net/cart?', 'https://shop.example.net/cart?order=88',
+    'https://shop.example.net/cart?handoff=', 'https://shop.example.net/cart?host=alias.example.net',
+    ...[
+      'https://shop.example.net/cart?host=&', 'https://shop.example.net/cart?order=88&', 'https://shop.example.net/cart?host=alias.example.net&order=88&',
+      'https://shop.example.net/cart?host=alias.example.net&host=other.example.net&', 'https://shop.example.net/cart?host=alias.example.net?',
+      'https://shop.example.net/cart/?', 'https://shop.example.net/p/poster?', 'https://alias.example.net/cart?host=alias.example.net&',
+      'https://shop.example.com/cart?', 'https://shop.example.net.example.com/cart?', 'http://shop.example.net/cart?',
+    ].map((start) => `${start}handoff=${handoffId}`),
+    ...['&order=88', '&host=alias.example.net', '&handoff=other', '#top', '?order=88'].map((end) => `https://shop.example.net/cart?handoff=${handoffId}${end}`),
+  ])('sends nobody back to the cart from the return address %j', (returnUrl) => {
+    expect(storefrontCartStockReturn({ returnUrl, storefrontOrigin: 'https://shop.example.net', productId: id(1) })).toBeNull();
+  });
+
+  it.each(['', '?product=one', '?status=paid&product=one', '?status=sold_out'])('reads no refused product from %j', (query) => {
+    expect(storefrontCartSoldOutProduct(query)).toBeNull();
   });
 
   it.each(['?status=paid', '?handoff=&status=paid'])('does not take %j for the end of a checkout when nothing is stored', (query) => {

@@ -287,6 +287,7 @@ it('finds a paid period only by an order of the same tenant, mode and subscripti
     .toEqual({ ...providerObjectIds, paidPeriodEnd: recorded });
   expect(await covers(recorded)).toBe(true);
   expect(await covers('2027-02-15T11:00:00+01:00')).toBe(true);
+  expect(await covers('2027-01-15T10:00:00.000Z')).toBe(true);
   expect(await covers('2027-02-15T10:00:00.001Z')).toBe(false);
   expect(await covers(recorded, { tenant: 'another-tenant' })).toBe(false);
   expect(await covers(recorded, { subscription: 'sub_elsewhere' })).toBe(false);

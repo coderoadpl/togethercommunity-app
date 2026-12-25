@@ -843,9 +843,10 @@ before the stored one, the stored period and the grant stay as they are. This
 needs an order of the subscription recorded as paid through the stored period
 end; without one, for example when an adopted subscription's period was never
 paid, the period of the paid invoice applies, with the usual grace days on the
-grant. A paid invoice for a shorter period that is still running, such as after
-a change from yearly to monthly billing, does bring the period and the grant
-forward.
+grant. Orders paid before this rule was released carry no such record, so the
+period of the paid invoice applies to them until the next renewal payment. A
+paid invoice for a shorter period that is still running, such as after a change
+from yearly to monthly billing, does bring the period and the grant forward.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, err, memberTombstone, notFound, ok, orderSchema } from '#core/domain/index.js';
 import type { Ctx, OrderShipmentEmail } from '#core/server/index.js';
 import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
@@ -7,6 +7,7 @@ import { shipOrder } from '#core/server/usecases/order-fulfilment.js';
 import { createAccountEmailChangeRepository } from './account-email-change.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createMemberEmailReassignmentTransaction } from './member-email-reassignment.js';
 import { createOrderDeliveryRepository } from './order-delivery.js';
 import { createShipmentTrackingRepository } from './shipment-tracking.js';
@@ -18,6 +19,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2026-11-05T09:00:00.000Z';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const shipping = {
   rateId: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost',
@@ -189,6 +191,20 @@ describe('order fulfilment storage', () => {
     const listed = await createOrderRepository(database.db).list('workspace', { fulfilmentStatus: 'shipped', page: 1, pageSize: 20 });
     expect(listed.orders.map((item) => item.id).sort()).toEqual(['concurrent', 'corrected-mail', 'refunded', 'repeat']);
   });
+  it('refuses an order shipped during the wait when the session default is repeatable read', async () => {
+    await createOrderRepository(database.db).create('workspace', order('waited-shipment'));
+    const ship = (session: Db, staffUserId: string) => createOrderFulfilmentRepository(session).ship('workspace', {
+      orderId: 'waited-shipment', eventId: `waited-shipment-${staffUserId}`, shipment: shipment(staffUserId, 'WAITED01'), email: null,
+    });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => ship(tx, 'first-staff'),
+      take: (session) => ship(session, 'second-staff'),
+    })).toEqual({ ok: false, error: { code: 'fulfilment_conflict', message: 'Order has already been shipped' } });
+    expect(await eventsFor('waited-shipment')).toMatchObject([{ actorUserId: 'first-staff' }]);
+  });
+
   it('waits for erasure before locking the order for a shipment notice', async () => {
     const { db } = database;
     const id = 'erasure-shipment';

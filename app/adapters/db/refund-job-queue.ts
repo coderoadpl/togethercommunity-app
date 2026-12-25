@@ -59,7 +59,7 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
     if (claimed === undefined) return null;
     const job = toStaffRefund(claimed);
     return { job, phase: refunding(staff.status) ? 'refund' : 'status_check', lease: { status: job.status, lockedAt: now, source: 'staff' } };
-  }),
+  }, { isolationLevel: 'read committed' }),
   countDue: async ({ now }) => {
     const [soldOut] = await db.select({ due: count() }).from(orderRefundJobs).where(soldOutDue(now));
     const [staff] = await db.select({ due: count() }).from(orderStaffRefunds).where(staffDue(now));

@@ -208,3 +208,16 @@ export const ActiveFilterChips: Story = {
   name: 'Active filter chips',
   parameters: { locale: 'en', fixture: { ...meta.parameters.fixture, route: '/panel/sales?invoiceRequested=yes&status=paid' } },
 };
+
+const longOrders = orders.filter((order) => ['order-demo-ksef-held', 'order-demo-company'].includes(order.id)).map((order) => ({
+  ...order, memberName: 'Alexandra Maria Montgomery-Featherstone', amountCents: 123_456_789,
+  productTitle: 'Printed workbook with planning sheets, worked examples and the complete recording archive',
+  lines: [line('Printed workbook with planning sheets, worked examples and the complete recording archive')],
+}));
+export const LongContentPhone: Story = {
+  name: 'Long content on a phone',
+  parameters: { locale: 'en', fixture: { ...meta.parameters.fixture, calls: { ...meta.parameters.fixture.calls,
+    [listCall()]: { ok: true, value: { orders: longOrders, total: longOrders.length, page: 1, pageSize: 25, sources: [] } },
+  } } },
+  globals: { viewport: { value: 'mobile' } },
+};

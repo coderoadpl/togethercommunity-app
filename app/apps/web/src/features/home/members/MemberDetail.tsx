@@ -46,7 +46,7 @@ import { PanelPage, SectionCard, StatusView } from '../../../components/layout/i
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog.js';
 import { localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDate, formatDateTime, formatPrice, formatRelativeTime } from '../../../lib/format.js';
-import { DetailMeta, DetailTitle, EntryDate, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
+import { DetailMeta, DetailTitle, EntryDate, GrantsTableFrame, OutlineIcon, RailCard, RailFact, StatusPill } from '../../../theme.js';
 import { MutationError } from '../courses/feedback.js';
 import { EmailSendSummary, sendKindLabel, sourceKindLabel } from '../marketing/EmailSendSummary.js';
 import { MessageMemberButton } from './MessageMemberButton.js';
@@ -636,8 +636,8 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
             ) : grants.data.grants.length === 0 ? (
               <StatusView state={{ kind: 'empty', title: t.members.noGrants }} />
             ) : (
-              <TableContainer>
-                <Table size="small" aria-label={t.members.grantedProducts}>
+              <GrantsTableFrame>
+                <Table size="small" role="table" aria-label={t.members.grantedProducts}>
                   <TableHead>
                     <TableRow>
                       <TableCell>{t.members.colProduct}</TableCell>
@@ -647,23 +647,23 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
                       <TableCell align="right">{t.members.colActions}</TableCell>
                     </TableRow>
                   </TableHead>
-                  <TableBody>
+                  <TableBody role="rowgroup">
                     {grants.data.grants.filter((grant) => mode === 'all' || grant.mode === mode).map((grant) => (
-                      <TableRow key={grant.id} data-testid="grant-row">
-                        <TableCell>{grant.productName} {grant.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}</TableCell>
-                        <TableCell>
+                      <TableRow key={grant.id} role="row" data-testid="grant-row">
+                        <TableCell role="cell" className="GrantsTable-product">{grant.productName} {grant.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}</TableCell>
+                        <TableCell role="cell" data-label={t.members.colWindow}>
                           {formatDate(grant.startsAt, language)} –{' '}
                           {grant.expiresAt === null
                             ? t.members.perpetual
                             : formatDate(grant.expiresAt, language)}
                         </TableCell>
-                        <TableCell>{grantSourceLabel(grant.source, t)}</TableCell>
-                        <TableCell>
+                        <TableCell role="cell" data-label={t.members.colSource}>{grantSourceLabel(grant.source, t)}</TableCell>
+                        <TableCell role="cell" data-label={t.members.colStatus}>
                           <StatusPill tone={grant.active ? 'positive' : 'neutral'}>
                             {grant.active ? t.members.active : t.members.expired}
                           </StatusPill>
                         </TableCell>
-                        <TableCell align="right">
+                        <TableCell align="right" role="cell" className="GrantsTable-actions">
                           <Stack
                             direction="row"
                             useFlexGap
@@ -687,7 +687,7 @@ export const MemberDetail = ({ member, onBack }: { member: MemberWithProductIds;
                     ))}
                   </TableBody>
                 </Table>
-              </TableContainer>
+              </GrantsTableFrame>
             )}
             {revoke.isError ? <MutationError error={revoke.error} /> : null}
           </SectionCard>

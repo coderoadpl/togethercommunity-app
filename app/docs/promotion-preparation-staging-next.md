@@ -5,11 +5,11 @@ no execution. Every statement describes these commits:
 
 | Branch | Commit | Last migration |
 | --- | --- | --- |
-| `staging-next` | `45b34a0d51a981760dfaf23027b11887c755c143` | `0217_campaign_run_number` |
+| `staging-next` | `cf1685d83c8a20626711a56f2c65b25b0aab5608` | `0217_campaign_run_number` |
 | `staging` | `5d6d32b9cbf805ab8182e467f650545e9eb4a18d` | `0205_account_email_change_requests` |
 
-`staging` is an ancestor of `staging-next`, which adds 107 merged pull requests.
-If either branch has moved, [check the plan again](#when-a-branch-has-moved).
+`staging` is an ancestor of `staging-next`. If either branch has moved,
+[check the plan again](#when-a-branch-has-moved).
 
 Three groups of documents belong together:
 
@@ -62,28 +62,41 @@ A file runs alone only in a release whose migration folder ends at that file. So
 cut is a commit of `staging-next`, not a setting.
 
 In journal order, five files that must run alone (`0207`, `0210`, `0213`, `0214`,
-`0216`) split the rest into groups. Ten releases keep every proposed class. Each
-commit is the last one on the first-parent history of `staging-next` whose
-folder ends at the named file, so it carries as many later fixes as possible.
+`0216`) split the rest into groups. That gives ten releases with migrations and keeps
+every proposed class. Three more releases without a migration bring the code up to the
+head of `staging-next`.
 
-| Cut | Migrations | Commit | Kind of run |
-| --- | --- | --- | --- |
-| 1 | `0206` | `2b2f3f0ca1572d4b9c80613a969c03f9ff413fe7` | Planned window |
-| 2 | `0207` | `dc70e28a5f58511a512e4729933d7b1a41df66bf` | Alone |
-| 3 | `0208`, `0209` | `ba52642cb448dab4ca62af3cd1c563ce3d40de6f` | Additive |
-| 4 | `0210` | `b485e78eac236e5aeb424419507225299feb0e37` | Alone, quiet window, provider disabled |
-| 5 | `0211`, `0212` | `1d5024a7dba04d1b1d4b1ab84db1b7d1a2a55361` | Planned window |
-| 6 | `0213` | `930caa4509078b1e6fad17923c72387eaac2565a` | Alone |
-| 7 | `0214` | `ab61abdb6f24b1ab587cb79693dd8259ed767029` | Alone |
-| 8 | `0215` | `4772b876ae605d325cb423c56cd46bd8c52d5736` | Additive |
-| 9 | `0216` | `aa5e75dce43dbab99876464b0e9a23fd1400bdea` | Alone |
-| 10 | `0217` | `45b34a0d51a981760dfaf23027b11887c755c143` | Additive |
+Size decides where a cut ends. The hygiene plan accepts at most eight parts of 150,000
+bytes for one pull request. Each commit below is a merge on the first-parent history of
+`staging-next`, its folder ends at the last file named, and the plan accepts the range
+from the previous cut. Cuts 4, 7, 9 and 10 end before the last commit with their folder,
+because the range up to that commit needs more than eight parts.
+
+| Cut | Migrations | Commit | Kind of run | Parts |
+| --- | --- | --- | --- | --- |
+| 1 | `0206` | `2b2f3f0ca1572d4b9c80613a969c03f9ff413fe7` | Planned window | 6 |
+| 2 | `0207` | `dc70e28a5f58511a512e4729933d7b1a41df66bf` | Alone | 4 |
+| 3 | `0208`, `0209` | `ba52642cb448dab4ca62af3cd1c563ce3d40de6f` | Additive | 5 |
+| 4 | `0210` | `400f53c671eca21ea80b9ddcf67d61d2af06e09a` | Alone, quiet window, provider disabled | 7 |
+| 5 | `0211`, `0212` | `1d5024a7dba04d1b1d4b1ab84db1b7d1a2a55361` | Planned window | 8 |
+| 6 | `0213` | `930caa4509078b1e6fad17923c72387eaac2565a` | Alone | 2 |
+| 7 | `0214` | `682f6a3edf15c25de586ae97eaba23e353d6288d` | Alone | 7 |
+| 8 | `0215` | `4772b876ae605d325cb423c56cd46bd8c52d5736` | Additive | 8 |
+| 9 | `0216` | `a207467f088456a783f9f9ca7883eae965ea075f` | Alone | 8 |
+| 10 | `0217` | `9081c587e438246594a7bdeb8b0adc4a8aa4bad5` | Additive | 8 |
+| 11 | None | `baa9a4d65da2f37a1bcfef19ccbbf4dfcfbcf90c` | Code only | 6 |
+| 12 | None | `483502926c67c93fa6a54132092fed8b4f810a8c` | Code only | 7 |
+| 13 | None | The `staging-next` commit at the top of this page | Code only | 2 |
+
+"Kind of run" follows the declared and proposed classes in
+[Pending migrations](#pending-migrations). [Measure a cut](#measure-a-cut) shows how
+"Parts" was counted.
 
 `0211` can share the window of `0212` because both are declared `window`, but the
 [old pods must stop before the new code serves](migration-release-classes.md#declared-classes-and-reasons).
-Keeping it separate makes eleven releases. The whole change can also go out as one
-planned window. That departs from the `alone` classes and from the conditions of
-`0210`, needs a recorded decision, and has the effects described under
+Keeping it separate adds one release. The whole change can also go out as one planned
+window. That departs from the `alone` classes and from the conditions of `0210`, needs
+a recorded decision, and has the effects described under
 [One run, one transaction](release-preparation-0212-0216.md#one-run-one-transaction).
 
 What the split costs:
@@ -97,22 +110,62 @@ What the split costs:
   Such a workspace answers with its platform address. `0209` in cut 3 repairs only
   the domains verified before it runs; see [domains without `main`](#domains-without-main).
   Keep these cuts close together, and avoid domain changes between them.
+- **Cuts 10 and 11 belong close together.** The run numbers of `0217` arrive in cut 10
+  (#779). The conditional campaign writes that replace whole-record saves arrive in
+  cut 11 (#787).
 - **`staging-next` has no `ci` push runs**: `ci.yml` starts on a push only for
   `main` and `staging`. The first full run for a cut is the one on its own
   promotion pull request.
 
-### Offer a cut as a pull request
+### Measure a cut
 
-Cut 1 can be offered from a branch at its commit, because `staging` is its ancestor.
-After that merge, `staging` holds a merge commit that the next cut does not contain,
-and its ruleset requires an up-to-date branch and merge commits
-([AI review](ai-review.md)). For every later cut, create a branch at the cut commit
-and merge `staging` into it. If `staging` received nothing else, this prints nothing
-and exits 0:
+This runs the planner that the `oss-hygiene-plan` job runs. That job takes the scripts
+and the policy from the base of the pull request, so use a separate clean checkout at
+the end of the previous cut (for cut 1, the head of `staging`), with Bun 1.3.6. Run it
+from the root of that checkout:
 
 ```bash
-git diff --exit-code <cut commit> HEAD
+echo '{}' > /tmp/event.json; : > /tmp/plan.txt
+GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH=/tmp/event.json \
+  GITHUB_REPOSITORY=coderoadpl/togethercommunity-app GITHUB_OUTPUT=/tmp/plan.txt \
+  SCAN_BASE=$(git rev-parse HEAD) HEAD_SHA=$(git rev-parse <cut commit>) \
+  bun app/scripts/oss-hygiene-review.ts plan
 ```
+
+`count` in `/tmp/plan.txt` is the number of parts. Above eight the command fails and
+asks for a maintainer review. Every number in the table was counted this way, each cut
+against the end of the one before it. A local simulation of the merges described in the
+next section gave the same numbers.
+
+The title and description of the pull request also count, and this command leaves them
+out. Cut 8 has the least room: a description of 12,000 characters still gave eight parts
+and one of 20,000 was refused. Keep descriptions short.
+
+### Offer a cut as a pull request
+
+First merge the [preparation pull request](https://github.com/coderoadpl/togethercommunity-app/pull/850)
+into `staging`. Later cuts need two things from it:
+
+- **Hygiene exceptions for cuts 5 and 8.** The scanner reads them from the base, so they
+  must be in `staging` before those cuts are offered.
+- **A larger heap for the type check.** The compiler's live heap was 5,753 MiB at the
+  head of `staging`, 6,164 MiB at cut 9 and 6,214 MiB at cut 10; the `check` job allows
+  6,144 MiB. Cut 11 already has the larger heap, and cut 12 checks types in several
+  smaller programs instead.
+
+After that merge, and after the merge of every cut, `staging` holds a commit that the
+next cut does not contain. Its ruleset requires an up-to-date branch and merge commits
+([AI review](ai-review.md)). So for every cut, create a branch at the cut commit and
+merge `staging` into it. Then list what differs from the cut commit:
+
+```bash
+git diff --name-only <cut commit> HEAD
+```
+
+If `staging` received only the preparation and the earlier cuts, this lists
+`.github/oss-hygiene/policy.json` and `app/package.json` for cuts 1–10, and only the
+policy for cuts 11–13. The simulation of all thirteen merges gave this result without a
+conflict. Anything else in the list is a change that the cut was not measured with.
 
 ### Production keeps the split only if it follows each cut
 
@@ -183,7 +236,7 @@ refuses any other pending list, order or file content. Set tested values for
 `MIGRATION_LOCK_TIMEOUT_MS` and the longer `MIGRATION_STATEMENT_TIMEOUT_MS` too. The
 [migration preflight](deployment-environments.md#optional-migration-preflight)
 explains these and the database and role checks. No manifest or script in the
-repository sets any of them.
+repository sets any of them. Cuts 11–13 have no pending file and need no value.
 
 | Cut | `MIGRATION_EXPECT_PENDING` |
 | --- | --- |
@@ -210,6 +263,7 @@ The linked section holds the exact query.
 | 4 | Registry queries below and the [`0210` conditions](oidc-migration-review.md#scheduling-conditions) | No row with a `state` other than `pending_activation` or `retired`. Record the counts and sizes; the review sets no limit for them. |
 | 5 | [`0212` queries](release-preparation-0212-0216.md#before-the-run) | `origins_not_an_array` 0. Record `workspaces` and `workspaces_to_external`. |
 | 6–10 | Objects query above | As stated there. |
+| 11–13 | Journal query above | The hash of `0217`; nothing is pending. |
 
 The `existing_tables` query of the release preparation covers `0213`, `0214` and
 `0216` together. Its 0 holds only before cut 6; use the objects query from then on.
@@ -239,7 +293,7 @@ of them have a default or are optional, so no missing value stops the start by i
 | `OIDC_SIGNING_KEYS` (secret) | 4 | Unset. Needed only with the provider enabled. |
 | `OIDC_HOST_ATTESTATION` | 4 | `disabled` (default). A production server refuses `enabled`. |
 | `OIDC_SELF_APPROVAL_CLIENT_IDS` | 4 | Empty (default). |
-| `BUILTIN_STOREFRONT` | 7 | `disabled` (default). `enabled` opens shop pages for every workspace in mode `builtin`, and is refused when `VERCEL_URL` is set. |
+| `BUILTIN_STOREFRONT` | 8 | `disabled` (default). `enabled` opens shop pages for every workspace in mode `builtin`, and is refused when `VERCEL_URL` is set. |
 | `DEPLOYMENT_EXPOSURE` | 9 | `public` on every non-production deployment reachable without an access wall; otherwise `private` (default). See [security](security.md). |
 | `INTERNAL_ROUTES` | 9 | `any-source` (default). `unproxied-only` also needs `AUTH_TRUSTED_PROXY_HEADER` to name a header that the proxy sets. |
 
@@ -254,7 +308,7 @@ Other configuration:
   Its [README](../../deploy/k8s/overlays/staging/README.md) lists the other Secrets
   and the conditions for first publication, including one reseed.
 - **Stripe restricted keys.** From cut 2 a workspace that saves a publishable key for
-  inline checkout also needs `setup_intent_write`. From cut 7 the
+  inline checkout also needs `setup_intent_write`. From cut 8 the
   [checklist](go-live-checklist.md#5-stripe-payment-provider) also asks for
   `invoice_read`. These are workspace settings, not deployment variables.
 - **Database connections on Kubernetes.** Recalculate the
@@ -283,32 +337,38 @@ Once, before cut 1:
 2. Confirm that the running production promotion is finished and that the repository
    variable `STAGING_FREEZE` is not `true`.
 3. Check that both branches still match this plan.
+4. Merge the [preparation pull request](#offer-a-cut-as-a-pull-request).
 
 For each cut:
 
 1. Open the promotion pull request and wait for `dispatch-ci`, `ai-review` and
-   `staging-freeze`. Do not merge yet: **a merge starts the migration on hosted
-   staging.** The build of a push to `staging` runs the migrations and then seeds an
-   empty database (`scripts/vercel-build.ts`).
+   `staging-freeze`. Do not merge yet. A merge builds the staging image but neither
+   migrates nor deploys it ([how a commit gets there](staging.md#how-a-commit-gets-there)),
+   and the `staging-smoke` push run that it starts waits only about 15 minutes for the
+   rollout.
 2. Set the configuration for the cut, including the `MIGRATION_*` values in the
-   environment of the process that migrates. For hosted staging that is the build.
+   environment of the process that migrates. On staging that is the `together-migrate` Job.
 3. Record a restore point, run the pre-checks and store their results.
 4. Quiet or drain the traffic that the review of the file names. The repository
-   contains no switch that stops traffic on hosted staging.
-5. Migrate, then serve the new code. Hosted staging does both after the merge. On
-   Kubernetes run the [migration Job](kubernetes.md#commands) once and let it finish
+   contains no switch that stops traffic on staging.
+5. Merge and wait for the image. Then run the staging
+   [migration Job](staging.md#migrations) once with the new digest and let it finish
    before the Deployment rolls out. Expect `Migrations applied (<n> new)` with the
-   number of files in the cut. On a refusal or failure, stop, check the journal and
-   remove the cause; the runner does not retry.
+   number of files in the cut; for cuts 11–13 that is 0. On a refusal or failure, stop,
+   check the journal and remove the cause; the runner does not retry.
 6. Repeat the journal and objects queries. After cut 1, run `workspaces_without_main`
    from the [`0206` review](surface-assignments-migration-review.md#compatibility-and-rollback),
    and again after cut 3, once every process of cut 2 has stopped. After cut 5, run
    `builtin_with_origins` from the
    [release preparation](release-preparation-0212-0216.md#0212-storefront-mode).
-7. Remove `MIGRATION_EXPECT_PENDING`. With the old value the next build refuses,
+7. Remove `MIGRATION_EXPECT_PENDING`. With the old value the next migration refuses,
    because nothing is pending any more.
 8. Confirm that `/api/health` reports the merged commit and `schemaCurrent`, and that
-   the `ci` and `staging-smoke` push runs are green.
+   the `ci` and `staging-smoke` push runs are green. Re-run a smoke push run that ended
+   before the rollout. From cut 9 the smoke's mail check passes only in a release that
+   has `GET /api/me/sign-in-mail/latest`, which commit `d561891c3` adds and no cut listed
+   here contains; read
+   [Operator routes and the smoke](staging.md#operator-routes-and-the-smoke) first.
 9. To keep the split in production, follow the [production promotion](promotion.md)
    now, with the same pre-checks on the production database, before the next cut.
 
@@ -327,6 +387,13 @@ the rollout, and after a rollback. New code never meets an old schema if step 5 
 newer cut and a synthetic row of the kind described. "Read" means that only the code at
 the two commits was read. A rollback is one step back, to the cut before.
 
+The evidence below was collected when four cuts ended later: cut 4 at `b485e78ea`, cut 7
+at `ab61abdb6`, cut 9 at `aa5e75dce` and cut 10 at `45b34a0d5`. The migration
+folder and the runner are the same at the old and the new end, so the schema is too. The
+application code differs, and the runs were not repeated with the new ends. The
+exception is 4 → 5: its runs with the code of `400f53c67` used the new end of cut 4, on
+the schema of cut 10.
+
 | Cuts | Older code on the newer schema | Before a rollback | Evidence |
 | --- | --- | --- | --- |
 | `staging` → 1 | Works. A domain it verifies after the backfill gets no `main`. | Nothing. Before going forward again, see [domains without `main`](#domains-without-main). | Read |
@@ -339,6 +406,8 @@ the two commits was read. A rollback is one step back, to the cut before.
 | 7 → 8 | Works with stale data. Moving Studio to another domain keeps the reachability result of the old one; see [`0215`](migration-release-classes.md#declared-classes-and-reasons). | Avoid moving Studio. If it was moved, clear the role and set it again with cut 8. | Run: the move. Read: the repair |
 | 8 → 9 | Works. It does not process a pending free-checkout fulfilment. | Stop free checkouts and let cut 9 finish; [`pending` must be 0](release-preparation-0212-0216.md#0216-free-checkout-fulfilments). | Read |
 | 9 → 10 | Works on the schema. It saves a campaign as the whole record it read, and deletes it by id only, so it can overwrite or remove a newer change; see [`0217`](migration-release-classes.md#declared-classes-and-reasons). | Pause campaigns, then stop all servers and workers of the other cut before starting this one. Do the same for the rollout. | Run: a stale save and a deletion |
+| 10 → 11 | Same schema. Cut 10 still starts a campaign and stores a staff change as the whole record it read, and deletes by id only. | As for 9 → 10, also for the rollout. | Read, for campaigns only |
+| 11 → 12, 12 → 13 | Same schema. | Not established. | None |
 
 A rollback over several cuts meets the conditions of every pair it crosses. That case
 was not run.
@@ -449,7 +518,7 @@ None of these is recorded as made in the repository, except where the text says 
 
 | Decision | Who decides |
 | --- | --- |
-| Ten or eleven separate releases, or one combined window that departs from the declarations | Operator proposes; installation owner decides for its own database |
+| Separate releases as in the [release cuts](#release-cuts), with or without a separate release for `0211`, or one combined window that departs from the declarations | Operator proposes; installation owner decides for its own database |
 | Whether production follows every cut | Installation owner |
 | Date, length and traffic drain of each window; timeouts; pause limit | Operator |
 | The proposed classes for `0206`, `0207` and `0209`. Declaring them needs a tested detector rule first | Repository owner, through a reviewed change |
@@ -458,6 +527,7 @@ None of these is recorded as made in the repository, except where the text says 
 | Forwarded storefront paths and the accepted checkout return origins (`CLAUDE.md`), and the [surface domains record](decisions/2026-12-22-surface-domains-and-storefront.md) | Repository owner, by an approving review of the promotion to `main` |
 | The [storefront analytics proposal](decisions/2026-12-24-storefront-analytics-proposal.md) | Repository owner |
 | `BUILTIN_STOREFRONT=enabled`, and moving a workspace's shop | Installation owner, after the rollout |
+| Whether a shared cache may keep storefront pages for 30 seconds, although each answer carries its own nonce. The code uses only the browser's cache; the [open question](https://github.com/coderoadpl/togethercommunity-app/pull/777) arrives with cut 12 | Repository owner |
 | Inline Stripe payments: the decision of 2026-12-22 excludes a merge to `main`, a production deployment and live payments, and the code is part of cut 2 | Repository owner, before the promotion to `main` that contains it |
 
 ## What a promotion pull request meets today
@@ -470,25 +540,27 @@ base, `staging`.
 | Check | Required on `staging` | Result for the whole of `staging-next` |
 | --- | --- | --- |
 | `staging-freeze` | Yes | **Fails** while `STAGING_FREEZE` is `true`. After the variable is cleared, re-run the check; clearing it does not re-run anything. |
-| `ai-review` | Yes | Not determined. The reviewer must answer `FAIL` when it cannot finish the review, and this change has 1,194 files. Its rules allow only additive, compatible migrations; the `UPDATE` in `0212` and the replaced checks in `0210` and `0212` are the likely questions. |
+| `ai-review` | Yes | Not determined. The reviewer must answer `FAIL` when it cannot finish the review, and this change has 1,222 files. Its rules allow only additive, compatible migrations; the `UPDATE` in `0212` and the replaced checks in `0210` and `0212` are the likely questions. |
 | `dispatch-ci` | Yes | Not determined. Every required job must pass: `check`, `visual`, `smoke`, `backup-image` and 14 `e2e` suites. `package.json` and the lockfile change, so the production dependency audit blocks here, and a new advisory can fail it on any day. |
-| `oss-hygiene-plan` | No | **Expected to fail.** The script on `staging` accepts at most eight parts of 150,000 bytes; the plain diff is about 7.5 MB. It then asks for a maintainer review. |
-| `oss-hygiene-deterministic` | No | **Expected to fail.** The scanner and policy of `staging`, run locally over the whole range and over each cut without the private terms, report two findings: one in cut 5 and one in cut 7. In cut 5 it is an IPv4 test value that a commit of #747 added and a later commit replaced; the policy on `staging-next` has no exception for it either. In cut 7 it is a byte sequence in a screenshot of #760; only the policy on `staging-next` has the exception. The job also has a limit of 10 minutes; the local run over the whole range took over 7. |
+| `oss-hygiene-plan` | No | **Expected to fail.** The script on `staging` accepts at most eight parts of 150,000 bytes; the plain diff is about 7.8 MB. It then asks for a maintainer review. |
+| `oss-hygiene-deterministic` | No | **Expected to fail.** The scanner and policy of `staging`, run locally over each cut without the private terms, report two findings: one in cut 5 and one in cut 8. In cut 5 it is an IPv4 test value that a commit of #747 added and a later commit replaced; the policy on `staging-next` has no exception for it either. In cut 8 it is a byte sequence in a screenshot of #760; the policy on `staging-next` has the exception. The [preparation pull request](#offer-a-cut-as-a-pull-request) adds both to `staging`. The job also has a limit of 10 minutes; an earlier local run over the whole range up to `45b34a0d5` took over 7. |
 | `cla`, `codeql`, `visual-golden-gallery` | No | No reason to fail was found in the files. The gallery only comments. |
 
 "Required" is the list in `ci/dispatch-ci.manifest.json`; read the live ruleset
 before relying on it. `promotion-guard` runs only for pull requests to `main`.
 
-Smaller cuts help `ai-review` and the hygiene plan. The plain diffs of cuts 7, 9 and
-10 against the cut before them still exceed 1.2 MB, so expect the hygiene plan to ask
-for a maintainer review there too.
+The [release cuts](#release-cuts) change two of these results. The hygiene plan accepts
+each cut. With the preparation pull request in `staging`, the deterministic scan reports
+nothing for any cut in the simulated merges, again without the private terms. A smaller
+change also helps `ai-review`, but its result for a cut is not determined.
 
 ## What was not established
 
 - The state of any deployment: applied migrations, row counts, traffic, open
   transactions, variables and secrets.
 - Two versions running at the same time. The [pairs of cuts](#neighbouring-cuts-rollout-overlap-and-rollback)
-  were checked with older code on the newer schema, without a started application.
+  were checked with older code on the newer schema, without a started application. Only
+  the audit list in 4 → 5 was also requested from a started server of cut 4.
 - Fulfilment after a rollback with real provider events, and when the provider redelivers
   them. The runs used events signed locally.
 - The buyer's page in a browser after a rollback.
@@ -498,13 +570,15 @@ for a maintainer review there too.
 - The outcome of the checks marked "not determined" above.
 - How many members the passkey rule affects.
 
-The ten cuts were run in order on PostgreSQL 16.16 with the repository's runner, the
-migration folder of each cut commit, the `MIGRATION_EXPECT_PENDING` value above and
-five synthetic workspaces. Each run applied exactly the listed files. The queries on
-this page and the pre-checks of the reviews ran at their cut with the expected
-results, including one `main` domain that was verified after cut 1 and assigned by
-`0209`. No application was started. This shows that the order works, not how long it
-takes or what it blocks on real data.
+The ten cuts with migrations were run in order on PostgreSQL 16.16 with the
+repository's runner, the migration folder of each cut, the `MIGRATION_EXPECT_PENDING`
+value above and five synthetic workspaces. It used the later ends of cuts 4, 7, 9 and 10
+that [Neighbouring cuts](#neighbouring-cuts-rollout-overlap-and-rollback) names; their
+migration folder is the same. Each run applied exactly the listed files. The queries on
+this page, except `transferred_grants`, and the pre-checks of the reviews ran at their cut
+with the expected results, including one `main` domain that was verified after cut 1
+and assigned by `0209`. No application was started. This shows that the order works,
+not how long it takes or what it blocks on real data.
 
 ## When a branch has moved
 
@@ -514,8 +588,10 @@ takes or what it blocks on real data.
    git diff --name-status origin/staging origin/staging-next -- app/drizzle
    ```
 
-2. A new migration needs a class, a row in the tables above and a cut. The commit of
-   cut 10 moves to the new last commit whose folder ends at `0217`.
+2. A new migration needs a class, a row in the tables above and a cut.
 3. Compare `app/.env.example` and `app/apps/server/src/env.ts` between the branches for
    new variables.
-4. Replace the commits at the top only after these checks.
+4. [Measure](#measure-a-cut) the last cut again up to the new head. If the plan refuses
+   it, end that cut at an earlier merge and add another. If `staging` received anything
+   other than the preparation and a cut, measure every remaining cut again.
+5. Replace the commits at the top only after these checks.

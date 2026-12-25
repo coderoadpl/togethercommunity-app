@@ -3050,8 +3050,6 @@ describe('course/module/lesson repositories', () => {
 
     expect(await courses.findById(ACME, course.id)).toMatchObject({ salesUrl: 'https://courses.example.org/offer' });
     expect(await courses.findById(GLOBEX, course.id)).toBeNull();
-    expect(await courses.update(ACME, { ...course, salesUrl: null })).toMatchObject({ salesUrl: null });
-    expect(await courses.findById(ACME, course.id)).toMatchObject({ salesUrl: null });
     expect((await courses.list(ACME)).map((c) => c.id)).toEqual(['course-acme']);
     expect(await courses.list(GLOBEX)).toEqual([]);
     expect(await modules.findById(ACME, 'module-acme')).toMatchObject({ courseIds: ['course-acme'] });

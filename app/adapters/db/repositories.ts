@@ -597,30 +597,6 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
   create: async (tenantId, course) => {
     await db.insert(courses).values({ ...course, tenantId });
   },
-  update: async (tenantId, course, version) => {
-    const apply = async (executor: Db): Promise<Course | null> => {
-      const rows = await executor
-        .update(courses)
-        .set({
-          name: course.name,
-          description: course.description,
-          imageUrl: course.imageUrl,
-          salesUrl: course.salesUrl ?? null,
-          moduleOrder: course.moduleOrder,
-          publiclyVisible: course.publiclyVisible,
-          legacyId: course.legacyId,
-        })
-        .where(and(eq(courses.tenantId, tenantId), eq(courses.id, course.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseCourse(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
-    });
-  },
   rename: async (tenantId, courseId, name, version) => db.transaction(async (tx) => {
     await insertEntityVersion(tx, tenantId, version);
     const [saved] = await tx.update(courses).set({ name })
@@ -695,28 +671,6 @@ export const createCourseModuleRepository = (db: Db): CourseModuleRepository => 
       chapters: module.chapters,
       legacyId: module.legacyId,
       createdAt: module.createdAt,
-    });
-  },
-  update: async (tenantId, module, version) => {
-    const apply = async (executor: Db): Promise<CourseModule | null> => {
-      const rows = await executor
-        .update(courseModules)
-        .set({
-          courseIds: module.courseIds,
-          title: module.title,
-          prefix: module.prefix,
-          chapters: module.chapters,
-          legacyId: module.legacyId,
-        })
-        .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, module.id)))
-        .returning();
-      const row = rows[0];
-      return row ? parseModule(row) : null;
-    };
-    if (!version) return apply(db);
-    return db.transaction(async (tx) => {
-      await insertEntityVersion(tx, tenantId, version);
-      return apply(tx);
     });
   },
   delete: async (tenantId, id) => {

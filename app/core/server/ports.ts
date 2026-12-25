@@ -369,7 +369,6 @@ export interface CourseRepository {
   findById(tenantId: string, id: string): Promise<Course | null>;
   findByIds(tenantId: string, ids: string[]): Promise<Course[]>;
   create(tenantId: string, course: Course): Promise<void>;
-  update(tenantId: string, course: Course, version?: EntityVersionRecord): Promise<Course | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 
@@ -542,7 +541,6 @@ export interface CourseModuleRepository {
   findById(tenantId: string, id: string): Promise<CourseModule | null>;
   findByIds(tenantId: string, ids: string[]): Promise<CourseModule[]>;
   create(tenantId: string, module: CourseModule): Promise<void>;
-  update(tenantId: string, module: CourseModule, version?: EntityVersionRecord): Promise<CourseModule | null>;
   delete(tenantId: string, id: string): Promise<boolean>;
 }
 

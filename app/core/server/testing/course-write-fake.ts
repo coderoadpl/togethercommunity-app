@@ -1,4 +1,4 @@
-import { computeCourseModuleName, type CourseLesson } from '#core/domain/index.js';
+import { computeCourseModuleName, type Course, type CourseLesson, type CourseModule } from '#core/domain/index.js';
 
 import type {
   CourseArchiveRepository,
@@ -10,9 +10,11 @@ import type {
 } from '../ports.js';
 
 export interface CourseWriteFakeRepositories {
-  courses: Pick<CourseRepository, 'list' | 'findById' | 'update'> & Partial<CourseArchiveRepository>;
-  modules: Pick<CourseModuleRepository, 'list' | 'findById' | 'update'>;
+  courses: Pick<CourseRepository, 'list' | 'findById'> & Partial<CourseArchiveRepository>;
+  modules: Pick<CourseModuleRepository, 'list' | 'findById'>;
   lessons: Pick<CourseLessonRepository, 'findById' | 'findByIds'>;
+  replaceCourse?: (tenantId: string, course: Course, version?: EntityVersionRecord) => Promise<Course | null>;
+  replaceModule?: (tenantId: string, module: CourseModule, version?: EntityVersionRecord) => Promise<CourseModule | null>;
   replaceLesson?: (tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord) => Promise<CourseLesson | null>;
 }
 
@@ -26,9 +28,10 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
       courses: {
         list: (courseTenantId) => repositories.courses.list(courseTenantId),
         updateFields: async (courseTenantId, courseId, changes, version) => {
+          if (repositories.replaceCourse === undefined) throw new Error('replaceCourse is not used here');
           const current = await repositories.courses.findById(courseTenantId, courseId);
           if (current === null) return null;
-          return repositories.courses.update(courseTenantId, { ...current, ...changes }, version);
+          return repositories.replaceCourse(courseTenantId, { ...current, ...changes }, version);
         },
         setArchived: async (courseTenantId, courseId, archivedAt, version) => {
           if (repositories.courses.setArchived === undefined) throw new Error('setArchived is not used here');
@@ -38,10 +41,11 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
       modules: {
         list: (moduleTenantId) => repositories.modules.list(moduleTenantId),
         updateFields: async (moduleTenantId, moduleId, changes, version) => {
+          if (repositories.replaceModule === undefined) throw new Error('replaceModule is not used here');
           const current = await repositories.modules.findById(moduleTenantId, moduleId);
           if (current === null) return null;
           const next = { ...current, ...changes };
-          return repositories.modules.update(moduleTenantId, { ...next, name: computeCourseModuleName(next.prefix, next.title) }, version);
+          return repositories.replaceModule(moduleTenantId, { ...next, name: computeCourseModuleName(next.prefix, next.title) }, version);
         },
       },
       lessons: {

@@ -60,6 +60,7 @@ import {
 import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { usePaymentRedirect } from './use-payment-redirect.js';
 import { useCheckoutTestToken } from './use-checkout-test-token.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
@@ -331,12 +332,13 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const [termsOnPageFallback, setTermsOnPageFallback] = useState(() =>
     new URLSearchParams(window.location.search).get(CHECKOUT_TERMS_PARAM) === CHECKOUT_TERMS_ON_PAGE);
   const [termsFallbackLed, setTermsFallbackLed] = useState(false);
+  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; });
   const checkoutSession = useMutation({
     ...actions.createCheckoutSession,
     onSuccess: (data) => {
       if (data.clientSecret !== undefined) inline.markSessionHeld();
       if (inlineSessionRequestKey.current === null) return;
-      if (data.url !== undefined) window.location.assign(data.url);
+      if (data.url !== undefined) paymentRedirect.leaveFor(data.url);
       else setInlineError(null);
     },
     onError: (error) => {
@@ -448,6 +450,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     if (stripeConfigured || payableCents === 0) {
       const codeAtSubmit = appliedCoupon === undefined ? null : couponCode;
       const keyAtSubmit = autoValidationKey;
+      paymentRedirect.forget();
       inlineSessionRequestKey.current = purchaseRequestKey;
       checkoutSession.mutate({
         ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),

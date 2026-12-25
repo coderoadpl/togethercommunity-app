@@ -647,7 +647,7 @@ export const createCourseRepository = (db: Db): CourseRepository & CourseArchive
     const [saved] = await tx.update(courses).set({ archivedAt })
       .where(and(eq(courses.tenantId, tenantId), eq(courses.id, courseId))).returning();
     return saved ? { kind: 'saved', course: parseCourse(saved) } : { kind: 'not_found' };
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, id) => {
     const rows = await db
       .delete(courses)
@@ -973,7 +973,7 @@ export const createProductDownloadAssetRepository = (db: Db): ProductDownloadAss
       .set({ status: 'ready', sizeBytes, lineageId, versionNumber, versionNote: version.versionNote, replacesAssetId: null })
       .where(scope).returning();
     return ready ? parseProductDownloadAsset(ready) : null;
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, assetId) => db.transaction(async (tx) => {
     const scope = and(eq(productDownloadAssets.tenantId, tenantId), eq(productDownloadAssets.id, assetId));
     const [initial] = await tx.select().from(productDownloadAssets).where(scope);
@@ -995,7 +995,7 @@ export const createProductDownloadAssetRepository = (db: Db): ProductDownloadAss
       ));
     }
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 /**
@@ -3325,7 +3325,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 // A legacy (tenant, member, product) unique index still predates the mode column and remains
@@ -3769,7 +3769,7 @@ export const createOrderRepository = (
         },
         occurredAt: row.createdAt,
       }));
-    }),
+    }, { isolationLevel: 'read committed' }),
     findById: async (tenantId, id) => {
       const rows = await db
         .select({
@@ -5185,7 +5185,7 @@ export const createTenantRepository = (
         await tx.insert(tenantAuditEvents).values(input.provisionAudit);
       }
       return tenant;
-    }),
+    }, { isolationLevel: 'read committed' }),
   hasAny: async () => {
     const rows = await db.select({ id: tenants.id }).from(tenants).limit(1);
     return rows.length > 0;
@@ -5358,7 +5358,7 @@ export const createTenantTeamRepository = (db: Db): TenantTeamRepository => ({
     if (rows.length === 0) return false;
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   activateInvitation: async (tenantId, userId, id, audit) => db.transaction(async (tx) => {
     const accounts = await tx.select({ email: user.email, emailVerified: user.emailVerified }).from(user)
       .where(eq(user.id, userId)).for('update');
@@ -5373,7 +5373,7 @@ export const createTenantTeamRepository = (db: Db): TenantTeamRepository => ({
       .onConflictDoNothing({ target: [tenantAdmins.tenantId, tenantAdmins.userId] });
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   revokeInvitation: async (tenantId, userId, audit) => db.transaction(async (tx) => {
     const rows = await tx.delete(tenantAdminInvitations).where(and(
       eq(tenantAdminInvitations.tenantId, tenantId), eq(tenantAdminInvitations.userId, userId),

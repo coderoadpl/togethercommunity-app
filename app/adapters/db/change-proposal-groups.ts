@@ -144,7 +144,7 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       const [row] = await tx.insert(changeProposalGroups).values(parsed).returning();
       if (row === undefined) throw new Error('Change proposal group insert returned no row');
       return { kind: 'created', group: parseGroup(row) };
-    }), { kind: 'busy' } as const);
+    }, { isolationLevel: 'read committed' }), { kind: 'busy' } as const);
   },
   findById: (tenantId, id) => findGroup(db, tenantId, id),
   findByKey: (tenantId, keyId, id) => findGroup(db, tenantId, id, keyId),
@@ -183,7 +183,7 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       const created = await insertProposal(tx, tenantId, parsed, event);
       await linkProposedFiles(tx, tenantId, parsed.proposedByKeyId, files, created.id);
       return { kind: 'created', proposal: created };
-    }), { kind: 'busy' } as const);
+    }, { isolationLevel: 'read committed' }), { kind: 'busy' } as const);
   },
   lock: (tenantId, id) => lockGroup(db, tenantId, id),
   decide: async (tenantId, id, guard, decide) => {
@@ -221,7 +221,7 @@ const groupRepositoryOver = (db: Db, bounds: ChangeProposalBounds): ChangePropos
       updated.push(moved);
     }
     return updated;
-  }),
+  }, { isolationLevel: 'read committed' }),
   recordExpiry: (tenantId, id, event) => boundedWrite(db, bounds, async (tx) => {
     const locked = await lockGroup(tx, tenantId, id);
     if (locked === null) return false;

@@ -1003,10 +1003,13 @@ lifetime while the renewal waited for its row.
 
 Known grant windows that remain:
 
-- If a call loses its insert and the grant that won is revoked before the call
-  decides to keep it or writes, the call can write its own window over the
-  revocation, as a renewal handled after a revocation does. Before this rule the
-  revocation stayed.
+- If a call loses its insert and the grant that won is then revoked or shortened
+  to end before the window the call would write, the call's window replaces that
+  revocation or shortening. This holds for a change committed before the read the
+  call decides on, or between that read and the call's write. The same call
+  handled after the change replaces it too. Before this rule the change stayed. A
+  shortened grant that still ends no earlier than the call's window is kept, and a
+  change made after the call decided to keep the grant stays.
 - A staff grant that loses its insert to a longer grant gets a success answer
   while the longer grant stays, and the answer does not show the kept end date;
   the answer had no end date before this rule either.

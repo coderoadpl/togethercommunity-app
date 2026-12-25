@@ -954,6 +954,29 @@ sender had loaded: an open lesson form that sends every field still overwrites
 newer text saved by someone else. Refusing that needs an expected-version
 check, which does not exist.
 
+Lesson attachment deletion (`deleteLessonAttachment`) has no transaction around
+its steps: it reads the row, resolves the storage configuration, deletes the row
+in one statement and then asks the storage to delete the file. An error up to
+and including the row deletion, a held row that runs into a lock timeout
+included, is the answer and leaves both the row and the file. After the row
+deletion there are three outcomes. When the storage does not confirm the file
+deletion (no answer in time, a connection error, an endpoint that cannot be
+resolved or is not allowed, a `404` that does not confirm the file is missing, or
+any other answer that is neither success nor a `4xx`), the request answers
+success and the server log names the workspace, the lesson and the attachment,
+not the file name. When the storage refuses with another `4xx`, or returns an
+error of another kind, that error is the answer although the row is deleted. An
+unexpected thrown error answers `500`, also with the row deleted. In every case
+where the row is gone, the same request again answers `404` and nothing retries
+the file deletion, so the file can stay in the bucket: members get no new link
+to it, and a download link signed before the deletion works until it expires,
+at most an hour. A process that stops between the two steps leaves the file
+too, with no log line. The storage orphan report lists a file under
+`<workspace>/lesson-attachments/` that has no row; a file under the older
+`lesson-attachments/<lesson>/` prefix is listed only while its lesson exists.
+The application sets no lock timeout for the row deletion, so on a database
+without one a held row makes the request wait.
+
 Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
 `FOR NO KEY UPDATE` and build any previous version they record from it. A

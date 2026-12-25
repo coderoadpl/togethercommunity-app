@@ -2422,6 +2422,7 @@ export const campaigns = pgTable(
     failed: integer('failed').notNull().default(0),
     lockedUntil: timestamp('locked_until', { withTimezone: true, mode: 'string' }),
     lockedBy: text('locked_by'),
+    runNumber: integer('run_number'),
     errorCount: integer('error_count').notNull().default(0),
     pausedReason: text('paused_reason'),
     audienceNameSnapshot: text('audience_name_snapshot'),

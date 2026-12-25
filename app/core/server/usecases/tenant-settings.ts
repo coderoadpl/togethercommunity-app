@@ -21,8 +21,7 @@ import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import { checkStorefrontExternalOrigin, type StorefrontExternalOriginCheckDeps } from '../checkout-return-origins.js';
-import type { OrderVatDecisionRepository } from '../cross-border-ports.js';
-import type { Clock, CouponRepository, LockedWorkspaceReader, ProductRepository, SpaceRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
+import type { Clock, CouponRepository, LockedWorkspaceReader, ProductRepository, TenantRepository, TenantSettingsPatch } from '../ports.js';
 import { newFurgonetkaRateBindings, verifyFurgonetkaRateBindings } from './furgonetka-rate-activation.js';
 
 export interface TenantSettingsProjection {
@@ -32,7 +31,6 @@ export interface TenantSettingsProjection {
 
 export interface TenantSettingsDeps {
   tenants: TenantRepository;
-  spaces: SpaceRepository;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
   personalisationMaxBytes: number;
 }
@@ -42,9 +40,7 @@ export interface TenantSettingsWriteDeps extends StorefrontExternalOriginCheckDe
   furgonetkaCheckout?: FurgonetkaServiceCheck | undefined;
   verifiedFurgonetkaBindings?: FurgonetkaServiceCheck | undefined;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
-  spaces: Pick<SpaceRepository, 'findById'>;
   products: Pick<ProductRepository, 'bumpContentVersion'>;
-  crossBorder?: { decisions: Pick<OrderVatDecisionRepository, 'firstDestinationChoiceSaleDate'> } | undefined;
   clock?: Clock | undefined;
 }
 
@@ -69,7 +65,8 @@ const crossBorderSettingsRefusal = async (
   current: TenantSettings,
   merged: TenantSettings,
   patch: TenantSettingsPatch,
-  deps: Pick<TenantSettingsWriteDeps, 'crossBorder' | 'clock'>,
+  locked: LockedWorkspaceReader,
+  clock: Clock | undefined,
 ): Promise<AppError | null> => {
   const touched = patch.crossBorderVat !== undefined || patch.invoiceVatMode !== undefined;
   if (touched && merged.crossBorderVat?.enabled === true && merged.invoiceVatMode === 'exempt') {
@@ -77,13 +74,13 @@ const crossBorderSettingsRefusal = async (
   }
   if (current.crossBorderVat?.destinationTaxationChosen !== true || destinationTaxationInForce(merged)) return null;
   if (patch.crossBorderVat === undefined && !destinationTaxationInForce(current)) return null;
-  if (deps.crossBorder === undefined || deps.clock === undefined) {
+  if (clock === undefined) {
     return appError('conflict', 'Taxation at destination cannot be withdrawn or switched off here because its binding period cannot be checked');
   }
-  const firstSale = await deps.crossBorder.decisions.firstDestinationChoiceSaleDate(tenantId);
+  const firstSale = await locked.firstDestinationChoiceSaleDate(tenantId);
   if (firstSale === null) return null;
   const ends = destinationChoiceBindingEnds(firstSale);
-  return warsawCalendarDate(deps.clock.nowIso()) < ends
+  return warsawCalendarDate(clock.nowIso()) < ends
     ? appError('conflict', `Taxation at destination was chosen and binds until ${ends}; it cannot be withdrawn or switched off before then`)
     : null;
 };
@@ -215,7 +212,7 @@ export const updateTenantSettings = async (
     }
     const homeSpaceId = parsed.data.defaultHomeSpaceId;
     if (homeSpaceId !== undefined && homeSpaceId !== null) {
-      const space = await deps.spaces.findById(tenant.value, homeSpaceId);
+      const space = await locked.findSpace(tenant.value, homeSpaceId);
       if (!space || space.archivedAt !== null || !space.publicReadOnly) {
         return err(validation('The tenant home space must be an active publicly readable space'));
       }
@@ -243,7 +240,7 @@ export const updateTenantSettings = async (
         'VAT exemption is selected but the legal basis is missing.',
       ));
     }
-    const crossBorderRefusal = await crossBorderSettingsRefusal(tenant.value, current, merged, patch, deps);
+    const crossBorderRefusal = await crossBorderSettingsRefusal(tenant.value, current, merged, patch, locked, deps.clock);
     if (crossBorderRefusal !== null) return err(crossBorderRefusal);
     return ok({ ...patch, ...cleared });
   });

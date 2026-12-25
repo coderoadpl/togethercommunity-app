@@ -215,7 +215,7 @@ describe('storefront pages', () => {
 
 const salesLink = (overrides: Partial<StorefrontSalesLink> = {}): StorefrontSalesLink => ({
   slug: 'bundle', heading: 'Complete bundle', descriptionHtml: '<p>Both <strong>items</strong></p>', descriptionText: 'Both items', coverUrl: null,
-  price: { kind: 'one_time', interval: null, amountCents: 8800, currency: 'EUR', from: false }, stock: 'available',
+  price: { kind: 'one_time', interval: null, amountCents: 8800, currency: 'EUR', from: false }, stock: 'available', selections: [],
   ...overrides,
 });
 const salesLinkHtml = (overrides: Partial<StorefrontSalesLink> = {}, shellOverrides: Partial<StorefrontShell> = {}): string => renderStorefrontPage({
@@ -272,6 +272,7 @@ describe('storefront head tags', () => {
     expect(headOf(salesLinkHtml({ coverUrl: 'https://cdn.example.org/cover.png' }, logo))).toMatchObject({ 'og:image': 'https://shop.example.net/logo.png' });
     expect(headOf(salesLinkHtml())).not.toHaveProperty('og:image');
     expect(headOf(salesLinkHtml({ descriptionText: ' ' }))).toMatchObject({ description: 'Complete bundle. Price: €88.' });
+    expect(headOf(salesLinkHtml({ descriptionText: ' ', heading: '{price} {title}' }))).toMatchObject({ description: '{price} {title}. Price: €88.' });
   });
 
   it('keeps the not-found page out of search results and gives it no address', () => {
@@ -288,7 +289,7 @@ describe('storefront head tags', () => {
       slug: '"></script>', title: hostile, description: hostile, imagePath: '/cover.png?"><script>', stock: 'available',
       price: { kind: 'one_time', interval: null, amountCents: 4900, currency: 'EUR', from: false },
     }, storefront), { name: hostile }, '"><script>');
-    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script>/gisu)];
+    const scripts = [...html.matchAll(/<script\b([^>]*)>(.*?)<\/script\b[^>]*>/gisu)];
 
     expect(html.match(/<script/giu)).toHaveLength(1);
     expect(html.match(/<\/script/giu)).toHaveLength(1);

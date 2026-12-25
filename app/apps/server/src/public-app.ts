@@ -87,6 +87,7 @@ import {
   getCheckoutSessionStatus,
   testCheckoutRejection,
   getPlayableLesson,
+  findPublicCourse,
   getPublicCourseStructure,
   getPublicImageAssetUrl,
   getPublicNavigation,
@@ -126,6 +127,7 @@ import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.j
 import { unlockedCheckoutShippingRates } from '#core/server/usecases/coupon-checkout.js';
 import { readJson, requireJsonContentType } from './read-json.js';
 import { claimPublicBillingLookup } from './public-rate-limit.js';
+import { storableParameter, withStorableQuery } from './public-request-text.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
 import { registerCrawlerFiles } from './crawler-files.js';
@@ -184,6 +186,11 @@ const registerOpenCors = (
 };
 
 const PUBLIC_SURFACES_CACHE_CONTROL = 'public, max-age=30';
+
+const HEADER_VALUE_TEXT = /^[\t\x20-\x7e\x80-\xff]*$/u;
+
+const entityTagText = (storedId: string): string =>
+  HEADER_VALUE_TEXT.test(storedId) ? storedId : encodeURIComponent(storedId);
 
 const publicHeaders = (etag?: string): Headers => {
   const headers = new Headers({
@@ -512,14 +519,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
-    const courseId = c.req.param('courseId');
-    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${courseId}-${tenant.value.tenant.contentVersion}"`;
+    const course = await findPublicCourse(tenant.value.tenant, c.req.param('courseId'), deps);
+    if (!course.ok) return respondPublic(course);
+
+    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${entityTagText(course.value.id)}-${tenant.value.tenant.contentVersion}"`;
     if (c.req.header('if-none-match') === etag) {
       return respondNotModified(publicHeaders(etag));
     }
 
-    const result = await getPublicCourseStructure(tenant.value.tenant, courseId, deps);
-    if (!result.ok) return respondPublic(result, etag);
+    const result = await getPublicCourseStructure(tenant.value.tenant, course.value.id, deps);
+    if (!result.ok) return respondPublic(result);
     const parsed = courseStructureOutputSchema.safeParse({ structure: result.value });
     if (!parsed.success) {
       return respondPublic(err(internal('Public course structure response does not match the contract')), etag);
@@ -533,11 +542,12 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
     const limit = c.req.query('limit');
+    const cursor = c.req.query('cursor');
     const result = await getPublicSpaceFeed(
       tenant.value.tenant,
       {
         spaceId: c.req.param('spaceId'),
-        cursor: c.req.query('cursor'),
+        cursor: cursor === undefined ? undefined : storableParameter(cursor),
         ...(limit === undefined ? {} : { limit: Number(limit) }),
       },
       deps,
@@ -1093,7 +1103,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     ));
 
   app.on(['GET', 'POST'], BETTER_AUTH_API_PATH_PATTERN, (c) =>
-    deps.auth.handler(trustedAuthRequest(c, c.req.raw, deps.authTrustedProxyHeader)),
+    deps.auth.handler(withStorableQuery(trustedAuthRequest(c, c.req.raw, deps.authTrustedProxyHeader))),
   );
 
   registerPublicMarketingRoutes(app, deps);

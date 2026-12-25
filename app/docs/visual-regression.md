@@ -15,7 +15,7 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 258 captures in Shadcn, including the contact
+The catalogue currently covers 262 captures in Shadcn, including the contact
 detail screen and KSeF invoice preview at desktop and mobile widths. Shadcn is
 the maintained base theme described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
@@ -38,6 +38,24 @@ stop when `msaa_is_slow_2` is missing, so a browser version that drops or
 renames the workaround fails the job instead of comparing on an unpinned path.
 `measurements.json` records `driverBugWorkarounds` and `featureStatus`
 alongside `browserVersion`.
+
+## Monospace font pin
+
+Elements that the browser styles with the bare `monospace` keyword (`code`,
+`kbd`, `pre`, `samp`, `textarea`, `tt`) have no font of their own when the
+application sets none. On macOS two settings compete for that keyword: Chrome's
+preference is Menlo, and the browser library replaces it with Courier once per
+page. When Chrome applies its preferences again after that, Menlo returns for
+the rest of the page. The demo account line of `login--shadcn--mobile`, the
+first capture of its browser context, was rendered in Menlo this way in one of
+55 CI runs of one day, against a Courier golden.
+
+The Storybook capture therefore names Courier for these elements in every
+viewport capture, right after navigation. The rule has zero specificity, so any
+font the application sets still wins. Full-page captures are not pinned: their
+document-sized screenshot always makes Chrome apply its preferences again, so
+they end in Menlo on every run and their goldens show Menlo. The pin changes no
+golden.
 
 ## Storybook
 
@@ -168,9 +186,24 @@ same reason, because repeated runs left its alert icons and rounded card corners
 in one of two antialias states. The desktop storefront settings capture
 repaints the sticky panel sidebar after its final scroll: the sidebar kept a
 raster from before the scroll, so its menu labels landed in one of several
-states for the same geometry. Each repaint
+states for the same geometry. The desktop Studio courses capture repaints the
+"New course" tile once the course covers have loaded: covers that finished in
+separate frames left the dashes on the tile's top edge in a different antialias
+state than covers that finished together. The difference was seen only in the
+desktop capture, so that repaint runs from 900 px up. Each repaint
 first waits for its target, so a selector that stops matching fails the capture
 instead of silently skipping the re-raster.
+The storefront captures reload the picture of every `<img>` element in the
+storefront document from a `data:` URL before decoding it. This includes a file
+the browser chose through `srcset` or a `<picture>` source: the step copies the
+chosen file and puts the copy in place of that candidate. The capture fails when
+a picture still shows a network address after the step, or when the copy changes
+the natural size of a picture that has `srcset` or a `<picture>` source. CSS
+backgrounds, SVG `<image>` elements and video posters are not covered. Chrome
+decodes a lossy WebP to slightly different colours, and keeps doing so for that
+loaded picture, once it has painted the picture before its response ended; a
+repaint or another `decode()` does not change that. A `data:` URL is complete
+before its first paint, so the picture always takes the route the goldens show.
 The mobile long-curriculum capture moves the pointer off the program button and
 blurs the trigger after dismissing its sheet, then asserts that it is neither
 hovered nor focused, so prior interactions cannot change its captured background.

@@ -1,11 +1,12 @@
 import { z } from 'zod';
 
+import { CART_LINES_PARAM, CART_LINE_SEPARATOR, CART_MAX_LINES, CART_MAX_UNITS, CART_PHYSICAL_LINE_MAX_QUANTITY, cartUnitCount, formatCartLinesParam } from './cart-lines.js';
+import { CHECKOUT_RETURN_PARAM } from './checkout-return.js';
 import type { PriceKind } from './commerce.js';
 import type { ProductType } from './product.js';
 
-export const CART_MAX_LINES = 20;
-export const CART_MAX_UNITS = 200;
-export const CART_PHYSICAL_LINE_MAX_QUANTITY = 99;
+export { CART_LINES_PARAM, CART_MAX_LINES, CART_MAX_UNITS, CART_PHYSICAL_LINE_MAX_QUANTITY, formatCartLinesParam } from './cart-lines.js';
+
 // A 36-minute stock hold on 99 pieces would let one abandoned cart lock a whole stock; lifted when holds stop.
 export const CART_LINE_MAX_QUANTITY_WITH_HOLD = 10;
 export const SINGLE_CHECKOUT_LINE_QUANTITY = 1;
@@ -17,9 +18,6 @@ const cartLineSchema = z.object({
 }).strict();
 
 export type CartLine = z.infer<typeof cartLineSchema>;
-
-const cartUnitCount = (lines: readonly { quantity: number }[]): number =>
-  lines.reduce((total, line) => total + line.quantity, 0);
 
 export const cartLinesSchema = z.array(cartLineSchema).min(1).max(CART_MAX_LINES).superRefine((lines, context) => {
   if (new Set(lines.map((line) => line.productId)).size !== lines.length) {
@@ -89,12 +87,7 @@ export const cartLineQuantityError = (
 
 // `/checkout/$productRef` matches a single segment, so no product id or slug can reach a deeper path.
 export const HOSTED_CART_PATH = '/checkout/cart/pay';
-export const CART_LINES_PARAM = 'lines';
-const CART_LINE_SEPARATOR = '~';
 const cartLineParamPattern = /^([0-9a-f-]{36})\.([1-9][0-9]?)$/iu;
-
-export const formatCartLinesParam = (lines: readonly { productId: string; quantity: number }[]): string =>
-  lines.map((line) => `${line.productId}.${String(line.quantity)}`).join(CART_LINE_SEPARATOR);
 
 export const parseCartLinesParam = (value: string | null): CartLine[] | null => {
   if (value === null || value.length > 2000) return null;
@@ -104,4 +97,13 @@ export const parseCartLinesParam = (value: string | null): CartLine[] | null => 
   if (lines.length !== entries.length) return null;
   const parsed = cartLinesSchema.safeParse(lines);
   return parsed.success ? parsed.data : null;
+};
+
+export const hostedCartAddress = (input: {
+  checkoutOrigin: string;
+  lines: readonly { productId: string; quantity: number }[];
+  returnAddress: string;
+}): string => {
+  const query = new URLSearchParams({ [CART_LINES_PARAM]: formatCartLinesParam(input.lines), [CHECKOUT_RETURN_PARAM]: input.returnAddress });
+  return `${input.checkoutOrigin}${HOSTED_CART_PATH}?${query.toString()}`;
 };

@@ -143,5 +143,5 @@ export const createStudioReachabilityRepository = (db: Db): StudioReachabilityRe
       ))
       .returning({ role: surfaceAssignments.role });
     return stored.length > 0;
-  }),
+  }, { isolationLevel: 'read committed' }),
 });

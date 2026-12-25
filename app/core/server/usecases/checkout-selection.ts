@@ -1,4 +1,4 @@
-import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
+import { CART_CURRENCY_MISMATCH_MESSAGE, CART_PRICE_REQUIRED_MESSAGE, cartCurrencies, checkoutShippingInputSchema, distinctProductChoiceExists, err, isSellableOneTimePrice, notFound, ok, resolveCheckoutPersonalizations, resolveCheckoutReturnUrl, resolveCheckoutShipping, resolveProductVat, resolveSellableOneTimePrice, validation, type CheckoutPersonalizationRequest, type OrderLinePersonalization, type AppError, type CartLine, type CheckoutSessionInput, type CheckoutShippingSelection, type Product, type ProductPrice, type Result, type SalesLinkVariantSelection, type SupportedCurrency, type TenantSettings } from '#core/domain/index.js';
 import type { FurgonetkaCheckoutDirectory } from '../furgonetka-ports.js';
 import type { PickupPointDirectory } from '../pickup-point-ports.js';
 import type { Clock, CouponRepository, CouponRedemptionRepository, ProductPriceHistoryRepository, TenantRepository } from '../ports.js';
@@ -252,12 +252,17 @@ export const salesLinkVariantEligible = (
   return resolved.ok && resolved.value[0]?.currency === currency && resolveProductVat(candidate, settings) !== null;
 };
 
+interface SelectedSalesLinkVariants {
+  products: Product[];
+  appliedSelections: SalesLinkVariantSelection[];
+}
+
 export const selectSalesLinkVariants = (
   bases: Product[],
   selections: readonly SalesLinkVariantSelection[],
   eligible: (base: Product, chosenId: string) => Product | undefined,
   strict: boolean,
-): Result<Product[], AppError> => {
+): Result<SelectedSalesLinkVariants, AppError> => {
   const chosen = new Map<string, Product>();
   const seen = new Set<string>();
   for (const selection of selections) {
@@ -271,8 +276,12 @@ export const selectSalesLinkVariants = (
     } else chosen.set(selection.productId, product);
   }
   const products = bases.map((base) => chosen.get(base.id) ?? base);
-  if (new Set(products.map((product) => product.id)).size !== products.length) {
-    return strict ? err(validation('Invalid sales link selection')) : ok(bases);
+  if (!distinctProductChoiceExists(products.map((product) => [product.id]))) {
+    return strict ? err(validation('Invalid sales link selection')) : ok({ products: bases, appliedSelections: [] });
   }
-  return ok(products);
+  const appliedSelections = bases.flatMap((base) => {
+    const product = chosen.get(base.id);
+    return product === undefined ? [] : [{ productId: base.id, variantProductId: product.id }];
+  });
+  return ok({ products, appliedSelections });
 };

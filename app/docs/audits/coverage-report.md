@@ -90,6 +90,8 @@ observe, so a low unit number on those files is **not** an untested path:
 - **`pnpm run e2e:auth`** (`scripts/auth-e2e.ts`): passkey / TOTP / password
   reset / magic-link auth flows against `adapters/auth/*`, and password sign-in
   returning a Studio owner to domain settings with the original query and fragment.
+  Password sign-in, e-mail verification and Google sign-in (local fake) also
+  return the browser to a callback address with characters that need encoding.
 - **`pnpm run e2e:custom-domain`** (`scripts/custom-domain-e2e.ts`): custom-host
   authentication and administration, including removal of the active domain
   and return to the same settings URL on the canonical origin.

@@ -6,9 +6,10 @@ import { metaCapiConsentEvidence, metaCapiOutbox } from './meta-capi-schema.js';
 import { orderRefundJobs } from './order-refund-job-schema.js';
 import { lockActiveCourses } from './course-reference-lock.js';
 import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from './order-dates.js';
+import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
-import { DEFAULT_PARCEL_TEMPLATE, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { DEFAULT_PARCEL_TEMPLATE, SES_CREDENTIAL_KEYS, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
 import { assignmentsAfterRemoval, assignmentsAfterVerification } from '#core/domain/surface-domain.js';
 import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
@@ -4403,13 +4404,14 @@ export const createPublicRateLimitRepository = (db: Db): PublicRateLimitReposito
   },
 });
 
-const WORKSPACE_STRIPE_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+const WORKSPACE_ROW_CREDENTIAL_KEYS: ReadonlySet<string> = new Set([
+  ...SES_CREDENTIAL_KEYS,
   'stripe.restrictedKey', 'stripe.webhookSecret', 'stripe.webhookEndpointId',
   'stripe.testRestrictedKey', 'stripe.testWebhookSecret', 'stripe.testWebhookEndpointId',
 ]);
 
-// A payment source switch locks the workspace row before it compares these rows, so a credential write or deletion
-// either commits before that comparison or waits until the switch has committed.
+// A payment source switch and an SES quota refresh lock the workspace row before they compare these rows, so a credential
+// write or deletion either commits before that comparison or waits until the switch or the refresh has committed.
 const shareWorkspaceRow = async (tx: Db, tenantId: string): Promise<void> => {
   await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('share');
 };
@@ -4461,7 +4463,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       if (!row) throw new Error('tenant_secrets upsert returned no row');
       return parseSecret(row);
     };
-    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key)) return write(db);
+    if (!WORKSPACE_ROW_CREDENTIAL_KEYS.has(secret.key)) return write(db);
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return write(tx);
@@ -4469,8 +4471,8 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
   },
   upsertMany: async (tenantId, secrets, options) => {
     if (secrets.length === 0) return [];
-    const needsWorkspaceLock = secrets.some((secret) => WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(secret.key));
     const removed = options?.remove ?? [];
+    const needsWorkspaceLock = [...secrets.map((secret) => secret.key), ...removed].some((key) => WORKSPACE_ROW_CREDENTIAL_KEYS.has(key));
     return db.transaction(async (tx) => {
       if (needsWorkspaceLock) await shareWorkspaceRow(tx, tenantId);
       if (removed.length > 0) {
@@ -4507,7 +4509,7 @@ export const createTenantSecretRepository = (db: Db): TenantSecretRepository => 
       .delete(tenantSecrets)
       .where(and(eq(tenantSecrets.tenantId, tenantId), eq(tenantSecrets.key, key)))
       .returning({ id: tenantSecrets.id })).length > 0;
-    if (!WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(key)) return remove(db);
+    if (!WORKSPACE_ROW_CREDENTIAL_KEYS.has(key)) return remove(db);
     return db.transaction(async (tx) => {
       await shareWorkspaceRow(tx, tenantId);
       return remove(tx);
@@ -4525,7 +4527,7 @@ export const createTenantSecretScan = (db: Db): TenantSecretScanPort => ({
     ).map(parseSecret),
   deleteById: async (id) => db.transaction(async (tx) => {
     const [stored] = await tx.select({ tenantId: tenantSecrets.tenantId, key: tenantSecrets.key }).from(tenantSecrets).where(eq(tenantSecrets.id, id));
-    if (stored !== undefined && WORKSPACE_STRIPE_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
+    if (stored !== undefined && WORKSPACE_ROW_CREDENTIAL_KEYS.has(stored.key)) await shareWorkspaceRow(tx, stored.tenantId);
     const rows = await tx
       .delete(tenantSecrets)
       .where(eq(tenantSecrets.id, id))
@@ -4829,7 +4831,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       { id: event.id, actorUserId: event.actorUserId, at: patch.verifiedAt },
     );
     return toTenantDomain(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   remove: async (tenantId, id, change) => db.transaction(async (tx) => {
     if (!await lockSurfaceWorkspace(tx, tenantId)) return false;
     await reconcileSurfaceAssignments(
@@ -4843,7 +4845,7 @@ export const createTenantDomainRepository = (db: Db): TenantDomainRepository => 
       .where(and(eq(tenantDomains.tenantId, tenantId), eq(tenantDomains.id, id)))
       .returning({ id: tenantDomains.id });
     return rows.length > 0;
-  }),
+  }, { isolationLevel: 'read committed' }),
   listOldestPendingPerTenant: async (limit, providers) => {
     const ranked = db
       .select({
@@ -5095,7 +5097,11 @@ export const createTenantRepository = (
     if (!locked) return null;
     const current = await createTenantRepository(tx).findSettings(tenantId);
     if (current === null) return null;
-    const changes = await change(current, { listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId) });
+    const changes = await change(current, {
+      listSurfaceAssignments: (lockedTenantId) => createSurfaceAssignmentRepository(tx).listByTenant(lockedTenantId),
+      findSpace: (lockedTenantId, spaceId) => createSpaceRepository(tx).findById(lockedTenantId, spaceId),
+      firstDestinationChoiceSaleDate: (lockedTenantId) => createOrderVatDecisionRepository(tx).firstDestinationChoiceSaleDate(lockedTenantId),
+    });
     if (!changes.ok) return changes;
     await tx
       .update(tenants)

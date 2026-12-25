@@ -62,7 +62,7 @@ export const createFurgonetkaTrackingRepository = (
       nonce: row.generation === row.webhookGeneration ? row.nonce : null,
       hash: row.generation === row.webhookGeneration ? row.hash : null,
     };
-  }),
+  }, { isolationLevel: 'read committed' }),
   rotateWebhook: async (tenantId, binding, nonce, hash) => db.transaction(async (tx) => {
     await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
     const [inherited] = await tx.select({ source: tenantConfigSources.source }).from(tenantConfigSources).where(furgonetkaSourceWhere(tenantId)).limit(1);
@@ -70,7 +70,7 @@ export const createFurgonetkaTrackingRepository = (
     const [row] = await tx.update(slots).set({ webhookNonce: nonce, webhookHash: hash, webhookGeneration: binding.generation })
       .where(and(active, byBinding(tenantId, binding))).returning({ tenantId: slots.tenantId });
     return row !== undefined ? 'rotated' as const : 'conflict' as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   readOrganizationWebhook: async (organizationId, slot) => {
     const [row] = await db.select({
       ...orgBindingFields,

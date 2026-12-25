@@ -76,7 +76,7 @@ const harness = (published = true) => {
   };
   const deps: StripeSubscriptionAdoptionDeps = {
     payment: { retrieveStripeSubscription: retrieve }, paymentSource: workspaceOnlyPaymentSource, clock: { nowIso: () => now }, ids: { nextId: () => `id-${++sequence}` },
-    stripeWebhookOwnership: ownership,
+    stripeWebhookOwnership: ownership, subscriptions: repositories.subscriptions,
     subscriptionAdoptionTransaction: { run: async (_tenantId, _stripe, operation) => operation({ ...repositories, stripeWebhookOwnership: ownership }) },
   };
   const adoptedIds = {

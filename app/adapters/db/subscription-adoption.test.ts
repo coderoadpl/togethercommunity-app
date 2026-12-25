@@ -54,6 +54,7 @@ beforeAll(async () => {
   let sequence = 0;
   deps = {
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(database.db),
+    subscriptions: createMemberSubscriptionRepository(database.db),
     paymentSource: workspaceOnlyPaymentSource,
     clock: { nowIso: () => now }, ids: { nextId: () => `adoption-${++sequence}` },
     stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
@@ -235,6 +236,72 @@ const storeLegacySubscription = async (tenantId: 't1' | 't2', memberId: string, 
     productId: productOf[tenantId], priceId: `price-${subscriptionId}`, provider: 'stripe', providerSubscriptionId: subscriptionId,
     status: 'active', currentPeriodEnd: '1998-08-01T00:00:00.000Z', createdAt: now, updatedAt: now });
 };
+
+const storeProviderState = (subscriptionId: string, state: Partial<typeof memberSubscriptions.$inferInsert>) =>
+  database.db.update(memberSubscriptions).set(state).where(eq(memberSubscriptions.providerSubscriptionId, subscriptionId));
+
+it('takes the provider state of an unchanged subscription whose stored period ends later than the provider period', async () => {
+  const email = await addMembers('estimated', {});
+  await storeLegacySubscription('t1', 'estimated-t1', 'sub_estimated');
+  await storeProviderState('sub_estimated', { currentPeriodEnd: '1998-08-01T00:00:04.000Z' });
+  const provider = { status: 'past_due', currentPeriodEnd: '1998-08-01T00:00:00.000Z', cancelAtPeriodEnd: true };
+
+  const repeated = await adopt('t1', 'estimated-t1', { ...snapshot('sub_estimated', 'cus_estimated', email), ...provider });
+
+  expect(repeated).toMatchObject({ ok: true, value: { subscriptionCreated: false, subscription: provider } });
+  expect((await adoptionRowsOf('estimated-t1', 'cus_estimated')).subscriptions).toMatchObject([provider]);
+});
+
+it.each([
+  { storedBefore: true, name: 'changedmeanwhile' }, { storedBefore: false, name: 'storedmeanwhile' },
+])('fetches again instead of overwriting a subscription written after the fetch (stored before the fetch: $storedBefore)', async ({ storedBefore, name }) => {
+  const email = await addMembers(name, {});
+  const older = snapshot(`sub_${name}`, `cus_${name}`, email);
+  const newer = { status: 'past_due', cancelAtPeriodEnd: true } as const;
+  const store = () => storeLegacySubscription('t1', `${name}-t1`, older.id);
+  if (storedBefore) await store();
+  const steps: string[] = [];
+
+  const adopted = await adopt('t1', `${name}-t1`, older, {
+    payment: { retrieveStripeSubscription: async () => {
+      steps.push('fetch');
+      if (steps.length > 1) return ok({ ...older, ...newer });
+      if (!storedBefore) await store();
+      await storeProviderState(older.id, newer);
+      return ok(older);
+    } },
+    subscriptionAdoptionTransaction: { run: async (tenantId, stripe, operation) => {
+      steps.push('lock');
+      const result = await deps.subscriptionAdoptionTransaction.run(tenantId, stripe, operation);
+      steps.push('release');
+      return result;
+    } },
+  });
+
+  expect(adopted).toMatchObject({ ok: true, value: { subscriptionCreated: false, subscription: newer } });
+  expect((await adoptionRowsOf(`${name}-t1`, `cus_${name}`)).subscriptions).toMatchObject([{ ...newer, currentPeriodEnd: older.currentPeriodEnd }]);
+  expect(steps).toEqual(['fetch', 'lock', 'release', 'fetch', 'lock', 'release']);
+});
+
+it('gives up without writing when the stored subscription changes during every one of three fetches', async () => {
+  const email = await addMembers('restless', {});
+  await storeLegacySubscription('t1', 'restless-t1', 'sub_restless');
+  const writtenAt = ['1998-07-01T00:00:01.000Z', '1998-07-01T00:00:02.000Z', '1998-07-01T00:00:03.000Z'];
+  let fetches = 0;
+
+  const adopted = await adopt('t1', 'restless-t1', snapshot('sub_restless', 'cus_restless', email), {
+    payment: { retrieveStripeSubscription: async () => {
+      await storeProviderState('sub_restless', { updatedAt: writtenAt[fetches++] ?? now });
+      return ok({ ...snapshot('sub_restless', 'cus_restless', email), status: 'past_due' });
+    } },
+  });
+
+  expect(adopted).toEqual(err(appError('conflict', 'The subscription kept changing while it was being adopted; nothing was saved, repeat the adoption')));
+  expect(fetches).toBe(3);
+  expect(await adoptionRowsOf('restless-t1', 'cus_restless')).toMatchObject({
+    ...noAdoptionRows, subscriptions: [{ status: 'active', cancelAtPeriodEnd: false, updatedAt: writtenAt[2] }],
+  });
+});
 
 const renewalOf = (subscriptionId: string, customerId: string): PaymentWebhookEvent => ({
   id: `evt_${subscriptionId}`, type: 'invoice.paid', objectId: `in_${subscriptionId}`, checkoutSession: null,

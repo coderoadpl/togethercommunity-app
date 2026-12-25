@@ -748,10 +748,19 @@ lock, before its own workspace, subscription and customer locks, and never takes
 the tenant lock. Nothing else takes the settlement lock, and no transaction takes
 it after the tenant lock. At runtime,
 only orders recorded by Stripe invoice and checkout events carry a subscription ID, and
-those events run in the payment transaction, so every holder of a subscription
-lock already holds the settlement and tenant locks of that workspace. Orders
-recorded elsewhere, such as test checkouts, simulated purchases and
-enrollments, carry no subscription ID and take no subscription lock.
+those events run in the payment transaction, so every holder of a
+`subscription-orders:` lock already holds the settlement and tenant locks of that
+workspace. Orders recorded elsewhere, such as test checkouts, simulated purchases
+and enrollments, carry no subscription ID and take no `subscription-orders:` lock.
+
+Adoption calls Stripe before that transaction, so no lock is held during the
+call. It reads the stored subscription before the call and again under the locks.
+When its status, period end, cancellation flag or update time differs, or the
+subscription was stored in between, the transaction ends without writing and the
+adoption starts again with a new call. After three calls it stops with a
+`conflict` and nothing saved. When the stored subscription is unchanged, Stripe's
+`active` or `past_due` state replaces the stored one, even with an earlier
+period end.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

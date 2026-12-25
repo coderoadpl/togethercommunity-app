@@ -577,12 +577,15 @@ it('keeps the period a renewal paid for while an adoption held an older provider
   await database.db.update(products).set({ published: true }).where(eq(products.id, owner.productId));
   const f = await invoiceFixture('adoptedrenewal', {}, owner);
   const renewal = f.event('evt_adoptedrenewal', 'invoice.paid', 'in_adoptedrenewal', { periodEnd: NEXT_PERIOD_END });
+  const renewed = { status: 'active', currentPeriodEnd: NEXT_PERIOD_END };
+  const providerStates = [{ status: 'past_due', currentPeriodEnd: PERIOD_END }];
   const adopt = () => m2mAdoptStripeSubscription(tenantId, { subscriptionId: f.providerSubscriptionId, memberId: owner.memberId, productId: owner.productId }, {
+    subscriptions: createMemberSubscriptionRepository(database.db),
     subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(database.db),
     paymentSource: workspaceOnlyPaymentSource, clock: { nowIso: () => legacyNow }, ids: { nextId: () => crypto.randomUUID() },
     stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
     payment: { retrieveStripeSubscription: async () => ok({
-      id: f.providerSubscriptionId, status: 'past_due', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false, customerId: 'cus_adoptedrenewal',
+      id: f.providerSubscriptionId, ...(providerStates.shift() ?? renewed), cancelAtPeriodEnd: false, customerId: 'cus_adoptedrenewal',
       customerEmail: null, metadataTenantId: null, price: { id: 'price_monthly', amountCents: 2900, currency: 'PLN', interval: 'month', intervalCount: 1 },
     }) },
   });
@@ -591,7 +594,6 @@ it('keeps the period a renewal paid for while an adoption held an older provider
     expect(await f.deliver(renewal, createPaymentTransactionPort(tx))).toEqual(ok({ processed: true }));
   }, adopt);
 
-  const renewed = { status: 'active', currentPeriodEnd: NEXT_PERIOD_END };
   expect(adopted).toMatchObject({ ok: true, value: { subscriptionCreated: false, grantExtended: false, subscription: renewed } });
   expect((await f.state('in_adoptedrenewal')).subscription).toMatchObject(renewed);
   const [grant] = await grants();

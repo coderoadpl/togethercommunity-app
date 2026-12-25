@@ -2225,7 +2225,8 @@ subscription lifecycle and the tenant's configured Stripe customer portal.
    deleted price or grant, and re-applies the extend-never-shorten access rule, so
    revoked access and a renewal missed during the cutover are restored. A different
    member, product or explicit price for an already owned Stripe subscription is
-   refused.
+   refused. When webhooks keep changing the stored subscription during the adoption,
+   it answers `conflict` after three reads from Stripe and saves nothing; repeat it.
 6. Check the member's access and timeline in Studio. Adoption records an immutable
    `subscription-adopted` event whose payload contains only subscription and
    product/price IDs. Existing longer or lifetime access is preserved. A new or

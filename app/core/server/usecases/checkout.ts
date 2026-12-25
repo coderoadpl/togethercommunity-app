@@ -1,5 +1,6 @@
 import {
   CART_LINES_PARAM,
+  CHECKOUT_MODE_CHANGED_MESSAGE,
   CHECKOUT_RETURN_PARAM,
   HOSTED_CART_PATH,
   SALES_LINK_VARIANT_PARAM,
@@ -370,7 +371,7 @@ export const startCheckoutSession = async (
   const invoiceRequest = resolveCheckoutInvoiceRequest(input);
   if (!invoiceRequest.ok) return invoiceRequest;
   const mode = testSession?.mode ?? 'live';
-  if (input.expectedMode !== undefined && input.expectedMode !== mode) return err(validation('Checkout mode changed'));
+  if (input.expectedMode !== undefined && input.expectedMode !== mode) return err(validation(CHECKOUT_MODE_CHANGED_MESSAGE));
   const paymentSource = await deps.paymentSource.read(tenant.id, mode);
   const inheritedRefusal = inheritedPaymentsRefusal(paymentSource, mode);
   if (inheritedRefusal !== null) return err(inheritedRefusal);

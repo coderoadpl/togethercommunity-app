@@ -1,6 +1,6 @@
 import { MetaCapiConsent } from './MetaCapiConsent.js';
 import { CheckoutAnalytics } from './CheckoutAnalytics.js';
-import { checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
+import { checkoutModeChanged, checkoutSessionError, completeEmail, deliverySummary, lockerRefusalError, CouponInputs, couponNeedsEmail, CouponTestModeNote, InvoiceFields, MarketingConsentFields, StripeTestModeControls, useInvoiceFields } from './CheckoutFormParts.js';
 import { CheckoutLayout } from './CheckoutLayout.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { DeliveryStep } from './DeliveryStep.js';
@@ -58,6 +58,7 @@ import {
 import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { useCheckoutTestToken } from './use-checkout-test-token.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type OfferPrice = {
@@ -142,10 +143,11 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const bundleOffer = useQuery({ ...actions.salesLinks.publicOffer(salesLinkSlug ?? '', search.getAll(SALES_LINK_VARIANT_PARAM), requestedCurrency), enabled: !statusPage && salesLinkSlug !== undefined });
   const offer = salesLinkSlug === undefined ? singleOffer : bundleOffer;
   const paymentConfig = useQuery(actions.publicPaymentConfig);
+  const testToken = useCheckoutTestToken();
   const returnParam = salesLinkSlug === undefined ? search.get(CHECKOUT_RETURN_PARAM) : null;
   const returnUrl = resolveHostedCheckoutReturnUrl(returnParam, paymentConfig.data?.checkoutReturnOrigins ?? []);
   const me = useQuery({ ...actions.me, enabled: !statusPage });
-  const signedInEmail = me.data !== undefined && me.data.impersonation === null ? me.data.email : null;
+  const signedInEmail = (me.data !== undefined && me.data.impersonation === null ? me.data.email : null) ?? paymentConfig.data?.testBuyerEmail ?? null;
   const sessionId = new URLSearchParams(window.location.search).get('session_id');
   const hasSessionId = sessionId !== null && sessionId !== '';
   const [statusDeadline, setStatusDeadline] = useState(() => Date.now() + 180_000);
@@ -332,6 +334,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     },
     onError: (error) => {
       resetCouponOnRefusal(error);
+      if (checkoutModeChanged(error)) void paymentConfig.refetch();
       if (!stripeTermsRefused(error) || termsOnPageFallback) return;
       setTermsOnPageFallback(true);
       setTermsFallbackLed(true);
@@ -441,6 +444,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       inlineSessionRequestKey.current = purchaseRequestKey;
       checkoutSession.mutate({
         ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+        expectedMode,
         ...inline.attemptFields(inlineAvailable, expectedMode),
         attribution: attributionFromSearchParams(search),
         ...(returnUrl === null ? {} : { returnUrl }),
@@ -604,7 +608,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     );
   }
 
-  if (offer.isPending || paymentConfig.isPending || me.isPending) {
+  if (offer.isPending || paymentConfig.isPending || me.isPending || testToken.redeeming) {
     return (
       <FocusCard
         {...frame}
@@ -1064,6 +1068,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
           <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} />
         </TermsFallbackLead>
       ) : null}
+      {testEnabled && !paymentConfig.data.canTest ? <Alert severity="info" data-testid="checkout-test-purchase-link">{t.checkout.testPurchaseLinkActive}</Alert> : null}
+      {testToken.refused && !testEnabled ? <Alert severity="warning" data-testid="checkout-test-purchase-refused">{t.checkout.testPurchaseLinkRefused}</Alert> : null}
       {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
         testConfigured={paymentConfig.data.testConfigured}
         testEnabled={testEnabled}

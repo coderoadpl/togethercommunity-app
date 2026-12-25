@@ -7,6 +7,7 @@ export * from './impersonation.js';
 export * from './email.js';
 export * from './account-email-change.js';
 export * from './integration.js';
+export * from './checkout-test-purchase.js';
 export * from './storage.js';
 export * from './language.js';
 export * from './transactional-email.js';

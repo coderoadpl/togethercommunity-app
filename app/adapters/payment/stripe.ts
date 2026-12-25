@@ -374,7 +374,7 @@ const latestLinePeriod = (lines: StripeInvoiceLine[], invoice: StripeInvoice): I
   const periods = lines.map((line) => line.period).filter((period) => period !== undefined);
   const [latest] = periods.toSorted((left, right) => right.end - left.end);
   if (latest === undefined) return { periodEnd: epochToIso(invoice.period_end) };
-  const startIsUnambiguous = periods.every((period) => period.end !== latest.end || period.start === latest.start);
+  const startIsUnambiguous = invoice.lines?.has_more === false && periods.every((period) => period.end !== latest.end || period.start === latest.start);
   const periodStart = startIsUnambiguous ? epochToIso(latest.start) : null;
   return { ...(periodStart === null ? {} : { periodStart }), periodEnd: epochToIso(latest.end) };
 };

@@ -17,16 +17,15 @@ import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  ORDER_HELD_BACK_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_START_KEY,
-  ORDER_PERIOD_HELD_BACK_BY_KEY,
   crossBorderVatSettingsSchema,
   type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
@@ -4016,60 +4015,38 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
       ));
   },
-  recordPaidPeriod: async (tenantId, orderId, period, heldBackByOrderId) => {
-    const record = {
-      [ORDER_PAID_PERIOD_START_KEY]: period.start,
-      [ORDER_PAID_PERIOD_END_KEY]: period.end,
-      ...(heldBackByOrderId === null ? {} : { [ORDER_PERIOD_HELD_BACK_BY_KEY]: heldBackByOrderId }),
-    };
-    await db
-      .update(orders)
-      .set({ providerObjectIds: sql`(${orders.providerObjectIds} - ${ORDER_PERIOD_HELD_BACK_BY_KEY}::text) || ${JSON.stringify(record)}::jsonb` })
-      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
-  },
-  findOrderPaidForPeriod: async (tenantId, providerSubscriptionId, mode, period) => {
-    const recordedStart = sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_START_KEY})::timestamptz`;
-    const replacement = alias(orders, 'replacement_orders');
-    const [row] = await db.select({ id: orders.id }).from(orders).where(and(
+  recordPaidPeriod: async (tenantId, providerSubscriptionId, mode, paid) => {
+    const withoutRecord = sql`${orders.providerObjectIds} - ${ORDER_PAID_PERIOD_START_KEY}::text - ${ORDER_PAID_PERIOD_END_KEY}::text - ${ORDER_HELD_BACK_PERIOD_END_KEY}::text`;
+    const ofSubscription = and(
       eq(orders.tenantId, tenantId),
       eq(orders.mode, mode),
-      inArray(orders.status, [...ACCESS_RETAINING_ORDER_STATUSES]),
       sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
-      sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz = ${period.end}::timestamptz`,
-      period.startsAfter === null ? undefined : sql`${recordedStart} > ${period.startsAfter}::timestamptz`,
-      notExists(db.select({ id: replacement.id }).from(replacement).where(and(
-        eq(replacement.tenantId, tenantId),
-        eq(replacement.mode, mode),
-        sql`${replacement.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
-        sql`(${replacement.providerObjectIds} ->> ${ORDER_PAID_PERIOD_START_KEY})::timestamptz > ${recordedStart}`,
-      ))),
-    )).orderBy(desc(orders.createdAt), desc(orders.id)).limit(1);
-    return row?.id ?? null;
+    );
+    await db
+      .update(orders)
+      .set({ providerObjectIds: withoutRecord })
+      .where(and(ofSubscription, sql`${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY} is not null`));
+    if (paid === null) return;
+    const record = JSON.stringify({ [ORDER_PAID_PERIOD_START_KEY]: paid.start, [ORDER_PAID_PERIOD_END_KEY]: paid.end });
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${record}::jsonb` })
+      .where(and(ofSubscription, eq(orders.id, paid.orderId)));
   },
-  findPeriodEndHeldBackBy: async (tenantId, orderId) => {
-    const [row] = await db.select({ periodEnd: sql<string | null>`${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY}` }).from(orders).where(and(
+  findOrderWithPaidPeriod: async (tenantId, providerSubscriptionId, mode) => {
+    const [row] = await db.select().from(orders).where(and(
       eq(orders.tenantId, tenantId),
-      sql`${orders.providerObjectIds} ->> ${ORDER_PERIOD_HELD_BACK_BY_KEY} = ${orderId}`,
-    )).orderBy(sql`${orders.paidAt} desc nulls last`, desc(orders.createdAt), desc(orders.id)).limit(1);
-    return row?.periodEnd ?? null;
+      eq(orders.mode, mode),
+      sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+      sql`${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY} is not null`,
+    )).limit(1);
+    return row === undefined ? null : parseOrder(row);
   },
-  reassignHeldBackPeriods: async (tenantId, fromOrderId, toOrderId) => {
-    const reassigned = toOrderId === null ? {} : { [ORDER_PERIOD_HELD_BACK_BY_KEY]: toOrderId };
+  holdBackPeriodEnd: async (tenantId, keepingOrderId, periodEnd) => {
     await db
       .update(orders)
-      .set({ providerObjectIds: sql`(${orders.providerObjectIds} - ${ORDER_PERIOD_HELD_BACK_BY_KEY}::text) || ${JSON.stringify(reassigned)}::jsonb` })
-      .where(and(eq(orders.tenantId, tenantId), sql`${orders.providerObjectIds} ->> ${ORDER_PERIOD_HELD_BACK_BY_KEY} = ${fromOrderId}`));
-  },
-  shortenPaidPeriods: async (tenantId, providerSubscriptionId, mode, ends) => {
-    await db
-      .update(orders)
-      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${JSON.stringify({ [ORDER_PAID_PERIOD_END_KEY]: ends.to })}::jsonb` })
-      .where(and(
-        eq(orders.tenantId, tenantId),
-        eq(orders.mode, mode),
-        sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
-        sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz = ${ends.from}::timestamptz`,
-      ));
+      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${JSON.stringify({ [ORDER_HELD_BACK_PERIOD_END_KEY]: periodEnd })}::jsonb` })
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, keepingOrderId)));
   },
   markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
     const additions = JSON.stringify(references);

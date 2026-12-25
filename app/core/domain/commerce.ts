@@ -263,7 +263,7 @@ export const orderSoldAt = (order: Pick<Order, 'paidAt' | 'createdAt'>): string 
 
 export const ORDER_PAID_PERIOD_START_KEY = 'paidPeriodStart';
 export const ORDER_PAID_PERIOD_END_KEY = 'paidPeriodEnd';
-export const ORDER_PERIOD_HELD_BACK_BY_KEY = 'periodHeldBackBy';
+export const ORDER_HELD_BACK_PERIOD_END_KEY = 'heldBackPeriodEnd';
 
 const ORDER_PROVIDER_IDENTIFIER_KEYS = ['checkoutSession', 'paymentIntent', 'charge', 'invoice', 'subscription'] as const;
 

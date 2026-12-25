@@ -7,7 +7,7 @@ import type { Db } from './client.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import {
-  createMemberRepository, createMemberSubscriptionRepository, createProductGrantRepository,
+  createMemberRepository, createMemberSubscriptionRepository, createPaymentRefundRepository, createProductGrantRepository,
   createProductPriceRepository, createProductRepository,
 } from './repositories.js';
 import { lockPaymentSettlement } from './payment-transaction.js';
@@ -43,7 +43,7 @@ export const createSubscriptionAdoptionTransaction = (db: Db): SubscriptionAdopt
         const result = await operation({
           members: createAdoptionMemberRepository(tx), customerOwners: createProviderCustomerOwnerRepository(tx), products: createProductRepository(tx),
           prices: createProductPriceRepository(tx), subscriptions: createMemberSubscriptionRepository(tx),
-          grants: createProductGrantRepository(tx), memberEvents: createMemberEventRepository(tx),
+          grants: createProductGrantRepository(tx), paymentRefunds: createPaymentRefundRepository(tx), memberEvents: createMemberEventRepository(tx),
           stripeWebhookOwnership: createStripeWebhookOwnershipReader(tx),
           configSources: {
             findInheritedSecret: async (workspaceId, key) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-  memberSchema, ok, type MemberEvent, type MemberSubscription, type ProductGrant,
+  memberSchema, ok, orderSchema, type MemberEvent, type MemberSubscription, type ProductGrant,
   type ProductPrice, type StripeSubscriptionSnapshot,
 } from '#core/domain/index.js';
 
@@ -61,6 +61,7 @@ const harness = (published = true) => {
         grant.expiresAt = window.expiresAt; grant.startsAt = window.startsAt;
         return grant;
       } },
+    paymentRefunds: { findOrderWithPaidPeriod: async () => null, recordPaidPeriod: async () => undefined },
     memberEvents: { append: async (_tenantId, event) => { events.push(event); } },
     configSources: workspaceOnlyConfigSources,
   };
@@ -148,6 +149,20 @@ describe('Stripe subscription adoption', () => {
     const result = await m2mAdoptStripeSubscription('t1', input, h.deps);
     expect(result).toMatchObject({ ok: true, value: { subscriptionCreated: false, priceCreated: false, grantCreated: false } });
     expect(h.subscriptions).toHaveLength(1); expect(h.prices).toHaveLength(1); expect(h.events).toHaveLength(1);
+  });
+
+  it('keeps a paid period that holds an older one back when the adopted subscription has ended', async () => {
+    const h = harness();
+    await m2mAdoptStripeSubscription('t1', input, h.deps);
+    h.remote.status = 'canceled';
+    h.repositories.paymentRefunds.findOrderWithPaidPeriod = async () => orderSchema.parse({
+      id: 'order-1', tenantId: 't1', memberId: input.memberId, productId: input.productId, priceId: null, kind: 'recurring', status: 'paid',
+      provider: 'stripe', amountCents: 3500, currency: 'EUR', couponId: null, discountCents: 0, createdAt: now,
+      providerObjectIds: { subscription: input.subscriptionId, paidPeriodStart: now, paidPeriodEnd: periodEnd, heldBackPeriodEnd: now },
+    });
+    await m2mAdoptStripeSubscription('t1', input, h.deps);
+    expect(h.subscriptions[0]?.currentPeriodEnd).toBe(periodEnd);
+    expect(h.grants[0]?.expiresAt).toBe(periodEnd);
   });
 
   it('restores revoked access and the Stripe period when the same subscription is adopted again', async () => {

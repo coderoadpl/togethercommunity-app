@@ -87,7 +87,7 @@ const invoiceWebhook = (type: 'invoice.paid' | 'invoice.payment_failed', payment
       id: 'in_renewal', payments,
       parent: { subscription_details: { subscription: 'sub_1', ...(subscriptionMetadata === undefined ? {} : { metadata: subscriptionMetadata }) } },
       amount_paid: 4900, amount_due: 5900, currency: 'pln',
-      lines: { data: [subscriptionInvoiceLine(false, 916_387_200)] },
+      lines: { data: [subscriptionInvoiceLine(false, 916_387_200)], has_more: false },
     } },
   });
 
@@ -948,12 +948,13 @@ describe('verifyWebhookEvent', () => {
       { ...subscriptionInvoiceLine(false, 916_387_200), period: { end: 916_387_200 } }]],
     ['the line has no start', [{ ...subscriptionInvoiceLine(false, 916_387_200), period: { end: 916_387_200 } }]],
     ['the line has no period', [{ parent: subscriptionInvoiceLine(false, 0).parent }]],
-  ])('reports no period start when %s', async (_label, lines) => {
+    ['the payload does not hold every line', [subscriptionInvoiceLine(false, 916_387_200)], true],
+  ])('reports no period start when %s', async (_label, lines, hasMore = false) => {
     const result = await verify(JSON.stringify({
       id: 'evt_period_start', type: 'invoice.paid', api_version: STRIPE_WEBHOOK_API_VERSION,
       data: { object: {
         id: 'in_period_start', parent: { subscription_details: { subscription: 'sub_1' } },
-        amount_paid: 4900, currency: 'pln', period_end: 916_387_200, lines: { data: lines, has_more: false },
+        amount_paid: 4900, currency: 'pln', period_end: 916_387_200, lines: { data: lines, has_more: hasMore },
       } },
     }));
 

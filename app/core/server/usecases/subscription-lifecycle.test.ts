@@ -6,8 +6,8 @@ import type { PaidPeriod } from '../ports.js';
 import type { RenewSubscriptionPeriodDeps } from './subscription-lifecycle.js';
 import {
   appendOrder,
-  endPeriodOfRefundedOrder,
   failSubscriptionPayment,
+  releasePeriodHeldBackByRefundedOrder,
   renewSubscriptionPeriod,
   restoreSubscriptionAfterPayment,
   startSubscription,
@@ -50,19 +50,35 @@ const subscription = (over: Partial<MemberSubscription> = {}): MemberSubscriptio
   ...over,
 });
 
-const harness = (prices: ProductPrice[] = [], paidPeriods: PaidPeriod[] = []) => {
-  const recordedPeriods: { orderId: string; period: PaidPeriod; heldBackByOrderId: string | null }[] = [];
+const RUNNING_PERIOD = { start: '1998-07-10T10:00:00.000Z', end: '1998-08-14T10:00:00.000Z' };
+const AUTOMATIC_EXPIRY = '1998-08-17T10:00:00.000Z';
+
+const orderPaidFor = (period: { start: string; end: string }, over: Partial<Order> = {}, heldBackPeriodEnd?: string): Order => ({
+  id: 'order-keeping', tenantId: 't1', memberId: 'mem-1', productId: 'prod-1', priceId: 'price-1', kind: 'recurring', status: 'paid', mode: 'live',
+  amountCents: 2900, currency: 'PLN', provider: 'stripe', couponId: null, discountCents: 0, createdAt: NOW,
+  providerObjectIds: {
+    subscription: 'psub-1', invoice: 'in-keeping', paidPeriodStart: period.start, paidPeriodEnd: period.end,
+    ...(heldBackPeriodEnd === undefined ? {} : { heldBackPeriodEnd }),
+  },
+  ...over,
+});
+
+const grantUntil = (expiresAt: string | null): ProductGrant => ({
+  id: 'grant-1', tenantId: 't1', memberId: 'mem-1', productId: 'prod-1', mode: 'live', source: 'stripe', startsAt: NOW, expiresAt, legacyId: null, createdAt: NOW,
+});
+
+const harness = (prices: ProductPrice[] = [], recordedOrder: Order | null = null) => {
+  const recordedPeriods: (PaidPeriod | null)[] = [];
+  const heldBackPeriods: { keepingOrderId: string; periodEnd: string }[] = [];
   const orders: Order[] = [];
   const grants = new Map<string, ProductGrant>();
   const subs = new Map<string, MemberSubscription>();
   let seq = 0;
   const deps: RenewSubscriptionPeriodDeps = {
     paymentRefunds: {
-      recordPaidPeriod: async (_t, orderId, period, heldBackByOrderId) => {
-        recordedPeriods.push({ orderId, period, heldBackByOrderId });
-      },
-      findOrderPaidForPeriod: async (_t, _subscriptionId, _mode, { end, startsAfter }) =>
-        paidPeriods.some((period) => period.end === end && (startsAfter === null || period.start > startsAfter)) ? 'order-of-stored-period' : null,
+      recordPaidPeriod: async (_t, _subscriptionId, _mode, paid) => { recordedPeriods.push(paid); },
+      findOrderWithPaidPeriod: async () => recordedOrder,
+      holdBackPeriodEnd: async (_t, keepingOrderId, periodEnd) => { heldBackPeriods.push({ keepingOrderId, periodEnd }); },
     },
     prices: {
       listByProduct: async () => prices,
@@ -120,7 +136,7 @@ const harness = (prices: ProductPrice[] = [], paidPeriods: PaidPeriod[] = []) =>
     ids: { nextId: () => `id-${(seq += 1)}` },
     clock: { nowIso: () => NOW },
   };
-  return { deps, orders, grants, subs, recordedPeriods };
+  return { deps, orders, grants, subs, recordedPeriods, heldBackPeriods };
 };
 
 describe('restoreSubscriptionAfterPayment', () => {
@@ -135,24 +151,55 @@ describe('restoreSubscriptionAfterPayment', () => {
   });
 });
 
-describe('endPeriodOfRefundedOrder', () => {
-  it.each([
-    { orderMode: 'live', periodEnds: '1998-07-14T10:00:00.000Z' },
-    { orderMode: 'test', periodEnds: '1998-08-14T10:00:00.000Z' },
-  ] as const)('ends the period of a live subscription at $periodEnds after a refund of a $orderMode order', async ({ orderMode, periodEnds }) => {
-    const h = harness();
-    const stored = subscription();
+describe('releasePeriodHeldBackByRefundedOrder', () => {
+  const HELD_BACK_END = '1998-07-10T10:00:00.000Z';
+
+  const release = async (order: Order, over: { stored?: Partial<MemberSubscription>; expiresAt?: string | null; changedOnce?: ProductGrant } = {}) => {
+    const h = harness([], order);
+    const stored = subscription(over.stored);
     h.subs.set(stored.id, stored);
-    const refunded: Order = {
-      id: 'order-1', tenantId: 't1', memberId: 'mem-1', productId: 'prod-1', priceId: 'price-1', kind: 'recurring', status: 'refunded', mode: orderMode,
-      amountCents: 2900, currency: 'PLN', provider: 'stripe', couponId: null, discountCents: 0, createdAt: NOW,
-      providerObjectIds: { subscription: 'psub-1', invoice: 'in-1', paidPeriodStart: '1998-07-14T10:00:00.000Z', paidPeriodEnd: stored.currentPeriodEnd },
-    };
-    await endPeriodOfRefundedOrder('t1', refunded, {
+    const grant = grantUntil(over.expiresAt === undefined ? AUTOMATIC_EXPIRY : over.expiresAt);
+    h.grants.set(grant.id, grant);
+    let changed = over.changedOnce;
+    await releasePeriodHeldBackByRefundedOrder('t1', order, {
+      ...h.deps,
       subscriptions: { ...h.deps.subscriptions, findByProviderSubscriptionId: async () => stored },
-      paymentRefunds: { ...h.deps.paymentRefunds, findPeriodEndHeldBackBy: async () => '1998-07-14T10:00:00.000Z', reassignHeldBackPeriods: async () => undefined },
+      grants: { ...h.deps.grants, setGrantWindow: async (...args) => {
+        if (changed === undefined) return h.deps.grants.setGrantWindow(...args);
+        h.grants.set(changed.id, changed);
+        changed = undefined;
+        return 'changed';
+      } },
     });
-    expect(h.subs.get(stored.id)?.currentPeriodEnd).toBe(periodEnds);
+    return { periodEnds: h.subs.get(stored.id)?.currentPeriodEnd, accessEnds: h.grants.get(grant.id)?.expiresAt, recordedPeriods: h.recordedPeriods };
+  };
+  const unchanged = { periodEnds: RUNNING_PERIOD.end, accessEnds: AUTOMATIC_EXPIRY, recordedPeriods: [] };
+
+  it.each([
+    { heldBack: 'whose grace days are over', heldBackEnd: HELD_BACK_END, accessEnds: NOW },
+    { heldBack: 'whose grace days still run', heldBackEnd: '1998-07-13T10:00:00.000Z', accessEnds: '1998-07-16T10:00:00.000Z' },
+  ])('returns to the held back period $heldBack', async ({ heldBackEnd, accessEnds }) => {
+    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, heldBackEnd))).toEqual({ periodEnds: heldBackEnd, accessEnds, recordedPeriods: [null] });
+  });
+
+  it.each([
+    { reason: 'it held nothing back', order: orderPaidFor(RUNNING_PERIOD), stored: {} },
+    { reason: 'the stored period is another one', order: orderPaidFor({ ...RUNNING_PERIOD, end: '1998-08-10T10:00:00.000Z' }, {}, HELD_BACK_END), stored: {} },
+    { reason: 'it belongs to the other payment mode', order: orderPaidFor(RUNNING_PERIOD, { mode: 'test' }, HELD_BACK_END), stored: {} },
+    { reason: 'the subscription has no provider id', order: orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), stored: { providerSubscriptionId: null } },
+  ])('changes nothing when $reason', async ({ order, stored }) => {
+    expect(await release(order, { stored })).toEqual(unchanged);
+  });
+
+  it.each([{ given: 'lifetime access', expiresAt: null }, { given: 'its own expiry', expiresAt: '1999-01-01T00:00:00.000Z' }])('leaves $given set by staff', async ({ expiresAt }) => {
+    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { expiresAt })).toEqual({ periodEnds: HELD_BACK_END, accessEnds: expiresAt, recordedPeriods: [null] });
+  });
+
+  it.each([
+    { change: 'another start of the automatic access', changedOnce: { ...grantUntil(AUTOMATIC_EXPIRY), startsAt: '1998-07-01T10:00:00.000Z' }, accessEnds: NOW },
+    { change: 'an expiry set by staff', changedOnce: grantUntil('1999-01-01T00:00:00.000Z'), accessEnds: '1999-01-01T00:00:00.000Z' },
+  ])('decides again after a concurrent write of $change', async ({ changedOnce, accessEnds }) => {
+    expect(await release(orderPaidFor(RUNNING_PERIOD, {}, HELD_BACK_END), { changedOnce })).toMatchObject({ periodEnds: HELD_BACK_END, accessEnds });
   });
 });
 
@@ -198,45 +245,61 @@ describe('startSubscription', () => {
 });
 
 describe('renewSubscriptionPeriod', () => {
-  const storedPeriod: PaidPeriod = { start: '1998-06-20T10:00:00.000Z', end: '1998-08-14T10:00:00.000Z' };
+  const ENDED_PERIOD = { start: '1998-06-01T10:00:00.000Z', end: '1998-07-01T10:00:00.000Z' };
+
+  const payEndedPeriod = async (over: {
+    keeping?: Order | null; stored?: Partial<MemberSubscription>; expiresAt?: string | null; periodStart?: string | undefined; periodEnd?: string;
+  } = {}) => {
+    const h = harness([price()], over.keeping === undefined ? orderPaidFor(RUNNING_PERIOD) : over.keeping);
+    const grant = grantUntil(over.expiresAt === undefined ? AUTOMATIC_EXPIRY : over.expiresAt);
+    h.grants.set(grant.id, grant);
+    const periodStart = 'periodStart' in over ? over.periodStart : ENDED_PERIOD.start;
+    const { subscription: renewed, order } = await renewSubscriptionPeriod('t1', {
+      subscription: subscription({ status: 'past_due', ...over.stored }), providerObjectIds: { invoice: 'in-1' },
+      periodEnd: over.periodEnd ?? ENDED_PERIOD.end, ...(periodStart === undefined ? {} : { periodStart }),
+    }, h.deps);
+    expect(h.subs.get(renewed.id)).toEqual(renewed);
+    expect(order).toMatchObject({ status: 'paid', amountCents: 2900 });
+    return { h, order, status: renewed.status, periodEnds: renewed.currentPeriodEnd, accessEnds: h.grants.get(grant.id)?.expiresAt };
+  };
 
   it.each([
-    { invoiced: 'an ended period before the stored one', periodEnd: '1998-07-01T10:00:00.000Z', stored: '1998-08-14T10:00:00.000Z', ends: '1998-08-14T10:00:00.000Z', access: null },
-    { invoiced: 'a period that ends at this moment', periodEnd: NOW, stored: '1998-08-14T10:00:00.000Z', ends: '1998-08-14T10:00:00.000Z', access: null },
-    { invoiced: 'a shorter period that is still running', periodEnd: '1998-07-14T10:00:00.001Z', stored: '1998-08-14T10:00:00.000Z', ends: '1998-07-14T10:00:00.001Z', access: '1998-07-17T10:00:00.001Z' },
-    { invoiced: 'the stored period again', periodEnd: '1998-07-01T10:00:00.000Z', stored: '1998-07-01T10:00:00.000Z', ends: '1998-07-01T10:00:00.000Z', access: '1998-07-04T10:00:00.000Z' },
-    { invoiced: 'an ended period after the stored one', periodEnd: '1998-07-10T10:00:00.000Z', stored: '1998-06-10T10:00:00.000Z', ends: '1998-07-10T10:00:00.000Z', access: '1998-07-13T10:00:00.000Z' },
-  ])('ends the paid period at the right date for $invoiced', async ({ periodEnd, stored, ends, access }) => {
-    const h = harness([price()], [{ ...storedPeriod, end: stored }]);
-    const { subscription: renewed, order } = await renewSubscriptionPeriod(
-      't1',
-      { subscription: subscription({ status: 'past_due', currentPeriodEnd: stored }), providerObjectIds: { invoice: 'in-1' }, periodStart: '1998-06-01T10:00:00.000Z', periodEnd },
-      h.deps,
-    );
-    expect(renewed).toMatchObject({ status: 'active', currentPeriodEnd: ends });
-    expect(h.subs.get(renewed.id)).toEqual(renewed);
-    expect([...h.grants.values()].map((grant) => grant.expiresAt)).toEqual(access === null ? [] : [access]);
-    expect(order).toMatchObject({ status: 'paid', amountCents: 2900 });
-    expect(h.recordedPeriods).toEqual([{
-      orderId: order.id, period: { start: '1998-06-01T10:00:00.000Z', end: periodEnd }, heldBackByOrderId: access === null ? 'order-of-stored-period' : null,
-    }]);
+    { keeper: 'a paid order', over: {} },
+    { keeper: 'a partially refunded order', over: { keeping: orderPaidFor(RUNNING_PERIOD, { status: 'partially_refunded' }) } },
+    { keeper: 'a paid order while the access ends without grace days', over: { expiresAt: RUNNING_PERIOD.end } },
+    { keeper: 'a period that starts at this moment', over: { keeping: orderPaidFor({ ...RUNNING_PERIOD, start: NOW }) } },
+    { keeper: 'a paid order while the invoiced period ends at this moment', over: { periodEnd: NOW } },
+  ] as const)('holds back an older invoice for $keeper', async ({ over }) => {
+    const { h, ...result } = await payEndedPeriod(over);
+    expect(result).toMatchObject({ status: 'active', periodEnds: RUNNING_PERIOD.end, accessEnds: 'expiresAt' in over ? over.expiresAt : AUTOMATIC_EXPIRY });
+    expect(h.heldBackPeriods).toEqual([{ keepingOrderId: 'order-keeping', periodEnd: 'periodEnd' in over ? over.periodEnd : ENDED_PERIOD.end }]);
+    expect(h.recordedPeriods).toEqual([]);
   });
 
   it.each([
-    { evidence: 'no payment covers the stored period', providerSubscriptionId: 'psub-1', periodStart: '1998-06-01T10:00:00.000Z', paid: [] },
-    { evidence: 'the subscription has no provider id to match payments by', providerSubscriptionId: null, periodStart: '1998-06-01T10:00:00.000Z', paid: [storedPeriod] },
-    { evidence: 'the start of its period is unknown', providerSubscriptionId: 'psub-1', periodStart: undefined, paid: [storedPeriod] },
-    { evidence: 'its period starts together with the stored one', providerSubscriptionId: 'psub-1', periodStart: storedPeriod.start, paid: [storedPeriod] },
-    { evidence: 'its period starts after the stored one', providerSubscriptionId: 'psub-1', periodStart: '1998-06-25T10:00:00.000Z', paid: [storedPeriod] },
-  ])('applies the ended period of a paid invoice when $evidence', async ({ providerSubscriptionId, periodStart, paid }) => {
-    const h = harness([price()], paid);
-    const { subscription: renewed } = await renewSubscriptionPeriod(
-      't1',
-      { subscription: subscription({ status: 'past_due', providerSubscriptionId }), providerObjectIds: { invoice: 'in-1' }, periodEnd: '1998-07-01T10:00:00.000Z', ...(periodStart === undefined ? {} : { periodStart }) },
-      h.deps,
-    );
-    expect(renewed).toMatchObject({ status: 'active', currentPeriodEnd: '1998-07-01T10:00:00.000Z' });
-    expect([...h.grants.values()].map((grant) => grant.expiresAt)).toEqual(['1998-07-04T10:00:00.000Z']);
+    { state: 'no order recorded the stored period', over: { keeping: null } },
+    { state: 'the recording order is refunded', over: { keeping: orderPaidFor(RUNNING_PERIOD, { status: 'refunded' }) } },
+    { state: 'the recorded end is not the stored one', over: { keeping: orderPaidFor({ ...RUNNING_PERIOD, end: '1998-08-13T10:00:00.000Z' }) } },
+    { state: 'the recorded period has not started', over: { keeping: orderPaidFor({ ...RUNNING_PERIOD, start: '1998-07-14T10:00:00.001Z' }) } },
+    { state: 'the recorded period has ended', over: { keeping: orderPaidFor({ start: '1998-06-10T10:00:00.000Z', end: NOW }), stored: { currentPeriodEnd: NOW }, expiresAt: '1998-07-17T10:00:00.000Z' } },
+    { state: 'the recorded period is empty', over: { keeping: orderPaidFor({ start: NOW, end: NOW }), stored: { currentPeriodEnd: NOW }, expiresAt: '1998-07-17T10:00:00.000Z' } },
+    { state: 'the recorded dates cannot be read', over: { keeping: orderPaidFor({ start: 'unknown', end: 'unknown' }) } },
+    { state: 'the subscription has no provider id', over: { stored: { providerSubscriptionId: null } } },
+    { state: 'the invoice has no period start', over: { periodStart: undefined } },
+    { state: 'both periods start together', over: { periodStart: RUNNING_PERIOD.start } },
+    { state: 'the invoiced period starts later', over: { periodStart: '1998-07-10T10:00:00.001Z' } },
+    { state: 'the invoiced period is still running', over: { periodEnd: '1998-07-14T10:00:00.001Z' } },
+    { state: 'the automatic access was revoked', over: { expiresAt: '1998-07-12T10:00:00.000Z' } },
+    { state: 'staff granted lifetime access', over: { expiresAt: null } },
+    { state: 'staff set a later expiry', over: { expiresAt: '1999-01-01T00:00:00.000Z' } },
+  ])('applies the invoiced period when $state', async ({ over }) => {
+    const { h, order, ...result } = await payEndedPeriod(over);
+    const periodEnd = 'periodEnd' in over && over.periodEnd !== undefined ? over.periodEnd : ENDED_PERIOD.end;
+    expect(result).toEqual({ status: 'active', periodEnds: periodEnd, accessEnds: periodEnd === ENDED_PERIOD.end ? '1998-07-04T10:00:00.000Z' : '1998-07-17T10:00:00.001Z' });
+    expect(h.heldBackPeriods).toEqual([]);
+    const periodStart = 'periodStart' in over ? over.periodStart : ENDED_PERIOD.start;
+    const hasProviderId = !('stored' in over && over.stored !== undefined && 'providerSubscriptionId' in over.stored);
+    expect(h.recordedPeriods).toEqual(hasProviderId ? [periodStart === undefined ? null : { orderId: order.id, start: periodStart, end: periodEnd }] : []);
   });
 
   it('carries the original billing snapshot onto renewal orders', async () => {

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  ORDER_HELD_BACK_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_END_KEY,
   ORDER_PAID_PERIOD_START_KEY,
   appError,
@@ -398,24 +399,25 @@ const harness = (
         if (!current) return;
         orders[index] = { ...current, providerObjectIds: { ...references, ...current.providerObjectIds } };
       },
-      recordPaidPeriod: async (tenantId, orderId, period) => {
-        const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
+      recordPaidPeriod: async (tenantId, providerSubscriptionId, mode, paid) => {
+        for (const [index, order] of orders.entries()) {
+          if (order.tenantId !== tenantId || order.mode !== mode || order.providerObjectIds['subscription'] !== providerSubscriptionId) continue;
+          const periodKeys = [ORDER_PAID_PERIOD_START_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_HELD_BACK_PERIOD_END_KEY];
+          const providerObjectIds = Object.fromEntries(Object.entries(order.providerObjectIds).filter(([key]) => !periodKeys.includes(key)));
+          orders[index] = { ...order, providerObjectIds: paid?.orderId !== order.id ? providerObjectIds : {
+            ...providerObjectIds, [ORDER_PAID_PERIOD_START_KEY]: paid.start, [ORDER_PAID_PERIOD_END_KEY]: paid.end,
+          } };
+        }
+      },
+      findOrderWithPaidPeriod: async (tenantId, providerSubscriptionId, mode) =>
+        orders.find((order) => order.tenantId === tenantId && order.mode === mode && order.providerObjectIds['subscription'] === providerSubscriptionId &&
+          order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY] !== undefined) ?? null,
+      holdBackPeriodEnd: async (tenantId, keepingOrderId, periodEnd) => {
+        const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === keepingOrderId);
         const current = orders[index];
         if (!current) return;
-        orders[index] = { ...current, providerObjectIds: {
-          ...current.providerObjectIds, [ORDER_PAID_PERIOD_START_KEY]: period.start, [ORDER_PAID_PERIOD_END_KEY]: period.end,
-        } };
+        orders[index] = { ...current, providerObjectIds: { ...current.providerObjectIds, [ORDER_HELD_BACK_PERIOD_END_KEY]: periodEnd } };
       },
-      findOrderPaidForPeriod: async (tenantId, providerSubscriptionId, mode, { end, startsAfter }) =>
-        orders.find((order) => {
-          const start = order.providerObjectIds[ORDER_PAID_PERIOD_START_KEY];
-          return order.tenantId === tenantId && order.mode === mode && order.providerObjectIds['subscription'] === providerSubscriptionId &&
-            ACCESS_RETAINING_ORDER_STATUSES.includes(order.status) && order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY] === end &&
-            start !== undefined && (startsAfter === null || start > startsAfter);
-        })?.id ?? null,
-      findPeriodEndHeldBackBy: async () => null,
-      reassignHeldBackPeriods: async () => undefined,
-      shortenPaidPeriods: async () => undefined,
       revokeTransferredAccess: async (tenantId, input) => {
         transferredRevocations.push({ tenantId, ...input });
         return 0;
@@ -2271,7 +2273,7 @@ describe('fulfillStripeWebhook', () => {
     { given: 'lifetime access', staffExpiry: null },
     { given: 'a later expiry', staffExpiry: '1999-06-01T00:00:00.000Z' },
     { given: 'an earlier expiry', staffExpiry: '1998-09-20T00:00:00.000Z' },
-  ])('leaves $given set by staff as it is when an older renewal invoice is paid last', async ({ staffExpiry }) => {
+  ])('applies the period of an older renewal invoice paid last when staff set $given', async ({ staffExpiry }) => {
     const h = await subscribedHarness();
     h.setNow('1998-09-14T11:00:00.000Z');
     await fulfillStripeWebhook(tenantA, invoiceEvent({
@@ -2285,7 +2287,8 @@ describe('fulfillStripeWebhook', () => {
       id: 'evt-older-paid', type: 'invoice.paid', invoiceId: 'in-older', subscriptionId: 'sub-1', periodStart: '1998-08-14T10:00:00.000Z', periodEnd: '1998-09-14T10:00:00.000Z',
     }), h.deps);
 
-    expect(Array.from(h.grants.values())).toEqual([{ ...grant[1], expiresAt: staffExpiry }]);
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: '1998-09-14T10:00:00.000Z' });
+    expect(Array.from(h.grants.values())).toEqual([{ ...grant[1], expiresAt: '1998-09-17T10:00:00.000Z' }]);
   });
 
   it.each([

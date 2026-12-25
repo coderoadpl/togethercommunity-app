@@ -77,8 +77,9 @@ import {
   renewSubscriptionPeriod,
   restoreSubscriptionAfterPayment,
   startSubscription,
-  endPeriodOfRefundedOrder,
   paidPeriodEnd,
+  releaseHeldBackPeriod,
+  releasePeriodHeldBackByRefundedOrder,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
   type SubscriptionLifecycleDeps,
@@ -1173,7 +1174,7 @@ const applyPaymentAdjustment = async (
   const refundedOrder = order.status !== 'refunded'
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
-  const endedSubscription = await endPeriodOfRefundedOrder(tenant.id, order, deps);
+  const releasedSubscription = await releasePeriodHeldBackByRefundedOrder(tenant.id, order, deps);
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);
@@ -1191,7 +1192,7 @@ const applyPaymentAdjustment = async (
   if (subscriptionToCancel !== null) {
     await updateSubscriptionFromProvider(
       tenant.id,
-      { subscription: endedSubscription ?? subscriptionToCancel, cancelAtPeriodEnd: false, canceled: true },
+      { subscription: releasedSubscription ?? subscriptionToCancel, cancelAtPeriodEnd: false, canceled: true },
       deps,
     );
   }
@@ -1218,17 +1219,20 @@ const applySubscriptionEvent = async (
   deps: StripeWebhookDeps,
 ): Promise<Result<EventApplication, AppError>> => {
   if (!event.objectId) return ok({ processed: false });
-  const subscription = await deps.subscriptions.findByProviderSubscriptionId(tenant.id, event.objectId);
-  if (!subscription) return ok({ processed: false });
-  if (subscription.mode !== (event.mode ?? 'live')) return ignorePaymentMode(tenant, event, deps, 'subscription mode mismatch');
+  const stored = await deps.subscriptions.findByProviderSubscriptionId(tenant.id, event.objectId);
+  if (!stored) return ok({ processed: false });
+  if (stored.mode !== (event.mode ?? 'live')) return ignorePaymentMode(tenant, event, deps, 'subscription mode mismatch');
   const deleted = event.type === 'customer.subscription.deleted';
   const providerEventAt = event.createdAt ?? null;
-  if (!deleted && providerEventAt !== null && providerEventAt < subscription.updatedAt) {
+  if (!deleted && providerEventAt !== null && providerEventAt < stored.updatedAt) {
     return ok({ processed: false, consumed: true });
   }
+  const providerPeriodEnd = event.subscription?.currentPeriodEnd ?? null;
+  const providerEndsPeriodEarlier = providerPeriodEnd !== null && isEarlierMoment(providerPeriodEnd, stored.currentPeriodEnd);
+  const subscription = providerEndsPeriodEarlier ? await releaseHeldBackPeriod(tenant.id, stored, deps) : stored;
 
   const canceled = deleted || event.subscription?.status === 'canceled';
-  const periodEnd = paidPeriodEnd(subscription, event.subscription?.currentPeriodEnd ?? null);
+  const periodEnd = paidPeriodEnd(subscription, providerPeriodEnd);
   const endedAt = event.subscription?.endedAt ?? null;
   const paidThrough = canceled && endedAt !== null && endedAt < periodEnd ? endedAt : periodEnd;
   const updated = await updateSubscriptionFromProvider(
@@ -1244,11 +1248,6 @@ const applySubscriptionEvent = async (
     },
     deps,
   );
-  if (isEarlierMoment(updated.currentPeriodEnd, subscription.currentPeriodEnd)) {
-    await deps.paymentRefunds.shortenPaidPeriods(tenant.id, event.objectId, subscription.mode, {
-      from: subscription.currentPeriodEnd, to: updated.currentPeriodEnd,
-    });
-  }
   const accessEndsAt = await syncGrantToSubscription(tenant.id, updated, paidThrough, deps);
   if (!deleted) return ok({ processed: true });
   const grant = await deps.grants.findGrant(tenant.id, subscription.memberId, subscription.productId, subscription.mode);

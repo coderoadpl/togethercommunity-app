@@ -225,10 +225,8 @@ export const createLegacyCheckoutHarness = (options: {
     markOrderPaid: async () => null,
     attachPaymentReferences: async () => undefined,
     recordPaidPeriod: async () => undefined,
-    findOrderPaidForPeriod: async () => null,
-    findPeriodEndHeldBackBy: async () => null,
-    reassignHeldBackPeriods: async () => undefined,
-    shortenPaidPeriods: async () => undefined,
+    findOrderWithPaidPeriod: async () => null,
+    holdBackPeriodEnd: async () => undefined,
     revokeTransferredAccess: async () => 0,
   };
   const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();

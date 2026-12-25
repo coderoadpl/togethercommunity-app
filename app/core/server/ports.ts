@@ -2427,6 +2427,7 @@ export type OrderSettlement = Pick<Order, 'amountCents' | 'currency' | 'couponId
 };
 
 export interface PaidPeriod {
+  orderId: string;
   start: string;
   end: string;
 }
@@ -2449,16 +2450,9 @@ export interface PaymentRefundRepository {
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string, settlement: OrderSettlement): Promise<Order | null>;
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
-  recordPaidPeriod(tenantId: string, orderId: string, period: PaidPeriod, heldBackByOrderId: string | null): Promise<void>;
-  findOrderPaidForPeriod(
-    tenantId: string,
-    providerSubscriptionId: string,
-    mode: StripeMode,
-    period: { end: string; startsAfter: string | null },
-  ): Promise<string | null>;
-  findPeriodEndHeldBackBy(tenantId: string, orderId: string): Promise<string | null>;
-  reassignHeldBackPeriods(tenantId: string, fromOrderId: string, toOrderId: string | null): Promise<void>;
-  shortenPaidPeriods(tenantId: string, providerSubscriptionId: string, mode: StripeMode, ends: { from: string; to: string }): Promise<void>;
+  recordPaidPeriod(tenantId: string, providerSubscriptionId: string, mode: StripeMode, paid: PaidPeriod | null): Promise<void>;
+  findOrderWithPaidPeriod(tenantId: string, providerSubscriptionId: string, mode: StripeMode): Promise<Order | null>;
+  holdBackPeriodEnd(tenantId: string, keepingOrderId: string, periodEnd: string): Promise<void>;
   revokeTransferredAccess(
     tenantId: string,
     input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },
@@ -4090,6 +4084,7 @@ export interface SubscriptionAdoptionRepositories {
   prices: Pick<ProductPriceRepository, 'listByProduct' | 'findById' | 'create'>;
   subscriptions: Pick<MemberSubscriptionRepository, 'findByProviderSubscriptionId' | 'create' | 'update'>;
   grants: Pick<ProductGrantRepository, 'findGrant' | 'createGrant' | 'setGrantWindow'>;
+  paymentRefunds: Pick<PaymentRefundRepository, 'findOrderWithPaidPeriod' | 'recordPaidPeriod'>;
   memberEvents: Pick<MemberEventRepository, 'append'>;
   stripeWebhookOwnership: StripeWebhookOwnershipReader;
   configSources: Pick<EffectiveTenantConfigReader, 'findInheritedSecret'>;

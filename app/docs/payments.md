@@ -843,44 +843,39 @@ does not clear an independent unpaid renewal. After a non-renewing invoice is
 paid, neither recovery nor redelivery changes the paid period or the grant
 window. A failed renewal invoice that is paid later settles its failed order the
 same way and extends the period once.
-If a later period was paid in the meantime, the older invoice, failed before or
-not, records its payment and sets the subscription to `active`, even while a
-newer invoice is still failed. The stored period and the grant stay as they are
-only when all of this holds: the older invoice's own period has already ended,
-it ends before the stored one, and another order of the subscription keeps the
-stored period: it is paid or partially refunded, it is recorded through exactly
-the stored period end, its period started later than the older invoice's, and no
-other recorded period of the subscription started later than its own, even one
-that was refunded or disputed since. In every other case the period of the paid invoice
-applies, with the usual grace days on the grant. That includes an adopted
+Every paid renewal invoice records its payment, sets the subscription to
+`active`, even while a newer invoice is still failed, and applies its own period
+end, with the usual grace days on the grant. There is one exception: an older
+invoice paid late, failed before or not, does not shorten a newer paid period
+that is running. The stored period end and the grant then stay as they are. This
+needs all of the following:
+
+- the older invoice's period has already ended by the application clock;
+- the stored period end was set by a renewal invoice with a known period, and
+  nothing has changed it since;
+- the order of that invoice is paid or partially refunded, its period has
+  started and has not ended, and it started later than the older invoice's
+  period;
+- the grant expires on the stored period end or at the end of its grace days, so
+  access is active and staff did not set another date.
+
+In every other case the invoice applies its own period. That includes an adopted
 subscription whose stored period was never paid, a shorter period that is still
-running, an invoice whose period start is unknown, and orders paid before this
-rule was released, which carry no such record.
-The start is what tells an older renewal from a change of billing interval: a
-recorded end alone does not prove that an old billing interval still applies. A
-monthly period paid after a yearly one starts later than the yearly period it
-replaces, so it ends that coverage even when its payment is processed after the
-month is over, and a later refund of the month does not bring the yearly
-coverage back. When the provider moves the stored period end to an earlier date,
-the recorded ends that matched it move with it.
-A partially refunded order still covers its period. A full refund or a dispute
-ends that coverage. When the refunded order was the one that kept the stored
-period for an older invoice, another order that meets the same conditions on
-status, end and latest start takes over and the period stays: for example a paid
-month after a yearly payment that the provider shortened to the end of that
-month, or a second payment for the same period. The replaced yearly payment does
-not take over from a refunded month, even when both end on the same date. When no
-order takes over, the stored period returns to the end of the older invoice's
-period, and access is then decided as if the older invoice had set the period
-when it was paid.
-Three cases end access earlier than the last remaining payment might suggest. An
-adoption can report the end of a yearly period again after a month was paid: a
-refund or dispute of the yearly payment then ends access although the month is
-paid. A second payment for the same period does not take over when it carries no
-record, because its period start is unknown or it was processed before this rule
-was released. A paid proration, or an older invoice that is the latest order,
-keeps the subscription active but does not keep a period whose orders were all
-refunded or disputed.
+running, an invoice whose period start is unknown or whose lines are not all
+known, a revoked or lifetime grant, a date set by staff, and orders paid before
+this rule was released, which carry no record of their period.
+The older period end is kept on the order that holds it back. It is applied
+after all, and the grant ends with its grace days or at once if they are over,
+as soon as the reason to hold it back is gone: that order is fully refunded or
+disputed, the provider reports an earlier period end, or an adoption refreshes
+the period. The event itself is then handled as if the older invoice had applied
+its period when it was paid. Another order for the same period does not take
+over. When a later renewal invoice applies its own period, the older period end
+is dropped. An expiry that staff set in the meantime stays.
+Release condition: release this rule only while no server of the previous
+release processes webhooks. A server that does not know the rule can handle the
+refund of the order that holds an older period back without applying the older
+period end, and access then stays until the end of the refunded period.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

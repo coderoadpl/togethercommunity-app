@@ -13,6 +13,7 @@ import type {
   StripeWebhookOwnershipReader, SubscriptionAdoptionRepositories, SubscriptionAdoptionTransaction,
 } from '../ports.js';
 import { requireLiveMember } from './member-status.js';
+import { releaseHeldBackPeriod } from './subscription-lifecycle.js';
 
 export interface StripeSubscriptionAdoptionDeps {
   payment: Pick<PaymentProvider, 'retrieveStripeSubscription' | 'listStripeSubscriptions'>;
@@ -157,15 +158,16 @@ const reconcileAdoption = async (
     remote.status === 'active' || remote.status === 'past_due'
       ? { status: remote.status, currentPeriodEnd: remote.currentPeriodEnd, cancelAtPeriodEnd: remote.cancelAtPeriodEnd }
       : {};
+  const stored = billable.currentPeriodEnd === undefined ? existing : await releaseHeldBackPeriod(tenantId, existing, deps);
   const refreshed: MemberSubscription = {
-    ...existing, priceId: resolved.value.price.id, ...billable,
-    updatedAt: answeredAt > existing.updatedAt ? answeredAt : existing.updatedAt,
+    ...stored, priceId: resolved.value.price.id, ...billable,
+    updatedAt: answeredAt > stored.updatedAt ? answeredAt : stored.updatedAt,
   };
-  const drifted = refreshed.priceId !== existing.priceId || refreshed.status !== existing.status
-    || refreshed.currentPeriodEnd !== existing.currentPeriodEnd
-    || refreshed.cancelAtPeriodEnd !== existing.cancelAtPeriodEnd;
+  const drifted = refreshed.priceId !== stored.priceId || refreshed.status !== stored.status
+    || refreshed.currentPeriodEnd !== stored.currentPeriodEnd
+    || refreshed.cancelAtPeriodEnd !== stored.cancelAtPeriodEnd;
   if (drifted) await deps.subscriptions.update(tenantId, refreshed, deps.ids.nextId());
-  const subscription = drifted ? refreshed : existing;
+  const subscription = drifted ? refreshed : stored;
   const grant = await reconcileGrant(tenantId, subscription, now, deps);
   return ok({ subscription, price: resolved.value.price, subscriptionCreated: false,
     priceCreated: resolved.value.created, ...grant });

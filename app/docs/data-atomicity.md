@@ -647,9 +647,10 @@ Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
 `FOR NO KEY UPDATE` and build the previous version from it. A details edit takes
 the fields it was not sent, and checks the VAT, delivery, sales channel and
-personalization rules, from that row. Lesson deletion removes the lesson from
-the access list stored in that row and locks no course. An access list save
-first locks the courses its list names, ordered by id, with `FOR UPDATE`, then
+personalization rules, from that row; the workspace's default VAT exemption
+basis comes from the settings read before the lock. Lesson deletion removes the
+lesson from the access list stored in that row and locks no course. An access
+list save first locks the courses its list names, ordered by id, with `FOR UPDATE`, then
 the product, and replaces the whole list: of two saves of the list the later
 one stays.
 

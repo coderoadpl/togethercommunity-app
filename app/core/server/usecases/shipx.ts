@@ -80,6 +80,7 @@ import type {
   ShipxClient,
   ShipxClients,
   ShipxCredentials,
+  ShipxObservation,
   ShipxSettingsRepository,
   ShipxSettingsWriteScope,
   ShipxShipmentPatch,
@@ -268,7 +269,7 @@ export interface ShipxOrderDeps extends ShipxConfigDeps {
   shipx: ShipxClients;
   clock: Clock;
   tracking?: ShipmentTrackingRepository;
-  dispatchCarrier?: (tenantId: string, input: { orderId: string; carrier: 'inpost'; trackingNumber: string; trackingEventId: string }) => Promise<Result<{ order: OrderListItem }, AppError>>;
+  dispatchCarrier?: (tenantId: string, input: { orderId: string; carrier: 'inpost'; trackingNumber: string; trackingEventId: string; providerShipmentId: string }) => Promise<Result<{ order: OrderListItem }, AppError>>;
 }
 
 export interface CreateInpostShipmentDeps extends ShipxOrderDeps {
@@ -402,27 +403,27 @@ const refreshedShipment = async (
     if (shipment.trackingNumber !== null && patch.trackingNumber !== shipment.trackingNumber) return unavailable;
     if (remote.value.updatedAt !== undefined) patch.trackingObservedAt = remote.value.updatedAt;
   }
+  const normalized = mapShipmentTrackingStatus('inpost_shipx', remote.value.status);
+  const matchesReading = (row: ShipxShipmentRecord): boolean => row.shipxShipmentId === remote.value.id && row.status === remote.value.status
+    && row.trackingNumber === patch.trackingNumber && row.environment === shipment.environment && row.organizationId === shipment.organizationId;
+  const eventIdOf = (row: ShipxShipmentRecord): string =>
+    JSON.stringify(['shipx', row.organizationId, row.shipxShipmentId, row.status, row.trackingNumber, remote.value.updatedAt ?? null]);
+  const observe: ShipxObservation = (row) => matchesReading(row) ? {
+    tenantId, orderId: order.id, environment: row.environment, provider: 'inpost_shipx', providerShipmentId: row.shipxShipmentId,
+    providerEventId: eventIdOf(row), source: actorUserId === 'shipment-tracking' ? 'poll' : 'manual_refresh', trackingNumber: row.trackingNumber,
+    rawStatus: row.status, status: normalized, occurredAt: remote.value.updatedAt ?? row.updatedAt, receivedAt: now,
+    details: { status: row.status, trackingNumber: row.trackingNumber },
+  } : null;
   const refreshed = shipment.boughtAt !== null || shipxShipmentBought(shipment)
-    ? await deps.shipxShipments.refreshTracked(tenantId, order.id, leaseExpiredBefore(now), shipment, patch, actorUserId)
-    : await deps.shipxShipments.refreshUnclaimed(tenantId, order.id, leaseExpiredBefore(now), shipment, patch, actorUserId);
+    ? await deps.shipxShipments.refreshTracked(tenantId, order.id, leaseExpiredBefore(now), shipment, patch, actorUserId, observe)
+    : await deps.shipxShipments.refreshUnclaimed(tenantId, order.id, leaseExpiredBefore(now), shipment, patch, actorUserId, observe);
   if (refreshed === null) return unavailable;
-  if (refreshed.shipxShipmentId !== remote.value.id || refreshed.status !== remote.value.status
-    || refreshed.trackingNumber !== patch.trackingNumber || refreshed.environment !== shipment.environment
-    || refreshed.organizationId !== shipment.organizationId) return { ...unavailable, shipment: refreshed };
-  const normalized = mapShipmentTrackingStatus('inpost_shipx', refreshed.status);
-  const occurredAt = remote.value.updatedAt ?? refreshed.updatedAt;
-  const providerEventId = JSON.stringify(['shipx', refreshed.organizationId, refreshed.shipxShipmentId, refreshed.status, refreshed.trackingNumber, remote.value.updatedAt ?? null]);
-  if (deps.tracking !== undefined) {
-    await deps.tracking.record({
-      tenantId, orderId: order.id, environment: refreshed.environment, provider: 'inpost_shipx', providerShipmentId: refreshed.shipxShipmentId,
-      providerEventId, source: actorUserId === 'shipment-tracking' ? 'poll' : 'manual_refresh', trackingNumber: refreshed.trackingNumber,
-      rawStatus: refreshed.status, status: normalized, occurredAt, receivedAt: now,
-      details: { status: refreshed.status, trackingNumber: refreshed.trackingNumber },
-    });
-  }
+  if (!matchesReading(refreshed)) return { ...unavailable, shipment: refreshed };
   let retry = false;
   if (order.fulfilmentStatus === 'to_pack' && deps.dispatchCarrier !== undefined && shipmentTrackingConfirmsDispatch(normalized) && refreshed.trackingNumber !== null) {
-    const dispatched = await deps.dispatchCarrier(tenantId, { orderId: order.id, carrier: 'inpost', trackingNumber: refreshed.trackingNumber, trackingEventId: providerEventId });
+    const dispatched = await deps.dispatchCarrier(tenantId, {
+      orderId: order.id, carrier: 'inpost', trackingNumber: refreshed.trackingNumber, trackingEventId: eventIdOf(refreshed), providerShipmentId: remote.value.id,
+    });
     retry = !dispatched.ok && dispatched.error.code !== 'fulfilment_conflict' && dispatched.error.code !== 'validation';
   }
   return { shipment: refreshed, observedAt: remote.value.updatedAt ?? null, retry };

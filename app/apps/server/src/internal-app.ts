@@ -3346,7 +3346,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return response;
   };
 
-  const previewOrderId = z.string().min(1).max(255).refine((id) => !id.includes('\u0000'));
+  const previewOrderId = z.string().min(1).max(255);
   const previewOrderNotFound = () => privateInvoicePreviewResponse(respond(err(notFound('Order was not found'))));
 
   app.get(API_PATHS.invoicePreview, async (c) => {

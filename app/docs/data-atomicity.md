@@ -650,9 +650,9 @@ the fields it was not sent, and checks the VAT, delivery, sales channel and
 personalization rules, from that row; the workspace's default VAT exemption
 basis comes from the settings read before the lock. Lesson deletion removes the
 lesson from the access list stored in that row and locks no course. An access
-list save first locks the courses its list names, ordered by id, with `FOR UPDATE`, then
-the product, and replaces the whole list: of two saves of the list the later
-one stays.
+list save first locks the courses its list names, ordered by id, with
+`FOR UPDATE`, then the product, and replaces the whole list: of two saves of the
+list the later one stays.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

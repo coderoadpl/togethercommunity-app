@@ -2013,6 +2013,7 @@ const trackingHarness = (status: string, order = baseOrder) => {
   const tracking: ShipmentTrackingRepository = {
     record: vi.fn(async () => true),
     list: async () => readings.map((reading) => shipmentTrackingEventSchema.parse({ ...reading, id: reading.providerEventId, shipped: false, emailQueued: false })),
+    listInStoredOrder: async () => readings,
     listDueShipx: async () => [],
     scheduleShipx: vi.fn(), settleShipx: vi.fn(), findShipxWebhook: async () => null,
     findShipxShipment: async () => null, readShipxWebhook: async () => null, rotateShipxWebhook: async () => false,
@@ -2074,6 +2075,7 @@ describe('ShipX carrier dispatch', () => {
     ['nothing before it', []],
     ['only readings from before dispatch', [['confirmed'], ['undelivered']]],
     ['an earlier delivered reading', [['delivered']]],
+    ['movement stored only after the first delivered reading', [['delivered'], ['collected_from_sender', { occurredAt: '2026-11-08T09:00:00.000Z' }]]],
     ['movement named only by a notification', [['collected_from_sender', { source: 'webhook' }]]],
     ['movement of another shipment of the order', [['collected_from_sender', { providerShipmentId: '1000' }]]],
     ['movement of the same shipment id under the other provider', [['collected_from_sender', { provider: 'furgonetka' }]]],
@@ -2086,6 +2088,14 @@ describe('ShipX carrier dispatch', () => {
     }));
     expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
     expect(h.tracking.settleShipx).toHaveBeenCalledWith('workspace', 'order-1', null, NOW, NOW);
+  });
+
+  it('ships without an e-mail when the order has no stored reading', async () => {
+    const h = trackingHarness('collected_from_sender');
+    expect(await h.dispatchCarrier('workspace', { orderId: 'order-1', carrier: 'inpost', trackingNumber: TRACKING, trackingEventId: 'unstored', providerShipmentId: '1001' }))
+      .toMatchObject({ ok: true });
+    expect(h.ship).toHaveBeenCalledExactlyOnceWith('workspace', expect.objectContaining({ email: null }));
+    expect(h.deps.ship.dispatchEmail).not.toHaveBeenCalled();
   });
 
   it.each(['collected_from_sender', 'delivered'])('leaves a refunded order to staff on %s', async (status) => {

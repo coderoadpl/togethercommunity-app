@@ -341,7 +341,7 @@ describe('automatic carrier dispatch', () => {
       const h = await scenario(orderId, 'paid');
       const shipxShipments = createShipxShipmentRepository(database.db);
       const secret = (ciphertext: string) => ({ ciphertext, iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now });
-      const poll = (rawStatus: string, at: string, change: { shipxShipments?: typeof shipxShipments; tracking?: typeof h.tracking; beforeAnswer?: () => Promise<unknown> } = {}) => {
+      const poll = (rawStatus: string, at: string, change: { shipxShipments?: typeof shipxShipments; tracking?: typeof h.tracking; beforeAnswer?: () => Promise<unknown>; afterHistoryRead?: () => Promise<unknown> } = {}) => {
         const { client } = createScriptedShipxClient({ polls: [(id) => ok(remoteShipment(id, { status: rawStatus, trackingNumber, updatedAt: at }))] });
         const tracking = change.tracking ?? h.tracking;
         const deps: ShipxTrackingRefreshDeps = {
@@ -359,7 +359,13 @@ describe('automatic carrier dispatch', () => {
           } }, fake: client },
           clock: { nowIso: () => at },
           tracking,
-          dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, { ...h.deps, tracking }),
+          dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, { ...h.deps, tracking, orderDetails: {
+            ...h.deps.orderDetails,
+            findById: async (...lookup) => {
+              await change.afterHistoryRead?.();
+              return h.deps.orderDetails.findById(...lookup);
+            },
+          } }),
         };
         return refreshQueuedShipxShipment({ tenantId: 'workspace', orderId, environment: 'production', shipmentId: orderId, trackingRefreshDueAt: at }, deps);
       };
@@ -381,8 +387,8 @@ describe('automatic carrier dispatch', () => {
         return projected;
       } } });
       await Promise.race([movingProjected.opened, moving]);
-      const delivered = h.poll('delivered', deliveredAt, { tracking: { ...h.tracking, list: async (...input) => {
-        const readings = await h.tracking.list(...input);
+      const delivered = h.poll('delivered', deliveredAt, { tracking: { ...h.tracking, listInStoredOrder: async (...input) => {
+        const readings = await h.tracking.listInStoredOrder(...input);
         historyRead.open();
         await releaseDelivered.opened;
         return readings;
@@ -406,6 +412,34 @@ describe('automatic carrier dispatch', () => {
         { rawStatus: 'collected_from_sender', shipped: false, emailQueued: false },
         { rawStatus: 'delivered', shipped: true, emailQueued: true },
       ]);
+    });
+
+    it.each(['earliest', 'latest'] as const)('ships a parcel first seen delivered without an e-mail when the %s of three overlapping polls dispatches first', async (first) => {
+      const orderId = `overlapping-${first}`;
+      const h = await pollScenario(orderId);
+      const heldPoll = async (rawStatus: string, at: string) => {
+        const historyRead = gate();
+        const release = gate();
+        const finished = h.poll(rawStatus, at, { afterHistoryRead: async () => {
+          historyRead.open();
+          await release.opened;
+        } });
+        await Promise.race([historyRead.opened, finished]);
+        return async () => {
+          release.open();
+          return finished;
+        };
+      };
+      const earliest = await heldPoll('delivered', movingAt);
+      const moving = await heldPoll('collected_from_sender', deliveredAt);
+      const latest = await heldPoll('delivered', '2026-11-05T09:45:00.000Z');
+      expect(await h.history()).toHaveLength(3);
+      expect(await h.stored()).toMatchObject({ fulfilmentStatus: 'to_pack' });
+      for (const finish of first === 'earliest' ? [earliest, moving, latest] : [latest, moving, earliest]) await finish();
+      expect(await h.stored()).toMatchObject({ fulfilmentStatus: 'shipped' });
+      expect(await eventsFor(orderId)).toMatchObject([{ payload: { emailQueued: false } }]);
+      expect(await h.queued()).toEqual([]);
+      expect(h.dispatchEmail).not.toHaveBeenCalled();
     });
 
     it('stores no observation for a poll whose projection is refused', async () => {

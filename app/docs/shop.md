@@ -796,11 +796,15 @@ e-mail by the payment status and by what the carrier reported so far:
 | `paid`, `partially_refunded` | shipped, one e-mail | shipped, no e-mail |
 | `refunded` | unchanged, no e-mail | unchanged, no e-mail |
 
-- *Seen moving* means that the order's tracking history holds a `poll` or
-  `manual_refresh` observation of the same carrier shipment with the status
-  `dispatched`, `in_transit` or `out_for_delivery`. A webhook notification
-  alone does not count. Without such an observation the parcel is *first seen
-  `delivered`*, and telling the buyer that it was shipped would come too late.
+- The first `poll` or `manual_refresh` observation of the same carrier shipment
+  that was stored with the status `dispatched`, `in_transit`,
+  `out_for_delivery` or `delivered` decides. The parcel is *first seen
+  `delivered`* when that observation is `delivered`, because telling the buyer
+  that it was shipped would come too late, and *seen moving* otherwise. The
+  order of storage counts, not the carrier's time, so a moving observation
+  stored later changes nothing. A webhook notification does not count, and a
+  replacement label starts its own history. Without any such observation no
+  e-mail is sent.
 - A partial refund is an amount without order lines. It changes no packing, so
   the goods still ship and the e-mail is due.
 - A fully refunded order waits for staff, who can still use **Mark as
@@ -1070,7 +1074,7 @@ polled every 15 minutes until delivered, returned or canceled. Transient
 failures are retried after five minutes. The first refresh after rollout can
 mark an older `to_pack` order as shipped if ShipX already reports dispatch or
 delivery. It queues the one shipment e-mail only for a parcel
-[seen moving](#automatic-dispatch), now or in an earlier reading, and leaves a
+[seen moving](#automatic-dispatch) before it was seen `delivered`, and leaves a
 refunded order unchanged. Test-mode orders use the sandbox
 and never queue a shipment e-mail. Orders already marked shipped do not
 generate another e-mail.
@@ -1661,7 +1665,11 @@ The webhook records sanitized status metadata for a matched package and
 schedules a refresh. Notifications alone never authorize dispatch. Without a usable package
 ID, it schedules a bounded batch of recent active packages for that workspace,
 slot and company. The scheduled job reads current status from authenticated
-Furgonetka REST and ignores stale observations. **Refresh tracking** in
+Furgonetka REST and ignores stale observations: one older than the current
+status is kept in the tracking history, but it changes no status, dispatches no
+order and cannot add an e-mail for a parcel first seen `delivered`. Stored
+before any `delivered` observation, it still counts as
+[seen moving](#automatic-dispatch). **Refresh tracking** in
 Studio reads the same endpoint on demand. When REST confirms physical
 dispatch, Together marks an eligible `to_pack` order as shipped and queues
 the shipment email at most once, under the

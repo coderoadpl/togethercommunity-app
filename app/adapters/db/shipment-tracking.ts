@@ -1,6 +1,6 @@
 import { and, asc, eq, isNotNull, lte, sql } from 'drizzle-orm';
 
-import { shipmentTrackingEventSchema, shipxEnvironmentSchema, type ShipmentTrackingEvent } from '#core/domain/index.js';
+import { shipmentTrackingEventSchema, shipmentTrackingReadingSchema, shipxEnvironmentSchema, type ShipmentTrackingEvent } from '#core/domain/index.js';
 import type { ShipmentTrackingEventInput, ShipmentTrackingRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
@@ -48,7 +48,11 @@ export const recordShipmentTrackingEvent = async (db: Db, event: ShipmentTrackin
 };
 
 export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingRepository => ({
-  record: (event) => recordShipmentTrackingEvent(db, event),
+  record: (event) => db.transaction(async (tx) => {
+    await tx.select({ id: orderShipments.id }).from(orderShipments)
+      .where(and(eq(orderShipments.tenantId, event.tenantId), eq(orderShipments.orderId, event.orderId))).for('update');
+    return recordShipmentTrackingEvent(tx, event);
+  }),
   list: async (tenantId, orderId) => {
     const rows = await db.select().from(orderShipmentTrackingEvents)
       .where(and(eq(orderShipmentTrackingEvents.tenantId, tenantId), eq(orderShipmentTrackingEvents.orderId, orderId)))
@@ -57,6 +61,17 @@ export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingReposi
       eq(orderFulfilmentEvents.tenantId, tenantId), eq(orderFulfilmentEvents.orderId, orderId),
     ));
     return rows.map((row) => toEvent(row, dispatch));
+  },
+  listInStoredOrder: async (tenantId, orderId) => {
+    const rows = await db.select({
+      provider: orderShipmentTrackingEvents.provider,
+      providerShipmentId: orderShipmentTrackingEvents.providerShipmentId,
+      status: orderShipmentTrackingEvents.status,
+      source: sql<unknown>`${orderShipmentTrackingEvents.details}->>'source'`,
+    }).from(orderShipmentTrackingEvents)
+      .where(and(eq(orderShipmentTrackingEvents.tenantId, tenantId), eq(orderShipmentTrackingEvents.orderId, orderId)))
+      .orderBy(asc(orderShipmentTrackingEvents.sequence));
+    return rows.map((row) => shipmentTrackingReadingSchema.parse(row));
   },
   listDueShipx: async (now, limit) => {
     const rows = await db.select({

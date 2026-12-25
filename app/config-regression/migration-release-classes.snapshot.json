@@ -205,5 +205,6 @@
   "0203_product_variant_position.sql": "unknown-needs-review",
   "0204_push_devices.sql": "alone",
   "0205_account_email_change_requests.sql": "alone",
-  "0206_surface_assignments.sql": "unknown-needs-review"
+  "0206_surface_assignments.sql": "unknown-needs-review",
+  "0207_checkout_inline_attempts.sql": "unknown-needs-review"
 }

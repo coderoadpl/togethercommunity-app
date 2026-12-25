@@ -49,7 +49,7 @@ describe('getCheckoutSessionStatus', () => {
   it.each(['paid', 'partially_refunded', 'refunded'] as const)('reports %s orders as paid without exposing order data', async (status) => {
     const deps = harness([{ ...order, status }]);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({
-      ok: true, value: { status: 'paid' },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' },
     });
     expect(deps.paymentRefunds.findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(
       'tenant-1', { checkoutSession: 'cs_live_paid123' }, 'live',
@@ -84,7 +84,7 @@ describe('getCheckoutSessionStatus', () => {
     const sessionId = 'cs_test_paid123';
     const deps = harness([{ ...order, mode: 'test', providerObjectIds: { checkoutSession: sessionId } }]);
     expect(await getCheckoutSessionStatus('tenant-1', sessionId, deps)).toEqual({
-      ok: true, value: { status: 'paid' },
+      ok: true, value: { status: 'paid', mode: 'test', purchaseKind: 'one_time' },
     });
     expect(deps.paymentRefunds.findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(
       'tenant-1', { checkoutSession: sessionId }, 'test',
@@ -114,7 +114,7 @@ describe('checkout session client reference', () => {
     ['with analytics', analyticsSettings],
   ])('returns the client reference of its own paid session %s', async (_case, settings) => {
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', harness([referenced], settings))).toMatchObject({
-      ok: true, value: { status: 'paid', clientReference: 'shop-cart-8812' },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', clientReference: 'shop-cart-8812' },
     });
   });
 
@@ -141,7 +141,7 @@ describe('checkout session purchase analytics', () => {
         netCents: 3099, vatRate: null, vatCents: 0, vatExemptionBasis: null, issuedCount: null },
     ] }], settings);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({
-      ok: true, value: { status: 'paid', analytics: {
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: {
         fbclid: null, attributionAt: null, transactionId: 'order-1', value: 129.99, currency: 'PLN', offerSlug: null, items: [
           { itemId: 'product-1', itemName: 'First product', price: 99 },
           { itemId: 'product-2', itemName: 'Second product', price: 30.99 },
@@ -158,7 +158,7 @@ describe('checkout session purchase analytics', () => {
         netCents: 12857, vatRate: 5, vatCents: 643, vatExemptionBasis: null, issuedCount: 0 },
     ] }], analyticsSettings);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toMatchObject({
-      ok: true, value: { status: 'paid', analytics: { value: 135, items: [{ itemId: 'product-1', itemName: 'Printed accessory', price: 45, quantity: 3 }] } },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: { value: 135, items: [{ itemId: 'product-1', itemName: 'Printed accessory', price: 45, quantity: 3 }] } },
     });
   });
 
@@ -170,7 +170,7 @@ describe('checkout session purchase analytics', () => {
         netCents: 1219, vatRate: 23, vatCents: 280, vatExemptionBasis: null, issuedCount: null },
     ] }], analyticsSettings);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toMatchObject({
-      ok: true, value: { status: 'paid', analytics: { value: 63.99, items: [{ itemId: 'product-1', itemName: 'Printed accessory', price: 49 }] } },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: { value: 63.99, items: [{ itemId: 'product-1', itemName: 'Printed accessory', price: 49 }] } },
     });
   });
 
@@ -190,7 +190,7 @@ describe('checkout session purchase analytics', () => {
       createdAt: order.createdAt, updatedAt: order.createdAt,
     }));
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toMatchObject({
-      ok: true, value: { status: 'paid', analytics: { offerSlug: null } },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: { offerSlug: null } },
     });
     expect(deps.salesLinks.findById).toHaveBeenCalledExactlyOnceWith('tenant-1', 'link-1');
   });
@@ -212,7 +212,7 @@ describe('checkout session purchase analytics', () => {
     };
     const deps = harness([order], analyticsSettings, product);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({
-      ok: true, value: { status: 'paid', analytics: { fbclid: null, attributionAt: null, transactionId: 'order-1', value: 10, currency: 'PLN', offerSlug: null,
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: { fbclid: null, attributionAt: null, transactionId: 'order-1', value: 10, currency: 'PLN', offerSlug: null,
         items: [{ itemId: 'product-1', itemName: 'Historical product', price: 10 }],
       } },
     });
@@ -242,7 +242,7 @@ it('includes the saved click id and capture time only in configured paid analyti
     ok: true, value: { analytics: { fbclid: attribution.fbclid, attributionAt: attribution.capturedAt } },
   });
   expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', harness([{ ...order, attribution }]))).toEqual({
-    ok: true, value: { status: 'paid' },
+    ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' },
   });
 });
 
@@ -283,7 +283,7 @@ it('preserves shipping analytics and locale-resolved CAPI status for a tenant wi
   const { metaCapi } = capiDeps(deps);
   for (const locale of ['en', 'pl'] as const) {
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', { ...deps, metaCapi }, locale)).toMatchObject({
-      ok: true, value: { status: 'paid', analytics: { value: 12, items: [{ itemId: 'product-1', itemName: 'Book', price: 10 }] },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: { value: 12, items: [{ itemId: 'product-1', itemName: 'Book', price: 10 }] },
         metaCapi: { ...metaCapiCopy(settings, locale), enabled: true, locale, textVersion: JSON.stringify(metaCapiCopy(settings, locale)) } },
     });
   }
@@ -294,7 +294,7 @@ it('returns the CAPI state without asking for consent when the workspace has no 
   const deps = harness([capiPurchase], settings);
   const { metaCapi } = capiDeps(deps, false);
   const result = await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', { ...deps, metaCapi }, 'en');
-  expect(result).toMatchObject({ ok: true, value: { status: 'paid', analytics: { value: 12 },
+  expect(result).toMatchObject({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: { value: 12 },
     metaCapi: { ...metaCapiCopy(settings, 'en'), consent: 'undecided', withdrawnAt: null, enabled: false } } });
   expect(JSON.stringify(result)).not.toContain('secret-token');
 });
@@ -351,7 +351,7 @@ describe('checkout session shop return address', () => {
   it('returns the stored return address and checkout reference of its own paid session', async () => {
     const deps = withSnapshots(shopSettings);
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({
-      ok: true, value: { status: 'paid', returnUrl: 'https://shop.example.test/thanks?lang=pl', checkoutRef: 'checkout-1' },
+      ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time', returnUrl: 'https://shop.example.test/thanks?lang=pl', checkoutRef: 'checkout-1' },
     });
     expect(deps.checkoutSnapshots.findByProviderSession).toHaveBeenCalledExactlyOnceWith('tenant-1', 'cs_live_paid123');
   });
@@ -359,22 +359,22 @@ describe('checkout session shop return address', () => {
   it('does not return the address of another session', async () => {
     const other: Order = { ...order, providerObjectIds: { checkoutSession: 'cs_live_other123' } };
     const deps = withSnapshots(shopSettings, [snapshot], [order, other]);
-    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_other123', deps)).toEqual({ ok: true, value: { status: 'paid' } });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_other123', deps)).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
   });
 
   it('does not return the address when the lookup answers with a row of another session or workspace', async () => {
     for (const row of [{ ...snapshot, providerSessionId: 'cs_live_other123' }, { ...snapshot, tenantId: 'tenant-2' }]) {
       const deps = withSnapshots(shopSettings);
       deps.checkoutSnapshots.findByProviderSession.mockResolvedValue(row);
-      expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({ ok: true, value: { status: 'paid' } });
+      expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     }
   });
 
   it('does not return the address once its origin is no longer allowed', async () => {
     const moved = tenantSettingsSchema.parse({ ...shopSettings, checkoutReturnOrigins: ['https://store.example.test'] });
-    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSnapshots(moved))).toEqual({ ok: true, value: { status: 'paid' } });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', withSnapshots(moved))).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     const deps = withSnapshots(null);
-    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({ ok: true, value: { status: 'paid' } });
+    expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({ ok: true, value: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
     expect(deps.checkoutSnapshots.findByProviderSession).not.toHaveBeenCalled();
   });
 
@@ -383,4 +383,18 @@ describe('checkout session shop return address', () => {
     expect(await getCheckoutSessionStatus('tenant-1', 'cs_live_paid123', deps)).toEqual({ ok: true, value: { status: 'pending' } });
     expect(deps.checkoutSnapshots.findByProviderSession).not.toHaveBeenCalled();
   });
+});
+
+it('checks free returns against a completed zero-value order in this workspace', async () => {
+  const free = { ...order, amountCents: 0, provider: 'simulated' as const, providerObjectIds: { checkoutSession: 'free_123' } };
+  expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([free]))).toEqual(ok({ status: 'paid', mode: 'live', purchaseKind: 'one_time' }));
+  for (const row of [{ ...free, tenantId: 'other' }, { ...free, amountCents: 100 }, { ...free, provider: 'stripe' as const }]) {
+    expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([row]))).toEqual(ok({ status: 'pending' }));
+  }
+});
+
+it('returns no purchase analytics for a free order even when the workspace tracks purchases', async () => {
+  const free = { ...order, amountCents: 0, provider: 'simulated' as const, providerObjectIds: { checkoutSession: 'free_123' } };
+  const tracked = { ...analyticsSettings, analyticsMetaPixelId: '12345678' };
+  expect(await getCheckoutSessionStatus('tenant-1', 'free_123', harness([free], tracked))).toEqual(ok({ status: 'paid', mode: 'live', purchaseKind: 'one_time' }));
 });

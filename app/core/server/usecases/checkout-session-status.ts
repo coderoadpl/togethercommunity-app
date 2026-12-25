@@ -1,4 +1,4 @@
-import { checkoutSessionStatusInputSchema, err, ok, resolveCheckoutReturnUrl, orderLineQuantity, productLines, validation, type AppError, type Result, type CheckoutPurchaseAnalytics, type Language, type OrderLine, type TenantSettings } from '#core/domain/index.js';
+import { checkoutSessionStatusInputSchema, err, ok, resolveCheckoutReturnUrl, orderLineQuantity, productLines, validation, type AppError, type Result, type CheckoutPurchaseAnalytics, type StripeMode, type Language, type OrderLine, type TenantSettings } from '#core/domain/index.js';
 
 import type { PaymentRefundRepository, TenantRepository, ProductRepository, SalesLinkRepository } from '../ports.js';
 import type { CheckoutSnapshotRepository } from '../checkout-snapshot-ports.js';
@@ -12,6 +12,8 @@ const analyticsItem = (line: OrderLine): CheckoutPurchaseAnalytics['items'][numb
 };
 
 type ShopReturn = { returnUrl: string; checkoutRef: string };
+
+type CheckoutPurchaseKind = 'one_time' | 'subscription';
 
 const shopReturn = async (
   tenantId: string,
@@ -39,7 +41,17 @@ export const getCheckoutSessionStatus = async (
     metaCapi?: MetaCapiDeps;
   },
   locale?: Language,
-): Promise<Result<{ status: 'pending' | 'paid' | 'cancelled'; charged?: boolean; clientReference?: string; returnUrl?: string; checkoutRef?: string; analytics?: CheckoutPurchaseAnalytics; metaCapi?: MetaCapiConfig }, AppError>> => {
+): Promise<Result<{
+  status: 'pending' | 'paid' | 'cancelled';
+  mode?: StripeMode;
+  purchaseKind?: CheckoutPurchaseKind;
+  charged?: boolean;
+  clientReference?: string;
+  returnUrl?: string;
+  checkoutRef?: string;
+  analytics?: CheckoutPurchaseAnalytics;
+  metaCapi?: MetaCapiConfig;
+}, AppError>> => {
   const parsed = checkoutSessionStatusInputSchema.safeParse({ session_id: sessionId });
   if (!parsed.success) return err(validation('Invalid checkout session id'));
   const mode = parsed.data.session_id.startsWith('cs_test_') ? 'test' : 'live';
@@ -51,6 +63,8 @@ export const getCheckoutSessionStatus = async (
     ['paid', 'partially_refunded', 'refunded'].includes(order.status);
   if (!paid || order === null) return ok({ status: 'pending' });
   if (order.cancelReason != null) return ok({ status: 'cancelled', charged: order.amountCents > 0 });
+  const confirmed = { mode: order.mode, purchaseKind: order.kind === 'recurring' ? 'subscription' as const : 'one_time' as const };
+  if (sessionId.startsWith('free_')) return ok(order.amountCents === 0 && order.provider === 'simulated' ? { status: 'paid', ...confirmed } : { status: 'pending' });
   const settings = await deps.tenants.findSettings(tenantId);
   const metaCapiEnabled = settings?.analyticsMetaCapiEnabled === true && !!settings.analyticsMetaPixelId;
   const metaCapi = deps.metaCapi && metaCapiEnabled ? await getMetaCapiConfig(tenantId, sessionId, deps.metaCapi, locale) : undefined;
@@ -59,12 +73,13 @@ export const getCheckoutSessionStatus = async (
     ...(order.clientReference == null ? {} : { clientReference: order.clientReference }),
     ...await shopReturn(tenantId, parsed.data.session_id, settings, deps.checkoutSnapshots),
   };
-  if (!settings?.analyticsTagId && !settings?.analyticsMetaPixelId) return ok({ status: 'paid', ...reference, ...capi });
+  if (!settings?.analyticsTagId && !settings?.analyticsMetaPixelId) return ok({ status: 'paid', ...confirmed, ...reference, ...capi });
   const lines = productLines(order.lines ?? []);
   const product = lines.length === 0 ? await deps.products.findById(tenantId, order.productId) : null;
   const salesLink = order.salesLinkId == null ? null : await deps.salesLinks?.findById(tenantId, order.salesLinkId);
   return ok({
     status: 'paid',
+    ...confirmed,
     ...reference,
     ...capi,
     analytics: {

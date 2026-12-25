@@ -1843,10 +1843,11 @@ unavailable` with `retry-after: 5`, on the keyed write, withdraw and group
 routes and on the owner approve and reject routes alike. Nothing is stored or
 applied, and a proposal being decided stays `pending`. A deadlock that the
 database detects inside the transaction is answered the same way, busy, like a
-lock wait that ran out. So is a row that another transaction holds when a group
-locks its products in advance without waiting: any of their product and stock
-rows for a group with a sales-link item, and only the exclusive lock on the
-products for a group with file changes or draft deletions of several products.
+lock wait that ran out. So is a conflicting lock of another transaction when a
+group locks its products in advance without waiting: a lock on any of their
+product and stock rows for a group with a sales-link item, and only one that
+conflicts with the exclusive lock on the products for a group with file changes
+or draft deletions of several products.
 Without a sales-link item the group waits for the stock rows within the bounds
 above ([Approval as one unit](#approval-as-one-unit)).
 
@@ -2240,12 +2241,14 @@ lock of step 2 does not wait in steps 3 to 5, because a payment can hold a stock
 row or a key-share lock on a product while it waits for that lock, and a file
 write holds a product while it waits for its stock row. A group that needs
 several products in step 5 does not wait there even without a sales-link item,
-because a payment can hold those products in another order. In both cases, when
-another transaction holds one of the rows at that moment, the approval or the
-submission answers busy at once, with nothing applied or stored. Any other wait
-in these steps, such as the wait for the stock rows of several draft deletions
-without a sales-link item, is bounded: at most 5 seconds in an approval and
-2 seconds in a dry run ([Lock waits](#lock-waits)).
+because a payment can hold those products in another order. The approval or the
+submission answers busy at once, with nothing applied or stored, when another
+transaction holds a conflicting lock on one of the rows of steps 3 to 5 in the
+first case, and on one of the products of step 5 in the second. Any other wait
+in these steps, such as the wait for the stock rows of several file changes or
+draft deletions without a sales-link item, is bounded: at most 5 seconds in an
+approval and 2 seconds in a dry run ([Lock waits](#lock-waits)). When it ends in
+time, the group goes on.
 
 A payment that arrives while a group holds the settings row, the lock of the
 sales links, a stock row or an exclusively locked product waits until the group

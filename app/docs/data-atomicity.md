@@ -1619,7 +1619,8 @@ id order, and then, exclusively, the products of file changes and draft
 deletions. A payment can hold the shared settings row, stock rows and key-share
 locks on the products it newly grants when it takes the advisory lock, so a
 group that holds that lock never waits for a product or stock row in that step;
-it answers busy instead. The remaining windows are listed in the same section.
+when another transaction holds a conflicting lock on one of them, it answers busy
+instead. The remaining windows are listed in the same section.
 The operator script `scripts/import.ts` locks the products it updates in one
 id-ordered statement.
 Deletion marks the projection deleted and preserves its events.

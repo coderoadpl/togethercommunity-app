@@ -234,8 +234,8 @@ describe('durable marketing outbox', () => {
     await db.insert(tenantConfigSources).values({ tenantId: 'delivery-a', configGroup: 'email_transport', source: 'organization', updatedAt: DELIVERY_NOW, updatedByUserId: 'owner' });
     const audit = { kind: 'config_source.changed' as const, actorUserId: 'owner', actorEmail: 'owner@example.test', at: RETRY_AT };
     return {
-      db, deps, consent: current.consent,
-      retry: () => deps.marketingOutbox.retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: RETRY_AT, quarantineBefore: '2026-09-09T11:00:00.000Z', expectedCount: 1, subscriptionConfirmed: true }),
+      db, deps, consent: current.consent, url: current.url,
+      retry: (session = db) => createMarketingOutboxRepository(session).retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: RETRY_AT, quarantineBefore: '2026-09-09T11:00:00.000Z', expectedCount: 1, subscriptionConfirmed: true }),
       switchToWorkspace: () => createWorkspaceEmailSourceRepository(db).change('delivery-a', {
         organizationId: 'organization-a', source: 'workspace', expectedSource: 'organization', actor: { side: 'workspace', userId: 'owner' },
         expectedOrganizationSecrets: {}, expectedSender: null,
@@ -303,6 +303,20 @@ describe('durable marketing outbox', () => {
 
     expect(await Promise.all(operations)).toEqual([{ status: 'changed' }, err('sns_subscription_unconfirmed')]);
     expect(await h.state()).toEqual({ campaign: 'finished', message: 'failed', source: 'workspace' });
+  }, 60000);
+
+  it('refuses an operator retry whose feedback confirmation was cleared during the wait when the session default is repeatable read', async () => {
+    const h = await closedCampaign();
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault: 'repeatable read',
+      hold: async (tx) => {
+        await lockEmailEventErasure(tx, 'delivery-a');
+        await tx.update(tenantSesSettings).set({ snsSubscriptionConfirmedAt: null }).where(eq(tenantSesSettings.tenantId, 'delivery-a'));
+      },
+      take: h.retry,
+    })).toEqual(err('sns_subscription_unconfirmed'));
+    expect(await h.state()).toMatchObject({ campaign: 'finished', message: 'failed' });
   }, 60000);
 
   it('refuses an e-mail source switch that waited for an operator retry', async () => {
@@ -382,6 +396,23 @@ describe('durable marketing outbox', () => {
     expect(await marked.operation).toMatchObject({ ok: false, error: { code: 'conflict', details: { gate: 'count_mismatch' } } });
     expect(await messageStatuses(h.db)).toEqual(['uncertain', 'uncertain']);
     expect(await failedCount()).toBe(0);
+  }, 60000);
+
+  it('recovers only the lease still expired after a wait when the session default is repeatable read', async () => {
+    const h = await abandonedCampaign();
+    await h.db.update(marketingOutbox).set({ status: 'dispatching', lockedUntil: DELIVERY_NOW });
+    const [leaving] = await h.db.select({ id: marketingOutbox.id }).from(marketingOutbox).limit(1);
+    if (leaving === undefined) throw new Error('Message is missing');
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault: 'repeatable read',
+      hold: async (tx) => {
+        await tx.execute(sql`LOCK TABLE ${marketingOutbox} IN EXCLUSIVE MODE`);
+        await tx.update(marketingOutbox).set({ status: 'sent' }).where(eq(marketingOutbox.id, leaving.id));
+      },
+      take: (session) => createMarketingOutboxRepository(session).recoverExpired('delivery-a', LEASE_EXPIRED_AT),
+    })).toBe(1);
+    expect(await messageStatuses(h.db)).toEqual(['sent', 'uncertain']);
   }, 60000);
 
   it('confirms the full open count above the batch limit, closes the oldest 10,000 and reports the rest', async () => {

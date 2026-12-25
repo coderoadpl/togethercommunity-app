@@ -360,7 +360,7 @@ export const createKeyDownloadFileRepository = (db: Db, options: ChangeProposalB
       await boundStatementTime(tx, ms);
       await boundLockWait(tx, { lockWaitMs: ms });
       return run(tx);
-    }), outOfTime);
+    }, { isolationLevel: 'read committed' }), outOfTime);
   };
   return {
     reserve: (tenantId, record, now) => {
@@ -537,7 +537,7 @@ export const createKeyDownloadFileRepository = (db: Db, options: ChangeProposalB
       const [owed] = await oweKeyFileDeletions(tx, tenantId, [{ storageKey: row.objectKey, sizeBytes: row.sizeBytes }], now);
       await tx.delete(stagedFiles).where(stagedOf(tenantId, id));
       return owed ?? null;
-    }),
+    }, { isolationLevel: 'read committed' }),
     finishDeletion: (tenantId, objectKey, now, remove, wait) => locked(async (tx): Promise<KeyDownloadObjectRemoval> => {
       const [row] = await tx.select().from(deletions).where(deletionOf(tenantId, objectKey)).for('update');
       if (row === undefined) return 'gone';

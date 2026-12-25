@@ -61,7 +61,7 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
           started.then((result) => { throw new Error(`Finished without waiting: ${JSON.stringify(result)}`); }),
         ]);
         return { waiting: started };
-      });
+      }, { isolationLevel: 'read committed' });
       return await waiting;
     } finally {
       await observer.end();

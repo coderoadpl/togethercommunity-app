@@ -156,6 +156,23 @@ planned quiet window and a `MIGRATION_LOCK_TIMEOUT_MS` budget
 ([migration preflight](../deployment-environments.md#optional-migration-preflight)),
 so that a blocked request ends in a full rollback instead of an unbounded wait.
 
+## Organization storage stays unconfigured after the release
+
+0201 lets an organization configure a storage connection and lets its workspaces
+inherit it. The [application rollback](#rolling-the-application-back) below does
+not cover either. For as long as that rollback is to stay available, no
+organization storage connection may be configured in production and no workspace
+may be switched to inherited storage.
+
+This rule ends when `prod-smoke` has passed on the released commit and the
+repository owner has decided that the rollback to the previous commit is no
+longer needed.
+
+The application does not enforce the rule. Any organization owner can configure
+storage as soon as the new release serves, so tell the owners of every
+organization about it before the release. A workspace that uses its own storage
+connection is not affected ([storage](#organization-storage-0201)).
+
 ## Rolling the application back
 
 The previous production commit is `f075b25d29f6066d8f3ffd039eaaba27e7809411`.
@@ -170,11 +187,11 @@ is not a guarantee that no other incompatibility exists.
    workspace credentials, can be restored from the operator's own store. Record
    each original source and which workspace keys were absent. Do not proceed
    otherwise ([secret keys](#secret-keys-the-previous-commit-rejects)).
-2. For each workspace that inherits storage, record its storage subfolder, pause
-   its uploads, copy its objects and switch it to its own storage. End the
-   upload pause of a workspace once its switch is complete and its objects are
-   readable. Then remove the organization connection
-   ([storage](#organization-storage-0201)).
+2. Confirm that no organization has a storage connection and no workspace has a
+   `storage` configuration source ([how to
+   check](#organization-storage-0201)). If either exists, or an organization
+   cannot be checked, this procedure does not cover the case: do not start the
+   application rollback, repair forward on the new release instead.
 3. Use workspace credentials for the same ShipX organization id in each
    environment. Otherwise suspend label purchases before switching sources and
    reconcile outstanding shipments in Manager Paczek; a different organization
@@ -201,9 +218,10 @@ is not a guarantee that no other incompatibility exists.
    ([marketing](#marketing-outbox-0202)). Before the new release serves again,
    stop manual shipment refreshes, Furgonetka purchases and purchase retries
    through Studio and the API. Have staff with shipping permission close all
-   open InPost order details in every tab and window and keep them closed: an
-   existing page can refresh automatically on focus or reconnection. If closure
-   cannot be confirmed, block and verify the Studio refresh route
+   open InPost order details in every tab and window, including the order side
+   panel in the sales list, and keep them closed: an existing page can refresh
+   automatically on focus or reconnection. If closure cannot be confirmed, block
+   and verify the Studio refresh route
    `POST /api/orders/:orderId/shipx/refresh` at the proxy or edge. Drain
    outstanding requests and keep these holds through the checks and `UPDATE` in
    step 11 ([tracking](#shipment-tracking-0199-0200)).
@@ -211,12 +229,14 @@ is not a guarantee that no other incompatibility exists.
 **After returning to the new release:**
 
 9. Keep every hold until the step below that releases it. Restore the ShipX
-   configuration source and signing secrets. After restoring inheritance, restore
-   any replaced workspace credentials and remove temporary keys that were
-   originally absent ([secret keys](#secret-keys-the-previous-commit-rejects)).
-10. Enter the organization storage connection again and move workspaces back to
-    their recorded subfolders with their uploads paused, ending each pause as in
-    step 2 ([storage](#organization-storage-0201)).
+   configuration source and signing secrets. After restoring ShipX inheritance,
+   restore replaced workspace ShipX credentials and remove temporary ShipX keys
+   that were originally absent
+   ([secret keys](#secret-keys-the-previous-commit-rejects)).
+10. Keep organization storage unconfigured. It may be configured again only once
+    the new release serves and the [rule for the
+    release](#organization-storage-stays-unconfigured-after-the-release) has
+    ended.
 11. Check final statuses and the e-mail effect; then, if ShipX labels were
     bought during the rollback, run the `UPDATE` of 0200 again. After that,
     reopen webhook ingress, remove any temporary Studio refresh block and permit
@@ -264,39 +284,44 @@ so the [hold of the scheduled jobs](#marketing-outbox-0202) covers it and nobody
 may call that endpoint by hand. Carrier webhooks only schedule a refresh for
 that dispatch. A confirmed Furgonetka purchase, also one confirmed by a retry,
 refreshes its shipment at once, and so does opening an InPost order in Studio
-with permission to ship. A page already open refreshes again on focus or
+with permission to ship. A page already open can refresh again on focus or
 reconnection. No switch that suspends manual refreshes or Furgonetka purchases
 is documented, so tell staff and API callers to stop all of these, and staff to
-close open InPost order pages as in step 8.
+close open InPost order details as in step 8.
 
 ### Organization storage (0201)
 
-Three listings are affected, and the first two problems start before any
-workspace inherits storage:
+Three listings are the reason for the [rule for the
+release](#organization-storage-stays-unconfigured-after-the-release). The first
+two problems start before any workspace inherits storage:
 
 - Configuring organization storage stores the organization secret
   `s3.configuration`. The previous commit rejects the key, so the organization's
   secret listing fails while the secret exists.
 - The same step records the audit event `storage.configured`. That commit rejects
   the kind, so the organization's audit listing fails whenever the requested page
-  of newest events contains one. The audit events stay, so accept a failing audit
-  listing for such an organization during the rollback.
+  of newest events contains one. The event stays when the connection is removed,
+  so a connection configured and removed before the rollback still causes this
+  failure.
 - A workspace that inherits storage has a `storage` configuration source. That
   commit rejects the value, so the workspace's configuration-source listing
-  fails until the workspace is switched back to its own storage.
+  fails while the source exists.
 
-Switching moves no objects, and the objects-copied confirmation skips the check
-for objects left behind. Pause uploads of a workspace while its objects are
-copied between storages, in both directions
-([moving a workspace](../storage.md#moving-a-workspace-between-storages)). No
-switch that pauses uploads is documented; the operator has to arrange it with the
-people and programs that upload to the workspace.
+**Check for step 2.** Run both commands for every organization while the new
+release serves ([CLI](../cli.md#organization-storage-and-source)):
 
-Storage configuration refuses a workspace's own connection while it inherits,
-and the generic workspace secret route refuses storage keys. A workspace without
-a usable saved connection saves it right after the switch, and its files are
-unavailable until then. The organization connection can be removed once no
-workspace inherits it.
+```bash
+pnpm --silent run cli org secret list --org <organization>
+pnpm --silent run cli --json org storage show --org <organization>
+```
+
+The first must not list `s3.configuration`; the second must report
+`inheritingWorkspaces` as 0. Only a workspace linked to an organization can have
+a `storage` source, so the second result covers all workspaces. Both commands
+only read, and each needs an owner or admin of that organization. No single
+listing covers all organizations: `org list` shows only the caller's own. The
+operator, who creates every organization, has to take the full list from their
+own records and get the result from an owner or admin of each one.
 
 ### Secret keys the previous commit rejects
 
@@ -320,8 +345,9 @@ that the organization permits deletion: it is refused while a workspace inherits
 the configuration group of the key and while the organization is suspended.
 
 Deleted and replaced values cannot be read back from the application, so step 1
-comes before any of these changes. Do not configure these keys or organization
-storage again until steps 9 and 10.
+comes before any of these changes. Do not configure
+`shipx.sandbox.webhookSecret` or `shipx.production.webhookSecret` again until
+step 9, or `s3.configuration` until step 10 permits it.
 
 A ShipX webhook URL without a signing secret accepts unsigned notifications from
 whoever holds the URL

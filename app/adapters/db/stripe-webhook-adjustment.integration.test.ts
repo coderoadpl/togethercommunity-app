@@ -21,7 +21,7 @@ import {
   createProcessedPaymentEventRepository,
   createProductGrantRepository,
 } from './repositories.js';
-import { coupons, emailOutbox, members, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
+import { coupons, emailOutbox, members, memberSubscriptions, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
 import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -598,6 +598,72 @@ it('keeps the period a renewal paid for while an adoption held an older provider
   expect((await f.state('in_adoptedrenewal')).subscription).toMatchObject(renewed);
   const [grant] = await grants();
   expect(grant?.expiresAt).not.toBe(PERIOD_END);
+});
+
+const adoptionFixture = async (name: string, options: { stored: boolean; answeredAt: string; savedAt: string }) => {
+  const { owner } = await accessOwner(name, PERIOD_END);
+  await database.db.update(products).set({ published: true }).where(eq(products.id, owner.productId));
+  const f = await invoiceFixture(name, {}, owner);
+  const ofProvider = eq(memberSubscriptions.providerSubscriptionId, f.providerSubscriptionId);
+  if (!options.stored) await database.db.delete(memberSubscriptions).where(ofProvider);
+  let clockNow = legacyNow;
+  const transaction = createSubscriptionAdoptionTransaction(database.db);
+  const adopt = () => m2mAdoptStripeSubscription(tenantId, {
+    subscriptionId: f.providerSubscriptionId, memberId: owner.memberId, productId: owner.productId, allowEmailMismatch: true,
+  }, {
+    subscriptions: createMemberSubscriptionRepository(database.db),
+    subscriptionAdoptionTransaction: { run: (...args) => { clockNow = options.savedAt; return transaction.run(...args); } },
+    paymentSource: workspaceOnlyPaymentSource, clock: { nowIso: () => clockNow }, ids: { nextId: () => crypto.randomUUID() },
+    stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
+    payment: { retrieveStripeSubscription: async () => {
+      clockNow = options.answeredAt;
+      return ok({
+        id: f.providerSubscriptionId, status: 'past_due', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false, customerId: `cus_${name}`,
+        customerEmail: null, metadataTenantId: null, price: { id: `price_${name}`, amountCents: 2900, currency: 'PLN', interval: 'month', intervalCount: 1 },
+      });
+    } },
+  });
+  const deliverCancelAtPeriodEnd = (createdAt: string) => f.deliver({
+    id: `evt_${name}_${createdAt}`, type: 'customer.subscription.updated', objectId: f.providerSubscriptionId, createdAt,
+    mode: 'live', livemode: true, checkoutSession: null,
+    subscription: { id: f.providerSubscriptionId, status: 'past_due', cancelAtPeriodEnd: true, currentPeriodEnd: PERIOD_END, endedAt: null },
+  });
+  const storeUpdatedAt = (updatedAt: string) => database.db.update(memberSubscriptions).set({ updatedAt }).where(ofProvider);
+  const stored = () => createMemberSubscriptionRepository(database.db).findByProviderSubscriptionId(tenantId, f.providerSubscriptionId);
+  return { adopt, deliverCancelAtPeriodEnd, storeUpdatedAt, stored };
+};
+
+const adoptionTimes = { answeredAt: '2026-11-15T10:00:02.500Z', savedAt: '2026-11-15T10:00:09.000Z' };
+
+it.each([{ stored: true }, { stored: false }])('applies a change the provider made after answering an adoption that saved later (stored before: $stored)', async ({ stored }) => {
+  const f = await adoptionFixture(`adoptedlatechange${String(stored)}`, { stored, ...adoptionTimes });
+  expect(await f.adopt()).toMatchObject({ ok: true, value: { subscriptionCreated: !stored, subscription: { cancelAtPeriodEnd: false } } });
+
+  expect(await f.deliverCancelAtPeriodEnd('2026-11-15T10:00:03.000Z')).toEqual(ok({ processed: true }));
+
+  expect(await f.stored()).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: true });
+});
+
+it.each([{ stored: true }, { stored: false }])('keeps the state an adoption fetched when an event from before the provider answered arrives later (stored before: $stored)', async ({ stored }) => {
+  const f = await adoptionFixture(`adoptedearlierevent${String(stored)}`, { stored, ...adoptionTimes });
+  expect(await f.adopt()).toMatchObject({ ok: true, value: { subscriptionCreated: !stored } });
+  const adopted = await f.stored();
+
+  expect(await f.deliverCancelAtPeriodEnd('2026-11-15T10:00:02.000Z')).toEqual(ok({ processed: false }));
+
+  expect(await f.stored()).toEqual(adopted);
+  expect(adopted).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: false });
+});
+
+it('never moves the stored update time back when the provider clock runs ahead of an adoption', async () => {
+  const f = await adoptionFixture('adoptedaheadclock', { stored: true, ...adoptionTimes });
+  const aheadOfAnswer = '2026-11-15T10:00:05.000Z';
+  await f.storeUpdatedAt(aheadOfAnswer);
+
+  expect(await f.adopt()).toMatchObject({ ok: true, value: { subscription: { status: 'past_due', updatedAt: aheadOfAnswer } } });
+
+  expect(await f.deliverCancelAtPeriodEnd('2026-11-15T10:00:04.000Z')).toEqual(ok({ processed: false }));
+  expect(await f.stored()).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: false, updatedAt: aheadOfAnswer });
 });
 
 const staffOwner = {

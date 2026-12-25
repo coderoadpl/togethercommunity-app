@@ -755,12 +755,34 @@ and enrollments, carry no subscription ID and take no `subscription-orders:` loc
 
 Adoption calls Stripe before that transaction, so no lock is held during the
 call. It reads the stored subscription before the call and again under the locks.
-When its status, period end, cancellation flag or update time differs, or the
-subscription was stored in between, the transaction ends without writing and the
-adoption starts again with a new call. After three calls it stops with a
-`conflict` and nothing saved. When the stored subscription is unchanged, Stripe's
-`active` or `past_due` state replaces the stored one, even with an earlier
-period end.
+Under the locks the ownership, member and product checks come first, so an
+adoption for an erased member, for example, is refused without another call. If
+they pass and the stored status, period end, cancellation flag or update time
+differs, or the subscription was stored in between, the transaction ends without
+writing and the adoption starts again with a new call. After three calls it stops
+with a `conflict` and nothing saved. When the stored subscription is unchanged,
+Stripe's `active` or `past_due` state replaces the stored one, even with an
+earlier period end. Any other Stripe state leaves the stored status, period end
+and cancellation flag as they are.
+
+When an adoption writes the subscription row, the update time is the server time
+at which Stripe's answer arrived, or the stored update time if that is later. A
+webhook ignores a `customer.subscription.updated` event created before the stored
+update time. Taking the time of the answer instead of the time of the write lets
+the event of a change made while the adoption waited for its locks apply when it
+arrives after the commit, apart from the windows that remain:
+
+- Event times are whole seconds and come from Stripe's clock. The event of a
+  change made after Stripe read the state, but before its answer arrived or later
+  in the same second, can be ignored. A difference between the two clocks moves
+  this boundary either way: it can widen the window, or let an event older than
+  the answer be applied. A later event can correct the row; a repeated adoption
+  copies the current state while Stripe reports `active` or `past_due`.
+- Subscription and invoice events for a subscription that is not stored yet are
+  ignored and not replayed after the first adoption saves it. A deletion handled
+  between Stripe's answer and that save leaves the subscription stored as
+  `active` or `past_due`, and repeating the adoption does not correct it, because
+  Stripe then reports a state the adoption does not copy.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

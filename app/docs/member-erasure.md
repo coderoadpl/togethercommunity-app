@@ -9,10 +9,13 @@ member is physically deleted.
 `removeMember` in `core/server/usecases/members.ts` authorizes
 `member:remove`, builds opaque tombstone identifiers with `memberTombstone`
 from `core/domain/tenant.ts`, and lists the member's subscriptions. The listed
-Stripe subscriptions with provider identifiers are canceled immediately before
-pseudonymization. One recorded after that listing is canceled at Stripe right
-after pseudonymization commits. Simulated subscriptions and rows without provider
-identifiers are skipped.
+Stripe subscriptions with provider identifiers are sent for cancellation at Stripe
+immediately before pseudonymization. For one recorded after that listing, which
+pseudonymization then marks canceled, the cancellation is attempted right after
+pseudonymization commits. If the process stops between that commit and the call,
+the subscription stays active at Stripe until it is canceled there or member
+removal is run again.
+Simulated subscriptions and rows without provider identifiers are skipped.
 
 Provider cancellation failure does not block erasure. The response reports the
 outcome for every subscription, the server writes a `[member-removal]` runtime

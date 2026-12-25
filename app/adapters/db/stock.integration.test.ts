@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { lowStockAlertFor, type StockCommitEffect } from '#core/domain/index.js';
 
+import { createChangeProposalTargetLocks } from './change-proposals.js';
 import type { Db } from './client.js';
 import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import * as schema from './schema.js';
@@ -592,6 +593,9 @@ describe('one lock order for stock rows on every path', () => {
     if (!reserved.ok) throw new Error(`${reserved.error.soldOutProductId} is sold out`);
     return reserved.value.reservationIds;
   };
+  const lockGroup = (productIds: readonly string[]) => database.db.transaction((tx) => createChangeProposalTargetLocks(tx).lockGroupProducts('workspace', {
+    changedProductIds: productIds, linkedProductIds: [], priceIds: [], exclusiveProductIds: [], salesLinks: false,
+  }));
   const productPair = async (ids: readonly [string, string]): Promise<[string, string]> => {
     const prefix = `pair-${String(sequence)}-`;
     return [await productFor('workspace', 5, null, prefix + ids[0]), await productFor('workspace', 5, null, prefix + ids[1])];
@@ -619,6 +623,7 @@ describe('one lock order for stock rows on every path', () => {
       }
       return { run: () => createStockRepository(database.db).release('workspace', { reservationIds, reason: 'cancelled', now }), onHand: 5 };
     },
+    'an approval of a proposal group': async (first, second) => ({ run: () => lockGroup([first, second]), onHand: 5 }),
   };
 
   describe.each([
@@ -635,6 +640,18 @@ describe('one lock order for stock rows on every path', () => {
       ]);
       expect(await level(first)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
       expect(await level(second)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
+    });
+
+    it.each(['a staff refund', 'shipping a refunded order anyway', 'a release by checkout'])('lets %s and the approval of a proposal group for the same two products both finish', async (name) => {
+      const [first, second] = await productPair(ids);
+      const path = await paths[name]?.(first, second);
+      if (path === undefined) throw new Error(`Unknown path ${name}`);
+      await finishQueued('SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', ['workspace', first], [
+        path.run,
+        () => lockGroup([first, second]),
+      ]);
+      expect(await level(first)).toMatchObject({ onHand: path.onHand, reserved: 0 });
+      expect(await level(second)).toMatchObject({ onHand: path.onHand, reserved: 0 });
     });
 
     it('lets a release and the payment of the same checkout both finish', async () => {

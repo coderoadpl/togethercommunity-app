@@ -36,7 +36,7 @@ const aboveStockCap = () => validation(`Stock quantities cannot exceed ${String(
 const sortedUnique = (values: readonly string[]): string[] => [...new Set(values)].sort();
 
 /** Matches the code-unit sort of `sortedUnique` and `lockOrderedQuantities`; in the database's own collation two paths could lock the same rows in opposite orders. */
-const stockLockOrder = (productId: typeof stockReservations.productId | typeof stockEvents.productId): SQL => sql`${productId} collate "C"`;
+export const stockLockOrder = (productId: typeof productStock.productId | typeof stockReservations.productId | typeof stockEvents.productId): SQL => sql`${productId} collate "C"`;
 
 const lockOrderedQuantities = (items: readonly StockQuantity[]): StockQuantity[] => {
   const invalid = items.find((item) => !Number.isSafeInteger(item.quantity) || item.quantity < 1);

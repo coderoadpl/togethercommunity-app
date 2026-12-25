@@ -2190,8 +2190,10 @@ first, then locks in advance, each only when an item needs it:
 3. in one statement and in id order, with `FOR NO KEY UPDATE`, every existing
    product that an item changes, whose price an item deactivates or that a
    sales link names;
-4. in id order, with `FOR UPDATE`, the stock rows of the products an item
-   changes;
+4. with `FOR UPDATE`, the stock rows of the products an item changes, in the
+   order in which every other stock change of several products takes them: by
+   product id compared by code, whatever the collation of the database
+   ([Stock reservations](data-atomicity.md#stock-reservations));
 5. in id order, with `FOR UPDATE`, the products whose files an item changes and
    the products whose draft an item deletes, so that no item needs a stronger
    lock on a product later.
@@ -2204,8 +2206,8 @@ payment, which it keeps until it commits:
 
 1. the settings row, shared, only when the workspace uses the payment account
    of its organization;
-2. for a live one-time order, the stock reservations and then the stock rows of
-   its products;
+2. for a live checkout, one-time or subscription, the stock reservations and
+   then the stock rows of its products;
 3. for each product that the buyer gets a new grant for, in the order of the
    purchase, a key-share lock on the product, on the member and on the settings
    row, through the foreign keys of the grant. A grant that already exists is
@@ -2217,13 +2219,10 @@ payment, which it keeps until it commits:
 5. the coupon row, then the lock of the subscription, when it has them;
 6. key-share locks on the product, the price, the coupon and the member of the
    order;
-7. for a live subscription order, the stock reservations and then the stock rows
-   of its products, which it has not locked before; then the other rows it writes
-   after the order.
-
-A one-time order commits its stock at step 7 as well, on rows it has held since
-step 2. A subscription order cannot come from a sales link, so it never holds
-the lock of step 4 while it waits for a stock row.
+7. for a live checkout, the commit of its stock, on the rows it has held since
+   step 2, except the stock row of a product whose stock tracking was turned on
+   after that step, which it locks only here; then the other rows it writes after
+   the order.
 
 Beside these it takes workspace-wide advisory locks for the payment mode, the
 settlement and the workspace's stored e-mail events
@@ -2268,22 +2267,20 @@ the group already has.
   payment holds a key-share lock on the product and waits for the lock of the
   sales links. A single file proposal, or a group with one file change or draft
   deletion and no sales-link item, can stand in the place of the direct file
-  write.
-- Two transactions can close a cycle around a product with tracked stock. A
-  subscription payment holds a key-share lock on the product, from a new grant or
-  from the order, and waits for the stock row (step 7 of a payment). A key's file
-  change holds the stock row and waits for the exclusive lock on the product.
-  This applies to a direct attachment or removal, to a single file proposal, and
-  to a group without a sales-link item whose file changes and draft deletions
-  concern one product. Measured with a direct removal, a single removal proposal
-  and a group with one removal: either the payment fails with `500` and the other
-  side answers `200`, or the payment is recorded and the other side fails, a
-  proposal or group with `503`, a direct removal with `500`. That an attachment
-  behaves the same is read from the code, which takes the same locks. A draft
-  deletion takes them in the same order too, but only a product that was never
-  published can be deleted. A group that also has a sales-link item does not wait
-  for the product, so it answers busy and the payment is recorded, or it has all
-  its locks first and the payment waits for it.
+  write. When the product has tracked stock, the payment also holds its stock
+  row, so any proposal that changes the product, alone or in a group without a
+  sales-link item, can stand there too: it holds the product and waits for the
+  stock row.
+- Two transactions can close a cycle around a product whose stock tracking is
+  turned on after a payment has passed its step 2. The payment holds a key-share
+  lock on the product, from a new grant or from the order, and waits for the
+  stock row (step 7 of a payment). A file change holds the stock row and waits
+  for the exclusive lock on the product. This applies to a direct attachment or
+  removal, to a single file proposal, and to a group without a sales-link item
+  whose file changes and draft deletions concern one product. When the stock
+  tracking was on before step 2, the payment waits for the stock row before it
+  holds a lock on the product, so the two do not close this cycle. A group that
+  also has a sales-link item does not wait for the product.
 - A payment's wait for the lock of the sales links has no time limit of its own.
   It ends when the holder ends. The proposal transaction bounds each of its lock
   waits and statements, not its whole duration.

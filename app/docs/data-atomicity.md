@@ -1565,9 +1565,10 @@ reservation row first (`UPDATE ... WHERE status = 'active'` or
 and a late payment webhook never deadlock and end in exactly one terminal state:
 whichever runs second sees the other's status. Commit locks every
 `product_stock` row it touches, reserved or not, in one pass in product-id order
-before any update, the same order `reserve` uses. A release, the return of a
-staff refund and shipping a refunded order anyway take their rows in that order
-too. Product-id order here compares the characters of the ids by code
+before any update, the same order `reserve` uses. A release by checkout, the
+return of a staff refund, shipping a refunded order anyway and a
+[group of change proposals](change-proposals.md#approval-as-one-unit) take their
+rows in that order too. Product-id order here compares the characters of the ids by code
 (`COLLATE "C"` in the queries, a plain string sort in the code) and does not
 depend on the collation of the database. The two can differ only for ids with
 characters above U+FFFF. A committed reservation makes
@@ -1640,8 +1641,8 @@ validate workspace ownership and publication. A
 same order before any item runs: the workspace settings row when an item changes
 settings or can move the content version, the advisory lock when an item writes a
 sales link, the products in id order, the stock rows of the changed products in
-id order, and then, exclusively, the products of file changes and draft
-deletions. A payment can hold the shared settings row, stock rows and key-share
+the order of [Stock reservations](#stock-reservations), and then, exclusively,
+the products of file changes and draft deletions. A payment can hold the shared settings row, stock rows and key-share
 locks on the products it newly grants when it takes the advisory lock, so a
 group that holds that lock never waits for a product or stock row in that step;
 when another transaction holds a conflicting lock on one of them, it answers busy

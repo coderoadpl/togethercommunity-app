@@ -62,6 +62,7 @@ import {
   shopManagementKeys,
   tenants,
 } from './schema.js';
+import { stockLockOrder } from './stock.js';
 
 type ChangeProposalRow = typeof changeProposals.$inferSelect;
 
@@ -640,7 +641,7 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
       .orderBy(asc(products.id)).for('no key update', wait);
     await db.select({ productId: productStock.productId }).from(productStock)
       .where(and(eq(productStock.tenantId, tenantId), inArray(productStock.productId, [...group.changedProductIds])))
-      .orderBy(asc(productStock.productId)).for('update', wait);
+      .orderBy(stockLockOrder(productStock.productId)).for('update', wait);
     // A payment key-shares the products it grants in the order it bought them, so waiting for a second exclusive product
     // while holding the first could close a cycle with it.
     const exclusiveWait = group.exclusiveProductIds.length > 1 ? NO_WAIT : wait;

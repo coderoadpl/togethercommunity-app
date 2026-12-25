@@ -90,8 +90,8 @@ describe('marketing in-memory fakes', () => {
   it('pauses only the campaign run and the lease that the pause was decided for', async () => {
     const campaigns = new InMemoryCampaignRepository([{ ...campaign(), lockedBy: 'worker-2' }]);
     await campaigns.pauseRunning('tenant-1', 'campaign-1', 'Earlier worker', { workerId: 'worker-1' });
-    await campaigns.update('tenant-1', { ...campaign(), status: 'paused' });
-    await campaigns.update('tenant-1', { ...campaign(), lockedBy: 'worker-2' });
+    await campaigns.transition('tenant-1', 'campaign-1', { ...campaign(), runNumber: 0 }, { status: 'paused' });
+    await campaigns.transition('tenant-1', 'campaign-1', { ...campaign(), status: 'paused', runNumber: 0 }, { status: 'running' });
     expect(await campaigns.findRunNumber('tenant-1', 'campaign-1')).toBe(1);
     await campaigns.pauseRunning('tenant-1', 'campaign-1', 'Earlier run', { runNumber: 0 });
     expect(await campaigns.findById('tenant-1', 'campaign-1')).toMatchObject({ status: 'running', pausedReason: null, lockedBy: 'worker-2' });

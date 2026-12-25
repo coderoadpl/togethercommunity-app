@@ -40,7 +40,10 @@ import {
 
 import type {
   AutomationIdempotencyRepository,
+  CampaignContentChanges,
+  CampaignReadState,
   CampaignRepository,
+  CampaignTransitionChanges,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
@@ -568,6 +571,10 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
   }
 }
 
+const sameAudienceSource = (campaign: Campaign, read: CampaignReadState): boolean =>
+  campaign.consentDefinitionId === read.consentDefinitionId
+  && JSON.stringify(campaign.audienceFilter) === JSON.stringify(read.audienceFilter);
+
 export class InMemoryCampaignRepository implements CampaignRepository {
   async addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void> {
     const row = this.rows.find((item) => item.tenantId === tenantId && item.id === campaignId);
@@ -595,29 +602,41 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return this.rows.filter((row) => row.tenantId === tenantId).map((row) => structuredClone(row));
   }
 
-  async delete(tenantId: string, campaignId: string): Promise<boolean> {
-    const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === campaignId);
-    if (index < 0) return false;
-    this.rows.splice(index, 1);
-    return true;
-  }
-
-  async update(tenantId: string, campaign: Campaign): Promise<Campaign | null> {
-    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === campaign.id);
-    if (index < 0 || !sameTenant(tenantId, campaign)) return null;
-    if (campaign.status === 'running' && this.rows[index]?.status !== 'running') {
-      this.runNumbers.set(campaign.id, this.runNumberOf(campaign.id) + 1);
-    }
+  replaceStored(campaign: Campaign): void {
+    const index = this.rows.findIndex((row) => sameTenant(campaign.tenantId, row) && row.id === campaign.id);
+    if (index < 0) throw new Error('Campaign is not stored');
     this.rows[index] = structuredClone(campaign);
-    return structuredClone(campaign);
-  }
-
-  private runNumberOf(campaignId: string): number {
-    return this.runNumbers.get(campaignId) ?? 0;
   }
 
   private stored(tenantId: string, campaignId: string, allows: (campaign: Campaign) => boolean): Campaign | undefined {
     return this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && allows(row));
+  }
+
+  async deleteDraft(tenantId: string, campaignId: string): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'draft');
+    if (campaign === undefined) return false;
+    this.rows.splice(this.rows.indexOf(campaign), 1);
+    return true;
+  }
+
+  async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === read.status && row.audienceVersion === read.audienceVersion && row.sendAt === read.sendAt
+      && this.runNumberOf(row.id) === read.runNumber
+      && (changes.status !== 'scheduled' || sameAudienceSource(row, read)));
+    if (campaign === undefined) return null;
+    if (changes.status === 'running' && campaign.status !== 'running') this.runNumbers.set(campaign.id, this.runNumberOf(campaign.id) + 1);
+    return structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  async updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === 'draft' || (changes.audience === undefined && row.status === 'scheduled' && row.audienceVersion === 1));
+    return campaign === undefined ? null : structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  private runNumberOf(campaignId: string): number {
+    return this.runNumbers.get(campaignId) ?? 0;
   }
 
   async findRunNumber(tenantId: string, campaignId: string): Promise<number | null> {

@@ -86,7 +86,7 @@ export const createOrderRefundJobRepository = (db: Db): OrderRefundJobRepository
       if (!queued.ok) throw new Error(`Refund alert ${alert.id} not queued: ${queued.error.message}`);
     }
     return toJob(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   noteChargeRefunded: async (tenantId, orderId, now) => {
     const ofOrder = and(eq(orderRefundJobs.tenantId, tenantId), eq(orderRefundJobs.orderId, orderId));
     const [resolved] = await db.update(orderRefundJobs)

@@ -133,6 +133,6 @@ export const createRefundJobQueue = (db: Db): RefundJobQueue => ({
       const queued = await outbox.enqueue({ ...buyerNotice, owner: { memberId: lockedOrder.memberId, contactId }, onConflict: 'keep-existing' });
       if (!queued.ok) throw new Error(`Refund notice ${buyerNotice.id} not queued: ${queued.error.message}`);
       return toStaffRefund(notified);
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });

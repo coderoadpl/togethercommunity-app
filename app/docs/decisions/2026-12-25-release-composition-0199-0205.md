@@ -1,56 +1,87 @@
-# Release composition for migrations 0199–0205 (2026-12-25)
+# Proposed release composition for migrations 0199–0205 (2026-12-25)
 
-**Status: owner decision, dated 2026-12-25, on one point: migrations 0199–0205
-ship in one release, with a database copy taken right before that release. The
-class review, the lock analysis and the rollback notes below are repository
-review, not words of the owner. This record is not approval of any commit, merge
-or deployment, and it does not state that a restore point or a copy exists.**
+**Status: proposal, not approved. It proposes that migrations 0199–0205 ship in
+one release. That departs from the `alone` rule for 0204 and 0205. Only the
+repository owner's personal approving review on
+[pull request #698](https://github.com/coderoadpl/togethercommunity-app/pull/698),
+for the exact head commit that contains this record, can approve it. That same
+head must pass the applicable repository merge gates. The review date is the
+decision date.**
 
-It covers the promotion in
-[pull request #698](https://github.com/coderoadpl/togethercommunity-app/pull/698)
-and only the seven files listed below with their SHA-256 hashes. It covers no
-changed file and no further migration in the same release.
+Until such a review exists, the
+[`alone` rule](../migration-release-classes.md#classes) stands without
+exception, and nobody may cite this file as a waiver of it.
 
-## The owner's words
+- Merging this file into `staging` approves nothing. Passing checks, an AI PASS
+  or a merge of #698 without that review is not approval either.
+- Approval does not carry over to another head: a new head on #698 needs a new
+  review. A review of a head that does not contain this record does not approve
+  this proposal.
+- If #698 merges without that review, the proposal lapses and has to be proposed
+  again in a new pull request.
+- After an approving review and the merge of #698, and before the migrations
+  run, record the approved SHA, the review link and the date in this file. A
+  commit that adds them to `staging` earlier would give #698 a new head.
 
-The repository owner, 2026-12-25 14:30 CET, in an English rendering:
+The proposal covers only the seven files listed below with their SHA-256 hashes.
+It covers no changed file and no further migration in the same release. The class
+review, the lock analysis and the rollback notes are repository review, not words
+of the owner. This record is not approval of any commit, merge or deployment, and
+it does not state that a restore point or a copy exists.
 
-> "#698: one release, a copy right before it, I accept the e-mails."
+## Limits of this record
 
-The owner wrote the sentence in Polish. The original is quoted in the
-description of pull request #698, because the language check of this repository
-allows no Polish text in this file. A contributor account maintains that
-description and wrote this file; the owner wrote only the sentence.
+A contributor account wrote this file and the description of pull request #698;
+neither proves an owner decision. Nothing in this record permits an e-mail
+effect.
 
-The sentence is recorded here for exactly two things:
+## Why one release is proposed
 
-1. **One release** for migrations 0199–0205. This includes 0204 and 0205, whose
-   declared class `alone` otherwise means the only migration of its release.
-2. **A database copy taken right before that release** ("a copy right before
-   it").
+- The migration runner applies all pending migrations in one transaction, so one
+  release run applies all seven or none of them
+  ([what one transaction means](#what-one-transaction-means)).
+- 0204 and 0205 only create new tables with their indexes. They change no
+  existing row and scan no existing table.
+- 0199–0203 already need a planned quiet window. One release needs one such
+  window for all seven.
 
-The last part, "I accept the e-mails", is **not** recorded here as acceptance of
-any e-mail effect. It was given for a narrower condition than the code had. That
-effect is addressed separately, and nothing in this record permits it.
+The cost is lock time. 0204 and 0205 add a lock on `user`, and they extend the
+locks that 0199–0203 already hold until the commit. A failure in 0204 or 0205
+also rolls back 0199–0203.
 
-### Restore point before promotion, copy before release
+### The alternative: separate releases
 
-These are two different things, and this release requires both:
+Following the `alone` rule means 0199–0203 first, then 0204, then 0205, each in
+its own release with its own restore point and rollout. Each transaction then
+holds fewer locks, and a failure affects only its own release.
+
+Because a run applies every pending migration, each earlier release has to be
+built from a commit that does not yet contain the later migrations. `staging`
+already contains all seven and is the only source of a
+[promotion](../promotion.md#promotion-guard), so the split takes further changes
+on `staging` and a separate promotion for each release. If this proposal is not
+approved, this alternative applies.
+
+## Restore point before promotion, copy before release
+
+These are two different things, and a single release of these seven migrations
+requires both:
 
 - **Before promotion:** the rule in
   [deployment environments](../deployment-environments.md#runtime-and-build-configuration)
   requires an owner-recorded database restore point before the promotion of a
   release containing a constraint or destructive migration. 0201 and 0203 add
-  constraints, so it applies. Promotion is the pull request from `staging` to
-  `main`, so this restore point comes before that merge.
-- **Right before the release:** the copy named in the owner's sentence. A merge
-  to `main` does not deploy a Kubernetes production cluster, so the release can
-  come later and the data can change in between. This copy is taken immediately
-  before the migrations run.
+  constraints, so it applies, whether or not this proposal is approved.
+  Promotion is the pull request from `staging` to `main`, so this restore point
+  comes before that merge.
+- **Right before the release:** a database copy, which this proposal adds as a
+  condition of the single release. A merge to `main` does not deploy a Kubernetes
+  production cluster, so the release can come later and the data can change in
+  between. This copy is taken immediately before the migrations run.
 
-The owner's sentence names the copy. It does not waive or change the restore
-point before promotion, and neither one replaces the other. This record is not
-the restore-point record, and it does not claim that either has been taken.
+Approval of this proposal would not waive or change the restore point before
+promotion, and neither one replaces the other. This record is not the
+restore-point record, and it does not claim that either has been taken.
 
 ## Declared and reviewed classes
 
@@ -71,9 +102,9 @@ come from reading each SQL file against
 No file drops a table or a column or changes a column type. 0200 and 0202 do
 write to existing rows, only to the columns named above.
 
-For 0204 and 0205 the class stays `alone`; the one-release decision is a
-departure from it for this release only. Review found no statement in them that
-depends on, or conflicts with, 0199–0203. What the shared release adds is lock
+For 0204 and 0205 the class stays `alone`; the proposed single release would
+depart from it for this release only. Review found no statement in them that
+depends on, or conflicts with, 0199–0203. What a shared release would add is lock
 time, described below.
 
 ### Why `release-classes.json` is unchanged

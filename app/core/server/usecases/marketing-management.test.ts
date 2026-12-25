@@ -194,6 +194,31 @@ describe('marketing management use-cases', () => {
     }] } });
   });
 
+  it.each(['url', 'hosted'] as const)('stores the wording of two overlapping consent updates with a %s document', async (mode) => {
+    const documents = new InMemoryTenantDocumentRepository();
+    const definitions = new InMemoryConsentDefinitionRepository(documents);
+    await definitions.create('tenant-1', definition, version);
+    const ids = sequence();
+    const created = await createTenantDocument(ctx, { slug: 'privacy', title: 'Privacy', content: '# Policy' }, { documents, ids, clock });
+    if (!created.ok) throw new Error(created.error.message);
+    const documentId = created.value.document.id;
+    await publishTenantDocument(ctx, { documentId }, { documents, clock });
+    const documentRef = mode === 'hosted' ? { mode, documentId } : definition.documentRef;
+
+    const updates = await Promise.all(['Second', 'Third'].map((label) => updateMarketingConsentDefinition(ctx, {
+      definitionId: definition.id, label, doubleOptIn: false, footerLabel: `${label} footer`, documentRef, status: 'active',
+    }, { definitions, ids, clock })));
+
+    expect(updates).toMatchObject([
+      { ok: true, value: { definition: { footerLabel: 'Second footer' }, versions: [{ version: 1 }, { version: 2, label: 'Second' }] } },
+      { ok: true, value: { definition: { footerLabel: 'Third footer' }, versions: [{ version: 1 }, { version: 2 }, { version: 3, label: 'Third' }] } },
+    ]);
+    expect(await definitions.listVersions('tenant-1', definition.id)).toMatchObject([
+      { version: 1, label: version.label }, { version: 2, label: 'Second' }, { version: 3, label: 'Third' },
+    ]);
+    expect(await definitions.findById('tenant-1', definition.id)).toMatchObject({ footerLabel: 'Third footer' });
+  });
+
   it('validates layout slots, audience definitions, and campaign edit locks', async () => {
     const layouts = new InMemoryEmailLayoutRepository();
     const ids = sequence();

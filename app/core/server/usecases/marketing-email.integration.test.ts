@@ -1370,7 +1370,7 @@ describe('marketing e-mail use-case integration', () => {
 
   it('records only selected checkout consents with the current wording snapshot and DOI mail', async () => {
     const deps = await setup([]);
-    await deps.definitions.update('tenant-1', definition.id, definition, {
+    await deps.definitions.update('tenant-1', definition.id, { ...definition, footerLabel: null }, {
       ...version, id: 'version-2', label: 'Current checkout wording',
     });
 

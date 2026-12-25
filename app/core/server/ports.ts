@@ -2924,7 +2924,7 @@ export interface ConsentDefinitionRepository {
   update(
     tenantId: string,
     definitionId: string,
-    change: Pick<ConsentDefinition, 'doubleOptIn' | 'footerLabel' | 'documentRef' | 'status' | 'updatedAt'>,
+    change: Pick<ConsentDefinition, 'doubleOptIn' | 'documentRef' | 'status' | 'updatedAt'> & { footerLabel: string | null },
     wording: Pick<ConsentDefinitionVersion, 'id' | 'label' | 'createdAt' | 'createdBy'>,
   ): Promise<Result<{ definition: ConsentDefinition; versions: ConsentDefinitionVersion[] }, AppError>>;
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;

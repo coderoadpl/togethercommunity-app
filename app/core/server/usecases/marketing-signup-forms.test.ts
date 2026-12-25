@@ -254,7 +254,7 @@ describe('public signup consent workflow', () => {
   it('keeps wording from the displayed form revision and rotates the token when the consent wording changes', async () => {
     const fixture = await setup();
     await fixture.repos.definitions.update('tenant-a', 'newsletter', {
-      doubleOptIn: false, documentRef: { mode: 'url', url: 'https://example.org/privacy' }, status: 'active', updatedAt: now,
+      doubleOptIn: false, footerLabel: null, documentRef: { mode: 'url', url: 'https://example.org/privacy' }, status: 'active', updatedAt: now,
     }, { ...fixture.form.consentVersion, id: 'v2', label: 'Updated wording' });
     await fixture.submit();
     expect(fixture.consents.snapshot()[0]?.wordingSnapshot).toBe(fixture.form.consentVersion.label);

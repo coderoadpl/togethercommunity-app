@@ -421,7 +421,10 @@ transaction's level.
   either differs, adds the next number in the same transaction as the
   definition change. An update that waited for another one therefore compares
   with the wording that one stored. The submitted definition fields replace
-  the stored ones, so the later update decides them. The published version of
+  the stored ones, so the later update decides them. The method states no
+  isolation level: with `REPEATABLE READ` as the session default, an update
+  that waited for another update of the definition fails with a serialization
+  error once that one commits, and writes nothing. The published version of
   a hosted document is read under the definition lock but without a lock on
   the document: a publication that commits after that read is picked up by
   the next update of the definition.

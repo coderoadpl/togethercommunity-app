@@ -2220,9 +2220,9 @@ payment, which it keeps until it commits:
 6. key-share locks on the product, the price, the coupon and the member of the
    order;
 7. for a live checkout, the commit of its stock, on the rows it has held since
-   step 2, except the stock row of a product whose stock tracking was turned on
-   after that step, which it locks only here; then the other rows it writes after
-   the order.
+   step 2, except the stock row of a product whose stock tracking became visible
+   only after step 2 had looked that product up, which it locks only here; then
+   the other rows it writes after the order.
 
 Beside these it takes workspace-wide advisory locks for the payment mode, the
 settlement and the workspace's stored e-mail events
@@ -2272,7 +2272,9 @@ the group already has.
   sales-link item, can stand there too: it holds the product and waits for the
   stock row.
 - Two transactions can close a cycle around a product whose stock tracking is
-  turned on after a payment has passed its step 2. The payment holds a key-share
+  turned on after a payment has looked that product up in its step 2, even when
+  the payment has not yet looked up its other products.
+  The payment holds a key-share
   lock on the product, from a new grant or from the order, and waits for the
   stock row (step 7 of a payment). A file change holds the stock row and waits
   for the exclusive lock on the product. This applies to a direct attachment or
@@ -2282,12 +2284,15 @@ the group already has.
   holds a lock on the product, so the two do not close this cycle. A group that
   also has a sales-link item does not wait for the product.
 - Two transactions can close a cycle over the stock rows of two products when
-  the stock tracking of one is turned on after a payment has passed its step 2.
-  The payment holds the stock row of the second product. A group without a
-  sales-link item that changes both products then locks the new stock row of the
-  first and waits for that of the second, and the payment waits for the new row
-  in its step 7. Both rows can exist before the group starts. A simulated
-  purchase that reserves stock can stand in the place of the payment.
+  the stock tracking of one is turned on after a payment has looked that product
+  up in its step 2, even when the payment still waits for the stock row of the
+  second. The payment then holds the stock row of the second product. A group
+  without a sales-link item that changes both products locks the new stock row of
+  the first and waits for that of the second, and the payment waits for the new
+  row in its step 7. Both rows can exist before the group starts, and before the
+  payment holds its first stock row. A simulated purchase that obtained at least
+  one reservation can stand in the place of the payment, when the tracking is
+  turned on after its reservation check of that product.
 - A payment's wait for the lock of the sales links has no time limit of its own.
   It ends when the holder ends. The proposal transaction bounds each of its lock
   waits and statements, not its whole duration.
@@ -4743,12 +4748,14 @@ is written. The live writes of the course editors that
 lock both a course and a module take the course first, as the advance locks
 do, and a live lesson save locks only its lesson. A stock transaction that changes
 several products takes their stock rows in product id order, as the advance
-locks do, so the two do not wait on each other in a cycle over stock rows that
-already existed when each of them first locked its stock rows. A stock row
-created after that point, when stock tracking of a product is turned on, is
-locked late: by a group only when an item of that product runs, by a payment or
-a simulated purchase only when it commits its stock. A deadlock over such a row
-remains possible (see the remaining windows of
+locks do. The common order prevents cycles over stock rows visible to both
+transactions at their respective initial lookups for each product. If tracking
+becomes visible after a payment has checked that product, even before it finishes
+checking the other products, the payment can first lock that row at stock commit.
+The same holds for a simulated purchase that obtained at least one reservation,
+after its reservation check of the product. A group locks a row that its advance
+locks did not find only when an item of that product runs. A deadlock over such a
+row remains possible (see the remaining windows of
 [Approval as one unit](#approval-as-one-unit)).
 
 **Writes.** Approval writes the lesson's name, or the module columns the

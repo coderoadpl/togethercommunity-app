@@ -1841,7 +1841,14 @@ unavailable` with `retry-after: 5`, on the keyed write, withdraw and group
 routes and on the owner approve and reject routes alike. Nothing is stored or
 applied, and a proposal being decided stays `pending`. A deadlock that the
 database detects inside the transaction is answered the same way, busy, like a
-lock wait that ran out.
+lock wait that ran out. So is a product or stock row that another transaction
+holds when a group with a sales-link item locks its products in advance: that
+step does not wait for them ([Approval as one unit](#approval-as-one-unit)).
+
+A dry run takes the same target locks as an approval, so a submission can
+answer busy too. Submitting a `price.deactivate`, for example, locks the
+price's product before the price and answers `503` when another transaction
+keeps that product locked past the bound.
 
 The owner notification that follows a stored proposal has its own, shorter
 bound (500 ms for each lock wait and statement, and 500 ms in all for the
@@ -2116,7 +2123,8 @@ expiry recorded on every item, at the time read after the lock, and answers
 A group that holds an item this
 release cannot apply then ends `stale` without locking a course or running an
 item ([Approval](#approval)). Otherwise the approval locks the courses its
-items need ([Product access](#product-access), [Courses](#courses)) and reads
+items need ([Product access](#product-access), [Courses](#courses)) and the
+other rows it takes in advance, listed below, and reads
 the clock again: a
 group that expired while the approval waited for those locks has its expiry
 recorded the same way, at that time, before any image or file is prepared and
@@ -2154,11 +2162,38 @@ content and the `lesson.set-duration` and `lesson.set-preview` items change,
 in id order. The courses and modules that place the lesson of a
 `lesson.set-preview` item, read without a lock before the course locks, join
 the courses and the renamed modules, so they are locked with them in id order
-and before any lesson. The other target rows are then
-locked in item order, one item after the other. Two groups
-that touch the same rows in opposite orders can wait on each other; the
-bounded lock wait and the database's deadlock detection end such a wait, and
-the approval answers busy with nothing applied, so the owner retries.
+and before any lesson. The approval, and the dry run of a new item in the same
+way for the items already in the group, then locks in advance, each only when an
+item needs it:
+
+1. the workspace's settings row, for a `settings.update` or
+   `shipx.set-sender` item;
+2. the workspace lock of the sales links, for an item that creates, updates or
+   deletes one;
+3. in one statement and in id order, with `FOR NO KEY UPDATE`, every existing
+   product that an item changes, whose price an item deactivates or that a
+   sales link names;
+4. in id order, with `FOR UPDATE`, the stock rows of the products an item
+   changes.
+
+A direct sales-link save takes the lock of step 2 and then shares its products
+in id order, and the content import locks the products it updates in one
+id-ordered statement, so neither waits on a group in a cycle: one of them waits
+and both complete. A payment can share the settings row, then hold stock rows,
+then wait for the sales-link lock, and a file write holds a product while it
+waits for its stock row. A group that has taken the lock of step 2 therefore
+does not wait in steps 3 and 4: when another transaction holds one of those rows
+at that moment, the approval or the submission answers busy at once, with
+nothing applied or stored. A group without a sales-link item waits for them,
+within the bound.
+
+A product or price that does not exist is skipped here and judged when its item
+runs. The remaining rows (prices, sales links, files) are locked in item order,
+one item after the other, and an item takes its product again, for a draft
+deletion or a file change with the stronger lock the live write takes. Where two
+transactions still wait on each other there, the bounded lock wait or the
+database's deadlock detection ends it. When the approval is the one that ends, it
+answers busy with nothing applied, so the owner retries.
 
 ### Other decisions
 
@@ -3087,8 +3122,9 @@ any other storage failure of a request that had its full 5 seconds, a timeout
 included, is answered with its error, the first in the order of the items when
 several fail. Either way nothing is decided and the proposal or group stays
 `pending`. Inside the transaction, after the proposal or group lock, a group's
-course locks and the quarantined image rows of the proposal, and before the
-product lock of any item, the approval locks each attached staged row of the
+advance locks (its courses, products and stock rows among them) and the
+quarantined image rows of the proposal, and before a single proposal locks its
+product, the approval locks each attached staged row of the
 proposing key and checks that it is the row it read before the transaction
 (id, key, object key, size, SHA-256, held by this proposal). The storage
 confirmed only that the object exists with the recorded size; the SHA-256 is
@@ -4569,21 +4605,18 @@ every operation.
 **Locks.** Before a dry run or an approval runs any item, it locks rows in
 advance, in one order: the courses the items name, in id order, then the
 modules the items rename, in id order, then the lessons the items rename, in
-id order; a single rename locks its own row the same way. A renamed row that
+id order, then the settings row, the sales-link lock, the products and their
+stock rows as [Approval as one unit](#approval-as-one-unit) lists; a single
+rename locks its own row the same way. A renamed row that
 no longer exists stops there. At submission the row of the new rename answers
 `404`, and the row of an earlier item answers `409` "Item *n* of this group no
 longer applies to the live state, so the group can no longer be applied as
 recorded; nothing was stored"; at approval that item ends `stale` and nothing
 is written. The live writes of the course editors that
 lock both a course and a module take the course first, as the advance locks
-do, and a live lesson save locks only its lesson. Product and stock rows are not taken in advance: a group that
-also holds product or stock items locks those rows later, in item order,
-while a stock transaction that changes several products takes their stock
-rows in product id order, so the two can wait on each other. The database
-then ends one of them with a lock error, or the 5-second bound of
-[Lock waits](#lock-waits) does; when the approval is the one that ends, it
-applies nothing, answers `503` with `retry-after: 5`, and every item of the
-group stays `pending`.
+do, and a live lesson save locks only its lesson. A stock transaction that changes
+several products takes their stock rows in product id order, as the advance
+locks do, so the two do not wait on each other in a cycle.
 
 **Writes.** Approval writes the lesson's name, or the module columns the
 input names, and records the entity version that the live lesson or module

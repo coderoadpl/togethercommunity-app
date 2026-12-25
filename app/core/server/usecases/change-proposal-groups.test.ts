@@ -1126,6 +1126,35 @@ describe('a group holding an item this release cannot apply', () => {
     expect(h.state).toEqual(live);
   });
 
+  it('locks the settings row, then the products its items name without references, before any other target', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    const created = h.lastItemId(await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0, currency: 'EUR' }));
+    await h.add(groupId, 'product.update', { id: 'product-mug', title: 'Big mug' });
+    await h.add(groupId, 'price.create', { productId: 'product-draft', kind: 'one_time', amountCents: 2500, currency: 'EUR' });
+    await h.add(groupId, 'price.deactivate', { id: 'price-mug' });
+    await h.add(groupId, 'sales-link.create', { slug: 'offer', title: 'Offer', heading: 'Offer', productIds: ['product-live', changeProposalReference(created)] });
+    await h.add(groupId, 'settings.update', { supportEmail: 'help@example.test' });
+    const locksBefore = h.transaction.locks.length;
+    const productLocksBefore = h.transaction.groupProductLocks.length;
+
+    expect(unwrap(await h.approve(groupId)).status).toBe('applied');
+
+    expect(h.transaction.locks[locksBefore]).toEqual({ kind: 'settings', id: null });
+    expect(h.transaction.groupProductLocks.slice(productLocksBefore)).toEqual([{
+      salesLinks: true, changedProductIds: ['product-draft', 'product-mug'], linkedProductIds: ['product-live'], priceIds: ['price-mug'],
+      targetLocksBefore: locksBefore + 1,
+    }]);
+  });
+
+  it('locks no product in advance for a group that names none', async () => {
+    const h = harness();
+    const groupId = await h.group();
+    await h.add(groupId, 'product.create', { title: 'Teapot', slug: 'teapot', type: 'physical', priceCents: 0, currency: 'EUR' });
+    expect(unwrap(await h.approve(groupId)).status).toBe('applied');
+    expect(h.transaction.groupProductLocks).toEqual([]);
+  });
+
   it('is rejected by the owner and withdrawn by its key like any other group', async () => {
     const h = harness();
     const { groupId } = await groupWithItemOf(h, 'space.update', { kind: 'space', id: 'space-1' });

@@ -791,7 +791,8 @@ for that publication:
 
 A change proposal that deactivates a price locks the price's product and then
 the price. The other proposals that change a product, its prices, stock or
-files lock that product before those rows, so once a group approval holds any of
+files lock that product before those rows, and a group approval locks every
+product its items name, in id order, before any item runs, so once it holds any of
 them a publication of that product waits at the product row, holding no price or
 space, whichever item of the group comes next.
 
@@ -1024,8 +1025,14 @@ new purchase and is fulfilled normally.
 Sales links use a current projection with an ordered JSON product list and
 append-only revision events. Save and delete serialize per workspace with a
 transaction-scoped advisory lock; revision checks reject stale edits. Product
-rows are share-locked during activation to validate workspace ownership and
-publication. Deletion marks the projection deleted and preserves its events.
+rows are share-locked in id order, after that advisory lock, during activation to
+validate workspace ownership and publication. A
+[group of change proposals](change-proposals.md#approval-as-one-unit) follows the
+same order: the workspace settings row, the advisory lock, the products in id
+order and their stock rows in id order, before any item runs. A payment holds
+stock rows when it takes the advisory lock, so a group that holds that lock never
+waits for a product or stock row in that step; it answers busy instead. The
+content import locks the products it updates in one id-ordered statement. Deletion marks the projection deleted and preserves its events.
 Paid-order creation takes the same workspace lock before insertion; deletion
 refuses a link referenced by a paid, partially refunded or refunded order.
 An already-started checkout may still finish after deactivation or deletion,

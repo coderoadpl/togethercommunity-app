@@ -137,6 +137,7 @@ export interface PreparedChangeProposalOperation {
   target: ChangeProposalTarget;
   lockPurpose: ChangeProposalTargetLockPurpose;
   lockedCourseIds: readonly string[];
+  namedProductIds: readonly string[];
   /** Set when the decision rests on where a lesson is placed: the placement is locked first and must be among the rows the lock step took. */
   placementHeld: ((before: ChangeProposalSnapshot, held: LessonPlacementIds) => boolean) | null;
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, resourceId: string | null): Promise<ChangeProposalSnapshot>;
@@ -174,6 +175,7 @@ interface ChangeProposalOperationDefinition<I> {
   target(input: I): ChangeProposalTarget;
   lockPurpose?: ChangeProposalTargetLockPurpose;
   lockedCourseIds?(input: I): string[];
+  namedProductIds?(input: I): string[];
   placementHeld?(input: I, before: ChangeProposalSnapshot, held: LessonPlacementIds): boolean;
   snapshot(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
   snapshotAfter?(repositories: ChangeProposalRepositories, tenantId: string, input: I, resourceId: string | null): Promise<ChangeProposalSnapshot>;
@@ -569,6 +571,7 @@ const define = <I>(definition: ChangeProposalOperationDefinition<I>) => (rawInpu
     target: definition.target(input),
     lockPurpose: definition.lockPurpose ?? 'change',
     lockedCourseIds: definition.lockedCourseIds?.(input) ?? [],
+    namedProductIds: definition.namedProductIds?.(input) ?? [],
     placementHeld: placementHeld === undefined ? null : (before, held) => placementHeld(input, before, held),
     snapshot: (repositories, tenantId, resourceId) => definition.snapshot(repositories, tenantId, input, resourceId),
     snapshotAfter: (repositories, tenantId, resourceId) => (definition.snapshotAfter ?? definition.snapshot)(repositories, tenantId, input, resourceId),
@@ -1047,6 +1050,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['sales-link.create'],
     invalidInputMessage: 'Invalid sales link',
     target: () => ({ kind: 'sales-link', id: null }),
+    namedProductIds: (input) => input.productIds,
     snapshot: (repositories, tenantId, _input, resourceId) => salesLinkSnapshot(repositories, tenantId, resourceId),
     snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => salesLinkIdOf(await createSalesLink(ctx, input, salesLinkDeps(scope, deps))),
@@ -1055,6 +1059,7 @@ export const CHANGE_PROPOSAL_OPERATIONS: Readonly<Record<RegisteredChangeProposa
     schema: CHANGE_PROPOSAL_INPUT_SCHEMAS['sales-link.update'],
     invalidInputMessage: 'Invalid sales link',
     target: (input) => ({ kind: 'sales-link', id: input.id }),
+    namedProductIds: (input) => input.productIds,
     snapshot: (repositories, tenantId, input) => salesLinkSnapshot(repositories, tenantId, input.id),
     snapshotReferences: CHANGE_PROPOSAL_SNAPSHOT_REFERENCE_PATHS.salesLink,
     run: async (ctx, input, scope, deps) => salesLinkIdOf(await updateSalesLink(ctx, input, salesLinkDeps(scope, deps))),

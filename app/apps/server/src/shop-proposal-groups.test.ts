@@ -2,6 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
+import { runImport } from '#adapters/db/importer.js';
+import { createLockWaitWatch, openTestSession } from '#adapters/db/lock-wait-test-helpers.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import {
   changeProposalEvents,
@@ -29,6 +31,7 @@ import {
   SHOP_ASSETS_ROUTES,
   SHOP_CATALOG_ROUTES,
   SHOP_PROPOSAL_ROUTES,
+  SHOP_SETTINGS_ROUTES,
   shopCatalogContracts,
   shopProposalContracts,
 } from '#core/contract/index.js';
@@ -608,5 +611,136 @@ describe('busy answers of the proposal decision routes', () => {
     const events = (await database.db.select().from(changeProposalEvents)).filter((event) => event.proposalId === proposal.id);
     expect(events.map((event) => event.kind)).toEqual(['proposed']);
     expect((await keyed(proposer.secret, 'POST', groupPath(SHOP_PROPOSAL_ROUTES.withdrawProposal.path, proposal.id), {})).status).toBe(200);
+  }, 30_000);
+});
+
+describe('a group approval overlapping other writers of its products', () => {
+  const { untilLockWaiters, until } = createLockWaitWatch(beforeEach);
+  let lower: { product: string; price: string };
+  let higher: { product: string; price: string };
+  let holder: Awaited<ReturnType<typeof openTestSession>>;
+  let observer: Awaited<ReturnType<typeof openTestSession>>;
+  let overlap = 0;
+
+  const createPricedProduct = async (title: string) => {
+    const created = await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.createProduct.path, { title, type: 'physical', priceCents: 1000 });
+    const product = envelope(shopCatalogContracts.createProduct.output).parse(await created.json()).data.product.id;
+    const priced = await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.createProductPrice.path, { productId: product, kind: 'one_time', amountCents: 1000 });
+    return { product, price: envelope(shopCatalogContracts.createProductPrice.output).parse(await priced.json()).data.price.id };
+  };
+
+  beforeAll(async () => { proposer = await createShopKey([...PROPOSE_SCOPES, 'shop:settings:read', 'shop:settings:write'], 'propose'); });
+
+  beforeEach(async () => {
+    overlap += 1;
+    [holder, observer] = await Promise.all([openTestSession(database.url), openTestSession(database.url)]);
+    const first = await createPricedProduct(`Overlap ${String(overlap)} first`);
+    const second = await createPricedProduct(`Overlap ${String(overlap)} second`);
+    [lower, higher] = first.product < second.product ? [first, second] : [second, first];
+    return async () => { await Promise.all([holder.end(), observer.end()]); };
+  });
+
+  const proposeGroup = async (items: ReadonlyArray<readonly [path: string, body: unknown]>) => {
+    const group = await createGroup();
+    const ids: string[] = [];
+    for (const [path, body] of items) ids.push((await joined(group.id, path, body)).proposal.id);
+    return { approve: () => approveGroup(group.id, ids) };
+  };
+
+  const deactivation = (priced: { price: string }) => [SHOP_CATALOG_ROUTES.deactivateProductPrice.path, { id: priced.price }] as const;
+  const retitling = (priced: { product: string }) => [SHOP_CATALOG_ROUTES.updateProduct.path, { id: priced.product, title: `Retitled ${String(overlap)}` }] as const;
+  const linkOf = (slug: string, productIds: string[]) =>
+    [SHOP_ASSETS_ROUTES.createSalesLink.path, { slug: `${slug}-${String(overlap)}`, title: 'Overlap', heading: 'Overlap', productIds }] as const;
+  const saveLink = (productIds: string[]) => keyed(direct.secret, 'POST', ...linkOf('direct', productIds));
+
+  const statusOf = async (response: Promise<Response>) => (await response).status;
+
+  const PAST_DEADLOCK_CHECK = `select 1 from pg_locks, pg_settings
+    where name = 'deadlock_timeout' and not granted and waitstart < clock_timestamp() - 2 * setting::int * interval '1 millisecond'
+    having count(*) >= $1`;
+  const untilWaitersPassedTheirDeadlockCheck = (count: number) =>
+    until(async () => (await observer.query(PAST_DEADLOCK_CHECK, [count])).rows.length > 0);
+
+  const holdPrice = async (priced: { price: string }) => {
+    await holder.query('begin');
+    await holder.query("select id from product_prices where tenant_id = 'acme' and id = $1 for update", [priced.price]);
+  };
+
+  describe.each(['short', 'long'] as const)('with a direct sales-link save and a %s hold of a price row', (hold) => {
+    it.each([
+      { group: 'two price deactivations', items: () => [deactivation(higher), deactivation(lower)], held: () => higher, named: () => [higher.product, lower.product] },
+      { group: 'a price deactivation and a new sales link', items: () => [deactivation(lower), linkOf('grouped', [lower.product])], held: () => lower, named: () => [lower.product] },
+      { group: 'a product change, a price deactivation and a new sales link', items: () => [retitling(higher), deactivation(lower), linkOf('grouped', [lower.product])], held: () => lower, named: () => [lower.product, higher.product] },
+    ])('applies $group and saves the direct sales link', async ({ items, held, named }) => {
+      const { approve } = await proposeGroup(items());
+      await holdPrice(held());
+      const approval = statusOf(Promise.resolve(approve()));
+      await untilLockWaiters(observer, 1);
+      const save = statusOf(Promise.resolve(saveLink(named())));
+      await untilLockWaiters(observer, 2);
+      if (hold === 'long') await untilWaitersPassedTheirDeadlockCheck(2);
+      await holder.query('commit');
+      expect({ approval: await approval, save: await save }).toEqual({ approval: 200, save: 201 });
+    }, 30_000);
+  });
+
+  it('applies two price deactivations and imports the same two products listed in the other order', async () => {
+    for (const { product } of [lower, higher]) {
+      await holder.query("update products set legacy_id = id where tenant_id = 'acme' and id = $1", [product]);
+    }
+    const imported = (productIds: string[]) => runImport(database.db, {
+      inspectImportedUser: () => Promise.reject(new Error('The bundle holds no user')),
+      ensureImportedUser: () => Promise.reject(new Error('The bundle holds no user')),
+    }, [{
+      tenant: { bundleSlug: 'acme', tenantId: 'acme', tenantSlug: 'acme', tenantName: 'Workspace', created: false },
+      bundle: {
+        users: [], courses: [], modules: [], lessons: [], members: [], grants: [], progress: [],
+        products: productIds.map((legacyId) => ({ legacyId, title: `Imported ${legacyId}`, accessItems: [] })),
+      },
+    }], { apply: true, nowIso: () => now, emailHmac: { compute: (tenantId, email) => `${tenantId}:${email}` } });
+    const { approve } = await proposeGroup([deactivation(lower), deactivation(higher)]);
+    await holdPrice(lower);
+    const approval = statusOf(Promise.resolve(approve()));
+    await untilLockWaiters(observer, 1);
+    const importing = Promise.allSettled([imported([higher.product, lower.product])]);
+    await untilLockWaiters(observer, 2);
+    await holder.query('commit');
+    expect({ approval: await approval, importing: (await importing).map(({ status }) => status) }).toEqual({ approval: 200, importing: ['fulfilled'] });
+  }, 30_000);
+
+  const SALES_LINK_LOCK = "select pg_advisory_xact_lock(hashtextextended('sales-links:acme', 0))";
+
+  it.each([
+    { row: 'stock row', items: () => [retitling(lower), linkOf('grouped', [lower.product])] },
+    { row: 'stock row', items: () => [linkOf('grouped', [lower.product]), retitling(lower)] },
+    { row: 'product row', items: () => [deactivation(lower), linkOf('grouped', [lower.product])] },
+  ])('answers busy instead of waiting for a held $row when the group writes a sales link', async ({ row, items }) => {
+    expect((await keyed(direct.secret, 'POST', SHOP_CATALOG_ROUTES.enableProductStock.path, { productId: lower.product, onHand: 5, lowStockThreshold: null })).status).toBe(200);
+    const { approve } = await proposeGroup(items());
+    await holder.query('begin');
+    await holder.query(row === 'stock row'
+      ? "select product_id from product_stock where tenant_id = 'acme' and product_id = $1 for update"
+      : "select id from products where tenant_id = 'acme' and id = $1 for update", [lower.product]);
+
+    const answered = await Promise.race([statusOf(Promise.resolve(approve())), untilLockWaiters(observer, 1).then(() => 'waiting')]);
+    expect(answered).toBe(503);
+    await holder.query(SALES_LINK_LOCK);
+    await holder.query('commit');
+
+    expect((await approve()).status).toBe(200);
+  }, 30_000);
+
+  it('waits for the settings row a payment shares before it takes the sales-link lock', async () => {
+    const { approve } = await proposeGroup([
+      linkOf('grouped', [lower.product]),
+      [SHOP_SETTINGS_ROUTES.updateSettings.path, { supportEmail: `overlap-${String(overlap)}@example.com` }],
+    ]);
+    await holder.query('begin');
+    await holder.query("select id from tenants where id = 'acme' for share");
+    const approval = statusOf(Promise.resolve(approve()));
+    await untilLockWaiters(observer, 1);
+    await holder.query(SALES_LINK_LOCK);
+    await holder.query('commit');
+    expect(await approval).toBe(200);
   }, 30_000);
 });

@@ -909,7 +909,27 @@ detach the course's module order and the module's course list, and a module
 edit the title, prefix and chapters it was sent. Lesson deletion lists the
 modules after it deletes the lesson and runs one such transaction for each
 listed module that names it: it locks that module row and, when the locked
-chapters still name the lesson, writes them without it. Attach and detach
+chapters still name the lesson, writes them without it. The deletion is
+committed by then. A transaction that the database ends with a lock timeout, a
+deadlock or a cancelled query (`CourseWriteTransaction.runUnlessBusy`) is
+logged with the module's id, the other modules and the products are still
+cleaned, and the request answers success. A module that is gone, or no longer
+names the lesson, when its row is locked needs no cleanup: nothing is written or
+logged for it and the request goes on. Any other error, thrown by the database or
+returned because the previous version of the module cannot be recorded, stops the
+cleanup and answers `500`: the lesson is deleted, modules cleaned before the
+error stay cleaned, and the module that failed, the later modules and all
+products are left as they were. In every case deleting the lesson again
+answers `404`, and a module that was not cleaned keeps the entry of the deleted
+lesson, with no version recorded, until a chapter edit without it is saved.
+While the entry is there, a chapter save that still contains it is refused with
+`400`, and `/api/health/deep` can answer `500` because its `course-content`
+check fails when the lesson it loads for a course is missing.
+When the deleted lesson was a preview, the content version bump runs before
+the modules, in a transaction of its own under the same rule, so an error there
+leaves every module and product as it was. The application
+sets no lock timeout for these transactions, so on a database without one a
+held row makes the request wait instead. Attach and detach
 commit or roll back the list changes they need as a unit. A write that waited
 for a lock therefore keeps a change another writer committed meanwhile to a
 column it does not write. Two requests that both send a value for the same field end
@@ -942,7 +962,9 @@ clears the VAT exemption basis when the rate is not exempt, and checks the VAT,
 delivery, sales channel and personalization rules against that row; the
 workspace's default VAT exemption basis comes from the settings read before the
 lock. Lesson deletion removes the lesson from the access list stored in that row
-and locks no course; a product that stays busy keeps the lesson in its list. An
+and locks no course; a product that stays busy keeps the lesson in its list and
+the deletion still answers success, while any other error there answers `500`
+([Product access](change-proposals.md#product-access)). An
 access list save compares the submitted list with the one it read before the
 lock. When they differ, it locks the courses the submitted list names, ordered
 by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
@@ -983,30 +1005,73 @@ post stays. A discussion deleted and purged between the two writes leaves the
 event with a link to a post that no longer exists.
 
 A content import (`ImportContentRepository.commit`) writes each record in its own
-`READ COMMITTED` transaction. Before it creates or updates a course, module or
-lesson, that transaction takes, in this order, the workspace's change proposal
-transaction lock in shared mode, so it never overlaps a proposal dry run or
-approval; the target's row with `FOR UPDATE`, when it exists; and every product
-row of the workspace with `FOR SHARE`, ordered by id. It then reads the
-published products and, when there is one, the modules again, and refuses the
-record with the import's `conflict` when the target is reachable through a
-published product or the module would attach to a course that is. A refusal
-writes nothing. Publishing a product updates its row, so it waits for an import
-that holds these locks, and an import that waited for a publication decides on
-the published product. The waits of the import have no bound of their own; an
-approval or dry run that waits longer than its bound for an import answers busy.
+`READ COMMITTED` transaction. It plans the record on unlocked reads; the
+transaction then locks, reads again and decides, and it writes only what it
+decided on the locked rows. For every record, also one that needs no content write
+(`unchanged`), it takes, in this order:
 
-These locks do not cover a product that is both created and published while the
-import holds them, nor a change to a module's courses or chapters, or to a
-course's modules, that makes the target reachable through an already published
-product after the import read the modules. Some writers neither take the shared
-lock nor lock product rows in id order, so they can deadlock with an import into
-the same workspace, and PostgreSQL then aborts one of the two: the product step
-of the operator script `scripts/import.ts`, which can update several products in
-one transaction, and the demo reseed (`adapters/db/reseed-run.ts`), which deletes
-all products of the demo workspaces in one statement. A record that needs no
-content write (`unchanged`) and a product record take none of these locks, except
-that a lesson record marking an edition locks its lesson row.
+1. the workspace's change proposal transaction lock in shared mode, so it never
+   overlaps a proposal dry run or approval;
+2. for a product, the courses its access items name, with `FOR UPDATE`, ordered
+   by id;
+3. the target's row, when it exists: a course, module or lesson with
+   `FOR UPDATE`, a product with `FOR NO KEY UPDATE`;
+4. before it creates or updates a course, module or lesson, every product row of
+   the workspace with `FOR SHARE`, ordered by id.
+
+It then reads the latest import event of the record's key. When the key and the
+target no longer give the planned result (`created`, `updated` or `unchanged`),
+because another import wrote the key or the row was created or deleted, the
+record is refused with the import's `conflict`. Two imports that create the same
+key at once end the same way: the second one refuses its record and its batch
+goes on. A refusal writes nothing. The event of a write is dated after the latest
+event of its key, so the next import compares its payload with the import that
+committed last, not with the one that started last.
+
+When a record omits `createdAt`, the import keeps the one of the locked row, for
+all four kinds. For a product, an omitted `salesChannel`, `images` or
+`personalization` also keeps the value of the locked row, so one saved in Studio
+after the planning read stays, and the two rules for a `membership` are checked
+against that row. The other optional product fields are not kept: an omitted
+`vatRate`, `compliance`, `variantGroup`, `variantLabel`, `variantPosition` or
+`legacyId` is stored as null, also over a stored value. A course version records
+the `archivedAt` of the locked course. For a course, module or lesson that it
+writes, the import reads the published products and, when there is one, the
+modules again, and refuses the record with `conflict` when the target is
+reachable through a published product or the module would attach to a course
+that is. Publishing a product updates its row, so it waits for an import that
+holds these locks, and an import that waited for a publication decides on the
+published product. The waits of the import have no bound of their own; an
+approval or dry run that waits longer than its bound for an import answers busy.
+The import's own dry run (`validateM2mImport`) only reads, takes none of these
+locks and writes nothing, so its plan can differ from a later import.
+
+What stays open:
+
+- A field that the record carries replaces a Studio save made after the planning
+  read, as it replaces one made before the import. The import does not report it.
+- A version stored by an import can differ from the row it describes. A course
+  version always says `publiclyVisible: false`. A product version always says
+  visibility `listed`, delivery method `pickup` and no checkout consents, and it
+  carries no personalization, which no product version stores. The import leaves
+  those values of an existing row as they are, apart from a personalization that
+  the record carries.
+- The courses, modules and lessons a record refers to are resolved, and the
+  workspace's VAT settings read, before the locks. Only the courses of a product
+  are locked and checked again, and only for being archived.
+- The locks do not cover a product that is both created and published while the
+  import holds them, nor a change to a module's courses or chapters, or to a
+  course's modules, that makes the target reachable through an already published
+  product after the import read the modules.
+- Some writers neither take the shared lock nor lock product rows in id order, so
+  they can deadlock with an import into the same workspace, and PostgreSQL then
+  aborts one of the two: the product step of the operator script
+  `scripts/import.ts`, which can update several products in one transaction, the
+  demo reseed
+  (`adapters/db/reseed-run.ts`), which deletes all products of the demo workspaces
+  in one statement, and the smoke workspace reseed
+  (`adapters/db/smoke-tenant-reseed.ts`), which deletes all products of the smoke
+  workspace in one statement.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

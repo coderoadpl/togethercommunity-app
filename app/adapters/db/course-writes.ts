@@ -10,12 +10,14 @@ import type {
   EntityVersionRecord,
 } from '#core/server/index.js';
 
+import { busyAfterRollback } from './change-proposal-bounds.js';
 import type { Db } from './client.js';
 import { insertEntityVersion } from './entity-versions.js';
 import {
   createCourseLessonRepository,
   createCourseModuleRepository,
   createCourseRepository,
+  createProductRepository,
   parseCourse,
   parseLesson,
   parseModule,
@@ -89,6 +91,7 @@ const repositoriesOver = (tx: Db): CourseWriteRepositories => {
   const courseRows = createCourseRepository(tx);
   const modules = createCourseModuleRepository(tx);
   const lessons = createCourseLessonRepository(tx);
+  const products = createProductRepository(tx);
   return {
     courses: {
       list: (tenantId) => courseRows.list(tenantId),
@@ -103,11 +106,12 @@ const repositoriesOver = (tx: Db): CourseWriteRepositories => {
       findByIds: (tenantId, ids) => lessons.findByIds(tenantId, ids),
       updateFields: (tenantId, lessonId, changes, version) => updateLessonFields(tx, tenantId, lessonId, changes, version),
     },
+    products: { bumpContentVersion: (tenantId) => products.bumpContentVersion(tenantId) },
   };
 };
 
-export const createCourseWriteTransaction = (db: Db): CourseWriteTransaction => ({
-  run: async (tenantId, targets, operation) => {
+const runIn = (db: Db): CourseWriteTransaction['run'] =>
+  async (tenantId, targets, operation) => {
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
@@ -124,5 +128,12 @@ export const createCourseWriteTransaction = (db: Db): CourseWriteTransaction => 
       if (rejected !== null && cause instanceof TransactionRollbackError) return rejected;
       throw cause;
     }
-  },
-});
+  };
+
+export const createCourseWriteTransaction = (db: Db): CourseWriteTransaction => {
+  const run = runIn(db);
+  return {
+    run,
+    runUnlessBusy: (tenantId, targets, operation) => busyAfterRollback(() => run(tenantId, targets, operation), 'busy' as const),
+  };
+};

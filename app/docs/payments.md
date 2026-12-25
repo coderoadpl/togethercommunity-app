@@ -208,6 +208,9 @@ not depend on which matching entry takes precedence: the catch-all excludes
 entry below lists `status=success` under `missing`. All other header entries
 retain the baseline policy, except the checkout form entries below.
 
+On Kubernetes, Node answers these documents and its policy stands: the generated
+edge rules add a content security policy only to an answer that has none.
+
 Checkout form documents — `/checkout/<productRef>` and the hosted cart page
 `/checkout/cart/pay` without `status=success`, `/offer/<slug>?checkout=together`
 and `/offer/<slug>?status=cancelled` — add
@@ -219,7 +222,11 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. Success, sign-in, member and Studio documents never
+the delivery step always offers. On Kubernetes the same possibility covers the
+form documents that the Checkout host serves for `checkout=together` and
+`status=cancelled`: Node answers them, so they carry the server's `connect-src`
+and not the static hosting value. Whether that value stops the map has not been
+verified. Success, sign-in, member and Studio documents never
 list that origin, and leaving a form document after the map script was injected
 uses a full document navigation. See
 [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
@@ -303,8 +310,8 @@ The crawler user agents listed by the edge (facebookexternalhit, Twitterbot,
 LinkedInBot, Slackbot, Discordbot, WhatsApp, TelegramBot, Googlebot, redditbot and
 Applebot) receive metadata without a script or form. Checkout POSTs from those
 agents are refused as well. This also applies to `?checkout=together` and
-`status=success|cancelled` URLs: the edge forwards crawlers before the browser
-fallback rewrites.
+`status=success|cancelled` URLs: the hosted edge forwards crawlers before the
+browser fallback rewrites, and the Kubernetes edge forwards every request.
 
 The direct handoff requires configured live payments before it creates any
 checkout record or calls Stripe. Before its first provider operation it records a snapshot marked

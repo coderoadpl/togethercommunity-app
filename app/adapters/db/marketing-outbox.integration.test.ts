@@ -21,7 +21,6 @@ import { createWorkspaceEmailSourceRepository } from './workspace-email-source.j
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
-const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const message = (to: string) => ({ to, memberId: null, campaignId: null, source: 'api' as const, consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p><a href="https://courses.example.org/course">Learn</a></p>', data: {} });
 
 describe('durable marketing outbox', () => {

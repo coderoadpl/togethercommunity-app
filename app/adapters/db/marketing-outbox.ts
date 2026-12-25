@@ -129,7 +129,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       type: 'uncertain', meta: { error: row.lastError ?? 'Worker lease expired after dispatch began', cause: 'lease_expired' }, occurredAt: now, createdAt: now,
     });
     return rows.length;
-  }),
+  }, { isolationLevel: 'read committed' }),
   expireUncertain: async (tenantId, input) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
     const due = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).where(and(

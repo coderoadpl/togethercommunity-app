@@ -474,10 +474,10 @@ transaction's level.
   isolation level makes the statement see what was committed while the action
   waited for the erasure lock, whatever the session default is.
   The worker's lease recovery (`recoverExpired`) makes rows `uncertain` without
-  the erasure lock. It selects the expired rows with `FOR UPDATE SKIP LOCKED`,
-  so it never waits for an outbox row while it holds others, and the action can
-  wait for it but not the other way round. A locked row it skipped stays
-  `dispatching` until a later recovery.
+  the erasure lock. It states `READ COMMITTED` and selects the expired rows with
+  `FOR UPDATE SKIP LOCKED`, so it never waits for an outbox row while it holds
+  others, and the action can wait for it but not the other way round. A locked
+  row it skipped stays `dispatching` until a later recovery.
   These limits remain. A row that becomes `uncertain` after the locking
   statement has started stays open; it is counted in `remaining` when it commits
   before that final count. The comparison is by number, not by message: if one
@@ -760,8 +760,8 @@ the code and is not complete:
 - transactional e-mail: `EnrollmentTransactionPort.run`,
   `PlatformAuthSendLog.settle`, and the `enqueue`, `claimBatch`, `markSent` and
   `markFailed` methods of `EmailOutboxRepository`;
-- marketing: the `enqueue`, `claim`, `reconcile`, `markNotSent`,
-  `expireUncertain` and `retryUncertain` methods of
+- marketing: the `enqueue`, `claim`, `recoverExpired`, `reconcile`,
+  `markNotSent`, `expireUncertain` and `retryUncertain` methods of
   `MarketingOutboxRepository`, the `record` and `claim` methods of
   `MarketingSnsInboxRepository`, the creation of a campaign that is already
   running in `CampaignRepository.create`, the start or resumption of a campaign
@@ -820,10 +820,10 @@ stating `READ COMMITTED`. It finds `.for(…)` and locks written as SQL, and
 follows helpers and repository methods by name through the imports between those
 directories. It asks for the level as well when the transaction runs work that
 is not written in place, or calls a function of the caller with the transaction
-or a savepoint of it. It accepts a level that is a literal `isolationLevel` after
-every spread, computed or repeated member, written in place or in a `const`
-declared `as const` without a type annotation. Exceptions are named in the
-script with their reason, and one that is no longer needed fails the test.
+or a savepoint of it. It accepts a level that is a literal `isolationLevel`
+after every spread, computed or repeated member, written in place or in a
+`const` declared `as const` without a type annotation. Exceptions are named in
+the script with their reason, and one that is no longer needed fails the test.
 
 The check reads names in the source and proves nothing about a run. Among the
 locks it does not see are:

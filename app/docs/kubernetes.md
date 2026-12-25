@@ -627,8 +627,14 @@ have no ticker at all.
 ## Routing
 
 Run `pnpm run caddy-routes:generate` from `app/` after changing `vercel.json`.
-The generated Caddy rules supply static response headers and keep the offer
-SPA rewrites from taking precedence over crawler requests. The Node upstream
+The generated Caddy rules supply static response headers and rewrite no path:
+the server judges which host may show a document from its path, so it must
+receive the path the browser asked for. The generator accepts two kinds of
+conditional rewrite in `vercel.json` as routes Node answers itself: a catch-all
+rewrite to the function with exactly one `user-agent` condition in the supported
+form (`.*(Name|Name).*`), currently used for crawlers, and an `/offer/` rewrite
+to the web app whose only condition is one of the two queries named below. It
+refuses any other conditional rewrite. The Node upstream
 serves static files, handles application routes, and supplies the general SPA
 fallback. There are no Vercel edge redirects; a new one needs an explicit
 translation before the generator will accept it.
@@ -641,7 +647,14 @@ against [`vercel.json`](../vercel.json)). A `GET` under one of them that no
 route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
-platform. Every other unmatched `GET` serves the web app document on Node.
+platform. On Node they first pass the same host check as every other document,
+so a host without Checkout redirects them or, on a built-in Storefront host, can
+show the sales-link page for `checkout=together`, as described in
+[Custom domains](custom-domains.md). On the Checkout host, `checkout=together`
+with an unavailable offer or a missing terms or privacy address gets the
+server's own error page, unless the request also carries
+`status=success|cancelled`: a browser then gets the web app document without
+that check. Every other unmatched `GET` serves the web app document on Node.
 
 On the static edge, `/` is still answered by the static web-app document: the
 [filesystem takes precedence over rewrites](https://vercel.com/docs/project-configuration/vercel-json#rewrites).

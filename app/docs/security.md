@@ -835,6 +835,9 @@ not depend on which matching entry takes precedence: the catch-all excludes
 entry below lists `status=success` under `missing`. All other header entries
 retain the baseline policy, except the checkout form entries below.
 
+On Kubernetes, Node answers these documents and its policy stands: the generated
+edge rules add a content security policy only to an answer that has none.
+
 Checkout form documents — `/checkout/<productRef>` and the hosted cart page
 `/checkout/cart/pay` without `status=success`, `/offer/<slug>?checkout=together`
 and `/offer/<slug>?status=cancelled` — add
@@ -846,7 +849,11 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. The page injects the map script and stylesheet only
+the delivery step always offers. On Kubernetes the same possibility covers the
+form documents that the Checkout host serves for `checkout=together` and
+`status=cancelled`: Node answers them, so they carry the server's `connect-src`
+and not the static hosting value. Whether that value stops the map has not been
+verified. The page injects the map script and stylesheet only
 when the workspace has a Geowidget token, the buyer has chosen a parcel locker
 option and opened the parcel locker picker, the checkout runs in live mode and the viewer holds no staff session
 (owner or admin) for the workspace (owner decision 2026-11-05), so the map code

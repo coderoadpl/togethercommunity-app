@@ -2854,7 +2854,11 @@ document keeps its base value, `'self' https:` on `/checkout/*` documents and in
 the static hosting headers, and `'self' https://*.sentry.io` on `/offer/*`
 server responses. On a server-rendered `/offer/*` form document the map may
 therefore fail to reach InPost's API; the buyer then enters the locker code in
-the typed input, which the delivery step always offers. `img-src` already allows
+the typed input, which the delivery step always offers. On Kubernetes the same
+possibility covers the form documents that the Checkout host serves for
+`checkout=together` and `status=cancelled`: Node answers them, so they carry the
+server's `connect-src` and not the static hosting value. Whether that value
+stops the map has not been verified. `img-src` already allows
 `https:`. Success documents keep the
 analytics policy described in [Security](security.md) and never allow the map
 origin. No other document allows it; `vercel.json` (and the generated Kubernetes

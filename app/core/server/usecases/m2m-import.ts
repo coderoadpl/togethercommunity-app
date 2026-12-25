@@ -76,6 +76,7 @@ import type {
   ImportAuditEventRepository,
   ImportContentMutation,
   ImportContentRepository,
+  ImportReachabilityState,
   ProductRepository,
   TenantRepository,
   TenantDomainRepository,
@@ -266,15 +267,10 @@ const normalizeImportRecordAssetUrls = async (
   return { record, infos: [] };
 };
 
-const publishedReachability = async (
-  tenantId: string,
-  deps: ImportReaders,
-): Promise<PublishedReachability> => {
-  const publishedProducts = await deps.products.listPublishedByTenant(tenantId);
+const reachabilityOf = ({ publishedProducts, modules: allModules }: ImportReachabilityState): PublishedReachability => {
   const accessItems = aggregateAccessItems(publishedProducts);
   const lookup = buildAccessLookup(accessItems);
   const courseIds = new Set(accessItems.map((item) => item.courseId));
-  const allModules = await deps.modules.list(tenantId);
   const reachableModules = allModules.filter((module) =>
     lookup.moduleIds.has(module.id) || module.courseIds.some((courseId) => courseIds.has(courseId)),
   );
@@ -291,6 +287,14 @@ const publishedReachability = async (
   return { courseIds, moduleIds, lessonIds };
 };
 
+const publishedReachability = async (
+  tenantId: string,
+  deps: ImportReaders,
+): Promise<PublishedReachability> => reachabilityOf({
+  publishedProducts: await deps.products.listPublishedByTenant(tenantId),
+  modules: await deps.modules.list(tenantId),
+});
+
 const lazyPublishedReachability = (
   tenantId: string,
   deps: ImportReaders,
@@ -306,6 +310,36 @@ const reachableIds = (
   if (kind === 'course') return reachability.courseIds;
   if (kind === 'module') return reachability.moduleIds;
   return reachability.lessonIds;
+};
+
+const reachableTargetRefusal = (
+  kind: Exclude<ImportContentKind, 'product'>,
+  importKey: string,
+  target: { action: 'created' | 'updated'; id: string },
+  reachability: PublishedReachability,
+): AppError | null => {
+  if (!reachableIds(reachability, kind).has(target.id)) return null;
+  return appError('conflict', target.action === 'created'
+    ? `The ${kind} id "${importKey}" is reachable from a published product and cannot be created`
+    : `Imported ${kind} "${importKey}" is reachable from a published product and cannot be updated`);
+};
+
+const reachableCourseAttachmentRefusal = (
+  importKey: string,
+  courseIds: string[],
+  reachability: PublishedReachability,
+): AppError | null => courseIds.some((courseId) => reachability.courseIds.has(courseId))
+  ? appError('conflict', `Imported module "${importKey}" would attach to a course reachable from a published product`)
+  : null;
+
+const reachabilityRefusal = (prepared: PreparedContent, reachability: PublishedReachability): AppError | null => {
+  if (prepared.kind === 'product' || prepared.action === 'unchanged') return null;
+  const attachment = prepared.kind === 'module'
+    ? reachableCourseAttachmentRefusal(prepared.importKey, prepared.resource.courseIds, reachability)
+    : null;
+  return attachment ?? reachableTargetRefusal(
+    prepared.kind, prepared.importKey, { action: prepared.action, id: prepared.resource.id }, reachability,
+  );
 };
 
 const findTarget = async (
@@ -365,8 +399,9 @@ const predictAction = async (
     if (collision !== null) {
       return err(appError('conflict', `The ${kind} id "${importKey}" already belongs to a non-imported resource`));
     }
-    if (kind !== 'product' && reachableIds(await reachable(), kind).has(importKey)) {
-      return err(appError('conflict', `The ${kind} id "${importKey}" is reachable from a published product and cannot be created`));
+    if (kind !== 'product') {
+      const refusal = reachableTargetRefusal(kind, importKey, { action: 'created', id: importKey }, await reachable());
+      if (refusal !== null) return err(refusal);
     }
     return ok({ action: 'created', id: importKey, createdAt: null });
   }
@@ -380,8 +415,9 @@ const predictAction = async (
   if (kind === 'product' && target.published === true) {
     return err(appError('conflict', `Imported product "${importKey}" is published and cannot be updated`));
   }
-  if (kind !== 'product' && reachableIds(await reachable(), kind).has(target.id)) {
-    return err(appError('conflict', `Imported ${kind} "${importKey}" is reachable from a published product and cannot be updated`));
+  if (kind !== 'product') {
+    const refusal = reachableTargetRefusal(kind, importKey, { action: 'updated', id: target.id }, await reachable());
+    if (refusal !== null) return err(refusal);
   }
   return ok({ action: 'updated', id: target.id, createdAt: target.createdAt });
 };
@@ -431,10 +467,8 @@ const prepareModule = async (
 ): Promise<Result<PreparedContent, AppError>> => {
   const courseIds = await resolveKeys(tenantId, 'course', record.courseKeys, references, deps);
   if (!courseIds.ok) return courseIds;
-  const reachability = await reachable();
-  if (courseIds.value.some((courseId) => reachability.courseIds.has(courseId))) {
-    return err(appError('conflict', `Imported module "${record.importKey}" would attach to a course reachable from a published product`));
-  }
+  const attachmentRefusal = reachableCourseAttachmentRefusal(record.importKey, courseIds.value, await reachable());
+  if (attachmentRefusal !== null) return err(attachmentRefusal);
   const chapters: Chapter[] = [];
   for (const chapter of record.chapters) {
     const contents: Chapter['contents'] = [];
@@ -763,7 +797,12 @@ export const importM2mContent = async (
     const committed = await deps.importContent.commit(
       tenantId.value,
       mutationFor(prepared.value, apiKey, version.value, deps, now),
+      (state) => reachabilityRefusal(prepared.value, reachabilityOf(state)),
     );
+    if (typeof committed === 'object') {
+      results.push({ importKey: normalized.record.importKey, action: 'error', error: committed.refused });
+      continue;
+    }
     if (committed !== 'saved') {
       results.push({
         importKey: parsed.data.importKey,

@@ -277,6 +277,13 @@ const parseStaffRole = (raw: string): StaffRole | null => {
 
 const parseProduct = (product: Omit<Product, 'compliance'> & { compliance?: StoredProductCompliance | null }): Product => productSchema.parse(product);
 
+const lockProduct = async (tx: Db, tenantId: string, id: string): Promise<Product | null> => {
+  // The strength the update itself takes; `for update` would also block the foreign-key checks of orders and stock events on this product.
+  const [row] = await tx.select().from(products)
+    .where(and(eq(products.tenantId, tenantId), eq(products.id, id))).for('no key update');
+  return row === undefined ? null : parseProduct(row);
+};
+
 const parseLessonAttachment = (attachment: LessonAttachment): LessonAttachment =>
   lessonAttachmentSchema.parse(attachment);
 
@@ -494,7 +501,12 @@ export const createProductRepository = (
       throw cause;
     }
   },
-  update: async (tenantId, product, version) => db.transaction(async (tx) => {
+  update: async (tenantId, id, decide) => db.transaction(async (tx) => {
+    const current = await lockProduct(tx, tenantId, id);
+    if (current === null) return null;
+    const decided = decide(current);
+    if (!decided.ok) return decided;
+    const { product, version } = decided.value;
     await insertEntityVersion(tx, tenantId, version);
     const rows = await tx
       .update(products)
@@ -515,18 +527,25 @@ export const createProductRepository = (
         vatRate: product.vatRate ?? null,
         vatExemptionBasis: product.vatExemptionBasis ?? null,
       })
-      .where(and(eq(products.tenantId, tenantId), eq(products.id, product.id)))
+      .where(and(eq(products.tenantId, tenantId), eq(products.id, id)))
       .returning();
     const row = rows[0];
-    return row ? parseProduct(row) : null;
+    return row ? ok(parseProduct(row)) : null;
   }),
   updateAccessItems: async (tenantId, id, accessItems, version, checkoutConsentDefinitionIds, options = {}) =>
     busyAfterRollback(() => db.transaction(async (tx) => {
-      const active = await lockActiveCourses(tx, tenantId, (accessItems ?? []).map((item) => item.courseId));
+      const submitted = typeof accessItems === 'function' ? [] : accessItems ?? [];
+      const active = await lockActiveCourses(tx, tenantId, submitted.map((item) => item.courseId));
       if (!active && options.archivedCourses !== 'write') return 'course_unavailable';
-      if (version) await insertEntityVersion(tx, tenantId, version);
+      const current = await lockProduct(tx, tenantId, id);
+      if (current === null) return null;
+      const decided = typeof accessItems === 'function' ? accessItems(current) : accessItems;
+      if (decided === null && checkoutConsentDefinitionIds === undefined) return ok(current);
+      const previous = version?.(current);
+      if (previous?.ok === false) return previous;
+      if (previous) await insertEntityVersion(tx, tenantId, previous.value);
       const changes = {
-        ...(accessItems === null ? {} : { accessItems }),
+        ...(decided === null ? {} : { accessItems: decided }),
         ...(checkoutConsentDefinitionIds === undefined ? {} : { checkoutConsentDefinitionIds }),
       };
       const rows = await tx
@@ -535,7 +554,7 @@ export const createProductRepository = (
         .where(and(eq(products.tenantId, tenantId), eq(products.id, id)))
         .returning();
       const row = rows[0];
-      return row ? parseProduct(row) : null;
+      return row ? ok(parseProduct(row)) : null;
     }), 'busy' as const),
   setPublished: async (tenantId, id, published) => {
     await db

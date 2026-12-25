@@ -488,6 +488,7 @@ const executeAdapterE2e = async (
     clock,
     retry: { baseMs: 1000, capMs: 10_000, jitter: () => 0 },
     jobs,
+    logger: { warn: (message: string) => { process.stderr.write(`${message}\n`); } },
   };
   let completed = requested.value;
   for (let attempt = 0; attempt < 120; attempt += 1) {

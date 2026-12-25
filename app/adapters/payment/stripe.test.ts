@@ -913,7 +913,7 @@ describe('verifyWebhookEvent', () => {
   });
 
   it.each([
-    ['normal renewal', [subscriptionInvoiceLine(false, 916_387_200)], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+    ['normal renewal', [subscriptionInvoiceLine(false, 916_387_200)], { periodStart: '1998-07-09T16:00:00.000Z', periodEnd: '1999-01-15T08:00:00.000Z' }],
     ['proration only', [subscriptionInvoiceLine(true, 1_900_000_000)], { periodEnd: null, renewsSubscription: false }],
     ['mixed invoice', [
       { parent: {
@@ -921,7 +921,11 @@ describe('verifyWebhookEvent', () => {
         invoice_item_details: { invoice_item: 'ii_1', proration: false, proration_details: null, subscription: null },
       } satisfies Stripe.InvoiceLineItem.Parent, period: { start: 900_000_000, end: 2_000_000_000 } },
       subscriptionInvoiceLine(true, 1_900_000_000), subscriptionInvoiceLine(false, 916_387_200),
-    ], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+    ], { periodStart: '1998-07-09T16:00:00.000Z', periodEnd: '1999-01-15T08:00:00.000Z' }],
+    ['renewal of two items with one period', [subscriptionInvoiceLine(false, 916_387_200), subscriptionInvoiceLine(false, 916_387_200)],
+      { periodStart: '1998-07-09T16:00:00.000Z', periodEnd: '1999-01-15T08:00:00.000Z' }],
+    ['renewal of items with periods of different length', [subscriptionInvoiceLine(false, 910_000_000), subscriptionInvoiceLine(false, 916_387_200)],
+      { periodStart: '1998-07-09T16:00:00.000Z', periodEnd: '1999-01-15T08:00:00.000Z' }],
   ] as const)('maps the paid subscription period for a Clover %s', async (_label, lines, expected) => {
     const payload = JSON.stringify({
       id: 'evt_clover_period', type: 'invoice.paid', api_version: STRIPE_WEBHOOK_API_VERSION,
@@ -935,6 +939,26 @@ describe('verifyWebhookEvent', () => {
 
     expect(result).toMatchObject({ ok: true, value: { invoice: expected } });
     if (result.ok && expected.periodEnd !== null) expect(result.value.invoice).not.toHaveProperty('renewsSubscription');
+  });
+
+  it.each([
+    ['two lines with the latest end start at different times', [subscriptionInvoiceLine(false, 916_387_200),
+      { ...subscriptionInvoiceLine(false, 916_387_200), period: { start: 910_000_000, end: 916_387_200 } }]],
+    ['one of two lines with the latest end has no start', [subscriptionInvoiceLine(false, 916_387_200),
+      { ...subscriptionInvoiceLine(false, 916_387_200), period: { end: 916_387_200 } }]],
+    ['the line has no start', [{ ...subscriptionInvoiceLine(false, 916_387_200), period: { end: 916_387_200 } }]],
+    ['the line has no period', [{ parent: subscriptionInvoiceLine(false, 0).parent }]],
+  ])('reports no period start when %s', async (_label, lines) => {
+    const result = await verify(JSON.stringify({
+      id: 'evt_period_start', type: 'invoice.paid', api_version: STRIPE_WEBHOOK_API_VERSION,
+      data: { object: {
+        id: 'in_period_start', parent: { subscription_details: { subscription: 'sub_1' } },
+        amount_paid: 4900, currency: 'pln', period_end: 916_387_200, lines: { data: lines, has_more: false },
+      } },
+    }));
+
+    expect(result).toMatchObject({ ok: true, value: { invoice: { periodEnd: '1999-01-15T08:00:00.000Z' } } });
+    if (result.ok) expect(result.value.invoice).not.toHaveProperty('periodStart');
   });
 
   it('does not renew from a replayed legacy proration invoice or its invoice-level period', async () => {
@@ -1000,7 +1024,7 @@ describe('verifyWebhookEvent', () => {
 
     it.each([
       ['a subscription line beside an unclassified one', [fetchedProration, unclassifiedLine,
-        { id: 'il_subscription', ...subscriptionInvoiceLine(false, 916_387_200) }], { periodEnd: '1999-01-15T08:00:00.000Z' }],
+        { id: 'il_subscription', ...subscriptionInvoiceLine(false, 916_387_200) }], { periodStart: '1998-07-09T16:00:00.000Z', periodEnd: '1999-01-15T08:00:00.000Z' }],
       ['a typed legacy subscription line', [{ id: 'il_typed', type: 'subscription', proration: false, period: { end: 916_387_200 } }],
         { periodEnd: '1999-01-15T08:00:00.000Z' }],
       ['only classified non-renewing lines', [fetchedProration, { id: 'il_item', type: 'invoiceitem', proration: false, period: { end: 2_000_000_000 } }],
@@ -1129,7 +1153,7 @@ describe('verifyWebhookEvent', () => {
         invoice: {
           subscriptionId: 'sub_1', chargeId: null, paymentIntentId: 'pi_renewal',
           amountCents: type === 'invoice.paid' ? 4900 : 5900,
-          currency: 'PLN', periodEnd: '1999-01-15T08:00:00.000Z',
+          currency: 'PLN', periodStart: '1998-07-09T16:00:00.000Z', periodEnd: '1999-01-15T08:00:00.000Z',
         },
       }));
       expect(api.resolvedSecrets).toEqual([{ tenantId: 'tenant-a', key: 'stripe.restrictedKey' }]);

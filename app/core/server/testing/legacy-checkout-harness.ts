@@ -224,8 +224,10 @@ export const createLegacyCheckoutHarness = (options: {
     markOrderPartiallyRefunded: async () => null,
     markOrderPaid: async () => null,
     attachPaymentReferences: async () => undefined,
-    recordPaidPeriodEnd: async () => undefined,
-    hasPaidSubscriptionPeriod: async () => false,
+    recordPaidPeriod: async () => undefined,
+    findOrderPaidForPeriod: async () => null,
+    findPeriodEndHeldBackBy: async () => null,
+    shortenPaidPeriods: async () => undefined,
     revokeTransferredAccess: async () => 0,
   };
   const outboxMessages = new Map<string, EmailOutboxEnqueueInput>();

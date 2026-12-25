@@ -7,6 +7,7 @@ import {
   err,
   externalRefundStockReviewEmail,
   graceExpiresAt,
+  isEarlierMoment,
   hasConfirmedFullRefund,
   internal,
   integrationNotConfigured,
@@ -76,6 +77,7 @@ import {
   renewSubscriptionPeriod,
   restoreSubscriptionAfterPayment,
   startSubscription,
+  endPeriodOfRefundedOrder,
   paidPeriodEnd,
   syncGrantToSubscription,
   updateSubscriptionFromProvider,
@@ -928,6 +930,7 @@ const applyInvoiceEvent = async (
           : existingOrder === null ? {} : { paidOrder: existingOrder }),
         billing,
         invoiceRequested,
+        ...(invoice.periodStart === undefined ? {} : { periodStart: invoice.periodStart }),
         ...(invoice.periodEnd == null ? {} : { periodEnd: invoice.periodEnd }),
       },
       deps,
@@ -1170,6 +1173,7 @@ const applyPaymentAdjustment = async (
   const refundedOrder = order.status !== 'refunded'
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
+  const endedSubscription = await endPeriodOfRefundedOrder(tenant.id, order, deps);
   let refundQueued = false;
   if (order.cancelReason == null) {
     await revokeRefundedAccess(tenant, order, deps);
@@ -1187,7 +1191,7 @@ const applyPaymentAdjustment = async (
   if (subscriptionToCancel !== null) {
     await updateSubscriptionFromProvider(
       tenant.id,
-      { subscription: subscriptionToCancel, cancelAtPeriodEnd: false, canceled: true },
+      { subscription: endedSubscription ?? subscriptionToCancel, cancelAtPeriodEnd: false, canceled: true },
       deps,
     );
   }
@@ -1240,6 +1244,11 @@ const applySubscriptionEvent = async (
     },
     deps,
   );
+  if (isEarlierMoment(updated.currentPeriodEnd, subscription.currentPeriodEnd)) {
+    await deps.paymentRefunds.shortenPaidPeriods(tenant.id, event.objectId, subscription.mode, {
+      from: subscription.currentPeriodEnd, to: updated.currentPeriodEnd,
+    });
+  }
   const accessEndsAt = await syncGrantToSubscription(tenant.id, updated, paidThrough, deps);
   if (!deleted) return ok({ processed: true });
   const grant = await deps.grants.findGrant(tenant.id, subscription.memberId, subscription.productId, subscription.mode);

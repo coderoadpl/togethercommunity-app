@@ -357,7 +357,7 @@ const mostRecentInvoicePayment = (payments: StripeInvoice['payments']) =>
     || (right.created ?? 0) - (left.created ?? 0))[0]?.payment;
 
 type StripeInvoiceLine = NonNullable<StripeInvoice['lines']>['data'][number];
-type InvoiceSubscriptionPeriod = Pick<NonNullable<PaymentWebhookEvent['invoice']>, 'periodEnd' | 'renewsSubscription'>;
+type InvoiceSubscriptionPeriod = Pick<NonNullable<PaymentWebhookEvent['invoice']>, 'periodStart' | 'periodEnd' | 'renewsSubscription'>;
 
 const isSubscriptionLine = (line: StripeInvoiceLine): boolean => line.parent != null
   ? line.parent.type === 'subscription_item_details' && line.parent.subscription_item_details?.proration === false
@@ -370,21 +370,25 @@ const invoiceSubscriptionLines = (invoice: StripeInvoice) => (invoice.lines?.dat
 const invoiceLinesDecideRenewal = (invoice: StripeInvoice): boolean => invoice.lines?.has_more === false
   && !invoice.lines.data.some(isUnclassifiedLine);
 
-const linesPeriodEnd = (lines: StripeInvoiceLine[], invoice: StripeInvoice): InvoiceSubscriptionPeriod => ({
-  periodEnd: epochToIso(lines.map((line) => line.period?.end).filter((value): value is number => value !== undefined)
-    .toSorted((left, right) => right - left)[0] ?? invoice.period_end),
-});
+const latestLinePeriod = (lines: StripeInvoiceLine[], invoice: StripeInvoice): InvoiceSubscriptionPeriod => {
+  const periods = lines.map((line) => line.period).filter((period) => period !== undefined);
+  const [latest] = periods.toSorted((left, right) => right.end - left.end);
+  if (latest === undefined) return { periodEnd: epochToIso(invoice.period_end) };
+  const startIsUnambiguous = periods.every((period) => period.end !== latest.end || period.start === latest.start);
+  const periodStart = startIsUnambiguous ? epochToIso(latest.start) : null;
+  return { ...(periodStart === null ? {} : { periodStart }), periodEnd: epochToIso(latest.end) };
+};
 
 const invoiceSubscriptionPeriod = (invoice: StripeInvoice): InvoiceSubscriptionPeriod => {
   const candidates = invoiceSubscriptionLines(invoice);
   if (candidates.length === 0) return invoiceLinesDecideRenewal(invoice) ? { periodEnd: null, renewsSubscription: false } : { periodEnd: null };
-  return linesPeriodEnd(candidates, invoice);
+  return latestLinePeriod(candidates, invoice);
 };
 
 const fetchedInvoiceSubscriptionPeriod = (invoice: StripeInvoice): Result<InvoiceSubscriptionPeriod, AppError> => {
   const lines = invoice.lines?.data ?? [];
   const subscriptionLines = lines.filter(isSubscriptionLine);
-  if (subscriptionLines.length > 0) return ok(linesPeriodEnd(subscriptionLines, invoice));
+  if (subscriptionLines.length > 0) return ok(latestLinePeriod(subscriptionLines, invoice));
   if (lines.some(isUnclassifiedLine)) return err(internal(INVOICE_ENRICHMENT_FAILED));
   return ok({ periodEnd: null, renewsSubscription: false });
 };

@@ -1551,6 +1551,7 @@ export interface PaymentWebhookEvent {
     paymentIntentId?: string | null;
     amountCents: number | null;
     currency: string | null;
+    periodStart?: string;
     periodEnd: string | null;
     renewsSubscription?: false;
   } | null;
@@ -2425,6 +2426,11 @@ export type OrderSettlement = Pick<Order, 'amountCents' | 'currency' | 'couponId
   invoiceRequested: boolean | null;
 };
 
+export interface PaidPeriod {
+  start: string;
+  end: string;
+}
+
 export interface PaymentRefundRepository {
   findOrderByProviderObjectIds(
     tenantId: string,
@@ -2443,8 +2449,15 @@ export interface PaymentRefundRepository {
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string, settlement: OrderSettlement): Promise<Order | null>;
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
-  recordPaidPeriodEnd(tenantId: string, orderId: string, periodEnd: string): Promise<void>;
-  hasPaidSubscriptionPeriod(tenantId: string, providerSubscriptionId: string, mode: StripeMode, periodEnd: string): Promise<boolean>;
+  recordPaidPeriod(tenantId: string, orderId: string, period: PaidPeriod, heldBackByOrderId: string | null): Promise<void>;
+  findOrderPaidForPeriod(
+    tenantId: string,
+    providerSubscriptionId: string,
+    mode: StripeMode,
+    period: { end: string; startsAfter: string },
+  ): Promise<string | null>;
+  findPeriodEndHeldBackBy(tenantId: string, orderId: string): Promise<string | null>;
+  shortenPaidPeriods(tenantId: string, providerSubscriptionId: string, mode: StripeMode, ends: { from: string; to: string }): Promise<void>;
   revokeTransferredAccess(
     tenantId: string,
     input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },

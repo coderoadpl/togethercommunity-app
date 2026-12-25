@@ -24,6 +24,8 @@ import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' wi
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
   ORDER_PAID_PERIOD_END_KEY,
+  ORDER_PAID_PERIOD_START_KEY,
+  ORDER_PERIOD_HELD_BACK_BY_KEY,
   crossBorderVatSettingsSchema,
   type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
@@ -4013,21 +4015,46 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
       ));
   },
-  recordPaidPeriodEnd: async (tenantId, orderId, periodEnd) => {
+  recordPaidPeriod: async (tenantId, orderId, period, heldBackByOrderId) => {
+    const record = {
+      [ORDER_PAID_PERIOD_START_KEY]: period.start,
+      [ORDER_PAID_PERIOD_END_KEY]: period.end,
+      ...(heldBackByOrderId === null ? {} : { [ORDER_PERIOD_HELD_BACK_BY_KEY]: heldBackByOrderId }),
+    };
     await db
       .update(orders)
-      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${JSON.stringify({ [ORDER_PAID_PERIOD_END_KEY]: periodEnd })}::jsonb` })
+      .set({ providerObjectIds: sql`(${orders.providerObjectIds} - ${ORDER_PERIOD_HELD_BACK_BY_KEY}::text) || ${JSON.stringify(record)}::jsonb` })
       .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
   },
-  hasPaidSubscriptionPeriod: async (tenantId, providerSubscriptionId, mode, periodEnd) => {
+  findOrderPaidForPeriod: async (tenantId, providerSubscriptionId, mode, period) => {
+    const recordedStart = sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_START_KEY})::timestamptz`;
     const [row] = await db.select({ id: orders.id }).from(orders).where(and(
       eq(orders.tenantId, tenantId),
       eq(orders.mode, mode),
       inArray(orders.status, [...ACCESS_RETAINING_ORDER_STATUSES]),
       sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
-      sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz >= ${periodEnd}::timestamptz`,
-    )).limit(1);
-    return row !== undefined;
+      sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz = ${period.end}::timestamptz`,
+      sql`${recordedStart} > ${period.startsAfter}::timestamptz`,
+    )).orderBy(sql`${recordedStart} desc`, desc(orders.createdAt), desc(orders.id)).limit(1);
+    return row?.id ?? null;
+  },
+  findPeriodEndHeldBackBy: async (tenantId, orderId) => {
+    const [row] = await db.select({ periodEnd: sql<string | null>`${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY}` }).from(orders).where(and(
+      eq(orders.tenantId, tenantId),
+      sql`${orders.providerObjectIds} ->> ${ORDER_PERIOD_HELD_BACK_BY_KEY} = ${orderId}`,
+    )).orderBy(sql`${orders.paidAt} desc nulls last`, desc(orders.createdAt), desc(orders.id)).limit(1);
+    return row?.periodEnd ?? null;
+  },
+  shortenPaidPeriods: async (tenantId, providerSubscriptionId, mode, ends) => {
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${JSON.stringify({ [ORDER_PAID_PERIOD_END_KEY]: ends.to })}::jsonb` })
+      .where(and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.mode, mode),
+        sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+        sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz = ${ends.from}::timestamptz`,
+      ));
   },
   markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
     const additions = JSON.stringify(references);

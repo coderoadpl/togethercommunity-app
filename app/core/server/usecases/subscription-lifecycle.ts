@@ -1,7 +1,9 @@
 import {
   graceExpiresAt,
   isEarlierMoment,
+  isSameMoment,
   nextPeriodEnd,
+  ORDER_PAID_PERIOD_END_KEY,
   type GrantSource,
   type CouponRecurringDuration,
   type MemberSubscription,
@@ -33,7 +35,7 @@ export interface SubscriptionLifecycleDeps {
 }
 
 export interface RenewSubscriptionPeriodDeps extends SubscriptionLifecycleDeps {
-  paymentRefunds: Pick<PaymentRefundRepository, 'recordPaidPeriodEnd' | 'hasPaidSubscriptionPeriod'>;
+  paymentRefunds: Pick<PaymentRefundRepository, 'recordPaidPeriod' | 'findOrderPaidForPeriod'>;
 }
 
 const grantSourceFor = (provider: OrderProvider): GrantSource =>
@@ -156,6 +158,7 @@ export interface InvoiceCycleInput {
   invoiceRequested?: boolean | null;
   amountCents?: number;
   currency?: string;
+  periodStart?: string;
   periodEnd?: string;
 }
 
@@ -178,13 +181,17 @@ const renewalOrderSettlement = (
 const isElapsedPeriodBeforeStoredOne = (periodEnd: string, storedPeriodEnd: string, now: string): boolean =>
   isEarlierMoment(periodEnd, storedPeriodEnd) && !isEarlierMoment(now, periodEnd);
 
-const isStoredPeriodPaid = async (
+const findOrderKeepingStoredPeriod = async (
   tenantId: string,
   { providerSubscriptionId, mode, currentPeriodEnd }: MemberSubscription,
+  invoiced: { start: string | undefined; end: string },
+  now: string,
   deps: RenewSubscriptionPeriodDeps,
-): Promise<boolean> =>
-  providerSubscriptionId !== null &&
-  await deps.paymentRefunds.hasPaidSubscriptionPeriod(tenantId, providerSubscriptionId, mode, currentPeriodEnd);
+): Promise<string | null> => {
+  if (providerSubscriptionId === null || invoiced.start === undefined) return null;
+  if (!isElapsedPeriodBeforeStoredOne(invoiced.end, currentPeriodEnd, now)) return null;
+  return deps.paymentRefunds.findOrderPaidForPeriod(tenantId, providerSubscriptionId, mode, { end: currentPeriodEnd, startsAfter: invoiced.start });
+};
 
 export const renewSubscriptionPeriod = async (
   tenantId: string,
@@ -195,8 +202,10 @@ export const renewSubscriptionPeriod = async (
   const price = await deps.prices.findById(tenantId, input.subscription.priceId);
   const base = input.subscription.currentPeriodEnd > now ? input.subscription.currentPeriodEnd : now;
   const invoicedPeriodEnd = input.periodEnd ?? nextPeriodEnd(base, price?.interval ?? 'month', price?.intervalCount ?? 1);
-  const laterPeriodAlreadyPaid = isElapsedPeriodBeforeStoredOne(invoicedPeriodEnd, input.subscription.currentPeriodEnd, now) &&
-    await isStoredPeriodPaid(tenantId, input.subscription, deps);
+  const heldBackByOrderId = await findOrderKeepingStoredPeriod(
+    tenantId, input.subscription, { start: input.periodStart, end: invoicedPeriodEnd }, now, deps,
+  );
+  const laterPeriodAlreadyPaid = heldBackByOrderId !== null;
   const periodEnd = laterPeriodAlreadyPaid ? input.subscription.currentPeriodEnd : invoicedPeriodEnd;
   const subscription: MemberSubscription = {
     ...input.subscription,
@@ -236,7 +245,9 @@ export const renewSubscriptionPeriod = async (
       deps,
     )
     : await input.settleFailedOrder(tenantId, settlement));
-  await deps.paymentRefunds.recordPaidPeriodEnd(tenantId, order.id, invoicedPeriodEnd);
+  if (input.periodStart !== undefined && input.periodEnd !== undefined) {
+    await deps.paymentRefunds.recordPaidPeriod(tenantId, order.id, { start: input.periodStart, end: input.periodEnd }, heldBackByOrderId);
+  }
   return { subscription, order };
 };
 
@@ -307,6 +318,23 @@ export const updateSubscriptionFromProvider = async (
   };
   await deps.subscriptions.update(tenantId, subscription);
   return subscription;
+};
+
+export const endPeriodOfRefundedOrder = async (
+  tenantId: string,
+  order: Order,
+  deps: { subscriptions: MemberSubscriptionRepository; paymentRefunds: Pick<PaymentRefundRepository, 'findPeriodEndHeldBackBy'> },
+): Promise<MemberSubscription | null> => {
+  const providerSubscriptionId = order.providerObjectIds['subscription'];
+  const refundedPeriodEnd = order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY];
+  if (providerSubscriptionId === undefined || refundedPeriodEnd === undefined) return null;
+  const subscription = await deps.subscriptions.findByProviderSubscriptionId(tenantId, providerSubscriptionId);
+  if (subscription === null || subscription.mode !== order.mode || !isSameMoment(subscription.currentPeriodEnd, refundedPeriodEnd)) return null;
+  const heldBackPeriodEnd = await deps.paymentRefunds.findPeriodEndHeldBackBy(tenantId, order.id);
+  if (heldBackPeriodEnd === null) return null;
+  const ended: MemberSubscription = { ...subscription, currentPeriodEnd: paidPeriodEnd(subscription, heldBackPeriodEnd) };
+  await deps.subscriptions.update(tenantId, ended);
+  return ended;
 };
 
 export const syncGrantToSubscription = async (

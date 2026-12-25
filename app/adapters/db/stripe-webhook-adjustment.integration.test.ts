@@ -265,37 +265,56 @@ it('finds independent failed subscription invoices only within the tenant, mode 
   expect(await paymentRefunds.hasOtherFailedSubscriptionInvoice(tenantId, 'sub_query', 'live', 'in_settled')).toBe(false);
 });
 
-it('finds a paid period only by an order of the same tenant, mode and subscription that covers it', async () => {
+it('finds the order paid for a period only in the same tenant, mode and subscription, with the same end and a later start', async () => {
   const { db } = database;
   const paymentRefunds = createPaymentRefundRepository(db);
   const providerObjectIds = { invoice: 'in_period', subscription: 'sub_period' };
-  await createOrderRepository(db).create(tenantId, orderSchema.parse({
-    id: 'order-period', tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid', mode: 'live',
-    amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds, couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
+  for (const id of ['order-period', 'order-held-back']) await createOrderRepository(db).create(tenantId, orderSchema.parse({
+    id, tenantId, memberId: 'buyer', productId: 'course', priceId: 'monthly', kind: 'recurring', status: 'paid', mode: 'live',
+    amountCents: 2900, currency: 'PLN', provider: 'stripe', providerObjectIds: id === 'order-period' ? providerObjectIds : { ...providerObjectIds, invoice: 'in_held_back' },
+    couponId: null, discountCents: 0, createdAt: legacyNow, paidAt: legacyNow,
   }));
-  const covers = (periodEnd: string, over: { tenant?: string; subscription?: string; mode?: 'live' | 'test' } = {}) =>
-    paymentRefunds.hasPaidSubscriptionPeriod(over.tenant ?? tenantId, over.subscription ?? 'sub_period', over.mode ?? 'live', periodEnd);
-  const recorded = '2027-02-15T10:00:00.000Z';
-  expect(await covers(recorded)).toBe(false);
+  const january = { start: '2026-12-15T10:00:00.000Z', end: '2027-01-15T10:00:00.000Z' };
+  const february = { start: '2027-01-15T10:00:00.000Z', end: '2027-02-15T10:00:00.000Z' };
+  const paidFor = (end: string, over: { startsAfter?: string; tenant?: string; subscription?: string; mode?: 'live' | 'test' } = {}) =>
+    paymentRefunds.findOrderPaidForPeriod(over.tenant ?? tenantId, over.subscription ?? 'sub_period', over.mode ?? 'live', { end, startsAfter: over.startsAfter ?? january.start });
+  expect(await paidFor(february.end)).toBeNull();
 
-  await paymentRefunds.recordPaidPeriodEnd('another-tenant', 'order-period', recorded);
-  expect(await covers(recorded)).toBe(false);
-  await paymentRefunds.recordPaidPeriodEnd(tenantId, 'order-period', '2027-01-15T10:00:00.000Z');
-  await paymentRefunds.recordPaidPeriodEnd(tenantId, 'order-period', recorded);
+  await paymentRefunds.recordPaidPeriod('another-tenant', 'order-period', february, null);
+  expect(await paidFor(february.end)).toBeNull();
+  await paymentRefunds.recordPaidPeriod(tenantId, 'order-period', january, null);
+  await paymentRefunds.recordPaidPeriod(tenantId, 'order-period', february, null);
 
   expect((await paymentRefunds.findOrderByProviderObjectIds(tenantId, { invoice: 'in_period' }, 'live'))?.providerObjectIds)
-    .toEqual({ ...providerObjectIds, paidPeriodEnd: recorded });
-  expect(await covers(recorded)).toBe(true);
-  expect(await covers('2027-02-15T11:00:00+01:00')).toBe(true);
-  expect(await covers('2027-01-15T10:00:00.000Z')).toBe(true);
-  expect(await covers('2027-02-15T10:00:00.001Z')).toBe(false);
-  expect(await covers(recorded, { tenant: 'another-tenant' })).toBe(false);
-  expect(await covers(recorded, { subscription: 'sub_elsewhere' })).toBe(false);
-  expect(await covers(recorded, { mode: 'test' })).toBe(false);
+    .toEqual({ ...providerObjectIds, paidPeriodStart: february.start, paidPeriodEnd: february.end });
+  expect(await paidFor(february.end)).toBe('order-period');
+  expect(await paidFor('2027-02-15T11:00:00+01:00')).toBe('order-period');
+  expect(await paidFor(january.end)).toBeNull();
+  expect(await paidFor('2027-02-15T10:00:00.001Z')).toBeNull();
+  expect(await paidFor(february.end, { startsAfter: february.start })).toBeNull();
+  expect(await paidFor(february.end, { tenant: 'another-tenant' })).toBeNull();
+  expect(await paidFor(february.end, { subscription: 'sub_elsewhere' })).toBeNull();
+  expect(await paidFor(february.end, { mode: 'test' })).toBeNull();
+
+  await paymentRefunds.recordPaidPeriod(tenantId, 'order-held-back', january, 'order-period');
+  expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-period')).toBe(january.end);
+  expect(await paymentRefunds.findPeriodEndHeldBackBy('another-tenant', 'order-period')).toBeNull();
+  await paymentRefunds.recordPaidPeriod(tenantId, 'order-held-back', january, null);
+  expect(await paymentRefunds.findPeriodEndHeldBackBy(tenantId, 'order-period')).toBeNull();
+
+  const shortened = '2027-02-10T10:00:00.000Z';
+  await paymentRefunds.shortenPaidPeriods('another-tenant', 'sub_period', 'live', { from: february.end, to: shortened });
+  await paymentRefunds.shortenPaidPeriods(tenantId, 'sub_elsewhere', 'live', { from: february.end, to: shortened });
+  await paymentRefunds.shortenPaidPeriods(tenantId, 'sub_period', 'test', { from: february.end, to: shortened });
+  expect(await paidFor(february.end)).toBe('order-period');
+  await paymentRefunds.shortenPaidPeriods(tenantId, 'sub_period', 'live', { from: february.end, to: shortened });
+  expect(await paidFor(shortened)).toBe('order-period');
+  expect(await paidFor(january.end, { startsAfter: legacyNow })).toBe('order-held-back');
+
   await paymentRefunds.markOrderPartiallyRefunded(tenantId, 'order-period');
-  expect(await covers(recorded)).toBe(true);
+  expect(await paidFor(shortened)).toBe('order-period');
   await paymentRefunds.markOrderRefunded(tenantId, 'order-period');
-  expect(await covers(recorded)).toBe(false);
+  expect(await paidFor(shortened)).toBeNull();
 });
 
 it('adds only missing payment references to a paid order and keeps the stored ones', async () => {
@@ -563,8 +582,8 @@ it.each([
   await database.db.insert(members).values({ id: owner.memberId, tenantId, userId: owner.memberId, email: `${owner.memberId}@example.test`, createdAt: legacyNow });
   const f = await invoiceFixture(name, {}, owner);
   const paid = {
-    older: f.event(`evt_${name}_older`, 'invoice.paid', `in_${name}_older`, { periodEnd: NEXT_PERIOD_END }),
-    newer: f.event(`evt_${name}_newer`, 'invoice.paid', `in_${name}_newer`, { periodEnd: '2027-02-15T10:00:00.000Z' }),
+    older: f.event(`evt_${name}_older`, 'invoice.paid', `in_${name}_older`, { periodStart: PERIOD_END, periodEnd: NEXT_PERIOD_END }),
+    newer: f.event(`evt_${name}_newer`, 'invoice.paid', `in_${name}_newer`, { periodStart: NEXT_PERIOD_END, periodEnd: '2027-02-15T10:00:00.000Z' }),
   };
   f.h.setNow('2027-01-16T10:00:00.000Z');
 
@@ -1144,15 +1163,16 @@ it.each([
       customerEmail: null, metadataTenantId: null, price: { id: `price_${name}`, amountCents: 29000, currency: 'PLN', interval: 'year', intervalCount: 1 },
     }) },
   })).toMatchObject({ ok: true, value: { subscriptionCreated: true, subscription: { status: 'past_due', currentPeriodEnd: ADOPTED_PERIOD_END } } });
-  const deliver = async (type: 'invoice.paid' | 'invoice.payment_failed', invoice: string, periodEnd: string | null) =>
-    expect(await f.deliver(f.event(`evt_${name}_${invoice}_${type}`, type, `in_${name}_${invoice}`, { periodEnd }))).toEqual(ok({ processed: true }));
-  await deliver('invoice.payment_failed', 'annual', ADOPTED_PERIOD_END);
-  if (annualPaid) await deliver('invoice.paid', 'annual', ADOPTED_PERIOD_END);
-  if (otherFails) await deliver('invoice.payment_failed', 'other', null);
+  const annualPeriod = { periodStart: PREVIOUS_PERIOD_END, periodEnd: ADOPTED_PERIOD_END };
+  const deliver = async (type: 'invoice.paid' | 'invoice.payment_failed', invoice: string, period: { periodStart?: string; periodEnd: string | null }) =>
+    expect(await f.deliver(f.event(`evt_${name}_${invoice}_${type}`, type, `in_${name}_${invoice}`, period))).toEqual(ok({ processed: true }));
+  await deliver('invoice.payment_failed', 'annual', annualPeriod);
+  if (annualPaid) await deliver('invoice.paid', 'annual', annualPeriod);
+  if (otherFails) await deliver('invoice.payment_failed', 'other', { periodEnd: null });
   expect((await stored())?.status).toBe(annualPaid && !otherFails ? 'active' : 'past_due');
 
   f.h.setNow('2026-11-16T10:00:00.000Z');
-  await deliver('invoice.paid', 'previous', PREVIOUS_PERIOD_END);
+  await deliver('invoice.paid', 'previous', { periodStart: '2025-11-15T10:00:00.000Z', periodEnd: PREVIOUS_PERIOD_END });
 
   expect(await stored()).toMatchObject({ status: 'active', currentPeriodEnd: ends });
   expect(await grants()).toMatchObject([{ expiresAt: access }]);

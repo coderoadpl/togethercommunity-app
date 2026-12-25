@@ -838,15 +838,26 @@ window. A failed renewal invoice that is paid later settles its failed order the
 same way and extends the period once.
 If a later period was paid in the meantime, the older invoice, failed before or
 not, records its payment and sets the subscription to `active`, even while a
-newer invoice is still failed. When its own period has already ended and ends
-before the stored one, the stored period and the grant stay as they are. This
-needs an order of the subscription recorded as paid through the stored period
-end; without one, for example when an adopted subscription's period was never
-paid, the period of the paid invoice applies, with the usual grace days on the
-grant. Orders paid before this rule was released carry no such record, so the
-period of the paid invoice applies to them until the next renewal payment. A
-paid invoice for a shorter period that is still running, such as after a change
-from yearly to monthly billing, does bring the period and the grant forward.
+newer invoice is still failed. The stored period and the grant stay as they are
+only when all of this holds: the older invoice's own period has already ended,
+it ends before the stored one, and another order of the subscription is recorded
+as paid through exactly the stored period end for a period that started later
+than the older invoice's. In every other case the period of the paid invoice
+applies, with the usual grace days on the grant. That includes an adopted
+subscription whose stored period was never paid, a shorter period that is still
+running, an invoice whose period start is unknown, and orders paid before this
+rule was released, which carry no such record.
+The start is what tells an older renewal from a change of billing interval: a
+recorded end alone does not prove that an old billing interval still applies. A
+monthly period paid after a yearly one starts later than the yearly period it
+replaces, so it ends that coverage even when its payment is processed after the
+month is over. When the provider moves the stored period end to an earlier date,
+the recorded ends that matched it move with it.
+A partially refunded order still covers its period. A full refund or a dispute
+ends that coverage: when the refunded order was the one that kept the stored
+period for an older invoice, the stored period returns to the end of that older
+invoice's period, and access is then decided as if the older invoice had set the
+period when it was paid.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

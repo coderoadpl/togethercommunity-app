@@ -313,7 +313,7 @@ export const stripeInvoiceObjectSchema = z.object({
           subscription_item_details: z.object({ proration: z.boolean() }).nullish(),
           invoice_item_details: z.object({ proration: z.boolean() }).nullish(),
         }).nullish(),
-        period: z.object({ end: z.number() }).optional(),
+        period: z.object({ start: z.number().optional(), end: z.number() }).optional(),
       })),
       has_more: z.boolean().optional(),
     })

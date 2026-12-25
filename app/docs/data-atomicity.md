@@ -208,9 +208,11 @@ transaction's level.
   absence of a link, that the caller read before. Of two overlapping rotations
   that read the same link, at most one is stored. The other changes no row,
   writes no organization audit event and, at `READ COMMITTED`, is answered with
-  a conflict; `rotateOrganizationWebhook` does not set that level itself. The
-  read and the write are separate transactions, so a rotation that reads the
-  link after another one has committed replaces it.
+  a conflict. `rotateOrganizationWebhook` does not set that level itself: with
+  `REPEATABLE READ` as the session default, a rotation that starts to save
+  before the other one is committed fails with a serialization error instead and
+  writes nothing. The read and the write are separate transactions, so a
+  rotation that reads the link after another one has committed replaces it.
 - Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
   `FurgonetkaSettingsStore.changeMap` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the

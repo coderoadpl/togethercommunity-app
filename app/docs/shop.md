@@ -2177,11 +2177,15 @@ bindings per slot (`sandbox` and `production`).
   linked company are refused with `409 conflict` (`config_inherited`).
   Reconnecting the same company remains permitted to recover from
   `reconnect_required`.
-- Generating or replacing the organization's tracking webhook URL is refused
-  with `409 conflict` when another new URL is saved after the request read the
-  current one and before it saves its own. Nothing is saved for the refused
-  request; read the URL again to get the saved one. A request that reads the
-  current URL after another one was saved replaces that URL.
+- At the `READ COMMITTED` isolation level, generating or replacing the
+  organization's tracking webhook URL is refused with `409 conflict` when
+  another new URL is saved after the request read the current one and before it
+  saves its own. The rotation sets no isolation level itself: with
+  `REPEATABLE READ` as the session default, a request that starts to save before
+  the other save is committed fails with a serialization error instead. In both
+  cases nothing is saved for the losing request; read the URL again to get the
+  saved one. A request that reads the current URL after another one was saved
+  replaces that URL.
 - Suspended organizations fail closed everywhere: checkout, fulfilment,
   webhooks, and workspace settings return unconfigured/unavailable without
   falling back to dormant workspace credentials or slots.

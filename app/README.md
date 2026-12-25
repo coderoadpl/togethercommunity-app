@@ -252,7 +252,9 @@ network failures.
 
 [Migration release classes](docs/migration-release-classes.md) declare scheduling
 constraints for every SQL migration. The existing migration lint validates them;
-they do not change the runner or authorize execution.
+they do not change the runner or authorize execution. The
+[promotion preparation](docs/promotion-preparation-staging-next.md) plans the
+release of the migrations that `staging-next` has and `staging` lacks.
 
 The Vitest projects discover <!--count:test-files-->1197<!--/count-->
 test files across the Node suite and the web suite, which runs in jsdom. The

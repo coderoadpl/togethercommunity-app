@@ -78,6 +78,27 @@ describe('order VAT decision summary', () => {
     expect(screen.getByTestId('vat-manual-oss_registration_ended')).toHaveTextContent(`${texts.manualReasons.oss_registration_ended} · ${texts.manualLine(2)} · FR`);
   });
 
+  it.each([
+    ['en', crossBorderEn],
+    ['pl', crossBorderPl],
+  ] as const)('lists the later sales to check up to a bound and with their full count in %s', async (language, texts) => {
+    const laterOrderIds = Array.from({ length: 21 }, (_, index) => `later-${String(index).padStart(2, '0')}`);
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...manual, manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null, laterOrderIds }] } })));
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><OrderVatDecisionSummary orderId="order-1" /></LanguageProvider>);
+    const notice = await screen.findByTestId('vat-manual-later_sale_decided_first');
+    expect(notice).toHaveTextContent(`${texts.manualReasons.later_sale_decided_first} ${texts.laterSales(laterOrderIds.slice(0, 20), 21)}`);
+    expect(notice).toHaveTextContent('21');
+    expect(notice).toHaveTextContent('later-19');
+    expect(notice).not.toHaveTextContent('later-20');
+  });
+
+  it('shows the later-sale notice of an older decision that names no sale', async () => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...manual, manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null }] } })));
+    renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
+    expect((await screen.findByTestId('vat-manual-later_sale_decided_first')).textContent).toBe(copy.manualReasons.later_sale_decided_first);
+  });
+
   it('shows why a pending decision is still waiting', async () => {
     server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...decided, status: 'pending', lines: [], flags: [], pendingReason: 'earlier_sale_pending' } })));
     renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);

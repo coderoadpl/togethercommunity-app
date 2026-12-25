@@ -2,10 +2,17 @@ import { Alert, Chip, Stack, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 
 import { SALES_LINK_TIME_ZONE } from '#core/domain/index.js';
+import { listedLaterSales, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
 import { actions } from '../../../api.js';
 import { useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
+
+const LaterSales = ({ item }: { item: OrderVatDecision['manualReasons'][number] }) => {
+  const copy = useTranslations().crossBorder;
+  const listed = listedLaterSales(item);
+  return listed === null ? null : ` ${copy.laterSales(listed.shown, listed.total)}`;
+};
 
 export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
   const copy = useTranslations().crossBorder;
@@ -27,6 +34,7 @@ export const OrderVatDecisionSummary = ({ orderId }: { orderId: string }) => {
           {copy.manualReasons[item.reason]}
           {item.lineIndex === null ? '' : ` · ${copy.manualLine(item.lineIndex + 1)}`}
           {item.country === null ? '' : ` · ${item.country}`}
+          <LaterSales item={item} />
         </Alert>
       ))}
       <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ flexWrap: 'wrap' }}>

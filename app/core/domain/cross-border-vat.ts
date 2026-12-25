@@ -88,8 +88,19 @@ const manualHandlingReasonSchema = z.object({
   reason: z.enum(MANUAL_HANDLING_REASONS),
   lineIndex: z.number().int().min(0).nullable(),
   country: z.string().regex(/^[A-Z]{2}$/u).nullable(),
+  laterOrderIds: z.array(z.string().min(1)).optional(),
 });
 export type ManualHandlingReason = z.infer<typeof manualHandlingReasonSchema>;
+
+const LISTED_LATER_SALES = 20;
+
+export const listedLaterSales = ({ laterOrderIds = [] }: Pick<ManualHandlingReason, 'laterOrderIds'>): { shown: string[]; total: number } | null =>
+  laterOrderIds.length === 0 ? null : { shown: laterOrderIds.slice(0, LISTED_LATER_SALES), total: laterOrderIds.length };
+
+export const laterSaleDecidedFirst = (laterOrderIds: readonly string[]): ManualHandlingReason => ({
+  reason: 'later_sale_decided_first', lineIndex: null, country: null, ...(laterOrderIds.length === 0 ? {} : { laterOrderIds: [...laterOrderIds] }),
+});
+
 type ManualHandlingReasonCode = ManualHandlingReason['reason'];
 
 const ORDER_VAT_DECISION_STATUSES = ['decided', 'manual', 'pending'] as const;
@@ -325,7 +336,7 @@ export interface OssThresholdState {
   pendingOrders: number;
   laterFinalSalesReachPlnCents: number | null;
   soldUnderOssRegistration: boolean;
-  laterSaleKeptPolishVat: boolean;
+  laterPolishVatOrderIds: string[];
 }
 
 export interface OrderDecisionInput {
@@ -431,8 +442,10 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
   };
-  const coversLaterPolishVatSale = impliedByRegistration && thresholdNetPlnCents > 0 && input.threshold.laterSaleKeptPolishVat;
-  if (coversLaterPolishVatSale || changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) manual('later_sale_decided_first');
+  const coveredLaterOrderIds = impliedByRegistration && thresholdNetPlnCents > 0 ? input.threshold.laterPolishVatOrderIds : [];
+  if (coveredLaterOrderIds.length > 0 || changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) {
+    manualReasons.push(laterSaleDecidedFirst(coveredLaterOrderIds));
+  }
   if (!input.linesKnown) manual('order_lines_missing');
   const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
   const buyerEvidence = input.buyerCountry === null ? unknownBuyerEvidence(input) : [];

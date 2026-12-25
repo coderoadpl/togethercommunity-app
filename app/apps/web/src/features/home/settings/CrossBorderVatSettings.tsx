@@ -47,6 +47,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: bo
   const update = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
+      await queryClient.cancelQueries(actions.ossThresholdCounter);
       await Promise.all([
         queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
         queryClient.invalidateQueries(actions.ossThresholdCounter),

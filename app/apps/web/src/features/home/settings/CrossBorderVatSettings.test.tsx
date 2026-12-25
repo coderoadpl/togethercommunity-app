@@ -106,6 +106,42 @@ describe('cross-border VAT settings', () => {
     expect(view.queryByText(copy.notExceeded)).not.toBeInTheDocument();
   });
 
+  it('keeps the counter of the saved registration when an earlier counter request answers after the save', async () => {
+    let ossRegistered = false;
+    let requests = 0;
+    let releaseFirst = () => {};
+    let firstAnswered = () => {};
+    const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstAnswer = new Promise<void>((resolve) => { firstAnswered = resolve; });
+    server.use(
+      http.get('/api/sales/oss-threshold', async () => {
+        requests += 1;
+        const data = { ...counter, ...below, ossRegistered };
+        if (requests === 1) {
+          await firstHeld;
+          setTimeout(firstAnswered, 0);
+        }
+        return HttpResponse.json({ ok: true, data });
+      }),
+      http.post('/api/tenant/settings', () => {
+        ossRegistered = true;
+        return HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } });
+      }),
+    );
+    const { queryClient } = renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true }} />);
+    await waitFor(() => expect(requests).toBe(1));
+
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await waitFor(() => expect(ossRegistered).toBe(true));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0), { timeout: 500 }).catch(() => undefined);
+    releaseFirst();
+    await firstAnswer;
+
+    const view = within(await screen.findByTestId('oss-threshold-counter'));
+    expect(await view.findByText(copy.chosenByRegistration)).toBeVisible();
+    expect(view.queryByText(copy.notExceeded)).not.toBeInTheDocument();
+  });
+
   it('names the Union scheme next to the registration checkbox', () => {
     expect(copy.ossRegistered).toContain('Union scheme');
   });

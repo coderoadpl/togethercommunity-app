@@ -56,10 +56,12 @@ export const crossBorderPl: CrossBorderMessages = {
     intra_community_supply: 'Wewnątrzwspólnotową dostawę towarów (WDT) fakturuje się ręcznie.',
     product_vat_rate_missing: 'Nie można ustalić stawki VAT produktu ani z produktu, ani z ustawień fakturowania przestrzeni.',
     vies_request_date_mismatch: 'VIES potwierdził numer VAT z datą inną niż dzień sprawdzenia.',
-    later_sale_decided_first: 'Późniejsza sprzedaż została rozstrzygnięta wcześniej, a ta sprzedaż podważa tamto rozstrzygnięcie: albo ujęcie tej sprzedaży w jej dacie zmienia próg OSS dla późniejszej, albo rejestracja w procedurze unijnej OSS zapisana dla tej sprzedaży może wiązać także późniejszą, rozliczoną z polskim VAT. Sprawdź obie sprzedaże z księgowością.',
+    later_sale_decided_first: 'Sprzedaż z tego samego dnia lub późniejsza została rozstrzygnięta wcześniej, a ta sprzedaż podważa tamto rozstrzygnięcie: albo ujęcie tej sprzedaży w jej dacie zmienia to, czy próg był dla tamtej przekroczony, albo rejestracja w procedurze unijnej OSS zapisana dla tej sprzedaży może wiązać także tamtą, choć rozliczono ją z polskim VAT. Sprawdź z księgowością tę sprzedaż i każdą wymienioną sprzedaż z tego samego dnia lub późniejszą.',
     currency_unsupported: 'Faktury nie są wystawiane w walucie zamówienia (obsługiwane: PLN, EUR, USD, GBP).',
   },
   manualLine: (line: number) => `pozycja ${String(line)}`,
+  laterSales: (orderIds: readonly string[], total: number) =>
+    `Wymienione sprzedaże (${String(total)}${orderIds.length < total ? `, pokazano pierwsze ${String(orderIds.length)}` : ''}): ${orderIds.join(', ')}`,
   buyerCountry: 'Kraj kupującego',
   taxYear: 'Rok podatkowy',
   thresholdValue: 'Wliczone do limitu UE',

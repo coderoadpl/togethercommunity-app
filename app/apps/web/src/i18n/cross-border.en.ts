@@ -54,10 +54,12 @@ export const crossBorderEn = {
     intra_community_supply: 'Intra-Community supply of goods (WDT) is invoiced manually.',
     product_vat_rate_missing: 'The product VAT rate cannot be resolved from the product or the workspace invoicing settings.',
     vies_request_date_mismatch: 'VIES confirmed the VAT id with a date other than the day of the check.',
-    later_sale_decided_first: 'A later sale was decided first and this sale puts that decision in question: either counting this sale at its date changes the OSS threshold for the later one, or the Union OSS registration recorded for this sale may also bind the later one, which kept Polish VAT. Check both sales with your accountant.',
+    later_sale_decided_first: 'A sale of the same day or later was decided first and this sale puts that decision in question: either counting this sale at its date changes whether the threshold was exceeded for that one, or the Union OSS registration recorded for this sale may also bind it, although it kept Polish VAT. Check this sale and every listed sale dated the same day or later with your accountant.',
     currency_unsupported: 'Invoices are not issued in the order currency (supported: PLN, EUR, USD, GBP).',
   },
   manualLine: (line: number) => `line ${String(line)}`,
+  laterSales: (orderIds: readonly string[], total: number) =>
+    `Listed sales (${String(total)}${orderIds.length < total ? `, first ${String(orderIds.length)} shown` : ''}): ${orderIds.join(', ')}`,
   buyerCountry: 'Buyer country',
   taxYear: 'Tax year',
   thresholdValue: 'Counted toward the EU threshold',

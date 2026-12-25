@@ -51,7 +51,9 @@ const unaffectedOverlapCases = [
 const reverseOverlapTenant = 'overlap-reverse';
 const simultaneousOverlapTenants = Array.from({ length: 8 }, (_, index) => `overlap-simultaneous-${String(index)}`);
 const overlapTenants = [...overlapCases.map(([, id]) => id), ...unaffectedOverlapCases.map(([, id]) => id), reverseOverlapTenant, ...simultaneousOverlapTenants];
-const allWorkspaces = [...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
+const attemptWorkspaces = ['attempts-second-first', 'attempts-first-first', 'attempts-simultaneous', 'attempt-crashed'] as const;
+const noticeTenant = 'notices';
+const allWorkspaces = [...attemptWorkspaces, noticeTenant, ...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants, ...overlapTenants];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
@@ -142,6 +144,18 @@ const overlappingSales = (tenantId: string) => {
   };
 };
 
+const attemptedSales = (tenantId: string) => ({
+  attempted: registrationSale(tenantId, 'attempted', 'service', '2027-01-02', true),
+  later: registrationSale(tenantId, 'later', 'service', '2027-01-04', false),
+});
+
+const noticeSales = {
+  second: registrationSale(noticeTenant, 'second', 'service', '2027-01-02', true),
+  third: registrationSale(noticeTenant, 'third', 'service', '2027-01-03', true),
+  fourth: registrationSale(noticeTenant, 'fourth', 'service', '2027-01-04', false),
+  fifth: registrationSale(noticeTenant, 'fifth', 'service', '2027-01-05', false),
+};
+
 const confirmedBusiness: ViesConsultation = { status: 'valid', countryCode: 'DE', vatNumber: '123456789', name: 'Example GmbH', requestIdentifier: null, requestDate: '2026-12-21', checkedAt: paidAt };
 
 const salesFor = (tenantId: (typeof orderedWorkspaces)[number]): Order[] => {
@@ -176,7 +190,7 @@ beforeAll(async () => {
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
   await database.db.insert(members).values(allWorkspaces.map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: paidAt })));
   await database.db.insert(products).values(allWorkspaces.map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: paidAt })));
-  await database.db.insert(orders).values([...workspaces.flatMap((tenantId) => Object.values(salesOf(tenantId))), ...orderedWorkspaces.flatMap(salesFor), ...notCountingWorkspaces.flatMap(([tenantId, country]) => Object.values(notCountingSales(tenantId, country))), ...registrationTenants.flatMap((tenantId) => registrationSales(tenantId).map((sold) => sold.order)), ...overlapTenants.flatMap((tenantId) => Object.values(overlappingSales(tenantId)).map((sold) => sold.order))]);
+  await database.db.insert(orders).values([...workspaces.flatMap((tenantId) => Object.values(salesOf(tenantId))), ...orderedWorkspaces.flatMap(salesFor), ...notCountingWorkspaces.flatMap(([tenantId, country]) => Object.values(notCountingSales(tenantId, country))), ...registrationTenants.flatMap((tenantId) => registrationSales(tenantId).map((sold) => sold.order)), ...overlapTenants.flatMap((tenantId) => Object.values(overlappingSales(tenantId)).map((sold) => sold.order)), ...attemptWorkspaces.flatMap((tenantId) => Object.values(attemptedSales(tenantId)).map((sold) => sold.order)), ...Object.values(noticeSales).map((sold) => sold.order)]);
 });
 
 afterAll(async () => { await database?.close(); });
@@ -373,5 +387,80 @@ describe('OSS threshold ledger through the decision code and the local database'
     for (const outcome of outcomes) {
       expect([[['later_sale_decided_first'], ['E1']], [['E2'], ['oss_registration_ended']]]).toContainEqual(outcome);
     }
+  });
+
+  const unregistered = { ...settings, ossRegistered: false };
+
+  it.each([
+    ['the second attempt finishes first', 'attempts-second-first'],
+    ['the first attempt finishes first', 'attempts-first-first'],
+  ] as const)('decides an order under the election of its first attempt when the registration is removed meanwhile and %s', async (_, tenantId) => {
+    const { attempted, later } = attemptedSales(tenantId);
+    const first = pausedInCardLookup();
+    const second = pausedInCardLookup();
+    const finishing = tenantId === 'attempts-second-first' ? [second, first] : [first, second];
+
+    const firstAttempt = first.run(tenantId, attempted.order, attempted.election);
+    await first.paused;
+    const secondAttempt = second.run(tenantId, attempted.order, unregistered);
+    await second.paused;
+    for (const attempt of finishing) {
+      attempt.resume();
+      await (attempt === first ? firstAttempt : secondAttempt);
+    }
+
+    expect((await Promise.all([firstAttempt, secondAttempt])).map(rowsOrReasons)).toEqual([['E2'], ['E2']]);
+    const quick = ledger();
+    quick.restoreRate();
+    expect(rowsOrReasons(await quick.run(tenantId, later.order, later.election))).toEqual(['oss_registration_ended']);
+  });
+
+  it('gives attempts for one order that start at the same moment one election', async () => {
+    const tenantId = 'attempts-simultaneous';
+    const { attempted } = attemptedSales(tenantId);
+    const h = ledger();
+    h.restoreRate();
+
+    const results = await Promise.all([attempted.election, unregistered, attempted.election, unregistered].map((election) => h.run(tenantId, attempted.order, election)));
+
+    const stored = await h.deps.decisions.findByOrder(tenantId, attempted.order.id);
+    expect(stored).toMatchObject({ status: 'decided' });
+    expect(results).toEqual(results.map(() => ok(stored)));
+  });
+
+  it('keeps an attempt that broke off after recording its election retryable, out of every total and in nobody\'s way', async () => {
+    const tenantId = 'attempt-crashed';
+    const { attempted, later } = attemptedSales(tenantId);
+    const broken = ledger({ paymentCountry: { cardCountry: async () => { throw new Error('Card lookup broke off'); } } });
+    broken.restoreRate();
+    const chosen = { ...attempted.election, destinationTaxationChosen: true };
+    await expect(broken.run(tenantId, attempted.order, chosen)).rejects.toThrow('Card lookup broke off');
+
+    const h = ledger();
+    h.restoreRate();
+    expect(await h.deps.decisions.findByOrder(tenantId, attempted.order.id)).toMatchObject({ status: 'pending', pendingReason: null, thresholdNetPlnCents: 0, settings: chosen });
+    expect(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBeNull();
+    for (const taxYear of [2027, 2028]) {
+      expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', taxYear, null)).toEqual({
+        currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, manualOrders: 0,
+        laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [],
+      });
+    }
+    expect(rowsOrReasons(await h.run(tenantId, later.order, later.election))).toEqual(['E1']);
+    expect(await h.run(tenantId, attempted.order, unregistered)).toMatchObject({
+      ok: true, value: { status: 'manual', settings: chosen, manualReasons: [{ reason: 'later_sale_decided_first', laterOrderIds: [later.order.id] }] },
+    });
+  });
+
+  it('names every later sale that kept Polish VAT to staff, once', async () => {
+    const h = ledger();
+    h.restoreRate();
+    const decide = async ({ order, election }: (typeof noticeSales)[keyof typeof noticeSales]) => h.run(noticeTenant, order, election);
+    expect((await Promise.all([noticeSales.fifth, noticeSales.fourth].map(decide))).map(rowsOrReasons)).toEqual([['E1'], ['E1']]);
+
+    expect(await decide(noticeSales.second)).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [
+      { reason: 'later_sale_decided_first', lineIndex: null, country: null, laterOrderIds: [noticeSales.fourth.order.id, noticeSales.fifth.order.id] },
+    ] } });
+    expect(rowsOrReasons(await decide(noticeSales.third))).toEqual(['E2']);
   });
 });

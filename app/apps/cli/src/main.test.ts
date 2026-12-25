@@ -31,6 +31,7 @@ interface Hoisted {
   consumerSalesSummary: ReturnType<typeof vi.fn>;
   exportConsumerSales: ReturnType<typeof vi.fn>;
   verifyOrder: ReturnType<typeof vi.fn>;
+  orderVatDecision: ReturnType<typeof vi.fn>;
   issueOrderLine: ReturnType<typeof vi.fn>;
   shipOrder: ReturnType<typeof vi.fn>;
   orderRefundPreview: ReturnType<typeof vi.fn>;
@@ -170,6 +171,7 @@ const h = vi.hoisted(
     consumerSalesSummary: vi.fn(),
     exportConsumerSales: vi.fn(),
     verifyOrder: vi.fn(),
+    orderVatDecision: vi.fn(),
     issueOrderLine: vi.fn(),
     shipOrder: vi.fn(),
     orderRefundPreview: vi.fn(),
@@ -357,6 +359,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     consumerSalesSummary: h.consumerSalesSummary,
     exportConsumerSales: h.exportConsumerSales,
     verifyOrder: h.verifyOrder,
+    orderVatDecision: h.orderVatDecision,
     issueOrderLine: h.issueOrderLine,
     shipOrder: h.shipOrder,
     orderRefundPreview: h.orderRefundPreview,
@@ -542,6 +545,7 @@ beforeEach(() => {
   h.getTenantSettings.mockReset();
   h.consumerSalesSummary.mockReset().mockResolvedValue(ok({ totals: { grossCents: 105 } }));
   h.exportConsumerSales.mockReset().mockResolvedValue(ok({ filename: 'consumer-sales.csv', mimeType: 'text/csv', content: 'rate,gross_cents\n5,105' }));
+  h.orderVatDecision.mockReset().mockResolvedValue(ok(null));
   h.verifyOrder.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', status: 'paid' } }));
   h.issueOrderLine.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', lines: [{ productId: 'physical', issuedCount: 1 }] } }));
   h.shipOrder.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'shipped', shipment: { carrier: 'inpost', trackingNumber: 'ABCD1234' } } }));
@@ -2417,6 +2421,35 @@ describe('order verification commands', () => {
     await run('--json', 'orders', 'issue', 'order-number', 'physical');
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'forbidden' } });
     expect(process.exitCode).toBe(4);
+  });
+});
+
+describe('orders vat-decision command', () => {
+  const laterOrderIds = Array.from({ length: 21 }, (_, index) => `later-${String(index).padStart(2, '0')}`);
+  const reason = { reason: 'later_sale_decided_first', lineIndex: null, country: null };
+  const decision = { orderId: 'order-number', status: 'manual', manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }, { ...reason, laterOrderIds }] };
+
+  it('returns every later sale in the JSON envelope', async () => {
+    h.orderVatDecision.mockResolvedValue(ok(decision));
+    await run('--json', 'orders', 'vat-decision', 'order-number');
+    expect(h.orderVatDecision).toHaveBeenCalledExactlyOnceWith('order-number');
+    expect(soleJson()).toEqual({ ok: true, data: decision });
+  });
+
+  it('prints a bounded list of later sales with their full count for people', async () => {
+    h.orderVatDecision.mockResolvedValue(ok(decision));
+    await run('orders', 'vat-decision', 'order-number');
+    expect(soleJson()).toEqual({ ...decision, manualReasons: [decision.manualReasons[0], { ...reason, laterOrderIds: laterOrderIds.slice(0, 20), laterOrderCount: 21 }] });
+  });
+
+  it('prints an order without a decision and an older notice without names unchanged', async () => {
+    await run('orders', 'vat-decision', 'order-number');
+    expect(soleJson()).toBeNull();
+    logSpy.mockClear();
+    const older = { ...decision, manualReasons: [reason] };
+    h.orderVatDecision.mockResolvedValue(ok(older));
+    await run('orders', 'vat-decision', 'order-number');
+    expect(soleJson()).toEqual(older);
   });
 });
 

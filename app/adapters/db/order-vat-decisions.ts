@@ -1,4 +1,4 @@
-import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, ne, notInArray, or, sql } from 'drizzle-orm';
 
 import {
   billingDataSchema,
@@ -108,24 +108,24 @@ const soldUnderOssRegistration = async (db: Db, tenantId: string, mode: 'live' |
   return covered.length > 0;
 };
 
-const laterSaleKeptPolishVat = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition): Promise<boolean> => {
-  const otherSales = and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), ne(orderVatDecisions.orderId, position.orderId));
-  const [covered] = await db
-    .select({ first: sql<string | null>`min(${taxPointDate} collate "C")` })
+const laterPolishVatOrderIds = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition): Promise<string[]> => {
+  const reported = db
+    .select({ orderId: sql<string>`jsonb_path_query(${orderVatDecisions.decision}, '$.manualReasons[*].laterOrderIds[*]') #>> '{}'` })
     .from(orderVatDecisions)
-    .where(and(otherSales, ne(orderVatDecisions.status, 'pending'), coveredByOssRegistration));
-  const firstCovered = covered?.first ?? null;
+    .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode)));
   const kept = await db
     .select({ orderId: orderVatDecisions.orderId })
     .from(orderVatDecisions)
     .where(and(
-      otherSales,
+      eq(orderVatDecisions.tenantId, tenantId),
+      eq(orderVatDecisions.mode, mode),
+      ne(orderVatDecisions.orderId, position.orderId),
       keptPolishVat,
       sql`${taxPointDate} collate "C" >= ${position.taxPointDate}`,
-      firstCovered === null ? undefined : sql`${taxPointDate} collate "C" < ${firstCovered}`,
+      notInArray(orderVatDecisions.orderId, reported),
     ))
-    .limit(1);
-  return kept.length > 0;
+    .orderBy(ledgerOrder);
+  return kept.map((row) => row.orderId);
 };
 
 const thresholdTotals = async (
@@ -146,7 +146,7 @@ const thresholdTotals = async (
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
     soldUnderOssRegistration: await soldUnderOssRegistration(db, tenantId, mode),
-    laterSaleKeptPolishVat: position !== null && await laterSaleKeptPolishVat(db, tenantId, mode, position),
+    laterPolishVatOrderIds: position === null ? [] : await laterPolishVatOrderIds(db, tenantId, mode, position),
   };
 };
 

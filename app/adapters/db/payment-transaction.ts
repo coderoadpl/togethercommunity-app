@@ -127,7 +127,7 @@ export const createPaymentTransactionPort = (db: Db): PaymentTransactionPort => 
           tx.rollback();
         }
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (rejected !== null) return rejected;
       return {

@@ -193,16 +193,16 @@ describe('marketing management use-cases', () => {
   });
 
   it('appends consent wording versions only when wording or document evidence changes', async () => {
-    const definitions = new InMemoryConsentDefinitionRepository();
-    await definitions.create('tenant-1', definition, version);
     const documents = new InMemoryTenantDocumentRepository();
+    const definitions = new InMemoryConsentDefinitionRepository(documents);
+    await definitions.create('tenant-1', definition, version);
     const ids = sequence();
 
     const unchanged = await updateMarketingConsentDefinition(ctx, {
       definitionId: definition.id, label: version.label, doubleOptIn: false,
       footerLabel: 'Newsletter',
       documentRef: definition.documentRef, status: 'active',
-    }, { definitions, documents, ids, clock });
+    }, { definitions, ids, clock });
     expect(unchanged.ok && unchanged.value.versions).toHaveLength(1);
     expect(unchanged.ok && unchanged.value.definition.footerLabel).toBe('Newsletter');
 
@@ -210,13 +210,55 @@ describe('marketing management use-cases', () => {
       definitionId: definition.id, label: 'Send me product news', doubleOptIn: false,
       footerLabel: null,
       documentRef: definition.documentRef, status: 'active',
-    }, { definitions, documents, ids, clock });
+    }, { definitions, ids, clock });
     expect(changed.ok).toBe(true);
     if (!changed.ok) return;
     expect(changed.value.versions.map((entry) => entry.label)).toEqual([
       'Send me the newsletter',
       'Send me product news',
     ]);
+
+    const created = await createTenantDocument(ctx, { slug: 'privacy', title: 'Privacy', content: '# Policy' }, { documents, ids, clock });
+    if (!created.ok) throw new Error(created.error.message);
+    const documentId = created.value.document.id;
+    const referToDocument = () => updateMarketingConsentDefinition(ctx, {
+      definitionId: definition.id, label: 'Send me product news', doubleOptIn: true,
+      documentRef: { mode: 'hosted', documentId }, status: 'active',
+    }, { definitions, ids, clock });
+    expect(await referToDocument()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await definitions.findById('tenant-1', definition.id)).toEqual(changed.value.definition);
+
+    const published = await publishTenantDocument(ctx, { documentId }, { documents, clock });
+    if (!published.ok) throw new Error(published.error.message);
+    expect(await referToDocument()).toMatchObject({ ok: true, value: { versions: [{ version: 1 }, { version: 2 }, {
+      version: 3, label: 'Send me product news',
+      documentVersionRef: { mode: 'hosted', documentVersionId: published.value.versions[0]?.id },
+    }] } });
+  });
+
+  it.each(['url', 'hosted'] as const)('stores the wording of two overlapping consent updates with a %s document', async (mode) => {
+    const documents = new InMemoryTenantDocumentRepository();
+    const definitions = new InMemoryConsentDefinitionRepository(documents);
+    await definitions.create('tenant-1', definition, version);
+    const ids = sequence();
+    const created = await createTenantDocument(ctx, { slug: 'privacy', title: 'Privacy', content: '# Policy' }, { documents, ids, clock });
+    if (!created.ok) throw new Error(created.error.message);
+    const documentId = created.value.document.id;
+    await publishTenantDocument(ctx, { documentId }, { documents, clock });
+    const documentRef = mode === 'hosted' ? { mode, documentId } : definition.documentRef;
+
+    const updates = await Promise.all(['Second', 'Third'].map((label) => updateMarketingConsentDefinition(ctx, {
+      definitionId: definition.id, label, doubleOptIn: false, footerLabel: `${label} footer`, documentRef, status: 'active',
+    }, { definitions, ids, clock })));
+
+    expect(updates).toMatchObject([
+      { ok: true, value: { definition: { footerLabel: 'Second footer' }, versions: [{ version: 1 }, { version: 2, label: 'Second' }] } },
+      { ok: true, value: { definition: { footerLabel: 'Third footer' }, versions: [{ version: 1 }, { version: 2 }, { version: 3, label: 'Third' }] } },
+    ]);
+    expect(await definitions.listVersions('tenant-1', definition.id)).toMatchObject([
+      { version: 1, label: version.label }, { version: 2, label: 'Second' }, { version: 3, label: 'Third' },
+    ]);
+    expect(await definitions.findById('tenant-1', definition.id)).toMatchObject({ footerLabel: 'Third footer' });
   });
 
   it('validates layout slots, audience definitions, and campaign edit locks', async () => {

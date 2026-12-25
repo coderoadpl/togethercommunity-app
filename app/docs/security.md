@@ -158,6 +158,12 @@ routes revoke the stored sessions through `revokeSessions` in
 `adapters/auth/create-auth.ts` and do not send an expiry cookie; that behaviour
 is unchanged.
 
+On every API route, a path or query parameter that decodes to a NUL, which
+PostgreSQL cannot store, keeps the text `%00`: permission checks run as for any
+other value, then the route answers as for any unknown value. A list cursor or
+tag list that a route decodes again, and a course, lesson, module or coupon id on
+a shop management route, is refused with `400` instead.
+
 ## Session tokens and browsers
 
 Better Auth's bearer plugin copies the session cookie value into a readable
@@ -755,7 +761,11 @@ A magic link is consumed before the user is looked up or created and before the
 session is written. When one of those steps fails with an infrastructure error
 (not a refusal), the same unexpired link is stored again so the buyer can retry
 it; a failed restore is logged with `reason=restore_failed` and only the name
-and code of the error. Once the session exists, the link stays consumed.
+and code of the error. Once the session exists, the link stays consumed. The
+address comparisons under the account lock are refusals: when one finds that the
+account moved to another address or no longer exists, the answer redirects with
+`error=INVALID_TOKEN` and the link stays consumed; see
+[the transaction guide](data-atomicity.md).
 
 A zero-value checkout never reaches the payment provider, so nothing would
 redeliver its completion. The checkout stores the synthetic event before it

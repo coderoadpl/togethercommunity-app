@@ -2,6 +2,7 @@ import { createDirectoryFixture, directoryCtx, directoryValue } from '#adapters/
 import { signupConfirmationToken } from '#adapters/db/marketing-signup-test-helpers.js';
 import { emailOutbox, marketingConsents, marketingDirectoryEvents, marketingListMemberships, marketingSignupSubmissions, consentConfirmationTokens } from '#adapters/db/schema.js';
 import { createMarketingSignupForm } from '#core/server/index.js';
+import { changeConsentDefinition } from '#core/server/testing/marketing-fakes.js';
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
@@ -823,9 +824,7 @@ describe('sign-up pages', () => {
 
 const signupHttpFixture = async (doubleOptIn: boolean) => {
   const fixture = await createDirectoryFixture();
-  const definition = await fixture.deps.definitions.findById('directory-a', 'newsletter');
-  if (definition === null) throw new Error('Missing definition');
-  await fixture.deps.definitions.update('directory-a', { ...definition, doubleOptIn });
+  await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { doubleOptIn });
   const backgroundWork = createPendingWork();
   const deps = createDeps(envSchema.parse({ NODE_ENV: 'test', DATABASE_URL: fixture.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_DOMAIN: 'example.org', APP_BASE_URL: 'https://platform.example.org', SECRETS_MASTER_KEY: Buffer.alloc(32, 1).toString('base64') }), { db: fixture.db, clock: fixture.deps.clock, keepAlive: backgroundWork.track });
   if (deps.marketingSignup === undefined) throw new Error('Missing signup dependencies');
@@ -917,13 +916,13 @@ describe('public signup persistence and confirmation', () => {
       const definitions = fixture.deps.marketing.definitions;
       const definition = await definitions.findById('directory-a', 'newsletter');
       if (definition === null) throw new Error('Missing definition');
-      await definitions.update('directory-a', { ...definition, status: 'archived' });
+      await changeConsentDefinition(definitions, 'directory-a', 'newsletter', { status: 'archived' });
       const archivedDefinition = await (await fixture.request(`/marketing/confirm/${token}?lang=en`)).text();
       expect(archivedDefinition).not.toContain('button-link--primary"');
       expect(archivedDefinition).toContain('<a class="button-link" href="/">Go to the home page</a>');
       const archivedDefinitionPost = await (await fixture.request(`/marketing/confirm/${token}?lang=en`, { method: 'POST' })).text();
       expect(archivedDefinitionPost).not.toContain('button-link--primary"');
-      await definitions.update('directory-a', definition);
+      await changeConsentDefinition(definitions, 'directory-a', 'newsletter', definition);
       directoryValue(await fixture.deps.marketingSignup.forms.save('directory-a', { ...fixture.form, status: 'archived', revision: fixture.form.revision + 1 }, fixture.form.revision));
       const archived = await (await fixture.request(`/marketing/confirm/${token}?lang=en`)).text();
       expect(archived).not.toContain('button-link--primary"');

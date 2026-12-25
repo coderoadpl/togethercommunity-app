@@ -143,6 +143,7 @@ import { registerManifestRoute } from './manifest.js';
 import { registerPublicMarketingRoutes } from './marketing-routes.js';
 import {
   PUBLIC_REVALIDATED_CACHE_CONTROL,
+  plainInternalError,
   respond,
   respondNotModified,
   retryAfterHeaders,
@@ -1124,7 +1125,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const result = await routeWorkspaceStripeWebhook(tenant, {
       mode, payloadRaw: await c.req.text(), signatureHeader: c.req.header('stripe-signature') ?? '',
     }, { ...deps, exposeMagicLinks: deps.devEndpoints.exposeMagicLinks });
-    return respond(result);
+    return respond(result.ok ? result : err(plainInternalError(result.error, deps.logger, `[stripe-webhook] tenant=${tenant.id}`)));
   });
 
 };

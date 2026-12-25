@@ -1285,15 +1285,10 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
 
 export interface ImportReachabilityState {
   publishedProducts: Product[];
-  /** Empty when no product is published. */
   modules: CourseModule[];
 }
 
 export interface ImportContentRepository {
-  /**
-   * Before a course, module or lesson is created or updated, `refusalFor` decides on the state read under locks that a
-   * publication waits for; a refusal writes nothing.
-   */
   commit(
     tenantId: string,
     mutation: ImportContentMutation,

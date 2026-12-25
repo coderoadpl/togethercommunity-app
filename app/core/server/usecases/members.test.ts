@@ -123,6 +123,7 @@ const erasureFor = (
         deletedTeamInvitations: 0,
         erasureRequestId: null,
         avatarUrl: null,
+        closedSubscriptions: [],
       };
     }
     row.deletedAt = input.deletedAt;
@@ -137,6 +138,7 @@ const erasureFor = (
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl,
+      closedSubscriptions: [],
     };
   },
 });
@@ -403,6 +405,7 @@ describe('removeMember', () => {
         deletedTeamInvitations: 1,
         erasureRequestId: null,
         avatarUrl: null,
+        closedSubscriptions: [],
       }),
     };
 
@@ -520,7 +523,7 @@ describe('removeMember', () => {
     expect(remove).not.toHaveBeenCalled();
     const keys = ['t-acme/buyer-attachments/a', 't-acme/buyer-attachments/b', 't-acme/buyer-attachments/c'];
     finish({ alreadyDeleted: false, authUserErased: true, deletedTeamInvitations: 0, erasureRequestId: null,
-      avatarUrl: null, buyerAttachmentKeys: ['t-globex/buyer-attachments/foreign', 't-acme/buyer-attachments/./bad', 't-acme/buyer-attachments/../bad', ...keys] });
+      avatarUrl: null, closedSubscriptions: [], buyerAttachmentKeys: ['t-globex/buyer-attachments/foreign', 't-acme/buyer-attachments/./bad', 't-acme/buyer-attachments/../bad', ...keys] });
     expect(await pending).toMatchObject({ ok: true });
     expect(configuration).toHaveBeenCalledExactlyOnceWith('t-acme', 's3.configuration');
     expect(objectUrl.mock.calls.map(([, key]) => key)).toEqual(keys);
@@ -538,7 +541,7 @@ describe('removeMember', () => {
     const errors: string[] = [];
     const deps = depsFor({ 't-acme': [memberRow({ id: 'm1' })] }, [], { errors });
     deps.memberErasure.pseudonymize = async () => ({ alreadyDeleted: false, authUserErased: true, deletedTeamInvitations: 0,
-      erasureRequestId: null, avatarUrl: null, buyerAttachmentKeys: ['t-acme/buyer-attachments/file'] });
+      erasureRequestId: null, avatarUrl: null, closedSubscriptions: [], buyerAttachmentKeys: ['t-acme/buyer-attachments/file'] });
     const secretResolver = { resolve: async () => err(integrationUnavailable('Storage unavailable')) };
     const objectUrl = vi.spyOn(deps.storage, 'objectUrl');
     const remove = vi.spyOn(deps.storage, 'delete');

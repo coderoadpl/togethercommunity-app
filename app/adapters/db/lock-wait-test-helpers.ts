@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 
@@ -42,6 +43,31 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
   const untilBlockedBy = (observer: pg.Client, blockerPid: number, count = 1): Promise<number[]> =>
     untilSessions(observer, count, SESSIONS_BLOCKED_BY, [blockerPid]);
 
+  const commitWhileBlocking = async <T>(
+    database: { db: Db; url: string },
+    writeFirst: (tx: Db) => Promise<unknown>,
+    waitThenWrite: () => Promise<T>,
+  ): Promise<T> => {
+    const observer = new pg.Client({ connectionString: database.url });
+    await observer.connect();
+    try {
+      const { waiting } = await database.db.transaction(async (tx) => {
+        await writeFirst(tx);
+        const [session] = await tx.select({ pid: sql<number>`pid` }).from(sql`(select pg_backend_pid() as pid) as backend`);
+        if (session === undefined) throw new Error('Missing backend pid');
+        const started = waitThenWrite();
+        await Promise.race([
+          untilBlockedBy(observer, session.pid),
+          started.then((result) => { throw new Error(`Finished without waiting: ${JSON.stringify(result)}`); }),
+        ]);
+        return { waiting: started };
+      });
+      return await waiting;
+    } finally {
+      await observer.end();
+    }
+  };
+
   const takeAfterHolderCommits = async <T>({ databaseUrl, sessionDefault, hold, take }: {
     databaseUrl: string;
     sessionDefault: (typeof SESSION_DEFAULTS)[number];
@@ -78,6 +104,7 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
     until,
     untilLockWaiters: async (observer: pg.Client, count: number): Promise<void> => { await untilSessions(observer, count, WAITING_SESSIONS, []); },
     untilBlockedBy,
+    commitWhileBlocking,
     takeAfterHolderCommits,
   };
 };

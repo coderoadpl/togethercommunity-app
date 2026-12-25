@@ -103,7 +103,8 @@ storefront that uses one of these names can lose what it keeps there after step 
   `shop.example.com`, over HTTPS and over public HTTP. They must be able to apply
   the change by a reload instead of a restart, to put the previous route back the
   same way, and to send a request directly to the application behind the edge. They
-  know [what a reload does to requests in flight](#requests-during-a-reload) there.
+  know [what a reload does to requests in flight](#requests-during-a-reload) there. The
+  production edge in this repository [cannot reload](#production-edge-of-this-repository).
 - **The edge logs the requested paths of the shop address** from step 5 until step 8.
   Without them nobody can see which old addresses [the recorded list
   missed](#old-addresses-missing-from-the-recorded-list). The edge configurations of
@@ -183,9 +184,30 @@ the reload changed nothing, so it comes with the reload and not with the new rou
 next requests succeeded.
 
 Measure it on a test address behind the same edge before step 5: send requests without
-a long pause while you reload several times, and count the ones that fail. If the shop
-cannot accept that number, change the route in a quiet hour, or first use an edge that
-keeps every connection through a change.
+a long pause while you reload several times, and count the ones that fail. Make sure that
+every reload happens. Caddy skips `caddy reload` when the configuration did not change: it
+logs `config is unchanged`, the command still succeeds, and you count 0 failures without a
+reload. Alternate between the two routes, or add `--force`:
+
+```sh
+caddy reload --force --config <file>
+```
+
+If the shop cannot accept the number you count, change the route in a quiet hour, or
+first use an edge that keeps every connection through a change.
+
+#### Production edge of this repository
+
+The [production edge](../../deploy/k8s/overlays/prod/edge/Caddyfile) cannot reload: it
+sets `admin off`, and `caddy reload` needs the admin endpoint. Its configuration is a
+ConfigMap that Kustomize generates with a hash of the content in its name, so a route
+change alters the pod template. The [Deployment](../../deploy/k8s/base/edge/caddy/deployment.yaml)
+has one replica and the strategy `Recreate`: Kubernetes stops the old pod, whose open
+requests get up to 10 seconds to finish (`grace_period`), and only then starts the new
+one. Until the new pod runs, the edge answers for no address of the installation, not only
+for the shop address. The same happens in a rollback. This is read from the manifests and
+was [not measured](#not-rehearsed). On that edge, measure the replacement of the pod
+instead of a reload.
 
 ## Step 1: Prepare
 
@@ -542,8 +564,10 @@ step needs it there. Do not stop the external storefront.
 **Who:** the operator.
 
 **Before:** every check of step 4 passed, the current edge configuration is saved, the
-edge [logs the requested paths](#the-installation) of the shop address, and the owner is
-available for step 6. From this step on buyers of the external storefront [no longer see its cart](#the-cart-during-the-move).
+edge [logs the requested paths](#the-installation) of the shop address, [the reload was
+measured](#requests-during-a-reload), and the owner is available for step 6. From this
+step on buyers of the external storefront [no longer see its
+cart](#the-cart-during-the-move).
 
 **Action:** change the edge so that `shop.example.com` reaches Together instead of
 the external storefront, and apply it with a reload. In the terms of the
@@ -558,9 +582,8 @@ the external storefront, and apply it with a reload. In the terms of the
   surface answers.
 
 DNS does not change. The edge keeps the certificate it holds for the name or
-issues one on demand, because the domain is verified. A visitor who opens a
-connection in the moment of the reload [can get an error
-once](#requests-during-a-reload).
+issues one on demand, because the domain is verified. A visitor whose request starts
+in the moment of the reload [can get an error once](#requests-during-a-reload).
 
 **Check:**
 
@@ -642,6 +665,9 @@ accepts the shop address as a return origin. A buyer who opened the checkout wit
 the external storefront may not know. One who opened it from the built-in cart is sent
 back to `/cart` there, and [the built-in cart keeps the paid
 products](#the-cart-during-the-move). The purchase itself is not affected.
+
+The rollback is a reload too: a visitor whose request starts in that moment [can get an
+error once](#requests-during-a-reload), as in step 5.
 
 A visitor who follows a redirect row in the moment of the rollback can arrive at
 `/p/<slug>` on the external storefront and get its page for unknown addresses. A
@@ -880,8 +906,9 @@ A probe requested the shop address in four ways at once, each with 25 millisecon
 between requests: a new connection each time, one kept connection, public HTTP followed to
 HTTPS, and a request that the stand-in answers only after three seconds. A request
 failed when the connection broke, it took over 20 seconds, or its final answer was
-not a `2xx`. For the slow request a `404` from the built-in storefront, which does
-not have that path, counts as an answer. The probe ran from step 1 to the end
+not a `2xx`. The built-in storefront does not have the path of the slow request and
+answers it with `200`, as [every unknown path](#old-addresses-missing-from-the-recorded-list).
+The probe would accept a `404` from it there too. The probe ran from step 1 to the end
 of each pass: 64,731 requests with 2 failed in the first pass, and 37,771 with 14 failed
 in the second.
 
@@ -898,9 +925,22 @@ The other 5 were visitors whom a redirect row had just sent to `/p/bundle` when 
 went back to the stand-in, which answered `404`. In every switch the slow requests that
 were open during the reload finished on the stand-in.
 
-A separate measurement reloaded the edge 12 times without a change to its
-configuration: 3,308 requests, 3 broken connections. The breaks therefore come with a
-reload, not with the switch.
+A separate measurement reloaded the edge without a change to its configuration. It was
+**re-measured** on the same day, on `9fc18d7e8bcd7e9e2f58638b6eae2b5821dea4e7`: the
+commands that `up` prints have no `--force`, so Caddy skips an unchanged reload, and
+nothing showed how the reloads of the first measurement had been forced. The numbers below
+replace the earlier ones. Each row is one run of the probe; in the forced runs the
+edge's log shows every reload, in the plain run it shows `config is unchanged` 12 times.
+
+| Reloads | Reloads that happened | Requests | Broken connections |
+|---|---|---|---|
+| 12 of the unchanged stage `external`, plain | 0 | 1,043 | 0 |
+| 12 of the unchanged stage `external`, with `--force` | 12 | 1,391 | 2 |
+| 12 of the unchanged stage `builtin`, with `--force` | 12 | 1,978 | 2 |
+| 25 switches and 25 rollbacks in turn, plain | 50 | 3,873 | 10 |
+
+The breaks therefore come with a reload, not with the switch. In the last row they fell on
+switches and on rollbacks.
 
 A browser that had opened the built-in catalogue just before a rollback showed its own
 copy 1, 10 and 25 seconds after it, and the stand-in after 32 seconds.
@@ -930,6 +970,8 @@ Gaps 1–9 were found by an earlier rehearsal of an older text, 10–12 by this 
   check of its path.
 - Certificates from a public authority, a change of DNS, HTTP/3, and an edge other
   than Caddy or with more than one instance.
+- The [production edge of this repository](#production-edge-of-this-repository), where a
+  route change replaces the pod: how long no address answers, and how many requests fail.
 - The [test purchase](#test-purchase) with a payment provider, and
   `stripe test-mode status` with a configured test mode. A purchase from the built-in
   cart was not paid, so **Back to shop** after it was not seen.
@@ -960,6 +1002,8 @@ pnpm --silent run storefront:rehearsal -- approve shop.example.com --dir <direct
 pnpm --silent run storefront:rehearsal -- probe --dir <directory> --seconds 30
 ```
 
-The exit status of `probe` is `1` when a request failed. The edge of the rehearsal
-writes no access log. To rehearse the old addresses of step 8, add a `log` block to the
-`https://` site in `edge-builtin.caddyfile` in that directory before step 5.
+The exit status of `probe` is `1` when a request failed. To reload a stage that the edge
+already runs, add `--force` to the printed command; without it [nothing
+happens](#requests-during-a-reload). The edge of the rehearsal writes no access log. To
+rehearse the old addresses of step 8, add a `log` block to the `https://` site in
+`edge-builtin.caddyfile` in that directory before step 5.

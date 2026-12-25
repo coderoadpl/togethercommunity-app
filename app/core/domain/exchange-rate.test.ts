@@ -10,6 +10,15 @@ describe('exchange rate', () => {
     expect(parseScaledRate('0.0000')).toBeNull();
   });
 
+  it('parses a whole-number mid rate', () => {
+    expect(parseScaledRate('4')).toBe(40_000);
+    expect(parseScaledRate('9999')).toBe(99_990_000);
+  });
+
+  it.each(['', '0', '4.', '.5', '-4', '+4', '4,5', '1e2', '12345', '4.25.1'])('refuses %j as a mid rate', (value) => {
+    expect(parseScaledRate(value)).toBeNull();
+  });
+
   it('converts VAT to PLN rounding half up to the grosz', () => {
     expect(toPlnCents(1_964, 42_512)).toBe(8_349);
     expect(toPlnCents(2, 42_500)).toBe(9);

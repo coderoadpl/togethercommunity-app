@@ -22,7 +22,7 @@ export const exchangeRateSnapshotSchema = z.object({
 export type ExchangeRateSnapshot = z.infer<typeof exchangeRateSnapshotSchema>;
 
 export const parseScaledRate = (decimal: string): number | null => {
-  const match = /^(\d{1,4})\.(\d{1,4})$/u.exec(decimal);
+  const match = /^(\d{1,4})(?:\.(\d{1,4}))?$/u.exec(decimal);
   if (match === null) return null;
   const [, whole = '', fraction = ''] = match;
   const scaled = Number(whole) * RATE_SCALE + Number(fraction.padEnd(4, '0'));

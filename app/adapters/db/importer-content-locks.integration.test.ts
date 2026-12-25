@@ -46,17 +46,31 @@ const bundleOf = (entries: Partial<Record<Kind, Entries>>): TenantBundle => ({
     ({ legacyId, name, contents: paragraph(detail) })),
 });
 
-const seedRow = async (kind: Kind, tenantId: string, id: string, { name, detail }: Texts, legacyId = id): Promise<void> => {
+const insertRow = async (db: Db, kind: Kind, tenantId: string, id: string, { name, detail }: Texts, legacyId: string | null): Promise<void> => {
   const row = { id, tenantId, legacyId, createdAt: now };
-  if (kind === 'courses') await database.db.insert(courses).values({ ...row, name, description: detail, moduleOrder: [] });
-  if (kind === 'modules') await database.db.insert(courseModules).values({ ...row, title: name, prefix: detail, courseIds: [], chapters: [] });
-  if (kind === 'lessons') await database.db.insert(courseLessons).values({ ...row, name, contents: paragraph(detail) });
+  if (kind === 'courses') await db.insert(courses).values({ ...row, name, description: detail, moduleOrder: [] });
+  if (kind === 'modules') await db.insert(courseModules).values({ ...row, title: name, prefix: detail, courseIds: [], chapters: [] });
+  if (kind === 'lessons') await db.insert(courseLessons).values({ ...row, name, contents: paragraph(detail) });
 };
+
+const seedRow = (kind: Kind, tenantId: string, id: string, texts: Texts, legacyId = id): Promise<void> =>
+  insertRow(database.db, kind, tenantId, id, texts, legacyId);
 
 const editDetail = async (tx: Db, kind: Kind, id: string, detail: string): Promise<void> => {
   if (kind === 'courses') await tx.update(courses).set({ description: detail }).where(eq(courses.id, id));
   if (kind === 'modules') await tx.update(courseModules).set({ prefix: detail }).where(eq(courseModules.id, id));
   if (kind === 'lessons') await tx.update(courseLessons).set({ contents: paragraph(detail) }).where(eq(courseLessons.id, id));
+};
+
+const setLegacyId = async (tx: Db, kind: Kind, id: string, legacyId: string | null): Promise<void> => {
+  const table = tableOf[kind];
+  await tx.update(table).set({ legacyId }).where(and(eq(table.tenantId, ACME), eq(table.id, id)));
+};
+
+const legacyIdsOf = async (kind: Kind, tenantId: string): Promise<Record<string, string | null>> => {
+  const table = tableOf[kind];
+  const rows = await database.db.select({ id: table.id, legacyId: table.legacyId }).from(table).where(eq(table.tenantId, tenantId));
+  return Object.fromEntries(rows.map((row) => [row.id, row.legacyId]));
 };
 
 const holdRow = async (tx: Db, kind: Kind, id: string, tenantId = ACME): Promise<void> => {
@@ -165,6 +179,65 @@ describe.each(KINDS)('bundle import of existing %s', (kind) => {
       expect(await textsOf(kind, ACME)).toEqual({ 'row-a': BUNDLED });
       expect(result.verified).toBe(true);
     });
+
+    it.each([['cleared', null], ['changed', 'legacy-z']])('updates the row whose legacy id was %s while the import waited', async (_change, legacyId) => {
+      const theirs: Texts = { name: 'Theirs', detail: 'their detail' };
+      await seedRow(kind, STUDIO, 'row-a', theirs, 'legacy-a');
+      await seedRow(kind, ACME, 'row-a', STORED, 'legacy-a');
+      const result = await takeAfterHolderCommits({
+        databaseUrl: database.url,
+        sessionDefault,
+        hold: (tx) => setLegacyId(tx, kind, 'row-a', legacyId),
+        take: (db) => importIntoAcme(db, bundleOf({ [kind]: { 'legacy-a': BUNDLED } })),
+      });
+      expect(reportOf(result, kind)).toMatchObject({
+        create: 0, update: 1, skip: 0, anomalies: [],
+        samples: [{ key: 'legacy-a', changes: [{ before: '"Stored"', after: '"Bundled"' }] }],
+      });
+      expect(result.verified).toBe(false);
+      expect(await textsOf(kind, ACME)).toEqual({ 'row-a': BUNDLED });
+      expect(await legacyIdsOf(kind, ACME)).toEqual({ 'row-a': legacyId });
+      expect(await textsOf(kind, STUDIO)).toEqual({ 'row-a': theirs });
+    });
+  });
+
+  it('writes each entry to its planned row when two rows swapped their legacy ids while the import waited', async () => {
+    await seedRow(kind, ACME, 'row-a', STORED, 'legacy-a');
+    await seedRow(kind, ACME, 'row-b', STORED, 'legacy-b');
+    const forA: Texts = { name: 'For A', detail: 'detail a' };
+    const forB: Texts = { name: 'For B', detail: 'detail b' };
+    const result = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'read committed',
+      hold: async (tx) => {
+        await setLegacyId(tx, kind, 'row-a', null);
+        await setLegacyId(tx, kind, 'row-b', 'legacy-a');
+        await setLegacyId(tx, kind, 'row-a', 'legacy-b');
+      },
+      take: (db) => importIntoAcme(db, bundleOf({ [kind]: { 'legacy-a': forA, 'legacy-b': forB } })),
+    });
+    expect(reportOf(result, kind)).toMatchObject({ create: 0, update: 2, skip: 0 });
+    expect(await textsOf(kind, ACME)).toEqual({ 'row-a': forA, 'row-b': forB });
+  });
+
+  const importWhileRowAppears = (legacyId: string | null) => takeAfterHolderCommits({
+    databaseUrl: database.url,
+    sessionDefault: 'read committed',
+    hold: async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${proposalLockOf(ACME)})`);
+      await insertRow(tx, kind, ACME, 'legacy-a', STORED, legacyId);
+    },
+    take: (db) => importIntoAcme(db, bundleOf({ [kind]: { 'legacy-a': BUNDLED } })),
+  });
+
+  it('updates a row that appeared after planning under the planned id and the same legacy id', async () => {
+    expect(reportOf(await importWhileRowAppears('legacy-a'), kind)).toMatchObject({ create: 0, update: 1, skip: 0 });
+    expect(await textsOf(kind, ACME)).toEqual({ 'legacy-a': BUNDLED });
+  });
+
+  it('fails instead of overwriting a row that appeared after planning under the planned id without the legacy id', async () => {
+    await expect(importWhileRowAppears(null)).rejects.toMatchObject({ cause: { code: '23505' } });
+    expect(await textsOf(kind, ACME)).toEqual({ 'legacy-a': STORED });
   });
 
   it('locks the rows in id order, whatever the order of the bundle', async () => {

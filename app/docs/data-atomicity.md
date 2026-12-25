@@ -597,11 +597,22 @@ three separate transactions, in that order, each at an explicit
 lock in shared mode, then locks the workspace's existing rows of that one table
 that the bundle names, with `FOR UPDATE` ordered by id, and only then compares
 the rows it locked with the bundle and writes. An edit that commits while the
-import waits for its row is therefore part of the comparison: the report names
-the value the import replaced, a row that matched the bundle only before the
-edit is updated instead of skipped, and a row that was deleted is created again
-under the id the import had planned for it. Another workspace's rows are neither
-read nor locked, also when they carry the same ids.
+import waits for its row is therefore part of the comparison: a row that matched
+the bundle only before the edit is updated instead of skipped, and a row that was
+deleted is created again under the id the import had planned for it. The report
+counts every updated row, but shows replaced values only for the first five
+updated rows of each kind, in bundle order: each changed column with its old and
+new value, cut to 120 characters. Another workspace's rows are neither read nor
+locked, also when they carry the same ids.
+
+A bundle entry is matched to a locked row by the id planned for it, not by the
+legacy id the row carries by then. When another writer clears or changes the
+legacy id of an existing row while the import waits, as a machine content import
+can, the import still updates that row and leaves its legacy id as it found it.
+The report counts the row as updated, or as skipped when nothing else differs,
+under the bundle's legacy id, and does not mention the change. The verification
+after the import then finds one record of that kind too few and fails, unless
+another row carries the legacy id.
 
 None of these transactions locks rows of a second table, so none can cross the
 course, module, lesson order of the other writers. Those that lock several
@@ -621,16 +632,21 @@ These limits remain:
   members, grants and progress. A failure leaves the earlier ones committed, and
   an edit can commit between two of them.
 - The ids that references between records use are planned before the first
-  transaction. A row that another writer creates with the same legacy id after
-  that makes the insert fail on the unique index and rolls back that
-  transaction. Two imports that create the same records in one workspace can
-  also deadlock on that index, and PostgreSQL then aborts one of them.
+  transaction. If another writer after that gives a different row the legacy id
+  of an entry the import is about to create, or creates a row under the id
+  planned for such an entry without its legacy id, the insert fails on a unique
+  constraint and that transaction rolls back. Two imports that create the same
+  records in one workspace can also deadlock on such a constraint, and
+  PostgreSQL then aborts one of them.
 - A dry run reads without locks and reports what it saw.
 - Products, members, grants and progress are still compared with rows read
   before the first transaction and without locks.
-- The demo reseed (`adapters/db/reseed-run.ts`) deletes the content of the demo
-  workspaces without the shared lock and in no stated order, so it can deadlock
-  with an import into one of them.
+- Two reseeds delete the content of their workspaces without the shared lock and
+  in no stated row order, so each can deadlock with an import into one of them:
+  the demo reseed (`adapters/db/reseed-run.ts`) for the demo workspaces, and the
+  smoke workspace reseed (`adapters/db/smoke-tenant-reseed.ts`), which
+  `reseed:acme` and `POST /api/internal/reseed-acme` run. PostgreSQL then aborts
+  one of the two.
 
 Automatic invoice requests use a dedicated `auto_invoice_jobs` table. Extending
 `ksef_submission_jobs` would require nullable invoice references and a second

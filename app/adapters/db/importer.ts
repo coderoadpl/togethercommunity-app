@@ -704,6 +704,23 @@ const idsByLegacy = <TRow extends { id: string; legacyId: string | null }>(
   return map;
 };
 
+const plannedRowsByLegacy = <TRow extends { id: string; legacyId: string | null }>(
+  rows: TRow[],
+  plannedIds: ReadonlyMap<string, string>,
+  rowsAtPlanning: TRow[],
+): Map<string, TRow> => {
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  const idsAtPlanning = idsByLegacy(rowsAtPlanning);
+  const byLegacy = new Map<string, TRow>();
+  for (const [legacyId, plannedId] of plannedIds) {
+    const row = rowsById.get(plannedId);
+    if (row === undefined) continue;
+    const wasPlannedFor = idsAtPlanning.get(legacyId) === plannedId;
+    if (wasPlannedFor || row.legacyId === legacyId) byLegacy.set(legacyId, row);
+  }
+  return byLegacy;
+};
+
 const dedupeGrants = (grants: BundleGrant[], report: KindReport): BundleGrant[] => {
   const byPair = new Map<string, BundleGrant>();
   for (const grant of grants) {
@@ -865,7 +882,7 @@ const importTenant = async (
   const planCourses = (rows: typeof courseRows) => planSimpleKind({
     kind: 'courses',
     entries: bundle.courses,
-    existingByLegacy: legacyRowsById(rows),
+    existingByLegacy: plannedRowsByLegacy(rows, maps.courseIds, courseRows),
     rowFields: (row) => ({
       name: row.name,
       description: row.description,
@@ -893,7 +910,7 @@ const importTenant = async (
   const planModules = (rows: typeof moduleRows) => planSimpleKind({
     kind: 'modules',
     entries: bundle.modules,
-    existingByLegacy: legacyRowsById(rows),
+    existingByLegacy: plannedRowsByLegacy(rows, maps.moduleIds, moduleRows),
     rowFields: (row) => ({
       courseIds: row.courseIds,
       title: row.title,
@@ -943,7 +960,7 @@ const importTenant = async (
   const planLessons = (rows: typeof lessonRows) => planSimpleKind({
     kind: 'lessons',
     entries: bundle.lessons,
-    existingByLegacy: legacyRowsById(rows),
+    existingByLegacy: plannedRowsByLegacy(rows, maps.lessonIds, lessonRows),
     rowFields: (row) => ({ name: row.name, contents: row.contents }),
     desired: (entry) => ({ name: entry.name, contents: entry.contents }),
     insert: (entry, patch) => ({

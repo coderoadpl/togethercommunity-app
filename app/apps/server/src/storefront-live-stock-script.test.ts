@@ -255,6 +255,25 @@ describe('live stock script of the product page', () => {
     expect(query(soldOutLabel)).toBeNull();
   });
 
+  it.each<[string, (request: ReturnType<typeof openPage>['requests'][number] | undefined) => Promise<unknown> | undefined]>([
+    ['is an older one without a form', (request) => request?.answer(`<main>${markup({ stock: 'sold_out', maxQuantity: 0 })}</main>`)],
+    ['cannot be loaded', (request) => request?.fail()],
+  ])('labels a restocked product with the stock of the last read while the copy of the page %s', async (_name, end) => {
+    const { requests, offer } = openPage(markup({ stock: 'sold_out', maxQuantity: 0, variants: variants.map((variant) => ({ ...variant, soldOut: variant.current })) }));
+    const labels = () => [...document.querySelectorAll('.stock, .sold-out-label')].map(({ textContent }) => textContent);
+    await offer(0, offered({ prices: [eur(3900)] }));
+    await end(requests[1]);
+    expect(requests[1]?.address).toBe('/p/poster');
+    expect(query('form.purchase')).toBeNull();
+    expect(text('.price')).toBe('€39');
+    expect(text('a[aria-current="page"]')).toBe('A3');
+    expect(labels()).toEqual([storefrontCopyEn.stockAvailable]);
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    await offer(2, soldOut);
+
+    expect(labels()).toEqual([storefrontCopyEn.stockSoldOut]);
+  });
+
   it('loads the quantity field from the page once more than one piece can be bought, and keeps the focus on the pressed button', async () => {
     const { requests, offer } = openPage(markup({ maxQuantity: 1 }));
     expect(document.querySelector('input')).toBeNull();
@@ -388,6 +407,31 @@ describe('live stock script of the product page', () => {
       expect(query('[data-cart-add]')?.dataset.cartAdd).toBe(largeId);
     });
 
+    const back = () => { visit('/p/poster'); };
+    const choose = () => { document.querySelector<HTMLElement>('a[href="/p/poster"]')?.click(); };
+    it.each([
+      ['a history step', 'offer', back], ['a history step', 'page', back],
+      ['a variant choice', 'offer', choose], ['a variant choice', 'page', choose],
+    ] as const)('buys nothing once %s follows the click and the %s answers first', async (_name, first, leave) => {
+      const { requests, handoffs, offer, buy } = openWithCart();
+      await offer(0, offered());
+      document.querySelector<HTMLElement>('a[href="/p/poster-large"]')?.click();
+      await requests[1]?.answer(servedPage(largeProduct));
+      await offer(2, offered({ id: largeId }));
+      buy();
+      leave();
+      expect(requests.slice(3).map(({ address }) => address)).toEqual([`${API_PATHS.publicOffer}?productRef=${largeId}`, '/p/poster']);
+      const answers = [() => offer(3, offered({ id: largeId })), () => requests[4]?.answer(servedPage())];
+      for (const answer of first === 'offer' ? answers : answers.reverse()) await answer();
+
+      expect(handoffs).toEqual([]);
+      expect(query('form.purchase')?.getAttribute('action')).toBe('/p/poster');
+      await offer(5, offered());
+      buy();
+      await offer(6, offered());
+      expect(handoffs).toEqual(['quantity=1&buy=1']);
+    });
+
     it.each<[string, Partial<StorefrontOfferedProduct>]>([
       ['its VAT rate', { vatRate: null }],
       ['its one-time price', { prices: [{ ...eur(900), kind: 'recurring', interval: 'month' }] }],
@@ -439,6 +483,7 @@ describe('live stock script of the product page', () => {
       const { requests, offer } = openWithCart(markup(notForCart));
       const section = query('[data-storefront-product]');
       await offer(0, offered({ maxQuantity: 1 }));
+      expect(requests.slice(1).map(({ address }) => address)).toEqual(['/p/poster']);
       await requests[1]?.answer(servedPage(notForCart));
 
       expect(query('[data-storefront-product]')).toBe(section);

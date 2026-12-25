@@ -215,12 +215,12 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     form.before(notice);
   };
   var correctAvailability = (shown, { stock, maxQuantity }) => {
+    const label = find(shown.section, ".stock, .sold-out-label");
+    if (label !== null) label.textContent = stockLabel(stock, shown.copy);
     if (stock === "sold_out") {
       showSoldOut(shown);
       return;
     }
-    const label = find(shown.section, ".stock");
-    if (label !== null) label.textContent = stockLabel(stock, shown.copy);
     const addToCart = find(shown.section, "[data-cart-add]");
     if (addToCart !== null) addToCart.dataset.cartMax = String(maxQuantity);
     const input = quantityInput(shown.section);
@@ -294,12 +294,13 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
   };
   var handOff = async (form, submitter) => {
     const quantity = enteredQuantity();
+    const navigation = latestNavigation;
     const reading = readAgain();
     const read = latestRead;
     handoffRead = read;
     const quantityAfterRead = await reading;
     if (handoffRead === read) handoffRead = null;
-    if (quantityAfterRead !== quantity) return;
+    if (quantityAfterRead !== quantity || navigation !== latestNavigation) return;
     const shown = productOf(document);
     if (shown !== null && storefrontHandoffRefusal(shown.offer, quantity) !== null) return;
     confirmedForm = form;

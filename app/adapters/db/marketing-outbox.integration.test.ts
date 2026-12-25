@@ -398,6 +398,23 @@ describe('durable marketing outbox', () => {
     expect(await failedCount()).toBe(0);
   }, 60000);
 
+  it('recovers only the lease still expired after a wait when the session default is repeatable read', async () => {
+    const h = await abandonedCampaign();
+    await h.db.update(marketingOutbox).set({ status: 'dispatching', lockedUntil: DELIVERY_NOW });
+    const [leaving] = await h.db.select({ id: marketingOutbox.id }).from(marketingOutbox).limit(1);
+    if (leaving === undefined) throw new Error('Message is missing');
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault: 'repeatable read',
+      hold: async (tx) => {
+        await tx.execute(sql`LOCK TABLE ${marketingOutbox} IN EXCLUSIVE MODE`);
+        await tx.update(marketingOutbox).set({ status: 'sent' }).where(eq(marketingOutbox.id, leaving.id));
+      },
+      take: (session) => createMarketingOutboxRepository(session).recoverExpired('delivery-a', LEASE_EXPIRED_AT),
+    })).toBe(1);
+    expect(await messageStatuses(h.db)).toEqual(['sent', 'uncertain']);
+  }, 60000);
+
   it('confirms the full open count above the batch limit, closes the oldest 10,000 and reports the rest', async () => {
     const h = await uncertainCampaign(['newest@example.test']);
     const older = Array.from({ length: 10_000 }, (_, index) => ({ send: `older-send-${String(index)}`, outbox: `older-${String(index)}` }));

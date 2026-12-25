@@ -2,7 +2,9 @@ import { z } from 'zod';
 
 import { eventDiscussionLeadInPl } from './event.pl.js';
 import { VIDEO_EMBED_URL_MESSAGE, inspectVideoEmbedUrl } from './course.js';
+import { notFound, validation, type AppError } from './errors.js';
 import { DEFAULT_LANGUAGE, type Language } from './language.js';
+import { err, ok, type Result } from './result.js';
 
 const EVENT_TITLE_MAX_LENGTH = 200;
 
@@ -110,6 +112,31 @@ export const updateEventInputSchema = z.object({
   liveEmbedUrl: eventEmbedUrlSchema.nullable().optional(),
   replayUrl: eventEmbedUrlSchema.nullable().optional(),
 });
+
+export type SpaceEventChange = Omit<z.output<typeof updateEventInputSchema>, 'eventId'>;
+
+export const applySpaceEventChange = (
+  stored: SpaceEvent | null,
+  change: SpaceEventChange,
+  updatedAt: string,
+): Result<SpaceEvent, AppError> => {
+  if (stored === null || stored.deletedAt !== null) return err(notFound('Event not found'));
+  const changed = spaceEventSchema.safeParse({
+    ...stored,
+    title: change.title ?? stored.title,
+    description: change.description === undefined ? stored.description : change.description,
+    startsAt: change.startsAt ?? stored.startsAt,
+    endsAt: change.endsAt ?? stored.endsAt,
+    location: change.location === undefined ? stored.location : change.location,
+    url: change.url === undefined ? stored.url : change.url,
+    liveEmbedUrl: change.liveEmbedUrl === undefined ? stored.liveEmbedUrl : change.liveEmbedUrl,
+    replayUrl: change.replayUrl === undefined ? stored.replayUrl : change.replayUrl,
+    updatedAt,
+  });
+  return changed.success
+    ? ok(changed.data)
+    : err(validation('Invalid event update payload', changed.error.flatten()));
+};
 
 export const eventRefSchema = z.object({
   eventId: z.string().min(1),

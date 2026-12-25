@@ -1159,7 +1159,7 @@ const deps = (input: {
     events: {
       findById: async () => null,
       insert: async (_tenantId, spaceEvent) => spaceEvent,
-      update: async () => null,
+      update: async () => err(notFound('Event not found')),
       softDelete: async () => null,
       listForSpace: async () => ({ events: [], nextCursor: null }),
       listUpcomingForSpaces: async () => [],

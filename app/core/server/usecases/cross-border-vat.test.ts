@@ -289,6 +289,49 @@ describe('decideStoredOrderVat', () => {
     expect(h.fake.stored.get('later')).toMatchObject({ status: 'pending', pendingReason: 'exchange_rate_unavailable' });
   });
 
+  const notCounting: [string, Partial<CrossBorderOrder>, Partial<CrossBorderVatSettings>][] = [
+    ['a buyer outside the EU', { lines: [line('physical', 10_000)], billing: { ...consumerBilling, country: 'US' }, shipping: shippingTo('US') }, {}],
+    ['a domestic buyer', { lines: [line('physical', 10_000)], billing: { ...consumerBilling, country: 'PL' }, shipping: shippingTo('PL') }, {}],
+    ['an EU consumer of virtual education', {}, { courseSupplyClassification: 'virtual_education' }],
+  ];
+
+  it.each(notCounting)('does not hold a counting sale while an earlier sale to %s waits for its rate', async (_label, overrides, classification) => {
+    const h = harness({ rate: 'down' });
+
+    expect(await h.run(order({ id: 'earlier', ...overrides }), { ...enabled, ...classification })).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(await h.run(order({ id: 'later', currency: 'PLN' }))).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
+    expect(h.fake.stored.get('earlier')).toMatchObject({ status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: 0 });
+  });
+
+  it.each(notCounting)('does not start the binding period with a pending sale to %s', async (_label, overrides, classification) => {
+    const h = harness({ rate: 'down' });
+    const chosen = { ...enabled, destinationTaxationChosen: true };
+
+    await h.run(order({ id: 'not-counting', ...overrides }), { ...chosen, ...classification });
+    expect(h.fake.stored.get('not-counting')).toMatchObject({ status: 'pending' });
+    expect(await h.fake.repository.firstDestinationChoiceSaleDate('tenant-1')).toBeNull();
+
+    await h.run(order({ id: 'counting' }), chosen);
+    expect(await h.fake.repository.firstDestinationChoiceSaleDate('tenant-1')).toBe('2026-12-21');
+  });
+
+  it('keeps a pending sale stored without its threshold share as holding until its next retry', async () => {
+    const h = harness({ rate: 'down' });
+    const outsideEu = order({ id: 'earlier', lines: [line('physical', 10_000)], billing: { ...consumerBilling, country: 'US' }, shipping: shippingTo('US') });
+    const counting = order({ id: 'later', currency: 'PLN' });
+    await h.run(outsideEu);
+    const stored = h.fake.stored.get('earlier');
+    if (stored === undefined) throw new Error('Missing pending decision');
+    h.fake.stored.set('earlier', { ...stored, thresholdNetPlnCents: null });
+
+    expect(await h.run(counting)).toMatchObject({ ok: false });
+    expect(h.fake.stored.get('later')).toMatchObject({ status: 'pending', pendingReason: 'earlier_sale_pending', thresholdNetPlnCents: null });
+
+    await h.run(outsideEu);
+    expect(h.fake.stored.get('earlier')).toMatchObject({ status: 'pending', thresholdNetPlnCents: 0 });
+    expect(await h.run(counting)).toMatchObject({ ok: true, value: { status: 'decided' } });
+  });
+
   it('finalizes a pending sale under the election recorded when it became pending', async () => {
     const h = harness({ rate: 'down' });
     await h.run(order(), enabled, false);

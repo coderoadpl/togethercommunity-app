@@ -245,7 +245,7 @@ not in the table because sales to Polish buyers are domestic.
 - **Binding period.** The binding period starts on the tax point date of the
   first live sale that counts toward the threshold and was recorded while
   destination taxation was chosen: a final (`decided` or `manual`) decision
-  or a `pending` sale. Within two years of that date the setting cannot
+  or a `pending` sale that counts. Within two years of that date the setting cannot
   withdraw the choice, switch cross-border handling off or be removed; each
   such change is refused with `conflict`. Before any such sale the choice can
   be withdrawn. Two years after 29 February is 1 March. While the choice
@@ -281,13 +281,18 @@ not in the table because sales to Polish buyers are domestic.
   [Unknown billing country](#unknown-billing-country)). A counting sale waits (`pending`,
   `earlier_sale_pending`) while a counting sale before it in the same year, or
   any counting sale of the previous year, is pending; a sale before a pending
-  one is not held by it. A pending sale is retried by the automatic invoice job
+  one is not held by it. A pending sale that does not count (a domestic or
+  non-EU buyer, for example) holds no other sale and does not start the binding
+  period: the total compared with the threshold contains only supplies to
+  consumers in other member states (Directive art. 59c(1)(b) and (c); VAT Act
+  art. 28k ust. 2 pkt 3 and art. 22a ust. 1 pkt 3), so its missing PLN amount
+  cannot change whether a later sale crosses it. A pending sale is retried by the automatic invoice job
   and on every request for its invoice, and resolves as soon as its own rate is
-  published and no earlier sale is pending. A pending sale with no automatic
+  published and, if it counts, no earlier counting sale is pending. A pending sale with no automatic
   invoice job (an order paid without a recorded Stripe payment) is retried only
-  when staff request, send or re-issue its invoice; until then it holds the
-  later counting sales of its year and of the next year. The counter shows how many orders
-  are pending and manual.
+  when staff request, send or re-issue its invoice; until then, if it counts, it
+  holds the later counting sales of its year and of the next year. The counter
+  shows how many counting sales are pending and how many orders are manual.
 - **Election recorded with a pending sale.** A pending row stores the
   cross-border setting and the VAT exemption state of the workspace at the time
   it was first stored, and the sale is resolved under those, even when the
@@ -296,7 +301,10 @@ not in the table because sales to Polish buyers are domestic.
   the card country, the workspace default VAT rate, and the order itself, which
   must not have changed between the read and the stored decision.
   A pending row stores no exchange rate, VIES answer, location evidence, flags
-  or legal basis; all of them are collected again when it resolves.
+  or legal basis; all of them are collected again when it resolves. Its stored
+  decision carries a threshold amount of 0 when the sale does not count and no
+  amount when it counts. A row stored before this distinction carries no amount
+  and is treated as counting until its next retry.
 - **Crossing.** The crossing is stored on the sale that crosses it, and every
   later decision of that year and the next treats the threshold as exceeded,
   even when later totals are lower.
@@ -512,7 +520,7 @@ Check each point with the accountant before turning the switch on:
    line included, to manual handling. Together cannot add the billing country
    afterwards, so such a sale is invoiced outside Together.
 7. Once destination taxation is chosen and a counting sale is recorded under
-   it, `manual` and `pending` sales included, the setting cannot withdraw the
+   it, whether `decided`, `manual` or `pending`, the setting cannot withdraw the
    choice, switch the handling off or be removed for two years.
 8. An EU VAT number whose prefix names a country other than the billing
    country, Poland and non-EU countries included, sends the order to manual
@@ -583,12 +591,12 @@ Check each point with the accountant before turning the switch on:
 20. A pending sale is resolved under the cross-border setting and exemption
     state recorded when it became pending.
 21. The binding period of the destination choice starts with the first counting
-    sale recorded under it, `manual` and `pending` sales included, and also
+    sale recorded under it, whether `decided`, `manual` or `pending`, and also
     blocks switching the handling off. While it binds, the orders it covers are
     decided even if the handling is switched off.
 22. Sales are ordered for the threshold by tax point date, then order id;
-    any pending sale of the previous year holds every counting sale of the
-    current year.
+    any pending counting sale of the previous year holds every counting sale of
+    the current year. A pending sale that does not count holds nothing.
 23. Orders that establish a VIES-confirmed business buyer are left out of the
     consumer sales summary, also when the sale is taxed in Poland (row B3).
 24. Open question: whether the simplification in the second paragraph of

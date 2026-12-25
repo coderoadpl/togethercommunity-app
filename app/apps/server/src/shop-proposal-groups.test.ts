@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { BETTER_AUTH_PASSWORD_SIGN_IN_PATH, BETTER_AUTH_SIGN_UP_PATH } from '#adapters/auth/create-auth.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createChangeProposalTransaction } from '#adapters/db/change-proposal-transaction.js';
+import { createChangeProposalTargetLocks } from '#adapters/db/change-proposals.js';
 import { runImport } from '#adapters/db/importer.js';
 import { createLockWaitWatch, openTestSession } from '#adapters/db/lock-wait-test-helpers.js';
 import { createTenantSecretRepository } from '#adapters/db/repositories.js';
@@ -760,6 +761,51 @@ describe('a group approval overlapping other writers of its products', () => {
 
     expect((await approve()).status).toBe(200);
   }, 30_000);
+
+  describe('beside a workspace that uses the same product ids', () => {
+    const deletion = (priced: { product: string }) => [SHOP_CATALOG_ROUTES.deleteProductDraft.path, { productId: priced.product }] as const;
+
+    beforeEach(async () => {
+      const own = (await database.db.select().from(products)).filter((row) => row.tenantId === 'acme' && [lower.product, higher.product].includes(row.id));
+      await database.db.insert(products).values(own.map((row) => ({ ...row, tenantId: 'studio' })));
+      await database.db.insert(productStock).values(own.map((row) => ({ tenantId: 'studio', productId: row.id, onHand: 5, updatedAt: now })));
+    });
+
+    const holdOne = async (statement: string, id: string) => {
+      await holder.query('begin');
+      expect((await holder.query(statement, [id])).rowCount).toBe(1);
+    };
+
+    const orWaiting = <T>(work: Promise<T>) => Promise.race([work, untilLockWaiters(observer, 1).then(() => 'waiting' as const)]);
+
+    const STUDIO_PRODUCT = "select id from products where tenant_id = 'studio' and id = $1 for update";
+    const STUDIO_STOCK = "select product_id from product_stock where tenant_id = 'studio' and product_id = $1 for update";
+
+    it.each([
+      { group: 'a price deactivation', row: 'product row', held: STUDIO_PRODUCT, items: () => [deactivation(lower)] },
+      { group: 'a price deactivation and a new sales link', row: 'product row', held: STUDIO_PRODUCT, items: () => [deactivation(lower), linkOf('shared', [lower.product])] },
+      { group: 'a product change', row: 'stock row', held: STUDIO_STOCK, items: () => [retitling(lower)] },
+      { group: 'a product change and a new sales link', row: 'stock row', held: STUDIO_STOCK, items: () => [retitling(lower), linkOf('shared', [lower.product])] },
+      { group: 'a draft deletion', row: 'product row', held: STUDIO_PRODUCT, items: () => [deletion(lower)] },
+      { group: 'two draft deletions', row: 'product row', held: STUDIO_PRODUCT, items: () => [deletion(lower), deletion(higher)] },
+    ])('applies $group while the $row of the other workspace is held', async ({ held, items }) => {
+      const { approve } = await proposeGroup(items());
+      await holdOne(held, lower.product);
+      expect(await orWaiting(statusOf(Promise.resolve(approve())))).toBe(200);
+    }, 30_000);
+
+    it('takes no product for a price id of the other workspace', async () => {
+      const foreignPrice = `studio-price-${String(overlap)}`;
+      await database.db.insert(productPrices).values({
+        id: foreignPrice, tenantId: 'studio', productId: lower.product, kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN', active: true, createdAt: now,
+      });
+      await holdOne("select id from products where tenant_id = 'acme' and id = $1 for update", lower.product);
+      const locking = database.db.transaction((tx) => createChangeProposalTargetLocks(tx).lockGroupProducts('acme', {
+        salesLinks: false, changedProductIds: [], exclusiveProductIds: [], linkedProductIds: [], priceIds: [foreignPrice],
+      }));
+      expect(await orWaiting(locking.then(() => 'locked' as const))).toBe('locked');
+    }, 30_000);
+  });
 
   it('waits for the settings row a payment shares before it takes the sales-link lock', async () => {
     const { approve } = await proposeGroup([

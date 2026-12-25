@@ -25,13 +25,17 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2026-11-01T00:00:00.000Z';
 const ACME = 'product-publication-acme';
+const STUDIO = 'product-publication-studio';
 const COURSE = 'publication-course';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 const { takeAfterHolderCommits, untilBlockedBy, untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_product_publication', baseDatabaseUrl);
-  await database.db.insert(tenants).values({ id: ACME, slug: 'acme', name: 'Acme', createdAt: now });
+  await database.db.insert(tenants).values([
+    { id: ACME, slug: 'acme', name: 'Acme', createdAt: now },
+    { id: STUDIO, slug: 'studio', name: 'Studio', createdAt: now },
+  ]);
   await database.db.insert(courses).values({ id: COURSE, tenantId: ACME, name: 'Course', description: '', moduleOrder: [], createdAt: now });
 });
 afterAll(async () => { await database?.close(); });
@@ -43,6 +47,8 @@ const owner: { identity: Identity } = { identity: {
   memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
 } };
 
+const studioOwner: { identity: Identity } = { identity: { ...owner.identity, tenantId: STUDIO, tenantSlug: 'studio', tenantName: 'Studio' } };
+
 const publish = (id: string) => (db: Db) => publishProduct(owner, { id }, { products: createProductRepository(db) });
 
 type LockTarget = Parameters<ChangeProposalTargetLocks['lock']>[1];
@@ -50,29 +56,37 @@ type LockPurpose = Parameters<ChangeProposalTargetLocks['lock']>[2];
 
 type Delivery = 'course' | 'file' | 'space';
 
-const seedDraft = async (id: string, type: Product['type'], delivery: Delivery | null): Promise<void> => {
+const seedProduct = async (id: string, type: Product['type'], accessItems: Product['accessItems'], tenantId = ACME): Promise<void> => {
   await database.db.insert(products).values({
-    id, tenantId: ACME, type, slug: id, title: `Product ${id}`, description: '', priceCents: 1000, currency: 'PLN',
-    vatRate: 23, published: false, accessItems: delivery === 'course' ? [{ level: 'course', courseId: COURSE }] : [], createdAt: now,
+    id, tenantId, type, slug: id, title: `Product ${id}`, description: '', priceCents: 1000, currency: 'PLN',
+    vatRate: 23, published: false, accessItems, createdAt: now,
   });
-  await seedPrice(id, `${id}-price`);
-  if (delivery === 'file') {
-    await database.db.insert(productDownloadAssets).values({
-      id: `${id}-file`, lineageId: `${id}-file`, versionNumber: 1, tenantId: ACME, productId: id, fileName: 'workbook.pdf',
-      contentType: 'application/pdf', sizeBytes: 1024, storageKey: `product-downloads/${id}/workbook.pdf`, status: 'ready', createdAt: now,
-    });
-  }
-  if (delivery === 'space') {
-    await database.db.insert(spaces).values({
-      id: `${id}-space`, tenantId: ACME, slug: `${id}-space`, name: 'Members', visibility: 'product', productIds: [id], position: 0, createdAt: now,
-    });
-  }
 };
 
-const seedPrice = async (productId: string, id: string): Promise<void> => {
+const seedPrice = async (productId: string, id: string, tenantId = ACME): Promise<void> => {
   await database.db.insert(productPrices).values({
-    id, tenantId: ACME, productId, kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN', active: true, createdAt: now,
+    id, tenantId, productId, kind: 'one_time', interval: null, amountCents: 1000, currency: 'PLN', active: true, createdAt: now,
   });
+};
+
+const seedFile = async (productId: string, id: string, tenantId = ACME): Promise<void> => {
+  await database.db.insert(productDownloadAssets).values({
+    id, lineageId: id, versionNumber: 1, tenantId, productId, fileName: 'workbook.pdf',
+    contentType: 'application/pdf', sizeBytes: 1024, storageKey: `product-downloads/${id}/workbook.pdf`, status: 'ready', createdAt: now,
+  });
+};
+
+const seedSpace = async (productId: string, id: string, tenantId = ACME): Promise<void> => {
+  await database.db.insert(spaces).values({
+    id, tenantId, slug: id, name: 'Members', visibility: 'product', productIds: [productId], position: 0, createdAt: now,
+  });
+};
+
+const seedDraft = async (id: string, type: Product['type'], delivery: Delivery | null): Promise<void> => {
+  await seedProduct(id, type, delivery === 'course' ? [{ level: 'course', courseId: COURSE }] : []);
+  await seedPrice(id, `${id}-price`);
+  if (delivery === 'file') await seedFile(id, `${id}-file`);
+  if (delivery === 'space') await seedSpace(id, `${id}-space`);
 };
 
 const isPublished = async (id: string): Promise<boolean | undefined> => {
@@ -301,5 +315,47 @@ describe('a publication decides on the rows it locks', () => {
     } finally {
       await Promise.all([observer.end(), publishers.end()]);
     }
+  });
+});
+
+describe('a publication in a workspace whose product id another workspace also uses', () => {
+  const seedPublishableStudioProduct = async (id: string): Promise<void> => {
+    await seedProduct(id, 'digital_download', [], STUDIO);
+    await seedPrice(id, `${id}-studio-price`, STUDIO);
+    await seedFile(id, `${id}-studio-file`, STUDIO);
+    await seedSpace(id, `${id}-studio-space`, STUDIO);
+  };
+
+  const storedProduct = async (tenantId: string, id: string) =>
+    (await database.db.select().from(products).where(and(eq(products.tenantId, tenantId), eq(products.id, id))))[0];
+
+  it.each<{ missing: string; seedOwn: (id: string) => Promise<void>; refusal: string }>([
+    { missing: 'price-and-delivery', seedOwn: async () => undefined, refusal: NO_DELIVERY },
+    { missing: 'delivery', seedOwn: (id) => seedPrice(id, `${id}-price`), refusal: NO_DELIVERY },
+    { missing: 'price', seedOwn: (id) => seedFile(id, `${id}-file`), refusal: NO_PRICE },
+  ])('refuses the draft without its own $missing and keeps it unchanged while the other workspace publishes', async ({ missing, seedOwn, refusal }) => {
+    const id = `shared-without-${missing}`;
+    await seedProduct(id, 'digital_download', []);
+    await seedOwn(id);
+    await seedPublishableStudioProduct(id);
+    const draft = await storedProduct(ACME, id);
+    expect(draft).toMatchObject({ tenantId: ACME, published: false });
+
+    expect(await publish(id)(database.db)).toMatchObject({ ok: false, error: { code: 'validation', message: refusal } });
+    expect(await storedProduct(STUDIO, id)).toMatchObject({ published: false });
+
+    const published = await publishProduct(studioOwner, { id }, { products: createProductRepository(database.db) });
+    expect(await storedProduct(ACME, id)).toEqual(draft);
+    expect(await storedProduct(STUDIO, id)).toMatchObject({ published: true });
+    expect(published).toMatchObject({ ok: true, value: { tenantId: STUDIO, published: true } });
+  });
+
+  it('answers not found for an id that only the other workspace uses', async () => {
+    await seedPublishableStudioProduct('studio-only');
+    const stored = await storedProduct(STUDIO, 'studio-only');
+    expect(stored).toMatchObject({ tenantId: STUDIO, published: false });
+
+    expect(await publish('studio-only')(database.db)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await storedProduct(STUDIO, 'studio-only')).toEqual(stored);
   });
 });

@@ -31,8 +31,7 @@ The sentence is recorded here for exactly two things:
 
 The last part, "I accept the e-mails", is **not** recorded here as acceptance of
 any e-mail effect. It was given for a narrower condition than the code had. That
-effect is to be removed by a separate change instead, and nothing in this record
-permits it.
+effect is addressed separately, and nothing in this record permits it.
 
 ### Restore point before promotion, copy before release
 
@@ -128,67 +127,194 @@ so that a blocked request ends in a full rollback instead of an unbounded wait.
 ## Rolling the application back
 
 The previous production commit is `f075b25d29f6066d8f3ffd039eaaba27e7809411`.
-The migrations stay in place after an application rollback. Reading that
-commit's code against the new schema gives:
+The migrations stay in place after an application rollback. This section
+describes the incompatibilities found by reading that commit's code against the
+new schema and the new release's code. No rollback was rehearsed, and the list
+is not a guarantee that no other incompatibility exists.
 
-- **0199, 0200:** it does not read the two new tables. It reads
-  `tracking_refresh_due_at` for Furgonetka shipments only, so the values set on
-  ShipX rows have no effect there. An InPost ShipX label bought on that commit
-  gets no `tracking_refresh_due_at`, and the tracking queue of the new release
-  skips rows without one. Either stop ShipX label purchases for the time of the
-  rollback, or reconcile after returning to the new release: run the `UPDATE` of
-  0200 again. Its condition selects exactly the bought, unfinished ShipX
-  shipments without a due time.
-- **0201:** three listings are affected, and the first two problems start before
-  any workspace inherits storage:
-  - Configuring organization storage stores the organization secret
-    `s3.configuration`. That commit rejects the key, so the organization's secret
-    listing fails while the secret exists.
-  - The same step records the audit event `storage.configured`. That commit
-    rejects the kind, so the organization's audit listing fails whenever the
-    requested page of newest events contains one.
-  - A workspace that inherits storage has a `storage` configuration source. That
-    commit rejects the value, so the workspace's configuration-source listing
-    fails.
+**Before the rollback**, while the new release still serves:
 
-  Before a rollback, switch every inheriting workspace back to its own storage,
-  copying its objects first
-  ([organization storage](../storage.md#organization-storage)). Switching
-  workspaces back restores configuration-source listing, but organization secret
-  and audit listings can still fail after organization storage has been
-  configured, even without inheritance. Once no workspace inherits, removing the
-  organization connection restores the secret listing; the connection must then
-  be entered again after returning to the new release. The audit events stay, so
-  accept a failing audit listing for such an organization during the rollback.
-- **0202:** its inserts omit the new columns and get null or the default 0. Rows
-  the new release has already closed as `failed` stay closed. Dispatch on that
-  commit can mark a row `uncertain`, after an expired lease or an unconfirmed
-  send, without setting `uncertain_at`. The new release never offers such a row
-  for retry, and its dispatch closes the row as `failed` once `updated_at` is
-  older than the expiry time, still without `uncertain_at`. After returning to
-  the new release, and before its marketing dispatch runs, apply the `UPDATE` of
-  0202 again, limited to rows with status `uncertain` whose `uncertain_at` is
-  null: `uncertain_at` takes `updated_at` and `uncertain_cause` takes `legacy`.
-- **0203:** it omits the nullable column. Product history entries written by the
-  new release have snapshot version 13, and that commit reads up to version 12,
-  so it can neither open nor restore those entries. They stay stored and are
-  readable again on the new release.
-- **0204, 0205:** it does not use the tables, and its member erasure does not
-  delete from them, which the current [member erasure](../member-erasure.md)
-  does. Deleting the auth user cascades to both tables. If the auth user
-  survives, tenant-scoped rows remain; suspend member erasure during rollback or
-  arrange targeted reconciliation before severing the identifier. After the
-  erasure the member row no longer holds the auth user id, so the remaining rows
-  cannot be found from it: record the workspace id and the auth user id first,
-  and delete that pair's rows from `push_devices` and
-  `account_email_change_requests`.
+1. Confirm that every secret to be deleted can be entered again from the
+   operator's own store ([secret keys](#secret-keys-the-previous-commit-rejects)).
+2. For each workspace that inherits storage, pause its uploads, copy its objects
+   and switch it to its own storage, then remove the organization connection
+   ([storage](#organization-storage-0201)).
+3. Suspend ShipX webhook ingress, then switch inheriting workspaces to working
+   credentials of their own, then delete the signing secrets
+   ([secret keys](#secret-keys-the-previous-commit-rejects)).
+4. Let the marketing tick finish waiting receipts and queued retries, then hold
+   it and stop operator resolution of `uncertain` messages
+   ([marketing](#marketing-outbox-0202)).
+5. Decide open product proposals that set a variant position
+   ([products](#product-variant-position-0203)).
+6. Stop ShipX label purchases, or plan the reconciliation in step 11
+   ([tracking](#shipment-tracking-0199-0200)).
+7. Suspend member erasure, or prepare the targeted clean-up
+   ([member data](#push-devices-and-e-mail-changes-0204-0205)).
 
-One incompatibility comes from the new release's code, not from a migration. It
-accepts the secrets `shipx.sandbox.webhookSecret` and
-`shipx.production.webhookSecret` for a workspace or an organization. The
-previous commit rejects both keys, so the secret listing of a workspace or
-organization that has one fails. Delete these secrets before a rollback and set
-them again after returning to the new release.
+**During the rollback:**
+
+8. Keep the holds of steps 3, 4 and 7 in place, and keep the stored SNS receipts
+   ([marketing](#marketing-outbox-0202)).
+
+**After returning to the new release:**
+
+9. Restore the ShipX configuration source and the signing secrets, and only then
+   reopen webhook ingress
+   ([secret keys](#secret-keys-the-previous-commit-rejects)).
+10. Enter the organization storage connection again and move workspaces back with
+    their uploads paused ([storage](#organization-storage-0201)).
+11. If ShipX labels were bought during the rollback, check final statuses and the
+    e-mail effect before running the `UPDATE` of 0200 again
+    ([tracking](#shipment-tracking-0199-0200)).
+12. Repair the `uncertain` rows, then reconcile the ignored `Send`
+    confirmations, then release the marketing tick, and permit operator retries
+    last ([marketing](#marketing-outbox-0202)).
+13. Resume member erasure after any targeted clean-up
+    ([member data](#push-devices-and-e-mail-changes-0204-0205)).
+
+### Shipment tracking (0199, 0200)
+
+The previous commit does not read the two new tables. It records no tracking
+events and does not mark orders shipped from carrier observations, so the history
+has a gap and staff mark those orders by hand. It reads
+`tracking_refresh_due_at` for Furgonetka shipments only, so the values set on
+ShipX rows have no effect there.
+
+An InPost ShipX label bought on that commit gets no `tracking_refresh_due_at`,
+and the tracking queue of the new release skips rows without one. Running the
+`UPDATE` of 0200 again gives such rows a due time. The `UPDATE` selects bought
+ShipX rows with a provider id, no due time and none of the five literal excluded
+statuses (`delivered`, `returned`, `returned_to_sender`, `canceled`,
+`cancelled`). The stored status is the carrier's own text, so check final
+statuses in another spelling before running it again.
+
+The first refresh of such a row can mark an order that still waits for packing as
+shipped and queue its shipment e-mail
+([tracking](../shop.md#tracking-webhooks-and-history)). Nothing in this record
+permits that e-mail effect.
+
+### Organization storage (0201)
+
+Three listings are affected, and the first two problems start before any
+workspace inherits storage:
+
+- Configuring organization storage stores the organization secret
+  `s3.configuration`. The previous commit rejects the key, so the organization's
+  secret listing fails while the secret exists.
+- The same step records the audit event `storage.configured`. That commit rejects
+  the kind, so the organization's audit listing fails whenever the requested page
+  of newest events contains one. The audit events stay, so accept a failing audit
+  listing for such an organization during the rollback.
+- A workspace that inherits storage has a `storage` configuration source. That
+  commit rejects the value, so the workspace's configuration-source listing
+  fails until the workspace is switched back to its own storage.
+
+Switching moves no objects, and the objects-copied confirmation skips the check
+for objects left behind. Pause uploads of a workspace while its objects are
+copied between storages, in both directions
+([moving a workspace](../storage.md#moving-a-workspace-between-storages)). No
+switch that pauses uploads is documented; the operator has to arrange it with the
+people and programs that upload to the workspace.
+
+The organization connection can be removed once no workspace inherits it.
+
+### Secret keys the previous commit rejects
+
+The new release accepts three secret keys that the previous commit rejects:
+`s3.configuration` for an organization, and `shipx.sandbox.webhookSecret` and
+`shipx.production.webhookSecret` for a workspace or an organization. The two
+ShipX keys come from the new release's code, not from a migration. While a
+workspace or an organization has one of these keys, its secret listing fails on
+that commit. Listing recovers only after all unsupported keys have been removed.
+
+Before deleting organization webhook secrets, provision working workspace
+credentials and switch every inheriting workspace off organization ShipX. Verify
+that the organization permits deletion: it is refused while a workspace inherits
+the configuration group of the key and while the organization is suspended.
+
+Deleted values cannot be read back from the application. Before any secret is
+deleted, make sure its value can be entered again from the operator's own store.
+
+A ShipX webhook URL without a signing secret accepts unsigned notifications from
+whoever holds the URL
+([ShipX tracking webhook](../security.md#shipx-tracking-webhook)). Suspend webhook
+ingress before removing signing secrets; restore the configured source and
+signing secrets before reopening ingress. No switch in the application that
+suspends this ingress is documented. The operator has to block `GET` and `POST`
+under `/api/webhooks/shipx/` at their own proxy or edge and verify the block;
+stopping only the signing relay leaves the URL open. The previous commit has no
+such route, so the exposure exists while the new release serves without the
+secret.
+
+### Marketing outbox (0202)
+
+**Holding dispatch.** Keep marketing dispatch and operator resolution of
+`uncertain` rows paused across the version change until the repair below is
+complete. One endpoint, `/api/internal/marketing/tick`, processes receipts,
+dispatches and applies retention. The documented hold is the `suspend-app-crons`
+component, which suspends every CronJob, not marketing alone
+([scheduled endpoints](../kubernetes.md#scheduled-endpoints)). It does not stop a
+direct call to the endpoint, so nobody may trigger the tick by hand either. No
+switch is documented for marketing alone or for the two operator actions, mark as
+not sent and retry; the operator has to stop other callers and tell staff not to
+use these actions.
+
+**Rows.** The previous commit's inserts omit the new columns and get null or the
+default 0. Rows the new release has already closed as `failed` stay closed there,
+also when delivery feedback arrives. A retry that an operator queued on the new
+release can be sent by the previous commit. If it becomes `uncertain` again, it
+keeps its earlier `uncertain_at` and is not offered for another retry.
+
+**Repair.** Dispatch on that commit can mark a row `uncertain`, after an expired
+lease or an unconfirmed send, without setting `uncertain_at`. The new release
+never offers such a row for retry, and its dispatch closes the row as `failed`
+once `updated_at` is older than the expiry time, still without `uncertain_at`.
+After returning to the new release, and before its marketing dispatch runs, apply
+the `UPDATE` of 0202 again, limited to rows with status `uncertain` whose
+`uncertain_at` is null: `uncertain_at` takes `updated_at` and `uncertain_cause`
+takes `legacy`.
+
+**`Send` confirmations.** The new release uses the SES `Send` event as evidence
+that SES accepted a message. The previous commit stores a `Send` notification as
+`ignored` when it arrives, also while the tick is held, and its tick sets a
+waiting one to `ignored`. The new release does not process ignored receipts
+again, and its check before a retry does not count them. Preserve SES `Send`
+feedback across the rollback and reconcile ignored confirmations before
+permitting operator retries; the timestamp repair alone cannot recover acceptance
+evidence. A retry permitted without that evidence can send a message a second
+time ([dispatch and feedback](../deliverability.md#durable-dispatch-and-feedback)).
+
+No command that processes ignored receipts again is documented; the operator has
+to match the stored receipts with the `uncertain` rows and withhold the retry of
+every message whose acceptance is confirmed or unclear. The tick deletes the raw
+body of processed and ignored receipts after
+`MARKETING_RETENTION_RAW_SNS_INBOX_DAYS`, so finish this before it runs again.
+
+### Product variant position (0203)
+
+The previous commit omits the nullable column, keeps a stored value on update and
+does not order variants by it. Product history entries written by the new release
+have snapshot version 13, and that commit reads up to version 12, so it can
+neither open nor restore those entries. They stay stored and are readable again
+on the new release. A product change proposal whose input contains
+`variantPosition` fails that commit's strict input check when it is approved.
+
+### Push devices and e-mail changes (0204, 0205)
+
+The previous commit does not use the tables. It has no route that confirms an
+e-mail change, so links already sent do not work during the rollback.
+
+Its member erasure does not delete from the two tables, which the current
+[member erasure](../member-erasure.md) does. Deleting the auth user cascades to
+both tables. If the auth user survives, tenant-scoped rows remain; suspend member
+erasure during rollback or arrange targeted reconciliation before severing the
+identifier. After the erasure the member row no longer holds the auth user id, so
+the remaining rows cannot be found from it: record the workspace id and the auth
+user id first, and delete that pair's rows from `push_devices` and
+`account_email_change_requests`.
+
+### What a rollback does not undo
 
 A rollback of the application does not undo the row updates of 0200 and 0202.
 Returning the data to its earlier state takes a database restore, which also

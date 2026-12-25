@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { generateOidcSigningKey, loadOidcSigningKeys } from '#adapters/auth/oauth2-signing.js';
 import { createSecretCrypto } from '#adapters/crypto/secret-crypto.js';
 import { createTenantSecretRepository } from '#adapters/db/repositories.js';
 import { changeProposalDownloadDeletions, changeProposalImages, tenants } from '#adapters/db/schema.js';
@@ -41,6 +42,27 @@ describe('createDeps', () => {
     expect(createDeps({ ...env, NODE_ENV: 'production' }, { db: database.db }).developmentCustomDomainPort).toBeUndefined();
     expect(createDeps({ ...env, APP_BASE_DOMAIN: 'together.test' }, { db: database.db }).developmentCustomDomainPort).toBeUndefined();
   });
+
+  it('builds the OIDC routes and the activation surface only together, from one enabled switch with a loaded signer', async () => {
+    database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);
+    const env = envSchema.parse({
+      NODE_ENV: 'test',
+      DATABASE_URL: database.url,
+      REALTIME_TRANSPORT: 'in-process',
+      APP_BASE_URL: 'http://localhost:48730',
+      BETTER_AUTH_SECRET: 'composition-secret-at-least-32-characters',
+    });
+    const { db } = database;
+    const oidcSigning = await loadOidcSigningKeys(JSON.stringify([await generateOidcSigningKey()]));
+    const surfaces = (overrides: Partial<typeof env> & { oidcSigning?: typeof oidcSigning }) => {
+      const deps = createDeps({ ...env, ...overrides }, { db });
+      return { routes: deps.oauth2 !== undefined, activation: deps.signInClientActivation.providerEnabled };
+    };
+    expect(surfaces({})).toEqual({ routes: false, activation: false });
+    expect(surfaces({ OIDC_PROVIDER: 'enabled' })).toEqual({ routes: false, activation: false });
+    expect(surfaces({ oidcSigning })).toEqual({ routes: false, activation: false });
+    expect(surfaces({ OIDC_PROVIDER: 'enabled', oidcSigning })).toEqual({ routes: true, activation: true });
+  }, 15_000);
 
   it('closes only the connections it opened itself', async () => {
     database ??= await createTestDatabase('together_composition_test', baseDatabaseUrl);

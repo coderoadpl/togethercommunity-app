@@ -57,6 +57,7 @@ export const formDocuments = [
 ];
 export const signedInOrSignInDocuments = [
   '/', '/index.html', '/login', '/login?status=cancelled', '/register', '/my', '/my/products', '/my?status=success',
+  '/oauth/consent?request=sample', '/oauth/error?code=invalid_request',
   '/my?checkout=together', '/panel', '/panel/settings', '/panel/orders?status=cancelled', '/studio?status=success',
 ];
 export const hostedCartFormDocuments = [

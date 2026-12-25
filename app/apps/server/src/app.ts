@@ -1,6 +1,6 @@
 import { SHIPX_WEBHOOK_PREFIX } from '#core/contract/shipx.js';
 import { FURGONETKA_WEBHOOK_PREFIX } from '#core/contract/furgonetka.js';
-import { API_PATHS, API_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES } from '#core/contract/index.js';
+import { API_PATHS, API_ROUTES, PLATFORM_SIGN_IN_CLIENT_ROUTES, SHOP_INTEGRATION_ROUTES, SHOP_ORDER_ROUTES, SIGN_IN_CLIENT_ACTIVATION_ROUTES } from '#core/contract/index.js';
 import { operatorTenantSecretGuard } from './operator-tenant-routes.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -15,6 +15,7 @@ import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
 import { isMarketingSignupSubmissionPath, requestBodyLimit } from './body-limits.js';
 import { trustedAuthRequest } from './auth-network.js';
+import { applyOAuth2ResponseHeaders, checkOAuth2Boundary, isOAuth2Path } from './oauth2-routes.js';
 import { impersonationGuard } from './impersonation-guard.js';
 import { registerInternalRoutes } from './internal-app.js';
 import { secretFingerprintsGuard } from './secret-fingerprints.js';
@@ -64,6 +65,11 @@ const routePathMatches = (routePath: string, requestPath: string): boolean => {
   return routeSegments.length === requestSegments.length;
 };
 
+const signInClientActivationRoutes = [...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES), ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)];
+const isSignInClientActivationRoute = (method: string, path: string): boolean => signInClientActivationRoutes.some((route) =>
+  route.method === (method === 'HEAD' ? 'GET' : method) && routePathMatches(route.path, path),
+);
+
 const isPublicImageAssetPath = (path: string): boolean =>
   routePathMatches(API_ROUTES.publicImageAsset.path, path)
   && path.split('/').slice(1).every((segment) => segment.length > 0);
@@ -101,6 +107,8 @@ export const buildApp = (deps: AppDeps) => {
       || routePathMatches(API_ROUTES.organizationFurgonetkaOAuthCallback.path, c.req.path)) c.set('noReferrer', true);
     const checkoutSuccessPath = ['/checkout/', '/offer/'].some((prefix) => c.req.path.startsWith(prefix))
       && c.req.query('status') === 'success';
+    const dormantActivation = !deps.signInClientActivation.providerEnabled && isSignInClientActivationRoute(c.req.method, c.req.path);
+    const oauth2Path = isOAuth2Path(c.req.path);
     await secureHeaders({
       contentSecurityPolicy: {
         defaultSrc: ["'self'"],
@@ -120,7 +128,12 @@ export const buildApp = (deps: AppDeps) => {
       crossOriginResourcePolicy: c.req.method === API_ROUTES.publicImageAsset.method
         && isPublicImageAssetPath(c.req.path) ? 'cross-origin' : 'same-origin',
       referrerPolicy: 'strict-origin-when-cross-origin',
-    })(c, next);
+    })(c, async () => {
+      const denied = oauth2Path || dormantActivation ? checkOAuth2Boundary(c, deps, dormantActivation) : null;
+      if (denied === null) await next();
+      else c.res = denied;
+    });
+    if (oauth2Path || dormantActivation) applyOAuth2ResponseHeaders(c);
     if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');
     if (c.get('noReferrer') === true) c.res.headers.set('referrer-policy', 'no-referrer');
     const redirectOrigin = c.get('signupRedirectOrigin');
@@ -181,11 +194,13 @@ export const buildApp = (deps: AppDeps) => {
   app.use(API_PATHS.secretFingerprints, secretFingerprintsGuard(deps));
   app.use(API_PATHS.operatorOrganizationCreate, operatorTenantSecretGuard(deps.operatorSecret));
   app.use(API_PATHS.operatorOrganizationLimits, operatorTenantSecretGuard(deps.operatorSecret));
-  app.use('*', impersonationGuard(deps));
+  const guardImpersonation = impersonationGuard(deps);
+  app.use('*', (c, next) => isOAuth2Path(c.req.path) ? next() : guardImpersonation(c, next));
   app.onError((error, c) => {
     if (error instanceof HTTPException) return error.getResponse();
     const carrier = sensitiveCarrier(c.req.path);
-    recordException(carrier === null ? error : new Error(`${carrier} request failed`));
+    recordException(isOAuth2Path(c.req.path) ? new Error('OAuth request failed')
+      : carrier === null ? error : new Error(`${carrier} request failed`));
     return respond(err(internal()));
   });
 

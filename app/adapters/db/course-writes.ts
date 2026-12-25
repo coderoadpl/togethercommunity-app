@@ -111,7 +111,7 @@ export const createCourseWriteTransaction = (db: Db): CourseWriteTransaction => 
     let rejected: Result<never, AppError> | null = null;
     try {
       return await db.transaction(async (tx) => {
-        // Every writer takes the course before the module and the module before the lesson, the order proposal approvals use; one order prevents a lock cycle.
+        // Course before module before lesson, the order in which a group approval locks these rows in advance; one order keeps the writers of this transaction from forming a lock cycle with each other.
         const course = targets.courseId === undefined ? null : await lockCourse(tx, tenantId, targets.courseId);
         const courseMissing = targets.courseId !== undefined && course === null;
         const module = targets.moduleId === undefined || courseMissing ? null : await lockModule(tx, tenantId, targets.moduleId);

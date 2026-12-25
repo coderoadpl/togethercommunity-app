@@ -5689,9 +5689,9 @@ approved lesson and writes only the fields its request supplies. A request
 that supplies no name keeps the approved one; a request that supplies the name
 its sender loaded before the approval writes that earlier name back. The
 lesson form in Studio supplies every field, so a form opened before an
-approval does this when it is saved after it. Deleting a lesson writes only
-the chapters of the modules that placed it, so it keeps an approved module
-title and prefix.
+approval does this when it is saved after it. In each module that placed it,
+deleting a lesson writes only the chapters, so a title or prefix approved
+before that write stays.
 
 The same live lesson save reaches approved content when its request supplies
 content. An import that updates a lesson it imported earlier writes the
@@ -5700,7 +5700,10 @@ reaches the lesson; run after an approval, it replaces the approved
 content.
 
 An approved duration or preview flag is reached the same way: the live lesson
-save replaces it only when its request supplies a duration or a flag.
+save replaces the duration only when its request supplies one, and the flag
+only when its request supplies one. Restoring an earlier version of a lesson
+from its history supplies the name, the content, the duration and the flag, so
+a restore run after an approval replaces all four.
 
 An approved course description is reached by the course editor, which sends
 a description only when the text in its form differs from the one it loaded:

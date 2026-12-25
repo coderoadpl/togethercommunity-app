@@ -32,6 +32,7 @@ import { attributionFromSearchParams, attributionToSearchParams, CHECKOUT_RETURN
 import { ApiError } from '#core/client/index.js';
 
 import { actions } from '../../api.js';
+import { useHostSession } from '../../host-surfaces.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
@@ -44,6 +45,7 @@ import { hasGalleryImages, ProductGallery } from '../../components/ui/ProductGal
 import { RichTextContent } from '../../components/ui/RichTextContent.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { formatOfferPrice, formatPrice } from '../../lib/format.js';
 import {
   CardTitle,
@@ -128,6 +130,9 @@ const TermsFallbackLead = ({ line, children }: { line: string | null; children: 
 };
 
 export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { productRef: string; salesLinkSlug?: string }) => {
+  const surfaceLink = useSurfaceLink();
+  const loginLink = surfaceLink('/login');
+  const homeLink = surfaceLink('/');
   useSuppressGlobalChrome();
   const t = useTranslations();
   const { language } = useLanguage();
@@ -146,7 +151,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const testToken = useCheckoutTestToken();
   const returnParam = salesLinkSlug === undefined ? search.get(CHECKOUT_RETURN_PARAM) : null;
   const returnUrl = resolveHostedCheckoutReturnUrl(returnParam, paymentConfig.data?.checkoutReturnOrigins ?? []);
-  const me = useQuery({ ...actions.me, enabled: !statusPage });
+  const me = useHostSession({ enabled: !statusPage });
   const signedInEmail = (me.data !== undefined && me.data.impersonation === null ? me.data.email : null) ?? paymentConfig.data?.testBuyerEmail ?? null;
   const sessionId = new URLSearchParams(window.location.search).get('session_id');
   const hasSessionId = sessionId !== null && sessionId !== '';
@@ -384,7 +389,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   const couponResolving = couponValidation.isPending || autoValidationDue;
 
   useEffect(() => {
-    if (!autoValidationDue || product === undefined || me.isPending || paymentConfig.isPending) return;
+    if (!autoValidationDue || product === undefined || me.pending || paymentConfig.isPending) return;
     const timeout = window.setTimeout(() => {
       setAutoValidatedFor(autoValidationKey);
       couponValidation.mutate({
@@ -398,7 +403,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       });
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [autoCouponCode, autoValidationDue, autoValidationKey, checkoutCurrency, couponEmail, couponValidation, me.isPending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
+  }, [autoCouponCode, autoValidationDue, autoValidationKey, checkoutCurrency, couponEmail, couponValidation, me.pending, paymentConfig.isPending, product, productId, salesLinkSlug, selectedPrice, variantSelections]);
 
   const purchaseRequest = () => ({
     productId,
@@ -581,10 +586,10 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             </Button>
           ) : null}
           {shopLink === null ? null : <Button href={shopLink} variant="contained" fullWidth>{t.checkout.backToShop}</Button>}
-          {soldOutRefund ? <Button href="/" variant="contained" fullWidth>{t.checkout.backToShop}</Button> : null}
+          {soldOutRefund && homeLink !== null ? <Button href={homeLink} variant="contained" fullWidth>{t.checkout.backToShop}</Button> : null}
           {contactLink}
-          {soldOutRefund ? null : (
-            <Button component={Link} to="/login" variant={shopLink !== null ? 'outlined' : paymentPaid ? 'contained' : 'text'} fullWidth>
+          {soldOutRefund || loginLink === null ? null : (
+            <Button component={Link} to={loginLink} variant={shopLink !== null ? 'outlined' : paymentPaid ? 'contained' : 'text'} fullWidth>
               {t.checkout.goToLogin}
             </Button>
           )}
@@ -608,7 +613,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
     );
   }
 
-  if (offer.isPending || paymentConfig.isPending || me.isPending || testToken.redeeming) {
+  if (offer.isPending || paymentConfig.isPending || me.pending || testToken.redeeming) {
     return (
       <FocusCard
         {...frame}
@@ -655,8 +660,8 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             kind: 'not-found',
             title: t.checkout.unavailableTitle,
             body: t.checkout.unavailableBody,
-            action: (
-              <Button component={Link} to="/login" variant="contained">
+            action: loginLink === null ? null : (
+              <Button component={Link} to={loginLink} variant="contained">
                 {t.checkout.goToLogin}
               </Button>
             ),
@@ -664,7 +669,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             kind: 'not-found',
             title: t.salesLinks.offerUnavailableTitle,
             body: t.salesLinks.offerUnavailableBody,
-            action: <Button href="/" variant="contained">{t.salesLinks.goHome}</Button>,
+            action: homeLink === null ? null : <Button href={homeLink} variant="contained">{t.salesLinks.goHome}</Button>,
           }}
         />
       </FocusCard>
@@ -679,7 +684,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             kind: 'not-found',
             title: t.salesLinks.offerUnavailableTitle,
             body: t.salesLinks.offerUnavailableBody,
-            action: <Button href="/" variant="contained">{t.salesLinks.goHome}</Button>,
+            action: homeLink === null ? null : <Button href={homeLink} variant="contained">{t.salesLinks.goHome}</Button>,
           }}
         />
       </FocusCard>
@@ -1055,7 +1060,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.isPending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !me.pending && me.data?.impersonation == null && me.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
           layout="cards"
         />

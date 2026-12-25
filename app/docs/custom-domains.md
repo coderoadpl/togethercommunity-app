@@ -45,7 +45,7 @@ surface (`studio`, `member`) and a public surface (`storefront`, `checkout`).
 
 | Route | Who |
 | --- | --- |
-| `GET /api/tenant/surfaces` | Owner and administrators: each role's host and each surface's origin. |
+| `GET /api/tenant/surfaces` | Owner and administrators: each role's host, each surface's origin and, while the Studio override is unreachable, its address as `unreachableStudioOrigin`. |
 | `POST /api/tenant/surfaces` `{ role, domain }` | Owner: assign a verified custom domain of the workspace to one role. |
 | `POST /api/tenant/surfaces/clear` `{ role }` | Owner: clear one role. |
 
@@ -53,6 +53,54 @@ The CLI calls these routes with the signed-in session of the selected
 workspace: `tenant surfaces show`, `tenant surfaces set <role> <domain>` and
 `tenant surfaces clear <role>`; see [Surface assignments](cli.md#surface-assignments)
 in the CLI guide.
+
+### Surfaces card
+
+Studio shows the same assignments in **Settings → Addresses → Surfaces**
+(`/panel/settings#surfaces`), below the custom domains. Each role has a
+selector whose first entry inherits: the workspace address for `main`, the
+main address for the four surfaces. Domains that are not verified, and a
+domain that a surface of the other host class already uses, are listed but
+cannot be chosen.
+
+Before saving, the card shows the resolved address of every surface today and
+after the save, and a **What will happen** list for the pending choice:
+
+- the new Studio address, when the address in the browser stops serving
+  Studio; after the save the browser opens Studio settings there;
+- signing in again and registering passkeys again when Studio or the Member
+  area moves, and that Google sign-in is unavailable when either lands on a
+  custom domain;
+- the new Furgonetka OAuth redirect address when Studio moves while a slot of
+  the workspace's own connection is connected (a connection taken from the
+  organization keeps its redirect address on the platform base address, which
+  surfaces do not move), and that the pickup-point map turns off until
+  it is registered for the new Checkout address when Checkout moves while a
+  map is configured.
+
+Saving sends the changed roles one by one and stops at the first refusal.
+Steps saved before a refusal stay saved: the card shows them as today's
+addresses, shows the refusal and keeps the pending choice, so saving again
+sends only the remaining steps. When an earlier step already moved Studio
+away from the address in the browser, the card links the new Studio address,
+and once saving again finishes the change, the browser opens Studio settings
+at the final Studio address, unless the address in the browser serves Studio
+again.
+
+The server answers the surface routes, like every account route, only on an
+address that serves Studio or the Member area. The card therefore orders the
+steps so that the address in the browser keeps serving one of them until the
+last step, clearing first where that works. It considers only orders made of
+clears and the chosen values. When no such order does, for example when the
+change gives both public surfaces to the address Studio is open on, the card
+does not start the save. It says why, links an address that can save the whole
+change when one serves Studio today, and suggests saving one change at a time,
+setting a part to inherit before giving it its new address.
+Staff without `tenant:settings:write` see the assignments and the resolved
+addresses read-only. The card does not check that a new Studio address
+answers before moving there. If it does not, the owner can come back through
+the platform subdomain; see
+[Recover Studio when its address breaks](#recover-studio-when-its-address-breaks).
 
 Every change appends one event per changed role in the same transaction.
 An unknown, foreign, pending or platform host is refused with the same
@@ -119,6 +167,92 @@ carry a resolved request origin retain it; tenant-header and single-tenant auth
 fallbacks use the canonical origin.
 Existing queued messages and registered SES subscriptions are not rewritten.
 
+### Recover Studio when its address breaks
+
+A `studio` override can stop answering after it was verified, for example when
+its DNS record is removed or its edge no longer forwards requests here. Without
+recovery the owner would be locked out, because every other host redirects
+`/panel` there or, when it serves neither Studio nor the Member area, answers
+`404`.
+
+**In DNS mode** the scheduled check (`/api/internal/domain-check`, every 15
+minutes) also checks the host that holds the `studio` override of each workspace. It
+resolves the host and sends the same signed HTTP challenge on
+port 80 as the first verification, without reading the `TXT` record. The latest
+result, reached or not, and its time are stored with the assignment. The check
+never changes the domain's verified state, the assignments or their events.
+Moving `studio` to another domain, or clearing it, discards the result. A
+result that arrives from a check started before that is discarded too, even if
+the same domain has been assigned again since; the new assignment waits for its
+own check.
+
+- Only a verified domain attached in DNS mode is checked, and only the `studio`
+  override: a Studio that inherits `main` is not checked, and neither is a
+  domain verified in manual or Vercel mode before DNS mode was enabled.
+- Any unsuccessful challenge is a failure: no address, an unsafe address, a
+  refused connection, a redirect or a foreign answer. One failure starts
+  recovery and one success ends it. A challenge that the check itself cut off at
+  its time limit stores nothing.
+- One run checks up to 50 hosts in parallel for at most 8 seconds, the least
+  recently checked first. With more hosts than that they take turns: a stable
+  set of `N` hosts normally needs `ceil(N / 50)` runs for one check each, as long
+  as every selected check stores its result. A check that was cut off keeps its
+  place at the front, and a new assignment joins there, so either can make other
+  hosts wait for more runs. The route's answer counts the stored results as
+  `studioOverrides: { checked, unreachable }`.
+- The challenge proves plain HTTP on port 80 only. A host with a broken
+  certificate that still answers it counts as reached; use the operator path
+  below.
+
+While the latest result is a failure, the platform subdomain serves Studio
+itself instead of redirecting `/panel`, or instead of answering `404` when the
+Member area has its own domain too, and the surface map of that host lists
+`studio`. The owner opens `/panel` there and signs in; a passkey registered on
+the custom domain does not work there, so use a password, a magic link or a
+passkey of the platform address. Studio shows a banner that names the failing
+address, and the owner's banner links the Surfaces card, where `studio` can be
+cleared or given another domain. Every other host answers `/panel` as before the
+failure, and links to Studio in e-mails keep pointing to the failing address. In
+single-workspace mode the configured application address takes the place of the
+platform subdomain.
+
+When the Member area has its own domain too, the platform subdomain normally
+redirects `/login` there. During the failure it serves `/login` itself, and a
+sign-in link requested on it points to it. That session does not reach the
+Member area's domain: a member who signs in on the platform subdomain has to
+sign in again on the domain of the Member area.
+
+A failure shows after the next check of that host that stores a result, plus up
+to 60 seconds in server processes other than the one that ran it, whose cached
+assignments expire by then. That check normally comes in the next scheduled run
+while the deployment has at most 50 hosts to check, and within `ceil(N / 50)`
+runs with `N` of them. Checks that were cut off and assignment changes can
+lengthen the wait, so there is no fixed upper limit. A recovered address takes
+the same time. The web app
+reads the surface map when it starts and shared caches keep it for up to 30
+seconds, so reload an open tab to see the change.
+
+**In manual and Vercel modes**, which have no such challenge, the check does not
+run, and the platform subdomain keeps redirecting to a broken Studio address, or
+answering `404` when the Member area has its own domain too. An
+operator recovers it with a CLI session of the workspace owner on the platform
+address, because clearing a role needs the owner's `tenant:settings:write`:
+
+```bash
+pnpm --silent run cli --tenant <slug> tenant surfaces show
+pnpm --silent run cli --tenant <slug> tenant surfaces clear studio
+```
+
+Studio then resolves to the `main` domain, or to the platform subdomain without
+one. If `main` is broken as well, clear it too with
+`tenant surfaces clear main`. The change shows within 60 seconds. Assign the
+address again with `tenant surfaces set studio <domain>` once it answers. The
+same commands work in DNS mode when waiting for the check is not an option.
+
+A deployment that leaves DNS mode keeps the last stored result, because nothing
+checks the host any more. If that result was a failure, clear the `studio`
+override, or clear it and set it again, to end the recovery.
+
 ## Surface map of a host
 
 `GET /api/public/surfaces` answers anonymously, for the workspace of the
@@ -141,13 +275,28 @@ surface:
 
 A host with a surface override serves its assigned surfaces; the main domain,
 an alias and the platform subdomain serve every surface without an override.
+While [the Studio override is unreachable](#recover-studio-when-its-address-breaks),
+the platform subdomain lists `studio` as well, which tells the web app to keep
+sign-in and `/panel` on that host. Its `origins` stay as they are while Studio is
+reachable: when Studio and the Member area each have their own domain, they leave
+the Studio address out during the failure too. The answer has no field for the
+failing address; Studio's banner and the Surfaces card read it from the surface
+assignments.
+Once each of the four surfaces has its own domain, those hosts serve no surface
+and the answer lists none (`"surfaces": []`).
 A request resolved through the tenant header or in single-tenant mode is
 answered as the platform address. Origins follow the resolution order override,
-main domain, platform address. When the host serves no account surface, the
-answer leaves out the Studio origin, so a public shop address never names the
-Studio address. The answer never contains domain ids, verification state,
-pending domains or another workspace's data. An unknown host gets the same
-uncached `tenant_not_found` envelope as other public routes.
+main domain, platform address. When a host the surface state knows serves no
+account surface apart from a Studio recovery, the answer leaves out the Studio
+origin, so a public shop address never names the Studio address. A host that resolves to the workspace
+but is not yet in the cached surface state, such as a domain verified or
+assigned in another process, is answered as a host serving every surface,
+Studio origin included, as the document guard serves the page there. That lasts
+until the workspace's cache entry expires after at most 60 seconds, and the
+answer's own 30-second shared-cache lifetime can keep it for up to 90 seconds
+in all. The answer never contains domain ids, verification state, pending
+domains or another workspace's data. An unknown host gets the same uncached
+`tenant_not_found` envelope as other public routes.
 
 The answer is cacheable for 30 seconds (`Cache-Control: public, max-age=30`,
 `Vary: Host, x-tenant`), the same shared-cache lifetime as storefront pages
@@ -239,7 +388,8 @@ and its limits.
 The `TXT` value is public, unique to this attachment, and changes if the
 owner removes and adds the domain again. A check confirms control over TXT
 publication and that HTTP can reach this installation, even through a proxy;
-HTTPS issuance and later reachability are separate. Studio keeps the records
+HTTPS issuance and later reachability are separate; only the host of a `studio`
+override is [checked again](#recover-studio-when-its-address-breaks). Studio keeps the records
 it showed when the domain was added, even if the configured target changes.
 Verification persists until removal; DNS drift neither expires nor automatically
 unverifies the domain. Removal deletes the attachment, not cached certificates.
@@ -327,10 +477,14 @@ A workspace can assign its surfaces (Studio, Member area, Storefront and
 Checkout) to its verified custom domains. A host with its own assignment (an
 override host) serves exactly its assigned surfaces. The main domain, any other
 verified domain without an assignment (an alias) and the platform subdomain
-serve every surface that has no override host. A workspace without assignments
+serve every surface that has no override host. The platform subdomain also
+serves Studio while
+[the Studio override is unreachable](#recover-studio-when-its-address-breaks).
+A workspace without assignments
 serves every surface on each of its hosts, so its current web and server
 document routes keep their previous answers, with three exceptions: `/shop`,
-`/p/*`, `/cart` and `/brand.css` answer `404`; a path that still holds a `..`
+`/p/*`, `/cart` and `/brand.css` answer as the built-in storefront rows below
+say (`404` while it is off); a path that still holds a `..`
 segment after percent-decoding answers `404`; and when reading the surface
 assignments fails, the documents that reach this rule answer `500`, as described
 below.
@@ -344,12 +498,17 @@ and the surfaces the request host serves:
 | `/panel` or `/panel/*` on another host without Studio | `302` to the same path and query on the Studio origin |
 | a Member area path (`/start`, `/search`, `/my/*`, `/account`, `/notifications`, `/messages/*`, `/community/*`, `/survey/*`, `/register`, `/confirm-email-change`) on a host without the Member area | `302` to the same path and query on the Member area origin |
 | `/login`, `/forgot-password` or `/reset-password` on a host without Studio and without the Member area | `302` to the same path and query on the Member area origin |
-| `/checkout/*` or `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin |
-| `/shop`, `/p/*`, `/cart` or `/brand.css` | `404` on every host while the built-in storefront is off |
+| `/checkout/*` on a host without Checkout | `302` to the same path and query on the Checkout origin |
+| `/offer/<slug>` on a host without Checkout | `302` to the same path and query on the Checkout origin while the built-in storefront is off; while it is on, `302` to the Storefront origin, and a Storefront host without Checkout answers `302` to the same path and query on the Checkout origin |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` while the built-in storefront is off | `404` on every host |
+| `/shop`, `/p/*`, `/cart` or `/brand.css` on a host without the Storefront while it is on | `302` to the same path and query on the Storefront origin |
+| `/shop` on a Storefront host while it is on | the catalogue page when the host also serves the Member area, otherwise `302` to `/` with the query |
+| `/p/*`, `/cart` or another `/shop/*` path on a Storefront host while it is on | the storefront not-found page, `404` |
+| `/brand.css` on a Storefront host while it is on | the workspace's brand stylesheet |
 | `/` on a host with the Member area | the home page as before |
 | `/` on a host serving only Studio | `302` to `/panel` on the Studio origin, with the query |
-| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query |
-| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off |
+| `/` on a host serving only Checkout | `302` to `/` on the Member area origin, with the query, while the built-in storefront is off; `302` to `/` on the Storefront origin while it is on |
+| `/` on a host serving the Storefront without the Member area | `404` while the built-in storefront is off; the catalogue page while it is on |
 | `/` on a host that serves no surface, such as the main domain when each of the four surfaces has its own domain | `404` |
 
 Redirects are temporary (`302`) because assignments can change, and they keep
@@ -399,14 +558,84 @@ so a change becomes visible within that time. The process that writes a change
 drops its own cache entry; every other server process can keep answering from
 the previous assignments for up to 60 seconds, so during that window two
 processes can redirect the same path in opposite directions. A domain verified
-within that window keeps its previous answers until the cache refreshes. With
-the built-in storefront on, the catalogue, product, cart and storefront offer documents are
-rendered by the storefront document seam of the server composition; the
-composition keeps the storefront off for now.
+within that window keeps its previous answers until the cache refreshes.
+
+The built-in storefront is on for a workspace when the deployment sets
+`BUILTIN_STOREFRONT=enabled` and the workspace's [storefront
+setting](settings.md#storefront) is `builtin`. The deployment setting defaults
+to `disabled`, which keeps every answer above at its storefront-off value for
+every workspace. A workspace whose storefront setting is `external` keeps the
+storefront-off answers as well; the redirect to its external address is not
+built yet. The server reads the storefront setting for these answers only while
+the deployment setting is on, and only where the setting can change the answer:
+for the Storefront paths on every host, for `/` on a Storefront host without the
+Member area and on a host serving only Checkout, and for `/offer/*` on a host
+without Checkout. The storefront pages are described in
+[Shop](shop.md#built-in-storefront).
 
 On legacy Vercel deployments the edge serves the web app for most paths without
 asking the server, so there only the forwarded prefixes from `app/vercel.json`
 reach these answers; on Kubernetes deployments every non-API path does.
+
+### What the web app renders on a host
+
+The web app decides with the same path-ownership table as the server
+(`core/domain/surface-path.ts`). On a workspace host it reads the surface map
+(`GET /api/public/surfaces`) before it renders any route, and it keeps a route
+only when the table answers it on that host as a page or the home page. `/` on
+a host that serves Studio but neither the Member area nor the Storefront, which
+the table sends to `/panel` on the same host, moves to `/panel` in the app; a
+signed-in account without a role in the workspace then sees the not-found
+screen at `/panel` instead of being sent back to `/`. Every other path,
+including a path the server would redirect, shows the not-found screen. Typing such a path or following an in-app link to it never renders
+the foreign surface. The not-found screen offers a full-document link to `/` on
+a host with the Member area, otherwise to `/panel` on a host with Studio, and
+no link on a host that serves neither.
+
+The platform host, single-workspace mode, every host of a workspace where no
+surface has its own domain, and a host not yet in the cached surface state are
+answered with every surface, so the web app renders every route there as
+before. A known host that serves no surface is answered with an empty list:
+the web app renders no surface route there, shows the not-found screen without
+a link and, as on a public host, makes no session request.
+
+While the surface map is loading, the boot splash stays. When the request
+fails, the app shows the boot error card with a retry button and renders no
+route; an unknown host shows the workspace not-found page. A host that serves
+neither Studio nor the Member area (a public host) makes no session or sign-in
+request: it reads neither `/api/me` nor the sign-in configuration. On such a
+host the checkout treats the buyer as signed out and offers the Furgonetka
+points map whenever the payment configuration carries it, because the server
+already leaves it out for staff, impersonation and test-mode sessions; the
+server-side checks for the InPost map are unaffected.
+
+### Links between surfaces
+
+Every link and programmatic navigation in the web app to a path owned by a
+surface the current host may not serve goes through one helper (`surfaceLink` and its hooks in
+`apps/web/src/host-surfaces.ts`). It asks the path-ownership table who owns the
+path on the current host. When the host serves that surface, the link stays an
+in-app transition. Otherwise it becomes a full-document link to the same path on
+that surface's origin, taken from the `origins` of the surface map the app read
+at start-up. The Studio and Member area switches, the account menu, checkout
+and renewal buttons, sales-link offers, the sign-in links on a Checkout host,
+notification targets and the links from Studio to spaces, proposals and messages
+use it. When the map has no origin for the owning surface, which is the case for
+Studio on a public host and for storefront paths while the web app treats the
+storefront as off, the helper builds no link and the control is not shown;
+sales-link offers and the way back to Studio after impersonation fall back to
+the relative document link, which the server answers.
+
+On a host the server answers with every surface, including a host missing from
+the published map and every host off a workspace, each path is served on the
+host, so every link stays in the app as before and none points to an address
+that does not exist.
+
+`apps/web/src/cross-surface-links.test.tsx` builds the route tree for every
+possible surface set, follows each host's route modules to the source files they
+render and fails when one of those files names a literal in-app target that the
+host does not serve. A new page or link is checked without extending a list.
+Targets computed at run time are outside that scan.
 
 ## Redirects for links minted elsewhere
 
@@ -579,7 +808,9 @@ These keys deliberately avoid the `VERCEL_` prefix: the platform injects its own
 a name collision there would read as half-configured provisioning.
 
 The scheduled check runs at `/api/internal/domain-check` every 15 minutes and
-authenticates with `CRON_SECRET`.
+authenticates with `CRON_SECRET`. In DNS mode each run also checks whether up to
+50 Studio override hosts still answer, the least recently checked first; see
+[Recover Studio when its address breaks](#recover-studio-when-its-address-breaks).
 
 A Vercel token carries every permission its owner has across the whole team —
 it cannot be limited to one project or to domain operations. Anyone who reads

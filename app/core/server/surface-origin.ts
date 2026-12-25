@@ -22,6 +22,7 @@ type SurfaceState = {
   domains: Set<string>;
   roles: Map<SurfaceRole, string>;
   assignments: readonly SurfaceAssignment[];
+  unreachableStudio: string | null;
 };
 type CachedSurfaceState = { expiresAt: number; state: Promise<SurfaceState> };
 
@@ -44,6 +45,9 @@ const surfaceState = (
     domains: new Set(verified.map((domain) => domain.domain)),
     roles,
     assignments,
+    unreachableStudio: assignments.some(({ role, reachability }) => role === 'studio' && reachability?.reachable === false)
+      ? roles.get('studio') ?? null
+      : null,
   };
 };
 
@@ -108,6 +112,16 @@ export const surfaceOriginsOf = (
   return surfaceKeySchema.options.map((surface) => ({ surface, origin: originOf(state, tenant, surface, deps) }));
 };
 
+export const unreachableStudioOriginOf = (
+  tenantId: string,
+  domains: readonly TenantDomain[],
+  assignments: readonly SurfaceAssignment[],
+  deps: TenantUrlDeps,
+): string | null => {
+  const { unreachableStudio } = surfaceState(tenantId, domains, assignments);
+  return unreachableStudio === null ? null : customDomainOrigin(unreachableStudio, deps);
+};
+
 const hostname = (host: string): string | null => {
   try {
     const url = new URL(`http://${host}`);
@@ -132,24 +146,41 @@ export const surfaceStateKnowsHost = async (
   return hostName !== null && knowsHost(await cachedSurfaceState(tenant.id, deps), hostName, platformHostName(tenant, deps));
 };
 
-const servedSurfaces = (state: SurfaceState, platformHost: string, hostName: string): SurfaceKey[] => {
+const assignedSurfaces = (state: SurfaceState, platformHost: string, hostName: string): SurfaceKey[] => {
   if (!knowsHost(state, hostName, platformHost)) return [];
   const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
   const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
-  return inherits
-    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
-    : overrides;
+  if (!inherits) return overrides;
+  return surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName);
 };
 
-export const surfacesServedBy = async (
+const servedSurfaces = (state: SurfaceState, platformHost: string, hostName: string): SurfaceKey[] => {
+  const assigned = assignedSurfaces(state, platformHost, hostName);
+  const recovered = hostName === platformHost && state.unreachableStudio !== null;
+  return surfaceKeySchema.options.filter((surface) => assigned.includes(surface) || (recovered && surface === 'studio'));
+};
+
+const surfacesOfHost = (surfacesIn: typeof servedSurfaces) => async (
   tenant: SurfaceTenant,
   host: string,
   deps: SurfaceOriginDeps,
 ): Promise<SurfaceKey[]> => {
   const hostName = hostname(host);
   if (hostName === null) return [];
-  const state = await cachedSurfaceState(tenant.id, deps);
-  return servedSurfaces(state, platformHostName(tenant, deps), hostName);
+  return surfacesIn(await cachedSurfaceState(tenant.id, deps), platformHostName(tenant, deps), hostName);
+};
+
+export const surfacesServedBy = surfacesOfHost(servedSurfaces);
+
+export const surfacesServedWithoutRecovery = surfacesOfHost(assignedSurfaces);
+
+export const studioRecoveryOriginOf = async (
+  tenant: SurfaceTenant,
+  host: string,
+  deps: SurfaceOriginDeps,
+): Promise<string | null> => {
+  const { unreachableStudio } = await cachedSurfaceState(tenant.id, deps);
+  return unreachableStudio === null || hostname(host) !== platformHostName(tenant, deps) ? null : platformOrigin(tenant, deps);
 };
 
 const accountHostsIn = (state: SurfaceState, tenant: SurfaceTenant, deps: TenantUrlDeps): string[] => {

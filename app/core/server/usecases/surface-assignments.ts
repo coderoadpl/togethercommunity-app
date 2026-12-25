@@ -6,6 +6,7 @@ import {
   type Result,
 } from '#core/domain/index.js';
 import {
+  SURFACE_ASSIGNMENT_REFUSALS,
   surfaceRoleSchema,
   type SurfaceAssignmentClearInput,
   type SurfaceAssignmentSetInput,
@@ -17,7 +18,7 @@ import type { Ctx } from '../context.js';
 import { authorizeTenant } from '../authorize.js';
 import type { Clock, IdGenerator, TenantDomainRepository } from '../ports.js';
 import type { SurfaceAssignmentRepository } from '../surface-assignment-ports.js';
-import { invalidateSurfaceOrigins, surfaceOriginsOf, type SurfaceOriginDeps } from '../surface-origin.js';
+import { invalidateSurfaceOrigins, surfaceOriginsOf, unreachableStudioOriginOf, type SurfaceOriginDeps } from '../surface-origin.js';
 import type { TenantUrlDeps } from '../tenant-url.js';
 
 export interface SurfaceAssignmentDeps {
@@ -29,8 +30,6 @@ export interface SurfaceAssignmentDeps {
   clock: Clock;
 }
 
-const UNAVAILABLE_DOMAIN = 'Surface assignments require a verified custom domain of this workspace';
-
 const readView = async (
   tenantId: string,
   tenantSlug: string | null,
@@ -41,12 +40,14 @@ const readView = async (
     deps.tenantDomains.listByTenant(tenantId),
   ]);
   const hosts = new Map(domains.filter((domain) => domain.tenantId === tenantId).map((domain) => [domain.id, domain.domain]));
+  const unreachableStudioOrigin = unreachableStudioOriginOf(tenantId, domains, assignments, deps.routing);
   return {
     assignments: surfaceRoleSchema.options.map((role) => {
       const domainId = assignments.find((assignment) => assignment.role === role)?.domainId;
       return { role, domain: domainId === undefined ? null : hosts.get(domainId) ?? null };
     }),
     origins: surfaceOriginsOf({ id: tenantId, slug: tenantSlug }, domains, assignments, deps.routing),
+    ...(unreachableStudioOrigin === null ? {} : { unreachableStudioOrigin }),
   };
 };
 
@@ -86,7 +87,7 @@ export const setSurfaceAssignment = async (
   const host = input.domain.trim().toLowerCase().replace(/\.$/u, '');
   const domain = (await deps.tenantDomains.listByTenant(tenant.value))
     .find((row) => row.tenantId === tenant.value && row.kind === 'custom' && row.domain === host);
-  if (domain === undefined) return err(validation(UNAVAILABLE_DOMAIN));
+  if (domain === undefined) return err(validation(SURFACE_ASSIGNMENT_REFUSALS.unavailableDomain));
   return assign(ctx, tenant.value, input.role, domain.id, deps);
 };
 

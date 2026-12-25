@@ -6,7 +6,8 @@ locker flow, what an order stores, fulfilment (packing and marking orders as
 shipped), InPost ShipX shipments and labels, product safety information,
 product variants, product photos, the content security policy for the parcel
 locker map, and the CLI. The last section covers stock tracking with checkout
-reservations.
+reservations. The [built-in storefront](#built-in-storefront) section covers the
+server-rendered shop pages.
 
 ## Scope and deliberate non-goals
 
@@ -27,6 +28,54 @@ ERP, multi-warehouse or wholesale system, or a marketplace and multi-channel
 order hub. Brands that outgrow 1–10 physical SKUs or need high-volume
 multi-channel fulfilment should integrate a dedicated external store or
 fulfilment hub.
+
+## Built-in storefront
+
+While the built-in storefront is on, the server renders the shop pages of a
+workspace on its Storefront host, as the [surface
+table](custom-domains.md#surfaces-a-host-serves) lists. It is on when the
+deployment sets `BUILTIN_STOREFRONT=enabled` and the workspace's [storefront
+setting](settings.md#storefront) is `builtin`. The deployment setting defaults
+to `disabled`, so a release does not make storefront pages public for any
+workspace; the custom-domain end-to-end run and the server tests turn it on.
+Server environment validation refuses `enabled` on the static edge (when
+`VERCEL_URL` is set): there `/` is answered by the static web-app document, so
+a dedicated Storefront host could not reach its catalogue until its [root
+mechanism](kubernetes.md) is settled. Behind Caddy every path, `/` included,
+reaches the server.
+
+Every page shares one shell. The header shows the workspace logo and name and
+a link to the catalogue; the footer shows the workspace's terms, privacy and
+support links, its social links and its name. The pages are plain HTML that
+works without scripts: the layout uses one stylesheet carried inline with the
+request nonce and the workspace's `/brand.css`. The shell shows the same public
+data as the public offer read: the workspace name, logo, favicon, accent
+colours and links; it never shows the support e-mail address.
+
+- The catalogue at `/`, or at `/shop` on a host that also serves the Member
+  area, shows an empty state until products are listed there.
+- `/p/*`, `/cart` and any other path under `/shop` answer the storefront
+  not-found page with status `404` until those pages exist.
+- `/offer/<slug>` on a Storefront host without Checkout answers `302` to the
+  same path and query on the Checkout origin until the storefront offer page
+  exists.
+- `/brand.css` holds the accent colours as the custom properties
+  `--brand-accent`, `--brand-accent-light-scheme` and
+  `--brand-accent-dark-scheme`, with the dark accent applied under
+  `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
+  `Host` and `x-tenant`; the pages carry `Cache-Control: no-store`.
+
+The page language follows the workspace's default language: English, or
+Polish for a workspace whose default language is Polish. The copy lives in
+`apps/server/src/storefront-copy.en.ts` and `storefront-copy.pl.ts`, and
+`storefrontCopy(language)` in `apps/server/src/storefront-pages.ts` picks it;
+later storefront pages add their strings to the same two dictionaries, and the
+Polish dictionary must carry every English key.
+
+The pages carry their own content security policy without any third-party
+source, set no cookie and load nothing from outside their own origin; see
+[Security](security.md#account-and-delivery-boundaries). Workspace-controlled text and
+addresses are escaped and filtered as described there.
 
 ## Delivery methods
 
@@ -2904,7 +2953,9 @@ to refund the payment in the Stripe Dashboard.
 - **Access and subscriptions**: the existing `charge.refunded` handler marks a
   fully refunded order `refunded` and revokes the grants of its products unless
   another purchase keeps them; a partial refund changes no grant. When the
-  order is the latest invoice of a subscription that is still running, the
+  order is the latest invoice of a subscription that is still running (its most
+  recently created order; settling an earlier failed invoice later does not make
+  that order the latest, see [Payments](payments.md)), the
   handler also cancels that subscription at Stripe; the preview says so
   (`cancelsSubscription`) and the dialog and the CLI preview name it for a full
   refund. The handler also

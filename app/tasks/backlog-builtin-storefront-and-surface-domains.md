@@ -13,6 +13,7 @@ User stories (`US-…`), requirements (`FR-…`) and decisions (`D…`) refer to
   server-rendered page are also verified in the running app and need visual baselines
   from the CI capture.
 - Migration numbers come from the release coordinator.
+- A task marked **Done** is merged into the integration branch.
 - "Owner" in the "Needs" column means a step only the owner can take; everything else
   proceeds without waiting.
 
@@ -55,7 +56,7 @@ User stories (`US-…`), requirements (`FR-…`) and decisions (`D…`) refer to
 | T-10 | Host class on every API route with a start-up coverage check (US-005, FR-17, FR-18) | Every route declares `any`, `checkout`, `account` or `platform`; start-up fails on an undeclared route; public hosts answer `404` on `account` routes and on `/api/auth/*` and run `optional-session` routes as anonymous whatever credential the request carries; the public checkout routes answer on every host of the workspace; the playwright-core end-to-end suite covers sign-in and one account request on an account host and the `404` on a public host; callers must build one long-lived resolver dependency object and call `invalidateSurfaceOrigins` with that object after the commit of every assignment or domain change; assignment changes, domain verification and domain removal invalidate the cache in the process that commits them, and other processes see a change within at most 60 seconds | T-06 | — |
 | T-11 | Surface-aware request origin check and trusted origins (US-005, FR-19, FR-20) | Account routes accept account hosts and platform origins only; tests cover sibling subdomains of one workspace; cookies stay host-only on custom domains; the playwright-core end-to-end suite covers an accepted and a rejected request origin for a signed-in session | T-10 | Independent security review before merge |
 | T-12 | Server document guard for sections 4.4 and 4.5 (US-004, FR-12, FR-14, D4) | Table test for override host, main host, alias and platform subdomain; a workspace with no assignment answers every current route as before; stored redirect rows still answer on every host; a checkout document on a separate Checkout host carries the content security policy decided in `CLAUDE.md` (FR-23) | T-06 | — |
-| T-13 | Web app renders only the host's surfaces (US-004, FR-13) | Route tree is filtered by the surface set from T-09; other paths show the not-found screen; Storybook and page fixtures updated | T-09 | — |
+| T-13 | Web app renders only the host's surfaces (US-004, FR-13) | Route tree is filtered by the surface set from T-09; other paths show the not-found screen, except `/` on a Studio host without the Member area or the Storefront, which moves to `/panel`; Storybook and page fixtures updated | T-09 | — |
 | T-14 | Test-mode purchase token for a separate Checkout host (US-006, FR-21) | Single-use, 10-minute token minted in Studio and redeemed on the Checkout host; live mode without it; same-host behaviour unchanged; the playwright-core end-to-end suite covers a test-mode purchase started in Studio and completed on a separate Checkout host | T-10 | — |
 
 ## Phase 3: owner controls
@@ -64,8 +65,8 @@ User stories (`US-…`), requirements (`FR-…`) and decisions (`D…`) refer to
 | --- | --- | --- | --- | --- |
 | T-15 | Use-cases and routes to read and change assignments, with capability checks and events (US-001, US-007) | Permission inventory and route inventories updated; validation and authorization errors mapped; define the first-verification and main-domain-removal policy, then remove T-06's [temporary canonical-domain bridge](../docs/decisions/2026-12-22-surface-domains-and-storefront.md#implementation-decision-of-2026-12-22-temporary-canonical-domain-bridge) and replace its asymmetry test (today, main removal selects the next canonical domain with no remaining assignment, but the platform subdomain for surfaces without an override when any assignment remains); callers must build one long-lived resolver dependency object and call `invalidateSurfaceOrigins` with that object after the commit of every assignment or domain change; no runtime caller invalidates today, so changes become visible within at most 60 seconds per process | T-05 | — |
 | T-16 | CLI `tenant surfaces show`, `set`, `clear`; smoke coverage (US-008, FR-33) | The smoke run sets and clears an assignment on a fixture workspace and asserts exit codes | T-15 | — |
-| T-17 | Surfaces card in Settings → Addresses with the resolved-address preview and the "What will happen" list (US-007) | English and Polish copy; visual baselines; verified in the running app with two verified domains | T-15, T-13 | — |
-| T-18 | Scheduled reachability check for the Studio override host (new; today only pending domains are checked), Studio recovery path on the platform subdomain and the banner (US-009, FR-34) | The check stores its latest result with the assignment and never changes the verified state; with a failing Studio override the platform subdomain serves `/panel`; with a healthy one it redirects; the banner has English and Polish copy and a visual baseline; in `manual` and `vercel` modes the operator CLI path is documented | T-12, T-17 | — |
+| T-17 | **In review (#760); remaining: visual baselines pass in CI.** Surfaces card in Settings → Addresses with the resolved-address preview and the "What will happen" list (US-007) | English and Polish copy; visual baselines; verified in the running app with two verified domains | T-15, T-13 | — |
+| T-18 | **In review (#764); remaining: visual baselines pass in CI.** Scheduled reachability check for the Studio override host (new; today only pending domains are checked), Studio recovery path on the platform subdomain and the banner (US-009, FR-34) | The check stores its latest result with the assignment and never changes the verified state; with a failing Studio override the platform subdomain serves `/panel`; with a healthy one it redirects; the banner has English and Polish copy and a visual baseline; in `manual` and `vercel` modes the operator CLI path is documented | T-12, T-17 | — |
 
 After T-18 an owner can run Studio, the Member area and the Checkout on separate
 addresses. Docs to update with T-17: custom domains, settings, security.
@@ -90,7 +91,7 @@ storefront integration (built-in and external side by side), sales links.
 
 | # | Task | Done when | After | Needs |
 | --- | --- | --- | --- | --- |
-| T-27 | One link helper for cross-surface navigation; Studio ↔ Member area switch, checkout buttons and "View shop" use it (US-018, FR-10) | A test fails when a route owned by another surface is linked with an in-app transition | T-13 | — |
+| T-27 | **Done.** One link helper for cross-surface navigation; Studio ↔ Member area switch, checkout buttons and "View shop" use it (US-018, FR-10) | A test fails when a route owned by another surface is linked with an in-app transition | T-13 | — |
 | T-28 | Anonymous home offer section links to the storefront by mode (US-018) | Built-in: product page and "Shop"; external with address: that address; external without address: checkout as today | T-27, T-22 | — |
 
 ## Phase 6: migration
@@ -116,7 +117,7 @@ T-29–T-32 and need the installation owner's explicit go-ahead for each shop.
 | # | Task | Done when | After | Needs |
 | --- | --- | --- | --- | --- |
 | T-33 | One-time sign-in handoff between the account hosts of a workspace (D3) | Specified in a PRD addition first: single-use, short-lived, top-level navigation only, never to a public host; the addition names the playwright-core end-to-end coverage of the handoff and of a replayed token | T-18 | Security review; owner approval of the addition |
-| T-34 | Proposal: analytics on storefront product pages (D9) | A dated decision proposal in the style of the checkout analytics decision | T-26 | Owner decision |
+| T-34 | Proposal: analytics on storefront product pages (D9). Written: [`docs/decisions/2026-12-24-storefront-analytics-proposal.md`](../docs/decisions/2026-12-24-storefront-analytics-proposal.md); decision pending | A dated decision proposal in the style of the checkout analytics decision | T-26 | Owner: accept or reject the proposal on the pull request that promotes it to `main`; D9 stays in force until then |
 | T-35 | Passkeys bound to a custom domain that was removed, is no longer verified or belongs to an inactive workspace: they are listed as no longer working on every host that serves the list and can only be deleted there; a domain removed and added again keeps its earlier passkeys unusable | Either the Security panel lists them for deletion only (no sign-in, no rename) on the workspace's other account hosts, or passkeys are bound to the domain record and removed with it; the security doc's paragraph on such passkeys is rewritten to match; a test covers a removed domain's passkey | — | Independent security review before merge |
 
 ## Checks every task repeats

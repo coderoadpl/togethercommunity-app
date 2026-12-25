@@ -7,6 +7,7 @@ import type { StaffSpace } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { PanelPage, SectionCard } from '../../../components/layout/index.js';
 import { useTranslations } from '../../../i18n/index.js';
+import { useSurfaceLink } from '../../../host-surfaces.js';
 import { PanelBackLink } from '../PanelBackLink.js';
 import { SpaceForm, type SpaceFormValues } from './SpaceForm.js';
 
@@ -15,6 +16,7 @@ export const SpaceEditPage = ({ space }: { space: StaffSpace }) => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
+  const feed = useSurfaceLink()(`/community/${encodeURIComponent(space.id)}`);
 
   const updateSpace = useMutation({
     ...actions.updateSpace,
@@ -50,13 +52,11 @@ export const SpaceEditPage = ({ space }: { space: StaffSpace }) => {
           >
             {t.events.manageEvents}
           </Button>
-          <Button
-            component={Link}
-            to={`/community/${encodeURIComponent(space.id)}`}
-            variant="text"
-          >
-            {t.spacesPanel.openFeed}
-          </Button>
+          {feed === null ? null : (
+            <Button component={Link} to={feed} variant="text">
+              {t.spacesPanel.openFeed}
+            </Button>
+          )}
         </Stack>
       }
     >

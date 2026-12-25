@@ -29,9 +29,10 @@ export const verifyAndEnrichStripeFixture = async (
   provider: PaymentProvider,
   input: Parameters<PaymentProvider['verifyWebhookEvent']>[0] & {
     validateInvoiceTenant?: NonNullable<Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateInvoiceTenant']>;
+    validateCheckoutTenant?: NonNullable<Parameters<NonNullable<PaymentProvider['enrichWebhookInvoice']>>[1]['validateCheckoutTenant']>;
   },
 ) => {
-  const { validateInvoiceTenant, ...verification } = input;
+  const { validateInvoiceTenant, validateCheckoutTenant, ...verification } = input;
   const verified = await provider.verifyWebhookEvent(verification);
   if (!verified.ok || input.tenantId === null) return verified;
   if (provider.enrichWebhookInvoice === undefined) throw new Error('Stripe invoice enrichment is unavailable');
@@ -39,5 +40,6 @@ export const verifyAndEnrichStripeFixture = async (
     tenantId: input.tenantId, mode: input.mode,
     ...(input.credentialSource?.kind !== 'organization' ? {} : { organizationCredential: input.credentialSource }),
     ...(validateInvoiceTenant === undefined ? {} : { validateInvoiceTenant }),
+    ...(validateCheckoutTenant === undefined ? {} : { validateCheckoutTenant }),
   });
 };

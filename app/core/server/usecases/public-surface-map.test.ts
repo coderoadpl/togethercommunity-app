@@ -120,13 +120,72 @@ describe('getPublicSurfaceMap', () => {
     expect(body).not.toContain('domain-');
   });
 
-  it('answers a host the workspace no longer serves with no surfaces and no Studio origin', async () => {
+  it('serves every surface on a host the surface state does not know yet, as the document guard does', async () => {
     const deps = surfaceDeps({ domains: acmeDomains.filter((entry) => entry.domain !== 'shop.example.net') });
 
     expect(await getPublicSurfaceMap(viaDomain(acme, 'shop.example.net'), deps)).toEqual({
-      surfaces: [],
-      origins: { member: 'https://example.net', storefront: 'https://example.net', checkout: 'https://example.net' },
+      surfaces: ['studio', 'member', 'storefront', 'checkout'],
+      origins: { studio: 'https://example.net', member: 'https://example.net', storefront: 'https://example.net', checkout: 'https://example.net' },
     });
+  });
+
+  it('answers a known host that serves no surface with an empty list and no Studio origin', async () => {
+    const hosts = ['example.net', 'alias.example.net', 'studio.example.net', 'member.example.net', 'shop.example.net', 'pay.example.net'];
+    const domains = hosts.map((host) => domain(acme, host));
+    const deps = surfaceDeps({
+      domains,
+      assignments: {
+        [acme.id]: [
+          { role: 'main', domainId: 'example.net' },
+          { role: 'studio', domainId: 'studio.example.net' },
+          { role: 'member', domainId: 'member.example.net' },
+          { role: 'storefront', domainId: 'shop.example.net' },
+          { role: 'checkout', domainId: 'pay.example.net' },
+        ],
+      },
+    });
+    const origins = { member: 'https://member.example.net', storefront: 'https://shop.example.net', checkout: 'https://pay.example.net' };
+
+    const resolutions: ResolvedTenant[] = [
+      viaDomain(acme, 'example.net', { domains }),
+      viaDomain(acme, 'alias.example.net', { domains }),
+      { tenant: acme, source: 'subdomain' },
+    ];
+    for (const resolved of resolutions) {
+      expect(await getPublicSurfaceMap(resolved, deps)).toEqual({ surfaces: [], origins });
+    }
+  });
+
+  const studioOn = (host: string, reachable: boolean): SurfaceAssignment =>
+    ({ role: 'studio', domainId: host, reachability: { reachable, checkedAt: '2026-12-24T00:00:00.000Z' } });
+
+  it.each([
+    { reachable: false, surfaces: ['studio', 'member'] },
+    { reachable: true, surfaces: ['member'] },
+  ])('answers a Member area host with the same origins whether or not the Studio override is reachable: $reachable', async ({ reachable, surfaces }) => {
+    const deps = surfaceDeps({ assignments: { [acme.id]: [...acmeAssignments, studioOn('alias.example.net', reachable)] } });
+    const origins = { ...accountOrigins, studio: 'https://alias.example.net' };
+
+    expect(await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps)).toEqual({ surfaces, origins });
+    expect(await getPublicSurfaceMap(viaDomain(acme, 'example.net'), deps)).toEqual({ surfaces: ['member'], origins });
+  });
+
+  it.each<{ name: string; publicRoles: SurfaceAssignment[]; surfaces: string[] }>([
+    { name: 'the shop', publicRoles: [], surfaces: ['studio', 'storefront', 'checkout'] },
+    {
+      name: 'no surface',
+      publicRoles: [{ role: 'storefront', domainId: 'shop.example.net' }, { role: 'checkout', domainId: 'shop.example.net' }],
+      surfaces: ['studio'],
+    },
+  ])('never names the unreachable Studio address on a platform subdomain that otherwise serves $name', async ({ publicRoles, surfaces }) => {
+    const deps = surfaceDeps({ assignments: { [acme.id]: [
+      studioOn('alias.example.net', false), { role: 'member', domainId: 'example.net' }, ...publicRoles,
+    ] } });
+
+    const map = await getPublicSurfaceMap({ tenant: acme, source: 'subdomain' }, deps);
+
+    expect(map.surfaces).toEqual(surfaces);
+    expect(JSON.stringify(map)).not.toContain('alias.example.net');
   });
 
   it('serves every surface from the instance origin in single-tenant mode', async () => {

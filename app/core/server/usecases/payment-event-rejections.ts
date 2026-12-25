@@ -46,12 +46,12 @@ const PAID_CHECKOUT_EVENT_TYPES = new Set<string>([
   'checkout.session.async_payment_succeeded',
 ]);
 
-const isLivePaidCheckout = (event: PaymentWebhookEvent): boolean =>
-  PAID_CHECKOUT_EVENT_TYPES.has(event.type) &&
-  event.foreignTenant !== true &&
-  (event.mode ?? 'live') === 'live' &&
-  event.livemode !== false &&
-  event.checkoutSession?.paymentStatus === 'paid';
+const isLivePaymentRejectionCandidate = (event: PaymentWebhookEvent): boolean => {
+  const paidCheckout = PAID_CHECKOUT_EVENT_TYPES.has(event.type) && event.checkoutSession?.paymentStatus === 'paid';
+  const paidInvoiceLookup = (event.type === 'invoice.paid' && event.invoiceNeedsPaymentLookup === true) || event.invoiceUnparseable === true;
+  return (paidCheckout || paidInvoiceLookup) && event.foreignTenant !== true &&
+    (event.mode ?? 'live') === 'live' && event.livemode !== false;
+};
 
 const CONSTANT_CHECKOUT_REFUSALS = new Set<string>([
   'Payment event is missing its object id',
@@ -80,10 +80,17 @@ const FIXED_REASONS: Partial<Record<ErrorCode, string>> = {
 };
 
 // Other messages can quote checkout metadata or a serialized infrastructure error, both of which can carry buyer data.
-const storedReason = (error: AppError): string =>
-  error.code !== 'internal' && CONSTANT_CHECKOUT_REFUSALS.has(error.message)
-    ? error.message
-    : FIXED_REASONS[error.code] ?? 'The payment could not be processed';
+const storedReason = (event: PaymentWebhookEvent, error: AppError): string =>
+  event.invoiceUnparseable === true
+    ? INVOICE_PARSE_FAILURE_REASON
+    : event.invoiceLookupFailed === true
+    ? INVOICE_LOOKUP_FAILURE_REASON
+    : error.code !== 'internal' && CONSTANT_CHECKOUT_REFUSALS.has(error.message)
+      ? error.message
+      : FIXED_REASONS[error.code] ?? 'The payment could not be processed';
+
+export const INVOICE_LOOKUP_FAILURE_REASON = 'Stripe invoice lookup failed';
+export const INVOICE_PARSE_FAILURE_REASON = 'Stripe invoice could not be parsed';
 
 const PAYMENT_EVENT_REJECTION_EMAIL_SOURCE = 'payment-event-rejections';
 
@@ -138,16 +145,16 @@ const recordOutcome = async (
     await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
     return;
   }
-  if (!isLivePaidCheckout(event)) return;
+  if (!isLivePaymentRejectionCandidate(event)) return;
+  const checkoutSessionId = event.checkoutSession === null ? null : event.objectId;
   if (outcome.ok) {
-    if (outcome.value.processed || await hasLiveOrder(tenant.id, event.objectId, deps)) {
+    if (outcome.value.processed || await hasLiveOrder(tenant.id, checkoutSessionId, deps)) {
       await deps.paymentEventRejections.resolve(tenant.id, event.id, deps.clock.nowIso());
     }
     return;
   }
   const error = outcome.error;
   if (error.code === 'conflict') return;
-  const checkoutSessionId = event.objectId;
   if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) return;
   deps.logger.error(`[payment-webhook-rejected] tenant=${tenant.id} event=${webhookLogIdentifier(event.id)} type=${webhookLogIdentifier(event.type, 'type')} reason=${error.code}`);
   const rejection = await deps.paymentEventRejections.record(tenant.id, {
@@ -155,7 +162,7 @@ const recordOutcome = async (
     eventType: event.type,
     checkoutSessionId,
     reasonCode: error.code,
-    reasonMessage: storedReason(error),
+    reasonMessage: storedReason(event, error),
     seenAt: deps.clock.nowIso(),
   });
   if (await hasLiveOrder(tenant.id, checkoutSessionId, deps)) {

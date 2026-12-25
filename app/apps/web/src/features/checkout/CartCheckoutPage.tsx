@@ -43,6 +43,7 @@ import { ApiError } from '#core/client/index.js';
 import type { PublicOfferOutput } from '#core/contract/index.js';
 
 import { actions } from '../../api.js';
+import { useHostSession } from '../../host-surfaces.js';
 import { BrandMark, TenantSocialLinks } from '../../branding.js';
 import { FocusCard } from '../../components/layout/FocusCard.js';
 import { StatusView } from '../../components/layout/StatusView.js';
@@ -51,6 +52,7 @@ import { Cover } from '../../components/ui/Cover.js';
 import { hasGalleryImages, ProductGalleryThumb } from '../../components/ui/ProductGallery.js';
 import { TermsConsentField } from '../../components/ui/TermsConsentField.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { useSurfaceLink } from '../../host-surfaces.js';
 import { formatPrice } from '../../lib/format.js';
 import { CardTitle, CartStockNote, CheckoutAddOn, CheckoutLineTitle, CheckoutThumb, CheckoutTitle, DataValue, FinePrint } from '../../theme.js';
 import { useSuppressGlobalChrome } from '../../components/ui/app-chrome.js';
@@ -139,6 +141,7 @@ const CartOfferQuery = ({ productId, rest, loaded, render }: {
 
 const CartNotice = ({ title, body }: { title: string; body: string }) => {
   const t = useTranslations();
+  const login = useSurfaceLink()('/login');
   return (
     <FocusCard brand={<BrandMark size="compact" />} eyebrow={t.checkout.checkoutEyebrow}>
       <StatusView surface={false} state={{
@@ -147,7 +150,7 @@ const CartNotice = ({ title, body }: { title: string; body: string }) => {
         heading: 'h1',
         align: 'start',
         body,
-        action: <Button component={Link} to="/login" variant="contained">{t.checkout.goToLogin}</Button>,
+        action: login === null ? null : <Button component={Link} to={login} variant="contained">{t.checkout.goToLogin}</Button>,
       }} />
     </FocusCard>
   );
@@ -261,7 +264,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const catalogue = useQuery(actions.publicOffer);
   const [lines, setLines] = useState(initialLines);
   const paymentConfig = useQuery(actions.publicPaymentConfig);
-  const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
+  const mapIdentity = useHostSession({ enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
     ...actions.stripeTestSession,
     onSuccess: async () => { await paymentConfig.refetch(); },
@@ -680,7 +683,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
             staffSession: paymentConfig.data.canTest,
             testMode: testEnabled,
           })}
-          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.isPending
+          furgonetkaMap={!testEnabled && paymentConfig.data.stripeConfigured && !paymentConfig.data.canTest && !mapIdentity.pending
             && mapIdentity.data?.impersonation == null && mapIdentity.data?.tenant?.staffRole == null ? paymentConfig.data.furgonetkaMap : undefined}
           disabled={pending}
         />

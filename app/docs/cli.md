@@ -204,6 +204,9 @@ line per role (`-` without a domain), then one per surface. An unknown role,
 and a domain that is not a verified custom domain of the workspace, exit 2.
 A caller without the capability exits 4 and a missing session exits 3.
 Clearing a role without an assignment exits 0 and prints the unchanged map.
+`tenant surfaces clear studio` is also the operator's way back into Studio when
+its address stops answering; see
+[Recover Studio when its address breaks](custom-domains.md#recover-studio-when-its-address-breaks).
 
 ## Checkout and simulated purchases
 

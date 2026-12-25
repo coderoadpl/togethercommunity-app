@@ -10,6 +10,7 @@ import { TenantLogo } from '../../../branding.js';
 import { CompletionMark } from '../../../components/ui/CompletionMark.js';
 import { ProgressRing } from '../../../components/ui/ProgressRing.js';
 import { useTranslations } from '../../../i18n/index.js';
+import { useCheckoutLink } from '../checkout-link.js';
 import { CountBadge, SidebarProgressPercent, VisuallyHidden } from '../../../theme.js';
 import { MemberAccountIdentityBlock, useMemberAccountActions } from '../MemberAccountActions.js';
 import { coursePercent, isCourseDone } from '../course-progress.js';
@@ -36,6 +37,7 @@ import { LinkRow, SidebarError, SidebarLoading, SubLinkRow } from './sidebar-row
 const NavigationList = ({ active }: { active: MemberNavEntry | null }) => {
   const t = useTranslations();
   const navigation = useQuery(actions.memberNavigation);
+  const checkoutLink = useCheckoutLink();
 
   if (navigation.isPending) return <SidebarLoading />;
 
@@ -102,10 +104,10 @@ const NavigationList = ({ active }: { active: MemberNavEntry | null }) => {
         );
       })}
       {lockedSpaces.map((space) => {
-        const productId = space.productIds[0];
-        const linkProps: ShellLinkProps & { disabled?: boolean } = productId === undefined
+        const checkout = checkoutLink(space.productIds[0]);
+        const linkProps: ShellLinkProps & { disabled?: boolean } = checkout === null
           ? { component: 'div', disabled: true }
-          : { component: Link, to: `/checkout/${encodeURIComponent(productId)}` };
+          : { component: Link, to: checkout };
         return (
           <Tooltip key={space.id} title={<LockedSpaceTooltipTitle space={space} />}>
             <NavRow {...linkProps} data-testid={`sidebar-locked-${space.id}`}>

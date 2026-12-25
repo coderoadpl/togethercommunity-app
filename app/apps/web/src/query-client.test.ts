@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe('query error reporting', () => {
-  it.each(['public-offer', 'me', 'public-navigation'])(
+  it.each(['public-offer', 'public-surfaces', 'me', 'public-navigation'])(
     'does not report a missing workspace on the %s boot query',
     async (key) => {
       await failWith([key], 'tenant_not_found');

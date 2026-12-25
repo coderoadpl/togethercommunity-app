@@ -8,6 +8,7 @@ import type { CourseStructureWithAccess } from '#core/domain/index.js';
 import { actions } from '../../api.js';
 import { Cover } from '../../components/ui/Cover.js';
 import { useLanguage, useTranslations } from '../../i18n/index.js';
+import { useCheckoutLink } from './checkout-link.js';
 import { formatOfferPrice } from '../../lib/format.js';
 import { EmberCtaLink } from '../../theme.js';
 import { courseTotals, formatTotalDuration } from './CourseRail.js';
@@ -27,12 +28,13 @@ const useGuestOffer = (course: CourseStructureWithAccess): GuestOffer => {
   const offer = course.offer;
   const product = offer?.product;
   const salesUrl = offer?.salesUrl;
+  const checkout = useCheckoutLink()(product?.id);
   const amount = product ? formatOfferPrice(product.priceCents, product.currency, language, t.common.free) : null;
   const price = amount === null ? null : product?.interval === 'month'
     ? t.anon.monthlyPrice({ price: amount })
     : product?.interval === 'year' ? t.anon.yearlyPrice({ price: amount }) : amount;
-  const cta = (testId: string) => product ? (
-    <EmberCtaLink component={Link} to={`/checkout/${encodeURIComponent(product.id)}`} variant="contained" data-testid={testId} fullWidth>
+  const cta = (testId: string) => checkout !== null ? (
+    <EmberCtaLink component={Link} to={checkout} variant="contained" data-testid={testId} fullWidth>
       {t.anon.unlockCta}
     </EmberCtaLink>
   ) : salesUrl ? (

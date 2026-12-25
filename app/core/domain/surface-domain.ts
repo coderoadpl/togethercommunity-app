@@ -26,9 +26,17 @@ export const publicSurfaceMapSchema = z.object({
 
 export type PublicSurfaceMap = z.infer<typeof publicSurfaceMapSchema>;
 
+const surfaceReachabilitySchema = z.object({
+  reachable: z.boolean(),
+  checkedAt: z.string().datetime(),
+}).strict();
+
+export type SurfaceReachability = z.infer<typeof surfaceReachabilitySchema>;
+
 export const surfaceAssignmentSchema = z.object({
   role: surfaceRoleSchema,
   domainId: z.string().min(1),
+  reachability: surfaceReachabilitySchema.optional(),
 }).strict();
 
 export type SurfaceAssignment = z.infer<typeof surfaceAssignmentSchema>;
@@ -61,9 +69,16 @@ export type SurfaceAssignmentClearInput = z.infer<typeof surfaceAssignmentClearI
 export const surfaceAssignmentsViewSchema = z.object({
   assignments: z.array(z.object({ role: surfaceRoleSchema, domain: z.string().nullable() }).strict()),
   origins: z.array(z.object({ surface: surfaceKeySchema, origin: z.string().url() }).strict()),
+  unreachableStudioOrigin: surfaceOriginSchema.optional(),
 }).strict();
 
 export type SurfaceAssignmentsView = z.infer<typeof surfaceAssignmentsViewSchema>;
+
+export const SURFACE_ASSIGNMENT_REFUSALS = {
+  duplicateRole: 'A surface role may have only one domain',
+  unavailableDomain: 'Surface assignments require a verified custom domain of this workspace',
+  mixedClasses: 'A domain cannot override both account and public surfaces',
+} as const;
 
 export const surfaceClass = (surface: SurfaceKey): SurfaceHostClass =>
   surface === 'studio' || surface === 'member' ? 'account' : 'public';
@@ -79,17 +94,17 @@ export const validateSurfaceAssignments = (
   const roles = new Set<SurfaceRole>();
   const overrideClasses = new Map<string, SurfaceHostClass>();
   for (const assignment of assignments) {
-    if (roles.has(assignment.role)) return err(validation('A surface role may have only one domain'));
+    if (roles.has(assignment.role)) return err(validation(SURFACE_ASSIGNMENT_REFUSALS.duplicateRole));
     roles.add(assignment.role);
     const domain = domains.find((candidate) => candidate.id === assignment.domainId);
     if (domain === undefined || domain.tenantId !== tenantId || domain.kind !== 'custom' || !domain.verified) {
-      return err(validation('Surface assignments require a verified custom domain of this workspace'));
+      return err(validation(SURFACE_ASSIGNMENT_REFUSALS.unavailableDomain));
     }
     if (assignment.role === 'main') continue;
     const hostClass = surfaceClass(assignment.role);
     const previousClass = overrideClasses.get(assignment.domainId);
     if (previousClass !== undefined && previousClass !== hostClass) {
-      return err(validation('A domain cannot override both account and public surfaces'));
+      return err(validation(SURFACE_ASSIGNMENT_REFUSALS.mixedClasses));
     }
     overrideClasses.set(assignment.domainId, hostClass);
   }

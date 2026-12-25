@@ -94,6 +94,16 @@ string clears it) or through the shop manifest's `checkoutReturnOrigins`. See
 [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)
 for the request rules and error answers.
 
+## Surfaces
+
+The owner assigns verified custom domains to the workspace's `main` role and
+to Studio, the Member area, the Storefront and the Checkout in **Studio →
+Settings → Addresses → Surfaces** (the `#surfaces` link opens it). The card
+previews each resolved address and lists what the change will do before it is
+saved; administrators see it read-only. The CLI equivalent is
+`tenant surfaces show|set|clear`. See
+[Surfaces card](custom-domains.md#surfaces-card) for the rules.
+
 ## Storefront
 
 `storefront` says where buyers browse the workspace's shop:
@@ -131,7 +141,8 @@ cached for up to 60 seconds after an assignment changes.
 
 When the setting was introduced, every workspace that listed return origins
 was set to `external` without an address; every other workspace starts on
-`builtin`.
+`builtin`. `builtin` serves the [built-in storefront](shop.md#built-in-storefront)
+only while the deployment sets `BUILTIN_STOREFRONT=enabled`.
 
 The owner edits it in **Studio → Settings → Addresses → Storefront** (the
 `#storefront` link opens it), through

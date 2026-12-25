@@ -1190,7 +1190,7 @@ describe('CourseStructurePage', () => {
     anonCoursePage(null);
     await renderPage(<LanguageProvider><CourseStructurePage courseId="course-1" /></LanguageProvider>);
 
-    expect(await screen.findByTestId('module-preview-m1')).toHaveTextContent('1 z 3 za darmo');
+    expect(await screen.findByTestId('module-preview-m1')).toHaveTextContent(pl.anon.previewLessonsOf({ preview: 1, total: 3 }));
   });
 
   it('wraps a visitor preview lesson name beside the Polish preview chip instead of truncating it', async () => {

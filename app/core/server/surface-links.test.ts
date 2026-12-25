@@ -104,4 +104,16 @@ describe('sign-in link origin', () => {
     }
     expect(await signInLinkOrigin(customRequest('pending.example.net', false), four)).toBe(`https://${FOUR_SURFACE_HOSTS.member}`);
   });
+
+  it.each([
+    { result: 'a failure', stored: { reachability: { reachable: false, checkedAt: '2026-12-24T00:00:00.000Z' } }, expected: platform },
+    { result: 'a success', stored: { reachability: { reachable: true, checkedAt: '2026-12-24T00:00:00.000Z' } }, expected: `https://${FOUR_SURFACE_HOSTS.member}` },
+    { result: 'absent', stored: {}, expected: `https://${FOUR_SURFACE_HOSTS.member}` },
+  ])('links a platform subdomain request to $expected when the Studio check result is $result', async ({ stored, expected }) => {
+    const rows = (['studio', 'member'] as const).map((id) =>
+      tenantDomainFixture({ id, tenantId: tenant.id, domain: FOUR_SURFACE_HOSTS[id], verified: true }));
+    const assignments: SurfaceAssignment[] = [{ role: 'studio', domainId: 'studio', ...stored }, { role: 'member', domainId: 'member' }];
+    const origins = surfaceOriginsFixture(routing, createInMemoryTenantDomainRepository(rows), new Map([[tenant.id, assignments]]));
+    expect(await signInLinkOrigin(subdomainRequest, origins)).toBe(expected);
+  });
 });

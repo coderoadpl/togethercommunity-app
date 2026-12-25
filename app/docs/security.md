@@ -961,10 +961,13 @@ the cart, the sales-link page, the not-found page and the redirects stay `no-sto
 The entity tag names the copy, and the application sends a `304` for these pages
 without a policy. A browser stores the headers of a `304` over those of its copy, so a
 policy added on the way would replace the one that names the nonce of the copy and
-block its script. The Caddy edge in this repository adds its default policy to an
-answer for these pages that has none, except to a `304`, so the browser keeps the
-policy its copy came with. In a deployment without this edge the same holds only while
-no other proxy adds a policy to a `304`.
+block its script. When the application answers for these pages without a policy, the
+Caddy edge in this repository adds its default policy, except to a `304`, so the
+browser keeps the policy its copy came with. An error the edge raises itself, such as
+a `502` when the application does not answer or a `413` for a request body that is too
+large, carries neither this policy nor the other headers of the generated rules. In a
+deployment without this edge the browser keeps the policy of its copy only while no
+other proxy adds a policy to a `304`.
 
 The "Buy now" form targets the page itself, and the server builds the address of
 the redirect to the Checkout origin from the product and the workspace's own

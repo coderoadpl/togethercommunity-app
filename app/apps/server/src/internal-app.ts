@@ -862,7 +862,8 @@ export const registerAuthSendLogLatestRoute = (
   });
 };
 
-type OwnSignInMailDeps = Pick<AuthSendLogLatestDeps, 'marketing'> & {
+type OwnSignInMailDeps = {
+  marketing?: { emailSends: Pick<MarketingAppDeps['emailSends'], 'listForMember'> } | undefined;
   deploymentIdentity: Pick<AppDeps['deploymentIdentity'], 'environment'>;
 };
 

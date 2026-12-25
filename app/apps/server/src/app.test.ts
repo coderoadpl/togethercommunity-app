@@ -7361,8 +7361,8 @@ describe('new route authorization', () => {
       createdAt: '1998-07-12T00:00:01.000Z', sentAt: '1998-07-12T00:00:02.000Z',
     };
     const marketing = marketingDeps();
-    const listByEmailAcrossKinds = vi.fn(async () => [send]);
-    marketing.emailSends.listByEmailAcrossKinds = listByEmailAcrossKinds;
+    const listForMember = vi.fn(async () => [send]);
+    marketing.emailSends.listForMember = listForMember;
     const appFor = (scope: 'none' | 'member', environment: string) => scopedApp(scope, {
       marketing,
       overrides: {
@@ -7385,7 +7385,7 @@ describe('new route authorization', () => {
         settledAt: '1998-07-12T00:00:02.000Z',
       },
     });
-    expect(listByEmailAcrossKinds).toHaveBeenCalledExactlyOnceWith(acme.id, 'user@acme.test');
+    expect(listForMember).toHaveBeenCalledExactlyOnceWith(acme.id, { memberId: 'member-1', email: 'user@acme.test' });
 
     const statusOf = async (scope: 'none' | 'member', environment: string, path: string) =>
       (await appFor(scope, environment).request(path, proxied)).status;
@@ -7403,7 +7403,7 @@ describe('new route authorization', () => {
       },
     });
     expect((await anonymous.request(ownPath, proxied)).status).toBe(401);
-    expect(listByEmailAcrossKinds).toHaveBeenCalledTimes(1);
+    expect(listForMember).toHaveBeenCalledTimes(1);
   });
 
   it('sends the address change link to the canonical workspace origin whatever the request headers say', async () => {

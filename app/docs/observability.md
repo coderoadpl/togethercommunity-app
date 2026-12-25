@@ -636,11 +636,17 @@ Checks, in order:
 
 The evidence behind `auth-mail-serverless` comes from `GET /api/me/sign-in-mail/latest`,
 which the smoke reads with the session of the member it has just signed in. The
-route takes only `since`; the workspace and the address come from the session,
-so it answers for no other person. It returns only `status`, `kind`, `queuedAt`
-and `settledAt`: never an address, a subject, a provider message id or a link.
-`settledAt` carries the delivery timestamp of a `sent` row and is null for every
-other status. Unless `APP_ENV` is `staging` the route answers 404.
+route takes only `since`; the workspace, the member and the address come from the
+session. A row counts only when its recorded owner is that member and it was sent
+to the member's current address, so a person who takes over an address does not
+see the earlier holder's mail. A row without a recorded member counts for nobody:
+mail requested by an account that has no member row in the workspace yet, staff
+included, reads as nothing found. The route returns only `status`, `kind`,
+`queuedAt` and `settledAt`: never an address, a subject, a provider message id or
+a link. `settledAt` is the time the mail transport accepted a `sent` row, not
+proof of delivery to the mailbox, and is null for every other status. Unless
+`APP_ENV` is `staging`, an authenticated and authorized request with a valid
+`since` gets 404; other requests get their usual 401, 403 or 400.
 
 `GET /api/internal/auth-send-log/latest` reports the same fields for the seeded
 smoke member behind the operator secret. A deployment with

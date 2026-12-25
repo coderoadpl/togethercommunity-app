@@ -747,10 +747,11 @@ way. Such a decision is final, and the new release does not rewrite it.
   the new release never stores one. A row with `false` is normal in a workspace
   that never recorded the registration; where the registration was removed, check
   the rows decided while the previous release ran, because that release does not
-  hold sales after a registration ends. Staff see the same facts for one order
-  on the order page or with `orders vat-decision <orderId> --json`: the
-  tax point date, the stored setting and the decision rows (E1, E3 or B4).
-  Orders decided while handling was off have no row; staff find them among the
+  hold sales after a registration ends. For one order,
+  `orders vat-decision <orderId> --json` shows the tax point date, the stored
+  setting and the decision rows (E1, E3 or B4). The order page shows the rows
+  and the tax year, but not the date or the setting. Orders invoiced on the
+  domestic path while handling was off have no row; staff find them among the
   orders paid in that period.
 - **Correcting them.** Staff check each such sale with the accountant and
   correct its invoice outside Together. The stored decision stays as it is.

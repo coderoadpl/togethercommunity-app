@@ -3552,11 +3552,15 @@ courses the list names, and an archived course in the list does not stop the
 cleanup. A successful answer is the lesson's references collected before the
 deletion. A product that stays busy does not stop the cleanup of the other
 products and the request still answers success; the server log names that
-product, and the answer does not. Any other database error during the cleanup
-stops it and answers `500`, although the lesson is already deleted: the
-products not yet written are left as they were, and the log carries the error
-but need not name a product. Either way deleting the lesson again answers
-`404`. A product that was not cleaned keeps the id of the deleted lesson and
+product, and the answer does not. A product that is gone, or no longer names the
+lesson, when its row is locked needs no cleanup: nothing is written or logged for
+it and the request goes on. Any other error during the cleanup, thrown by the
+database or returned because the previous version of the product cannot be
+recorded, stops it and answers `500`, although the lesson is already deleted:
+products cleaned before it stay cleaned, the one that failed and those after it
+are left as they were, and neither the answer nor the server log names them. In
+every case deleting the lesson again answers `404`. A product that was not
+cleaned keeps the id of the deleted lesson and
 records no version until a list without that id is saved; saving the unchanged
 list keeps it. The id opens no lesson. When a module also still names the
 lesson, a member who holds the product sees that entry as accessible and its

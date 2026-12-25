@@ -913,16 +913,21 @@ chapters still name the lesson, writes them without it. The deletion is
 committed by then. A transaction that the database ends with a lock timeout, a
 deadlock or a cancelled query (`CourseWriteTransaction.runUnlessBusy`) is
 logged with the module's id, the other modules and the products are still
-cleaned, and the request answers success. Any other database error stops the
-cleanup and answers `500`: the lesson is deleted, and the modules and products
-not yet written are left as they were. Either way deleting the lesson again
+cleaned, and the request answers success. A module that is gone, or no longer
+names the lesson, when its row is locked needs no cleanup: nothing is written or
+logged for it and the request goes on. Any other error, thrown by the database or
+returned because the previous version of the module cannot be recorded, stops the
+cleanup and answers `500`: the lesson is deleted, modules cleaned before the
+error stay cleaned, and the module that failed, the later modules and all
+products are left as they were. In every case deleting the lesson again
 answers `404`, and a module that was not cleaned keeps the entry of the deleted
 lesson, with no version recorded, until a chapter edit without it is saved.
 While the entry is there, a chapter save that still contains it is refused with
 `400`, and `/api/health/deep` can answer `500` because its `course-content`
 check fails when the lesson it loads for a course is missing.
 When the deleted lesson was a preview, the content version bump runs before
-the modules, in a transaction of its own under the same rule. The application
+the modules, in a transaction of its own under the same rule, so an error there
+leaves every module and product as it was. The application
 sets no lock timeout for these transactions, so on a database without one a
 held row makes the request wait instead. Attach and detach
 commit or roll back the list changes they need as a unit. A write that waited
@@ -957,8 +962,8 @@ clears the VAT exemption basis when the rate is not exempt, and checks the VAT,
 delivery, sales channel and personalization rules against that row; the
 workspace's default VAT exemption basis comes from the settings read before the
 lock. Lesson deletion removes the lesson from the access list stored in that row
-and locks no course; a product that stays busy keeps the lesson in its list,
-and the deletion still answers success
+and locks no course; a product that stays busy keeps the lesson in its list and
+the deletion still answers success, while any other error there answers `500`
 ([Product access](change-proposals.md#product-access)). An
 access list save compares the submitted list with the one it read before the
 lock. When they differ, it locks the courses the submitted list names, ordered

@@ -1051,6 +1051,64 @@ describe('course management use-cases', () => {
     expect(errors).toEqual([]);
   });
 
+  it.each(['module', 'product'] as const)('returns the error of a %s that cannot be versioned and cleans nothing after it', async (broken) => {
+    const chapters = [{ id: 'ch1', name: 'Intro', contents: [{ id: 'ct1', name: 'First', lessonId: 'l1' }] }];
+    const grant = [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }];
+    const invalid = { createdAt: 'not a date' };
+    const lessons = [lesson('l1', 't-acme')];
+    const modules = [
+      { ...module('m1', 't-acme'), chapters, ...(broken === 'module' ? invalid : {}) },
+      { ...module('m2', 't-acme'), chapters },
+    ];
+    const products = [
+      { ...product('p1', 't-acme'), accessItems: grant, ...(broken === 'product' ? invalid : {}) },
+      { ...product('p2', 't-acme'), accessItems: grant },
+    ];
+    const versions: EntityVersionRecord[] = [];
+    const errors: string[] = [];
+    const d = deps({ lessons, modules, products, versions, errors, ids: ['s1', 's2', 's3', 's4'] });
+
+    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: false, error: { code: 'internal' } });
+
+    const emptied = [{ id: 'ch1', name: 'Intro', contents: [] }];
+    expect(lessons).toHaveLength(0);
+    expect(modules.map((item) => item.chapters)).toEqual(broken === 'module' ? [chapters, chapters] : [emptied, emptied]);
+    expect(products.map((item) => item.accessItems)).toEqual([grant, grant]);
+    expect(versions.map((version) => version.entityId)).toEqual(broken === 'module' ? [] : ['m1', 'm2']);
+    expect(errors).toEqual([]);
+  });
+
+  it('answers success and cleans the rest when a listed module and product are gone or no longer name the lesson', async () => {
+    const chapters = [{ id: 'ch1', name: 'Intro', contents: [{ id: 'ct1', name: 'First', lessonId: 'l1' }] }];
+    const emptied = [{ id: 'ch1', name: 'Intro', contents: [] }];
+    const grant = [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }];
+    const lessons = [lesson('l1', 't-acme')];
+    const modules = ['m-gone', 'm-edited', 'm-last'].map((id) => ({ ...module(id, 't-acme'), chapters }));
+    const products = ['p-gone', 'p-edited', 'p-last'].map((id) => ({ ...product(id, 't-acme'), accessItems: grant }));
+    const versions: EntityVersionRecord[] = [];
+    const errors: string[] = [];
+    const d = deps({ lessons, modules, products, versions, errors, ids: ['s1', 's2', 's3', 's4'] });
+    const listModules = d.modules.list;
+    const listProducts = d.products.listByTenant;
+    d.modules.list = async (tenantId) => {
+      const listed = structuredClone(await listModules(tenantId));
+      if (lessons.length === 0) modules.splice(0, 2, { ...module('m-edited', 't-acme'), chapters: emptied });
+      return listed;
+    };
+    d.products.listByTenant = async (tenantId) => {
+      const listed = structuredClone(await listProducts(tenantId));
+      if (lessons.length === 0) products.splice(0, 2, { ...product('p-edited', 't-acme'), accessItems: [] });
+      return listed;
+    };
+
+    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
+
+    expect(modules.map(({ id, chapters: stored }) => [id, stored])).toEqual([['m-edited', emptied], ['m-last', emptied]]);
+    expect(products.map(({ id, accessItems }) => [id, accessItems])).toEqual([['p-edited', []], ['p-last', []]]);
+    expect(versions.map((version) => version.entityId)).toEqual(['m-last', 'p-last']);
+    expect(errors).toEqual([]);
+  });
+
   it('keeps a chapter added by an overlapping module edit when a deleted lesson is removed', async () => {
     const intro = { id: 'ch1', name: 'Intro', contents: [{ id: 'ct1', name: 'First', lessonId: 'l1' }] };
     const added = { id: 'ch2', name: 'Added', contents: [{ id: 'ct2', name: 'Second', lessonId: 'l2' }] };

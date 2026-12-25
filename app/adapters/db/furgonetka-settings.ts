@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { FURGONETKA_APP_KEYS, furgonetkaDefaultsSchema, furgonetkaEnvelopeSchema, furgonetkaMapSchema, type FurgonetkaSlot } from '#core/domain/furgonetka.js';
+import { FURGONETKA_APP_KEYS, furgonetkaDefaultsSchema, furgonetkaEnvelopeSchema, furgonetkaGrantRedirectSchema, furgonetkaMapSchema, type FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import { appError, err, FURGONETKA_CONFIG_GROUP, notFound, ok, organizationSecretSchema, tenantSecretSchema } from '#core/domain/index.js';
 import type {
   FurgonetkaConnection,
@@ -49,7 +49,13 @@ const project = (row: typeof slots.$inferSelect): FurgonetkaConnection => ({
   refreshVersion: row.refreshVersion, refreshClaimUntil: row.refreshClaimUntil, reconnectRequired: row.reconnectRequired,
   defaults: furgonetkaDefaultsSchema.safeParse(row.defaults).data ?? null,
   grant: furgonetkaEnvelopeSchema.safeParse(row.grant).data ?? null,
+  redirectUri: furgonetkaGrantRedirectSchema.safeParse(row.grant).data?.redirectUri ?? null,
   map: furgonetkaMapSchema.safeParse(row.map).data ?? null,
+});
+
+const persist = ({ redirectUri, ...connection }: FurgonetkaConnection) => ({
+  ...connection,
+  grant: connection.grant === null || redirectUri === null ? connection.grant : { ...connection.grant, redirectUri },
 });
 
 const projectOrg = (row: typeof orgSlots.$inferSelect): OrganizationFurgonetkaConnection => ({
@@ -154,7 +160,7 @@ export const createFurgonetkaSettingsStore = (db: Db, ids: IdGenerator): Furgone
     else if (change.state !== undefined) {
       await tx.insert(states).values({ ...change.state, tenantId, slot }).onConflictDoUpdate({ target: [states.tenantId, states.slot], set: change.state });
     }
-    await tx.update(slots).set(connection).where(slotWhere(tenantId, slot));
+    await tx.update(slots).set(persist(connection)).where(slotWhere(tenantId, slot));
     return ok(change.value);
   }),
   changeMap: async (tenantId, slot, fn) => db.transaction(async (tx) => {
@@ -270,7 +276,7 @@ export const sanitizeFurgonetkaConnections = async (db: Db, crypto: SecretCrypto
       }
       if (connection.map?.envelope != null && !crypto.decrypt(connection.map.envelope).ok) connection.map = null;
       if (!usableApp || connection.attempt === null) await tx.delete(states).where(stateWhere(row.tenantId, row.slot));
-      await tx.update(slots).set(connection).where(slotWhere(row.tenantId, row.slot));
+      await tx.update(slots).set(persist(connection)).where(slotWhere(row.tenantId, row.slot));
     });
   }
   const orgRows = await db.select({ organizationId: orgSlots.organizationId, slot: orgSlots.slot }).from(orgSlots);

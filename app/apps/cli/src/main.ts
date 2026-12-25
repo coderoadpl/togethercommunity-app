@@ -99,6 +99,7 @@ import { invoicingSourceChangeText, withInvoicingSourceReason, workspaceInvoicin
 import { configSourceChangeText, withFurgonetkaSourceReason, withShippingSourceReason } from './shipping-source-output.js';
 import { storageSourceChangeText, withStorageSourceReason, workspaceStorageSourceText } from './storage-source-output.js';
 import { formatProductStock, registerStockCommands } from './stock-commands.js';
+import { registerSurfaceCommands } from './surface-commands.js';
 import { emit, orderStatusLabel, paymentEventRejectionLine, terminalSafeText } from './output.js';
 import { formatLessonPreviews, lessonPreviewOptionsSchema, planLessonPreviews } from './lesson-preview.js';
 import { formatSchedulerRun, formatSchedulerRuns } from './scheduler-runs-output.js';
@@ -1098,6 +1099,15 @@ publicCommand.command('payment-config').description('Show public payment configu
   }),
 );
 
+publicCommand.command('surfaces').description('Show the surfaces this host serves and the origin of each surface').action(
+  withCtx(async (ctx) => {
+    emit(await ctx.api.publicSurfaces(), ctx.json, (data) => [
+      `surfaces: ${data.surfaces.length === 0 ? 'none' : data.surfaces.join(', ')}`,
+      ...Object.entries(data.origins).map(([surface, origin]) => `- ${surface}  ${origin}`),
+    ].join('\n'));
+  }),
+);
+
 const checkout = program.command('checkout').description('Public checkout');
 
 checkout.command('session-status').description('Show checkout payment confirmation')
@@ -1202,6 +1212,7 @@ const shippingSelection = (
 };
 
 const tenant = program.command('tenant').description('Tenant staff access');
+registerSurfaceCommands(tenant, cliCtx);
 
 tenant.command('list').description('Tenants you administer').action(
   withCtx(async (ctx) => {

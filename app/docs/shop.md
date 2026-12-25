@@ -1041,7 +1041,9 @@ creation fails; the sender has to be corrected for label creation to succeed
 Each connected environment can have a rotated capability URL for
 `POST /api/webhooks/shipx/:capability`. The URL is bearer-like and must be kept
 private. `GET` and `POST /api/integrations/shipx/webhook` expose or rotate it
-only to a verified owner browser on the canonical workspace origin. Official
+only to a verified owner browser on the workspace's Studio origin. The URL
+itself stays on the canonical workspace origin, whatever the surface
+assignments are, so a registered address keeps working. Official
 InPost ShipX notifications use the documented nested payload and capability
 authentication. Leave the signing secret unset for direct, unsigned ShipX
 notifications. The URL verification GET does not test POST signatures.
@@ -1598,8 +1600,11 @@ delivery option available for live orders.
 1. Open **Studio → Integrations → Carriers → Furgonetka** on the verified
    workspace address, as a workspace owner with a verified email. Copy the
    **OAuth redirect URI for both apps** exactly; it ends in
-   `/api/integrations/furgonetka/oauth/callback`. Use the URI Studio displays,
-   not an alias or an address built from a preview URL.
+   `/api/integrations/furgonetka/oauth/callback` on the workspace's Studio
+   origin. Use the URI Studio displays, not an alias or an address built from a
+   preview URL. Together stores the redirect URI with each grant; when a
+   surface assignment moves Studio to another address, the slot shows that the
+   connection needs the new URI registered and connected again.
 2. Register separate OAuth apps in the Furgonetka sandbox and production
    accounts. Enter the copied redirect URI in each registration. Save each
    app's client ID and secret in its own slot in Studio, and use **Connect to
@@ -1613,8 +1618,10 @@ delivery option available for live orders.
    for the verified HTTPS checkout origin, or paste an existing key registered
    for that exact origin. If key creation returns a recovery state, find the
    client in Furgonetka and paste its key rather than creating more clients.
-   If the checkout domain changes, register the new origin explicitly. A
-   saved map key does not enable the currently gated buyer map.
+   If the Checkout origin changes, the slot reports the map as needing a key
+   for the new address and the map stays off until one is saved; typed
+   pickup-point codes stay available. A saved map key does not enable the
+   currently gated buyer map.
 
 ### Delivery options and parcel defaults
 
@@ -1645,9 +1652,10 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
 
 1. After connecting the account, setting parcel defaults and adding delivery
    rates, open **Studio → Integrations → Carriers → Furgonetka → Tracking
-   notifications** on the verified workspace address. Select the matching
+   notifications** on the workspace's Studio address. Select the matching
    slot, choose **Generate webhook URL**, then **Copy webhook URL**. Copy the
-   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`.
+   full URL shown in Studio; its path is `/api/webhooks/furgonetka/<capability>`
+   on the canonical workspace origin, which surface assignments do not move.
    Treat it as a secret. Do not put it in tickets, chats, or screenshots.
 2. In the matching Furgonetka account, open **Settings → Notifications**.
    Under **Webhook**, paste the URL, select **JSON**, choose the status groups

@@ -138,6 +138,28 @@ describe('createApiClient', () => {
     ]);
   });
 
+  it('reads, sets and clears surface assignments through the typed contract and preserves a refusal', async () => {
+    const surfaces = {
+      assignments: [{ role: 'main', domain: null }, { role: 'studio', domain: null }, { role: 'member', domain: null }, { role: 'storefront', domain: null }, { role: 'checkout', domain: 'shop.example.net' }],
+      origins: [{ surface: 'studio', origin: 'https://acme.example.org' }, { surface: 'member', origin: 'https://acme.example.org' }, { surface: 'storefront', origin: 'https://acme.example.org' }, { surface: 'checkout', origin: 'https://shop.example.net' }],
+    };
+    const calls: Array<[string, string | undefined, unknown]> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      calls.push([String(input), init?.method, init?.body]);
+      if (String(input).endsWith('/clear')) return jsonResponse({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } }, 403);
+      return jsonResponse({ ok: true, data: { surfaces } });
+    };
+    const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl });
+    await expect(client.getSurfaceAssignments()).resolves.toEqual(ok({ surfaces }));
+    await expect(client.setSurfaceAssignment({ role: 'checkout', domain: 'shop.example.net' })).resolves.toEqual(ok({ surfaces }));
+    await expect(client.clearSurfaceAssignment({ role: 'checkout' })).resolves.toEqual({ ok: false, error: { code: 'forbidden', message: 'Forbidden' } });
+    expect(calls).toEqual([
+      ['https://api.example.test/api/tenant/surfaces', 'GET', null],
+      ['https://api.example.test/api/tenant/surfaces', 'POST', JSON.stringify({ role: 'checkout', domain: 'shop.example.net' })],
+      ['https://api.example.test/api/tenant/surfaces/clear', 'POST', JSON.stringify({ role: 'checkout' })],
+    ]);
+  });
+
   it.each(['live', 'test'] as const)('selects the %s KSeF credential slot for a connection test', async (mode) => {
     const fetchImpl: typeof fetch = async (input, init) => {
       expect(input).toBe('https://api.example.test/api/integrations/ksef/test');
@@ -752,6 +774,26 @@ it.each(['pending', 'paid'] as const)('requests public checkout status %s with a
 
   await expect(client.publicCheckoutSessionStatus('cs_test_one&other=value', controller.signal))
     .resolves.toEqual(ok({ status }));
+});
+
+it('reads the surface map of the host and rejects an answer with a domain id', async () => {
+  const map = {
+    surfaces: ['storefront', 'checkout'],
+    origins: { member: 'https://example.net', storefront: 'https://shop.example.net', checkout: 'https://shop.example.net' },
+  };
+  const requests: string[] = [];
+  const client = createApiClient({ baseUrl: 'https://api.example.test', fetchImpl: async (input, init) => {
+    requests.push(`${init?.method ?? ''} ${String(input)}`);
+    return jsonResponse({ ok: true, data: map });
+  } });
+  await expect(client.publicSurfaces()).resolves.toEqual(ok(map));
+  expect(requests).toEqual(['GET https://api.example.test/api/public/surfaces']);
+
+  const leaking = createApiClient({
+    baseUrl: 'https://api.example.test',
+    fetchImpl: async () => jsonResponse({ ok: true, data: { ...map, domainId: 'domain-1' } }),
+  });
+  expect((await leaking.publicSurfaces()).ok).toBe(false);
 });
 
 it('looks a parcel locker up by its encoded code alone', async () => {

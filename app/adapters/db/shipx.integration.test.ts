@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { err, ok, orderListItemSchema, shipxRejected, type ShipxSender, type ShipxWorkspaceSettings } from '#core/domain/index.js';
 import { configureShipx, createInpostShipment, type CreateInpostShipmentDeps, type OrderFulfilmentRepository, type ShipxShipmentRepository } from '#core/server/index.js';
 import { createScriptedShipxClient, createShipxShipmentRepositoryFake, remoteShipment } from '#core/server/testing/shipx-fakes.js';
-import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { createShipxHttpClient } from '../shipx/http.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createProductRepository } from './repositories.js';
@@ -443,10 +443,7 @@ describe('InPost shipment use-case on the database', () => {
       clock,
       wait: async () => undefined,
       ship: {
-        tenantDomains: createInMemoryTenantDomainRepository(),
-        appBaseUrl: 'https://app.together.test',
-        baseDomain: 'together.test',
-        singleTenantMode: false,
+        surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
         orderDetails: { findById },
         fulfilment: { ship: vi.fn<OrderFulfilmentRepository['ship']>(async (_tenantId, input) => ok({ ...stored, fulfilmentStatus: 'shipped' as const, shipment: input.shipment })) },
         members: { findById: async () => null },

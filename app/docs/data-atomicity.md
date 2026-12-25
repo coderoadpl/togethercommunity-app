@@ -64,14 +64,18 @@ at all.
   `EnrollmentTransactionPort.run`, and
   `TenantRepository.createTenantWithOwnerGrant` prevent partial grants,
   members, outbox messages, or ownerless tenants.
-- Domain verification: `TenantDomainRepository.markVerified` commits the
-  compare-and-set verification update and the winner's `domain_verified` event
-  in one transaction.
-- Surface assignments: `SurfaceAssignmentRepository.replace` validates the
-  replacement and commits its projection changes and append-only events under
+- Domain verification: `TenantDomainRepository.markVerified` takes the
+  workspace surface lock, then commits the compare-and-set verification
+  update, the winner's `domain_verified` event and, when the domain is the
+  workspace's first verified custom domain and no `main` assignment exists,
+  the `main` assignment with its event in one transaction.
+- Surface assignments: `SurfaceAssignmentRepository.replace` and
+  `SurfaceAssignmentRepository.assign` read the current assignments, validate
+  the result and commit its projection changes and append-only events under
   the workspace row's `FOR NO KEY UPDATE` lock. `TenantDomainRepository.remove`
-  takes the same lock and commits domain deletion, assignment removal and the
-  assignment events together. The lock serializes both methods while allowing
+  takes the same lock and commits domain deletion, assignment removal, the
+  move of `main` to the next canonical alias and the assignment events
+  together. The lock serializes these methods with verification while allowing
   concurrent foreign-key checks to take `FOR KEY SHARE` on the workspace row.
 - Staff member creation: `MemberCreationTransaction.run` commits the sign-in
   identity, tenant member, any initial manual grants, and the audit event in

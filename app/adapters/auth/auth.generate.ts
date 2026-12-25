@@ -22,6 +22,10 @@ export const auth = betterAuth({
     bearer(),
     magicLink({ sendMagicLink: async () => undefined }),
     passkey(),
+    {
+      id: 'host-scoped-credentials',
+      schema: { passkey: { fields: { rpId: { type: 'string', required: false, input: false } } } },
+    },
     twoFactor(),
   ],
 });

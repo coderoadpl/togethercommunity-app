@@ -40,6 +40,7 @@ import {
   publicNavigationOutputSchema,
   publicOfferOutputSchema,
   publicOfferQuerySchema,
+  publicSurfacesOutputSchema,
   spaceFeedOutputSchema,
   studentLessonOutputSchema,
   STRIPE_WEBHOOK_PATH_PATTERN,
@@ -75,7 +76,6 @@ import {
   getPublicSurvey,
   submitSurvey,
   listLessonEditions,
-  authLinkBaseUrl,
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
@@ -95,9 +95,13 @@ import {
   getPublicSpaceEvents,
   getPublicSpaceFeed,
   getPublicSpaceThread,
+  getPublicSurfaceMap,
   describeInstance,
   resolveIdentity,
   resolveSignInMethods,
+  marketingConfirmationBaseUrl,
+  resolveSurfaceOrigin,
+  signInLinkOrigin,
   resolveTenant,
   lookupCheckoutBilling,
   startCheckoutSession,
@@ -174,6 +178,8 @@ const registerOpenCors = (
     return middleware(c, next);
   });
 };
+
+const PUBLIC_SURFACES_CACHE_CONTROL = 'public, max-age=30';
 
 const publicHeaders = (etag?: string): Headers => {
   const headers = new Headers({
@@ -260,7 +266,7 @@ const withAuthDeliveryContext = async (
       resolved,
       ...(resolved !== null && member !== null ? { tenantId: resolved.tenant.id } : {}),
       baseUrl: platformAuthBaseUrl(c.req.header('host') ?? '', deps)
-        ?? await authLinkBaseUrl(resolved, deps),
+        ?? await signInLinkOrigin(resolved, deps.surfaceOrigins),
       language: await authEmailLanguage(
         member,
         resolved,
@@ -382,6 +388,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   registerOpenCors(app, API_PATHS.publicOffer, 'GET');
   registerOpenCors(app, API_PATHS.getPublicSalesLink, 'GET');
   registerOpenCors(app, API_PATHS.publicNavigation, 'GET');
+  registerOpenCors(app, API_PATHS.publicSurfaces, 'GET');
   registerOpenCors(app, API_PATHS.publicCourseStructure, 'GET');
   registerOpenCors(app, API_PATHS.publicSpaceFeed, 'GET');
   registerOpenCors(app, API_PATHS.publicSpaceThread, 'GET');
@@ -483,6 +490,16 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       return respondPublic(err(internal('Public navigation response does not match the contract')), etag);
     }
     return respondPublic(ok(parsed.data), etag);
+  });
+
+  app.get(API_PATHS.publicSurfaces, async (c) => {
+    const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
+    if (!tenant.ok) return respondPublic(tenant);
+    if (!tenant.value) return respondPublic(err(tenantNotFound()));
+
+    const parsed = publicSurfacesOutputSchema.safeParse(await getPublicSurfaceMap(tenant.value, deps.surfaceOrigins));
+    if (!parsed.success) return respondPublic(err(internal('Public surface map does not match the contract')));
+    return respond(ok(parsed.data), { cacheControl: PUBLIC_SURFACES_CACHE_CONTROL, headers: publicHeaders() });
   });
 
   app.get(API_PATHS.publicCourseStructure, async (c) => {
@@ -729,7 +746,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const mapDirectory = deps.furgonetkaCheckout?.map;
     const mapEligible = mapDirectory !== undefined && slot === 'production' && config.ok && config.value.stripeConfigured && !canTest
       && c.get('impersonation') === undefined && rates.some((rate) => rate.pickupPoint === 'furgonetka_point');
-    const origin = mapEligible ? new URL(await authLinkBaseUrl(tenant.value, deps)) : null;
+    const origin = mapEligible ? new URL(await resolveSurfaceOrigin(tenant.value.tenant, 'checkout', deps.surfaceOrigins)) : null;
     const map = origin !== null && origin.protocol === 'https:' && origin.host.toLowerCase() === c.req.header('host')?.toLowerCase()
       ? await mapDirectory?.(tenant.value.tenant.id, origin.origin) : null;
     const geowidgetToken = settings?.inpostGeowidgetToken ?? null;
@@ -911,7 +928,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testEmail = testMode && identity !== null ? identity.email : input.email;
     const testMember = testMode && identity !== null ? await ensureMember(tenant.value.tenant.id, identity.email, deps) : null;
     if (testMember !== null && !testMember.ok) return respondPublic(testMember);
-    const baseUrl = await authLinkBaseUrl(tenant.value, deps);
+    const baseUrl = await resolveSurfaceOrigin(tenant.value.tenant, 'checkout', deps.surfaceOrigins);
     const checkoutConsentCaptureId = deps.ids.nextId();
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
     if (captureConsent) {
@@ -921,7 +938,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         ...(legal?.privacyUrl == null ? {} : { privacyUrl: legal.privacyUrl }),
         attachedDefinitionIds: [...new Set((selection.products ?? [selection.product]).flatMap((product) => product.checkoutConsentDefinitionIds ?? []))],
         collectedAt: deps.clock.nowIso(),
-        confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
+        confirmationBaseUrl: await marketingConfirmationBaseUrl(tenant.value.tenant, deps.surfaceOrigins),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
       });
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {

@@ -406,6 +406,14 @@ transaction's level.
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
   even when processes run with different limits.
+- Hosted document drafts: `TenantDocumentRepository.saveDraft` and
+  `TenantDocumentRepository.publishDraft` lock the document row before they
+  read or change its versions, so a save and a publication of one document
+  take turns. A save writes only the title and the update time of the
+  document, never its status. Under the lock it replaces the content of the
+  unpublished version or, when the latest version is published, adds the next
+  number. A save that waited for a publication therefore becomes the next
+  draft and leaves the published version as it is.
 - Operator retry of uncertain campaign messages:
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
@@ -553,14 +561,40 @@ claim. They return `false` and change nothing after the claim has ended: when
 its first `reschedule` or `complete` succeeded, when a later `claimDue`
 returned the row to the queue because `locked_at` was more than 15 minutes old,
 or when the row was deleted. The dispatcher does not count a refused job as
-processed, does not return its error and goes on to the next due job.
+processed, does not return its error and goes on to the next due job. When the
+refused job ended with an error, the dispatcher logs one warning with the job
+id, tenant id, claim number and error message, without invoice content.
 
-The condition protects the job row only. A worker whose claim has ended can
-still start further KSeF calls for the invoice, including a submission, until
-the `reschedule` or `complete` that ends its work on the job is refused. Its
-invoice checkpoints are guarded by the invoice's own KSeF `version`, but after a
-refused checkpoint `runKsefSubmission` continues from the stored invoice without
-being told of the refusal, so two workers can still submit the same invoice.
+The condition protects the job row only. The invoice is guarded separately:
+`KsefSubmissionRepository.checkpointKsef` updates it only while the stored KSeF
+`version` is the one the checkpoint was built on, and otherwise returns `null`
+and changes nothing. `runKsefSubmission` then stops without another KSeF call
+and returns an error that marks the refused checkpoint. The dispatcher treats it
+like a refused job: not counted, not returned, one warning, next due job. If the
+worker still holds its claim, the job is also rescheduled with the longest retry
+delay and stores that error.
+
+Each submission call follows an accepted checkpoint that moves the invoice to
+`submitting`, and only one worker can have a given version accepted, so two
+workers never submit on the strength of the same checkpoint. Neither condition
+stops a call that is already due: a worker whose claim has ended can still make
+the KSeF calls that come before its next checkpoint. If it stalls between its
+accepted `submitting` checkpoint and the submission call, later claims look for
+the invoice in the KSeF session and can close that session, queue the invoice
+again and submit it in a new session; the stalled worker's submission call can
+still go out after that.
+
+Each claim checks the session at most once, and `correlationChecks` counts the
+checks; a session listing that fails is not counted. A check without a match
+adds one, and if the count is then three or more, it closes the session and
+queues the invoice again. If closing fails, the next check without a match tries
+again. For an invoice that no check has found yet, the third check without a
+match is therefore the first that can queue it again. A check that finds the
+invoice adds one too, unless its status is retryable. The count is kept when
+`poll` returns the invoice to `submitting` on a retryable status and when a
+check without a match queues it again, so after such a requeue a single check
+without a match is enough. Only a check that finds the invoice with a retryable
+status and queues it again sets the count back to zero.
 
 ### Lock takers without their own isolation level
 
@@ -573,6 +607,8 @@ rank the entries:
 - the invoicing source read under the invoice order lock, and the invoicing
   source and series read of the KSeF number allocation;
 - opening an impersonation session;
+- the versions of a hosted document, read under its row lock when a draft is
+  saved or published;
 - the change-proposal image and upload caps;
 - the creation date of a subscription order and the marketing contact event
   sequence, both in the caller's transaction;

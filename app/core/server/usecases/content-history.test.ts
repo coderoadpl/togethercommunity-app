@@ -242,7 +242,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
-    courseWrites: serialCourseWriteFakeWithoutRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore, replaceLesson: lessonStore.update }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,

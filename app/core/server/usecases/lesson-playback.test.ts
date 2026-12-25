@@ -162,7 +162,6 @@ const lessonRepository = (value: CourseLesson | null): CourseLessonRepository =>
   findById: async (_tenantId, id) => (value?.id === id ? value : null),
   findByIds: async () => (value === null ? [] : [value]),
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 });
 

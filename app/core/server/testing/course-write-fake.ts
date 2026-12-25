@@ -1,4 +1,4 @@
-import { computeCourseModuleName } from '#core/domain/index.js';
+import { computeCourseModuleName, type CourseLesson } from '#core/domain/index.js';
 
 import type {
   CourseArchiveRepository,
@@ -6,12 +6,14 @@ import type {
   CourseModuleRepository,
   CourseRepository,
   CourseWriteTransaction,
+  EntityVersionRecord,
 } from '../ports.js';
 
 export interface CourseWriteFakeRepositories {
   courses: Pick<CourseRepository, 'list' | 'findById' | 'update'> & Partial<CourseArchiveRepository>;
   modules: Pick<CourseModuleRepository, 'list' | 'findById' | 'update'>;
-  lessons: Pick<CourseLessonRepository, 'findById' | 'findByIds' | 'update'>;
+  lessons: Pick<CourseLessonRepository, 'findById' | 'findByIds'>;
+  replaceLesson?: (tenantId: string, lesson: CourseLesson, version?: EntityVersionRecord) => Promise<CourseLesson | null>;
 }
 
 const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
@@ -45,11 +47,12 @@ const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): Co
       lessons: {
         findByIds: (lessonTenantId, ids) => repositories.lessons.findByIds(lessonTenantId, ids),
         updateFields: async (lessonTenantId, lessonId, { durationMinutes, ...changes }, version) => {
+          if (repositories.replaceLesson === undefined) throw new Error('replaceLesson is not used here');
           const current = await repositories.lessons.findById(lessonTenantId, lessonId);
           if (current === null) return null;
           const { durationMinutes: currentDuration, ...rest } = current;
           const nextDuration = durationMinutes === undefined ? currentDuration : durationMinutes ?? undefined;
-          return repositories.lessons.update(lessonTenantId, {
+          return repositories.replaceLesson(lessonTenantId, {
             ...rest, ...changes, ...(nextDuration === undefined ? {} : { durationMinutes: nextDuration }),
           }, version);
         },

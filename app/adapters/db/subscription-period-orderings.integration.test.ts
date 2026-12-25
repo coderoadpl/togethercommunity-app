@@ -8,7 +8,7 @@ import { workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-
 
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import { createMemberSubscriptionRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository } from './repositories.js';
-import { members, productGrants, productPrices, products, tenants, user } from './schema.js';
+import { members, orders, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
 import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -130,6 +130,29 @@ const yearlyShortenedToFirstMonth: Step[] = [
 const firstMonthKept = { status: 'active', periodEnds: '2027-02-01', accessEnds: '2027-02-04' };
 const februaryPaidAgain = { on: '2027-01-21', paid: 'february-again', period: february };
 
+const proratedOn = (on: string): Step => ({ on, prorationPaid: 'proration' });
+const refundedOn = (on: string, refunded: string): Step => ({ on, refunded });
+const olderThanYearlyPaid = (on: string): Step => ({ on, paid: 'older', period: { from: '2026-11-15', to: '2026-12-15' } });
+const firstMonthPaidLate = (on: string): Step => ({ on, paid: 'first-month', period: { from: '2027-01-01', to: '2027-02-01' } });
+const yearlyShortenedToSecondMonth: Step[] = [
+  { on: '2026-12-15', paid: 'yearly', period: yearly },
+  { on: '2027-01-01', failed: 'first-month' },
+  { on: '2027-02-01', providerPeriodEnds: '2027-03-01' },
+  { on: '2027-02-01', paid: 'second-month', period: { from: '2027-02-01', to: '2027-03-01' } },
+];
+const lastMonthOfYearPaid: Step[] = [
+  { on: '2026-12-15', paid: 'yearly', period: yearly },
+  { on: '2027-10-15', failed: 'october' },
+  { on: '2027-11-15', paid: 'november', period: { from: '2027-11-15', to: '2027-12-15' } },
+];
+const octoberPaidLate = (on: string): Step => ({ on, paid: 'october', period: { from: '2027-10-15', to: '2027-11-15' } });
+const yearlyReplacedByFirstMonth: Step[] = [
+  { on: '2026-12-15', paid: 'yearly', period: yearly },
+  { on: '2027-01-01', providerPeriodEnds: '2027-02-01' },
+  firstMonthPaidLate('2027-01-01'),
+  proratedOn('2027-01-02'),
+];
+
 const orderings: { ordering: string; steps: Step[]; ends: { status: string; periodEnds: string; accessEnds: string } }[] = [
   { ordering: 'an older renewal paid after a newer one', steps: [februaryPaid, januaryPaid], ends: februaryKept },
   { ordering: 'an older renewal that failed first, paid after a newer one', steps: [{ ...januaryFailed, on: '2027-01-14' }, februaryPaid, januaryPaid], ends: februaryKept },
@@ -157,6 +180,13 @@ const orderings: { ordering: string; steps: Step[]; ends: { status: string; peri
   { ordering: 'full refunds of a period paid twice, keeper first', steps: [februaryPaid, januaryPaid, februaryPaidAgain, prorationPaid, { on: '2027-01-24', refunded: 'february' }, { on: '2027-01-25', refunded: 'february-again' }], ends: { status: 'active', ...endedByRefund } },
   { ordering: 'full refunds of a period paid twice, keeper last', steps: [februaryPaid, januaryPaid, februaryPaidAgain, prorationPaid, { on: '2027-01-24', refunded: 'february-again' }, { on: '2027-01-25', refunded: 'february' }], ends: { status: 'active', ...endedByRefund } },
   { ordering: 'a dispute of a refunded renewal whose period was paid again', steps: [februaryPaid, januaryPaid, { on: '2027-01-20', refunded: 'february' }, februaryPaidAgain, { on: '2027-01-25', disputed: 'february' }], ends: februaryKept },
+
+  { ordering: 'a full refund of the newer month while the replaced yearly payment shares its shortened end', steps: [...yearlyShortenedToSecondMonth, firstMonthPaidLate('2027-02-05'), proratedOn('2027-02-06'), refundedOn('2027-02-10', 'second-month')], ends: { status: 'active', periodEnds: '2027-02-01', accessEnds: '2027-02-10' } },
+  { ordering: 'an older month paid after the refund of the newer one, with a replaced yearly payment through the shortened end', steps: [...yearlyShortenedToSecondMonth, proratedOn('2027-02-06'), refundedOn('2027-02-10', 'second-month'), firstMonthPaidLate('2027-02-11')], ends: { status: 'active', periodEnds: '2027-02-01', accessEnds: '2027-02-04' } },
+  { ordering: 'a full refund of the last month that ends with the replaced yearly payment', steps: [...lastMonthOfYearPaid, octoberPaidLate('2027-11-20'), proratedOn('2027-11-21'), refundedOn('2027-11-25', 'november')], ends: { status: 'active', periodEnds: '2027-11-15', accessEnds: '2027-11-25' } },
+  { ordering: 'an older month paid after the refund of the last one that ends with the replaced yearly payment', steps: [...lastMonthOfYearPaid, proratedOn('2027-11-21'), refundedOn('2027-11-25', 'november'), octoberPaidLate('2027-11-26')], ends: { status: 'active', periodEnds: '2027-11-15', accessEnds: '2027-11-18' } },
+  { ordering: 'a full refund of the month that replaced a yearly payment, after a renewal older than both', steps: [...yearlyReplacedByFirstMonth, olderThanYearlyPaid('2027-01-05'), refundedOn('2027-01-07', 'first-month')], ends: { status: 'active', periodEnds: '2026-12-15', accessEnds: '2027-01-07' } },
+  { ordering: 'a renewal older than a yearly payment, after a full refund of the month that replaced it', steps: [...yearlyReplacedByFirstMonth, refundedOn('2027-01-05', 'first-month'), olderThanYearlyPaid('2027-01-07')], ends: { status: 'active', periodEnds: '2026-12-15', accessEnds: '2026-12-18' } },
 
   {
     ordering: 'an ended monthly renewal after a change from yearly billing and a repeated unpaid adoption', steps: [
@@ -198,4 +228,38 @@ const orderings: { ordering: string; steps: Step[]; ends: { status: string; peri
 
 it.each(orderings)('ends the paid period and the access at the right date after $ordering', async ({ steps, ends }) => {
   expect(await accessAfter(steps)).toEqual({ status: ends.status, periodEnds: day(ends.periodEnds), accessEnds: day(ends.accessEnds) });
+});
+
+const heldBackInvoices = async (): Promise<Record<string, string | undefined>> => {
+  const rows = await database.db.select({ id: orders.id, references: orders.providerObjectIds }).from(orders)
+    .where(and(eq(orders.tenantId, tenantId), eq(orders.memberId, `buyer-${sequence}`)));
+  const invoiceName = (references: Record<string, string>) => references['invoice']?.split('_').at(-1) ?? '';
+  const invoiceByOrder = new Map(rows.map(({ id, references }) => [id, invoiceName(references)]));
+  return Object.fromEntries(rows.flatMap(({ references }) => {
+    const keeper = references['periodHeldBackBy'];
+    return keeper === undefined ? [] : [[invoiceName(references), invoiceByOrder.get(keeper)]];
+  }));
+};
+
+it('moves three invoices held back by one order together and returns to the one paid last', async () => {
+  const march = { from: '2027-02-15', to: '2027-03-15' };
+  const marchKept = { status: 'active', periodEnds: day('2027-03-15'), accessEnds: day('2027-03-18') };
+  const heldBackByMarch: Step[] = [
+    { on: '2027-02-15', paid: 'march', period: march },
+    olderThanYearlyPaid('2027-02-16'),
+    { on: '2027-02-17', paid: 'february', period: february },
+    { on: '2027-02-18', paid: 'january', period: january },
+  ];
+  expect(await accessAfter(heldBackByMarch)).toEqual(marchKept);
+  expect(await heldBackInvoices()).toEqual({ older: 'march', february: 'march', january: 'march' });
+
+  const marchRefundedAfterSecondPayment: Step[] = [
+    ...heldBackByMarch, { on: '2027-02-19', paid: 'march-again', period: march }, proratedOn('2027-02-19'), refundedOn('2027-02-20', 'march'),
+  ];
+  expect(await accessAfter(marchRefundedAfterSecondPayment)).toEqual(marchKept);
+  expect(await heldBackInvoices()).toEqual({ older: 'march-again', february: 'march-again', january: 'march-again' });
+
+  expect(await accessAfter([...marchRefundedAfterSecondPayment, refundedOn('2027-02-21', 'march-again')]))
+    .toEqual({ status: 'active', periodEnds: day(january.to), accessEnds: day('2027-02-21') });
+  expect(await heldBackInvoices()).toEqual({});
 });

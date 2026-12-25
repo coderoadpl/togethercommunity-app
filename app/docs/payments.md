@@ -840,9 +840,11 @@ If a later period was paid in the meantime, the older invoice, failed before or
 not, records its payment and sets the subscription to `active`, even while a
 newer invoice is still failed. The stored period and the grant stay as they are
 only when all of this holds: the older invoice's own period has already ended,
-it ends before the stored one, and another order of the subscription is recorded
-as paid through exactly the stored period end for a period that started later
-than the older invoice's. In every other case the period of the paid invoice
+it ends before the stored one, and another order of the subscription keeps the
+stored period: it is paid or partially refunded, it is recorded through exactly
+the stored period end, its period started later than the older invoice's, and no
+other recorded period of the subscription started later than its own, even one
+that was refunded or disputed since. In every other case the period of the paid invoice
 applies, with the usual grace days on the grant. That includes an adopted
 subscription whose stored period was never paid, a shorter period that is still
 running, an invoice whose period start is unknown, and orders paid before this
@@ -851,16 +853,27 @@ The start is what tells an older renewal from a change of billing interval: a
 recorded end alone does not prove that an old billing interval still applies. A
 monthly period paid after a yearly one starts later than the yearly period it
 replaces, so it ends that coverage even when its payment is processed after the
-month is over. When the provider moves the stored period end to an earlier date,
+month is over, and a later refund of the month does not bring the yearly
+coverage back. When the provider moves the stored period end to an earlier date,
 the recorded ends that matched it move with it.
 A partially refunded order still covers its period. A full refund or a dispute
 ends that coverage. When the refunded order was the one that kept the stored
-period for an older invoice, another paid or partially refunded order recorded
-through exactly the same end takes over and the period stays, for example a paid
+period for an older invoice, another order that meets the same conditions on
+status, end and latest start takes over and the period stays: for example a paid
 month after a yearly payment that the provider shortened to the end of that
-month, or a second payment for the same period. When no such order is left, the
-stored period returns to the end of the older invoice's period, and access is
-then decided as if the older invoice had set the period when it was paid.
+month, or a second payment for the same period. The replaced yearly payment does
+not take over from a refunded month, even when both end on the same date. When no
+order takes over, the stored period returns to the end of the older invoice's
+period, and access is then decided as if the older invoice had set the period
+when it was paid.
+Three cases end access earlier than the last remaining payment might suggest. An
+adoption can report the end of a yearly period again after a month was paid: a
+refund or dispute of the yearly payment then ends access although the month is
+paid. A second payment for the same period does not take over when it carries no
+record, because its period start is unknown or it was processed before this rule
+was released. A paid proration, or an older invoice that is the latest order,
+keeps the subscription active but does not keep a period whose orders were all
+refunded or disputed.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

@@ -17,6 +17,7 @@ import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { eraseBuyerConversations } from './buyer-conversation-erasure.js';
 import { eraseWorkspaceOAuth2 } from './oauth2.js';
 import { and, asc, desc, eq, exists, getTableColumns, gt, gte, ilike, inArray, isNotNull, isNull, lt, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
 import migrationJournal from '../../drizzle/meta/_journal.json' with { type: 'json' };
 import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' with { type: 'json' };
@@ -4028,6 +4029,7 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
   },
   findOrderPaidForPeriod: async (tenantId, providerSubscriptionId, mode, period) => {
     const recordedStart = sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_START_KEY})::timestamptz`;
+    const replacement = alias(orders, 'replacement_orders');
     const [row] = await db.select({ id: orders.id }).from(orders).where(and(
       eq(orders.tenantId, tenantId),
       eq(orders.mode, mode),
@@ -4035,7 +4037,13 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
       sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
       sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz = ${period.end}::timestamptz`,
       period.startsAfter === null ? undefined : sql`${recordedStart} > ${period.startsAfter}::timestamptz`,
-    )).orderBy(sql`${recordedStart} desc`, desc(orders.createdAt), desc(orders.id)).limit(1);
+      notExists(db.select({ id: replacement.id }).from(replacement).where(and(
+        eq(replacement.tenantId, tenantId),
+        eq(replacement.mode, mode),
+        sql`${replacement.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+        sql`(${replacement.providerObjectIds} ->> ${ORDER_PAID_PERIOD_START_KEY})::timestamptz > ${recordedStart}`,
+      ))),
+    )).orderBy(desc(orders.createdAt), desc(orders.id)).limit(1);
     return row?.id ?? null;
   },
   findPeriodEndHeldBackBy: async (tenantId, orderId) => {

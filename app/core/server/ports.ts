@@ -521,6 +521,7 @@ export interface CourseWriteRepositories {
   courses: CourseWriteCourses;
   modules: CourseWriteModules;
   lessons: CourseWriteLessons;
+  products: Pick<ProductRepository, 'bumpContentVersion'>;
 }
 
 interface CourseWriteLocks {
@@ -535,6 +536,11 @@ export interface CourseWriteTransaction {
     targets: { courseId?: string; moduleId?: string; lessonId?: string },
     operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
   ): Promise<Result<T, AppError>>;
+  runUnlessBusy<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string; lessonId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError> | 'busy'>;
 }
 
 export interface CourseModuleRepository {

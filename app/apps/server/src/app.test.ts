@@ -27,7 +27,7 @@ import { createFreeCheckoutFulfilmentFake } from '#core/server/testing/free-chec
 import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
-import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '#core/server/testing/course-write-fake.js';
 import { createPickupPointDirectoryFake, TEST_PICKUP_POINTS } from '#core/server/testing/pickup-point-fake.js';
 import {
   changeProposalOwnerViewFakes,
@@ -192,6 +192,7 @@ import {
   InMemoryCampaignRepository,
   InMemoryCampaignSendRepository,
   InMemoryConsentConfirmationTokenRepository,
+  changeConsentDefinition,
   InMemoryConsentDefinitionRepository,
   InMemoryEmailLayoutRepository,
   InMemoryEmailEventRepository,
@@ -1033,7 +1034,11 @@ const deps = (input: {
     },
     lessonEditions: { list: async () => [], find: async () => null, mark: async () => 'conflict', unmark: async () => false },
     lessonEditionTransaction: { run: async () => { throw new Error('Unexpected lesson edition transaction'); } },
-    courseWrites: { run: (tenantId, targets, operation) => courseWriteFakeWithoutLocksOrRollback(appDeps).run(tenantId, targets, operation) },
+    courseWrites: serialCourseWriteFakeWithoutRollback({
+      get courses() { return appDeps.courses; },
+      get modules() { return appDeps.modules; },
+      get lessons() { return appDeps.lessons; },
+    }),
     entityVersions: {
       list: async () => [],
       findById: async () => null,
@@ -3146,9 +3151,7 @@ describe('marketing HTTP surfaces', () => {
 
   it('lets a suppressed address withdraw the linked consent after its definition was archived', async () => {
     const marketing = await memberSurfaceMarketing();
-    const definition = await marketing.definitions.findById('t-acme', 'definition-news');
-    if (definition === null) throw new Error('Missing consent definition');
-    await marketing.definitions.update('t-acme', { ...definition, status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
+    await changeConsentDefinition(marketing.definitions, 't-acme', 'definition-news', { status: 'archived', updatedAt: '1998-07-02T00:00:00.000Z' });
     await suppress(marketing, 'manual');
     const app = marketingApp(marketing);
     const html = await preferencePage(app);
@@ -8010,6 +8013,16 @@ describe('social preview route', () => {
   });
 });
 
+const robotsAllows = (robots: string, path: string): boolean => {
+  const matching = [...robots.matchAll(/^(Allow|Disallow): (\S+)$/gmu)]
+    .map(([, verb, pattern = '']) => ({ allowed: verb === 'Allow', pattern }))
+    .filter(({ pattern }) => new RegExp(`^${pattern.replaceAll('.', '\\.').replaceAll('*', '.*')}`, 'u').test(path))
+    .sort((left, right) => right.pattern.length - left.pattern.length || Number(right.allowed) - Number(left.allowed));
+  return matching[0]?.allowed ?? true;
+};
+
+const previewImageOf = (html: string): URL => new URL(/<meta property="og:image" content="([^"]*)">/u.exec(html)?.[1] ?? '');
+
 describe('tenant crawler files', () => {
   const publicCourse: Course = {
     id: 'course-public',
@@ -8069,11 +8082,40 @@ describe('tenant crawler files', () => {
       'Disallow: /notifications',
       'Disallow: /messages',
       'Disallow: /panel',
+      'Allow: /api/public/assets/',
+      'Disallow: /api/public/assets/avatar/',
       'Disallow: /api',
       'Disallow: /login',
       'Sitemap: https://courses.example.org/sitemap.xml',
       '',
     ].join('\n'));
+  });
+
+  it.each([
+    ['share image', { ogImageUrl: '/api/public/assets/share-image/00000000-0000-4000-8000-000000000001.png' }],
+    ['logo', { logoUrl: '/api/public/assets/logo/00000000-0000-4000-8000-000000000002.png' }],
+    ['logo for dark backgrounds', { logoDarkUrl: '/api/public/assets/logo-dark/00000000-0000-4000-8000-000000000003.png' }],
+  ])('lets crawlers fetch the uploaded %s a link preview names', async (_name, branding) => {
+    const base = deps();
+    const app = buildApp({
+      ...base,
+      tenants: { ...base.tenants, findSettings: async () => ({ ...completeSettings, logoUrl: null, logoDarkUrl: null, ogImageUrl: null, ...branding }) },
+    });
+    const headers = { host: 'acme.localhost:48730', 'user-agent': 'Twitterbot/1.0' };
+    const image = previewImageOf(await (await app.request('/', { headers })).text());
+    const robots = await (await app.request('/robots.txt', { headers })).text();
+
+    expect(image.pathname).toBe(Object.values(branding)[0]);
+    expect(robotsAllows(robots, image.pathname)).toBe(true);
+  });
+
+  it('keeps every other API address and member avatars closed to crawlers', async () => {
+    const robots = await (await crawlerApp().request('/robots.txt', { headers: { host: 'acme.localhost:48730' } })).text();
+    const closed = Object.values(API_PATHS).filter((path) => path !== API_PATHS.publicImageAsset);
+
+    expect(closed.filter((path) => robotsAllows(robots, path))).toEqual([]);
+    expect(robotsAllows(robots, '/api/public/assets')).toBe(false);
+    expect(robotsAllows(robots, '/api/public/assets/avatar/00000000-0000-4000-8000-000000000004.webp')).toBe(false);
   });
 
   it('lists public home, course and navigation spaces at the canonical origin', async () => {
@@ -8457,6 +8499,25 @@ describe('tenant redirects', () => {
 
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe(`${lessonPagePath}?utm_source=newsletter`);
+  });
+
+  it.each([
+    ['/plain/a%20b', '/plain/a%20b', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a"b<c>\\d^e`f[1]{x}|y', '/a"b<c>\\d^e`f[1]{x}|y', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a\u0001b', '/a%01b', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/a\u007fb', '/a%7Fb', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/caf\u00e9', '/caf%C3%A9', '?q=%C5%BC&x[]=1&p=100%25'],
+    ['/\u017c[1]', '/%C5%BC%5B1%5D', '?q=%C5%BC&x%5B%5D=1&p=100%25'],
+    ['/a%20\u017c', '/a%20%C5%BC', '?q=%C5%BC&x%5B%5D=1&p=100%25'],
+  ])('answers the stored target %j with a sendable address and the visitor query', async (targetPath, path, query) => {
+    const app = redirectApp(acme, { targetKind: 'path', targetPath });
+    const headers = { host: 'acme.localhost:48730' };
+
+    const plain = await app.request('/link/guide', { headers });
+    expect(plain.status).toBe(302);
+    expect(plain.headers.get('location')).toBe(path);
+    const withQuery = await app.request('/link/guide?q=%C5%BC&x[]=1&p=100%25', { headers });
+    expect(withQuery.headers.get('location')).toBe(`${path}${query}`);
   });
 
   it('increments once and places the lesson anchor after the preserved query string', async () => {
@@ -10007,6 +10068,37 @@ describe('anonymous public surface routes', () => {
       expect(refused.status).toBe(404);
       expect(refused.headers.has('etag')).toBe(false);
     }
+  });
+
+  it.each([
+    ['a letter outside Latin-1', 'course-\u017c', 'course-%C5%BC'],
+    ['an emoji', 'course-\u{1f680}', 'course-%F0%9F%9A%80'],
+    ['a line break', 'course\r\nx-injected: 1', 'course%0D%0Ax-injected%3A%201'],
+    ['a control character', 'course\u0001', 'course%01'],
+    ['a delete character', 'course\u007f', 'course%7F'],
+    ['a letter inside Latin-1', 'course-\u00e9', 'course-\u00e9'],
+    ['a tab', 'course\tone', 'course\tone'],
+    ['a quote', 'course"', 'course"'],
+    ['a percent sign', 'course%25 one', 'course%25 one'],
+  ])('answers 200 and 304 for a stored course id with %s', async (_case, courseId, tagText) => {
+    const path = API_PATHS.publicCourseStructure.replace(':courseId', encodeURIComponent(courseId));
+    const app = publicApp({ courses: [{ ...publicCourse, id: courseId }] });
+
+    const first = await anonymousRequest(app, path);
+    const etag = first.headers.get('etag') ?? '';
+
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ ok: true, data: { structure: { courseId } } });
+    expect(etag).toBe(`W/"pubcourse-${acme.id}-${tagText}-${acme.contentVersion}"`);
+    expect(etag).toMatch(/^[\t\x20-\x7e\x80-\xff]*$/u);
+    expect(first.headers.has('x-injected')).toBe(false);
+
+    const unchanged = await anonymousRequest(app, path, { 'if-none-match': etag });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get('etag')).toBe(etag);
+
+    const olderVersion = `W/"pubcourse-${acme.id}-${tagText}-${acme.contentVersion - 1}"`;
+    expect((await anonymousRequest(app, path, { 'if-none-match': olderVersion })).status).toBe(200);
   });
 
   it('serves a viewerless feed and thread for a publicly readable space', async () => {
@@ -12677,7 +12769,7 @@ describe('content history HTTP surface', () => {
     const app = scopedApp('owner', {
       overrides: {
         courses,
-        courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
+        courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
         entityVersions: {
           list: async () => [
             {
@@ -14811,7 +14903,7 @@ describe('catalog cleanup authorization', () => {
     const courses: AppDeps['courses'] = { ...base.courses, findById: async () => action === 'archive' ? course : { ...course, archivedAt: '2026-10-02T00:00:00.000Z' }, setArchived };
     const overrides: Partial<AppDeps> = {
       courses,
-      courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses, modules: base.modules, lessons: base.lessons }),
+      courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
       products: { ...base.products, listByTenant: async () => [] },
     };
     const path = action === 'archive' ? API_PATHS.coursesArchive : API_PATHS.coursesRestore;
@@ -17776,6 +17868,27 @@ describe('surface document guard', () => {
         }
       },
     );
+
+    it.each([
+      ['its own domain', assigned, hosts.shop, '/'],
+      ['the main domain', withoutStorefrontHost, hosts.main, '/shop'],
+    ] as const)('lets crawlers fetch the preview image of storefront pages when the Storefront has %s', async (_name, assignments, host, cataloguePath) => {
+      const cover = '/api/public/assets/product-cover/00000000-0000-4000-8000-000000000001.png';
+      const { app } = storefrontApp(storefrontModes[2][1], {
+        ...salesLinkInput,
+        assignments: [...assignments],
+        settings: { ...salesLinkInput.settings, logoUrl: '/api/public/assets/logo/00000000-0000-4000-8000-000000000002.png' },
+        products: [...salesLinkInput.products, offered('covered', { coverUrl: cover })],
+        salesLinks: [{ ...bundleLink, coverUrl: cover }],
+      });
+      const robots = (await crawlerFile(app, host, '/robots.txt')).body;
+      const imageAt = async (path: string) => previewImageOf(await (await get(app, host, path)).text()).pathname;
+      const images = await Promise.all([cataloguePath, '/cart', '/p/covered'].map(imageAt));
+
+      expect(images).toEqual(['/shop/images/logo', '/shop/images/logo', '/shop/images/products/covered/0']);
+      for (const image of [...images, cover]) expect(robotsAllows(robots, image), image).toBe(true);
+      if (host === hosts.shop) expect(await imageAt('/offer/bundle')).toBe(cover);
+    });
 
     it('lists the storefront at /shop in the sitemap of a host shared with the member area', async () => {
       const { app } = storefrontApp(storefrontModes[2][1], { ...salesLinkInput, assignments: withoutStorefrontHost });

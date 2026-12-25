@@ -59,8 +59,9 @@ const startSite = async (routes: Record<string, Handler>, fallback: Handler = st
     const path = request.url ?? '';
     requested.push(path);
     agents.add(request.headers['user-agent']);
-    const handler = new Map(Object.entries(routes)).get(path) ?? fallback;
-    handler(response, request);
+    const handler = new Map(Object.entries(routes)).get(path);
+    if (typeof handler === 'function') handler(response, request);
+    else fallback(response, request);
   });
   return { origin, requested, agents };
 };

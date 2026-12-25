@@ -227,9 +227,30 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
   ready: async (page) => { await page.frameLocator('iframe').getByTestId(testId).waitFor({ timeout: 20000 }); },
   settled: async (page) => { await page.frameLocator('iframe').locator('body').evaluate(async () => {
     await document.fonts.ready;
+    // Once Chrome has painted a lossy WebP before its response ended, it keeps decoding that picture to slightly different colours; a data URL is complete before its first paint.
     await Promise.all([...document.images].map(async (image) => {
+      const candidateLists = [image, ...(image.closest('picture')?.querySelectorAll('source') ?? [])].filter((element) => element.srcset !== '');
+      if (candidateLists.length > 0) {
+        image.loading = 'eager';
+        // Chrome leaves currentSrc empty until the file it chose has loaded.
+        await image.decode();
+      }
+      const address = candidateLists.length > 0 ? image.currentSrc : image.src;
+      const naturalSize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      const response = await fetch(address);
+      const bytes = new Uint8Array(await response.arrayBuffer());
       image.loading = 'eager';
+      const copy = `data:${response.headers.get('content-type') ?? ''};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))}`;
+      for (const element of candidateLists) {
+        const chosen = [...element.srcset.matchAll(/([^\s,](?:\S*[^\s,])?)(\s+[^,]*)?/gu)].find(([, candidate = '']) => new URL(candidate, image.baseURI).href === address);
+        // Chrome prefers a denser candidate that is already loaded or is a data URL to the density it needs, so the lists keep no other candidate.
+        element.srcset = chosen === undefined ? '' : `${copy.replace(/\s/gu, '')}${chosen[2] ?? ''}`;
+      }
+      if (image.src === address) image.src = copy;
       await image.decode();
+      if (!image.currentSrc.startsWith('data:')) throw new Error(`The capture still shows ${image.currentSrc} instead of its whole copy`);
+      const copySize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      if (candidateLists.length > 0 && copySize !== naturalSize) throw new Error(`The whole copy of ${address} changed the picture from ${naturalSize} to ${copySize}`);
     }));
   }); },
 });

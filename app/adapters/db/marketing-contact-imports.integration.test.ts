@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, MARKETING_IMPORT_ATTESTATION_VERSION, marketingImportCountsSchema, memberTombstone, type MarketingImportRowReceipt } from '#core/domain/index.js';
 import { mapMarketingImportCsv, parseMarketingImportCsv } from '#core/domain/marketing-import-csv.js';
 import { appendMarketingContactImportRows, commitMarketingContactImport, createMarketingContactImport, processMarketingContactImport, processMarketingContactImportPreview, getMarketingContactImport, getMarketingContactImportRows, retryMarketingContactImport, uploadMarketingContactImport, previewMarketingContactImport, validateMarketingContactImport, upsertMarketingContact } from '#core/server/index.js';
+import { changeConsentDefinition } from '#core/server/testing/marketing-fakes.js';
 
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
@@ -186,9 +187,9 @@ describe('durable contact imports', () => {
     directoryValue(await processMarketingContactImportPreview(directoryWorkerCtx(), { importId: started.import.id, workerId: 'preview-worker', maxRows: 600 }, fixture.deps));
     const definition = await fixture.deps.definitions.findById('directory-a', 'newsletter');
     if (definition === null) throw new Error('Expected definition');
-    await fixture.deps.definitions.update('directory-a', { ...definition, status: 'archived' });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { status: 'archived' });
     expect(await processMarketingContactImportPreview(directoryWorkerCtx(), { importId: started.import.id, workerId: 'preview-worker', maxRows: 600 }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
-    await fixture.deps.definitions.update('directory-a', definition);
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', definition);
     expect(await fixture.deps.imports.findById('directory-a', started.import.id)).toMatchObject({ status: 'draft', lockedBy: null, lastError: 'Select an active optional marketing consent definition' });
     expect(await fixture.deps.imports.runnable('directory-a', '2026-09-08T10:05:00.000Z')).not.toContain(started.import.id);
   });
@@ -340,11 +341,11 @@ describe('durable contact imports', () => {
     expect(await commitMarketingContactImport(directoryCtx(), attest(valid.batch.id, 'stale'), { ...fixture.deps, actor: { kind: 'user', userId: 'owner' } })).toMatchObject({ ok: false, error: { code: 'conflict' } });
     const definition = await fixture.deps.definitions.findById('directory-a', 'newsletter');
     if (definition === null) throw new Error('Expected definition');
-    await fixture.deps.definitions.update('directory-a', { ...definition, updatedAt: '2026-09-08T10:00:01.000Z' });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { updatedAt: '2026-09-08T10:00:01.000Z' });
     expect(await commitMarketingContactImport(directoryCtx(), attest(valid.batch.id, valid.preview.validationHash), { ...fixture.deps, actor: { kind: 'user', userId: 'owner' } })).toMatchObject({ ok: false, error: { code: 'conflict' } });
-    await fixture.deps.definitions.update('directory-a', { ...definition, doubleOptIn: true });
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', { ...definition, doubleOptIn: true });
     expect(await createMarketingContactImport(directoryCtx(), { ...valid.metadata, idempotencyKey: 'doi' }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'validation' } });
-    await fixture.deps.definitions.update('directory-a', definition);
+    await changeConsentDefinition(fixture.deps.definitions, 'directory-a', 'newsletter', definition);
   });
   it('preserves every suppression signal for repeated addresses within a batch', async () => {
     const staged = await stage('suppression-signals', [

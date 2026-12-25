@@ -33,14 +33,16 @@ transaction's level.
   bounded failure/backoff write. Failure of that write propagates to the
   tenant dispatch boundary, without stalling other tenants or email dispatch.
 
-- Content history: `ProductRepository.updateAccessItems`,
+- Content history: `ProductMetadataRepository.update`,
+  `ProductRepository.updateAccessItems`,
   `CourseRepository.update`, `CourseArchiveRepository.setArchived`,
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
   course editor save, a course history restore, a module attach or detach, a
-  module edit, and a course archive or restore with the previous version each
-  write records in one transaction. For a history restore that is the course
+  module edit, the removal of a deleted lesson from a module, and a course
+  archive or restore with the previous version each write records in one
+  transaction. For a history restore that is the course
   write only: the version lookup before it and the audit event after it run
   outside the transaction. Attach and detach commit or roll back the changes
   they need to the module's course list and the course's module order as a
@@ -331,7 +333,7 @@ transaction's level.
   completion is conditional, as described in the next entry.
 - Campaign runs and leases: `campaigns.run_number`, where null counts as zero,
   grows by one when an existing campaign that is not running becomes `running`:
-  in `CampaignRepository.update`, and in
+  in `CampaignRepository.transition`, and in
   `MarketingOutboxRepository.retryUncertain` when it reopens a finished
   campaign. A campaign created as running keeps null. A dispatch reads the
   number before it calls the provider, and `CampaignRepository.pauseRunning`
@@ -344,12 +346,50 @@ transaction's level.
   which end a tick, write only the status, the end time and the lease, and only
   while the campaign is running and leased to that worker. After every tick,
   `CampaignRepository.releaseStoppedLease` clears the lease the worker still
-  holds on a campaign that is no longer running. These methods state
-  `READ COMMITTED`; inside a delivery transaction the pause keeps the level of
-  that transaction, which is the same. A tick that stops early while the
-  campaign keeps running, for example because the daily quota is used up, keeps
-  its lease until it expires. The start of a campaign and a staff cancellation,
-  pause or resume still write the whole record they read.
+  holds on a campaign that is no longer running. `pauseRunning`, `finish`,
+  `releaseLease` and `releaseStoppedLease` state `READ COMMITTED`; inside a
+  delivery transaction the pause keeps the level of that transaction, which is
+  the same. `transition` and `retryUncertain` state no isolation level and run
+  at the session default or at the level of the transaction that calls them.
+  A tick that stops early while the campaign keeps running, for example because
+  the daily quota is used up, keeps its lease until it expires.
+- Campaign start and staff changes: `CampaignRepository.transition`, which
+  starts, schedules, pauses, resumes and cancels a campaign and returns it to
+  draft, writes only the columns it changes, and only while the status, the
+  send time, the audience version and the run number are the ones that the
+  server read while handling the same request or tick. A resume whose request
+  read a pause of an earlier run therefore does not lift the automatic pause of
+  the next one. What a page showed before the request is not compared: a
+  request from a page that is out of date acts on the run that is current when
+  the server reads it. Scheduling also needs the product filter
+  and the consent definition that were read, because the recipient snapshot was
+  taken for them; other changes ignore an edit of these two.
+  `updateContent` needs a status that allows the edit, and `deleteDraft` a
+  draft. No method of `CampaignRepository` stores a whole campaign record after
+  its creation. A staff change that loses such a race answers `conflict`, except
+  for the contact campaign schedule described below, and a tick that loses the
+  start sends nothing. These three methods state no isolation level: with
+  `REPEATABLE READ` as the session default, one that waited for another change
+  of the campaign fails with a serialization error instead and writes nothing.
+  Scheduling a contact campaign locks the campaign row and reads the campaign
+  again in its own `REPEATABLE READ` transaction, then takes the recipient
+  snapshot and calls `transition`. An edit committed before the lock is
+  therefore scheduled with its new audience and consent definition, a
+  cancellation committed before it answers `validation`, and a deletion
+  `not_found`. A change still uncommitted when the schedule waits for the lock
+  gives that serialization error once it commits, answered with `conflict`. A
+  refused `transition` also answers `conflict` and rolls back the snapshot with
+  its recipient copies.
+  Two limits remain. A scheduled campaign that does not use a contact audience
+  can still be edited, and `updateContent` then stores a new product filter or
+  consent definition without taking a new snapshot: the tick reads recipients
+  with the new values, but only up to the last member of the old snapshot, and
+  a campaign whose old snapshot was empty finishes without sending.
+  `CampaignRepository.acquireLease` checks only that no lease is in force, not
+  the status, so a campaign cancelled or paused just after the tick read it as
+  running can be leased for a moment; `advanceCursor` then refuses the first
+  recipient, whose delivery transaction rolls back, and the lease is cleared at
+  the end of the tick.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes
@@ -368,6 +408,28 @@ transaction's level.
   still be cancelled is cancelled in the same transaction instead and is not
   claimed again. Two claims of one row therefore never share an attempt count,
   even when processes run with different limits.
+- Hosted document drafts: `TenantDocumentRepository.saveDraft` and
+  `TenantDocumentRepository.publishDraft` lock the document row before they
+  read or change its versions, so a save and a publication of one document
+  take turns. A save writes only the title and the update time of the
+  document, never its status. Under the lock it replaces the content of the
+  unpublished version or, when the latest version is published, adds the next
+  number. A save that waited for a publication therefore becomes the next
+  draft and leaves the published version as it is.
+- Consent definition updates: `ConsentDefinitionRepository.update` locks the
+  definition row before it reads the wording versions, so updates of one
+  definition take turns. Under the lock it compares the submitted wording and
+  the document version it refers to with the latest wording version and, when
+  either differs, adds the next number in the same transaction as the
+  definition change. An update that waited for another one therefore compares
+  with the wording that one stored. The submitted definition fields replace
+  the stored ones, so the later update decides them. The method states no
+  isolation level: with `REPEATABLE READ` as the session default, an update
+  that waited for another update of the definition fails with a serialization
+  error once that one commits, and writes nothing. The published version of
+  a hosted document is read under the definition lock but without a lock on
+  the document: a publication that commits after that read is picked up by
+  the next update of the definition.
 - Operator retry of uncertain campaign messages:
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
@@ -515,14 +577,40 @@ claim. They return `false` and change nothing after the claim has ended: when
 its first `reschedule` or `complete` succeeded, when a later `claimDue`
 returned the row to the queue because `locked_at` was more than 15 minutes old,
 or when the row was deleted. The dispatcher does not count a refused job as
-processed, does not return its error and goes on to the next due job.
+processed, does not return its error and goes on to the next due job. When the
+refused job ended with an error, the dispatcher logs one warning with the job
+id, tenant id, claim number and error message, without invoice content.
 
-The condition protects the job row only. A worker whose claim has ended can
-still start further KSeF calls for the invoice, including a submission, until
-the `reschedule` or `complete` that ends its work on the job is refused. Its
-invoice checkpoints are guarded by the invoice's own KSeF `version`, but after a
-refused checkpoint `runKsefSubmission` continues from the stored invoice without
-being told of the refusal, so two workers can still submit the same invoice.
+The condition protects the job row only. The invoice is guarded separately:
+`KsefSubmissionRepository.checkpointKsef` updates it only while the stored KSeF
+`version` is the one the checkpoint was built on, and otherwise returns `null`
+and changes nothing. `runKsefSubmission` then stops without another KSeF call
+and returns an error that marks the refused checkpoint. The dispatcher treats it
+like a refused job: not counted, not returned, one warning, next due job. If the
+worker still holds its claim, the job is also rescheduled with the longest retry
+delay and stores that error.
+
+Each submission call follows an accepted checkpoint that moves the invoice to
+`submitting`, and only one worker can have a given version accepted, so two
+workers never submit on the strength of the same checkpoint. Neither condition
+stops a call that is already due: a worker whose claim has ended can still make
+the KSeF calls that come before its next checkpoint. If it stalls between its
+accepted `submitting` checkpoint and the submission call, later claims look for
+the invoice in the KSeF session and can close that session, queue the invoice
+again and submit it in a new session; the stalled worker's submission call can
+still go out after that.
+
+Each claim checks the session at most once, and `correlationChecks` counts the
+checks; a session listing that fails is not counted. A check without a match
+adds one, and if the count is then three or more, it closes the session and
+queues the invoice again. If closing fails, the next check without a match tries
+again. For an invoice that no check has found yet, the third check without a
+match is therefore the first that can queue it again. A check that finds the
+invoice adds one too, unless its status is retryable. The count is kept when
+`poll` returns the invoice to `submitting` on a retryable status and when a
+check without a match queues it again, so after such a requeue a single check
+without a match is enough. Only a check that finds the invoice with a retryable
+status and queues it again sets the count back to zero.
 
 ### Lock takers without their own isolation level
 
@@ -535,6 +623,11 @@ rank the entries:
 - the invoicing source read under the invoice order lock, and the invoicing
   source and series read of the KSeF number allocation;
 - opening an impersonation session;
+- the versions of a hosted document, read under its row lock when a draft is
+  saved or published;
+- the wording versions of a consent definition and the versions of the hosted
+  document it refers to, read under the definition row lock when the
+  definition is updated;
 - the change-proposal image and upload caps;
 - the creation date of a subscription order and the marketing contact event
   sequence, both in the caller's transaction;
@@ -591,15 +684,34 @@ details form of the Studio course editor sends only the fields whose value
 differs from the one the form was loaded with or the value a successful save
 last sent for that field), attach and
 detach the course's module order and the module's course list, and a module
-edit the title, prefix and chapters it was sent. Attach and detach commit or
-roll back the list changes they need as a unit. A write that waited for a lock
-therefore keeps a change another writer committed meanwhile to a column it
-does not write. Two requests that both send a value for the same field end
+edit the title, prefix and chapters it was sent. Lesson deletion lists the
+modules after it deletes the lesson and runs one such transaction for each
+listed module that names it: it locks that module row and, when the locked
+chapters still name the lesson, writes them without it. Attach and detach
+commit or roll back the list changes they need as a unit. A write that waited
+for a lock therefore keeps a change another writer committed meanwhile to a
+column it does not write. Two requests that both send a value for the same field end
 with the later one, so a form opened before another person saved that field
 overwrites it when it sends that field. Archive and restore decide whether anything
 changes, and build the previous version, from the locked row, and a history
 restore of a course keeps the stored module order only for modules attached
 when it holds the lock. The content version bump runs after the commit.
+
+Product edits (`ProductMetadataRepository.update` and
+`ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
+`FOR NO KEY UPDATE` and build any previous version they record from it. A
+details edit takes the fields it was not sent from that row, except that it
+clears the VAT exemption basis when the rate is not exempt, and checks the VAT,
+delivery, sales channel and personalization rules against that row; the
+workspace's default VAT exemption basis comes from the settings read before the
+lock. Lesson deletion removes the lesson from the access list stored in that row
+and locks no course; a product that stays busy keeps the lesson in its list. An
+access list save compares the submitted list with the one it read before the
+lock. When they differ, it locks the courses the submitted list names, ordered
+by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
+such saves that both commit, the list of the one that locked the product last
+stays. An equal list is not written, so a different list saved after that read
+stays.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

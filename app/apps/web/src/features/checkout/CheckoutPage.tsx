@@ -60,6 +60,7 @@ import {
 import { createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { usePageRestored } from './use-page-restored.js';
 import { useCheckoutTestToken } from './use-checkout-test-token.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
@@ -346,6 +347,9 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       setTermsOnPageFallback(true);
       setTermsFallbackLed(true);
     },
+  });
+  usePageRestored(() => {
+    if (checkoutSession.data?.url !== undefined) inlineSessionRequestKey.current = null;
   });
   const selectedCurrency = selectedPrice?.currency ?? requestedCurrency ?? product?.currency ?? '';
   const checkoutCurrency = requestedCurrency;

@@ -66,6 +66,7 @@ import { ProductSafetyInfo } from './ProductSafetyInfo.js';
 import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { usePageRestored } from './use-page-restored.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type Translations = ReturnType<typeof useTranslations>;
@@ -372,6 +373,9 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
         if (lines.some((line) => !initialLines.some((entry) => entry.productId === line.productId))) void catalogue.refetch();
       }
     },
+  });
+  usePageRestored(() => {
+    if (checkoutSession.data?.url !== undefined) inlineSessionRequestKey.current = null;
   });
   const [autoValidatedFor, setAutoValidatedFor] = useState<string | null>(null);
   const [autoCouponCode, setAutoCouponCode] = useState(initialCouponCode);

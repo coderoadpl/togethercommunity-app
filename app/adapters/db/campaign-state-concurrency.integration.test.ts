@@ -188,7 +188,7 @@ const recordingScheduler = () => {
 };
 
 describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of the same campaign with %s as the session default', (isolation) => {
-  const { expectAfterWaiting } = useFixture(isolation);
+  useFixture(isolation);
   const due = { status: 'scheduled' as const, sendAt: DELIVERY_NOW, snapshotMaxMemberId: 'member-2', toSend: 2 };
   const running = { ...due, status: 'running' as const, startedAt: DELIVERY_NOW };
 
@@ -201,7 +201,7 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
     expect(await storedCampaign()).toMatchObject({ status: 'cancelled', startedAt: null, sent: 0 });
     expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
-    expectAfterWaiting(outcome, { ok: true, value: { leased: false, sent: 0 } });
+    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
   });
 
   it('does not start a campaign moved to a later time after the tick read it as due', async () => {
@@ -215,7 +215,7 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
     expect(await storedCampaign()).toMatchObject({ status: 'scheduled', sendAt: TOMORROW, sent: 0 });
     expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
-    expectAfterWaiting(outcome, { ok: true, value: { leased: false, sent: 0 } });
+    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
   });
 
   it('keeps the lease of another worker that started the campaign after the tick read it as due', async () => {
@@ -233,7 +233,7 @@ describe.each(SESSION_DEFAULTS)('a delivery tick overlapping a staff change of t
     expect(await storedCampaign()).toMatchObject({ status: 'running', lockedBy: 'other-worker', lockedUntil, sent: 0 });
     expect(fixture.sent).toEqual([]);
     expect(waited).toBe(true);
-    expectAfterWaiting(outcome, { ok: true, value: { leased: false, sent: 0 } });
+    expect(outcome).toMatchObject({ ok: true, value: { leased: false, sent: 0 } });
   });
 
   it.each([
@@ -308,7 +308,6 @@ describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed ch
 
   it.each<[string, string, StaffChange, StaffChange, Partial<typeof campaigns.$inferInsert>, Partial<Campaign>]>([
     ['pause', 'cancellation', pause, cancel, running, { status: 'cancelled', pausedReason: null }],
-    ['resumption', 'cancellation', resume, cancel, paused, { status: 'cancelled', pausedReason: 'Paused by staff' }],
     ['cancellation', 'schedule', cancel, schedule, draft, { status: 'scheduled', sendAt: TOMORROW }],
     ['schedule', 'cancellation', schedule, cancel, draft, { status: 'cancelled', sendAt: null }],
     ['schedule', 'audience change', schedule, changeAudience, draft, { status: 'draft', sendAt: null, audienceVersion: 2, audience: EMPTY_AUDIENCE }],
@@ -317,7 +316,6 @@ describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed ch
     ['edit of a scheduled campaign', 'cancellation', edit, cancel, scheduled, { status: 'cancelled', subject: 'News' }],
     ['audience change', 'cancellation', changeAudience, cancel, draft, { status: 'cancelled', audienceVersion: 1 }],
     ['audience change', 'schedule', changeAudience, schedule, draft, { status: 'scheduled', sendAt: TOMORROW, audienceVersion: 1 }],
-    ['resumption', 'automatic pause of the next run', resume, inOrder(resume, pauseAutomatically), paused, { status: 'paused', pausedReason: 'Reputation' }],
     ['pause', 'start of the next run', pause, inOrder(pause, resume), running, { status: 'running', pausedReason: null }],
     ['cancellation', 'start of the next run', cancel, inOrder(pause, resume), running, { status: 'running' }],
     ['cancellation', 'automatic pause of the next run', cancel, inOrder(resume, pauseAutomatically), paused, { status: 'paused', pausedReason: 'Reputation' }],
@@ -332,6 +330,19 @@ describe.each(SESSION_DEFAULTS)('a staff change overlapping another committed ch
     expect(await storedCampaign()).toMatchObject(after);
     expect(waited).toBe(true);
     expectAfterWaiting(outcome, { ok: false, error: { code: 'conflict' } });
+  });
+
+  it.each<[string, StaffChange, Partial<Campaign>]>([
+    ['cancellation', cancel, { status: 'cancelled', pausedReason: 'Paused by staff' }],
+    ['automatic pause of the next run', inOrder(resume, pauseAutomatically), { status: 'paused', pausedReason: 'Reputation' }],
+  ])('refuses the resumption that lost to the %s', async (_change, change, after) => {
+    await seedCampaign(paused);
+
+    const { waited, outcome } = await staffOverlap(resume, change);
+
+    expect(await storedCampaign()).toMatchObject(after);
+    expect(waited).toBe(true);
+    expect(outcome).toMatchObject({ ok: false, error: { code: 'conflict' } });
   });
 
   it('refuses the schedule of a contact audience that lost to the cancellation', async () => {

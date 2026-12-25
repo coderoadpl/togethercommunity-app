@@ -208,12 +208,11 @@ transaction's level.
   link only while the slot still holds the connection and the link, or the
   absence of a link, that the caller read before. Of two overlapping rotations
   that read the same link, at most one is stored. The other changes no row,
-  writes no organization audit event and, at `READ COMMITTED`, is answered with
-  a conflict. `rotateOrganizationWebhook` does not set that level itself: with
-  `REPEATABLE READ` as the session default, a rotation that starts to save
-  before the other one is committed fails with a serialization error instead and
-  writes nothing. The read and the write are separate transactions, so a
-  rotation that reads the link after another one has committed replaces it.
+  writes no organization audit event and is answered with a conflict: both
+  methods set `READ COMMITTED` themselves, so this also holds when the session
+  default is `REPEATABLE READ`. The read and the write are separate
+  transactions, so a rotation that reads the link after another one has
+  committed replaces it.
 - Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
   `FurgonetkaSettingsStore.changeMap` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the
@@ -370,10 +369,11 @@ transaction's level.
   while the campaign is running and leased to that worker. After every tick,
   `CampaignRepository.releaseStoppedLease` clears the lease the worker still
   holds on a campaign that is no longer running. `pauseRunning`, `finish`,
-  `releaseLease` and `releaseStoppedLease` state `READ COMMITTED`; inside a
-  delivery transaction the pause keeps the level of that transaction, which is
-  the same. `transition` and `retryUncertain` state no isolation level and run
-  at the session default or at the level of the transaction that calls them.
+  `releaseLease`, `releaseStoppedLease` and `retryUncertain` state
+  `READ COMMITTED`, and so does `transition` when it starts or resumes a
+  campaign; inside another transaction each keeps the level of that transaction. For the pause inside a delivery transaction that level is the
+  same; `transition` called by the contact campaign schedule runs at
+  `REPEATABLE READ`.
   A tick that stops early while the campaign keeps running, for example because
   the daily quota is used up, keeps its lease until it expires.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
@@ -391,16 +391,18 @@ transaction's level.
   draft. No method of `CampaignRepository` stores a whole campaign record after
   its creation. A staff change that loses such a race answers `conflict`, except
   for the contact campaign schedule described below, and a tick that loses the
-  start sends nothing. These three methods state no isolation level: with
-  `REPEATABLE READ` as the session default, one that waited for another change
-  of the campaign fails with a serialization error instead and writes nothing.
+  start sends nothing. A `transition` to `running` locks the workspace row first
+  and states `READ COMMITTED`. Every other `transition`, `updateContent` and
+  `deleteDraft` are single statements at the session default: with
+  `REPEATABLE READ` there, one that waited for another change of the campaign
+  fails with a serialization error instead and writes nothing.
   Scheduling a contact campaign locks the campaign row and reads the campaign
   again in its own `REPEATABLE READ` transaction, then takes the recipient
   snapshot and calls `transition`. An edit committed before the lock is
   therefore scheduled with its new audience and consent definition, a
   cancellation committed before it answers `validation`, and a deletion
   `not_found`. A change still uncommitted when the schedule waits for the lock
-  gives that serialization error once it commits, answered with `conflict`. A
+  gives a serialization error once it commits, answered with `conflict`. A
   refused `transition` also answers `conflict` and rolls back the snapshot with
   its recipient copies.
   Two limits remain. A scheduled campaign that does not use a contact audience
@@ -446,10 +448,9 @@ transaction's level.
   either differs, adds the next number in the same transaction as the
   definition change. An update that waited for another one therefore compares
   with the wording that one stored. The submitted definition fields replace
-  the stored ones, so the later update decides them. The method states no
-  isolation level: with `REPEATABLE READ` as the session default, an update
-  that waited for another update of the definition fails with a serialization
-  error once that one commits, and writes nothing. The published version of
+  the stored ones, so the later update decides them. The method states
+  `READ COMMITTED`, so what it reads under the lock includes what the update it
+  waited for has committed. The published version of
   a hosted document is read under the definition lock but without a lock on
   the document: a publication that commits after that read is picked up by
   the next update of the definition.
@@ -457,10 +458,9 @@ transaction's level.
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
   confirmation, so it runs before or after an e-mail source switch, never
-  beside it. It sets no isolation level and relies on the default
-  `READ COMMITTED`, where the re-read sees what a switch it waited for has
-  committed. At `REPEATABLE READ` the re-read would keep the snapshot from before
-  the wait and could still see the old confirmation.
+  beside it. It states `READ COMMITTED`, where the re-read sees what a switch it
+  waited for has committed. At `REPEATABLE READ` the re-read would keep the
+  snapshot from before the wait and could still see the old confirmation.
 - Operator close of uncertain campaign messages:
   `MarketingOutboxRepository.markNotSent` takes the tenant erasure lock, at an
   explicit `READ COMMITTED`, and then, in one statement, selects and locks every
@@ -474,10 +474,10 @@ transaction's level.
   isolation level makes the statement see what was committed while the action
   waited for the erasure lock, whatever the session default is.
   The worker's lease recovery (`recoverExpired`) makes rows `uncertain` without
-  the erasure lock. It selects the expired rows with `FOR UPDATE SKIP LOCKED`,
-  so it never waits for an outbox row while it holds others, and the action can
-  wait for it but not the other way round. A locked row it skipped stays
-  `dispatching` until a later recovery.
+  the erasure lock. It states `READ COMMITTED` and selects the expired rows with
+  `FOR UPDATE SKIP LOCKED`, so it never waits for an outbox row while it holds
+  others, and the action can wait for it but not the other way round. A locked
+  row it skipped stays `dispatching` until a later recovery.
   These limits remain. A row that becomes `uncertain` after the locking
   statement has started stays open; it is counted in `remaining` when it commits
   before that final count. The comparison is by number, not by message: if one
@@ -757,77 +757,61 @@ submissions and checks that found the invoice, so the invoice can be queued agai
 after fewer than three checks without a match, and the delays can be longer. The
 next submission that a current worker starts begins at zero.
 
-### Lock takers without their own isolation level
+### Isolation level of lock takers
 
-These places take a lock, read in the same transaction, and set no isolation
-level themselves. They run at the session default or at the level of the
-transaction that calls them. The list comes from reading the code, is not
-complete, and does not rank the entries:
+A transaction that takes a lock and then reads relies on seeing what others
+committed while it waited. `READ COMMITTED` gives it that. At
+`REPEATABLE READ` its snapshot can be older than the wait: it then decides on
+old rows, or fails with a serialization error when it reaches a row that has
+changed. Lock takers therefore state `READ COMMITTED` where they open their
+transaction and do not depend on the session default.
 
-- the versions of a hosted document, read under its row lock when a draft is
-  saved or published;
-- the wording versions of a consent definition and the versions of the hosted
-  document it refers to, read under the definition row lock when the
-  definition is updated;
-- the `claimDue` methods of `RefundJobQueue`, `OrderRefundJobRepository`,
-  `FreeCheckoutFulfilmentRepository` and `KsefSubmissionJobRepository`;
-- `FreeCheckoutFulfilmentRepository.open`: it takes the tenant erasure lock and
-  then only inserts the intent;
-- `rotateOrganizationWebhook`: it decides on the organization row it locked and
-  on the condition of its one update of the connection, and reads no other row;
-- `SurveyRepository.submit`, under the member and survey row locks;
-- `ProductRepository.create` and `updateAccessItems`, and
-  `ProductMetadataRepository.update`, under course or product row locks;
-- the `addCompletedLesson`, `update` and `removeCompletedLesson` methods of
-  `MemberCourseProgressRepository`, and the `setGrantWindow` and `revokeGrant`
-  methods of `ProductGrantRepository`;
-- the `adjust`, `setThreshold`, `release`, `releaseExpired` and `lockForCommit`
-  methods of `StockRepository`;
-- `FurgonetkaShipmentRepository.discard` and the steps of that repository that
-  record an attempt or an intended charge, under the order row lock;
-- the `update`, `refreshUnclaimed` and `refreshTracked` methods of
-  `ShipxShipmentRepository`;
-- the transaction of `QuarantinedImageRepository.insert` that records the result
-  of the store, and both transactions of `finishRelease`;
-- `KeyDownloadFileRepository.discard`;
-- `PurchaseSmokeTransaction.run`, and the writes to the keys, key events and key
-  rate limits of the smoke workspace under its fixture lock, except `revoke` and
-  `purge` of `ShopManagementKeyRepository`.
-
-`ImpersonationSessionRepository.end` and `endLapsed`,
-`AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
-`update`, `createFrozenKsef` and `checkpointKsef` methods of `InvoiceRepository`
-set no level either. They take no lock before their first write.
-
-These transactions set `READ COMMITTED` themselves:
+These transactions set `READ COMMITTED` themselves. The list comes from reading
+the code and is not complete:
 
 - payments and refunds: `PaymentTransactionPort.run`,
-  `FreeCheckoutFulfilmentRepository.close`, `OrderRefundJobRepository.release`,
-  `RefundJobQueue.release`, and the `create`, `applyExternalRefundFulfilment` and
-  `shipAnyway` methods of `OrderStaffRefundRepository`;
+  `ProcessedPaymentEventRepository.finalize`, the `claim` and `retire` methods
+  of `CheckoutInlineAttemptRepository`, the `open`, `claimDue` and `close`
+  methods of `FreeCheckoutFulfilmentRepository`, the `claimDue` and `release`
+  methods of `OrderRefundJobRepository` and `RefundJobQueue`, and the `create`,
+  `applyExternalRefundFulfilment` and `shipAnyway` methods of
+  `OrderStaffRefundRepository`;
 - orders, stock and shipping: `OrderRepository.create`,
-  `OrderDeliveryRepository.correctDelivery`, `StockRepository.commit`, the
-  `acquire` methods of `FurgonetkaShipmentRepository` and
+  `OrderDeliveryRepository.correctDelivery`, `OrderFulfilmentRepository.ship`,
+  `OrderPersonalizationRepository.correctPersonalization`,
+  `OrderVerificationRepository.issueLine`, the `adjust`, `setThreshold`,
+  `reserve`, `release`, `releaseExpired`, `lockForCommit` and `commit` methods
+  of `StockRepository`, `FurgonetkaShipmentRepository` in `acquire`, `discard`
+  and the steps that record an attempt or an intended charge, the `acquire`,
+  `update`, `refreshUnclaimed` and `refreshTracked` methods of
   `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
   apply and restore runs of the order billing repair;
-- catalogue and content: `CourseArchiveRepository.setArchived`,
+- catalogue and content: `ProductRepository.create` and `updateAccessItems`,
+  `ProductMetadataRepository.update`, `CourseArchiveRepository.setArchived`,
   `CourseWriteTransaction.run`, the `markReady` and `delete` methods of
   `ProductDownloadAssetRepository`, `ProductDraftRepository.deleteDraft`,
-  `LessonEditionTransaction.run`, `ImportContentRepository.commit`,
-  `SurveyRepository.save`, and the `save` and `delete` methods of
-  `SalesLinkRepository`;
+  `LessonEditionTransaction.run`,
+  `ImportContentRepository.commit`, the product step of the legacy importer,
+  the `save` and `submit` methods of `SurveyRepository`, and the `save` and
+  `delete` methods of `SalesLinkRepository`;
+- members, access and community: the `addCompletedLesson`, `update` and
+  `removeCompletedLesson` methods of `MemberCourseProgressRepository`, the
+  `setGrantWindow` and `revokeGrant` methods of `ProductGrantRepository`,
+  `PurchaseRepository.createMemberGrant`, `DownloadCopyRepository.create`,
+  `PostRepository.purge`, `PushDeviceRepository.register` and
+  `NotificationFanoutJobRepository.claimDue`;
 - space events: `SpaceEventRepository.update`;
 - change proposals: `ChangeProposalTransaction` for approvals and dry runs, the
-  `create`, `transition`, `decide` and `recordExpiry` methods of
+  `create`, `lockPending`, `transition`, `decide` and `recordExpiry` methods of
   `ChangeProposalRepository`, the `create`, `addItem`, `decide`, `transition`,
   `recordExpiry` and `deleteEmpty` methods of `ChangeProposalGroupRepository`,
-  and the `release` and `recordUpload` methods of `QuarantinedImageRepository`
-  with the transaction of its `insert` that checks the limits;
-- shop management keys: the `revoke` and `purge` methods of
+  and the `insert`, `release`, `finishRelease` and `recordUpload` methods of
+  `QuarantinedImageRepository`;
+- shop management keys: the `create`, `revoke` and `purge` methods of
   `ShopManagementKeyRepository`, the `attach` and `remove` methods of
   `KeyDownloadAttachRepository`, and the `reserve`, `claimCompletion`,
   `finishCompletion`, `interruptAttempt`, `releaseRecord`, `finishDeletion`,
-  `sweepStaged`, `release` and `purgeSettled` methods of
+  `discard`, `sweepStaged`, `release` and `purgeSettled` methods of
   `KeyDownloadFileRepository`;
 - workspaces and organizations: `TenantRepository.createTenantWithOwnerGrant`,
   the `inviteAdmin` and `activateInvitation` methods of `TenantTeamRepository`,
@@ -837,15 +821,30 @@ These transactions set `READ COMMITTED` themselves:
 - legacy bundle import: the course, module and lesson transactions of
   `adapters/db/importer.ts`;
 - Furgonetka connections: `FurgonetkaSettingsStore.read` and `readEffective`,
-  `OrganizationFurgonetkaSettingsStore.read` and
+  `OrganizationFurgonetkaSettingsStore.read`, `rotateOrganizationWebhook` and
   `sanitizeFurgonetkaConnections`;
-- invoices: `InvoiceRepository.withInvoiceOrderLock` and
-  `KsefNumberRepository.allocate`;
+- invoices: `InvoiceRepository.withInvoiceOrderLock`,
+  `KsefNumberRepository.allocate`, and the `claimDue` methods of
+  `KsefSubmissionJobRepository` and `AutoInvoiceJobRepository`;
 - accounts: `ImpersonationSessionRepository.open`,
   `AccountEmailChangeRepository.apply`, `MemberCreationTransaction.run`,
   `MemberEmailReassignmentTransaction.run`, `recordMemberSignIn`, and the
   account checks of a magic-link sign-in and of a password sign-in or sign-up in
   `adapters/auth/create-auth.ts`;
+- transactional e-mail: `EnrollmentTransactionPort.run`,
+  `PlatformAuthSendLog.settle`, and the `enqueue`, `claimBatch`, `markSent` and
+  `markFailed` methods of `EmailOutboxRepository`;
+- marketing: the `enqueue`, `claim`, `recoverExpired`, `reconcile`,
+  `markNotSent`, `expireUncertain` and `retryUncertain` methods of
+  `MarketingOutboxRepository`, the `record` and `claim` methods of
+  `MarketingSnsInboxRepository`, the creation of a campaign that is already
+  running in `CampaignRepository.create`, the start or resumption of a campaign
+  in `CampaignRepository.transition`, the
+  `claimRecipient`, `recordPreparation` and `update` methods of
+  `CampaignSendRepository`, `SuppressionRepository.record`,
+  `MarketingConsentRepository.purgeStalePending`,
+  `ConsentDefinitionRepository.update`, and the `saveDraft` and `publishDraft`
+  methods of `TenantDocumentRepository`;
 - contacts: the `upsertByEmail`, `update` and `archive` methods of
   `MarketingContactRepository`, the `save`, `addMembers` and `removeMembers`
   methods of `MarketingListRepository`,
@@ -857,14 +856,95 @@ These transactions set `READ COMMITTED` themselves:
   `MarketingConsentRepository.purgeStalePending`, the marketing-consent batches
   of `ConsentEvidenceRetentionRepository.purgeExpired`,
   the write pages of `ErasedAddressBackfillRepository`, the send ownership
-  backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
+  backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`;
+- demo and smoke fixtures: `PurchaseSmokeTransaction.run`, the writes to the
+  keys, key events and key rate limits of the smoke workspace under its fixture
+  lock, and both reseed runs.
 
-When one of them is called inside another transaction, it runs as a savepoint
-and the level of the outer transaction applies. Inside
-`PaymentTransactionPort.run` and an approval, that level is `READ COMMITTED`
-when they open the outermost transaction. `PurchaseSmokeTransaction.run` sets
-no level, so the order, sales link and key methods it calls run at the session
-default.
+`TenantSecretRepository.upsertMany` states `READ COMMITTED` exactly when it
+takes the workspace row lock. Two lock takers use `REPEATABLE READ` on purpose,
+because all their reads must come from one snapshot: the audience snapshot of a
+campaign (`MarketingContactAudienceRepository.createSnapshot`) and the contact
+campaign schedule. A change of the campaign row that commits while they wait
+for it fails them with a serialization error.
+
+An option on a `transaction()` call has an effect only on the outermost one. A
+call inside another transaction opens a savepoint and runs at the level of the
+outer transaction. When a method above is called inside
+`PaymentTransactionPort.run`, an approval or `PurchaseSmokeTransaction.run`,
+that level is `READ COMMITTED` when they open the outermost transaction. These
+calls are always savepoints and state no level: the address write in
+`AccountEmailChangeRepository.apply`, `repointMember` and the account creation
+in `MemberEmailReassignmentTransaction.run`, the account creation in
+`MemberCreationTransaction.run`, the enrollment inside
+`PaymentTransactionPort.run`, and the event assembly in
+`MetaCapiRepository.processNext`. The transaction around each of them states
+`READ COMMITTED`.
+
+Other transactions that take no lock before their first write are left at the
+session default, for example `ImpersonationSessionRepository.end` and `endLapsed`,
+`AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
+`update`, `createFrozenKsef` and `checkpointKsef` methods of
+`InvoiceRepository`. With `REPEATABLE READ` there, a write that waited for
+another change of its row fails with a serialization error.
+
+`scripts/lock-isolation.ts`, run by `config-regression/lock-isolation.test.ts`
+as part of `pnpm run test`, reads the `.ts` files of `adapters`,
+`apps/server/src` and `scripts`, except those ending in `.test.ts`,
+`.fixture.ts` or `.d.ts`. It fails when it finds a transaction there that takes
+a row, table or advisory lock without stating `READ COMMITTED`. It finds
+`.for(…)` and locks written as SQL, within the limits below, and follows helpers
+and repository methods by name through the imports between those files. It asks
+for the level as well when the transaction runs work that is not written in
+place, or calls a function of the caller with the transaction or a savepoint of
+it. It accepts a level that is a literal `isolationLevel` after every spread,
+computed or repeated member, written in place or in a `const` declared
+`as const` without a type annotation. Exceptions are named in the script with
+their reason, and one that is no longer needed fails the test. An exception
+covers every transaction of the method it names.
+
+The check reads names in the source and proves nothing about a run. Among the
+locks it does not see are:
+
+- a lock that only an `INSERT`, `UPDATE` or `DELETE` takes;
+- a lock inside a database function or trigger, and SQL whose lock words come
+  from an interpolated value or from joined strings, or have a comment between
+  them that is nested more than one level deep;
+- a `LOCK` with neither `TABLE` nor a lock mode, except in the form described
+  below;
+- a lock in a function or SQL text that is assigned to a variable after its
+  declaration and outside the transaction;
+- a lock taken by a caller's function that is passed on as an argument, called
+  by a helper that was given the transaction, or assigned to a variable after
+  its declaration;
+- a lock taken through a class, `this`, a default or dynamic import, or code
+  outside the files named above, such as `core`;
+- any lock in a transaction that is not opened by a direct `.transaction()`
+  call, for example with a raw `BEGIN`.
+
+A `LOCK` with neither `TABLE` nor a lock mode, such as `LOCK examples`, reads
+like an ordinary message. It counts only when it is a whole statement, at the
+start of a text or after a semicolon, and that text is written in one of these
+places, also in parentheses or with `as` or `satisfies`:
+
+- in a tagged template;
+- as the initial value of a variable;
+- as the `text` member of an object;
+- as an argument of a method named `execute`, `query` or `raw`.
+
+Anywhere else it is not seen, for example in a branch of a conditional
+expression, another member of an object, an element of an array, or a string
+that a function returns. A name with a `UESCAPE` clause is not seen either.
+
+The check also does not look for a later write to an options constant, for
+example through `Object.assign` or another name with a writable type. In the
+other direction, a message that contains words such as `for update` counts as a
+lock, and so does a message such as `Lock timeout` in one of the four places.
+
+`StockRepository.reserve`, `TenantDocumentRepository.saveDraft`,
+`MarketingSnsInboxRepository.record`, `PurchaseRepository.createMemberGrant` and
+`PushDeviceRepository.register` wait on a write and then read; tests that run
+them with `REPEATABLE READ` as the session default cover them instead.
 
 `READ COMMITTED` gives each statement its own snapshot, not one snapshot for the
 whole transaction. `FurgonetkaSettingsStore.readEffective` reads the
@@ -1061,13 +1141,14 @@ it starts. An edit does not write the discussion link, so a discussion purged
 meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
 time of an event that is not deleted yet, so the first of two overlapping
 deletions keeps its time and the later one does not find the event. It states no
-isolation level, and neither do a discussion purge (`PostRepository.purge`) and
-a space deletion (`SpaceRepository.delete`), which also write to the event row:
-the purge clears its discussion link and the space deletion removes it by
-cascade. Under a `REPEATABLE READ` session default, an event deletion, a
-discussion purge or a space deletion that waited for an edit fails with a
-serialization error once that edit commits a change to the event, and so does an
-event deletion that waited for another deletion.
+isolation level, and neither does a space deletion (`SpaceRepository.delete`),
+which removes the event row by cascade. A discussion purge
+(`PostRepository.purge`), which clears the discussion link of the event row,
+states `READ COMMITTED`: one that waited for an edit clears the link and keeps
+what the edit stored, also when the session default is `REPEATABLE READ`. Under
+that session default, an event deletion or a space deletion that waited for an
+edit, for a deletion of the event or for a purge that clears its link fails with
+a serialization error once that change commits.
 
 Two edits of a space event that send the same field end with the one that locked
 the row last, and the event form of the Studio sends every field, so a form

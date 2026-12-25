@@ -357,7 +357,7 @@ export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepo
     });
     await tx.insert(consentDefinitionVersions).values(next);
     return ok({ definition, versions: [...versions, next] });
-  }),
+  }, { isolationLevel: 'read committed' }),
   listVersions: (tenantId, definitionId) => listConsentDefinitionVersions(db, tenantId, definitionId),
 });
 
@@ -417,7 +417,7 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
       });
       const [inserted] = await tx.insert(tenantDocumentVersions).values(parsedDraft).returning();
       return inserted === undefined ? null : parseDocumentVersion(inserted);
-    }),
+    }, { isolationLevel: 'read committed' }),
     publishDraft: async (tenantId, documentId, publishedAt) => db.transaction(async (tx) => {
       await tx.select({ id: tenantDocuments.id }).from(tenantDocuments).where(and(
         eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
@@ -431,7 +431,7 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
         eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
       )).returning();
       return document === undefined ? null : { document: parseDocument(document), version: parseDocumentVersion(version) };
-    }),
+    }, { isolationLevel: 'read committed' }),
     findPublishedVersionById: async (tenantId, versionId) => {
       const [row] = await db.select({ document: tenantDocuments, version: tenantDocumentVersions })
         .from(tenantDocumentVersions)
@@ -510,7 +510,7 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
       await db.transaction(async (tx) => {
         await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
         await tx.insert(campaigns).values(values);
-      });
+      }, { isolationLevel: 'read committed' });
       return;
     }
     await db.insert(campaigns).values(values);
@@ -539,7 +539,7 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     return db.transaction(async (tx) => {
       await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
       return write(tx, { ...values, runNumber: runNumberOnceRunning });
-    });
+    }, { isolationLevel: 'read committed' });
   },
   updateContent: async (tenantId, campaignId, changes) => {
     const editable = changes.audience === undefined
@@ -779,7 +779,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
             return marked === undefined ? value : scrubErasedEmailEvent(value);
           }));
         }
-      });
+      }, { isolationLevel: 'read committed' });
       return true;
     } catch (cause) {
       if (uniqueViolation(cause)) return false;
@@ -807,7 +807,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       if (row !== undefined && events.length > 0) {
         await appendEmailEvents(tx, events.map((event) => emailEventSchema.parse({ ...event, tenantId })));
       }
-    });
+    }, { isolationLevel: 'read committed' });
   },
   update: async (tenantId, send, events = []) => {
     return db.transaction(async (tx) => {
@@ -834,7 +834,7 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
         });
       }
       return row === undefined ? null : parseSend(row);
-    });
+    }, { isolationLevel: 'read committed' });
   },
   correlateBySesMessageId: async (tenantId, messageId, hmac) => hmac === undefined
     ? findCampaignSend(db, tenantId, eq(campaignSends.sesMessageId, messageId))
@@ -933,7 +933,7 @@ export const createSuppressionRepository = (db: Db): SuppressionRepository => ({
         await appendEmailEvents(tx, [emailEventSchema.parse({ ...(keyOnly ? scrubErasedEmailEvent(event) : event), tenantId })]);
       }
       return true;
-    });
+    }, { isolationLevel: 'read committed' });
   },
   findActive: async (tenantId, emailHmac) => {
     const [row] = await db.select().from(suppressions).where(and(eq(suppressions.tenantId, tenantId), eq(suppressions.emailHmac, emailHmac), isNull(suppressions.liftedAt))).limit(1);

@@ -3,10 +3,11 @@ import { z } from 'zod';
 import { buyerTimelineOwnerRevisionSchema } from './buyer-timeline.js';
 import { normalizeEmail } from './email.js';
 import { marketingDirectoryEventSchema } from './marketing-directory-event.js';
+import { storableText } from './storable-text.js';
 
 const marketingAddressSchema = z.string().transform(normalizeEmail).pipe(z.string().email());
 export const marketingNameSchema = z.string().trim().max(200);
-export const marketingTagsSchema = z.array(z.string().trim().min(1).max(64).refine((value) => !value.includes('|'), 'Pipe characters are not supported in tokens')).max(50).transform((tags) => [...new Set(tags)]);
+export const marketingTagsSchema = z.array(z.string().trim().min(1).max(64).refine((value) => !value.includes('|'), 'Pipe characters are not supported in tokens').refine(storableText)).max(50).transform((tags) => [...new Set(tags)]);
 export const marketingContactFieldsSchema = z.object({
   displayName: marketingNameSchema.nullable().optional(),
   firstName: marketingNameSchema.nullable().optional(),

@@ -3540,17 +3540,13 @@ Three paths write access items without the check: the content import
 (`adapters/db/importer.ts`), and lesson deletion (`deleteLesson`), which removes
 the deleted lesson from every `lessons` item. Lesson deletion deletes the lesson
 first and then writes each product that names it, up to 3 times when the
-product is busy. Only a busy write is reported: when the list left after the
-removal names an archived course, the repository refuses the write, the
-product keeps the id of the deleted lesson, and the lesson deletion still
-answers success without flagging that failure. Its answer is the lesson's
-references collected before the deletion, whose `products` name that product
-by id and title when it named the lesson then. Every attempt reads the product again and removes the lesson
-from the list stored at that moment, so a retry never writes back a list an
-editor replaced in the meantime; a write that is not busy is not compared with
-what was read, so an editor's change committed between that read and that write
-is still overwritten. A product that stays busy does not stop the cleanup of
-the other products: after all of them the request answers `503 unavailable`
+product is busy. An attempt that gets the lock on the product row removes the
+lesson from the list stored in it, so it never writes back a list an editor
+replaced in the meantime. It adds no course, so it neither locks nor checks the
+courses the list names, and an archived course in the list does not stop the
+cleanup. A successful answer is the lesson's references collected before the
+deletion. A product that stays busy does not stop the cleanup of the other
+products: after all of them the request answers `503 unavailable`
 ("The lesson was deleted, but products that granted it were busy and still
 name it in their access lists; remove it from their lists") with the ids of
 those products in `details.productIds`. Each of them keeps the id of the

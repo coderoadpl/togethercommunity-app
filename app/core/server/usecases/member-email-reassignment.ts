@@ -11,6 +11,7 @@ import {
   resolveEmailLanguage,
   validation,
   type AppError,
+  type Language,
   type Member,
   type MemberAccessTransferred,
   type MemberEmailChanged,
@@ -31,8 +32,6 @@ import type {
 import type {
   AuthPort,
   Clock,
-  EmailOutboxEnqueueInput,
-  EmailOutboxRepository,
   IdGenerator,
   ProductGrantRepository,
   TenantRepository,
@@ -43,11 +42,9 @@ import { requireLiveMember } from './member-status.js';
 export interface MemberEmailReassignmentDeps {
   memberEmailReassignment: MemberEmailReassignmentTransaction;
   tenants: Pick<TenantRepository, 'findById' | 'findSettings'>;
-  emailOutbox: Pick<EmailOutboxRepository, 'enqueue'>;
   dispatchEmail: () => void;
   clock: Clock;
   ids: IdGenerator;
-  logger?: { warn(message: string): void };
 }
 
 interface Notice {
@@ -118,65 +115,48 @@ const parseInput = (
   });
 };
 
-type NoticeTarget = 'old-address' | 'new-address';
-
-interface NoticeDelivery {
-  target: NoticeTarget;
-  recipient: Notice['movedFrom'];
-  now: string;
+interface NoticeContext {
+  tenantName: string;
+  defaultLanguage: Language | undefined;
 }
 
-const settledValue = <T>(settled: PromiseSettledResult<T>): T | null => (settled.status === 'fulfilled' ? settled.value : null);
+const readNoticeContext = async (tenantId: string, { tenants }: Pick<MemberEmailReassignmentDeps, 'tenants'>): Promise<NoticeContext> => {
+  const [tenant, settings] = await Promise.all([tenants.findById(tenantId), tenants.findSettings(tenantId)]);
+  return { tenantName: tenant?.name ?? '', defaultLanguage: settings?.defaultLanguage };
+};
 
-const failureName = (cause: unknown): string => (cause instanceof Error ? cause.name : 'unknown');
-
-const queueNotice = async (
+const queueNotices = async (
   tenantId: string,
-  { target, recipient, now }: NoticeDelivery,
-  render: () => EmailOutboxEnqueueInput['payload'],
-  deps: MemberEmailReassignmentDeps,
-): Promise<boolean> => {
-  try {
-    const queued = await deps.emailOutbox.enqueue({
-      id: deps.ids.nextId(),
+  { mode, movedFrom, movedTo }: Notice,
+  { tenantName, defaultLanguage }: NoticeContext,
+  { emailOutbox, ids, clock }: Pick<MemberEmailReassignmentRepositories, 'emailOutbox'> & Pick<MemberEmailReassignmentDeps, 'ids' | 'clock'>,
+): Promise<Result<void, AppError>> => {
+  const now = clock.nowIso();
+  const messages = [
+    {
+      recipient: movedFrom,
+      message: memberMovedNotice(resolveEmailLanguage(movedFrom.language, defaultLanguage), {
+        mode, tenantName, maskedEmail: maskEmailAddress(movedTo.email),
+      }),
+    },
+    {
+      recipient: movedTo,
+      message: memberReceivedNotice(resolveEmailLanguage(movedTo.language, defaultLanguage), { mode, tenantName }),
+    },
+  ];
+  for (const { recipient, message } of messages) {
+    const queued = await emailOutbox.enqueue({
+      id: ids.nextId(),
       tenantId,
       owner: { memberId: recipient.memberId, contactId: null },
       to: recipient.email,
-      payload: render(),
+      payload: prerenderedTransactionalPayload(message),
       tenantTransportRequired: false,
       now,
     });
-    if (!queued.ok) deps.logger?.warn(`[member-email-reassignment] tenant=${tenantId} notice=${target} refused=${queued.error.code}`);
-    return queued.ok;
-  } catch (cause) {
-    deps.logger?.warn(`[member-email-reassignment] tenant=${tenantId} notice=${target} failed=${failureName(cause)}`);
-    return false;
+    if (!queued.ok) return queued;
   }
-};
-
-const sendNotices = async (tenantId: string, notice: Notice, deps: MemberEmailReassignmentDeps): Promise<void> => {
-  const [tenant, settings] = await Promise.allSettled([deps.tenants.findById(tenantId), deps.tenants.findSettings(tenantId)]);
-  const lookupFailure = [tenant, settings].find((settled) => settled.status === 'rejected');
-  if (lookupFailure?.status === 'rejected') {
-    deps.logger?.warn(`[member-email-reassignment] tenant=${tenantId} notice=both lookup-failed=${failureName(lookupFailure.reason)}`);
-  }
-  const tenantName = settledValue(tenant)?.name ?? '';
-  const defaultLanguage = settledValue(settings)?.defaultLanguage;
-  const now = deps.clock.nowIso();
-  const movedNotice = () =>
-    prerenderedTransactionalPayload(memberMovedNotice(resolveEmailLanguage(notice.movedFrom.language, defaultLanguage), {
-      mode: notice.mode,
-      tenantName,
-      maskedEmail: maskEmailAddress(notice.movedTo.email),
-    }));
-  const receivedNotice = () =>
-    prerenderedTransactionalPayload(memberReceivedNotice(resolveEmailLanguage(notice.movedTo.language, defaultLanguage), {
-      mode: notice.mode,
-      tenantName,
-    }));
-  const queuedOld = await queueNotice(tenantId, { target: 'old-address', recipient: notice.movedFrom, now }, movedNotice, deps);
-  const queuedNew = await queueNotice(tenantId, { target: 'new-address', recipient: notice.movedTo, now }, receivedNotice, deps);
-  if (queuedOld || queuedNew) deps.dispatchEmail();
+  return ok(undefined);
 };
 
 export const changeMemberEmail = async (
@@ -190,7 +170,8 @@ export const changeMemberEmail = async (
   if (!parsed.ok) return parsed;
   const { tenantId, memberId, email, reason } = parsed.value;
 
-  const outcome = await deps.memberEmailReassignment.run(tenantId, async ({ authPort, members, store, auditEvents }) => {
+  const noticeContext = await readNoticeContext(tenantId, deps);
+  const outcome = await deps.memberEmailReassignment.run(tenantId, async ({ authPort, members, store, auditEvents, emailOutbox }) => {
     const member = await lockLiveMember(tenantId, memberId, store);
     if (!member.ok) return member;
     if (member.value.email === email) return refuse('unchanged', 'The member already uses this address');
@@ -222,11 +203,12 @@ export const changeMemberEmail = async (
       movedFrom: { memberId, email: member.value.email, language: member.value.language ?? null },
       movedTo: { memberId, email, language: member.value.language ?? null },
     };
-    return ok({ changed: { memberId }, notice });
+    const queued = await queueNotices(tenantId, notice, noticeContext, { emailOutbox, ids: deps.ids, clock: deps.clock });
+    if (!queued.ok) return queued;
+    return ok({ memberId });
   });
-  if (!outcome.ok) return outcome;
-  await sendNotices(tenantId, outcome.value.notice, deps);
-  return ok(outcome.value.changed);
+  if (outcome.ok) deps.dispatchEmail();
+  return outcome;
 };
 
 const isUnexpired = (grant: Pick<ProductGrant, 'expiresAt'>, now: string): boolean =>
@@ -328,8 +310,9 @@ export const transferMemberAccess = async (
   if (!parsed.ok) return parsed;
   const { tenantId, memberId, email, reason } = parsed.value;
 
+  const noticeContext = await readNoticeContext(tenantId, deps);
   const outcome = await deps.memberEmailReassignment.run(tenantId, async (repos) => {
-    const { grants, store, auditEvents } = repos;
+    const { grants, store, auditEvents, emailOutbox } = repos;
     const source = await lockLiveMember(tenantId, memberId, store);
     if (!source.ok) return source;
     if (source.value.email === email) return refuse('unchanged', 'The member already uses this address');
@@ -367,17 +350,15 @@ export const transferMemberAccess = async (
       movedFrom: { memberId, email: source.value.email, language: source.value.language ?? null },
       movedTo: { memberId: target.id, email: target.email, language: target.language ?? null },
     };
+    const queued = await queueNotices(tenantId, notice, noticeContext, { emailOutbox, ids: deps.ids, clock: deps.clock });
+    if (!queued.ok) return queued;
     return ok({
-      transferred: {
-        fromMemberId: memberId,
-        toMemberId: target.id,
-        createdMember: receiving.value.created,
-        movedGrants: moving.length,
-      },
-      notice,
+      fromMemberId: memberId,
+      toMemberId: target.id,
+      createdMember: receiving.value.created,
+      movedGrants: moving.length,
     });
   });
-  if (!outcome.ok) return outcome;
-  await sendNotices(tenantId, outcome.value.notice, deps);
-  return ok(outcome.value.transferred);
+  if (outcome.ok) deps.dispatchEmail();
+  return outcome;
 };

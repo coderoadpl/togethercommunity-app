@@ -1320,14 +1320,17 @@ affected members by member id, never by address; the labels shown in the log
 are read from the members at display time. Like every other team activity
 entry, it also records the account id and e-mail address of the acting staff
 member; both stay in the entry after that person's data is erased (see
-[Member erasure](member-erasure.md)). After the commit a notice is queued for the old and for the new
-address through the transactional outbox: the old address sees the new one
-only masked, the new address sees no old one, and neither notice carries a
-link. Unlike the self-service flow, the notices are not part of the commit:
-queueing or delivery of either notice can fail, and a failed notice neither
-undoes the change nor stops the other notice, so the old address may not be
-told. The activity entry still records the actor, the time, the action and the
-member ids.
+[Member erasure](member-erasure.md)). The same transaction queues a notice
+to the old and to the new address in the transactional outbox: the old address
+sees the new one only masked, the new address sees no old one, and neither
+notice carries a link. As in the self-service flow, if either notice cannot be
+queued, the whole transaction rolls back: the membership, the grants and the
+activity log stay as they were, no notice is queued, and staff can repeat the
+action. A stored change always has both notices queued. Delivery starts only
+after the commit and can still fail: the outbox retries a failed send a limited
+number of times and then gives up, which does not undo the change, so the old
+address may not be told. The activity entry still records the actor, the time,
+the action and the member ids.
 
 ## Staff refunds
 

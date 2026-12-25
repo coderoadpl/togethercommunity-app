@@ -7,6 +7,7 @@ import type { EntityVersionRecord } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { createImportContentRepository } from './content-import.js';
+import { commitImport } from './content-import-test-helpers.js';
 import { insertEntityVersion } from './entity-versions.js';
 import { createEntityVersionRepository } from './repositories.js';
 import { products, tenantApiKeys, tenants } from './schema.js';
@@ -143,7 +144,7 @@ describe('import content repository', () => {
       createdAt: '2026-01-01T00:00:00.000Z',
     };
 
-    const committed = await repository.commit(TENANT, {
+    const committed = await commitImport(repository, TENANT, {
       kind: 'course',
       action: 'created',
       resource,
@@ -167,7 +168,7 @@ describe('import content repository', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
         createdBy: 'Migration',
       },
-    }, () => null);
+    });
 
     expect(committed).toBe('saved');
     expect(
@@ -193,9 +194,9 @@ describe('import content repository', () => {
     const storedChannel = async () => (await db.select({ salesChannel: products.salesChannel }).from(products)
       .where(eq(products.id, 'imported-product')))[0]?.salesChannel;
 
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'created', resource: product('sales_links_only', 'First'), event: event('a', 'created') }, () => null)).toBe('saved');
+    expect(await commitImport(repository, TENANT, { kind: 'product', action: 'created', resource: product('sales_links_only', 'First'), event: event('a', 'created') })).toBe('saved');
     expect(await storedChannel()).toBe('sales_links_only');
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'updated', resource: product('any', 'Second'), event: event('b', 'updated') }, () => null)).toBe('saved');
+    expect(await commitImport(repository, TENANT, { kind: 'product', action: 'updated', resource: product('any', 'Second'), event: event('b', 'updated') })).toBe('saved');
     expect(await storedChannel()).toBe('any');
   });
 
@@ -214,11 +215,11 @@ describe('import content repository', () => {
     const stored = async () => (await db.select({ title: products.title, personalization: products.personalization }).from(products)
       .where(eq(products.id, 'personalised-product')))[0];
 
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'created', resource: product('First', engraving), event: event('c', 'created') }, () => null)).toBe('saved');
+    expect(await commitImport(repository, TENANT, { kind: 'product', action: 'created', resource: product('First', engraving), event: event('c', 'created') })).toBe('saved');
     expect(await stored()).toEqual({ title: 'First', personalization: engraving });
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'updated', resource: product('Second'), event: event('d', 'updated') }, () => null)).toBe('saved');
+    expect(await commitImport(repository, TENANT, { kind: 'product', action: 'updated', resource: product('Second'), event: event('d', 'updated') })).toBe('saved');
     expect(await stored()).toEqual({ title: 'Second', personalization: engraving });
-    expect(await repository.commit(TENANT, { kind: 'product', action: 'updated', resource: product('Third', null), event: event('e', 'updated') }, () => null)).toBe('saved');
+    expect(await commitImport(repository, TENANT, { kind: 'product', action: 'updated', resource: product('Third', null), event: event('e', 'updated') })).toBe('saved');
     expect(await stored()).toEqual({ title: 'Third', personalization: null });
   });
 });

@@ -232,6 +232,17 @@ describe('antialias repaint', () => {
   });
 
   it.each([
+    [1440, [{ target: 'css:aside', visibility: 'hidden' }, { target: 'css:aside', visibility: '' }]],
+    [390, []],
+  ])('re-rasters the sticky panel sidebar right before the sales grid shot only on desktop, at %i px', async (width, repaints) => {
+    const probe = recordingPage(width);
+    const beforeShot = componentScreens.find((entry) => entry.name === 'panel-sales-grid')?.beforeShot;
+    if (beforeShot === undefined || !isCapturePage(probe.page)) throw new Error('panel-sales-grid has no beforeShot hook the recording page can run');
+    await beforeShot(probe.page);
+    expect(probe.repaints).toEqual(repaints);
+  });
+
+  it.each([
     [1440, [
       { target: 'css:a:has(> .NewCourseCard-icon)', visibility: 'hidden' },
       { target: 'css:a:has(> .NewCourseCard-icon)', visibility: '' },

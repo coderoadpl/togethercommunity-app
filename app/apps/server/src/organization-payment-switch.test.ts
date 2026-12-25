@@ -337,9 +337,9 @@ describe('switching the payment source end to end', () => {
   });
 
   it.each([
-    ['workspace', 'Internal error'],
-    ['organization', 'Organization webhook refused: internal'],
-  ] as const)('keeps database details of a deadlocked %s delivery out of the answer and applies the redelivery', async (route, message) => {
+    ['workspace', 'Internal error', ['event=', 'error=internal:']],
+    ['organization', 'Organization webhook refused: internal', ['event=']],
+  ] as const)('keeps database details of a deadlocked %s delivery out of the answer and applies the redelivery', async (route, message, detailedLogFields) => {
     const tenantId = `deadlock-${route}`;
     if (route === 'organization') {
       expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200 });
@@ -347,7 +347,7 @@ describe('switching the payment source end to end', () => {
       await configureWorkspaceWebhook(tenantId);
     }
     const event = await checkout(tenantId, 'deadlock-buyer@example.test');
-    const error = vi.fn();
+    const error = vi.fn<(line: string) => void>();
     const loggedDeps = { ...deps, logger: { ...deps.logger, error } };
     await database.db.execute(`CREATE FUNCTION raise_test_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = 'deadlock_detected'; END $$`);
@@ -360,7 +360,8 @@ describe('switching the payment source end to end', () => {
     } finally {
       await database.db.execute('DROP FUNCTION raise_test_deadlock() CASCADE');
     }
-    expect(error).toHaveBeenCalledWith(expect.stringMatching(/^\[stripe-webhook\] .*insert into .*deadlock detected.*40P01/));
+    const detailedLogs = error.mock.calls.flat().filter((line) => /insert into .*deadlock detected.*40P01/.test(line));
+    expect(detailedLogs).toEqual(detailedLogFields.map((field) => expect.stringContaining(`[stripe-webhook] tenant=${tenantId} ${field}`)));
     expect(await rejectionsOf(tenantId)).toEqual([expect.objectContaining({ reasonCode: 'internal', attempts: 1, resolvedAt: null })]);
     expect(await ordersOf(tenantId)).toEqual([]);
 

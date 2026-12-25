@@ -586,6 +586,13 @@ These transactions set `READ COMMITTED` themselves:
 When one of them is called inside another transaction, it runs as a savepoint
 and the level of the outer transaction applies.
 
+A magic-link sign-in compares the account address under the account lock twice:
+before the session is created and again after it. The second check deletes that
+session when the account moved to another address in between. A second-factor
+challenge is stored after both checks, so an address change that commits just
+before it leaves the challenge in place; it still needs the account's second
+factor.
+
 ## Data conventions
 
 Lifecycle records use a current projection plus append-only events. Projection

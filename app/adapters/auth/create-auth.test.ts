@@ -614,6 +614,40 @@ describe('real-provider sign-in and passkey proofs', () => {
     expect(await database.db.select().from(session).where(eq(session.userId, userId))).toEqual([]);
   });
 
+  it('rejects a magic-link session whose account moves to another address after the mailbox proof', async () => {
+    const email = `magic-session-moved-${crypto.randomUUID()}@example.test`;
+    const { auth, authPort, magicLinks } = buildAuth();
+    const { userId } = await authPort.ensureUser(email);
+    await database.db.update(user).set({ emailVerified: true }).where(eq(user.id, userId));
+    await authPort.requestMagicLink({
+      email, callbackURL: 'http://studio.localhost:48730/', tenantName: 'Studio',
+      language: 'en', baseUrl: 'http://studio.localhost:48730',
+    });
+    const link = await magicLinks.findByEmail(normalizeEmail(email));
+    const { internalAdapter } = await auth.$context;
+    const createSession = internalAdapter.createSession;
+    const sessionSpy = vi.spyOn(internalAdapter, 'createSession').mockImplementationOnce(async (...input) => {
+      await database.db.transaction(async (tx) => {
+        await tx.update(user).set({ email: `new-${email}` }).where(eq(user.id, userId));
+        await tx.delete(session).where(eq(session.userId, userId));
+      });
+      return createSession(...input);
+    });
+    try {
+      const response = await auth.handler(new Request(link?.url ?? '', {
+        headers: { 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` },
+      }));
+      expect(sessionSpy).toHaveBeenCalledTimes(1);
+      expect(await database.db.select().from(session).where(eq(session.userId, userId))).toEqual([]);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('http://studio.localhost:48730/?error=INVALID_TOKEN');
+      expect(response.headers.get('set-auth-token')).toBeNull();
+      expect(response.headers.getSetCookie().findLast((cookie) => cookie.includes('session_token='))).toContain('Max-Age=0');
+    } finally {
+      sessionSpy.mockRestore();
+    }
+  });
+
   it('rejects a password sign-in that finishes after magic-link sign-in revokes its credential', async () => {
     const { auth, authPort, magicLinks } = buildAuth();
     const email = `verification-overlap-${crypto.randomUUID()}@together.dev`;

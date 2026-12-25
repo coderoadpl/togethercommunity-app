@@ -46,6 +46,7 @@ const harness = (published = true) => {
       findById: async (tenantId, id) => prices.find((price) => price.tenantId === tenantId && price.id === id) ?? null,
       create: async (_tenantId, price) => { prices.push(price); } },
     subscriptions: { findByProviderSubscriptionId: async (tenantId, id) => subscriptions.find((subscription) => subscription.tenantId === tenantId && subscription.providerSubscriptionId === id) ?? null,
+      listForMember: async (tenantId, memberId) => subscriptions.filter((subscription) => subscription.tenantId === tenantId && subscription.memberId === memberId),
       create: async (_tenantId, subscription) => { subscriptions.push(subscription); },
       update: async (_tenantId, subscription) => {
         const index = subscriptions.findIndex((candidate) => candidate.id === subscription.id);

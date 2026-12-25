@@ -4082,7 +4082,7 @@ export interface SubscriptionAdoptionRepositories {
   customerOwners: ProviderCustomerOwnerRepository;
   products: Pick<ProductRepository, 'findById'>;
   prices: Pick<ProductPriceRepository, 'listByProduct' | 'findById' | 'create'>;
-  subscriptions: Pick<MemberSubscriptionRepository, 'findByProviderSubscriptionId' | 'create' | 'update'>;
+  subscriptions: Pick<MemberSubscriptionRepository, 'findByProviderSubscriptionId' | 'listForMember' | 'create' | 'update'>;
   grants: Pick<ProductGrantRepository, 'findGrant' | 'createGrant' | 'setGrantWindow'>;
   paymentRefunds: Pick<PaymentRefundRepository, 'findOrderWithPaidPeriod' | 'recordPaidPeriod'>;
   memberEvents: Pick<MemberEventRepository, 'append'>;

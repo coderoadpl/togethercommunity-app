@@ -837,18 +837,18 @@ payment. The date column of the general orders CSV export and the date on the
 rows of the paid-without-grant reconciliation show the creation time, not the
 sale time. A report exported before sale times were used can differ from the same
 period computed now.
-A past-due subscription becomes active only when no other failed invoice for
-that subscription still requires past-due status. Paying a proration therefore
-does not clear an independent unpaid renewal. After a non-renewing invoice is
-paid, neither recovery nor redelivery changes the paid period or the grant
-window. A failed renewal invoice that is paid later settles its failed order the
-same way and extends the period once.
-Every paid renewal invoice records its payment, sets the subscription to
-`active`, even while a newer invoice is still failed, and applies its own period
-end, with the usual grace days on the grant. There is one exception: an older
-invoice paid late, failed before or not, does not shorten a newer paid period
-that is running. The stored period end and the grant then stay as they are. This
-needs all of the following:
+A paid invoice that is not a renewal, such as a proration, never changes the paid
+period or the grant window, also after a failure or a redelivery. It returns a
+past-due subscription to `active` only when it settles its own failed order and
+no other invoice of that subscription is still failed.
+A paid renewal invoice records its payment, or settles its failed order, sets the
+subscription to `active` even while another invoice is still failed, and applies
+its own period end once, with the usual grace days on the grant. A canceled
+subscription is an exception: its paid and failed invoice events change nothing
+and record no order.
+There is one exception for the period: an older invoice paid late, failed before
+or not, does not shorten a newer paid period that is running. The stored period
+end and the grant then stay as they are. This needs all of the following:
 
 - the older invoice's period has already ended by the application clock;
 - the stored period end was set by a renewal invoice with a known period, and
@@ -856,6 +856,8 @@ needs all of the following:
 - the order of that invoice is paid or partially refunded, its period has
   started and has not ended, and it started later than the older invoice's
   period;
+- the member has no other subscription for the product in the same mode, active
+  or past due, whose stored period is still running;
 - the grant expires on the stored period end or at the end of its grace days, so
   access is active and staff did not set another date.
 
@@ -865,16 +867,26 @@ running, an invoice whose period start is unknown or whose lines are not all
 known, a revoked or lifetime grant, a date set by staff, and orders paid before
 this rule was released, which carry no record of their period.
 The older period end is kept on the order that holds it back. It is applied
-after all, and the grant ends with its grace days or at once if they are over,
-as soon as the reason to hold it back is gone: that order is fully refunded or
-disputed, the provider reports an earlier period end, or an adoption refreshes
-the period. The event itself is then handled as if the older invoice had applied
-its period when it was paid. Another order for the same period does not take
-over. When a later renewal invoice applies its own period, the older period end
-is dropped. An expiry that staff set in the meantime stays.
+after all as soon as the reason to hold it back is gone: that order is fully
+refunded or disputed, the provider reports an earlier period end, or an adoption
+refreshes the period. The grant then ends with the grace days of the older
+period, or at once if they are over. If another subscription of the member for
+the product in the same mode, active or past due, is still running by then, the
+grant ends with the grace days of that subscription's stored period instead, and
+never later than before. The event itself is then handled as if the older invoice
+had applied its period when it was paid. Another order for the same period does
+not take over. When a later renewal invoice applies its own period, the older
+period end is dropped. If that invoice states no period end, its period is
+counted from the older end, not from the kept one. A held-back end that cannot be
+read as a date counts as none.
+After an earlier end from the provider or an adoption, an expiry that staff set
+in the meantime stays; a full refund or dispute ends it when nothing else paid
+covers the product.
 This rule is a **window** change: the previous release must not process webhooks
 beside it. [Application-only JSON compatibility](migration-release-classes.md#application-only-json-compatibility)
-holds the release condition, the query to run before a rollback and the repair.
+holds the release condition, what the previous release does after a rollback, a
+query that lists the orders with a held-back end, and the statement to run before
+this release serves again.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

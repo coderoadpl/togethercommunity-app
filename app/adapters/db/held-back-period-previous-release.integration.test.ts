@@ -1,15 +1,17 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { memberSubscriptionSchema, ok, ORDER_HELD_BACK_PERIOD_END_KEY, type Order } from '#core/domain/index.js';
-import { fulfillStripeWebhook, revokeGrant, type Ctx, type PaymentTransactionPort, type PaymentWebhookEvent } from '#core/server/index.js';
+import {
+  memberSubscriptionSchema, ok, ORDER_HELD_BACK_PERIOD_END_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_PAID_PERIOD_START_KEY, type Order,
+} from '#core/domain/index.js';
+import { fulfillStripeWebhook, type PaymentTransactionPort, type PaymentWebhookEvent } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import {
-  createMemberSubscriptionRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository, createProductGrantRepository,
+  createMemberSubscriptionRepository, createPaymentRefundRepository, createProcessedPaymentEventRepository,
 } from './repositories.js';
-import { members, productGrants, productPrices, products, tenants, user } from './schema.js';
+import { members, memberSubscriptions, orders, productGrants, productPrices, products, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const { readFileSync } = process.getBuiltinModule('node:fs');
@@ -20,32 +22,26 @@ const productId = 'course';
 const day = (date: string) => `${date}T00:00:00.000Z`;
 const january = { periodStart: day('2026-12-15'), periodEnd: day('2027-01-15') };
 const february = { periodStart: day('2027-01-15'), periodEnd: day('2027-02-15') };
-const REPAIRED = day('2027-01-26');
+const KEPT_PERIOD_WITH_GRACE = day('2027-02-18');
 
-const documentedQuery = readFileSync(join(process.cwd(), 'docs/migration-release-classes.md'), 'utf8')
-  .split('```sql\n').slice(1).map((block) => block.split('```')[0] ?? '').find((block) => block.includes(ORDER_HELD_BACK_PERIOD_END_KEY)) ?? '';
+const documentedStatement = (start: string): string => readFileSync(join(process.cwd(), 'docs/migration-release-classes.md'), 'utf8')
+  .split('```sql\n').slice(1).map((block) => block.split('```')[0] ?? '')
+  .find((block) => block.startsWith(start) && block.includes(ORDER_HELD_BACK_PERIOD_END_KEY)) ?? '';
 
-const staff: Ctx = {
-  identity: {
-    userId: 'owner', email: 'owner@example.test', name: 'Owner', emailVerified: true, image: null,
-    tenantAccess: 'staff', tenantId, tenantSlug: legacyTenant.slug, tenantName: legacyTenant.name, staffRole: 'owner',
-    memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
-  },
-  capabilities: ['member:grant:write'],
-};
+const PAID_PERIOD_KEYS: readonly string[] = [ORDER_PAID_PERIOD_START_KEY, ORDER_PAID_PERIOD_END_KEY, ORDER_HELD_BACK_PERIOD_END_KEY];
 
-const withoutHeldBackPeriod = (order: Order | null): Order | null => order === null ? null : {
+const withoutPaidPeriod = <Row extends Pick<Order, 'providerObjectIds'>>(order: Row): Row => ({
   ...order,
-  providerObjectIds: Object.fromEntries(Object.entries(order.providerObjectIds).filter(([key]) => key !== ORDER_HELD_BACK_PERIOD_END_KEY)),
-};
+  providerObjectIds: Object.fromEntries(Object.entries(order.providerObjectIds).filter(([key]) => !PAID_PERIOD_KEYS.includes(key))),
+});
 
 const previousReleaseTransaction = (current: PaymentTransactionPort): PaymentTransactionPort => ({
   run: (operation, settledTenantId) => current.run((deps) => operation({
     ...deps,
     paymentRefunds: {
       ...deps.paymentRefunds,
-      findOrderByProviderObjectIds: async (...query) => withoutHeldBackPeriod(await deps.paymentRefunds.findOrderByProviderObjectIds(...query)),
-      findOrderWithPaidPeriod: async (...query) => withoutHeldBackPeriod(await deps.paymentRefunds.findOrderWithPaidPeriod(...query)),
+      findOrderWithPaidPeriod: async () => null,
+      recordPaidPeriod: async () => {},
     },
   }), settledTenantId),
 });
@@ -108,73 +104,63 @@ const holdJanuaryBack = async (key: string) => {
 
   const accessEnds = async () => {
     const [grant] = await db.select({ expiresAt: productGrants.expiresAt }).from(productGrants)
-      .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.memberId, memberId)));
+      .where(eq(productGrants.memberId, memberId));
     return grant?.expiresAt;
   };
-  return { subscriptionId, current, previous, accessEnds };
+  return { memberId, subscriptionId, current, previous, accessEnds };
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
 
-const listedByDocumentedQuery = async (subscriptionId: string, on: string) => {
-  const result: unknown = await database.db.execute(sql.raw(documentedQuery.replaceAll('now()', `'${on}'::timestamptz`)));
+const listed = async (): Promise<unknown[]> => {
+  const result: unknown = await database.db.execute(sql.raw(documentedStatement('SELECT')));
   if (!isRecord(result) || !Array.isArray(result['rows'])) throw new Error('Missing query rows');
-  const rows: unknown[] = result['rows'];
-  return rows.filter(isRecord).find((row) => row['subscription'] === subscriptionId);
+  return result['rows'];
 };
 
-const endAccessAsStaff = async (grantId: unknown) => {
-  expect(await revokeGrant(staff, { grantId: String(grantId) }, {
-    grants: createProductGrantRepository(database.db), clock: { nowIso: () => REPAIRED },
-  })).toEqual(ok({ grantId, expiresAt: REPAIRED }));
-};
-
-const heldBack = {
-  workspace: legacyTenant.slug, mode: 'live', order_status: 'paid', held_back_end: january.periodEnd,
-  recorded_end: february.periodEnd, stored_end: february.periodEnd, access_end: day('2027-02-18'), needs_repair: false,
-};
+const storedRows = async () => ({
+  subscriptions: await database.db.select().from(memberSubscriptions).orderBy(memberSubscriptions.id),
+  grants: await database.db.select().from(productGrants).orderBy(productGrants.id),
+  orders: await database.db.select().from(orders).orderBy(orders.id),
+});
 
 describe('the previous release on an order that holds an older period back', () => {
   it.each([
-    { event: 'full refund', type: 'charge.refunded', key: 'refunded' },
-    { event: 'dispute', type: 'charge.dispute.created', key: 'disputed' },
-  ] as const)('leaves the access after a $event until staff end it', async ({ type, key }) => {
-    const { subscriptionId, current, previous, accessEnds } = await holdJanuaryBack(key);
-    expect(await listedByDocumentedQuery(subscriptionId, day('2027-01-24'))).toMatchObject(heldBack);
+    { event: 'a full refund', key: 'refunded', orderStatus: 'refunded', handled: withdrawn('charge.refunded', 'sub_refunded', 'february') },
+    { event: 'a dispute', key: 'disputed', orderStatus: 'refunded', handled: withdrawn('charge.dispute.created', 'sub_disputed', 'february') },
+    { event: 'an earlier end from the provider', key: 'shortened', orderStatus: 'paid', handled: providerUpdate('sub_shortened', day('2027-01-25'), day('2027-02-01')) },
+  ])('leaves the access until the kept period and its grace days end after $event', async ({ key, orderStatus, handled }) => {
+    const { memberId, current, previous, accessEnds } = await holdJanuaryBack(key);
 
-    const event = withdrawn(type, subscriptionId, 'february');
-    expect(await previous(day('2027-01-25'), 'withdrawn', event)).toEqual(ok({ processed: true }));
-    expect(await current(REPAIRED, 'withdrawn', event)).toEqual(ok({ processed: false }));
-    expect(await accessEnds()).toBe(day('2027-02-18'));
+    expect(await previous(day('2027-01-25'), 'handled', handled)).toEqual(ok({ processed: true }));
+    expect(await current(day('2027-01-26'), 'handled', handled)).toEqual(ok({ processed: false }));
 
-    const listed = await listedByDocumentedQuery(subscriptionId, REPAIRED);
-    expect(listed).toMatchObject({ ...heldBack, order_status: 'refunded', needs_repair: true });
-    await endAccessAsStaff(listed?.['grant_id']);
-
-    expect(await accessEnds()).toBe(REPAIRED);
-    expect(await listedByDocumentedQuery(subscriptionId, day('2027-01-27'))).toMatchObject({ needs_repair: false });
-    expect(await current(day('2027-01-27'), 'updated', providerUpdate(subscriptionId, day('2027-01-27'), february.periodEnd))).toEqual(ok({ processed: true }));
-    expect(await accessEnds()).toBe(REPAIRED);
+    expect(await accessEnds()).toBe(KEPT_PERIOD_WITH_GRACE);
+    expect(await listed()).toContainEqual({
+      workspace: legacyTenant.slug, mode: 'live', member: memberId, product: productId, order_id: expect.any(String), order_status: orderStatus,
+      held_back_end: january.periodEnd, kept_end: february.periodEnd, access_end: KEPT_PERIOD_WITH_GRACE,
+    });
   });
 
-  it('leaves the access after an earlier period end from the provider until staff end it', async () => {
-    const { subscriptionId, previous, accessEnds } = await holdJanuaryBack('shortened');
+  it('lists an order whose held back end is not a date', async () => {
+    const { memberId } = await holdJanuaryBack('malformed');
+    await database.db.update(orders)
+      .set({ providerObjectIds: sql`jsonb_set(${orders.providerObjectIds}, '{heldBackPeriodEnd}', '"unknown"')` })
+      .where(sql`${orders.memberId} = ${memberId} AND ${orders.providerObjectIds} ? 'heldBackPeriodEnd'`);
 
-    expect(await previous(day('2027-01-25'), 'updated', providerUpdate(subscriptionId, day('2027-01-25'), day('2027-02-01')))).toEqual(ok({ processed: true }));
-    expect(await accessEnds()).toBe(day('2027-02-18'));
-
-    const listed = await listedByDocumentedQuery(subscriptionId, REPAIRED);
-    expect(listed).toMatchObject({ ...heldBack, stored_end: day('2027-02-01'), needs_repair: true });
-    await endAccessAsStaff(listed?.['grant_id']);
-    expect(await accessEnds()).toBe(REPAIRED);
+    expect(await listed()).toContainEqual(expect.objectContaining({ member: memberId, held_back_end: 'unknown' }));
   });
 
-  it('has nothing to repair when the current release handles the refund', async () => {
-    const { subscriptionId, current, accessEnds } = await holdJanuaryBack('current');
+  it('leaves no record that ends paid access once the three keys are removed', async () => {
+    const { subscriptionId, current, previous, accessEnds } = await holdJanuaryBack('removed');
+    expect(await previous(day('2027-01-22'), 'replacement', paid(subscriptionId, 'replacement', february))).toEqual(ok({ processed: true }));
+    const before = await storedRows();
 
+    await database.db.execute(sql.raw(documentedStatement('UPDATE')));
+
+    expect(await storedRows()).toEqual({ ...before, orders: before.orders.map(withoutPaidPeriod) });
+    expect(await listed()).toEqual([]);
     expect(await current(day('2027-01-25'), 'refunded', withdrawn('charge.refunded', subscriptionId, 'february'))).toEqual(ok({ processed: true }));
-
-    expect(await accessEnds()).toBe(day('2027-01-25'));
-    expect(await listedByDocumentedQuery(subscriptionId, REPAIRED)).toBeUndefined();
+    expect(await accessEnds()).toBe(KEPT_PERIOD_WITH_GRACE);
   });
 });

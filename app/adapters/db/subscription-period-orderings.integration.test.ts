@@ -29,16 +29,20 @@ afterAll(async () => { await database?.close(); });
 const day = (date: string): string => `${date}T10:00:00.000Z`;
 
 interface Period { from?: string; to: string }
-type Step = { on: string } & (
-  | { paid: string; period: Period }
+type Step = { on: string; subscription?: 'second' } & (
+  | { paid: string; period?: Period }
   | { failed: string }
   | { prorationPaid: string }
   | { partiallyRefunded: string }
   | { refunded: string }
   | { disputed: string }
   | { providerPeriodEnds: string }
+  | { cancelsAtPeriodEnd: string }
   | { adoptedUnpaidUntil: string }
+  | { adoptedPaidUntil: string }
+  | { storedHeldBackEnd: string }
 );
+type WebhookStep = Exclude<Step, { adoptedUnpaidUntil: string } | { adoptedPaidUntil: string } | { storedHeldBackEnd: string }>;
 
 const invoiceEvent = (type: 'invoice.paid' | 'invoice.payment_failed', subscriptionId: string, invoice: string, over: Partial<NonNullable<PaymentWebhookEvent['invoice']>> = {}) => ({
   type, objectId: `in_${subscriptionId}_${invoice}`, checkoutSession: null,
@@ -53,18 +57,23 @@ const adjustmentEvent = (type: 'charge.refunded' | 'charge.dispute.created', sub
   },
 });
 
-const eventFor = (step: Exclude<Step, { adoptedUnpaidUntil: string }>, subscriptionId: string): Omit<PaymentWebhookEvent, 'id'> => {
+const eventFor = (step: WebhookStep, subscriptionId: string): Omit<PaymentWebhookEvent, 'id'> => {
   if ('paid' in step) return invoiceEvent('invoice.paid', subscriptionId, step.paid, {
-    periodEnd: day(step.period.to), ...(step.period.from === undefined ? {} : { periodStart: day(step.period.from) }),
+    periodEnd: step.period === undefined ? null : day(step.period.to),
+    ...(step.period?.from === undefined ? {} : { periodStart: day(step.period.from) }),
   });
   if ('failed' in step) return invoiceEvent('invoice.payment_failed', subscriptionId, step.failed);
   if ('prorationPaid' in step) return invoiceEvent('invoice.paid', subscriptionId, step.prorationPaid, { renewsSubscription: false });
   if ('partiallyRefunded' in step) return adjustmentEvent('charge.refunded', subscriptionId, step.partiallyRefunded, 900);
   if ('refunded' in step) return adjustmentEvent('charge.refunded', subscriptionId, step.refunded, 2900);
   if ('disputed' in step) return adjustmentEvent('charge.dispute.created', subscriptionId, step.disputed, 2900);
+  const cancelAtPeriodEnd = 'cancelsAtPeriodEnd' in step;
   return {
     type: 'customer.subscription.updated', objectId: subscriptionId, checkoutSession: null, createdAt: day(step.on),
-    subscription: { id: subscriptionId, status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: day(step.providerPeriodEnds), endedAt: null },
+    subscription: {
+      id: subscriptionId, status: 'active', cancelAtPeriodEnd, endedAt: null,
+      currentPeriodEnd: day(cancelAtPeriodEnd ? step.cancelsAtPeriodEnd : step.providerPeriodEnds),
+    },
   };
 };
 
@@ -86,21 +95,32 @@ const accessAfter = async (steps: readonly Step[]) => {
   const h = createLegacyCheckoutHarness();
   const deps = { ...h.webhookDeps, ids: { nextId: () => crypto.randomUUID() }, subscriptions, paymentRefunds: createPaymentRefundRepository(db),
     paymentTransaction: createPaymentTransactionPort(db), processedPaymentEvents: createProcessedPaymentEventRepository(db) };
-  const adopt = (currentPeriodEnd: string) => m2mAdoptStripeSubscription(tenantId, { subscriptionId, memberId, productId, allowEmailMismatch: true }, {
+  const adopt = (adoptedId: string, status: 'active' | 'past_due', currentPeriodEnd: string) => m2mAdoptStripeSubscription(tenantId, { subscriptionId: adoptedId, memberId, productId, allowEmailMismatch: true }, {
     subscriptions, subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(db),
     paymentSource: workspaceOnlyPaymentSource, clock: deps.clock, ids: deps.ids, stripeWebhookOwnership: createStripeWebhookOwnershipReader(db),
     payment: { retrieveStripeSubscription: async () => ok({
-      id: subscriptionId, status: 'past_due', currentPeriodEnd, cancelAtPeriodEnd: false, customerId: `cus_${sequence}`,
+      id: adoptedId, status, currentPeriodEnd, cancelAtPeriodEnd: false, customerId: `cus_${sequence}`,
       customerEmail: null, metadataTenantId: null, price: { id: 'price_monthly', amountCents: 2900, currency: 'PLN', interval: 'month', intervalCount: 1 },
     }) },
   });
   for (const [index, step] of steps.entries()) {
     h.setNow(day(step.on));
+    const steppedId = step.subscription === 'second' ? `${subscriptionId}second` : subscriptionId;
     if ('adoptedUnpaidUntil' in step) {
-      expect(await adopt(day(step.adoptedUnpaidUntil))).toMatchObject({ ok: true });
+      expect(await adopt(steppedId, 'past_due', day(step.adoptedUnpaidUntil))).toMatchObject({ ok: true });
       continue;
     }
-    const event = { ...eventFor(step, subscriptionId), id: `evt_${subscriptionId}_${index}`, mode: 'live', livemode: true } as const;
+    if ('adoptedPaidUntil' in step) {
+      expect(await adopt(steppedId, 'active', day(step.adoptedPaidUntil))).toMatchObject({ ok: true });
+      continue;
+    }
+    if ('storedHeldBackEnd' in step) {
+      const keepingOrder = await deps.paymentRefunds.findOrderWithPaidPeriod(tenantId, steppedId, 'live');
+      expect(keepingOrder).not.toBeNull();
+      await deps.paymentRefunds.holdBackPeriodEnd(tenantId, keepingOrder?.id ?? '', step.storedHeldBackEnd);
+      continue;
+    }
+    const event = { ...eventFor(step, steppedId), id: `evt_${subscriptionId}_${index}`, mode: 'live', livemode: true } as const;
     expect(await fulfillStripeWebhook(legacyTenant, event, deps)).toEqual(ok({ processed: true }));
     expect(await fulfillStripeWebhook(legacyTenant, event, deps)).toEqual(ok({ processed: false }));
   }
@@ -295,6 +315,42 @@ const orderings: { ordering: string; steps: Step[]; ends: { status: string; peri
       { on: '2027-02-15', paid: 'march', period: { from: '2027-02-15', to: '2027-03-15' } }, olderThanYearlyPaid('2027-02-16'),
       { ...februaryPaid, on: '2027-02-17' }, { ...januaryPaid, on: '2027-02-18' }, refundedOn('2027-02-20', 'march'),
     ], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-02-20' },
+  },
+
+  {
+    ordering: 'a refund of a renewal that kept its period, while a later second subscription is paid through the same end', steps: [
+      februaryPaid, januaryPaid, { on: '2027-01-21', subscription: 'second', adoptedPaidUntil: '2027-02-15' },
+      { ...februaryPaid, on: '2027-01-21', subscription: 'second' }, februaryRefunded,
+    ], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-02-18' },
+  },
+  {
+    ordering: 'an earlier period end from the provider after a hold, while a later second subscription covers a shorter time', steps: [
+      { on: '2027-01-02', subscription: 'second', adoptedPaidUntil: '2027-01-16' }, februaryPaid, januaryPaid,
+      { on: '2027-01-21', subscription: 'second', adoptedPaidUntil: '2027-02-02' }, { on: '2027-01-22', providerPeriodEnds: '2027-02-01' },
+    ], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-02-05' },
+  },
+  {
+    ordering: 'an older renewal while a second subscription for the product runs, and a refund of the newer one', steps: [
+      { on: '2027-01-02', subscription: 'second', adoptedPaidUntil: '2027-02-02' },
+      { on: '2027-01-02', subscription: 'second', paid: 'second-january', period: { from: '2027-01-02', to: '2027-02-02' } },
+      februaryPaid, januaryPaid, { on: '2027-01-21', subscription: 'second', adoptedPaidUntil: '2027-02-02' }, februaryRefunded,
+    ], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-02-02' },
+  },
+  {
+    ordering: 'refunds of a held-back pair after a renewal without a period', steps: [
+      februaryPaid, januaryPaid, { on: '2027-01-22', paid: 'unknown-period' }, proratedOn('2027-01-23'),
+      februaryRefunded, refundedOn('2027-01-26', 'unknown-period'),
+    ], ends: { status: 'active', periodEnds: '2027-02-22', accessEnds: '2027-02-25' },
+  },
+  {
+    ordering: 'a refund of a renewal whose held-back end cannot be read', steps: [
+      februaryPaid, januaryPaid, { on: '2027-01-21', storedHeldBackEnd: 'bad' }, februaryRefunded,
+    ], ends: februaryKept,
+  },
+  {
+    ordering: 'an older renewal after a scheduled cancellation of the newer one', steps: [
+      februaryPaid, { on: '2027-01-17', cancelsAtPeriodEnd: '2027-02-15' }, januaryPaid,
+    ], ends: { status: 'active', periodEnds: '2027-02-15', accessEnds: '2027-02-15' },
   },
 ];
 

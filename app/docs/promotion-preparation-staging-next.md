@@ -88,6 +88,13 @@ because the range up to that commit needs more than eight parts.
 | 12 | None | `483502926c67c93fa6a54132092fed8b4f810a8c` | Code only | 7 |
 | 13 | None | The `staging-next` commit at the top of this page | Code only | 2 |
 
+Commits after cut 13 are not in this table. They include the rule for older renewal
+invoices paid late, which has no migration but is not a rolling update either: stop
+every server of the previous release before the new one serves. See
+[Application-only JSON compatibility](migration-release-classes.md#application-only-json-compatibility)
+for this condition and the steps around a rollback. Cuts 11 to 13 do not contain the
+rule.
+
 "Kind of run" follows the declared and proposed classes in
 [Pending migrations](#pending-migrations). [Measure a cut](#measure-a-cut) shows how
 "Parts" was counted.
@@ -586,7 +593,9 @@ not how long it takes or what it blocks on real data.
    git diff --name-status origin/staging origin/staging-next -- app/drizzle
    ```
 
-2. A new migration needs a class, a row in the tables above and a cut.
+2. A new migration needs a class, a row in the tables above and a cut. A change without
+   a migration can also need a stop of the previous release; check
+   [Application-only JSON compatibility](migration-release-classes.md#application-only-json-compatibility).
 3. Compare `app/.env.example` and `app/apps/server/src/env.ts` between the branches for
    new variables.
 4. [Measure](#measure-a-cut) the last cut again up to the new head. If the plan refuses

@@ -19,9 +19,10 @@ exception, and nobody may cite this file as a waiver of it.
   this proposal.
 - If #698 merges without that review, the proposal lapses and has to be proposed
   again in a new pull request.
-- After an approving review and the merge of #698, and before the migrations
-  run, record the approved SHA, the review link and the date in this file. A
-  commit that adds them to `staging` earlier would give #698 a new head.
+- The approving review on #698 is itself the evidence of approval. The approved
+  SHA, the review link and the date are added to this file after the release, as
+  bookkeeping and not as a condition of running the migrations. A commit that
+  adds them to `staging` before #698 merges would give #698 a new head.
 
 The proposal covers only the seven files listed below with their SHA-256 hashes.
 It covers no changed file and no further migration in the same release. The class

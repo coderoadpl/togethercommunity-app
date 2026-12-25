@@ -832,15 +832,20 @@ sale time. A report exported before sale times were used can differ from the sam
 period computed now.
 A past-due subscription becomes active only when no other failed invoice for
 that subscription still requires past-due status. Paying a proration therefore
-does not clear an independent unpaid renewal. Neither recovery nor redelivery
-changes the paid period or the grant window. A failed renewal invoice that is
-paid later settles its failed order the same way and extends the period once.
+does not clear an independent unpaid renewal. After a non-renewing invoice is
+paid, neither recovery nor redelivery changes the paid period or the grant
+window. A failed renewal invoice that is paid later settles its failed order the
+same way and extends the period once.
 If a later period was paid in the meantime, the older invoice, failed before or
 not, records its payment and sets the subscription to `active`, even while a
 newer invoice is still failed. When its own period has already ended and ends
-before the stored one, the stored period and the grant stay as they are. A paid
-invoice for a shorter period that is still running, such as after a change from
-yearly to monthly billing, does bring the period and the grant forward.
+before the stored one, the stored period and the grant stay as they are. This
+needs an order of the subscription recorded as paid through the stored period
+end; without one, for example when an adopted subscription's period was never
+paid, the period of the paid invoice applies, with the usual grace days on the
+grant. A paid invoice for a shorter period that is still running, such as after
+a change from yearly to monthly billing, does bring the period and the grant
+forward.
 
 Stripe may deliver `invoice.paid` and `invoice.payment_failed` for one invoice
 in either order. A payment failure for an invoice whose order is already paid,

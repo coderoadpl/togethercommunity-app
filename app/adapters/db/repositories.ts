@@ -23,6 +23,7 @@ import committedFingerprint from '../../drizzle/meta/schema-fingerprint.json' wi
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  ORDER_PAID_PERIOD_END_KEY,
   crossBorderVatSettingsSchema,
   type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
@@ -4011,6 +4012,22 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
         eq(orders.id, orderId),
         sql`not (${orders.providerObjectIds} ?& array(select jsonb_object_keys(${additions}::jsonb)))`,
       ));
+  },
+  recordPaidPeriodEnd: async (tenantId, orderId, periodEnd) => {
+    await db
+      .update(orders)
+      .set({ providerObjectIds: sql`${orders.providerObjectIds} || ${JSON.stringify({ [ORDER_PAID_PERIOD_END_KEY]: periodEnd })}::jsonb` })
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
+  },
+  hasPaidSubscriptionPeriod: async (tenantId, providerSubscriptionId, mode, periodEnd) => {
+    const [row] = await db.select({ id: orders.id }).from(orders).where(and(
+      eq(orders.tenantId, tenantId),
+      eq(orders.mode, mode),
+      inArray(orders.status, [...ACCESS_RETAINING_ORDER_STATUSES]),
+      sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`,
+      sql`(${orders.providerObjectIds} ->> ${ORDER_PAID_PERIOD_END_KEY})::timestamptz >= ${periodEnd}::timestamptz`,
+    )).limit(1);
+    return row !== undefined;
   },
   markOrderPaid: async (tenantId, orderId, references, paidAt, settlement) => {
     const additions = JSON.stringify(references);

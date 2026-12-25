@@ -261,6 +261,8 @@ export type Order = z.infer<typeof orderSchema>;
 
 export const orderSoldAt = (order: Pick<Order, 'paidAt' | 'createdAt'>): string => order.paidAt ?? order.createdAt;
 
+export const ORDER_PAID_PERIOD_END_KEY = 'paidPeriodEnd';
+
 const ORDER_PROVIDER_IDENTIFIER_KEYS = ['checkoutSession', 'paymentIntent', 'charge', 'invoice', 'subscription'] as const;
 
 export const orderProviderIdentifiers = (providerObjectIds: Record<string, string>): Record<string, string> =>

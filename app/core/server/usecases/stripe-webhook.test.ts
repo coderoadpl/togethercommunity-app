@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   ACCESS_RETAINING_ORDER_STATUSES,
+  ORDER_PAID_PERIOD_END_KEY,
+  isEarlierMoment,
   appError,
   allocateOrderLineGross,
   checkoutShippingFromStripe,
@@ -394,6 +396,18 @@ const harness = (
         if (!current) return;
         orders[index] = { ...current, providerObjectIds: { ...references, ...current.providerObjectIds } };
       },
+      recordPaidPeriodEnd: async (tenantId, orderId, periodEnd) => {
+        const index = orders.findIndex((order) => order.tenantId === tenantId && order.id === orderId);
+        const current = orders[index];
+        if (!current) return;
+        orders[index] = { ...current, providerObjectIds: { ...current.providerObjectIds, [ORDER_PAID_PERIOD_END_KEY]: periodEnd } };
+      },
+      hasPaidSubscriptionPeriod: async (tenantId, providerSubscriptionId, mode, periodEnd) =>
+        orders.some((order) => {
+          const paidPeriodEnd = order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY];
+          return order.tenantId === tenantId && order.mode === mode && order.providerObjectIds['subscription'] === providerSubscriptionId &&
+            ACCESS_RETAINING_ORDER_STATUSES.includes(order.status) && paidPeriodEnd !== undefined && !isEarlierMoment(paidPeriodEnd, periodEnd);
+        }),
       revokeTransferredAccess: async (tenantId, input) => {
         transferredRevocations.push({ tenantId, ...input });
         return 0;
@@ -2266,6 +2280,31 @@ describe('fulfillStripeWebhook', () => {
     expect(Array.from(h.grants.values())).toEqual([{ ...grant[1], expiresAt: staffExpiry }]);
   });
 
+  it.each([
+    { given: 'was adopted unpaid', annualPaid: false, otherFails: false, ends: '1998-09-14T10:00:00.000Z', access: '1998-09-17T10:00:00.000Z' },
+    { given: 'was adopted unpaid and paid since', annualPaid: true, otherFails: false, ends: '1999-09-14T10:00:00.000Z', access: '1999-09-17T10:00:00.000Z' },
+    { given: 'was paid before an independent invoice failed', annualPaid: true, otherFails: true, ends: '1999-09-14T10:00:00.000Z', access: '1999-09-17T10:00:00.000Z' },
+  ])('ends paid access at the right date when an ended period is paid and the later stored one $given', async ({ annualPaid, otherFails, ends, access }) => {
+    const h = await subscribedHarness();
+    const annual = { invoiceId: 'in-annual', subscriptionId: 'sub-1', periodEnd: '1999-09-14T10:00:00.000Z' };
+    h.subscriptions.set(h.subscription.id, { ...h.subscription, status: 'past_due', currentPeriodEnd: annual.periodEnd });
+    h.setNow('1998-09-14T11:00:00.000Z');
+    await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-annual-failed', type: 'invoice.payment_failed', ...annual }), h.deps);
+    if (annualPaid) await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-annual-paid', type: 'invoice.paid', ...annual }), h.deps);
+    if (otherFails) await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-other-failed', type: 'invoice.payment_failed', invoiceId: 'in-other', subscriptionId: 'sub-1',
+    }), h.deps);
+    expect(h.subscriptions.get(h.subscription.id)?.status).toBe(annualPaid && !otherFails ? 'active' : 'past_due');
+
+    h.setNow('1998-09-15T10:00:00.000Z');
+    expect(await fulfillStripeWebhook(tenantA, invoiceEvent({
+      id: 'evt-previous-paid', type: 'invoice.paid', invoiceId: 'in-previous', subscriptionId: 'sub-1', periodEnd: '1998-09-14T10:00:00.000Z',
+    }), h.deps)).toEqual({ ok: true, value: { processed: true } });
+
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: ends });
+    expect(Array.from(h.grants.values()).map((grant) => grant.expiresAt)).toEqual([access]);
+  });
+
   it('brings the period and access forward when a paid invoice starts a shorter period that is still running', async () => {
     const h = await subscribedHarness();
     await fulfillStripeWebhook(tenantA, invoiceEvent({
@@ -2343,6 +2382,7 @@ describe('fulfillStripeWebhook', () => {
 
     expect(result).toEqual({ ok: true, value: { processed: true } });
     expect(h.orders).toHaveLength(1);
+    expect(h.orders[0]?.providerObjectIds[ORDER_PAID_PERIOD_END_KEY]).toBe('1998-09-14T10:00:00.000Z');
     expect(h.redemptions).toHaveLength(1);
     expect(Array.from(h.subscriptions.values())[0]?.currentPeriodEnd).toBe(
       '1998-09-14T10:00:00.000Z',
@@ -3081,6 +3121,7 @@ describe('fulfillStripeWebhook', () => {
         invoice: 'in-renewal',
         subscription: 'sub-1',
         [correlation]: chargeId ?? paymentIntentId,
+        [ORDER_PAID_PERIOD_END_KEY]: '1998-09-14T10:00:00.000Z',
       });
       expect(Array.from(h.grants.values())[0]?.expiresAt).toBe('1998-09-17T10:00:00.000Z');
 

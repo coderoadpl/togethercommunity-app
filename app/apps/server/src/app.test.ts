@@ -518,6 +518,8 @@ const deps = (input: {
       markOrderPaid: async () => null,
       hasOtherFailedSubscriptionInvoice: async () => false,
       attachPaymentReferences: async () => undefined,
+      recordPaidPeriodEnd: async () => undefined,
+      hasPaidSubscriptionPeriod: async () => false,
       revokeTransferredAccess: async () => 0,
     },
     subscriptions: {
@@ -11004,6 +11006,8 @@ describe('checkout consent ordering', () => {
         markOrderPaid: async () => null,
         hasOtherFailedSubscriptionInvoice: async () => false,
         attachPaymentReferences: async () => undefined,
+        recordPaidPeriodEnd: async () => undefined,
+        hasPaidSubscriptionPeriod: async () => false,
         revokeTransferredAccess: async () => 0,
       },
     });

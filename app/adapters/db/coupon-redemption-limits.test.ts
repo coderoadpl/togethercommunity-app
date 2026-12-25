@@ -160,6 +160,7 @@ describe('coupon limits over the database', () => {
         orders: createOrderRepository(database.db),
         subscriptions: createMemberSubscriptionRepository(database.db),
         grants: createProductGrantRepository(database.db),
+        paymentRefunds: createPaymentRefundRepository(database.db),
         ids,
         clock,
       },

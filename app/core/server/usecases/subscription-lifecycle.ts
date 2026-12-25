@@ -17,6 +17,7 @@ import type {
   MemberSubscriptionRepository,
   OrderRepository,
   OrderSettlement,
+  PaymentRefundRepository,
   ProductGrantRepository,
   ProductPriceRepository,
 } from '../ports.js';
@@ -29,6 +30,10 @@ export interface SubscriptionLifecycleDeps {
   grants: ProductGrantRepository;
   ids: IdGenerator;
   clock: Clock;
+}
+
+export interface RenewSubscriptionPeriodDeps extends SubscriptionLifecycleDeps {
+  paymentRefunds: Pick<PaymentRefundRepository, 'recordPaidPeriodEnd' | 'hasPaidSubscriptionPeriod'>;
 }
 
 const grantSourceFor = (provider: OrderProvider): GrantSource =>
@@ -173,16 +178,25 @@ const renewalOrderSettlement = (
 const isElapsedPeriodBeforeStoredOne = (periodEnd: string, storedPeriodEnd: string, now: string): boolean =>
   isEarlierMoment(periodEnd, storedPeriodEnd) && !isEarlierMoment(now, periodEnd);
 
+const isStoredPeriodPaid = async (
+  tenantId: string,
+  { providerSubscriptionId, mode, currentPeriodEnd }: MemberSubscription,
+  deps: RenewSubscriptionPeriodDeps,
+): Promise<boolean> =>
+  providerSubscriptionId !== null &&
+  await deps.paymentRefunds.hasPaidSubscriptionPeriod(tenantId, providerSubscriptionId, mode, currentPeriodEnd);
+
 export const renewSubscriptionPeriod = async (
   tenantId: string,
   input: InvoiceCycleInput,
-  deps: SubscriptionLifecycleDeps,
+  deps: RenewSubscriptionPeriodDeps,
 ): Promise<{ subscription: MemberSubscription; order: Order }> => {
   const now = deps.clock.nowIso();
   const price = await deps.prices.findById(tenantId, input.subscription.priceId);
   const base = input.subscription.currentPeriodEnd > now ? input.subscription.currentPeriodEnd : now;
   const invoicedPeriodEnd = input.periodEnd ?? nextPeriodEnd(base, price?.interval ?? 'month', price?.intervalCount ?? 1);
-  const laterPeriodAlreadyPaid = isElapsedPeriodBeforeStoredOne(invoicedPeriodEnd, input.subscription.currentPeriodEnd, now);
+  const laterPeriodAlreadyPaid = isElapsedPeriodBeforeStoredOne(invoicedPeriodEnd, input.subscription.currentPeriodEnd, now) &&
+    await isStoredPeriodPaid(tenantId, input.subscription, deps);
   const periodEnd = laterPeriodAlreadyPaid ? input.subscription.currentPeriodEnd : invoicedPeriodEnd;
   const subscription: MemberSubscription = {
     ...input.subscription,
@@ -222,6 +236,7 @@ export const renewSubscriptionPeriod = async (
       deps,
     )
     : await input.settleFailedOrder(tenantId, settlement));
+  await deps.paymentRefunds.recordPaidPeriodEnd(tenantId, order.id, invoicedPeriodEnd);
   return { subscription, order };
 };
 

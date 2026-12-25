@@ -2443,6 +2443,8 @@ export interface PaymentRefundRepository {
   markOrderPartiallyRefunded(tenantId: string, orderId: string): Promise<Order | null>;
   markOrderPaid(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }, paidAt: string, settlement: OrderSettlement): Promise<Order | null>;
   attachPaymentReferences(tenantId: string, orderId: string, references: { paymentIntent?: string; charge?: string }): Promise<void>;
+  recordPaidPeriodEnd(tenantId: string, orderId: string, periodEnd: string): Promise<void>;
+  hasPaidSubscriptionPeriod(tenantId: string, providerSubscriptionId: string, mode: StripeMode, periodEnd: string): Promise<boolean>;
   revokeTransferredAccess(
     tenantId: string,
     input: { originMemberId: string; productId: string; mode: StripeMode; at: string; keep: number },

@@ -170,7 +170,8 @@ describe('alert-gate composite action', () => {
     expect(record?.uses).toContain('actions/upload-artifact@');
     expect(record?.with?.['overwrite']).toBe(true);
     expect(Object.keys(action.outputs))
-      .toEqual(['should_page', 'recovered', 'observe_only', 'pageable', 'reason']);
+      .toEqual(['should_page', 'recovered', 'observe_only', 'pageable', 'reason', 'state_written']);
+    expect(action.outputs['state_written']?.value).toBe('${{ steps.decide.outputs.state_written }}');
   });
 
   it.each<StateReadCase>([

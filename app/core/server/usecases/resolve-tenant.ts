@@ -75,13 +75,14 @@ export const resolveTenant = async (
   return resolvedIfActive(tenant, subdomain ? 'subdomain' : 'tenant-header');
 };
 
-export const servesCustomAccountHost = async (
+export const customAccountDomainAddedAt = async (
   host: string,
   deps: ResolveTenantDeps & { surfaceOrigins: SurfaceOriginDeps },
-): Promise<boolean> => {
+): Promise<string | null> => {
   const resolved = await resolveTenant(host, null, deps);
-  if (!resolved.ok || resolved.value?.source !== 'custom-domain' || resolved.value.domain?.kind !== 'custom') return false;
-  return surfaceHostClass(await surfacesServedBy(resolved.value.tenant, host, deps.surfaceOrigins)) === 'account';
+  if (!resolved.ok || resolved.value?.source !== 'custom-domain' || resolved.value.domain?.kind !== 'custom') return null;
+  if (surfaceHostClass(await surfacesServedBy(resolved.value.tenant, host, deps.surfaceOrigins)) !== 'account') return null;
+  return resolved.value.domain.createdAt;
 };
 
 const subdomainOf = (host: string, baseDomain: string): string | null => {

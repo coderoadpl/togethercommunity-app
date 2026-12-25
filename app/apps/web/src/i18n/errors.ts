@@ -167,6 +167,10 @@ export const localizeErrorCode = (code: ErrorCode, t: Messages): string => {
       return t.errors.messageShipxUnavailable;
     case 'shipx_rejected':
       return t.errors.messageShipxRejected;
+    case 'exchange_rate_unavailable':
+      return t.errors.messageExchangeRateUnavailable;
+    case 'cross_border_manual_handling':
+      return t.errors.messageCrossBorderManualHandling;
     case 'erasure_key_mismatch':
     case 'internal':
       return t.errors.messageInternal;
@@ -219,6 +223,8 @@ const panelHintOf = (code: ErrorCode, t: Messages): string | null => {
     case 'workspace_quota_exceeded':
     case 'organization_managed':
     case 'erasure_key_mismatch':
+    case 'exchange_rate_unavailable':
+    case 'cross_border_manual_handling':
     case 'buyer_owner_erased':
     case 'owner_revision_stale':
     case 'internal':

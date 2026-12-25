@@ -21,6 +21,7 @@ import type { AppVars } from './app-vars.js';
 import { marketingContactDeps } from '#core/server/testing/marketing-contact-fakes.js';
 import { InMemoryMarketingSignupFormRepository } from '#core/server/testing/marketing-signup-fakes.js';
 import { createOrderRefundJobFake } from '#core/server/testing/order-refund-job-fake.js';
+import { createOrderVatDecisionsFake } from '#core/server/testing/order-vat-decisions-fake.js';
 import { unusedKeyDownloadRepositories } from '#core/server/testing/key-download-fakes.js';
 import { createStockRepositoryFake } from '#core/server/testing/stock-fake.js';
 import { courseWriteFakeWithoutLocksOrRollback } from '#core/server/testing/course-write-fake.js';
@@ -71,6 +72,7 @@ import {
 } from '#core/contract/index.js';
 import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 import {
+  BETTER_AUTH_DELETE_PASSKEY_PATH,
   BETTER_AUTH_EMAIL_VERIFICATION_PATH,
   BETTER_AUTH_MAGIC_LINK_PATH,
   BETTER_AUTH_PASSWORD_SIGN_IN_PATH,
@@ -78,6 +80,7 @@ import {
   BETTER_AUTH_SESSION_PATH,
   BETTER_AUTH_SIGN_OUT_PATH,
   BETTER_AUTH_SIGN_UP_PATH,
+  BETTER_AUTH_VERIFY_PASSWORD_PATH,
 } from '#adapters/auth/create-auth.js';
 import { createManualDomainProvisioner } from '#adapters/domains/manual.js';
 import { tenantDomainFixture, tenantDomainRepositoryStub } from '#core/server/testing/tenant-domain-fakes.js';
@@ -156,6 +159,9 @@ import {
   type TermsConsent,
   type TenantApiKeyScope,
 } from '#core/domain/index.js';
+import {
+  orderVatDecisionSchema,
+} from '#core/domain/cross-border-vat.js';
 import {
   authorize,
   CHECKOUT_TEST_TOKEN_REFUSAL,
@@ -3747,7 +3753,7 @@ describe('KSeF invoice preview', () => {
     scope: Parameters<typeof scopedApp>[0] = 'staff',
     detail = order,
     settings = completeSettings,
-    options: { validator?: NonNullable<AppDeps['ksef']>['validator']; credentialsMissing?: boolean; ksefUnavailable?: boolean } = {},
+    options: { validator?: NonNullable<AppDeps['ksef']>['validator']; credentialsMissing?: boolean; ksefUnavailable?: boolean; crossBorder?: AppDeps['crossBorder'] } = {},
   ) => {
     const base = deps();
     const records: Invoice[] = [];
@@ -3815,6 +3821,7 @@ describe('KSeF invoice preview', () => {
       invoicing: { issueInvoice: forbiddenCall, getInvoiceStatus: forbiddenCall, downloadInvoice: forbiddenCall, testConnection: forbiddenCall },
       payment: { test: forbiddenCall, createCheckoutSession: forbiddenCall, expireCheckoutSession: forbiddenCall, cancelSubscription: forbiddenCall, verifyWebhookEvent: forbiddenCall },
       ...(options.ksefUnavailable ? {} : { ksef: configured }),
+      ...(options.crossBorder === undefined ? {} : { crossBorder: options.crossBorder }),
     } });
     const request = (path: string, method = 'GET', id = detail.id, extraHeaders: Record<string, string> = {}) =>
       app.request(path.replace(':orderId', id), { method, headers: { [TENANT_HEADER]: 'acme', ...extraHeaders } });
@@ -3835,6 +3842,35 @@ describe('KSeF invoice preview', () => {
   };
   const tag = (xml: string, name: string) => new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(xml)?.[1];
   const cents = (xml: string, name: string) => Math.round(Number(tag(xml, name)) * 100);
+
+  it('holds every issue, send and preview route to the stored cross-border VAT decision', async () => {
+    const euro = { ...order, currency: 'EUR', billing: { ...billing, nip: null, country: 'DE' }, billingCorrection: null };
+    const crossBorderSettings = { ...completeSettings, crossBorderVat: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true } } as const;
+    const decisions = createOrderVatDecisionsFake({ findOrder: async () => euro });
+    decisions.stored.set(euro.id, orderVatDecisionSchema.parse({
+      orderId: euro.id, mode: 'test', status: 'manual', decidedAt: '2026-12-30T00:00:00.000Z', taxYear: 2026, taxPointDate: '2026-12-30',
+      buyerCountry: 'DE', deliveryCountry: null, currency: 'EUR', exchangeRate: null, lines: [], thresholdNetPlnCents: null,
+      thresholdExceeded: false, destinationTaxation: false, settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true }, sellerVatExempt: false, pendingReason: null,
+      vies: { status: 'not_given', countryCode: null, vatNumber: null, name: null, requestIdentifier: null, requestDate: null, checkedAt: null },
+      evidence: [], flags: [], manualReasons: [{ reason: 'tax_point_unclear', lineIndex: null, country: null }], legalBasis: [],
+    }));
+    const findByOrder = vi.fn(decisions.repository.findByOrder);
+    const unexpected = vi.fn((): never => { throw new Error('Unexpected external tax lookup'); });
+    const h = setup('staff', euro, crossBorderSettings, { crossBorder: {
+      settings: { findSettings: async () => crossBorderSettings },
+      decisions: { ...decisions.repository, findByOrder },
+      exchangeRates: { midRateBefore: unexpected }, vies: { checkVatNumber: unexpected }, paymentCountry: { cardCountry: unexpected },
+    } });
+    for (const [path, method] of [[API_PATHS.invoicePreview, 'GET'], [API_PATHS.invoicePreviewPdf, 'GET'], [API_PATHS.invoiceIssue, 'POST'], [API_PATHS.invoiceSend, 'POST']] as const) {
+      findByOrder.mockClear();
+      const response = await h.request(path, method);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
+      expect(response.status).toBe(422);
+      expect(findByOrder).toHaveBeenCalledWith(acme.id, euro.id);
+    }
+    expect(unexpected).not.toHaveBeenCalled();
+    expect(h.allocate).not.toHaveBeenCalled();
+  });
 
   it('previews the held invoice without writes or provider calls, and matches queued issuance except for P_2', async () => {
     const h = setup('staff', { ...order, mode: 'live' });
@@ -4620,6 +4656,37 @@ describe('public rate limiting', () => {
       'public-write:ip:unattributed',
       expect.stringMatching(/^auth-link:email:[a-f0-9]{64}$/u),
     ]);
+  });
+
+  it('refuses a passkey deletion on a removed custom domain at the origin check before the auth handler', async () => {
+    const customDomain = tenantDomainFixture({
+      id: 'domain-acme', tenantId: acme.id, domain: 'learn.acme.example', kind: 'custom', verified: true,
+    });
+    const deletePasskey = async (domains: TenantDomain[]) => {
+      const configured = deps({ domains });
+      const handler = vi.fn(async () => new Response(null, { status: 200 }));
+      configured.auth = { ...configured.auth, handler };
+      const response = await buildApp(configured).request(BETTER_AUTH_DELETE_PASSKEY_PATH, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', host: 'learn.acme.example', origin: 'https://learn.acme.example',
+          cookie: 'better-auth.session_token=member-session',
+        },
+        body: JSON.stringify({ id: 'former-domain-passkey' }),
+      });
+      return { response, handler };
+    };
+
+    const served = await deletePasskey([customDomain]);
+    expect(served.response.status).toBe(200);
+    expect(served.handler).toHaveBeenCalledOnce();
+
+    const removed = await deletePasskey([]);
+    expect(removed.response.status).toBe(403);
+    expect(await removed.response.json()).toMatchObject({
+      ok: false, error: { code: 'forbidden', message: 'Request origin is not allowed' },
+    });
+    expect(removed.handler).not.toHaveBeenCalled();
   });
 
   it('leaves public reads and unthrottled writes alone', async () => {
@@ -10845,6 +10912,7 @@ describe('checkout consent ordering', () => {
       configSources: webhookDeps.configSources,
       ids: webhookDeps.ids,
       clock: webhookDeps.clock,
+      crossBorder: null,
       ...(webhookDeps.ksef === undefined ? {} : { ksef: webhookDeps.ksef }),
     })).toMatchObject({ ok: true, value: { processedCount: 1 } });
     expect(invoiceRequests).toBe(1);
@@ -12052,6 +12120,25 @@ describe('impersonation HTTP surface', () => {
       expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
     }
     expect(findById).not.toHaveBeenCalled();
+  });
+
+  it('refuses to prove a password or delete a passkey of the impersonated member', async () => {
+    const handler = vi.fn(async () => new Response(null, { status: 200 }));
+    const { app } = impersonatingApp({ auth: { ...deps().auth, handler } });
+    const started = await app.request(API_PATHS.impersonationStart, {
+      method: 'POST', headers, body: JSON.stringify({ memberId: 'member-1' }),
+    });
+    expect(started.status).toBe(200);
+    const impersonated = { ...headers, cookie: cookieOf(started) };
+    for (const [path, body] of [
+      [BETTER_AUTH_VERIFY_PASSWORD_PATH, { password: 'member-password' }],
+      [BETTER_AUTH_DELETE_PASSKEY_PATH, { id: 'former-domain-passkey' }],
+    ] as const) {
+      const response = await app.request(path, { method: 'POST', headers: impersonated, body: JSON.stringify(body) });
+      expect(response.status, path).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'impersonation_read_only' } });
+    }
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('returns only member settings while impersonating, never the staff projection', async () => {

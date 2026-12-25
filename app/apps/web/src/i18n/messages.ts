@@ -1,4 +1,5 @@
 import type { DNS_DOMAIN_REASONS } from '#core/domain/dns-domain-reasons.js';
+import type { CrossBorderMessages } from './cross-border.en.js';
 import type { furgonetkaEn } from './furgonetka.en.js';
 import type { FurgonetkaTrackingObservation } from '#core/domain/furgonetka-fulfilment.js';
 
@@ -453,6 +454,7 @@ export interface Messages {
     };
     home: string;
     reload: string;
+    sectionLoadFailed: string;
     cancel: string;
     remove: string;
     save: string;
@@ -668,6 +670,8 @@ export interface Messages {
     messageFulfilmentConflict: string;
     messageShipxUnavailable: string;
     messageShipxRejected: string;
+    messageExchangeRateUnavailable: string;
+    messageCrossBorderManualHandling: string;
     messageSlugReserved: (params: { slug: string }) => string;
     messageInternal: string;
     messageUnknown: string;
@@ -1571,6 +1575,7 @@ export interface Messages {
   };
   furgonetka: typeof furgonetkaEn;
   oauth: OAuthMessages;
+  crossBorder: CrossBorderMessages;
   furgonetkaOrder: Record<'invalid' | 'name' | 'quote' | 'buy' | 'label' | 'showCode' | 'code' | 'labelPending' | 'codePending'
     | 'refresh' | 'discard' | 'markShipped' | 'dispatchTitle' | 'dispatchLive' | 'dispatchTest' | 'tracking' | 'receiverCompany'
     | 'workspaceDefault' | 'quotePrice' | 'quoteExpired' | 'carrierTerms' | 'ownerMustAccept' | 'accept' | 'accepted'
@@ -1855,6 +1860,8 @@ export interface Messages {
     consumerSalesLoadRange: string;
     consumerSalesChooseMonth: string;
     consumerSalesRange: (values: { from: string; to: string }) => string;
+    consumerSalesCrossBorderTitle: string;
+    consumerSalesCrossBorderHint: string;
     orderNumber: string;
     copyOrderNumber: string;
     inspector: string;
@@ -2490,6 +2497,8 @@ export interface Messages {
     noPasskeys: string;
     unnamedPasskey: string;
     passkeyAddedAt: (params: { date: string }) => string;
+    passkeyUnusable: string;
+    passkeyUnusableHint: string;
     addingPasskey: string;
     addPasskey: string;
     passkeyAdded: string;

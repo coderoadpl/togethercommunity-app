@@ -5,6 +5,7 @@ import { analyticsTagIdSchema, analyticsMetaPixelIdSchema, analyticsConsentCooki
 
 import { checkoutAppearanceSchema } from './checkout-appearance.js';
 import { checkoutReturnOriginsSchema } from './checkout-return.js';
+import { crossBorderVatSettingsSchema } from './cross-border-settings.js';
 
 import {
   domainDnsRecordStatusSchema,
@@ -131,7 +132,7 @@ const exemptionBasisKindSchema = z.enum([
 const EXEMPTION_BASIS_MAX_LENGTH = 256;
 
 export type ExemptionBasisKind = z.infer<typeof exemptionBasisKindSchema>;
-const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
+export const invoiceVatTreatmentSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('rate'),
     percent: z.union([z.literal(5), z.literal(8), z.literal(23)]),
@@ -191,6 +192,7 @@ export const tenantSettingsSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).nullable().optional(),
   invoiceSellerName: z.string().nullable().optional(),
   invoiceSellerAddress: z.string().nullable().optional(),
+  crossBorderVat: crossBorderVatSettingsSchema.nullable().optional(),
   shippingRates: storedShippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.nullable().optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
@@ -292,6 +294,7 @@ export const updateTenantSettingsInputSchema = z.object({
   invoicingProvider: z.enum(['ifirma', 'ksef']).optional(),
   invoiceSellerName: z.string().trim().min(1).nullable().optional(),
   invoiceSellerAddress: z.string().trim().min(1).nullable().optional(),
+  crossBorderVat: crossBorderVatSettingsSchema.nullable().optional(),
   shippingRates: shippingRatesSchema.optional(),
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.or(z.literal('')).nullable().transform((value) => value === '' ? null : value).optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),

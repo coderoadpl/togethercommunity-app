@@ -278,17 +278,65 @@ decides whether that failure pages.
 
 ## Post-deploy remote smoke
 
-`.github/workflows/prod-smoke.yml` runs on manual `workflow_dispatch` — the
-supported Kubernetes path, passing the full 40-character `expected_sha` — and
-also listens to `deployment_status` with state `success` and environment
-`Production` if an external delivery step publishes a GitHub deployment status. A
-`deployment_status` run smokes the tenant smoke host
+`.github/workflows/prod-smoke.yml` selects its automatic trigger with the
+repository Actions variable `PROD_SMOKE_DELIVERY`:
+
+- Unset or `hosting`: successful `Production` deployment statuses keep starting
+  smoke, and manual dispatch remains available. Scheduled ticks skip both jobs
+  before checkout, network requests or credentials. An empty manual
+  `expected_sha` still skips the match and is not sufficient promotion evidence.
+- `cluster`: provider deployment events skip. Every ten minutes a probe reads
+  the canonical tenant origin's public `/api/health` commit and looks up
+  `prod-smoke-cluster-pass-<sha>` and `alert-gate-prod-smoke-production` by exact
+  artifact name. A pass must be unexpired, from `main` in this repository, and
+  created at or after the newest unexpired alert state. Otherwise the commit
+  is due, including a passed rollback target after a newer recorded failure.
+  Each lookup has at most three 20-second attempts with two-second delays:
+  at most six artifact requests, independent of history size. Missing, expired
+  or unavailable state or markers make the commit due rather than silent.
+
+A pass marker requires a scheduled canonical production measurement on `main`,
+active cluster delivery, all measured checks green, and `state_written=true`
+from the shared alert gate. The marker is retained for 90 days. Manual dispatch
+never writes a pass marker. A failed repeat writes no marker; its newer alert
+state invalidates an older pass. Repeated failures remain due
+but the gate suppresses duplicate pages. A real green recovery clears the
+incident through the gate before a new marker makes subsequent ticks skip.
+If the gate holds because it cannot read state, no marker is written and the
+next tick can retry recovery. A served tree predating `state_written` cannot
+record a marker and is measured every tick even when green: with configured
+credentials this means one fixture reset and member sign-in per tick, six per
+hour. Older trees must remain compatible with current smoke dependencies.
+
+Before scheduled checkout, a comparison must prove the served commit belongs
+to `main`, with at most three 20-second attempts and two-second delays between
+attempts. Scheduled checks use that verified tree, not the current `main` head.
+The scheduled alias wait is bounded to 300 seconds including request time:
+12 attempts with a 15-second request timeout and a ten-second sleep each.
+Invalid public health commits or failed health reads fail the probe without
+changing alert state. A health SHA must be exactly 40 lower-case hex characters.
+An unreachable health endpoint at the initial probe, or a served commit that
+is not on `main`, produces a red scheduled run without a page: cluster smoke
+no longer covers outage paging at those pre-measurement steps. Outage paging
+is left to the hourly `prod-health.yml` workflow. Red scheduled runs notify by
+e-mail whoever last changed the schedule line.
+
+Publishing a release or approving a rollback does not deploy or start smoke.
+The first cluster tick may measure the current commit without a new release;
+GitHub may delay or skip scheduled ticks. A same-SHA re-release with a current
+marker is not detected automatically: repeat it by manual dispatch. Health
+attests neither an image digest nor every replica's identity.
+
+Manual cluster dispatch requires a full lower-case `expected_sha`; off-main
+cluster dispatches are diagnostic and cannot use production credentials or
+alert state. Delivery always follows the repository variable, with no override
+input. A provider or scheduled run smokes the tenant smoke host
 `https://<SMOKE_TENANT>.togethercommunity.app`; a manual dispatch smokes its
 `base_url` input, or `PROD_BASE_URL` when the input is empty. Both the wait and
 the checks target that one host — every tenant host serves `/api/health`, so the
 commit attestation holds on the tenant's own host and the smoke never signs a
 member of one tenant in on another's. It waits until that host reports the
-deployment's commit (up to five minutes), reseeds the smoke tenant, then runs
+deployment's commit, reseeds the smoke tenant, then runs
 `pnpm run smoke:remote` (`app/scripts/remote-smoke.ts`) with `EXPECTED_SHA` set
 to that commit.
 
@@ -296,22 +344,47 @@ The resolved host must be one canonical https origin: `https://`, a lower-case
 host name, and nothing after it (no credentials, port, path, query or trailing
 slash). `SMOKE_TENANT` must be one lower-case label of at most 63 characters:
 letters, digits and inner hyphens, with no dot, and never `staging`, the label
-of the staging platform host. The commit must be empty or the full 40-character
-lower-case SHA. Any other value fails the run with an error before anything is
-smoked, so it never reaches the alert gate. The wait keeps only a full commit id
-from the health response; anything else is treated as not matching.
+of the staging platform host. A nonempty expected SHA, and every cluster dispatch
+SHA, must be a full 40-character lower-case SHA. Invalid inputs fail before
+checkout or any credential-bearing step, and
+never reach the alert gate. The wait keeps only a full commit id from the health
+response; anything else is treated as not matching. On schedule only, if the
+wait ends serving a different valid full lower-case commit, the measurement is
+superseded: a notice and summary explain it, the run ends green, and no alert
+gate, SMS, state or pass marker is produced. The next tick decides for the commit
+then served. An unreachable endpoint, empty or invalid value remains a
+`deployment-alias` failure; provider and dispatch mismatches remain strict.
 
-A manual dispatch may leave `expected_sha` empty, and the wait and the
-`health-attestation` match are then both skipped, so any commit the host serves
-is accepted.
+A scheduled tick that finds nothing due skips the entire smoke job, including
+reseed, credentials and alert actions. It cannot recover, reset, hide or page an
+earlier failure. The shared alert-gate history and state-change policy are
+unchanged. Only smoke jobs whose condition is true use the `prod-smoke`
+concurrency group with `cancel-in-progress: false`; non-measuring jobs get a
+unique group per run and attempt, and probes have no concurrency group. Thus
+skipped events cannot replace a pending measurement. Measuring jobs still share
+GitHub's single pending slot, not an unlimited FIFO: check that an intended
+manual repeat actually ran. Delivery-mode switching prerequisites are recorded
+in the [`PROD_SMOKE_DELIVERY` section](#prod_smoke_delivery). Restore hosting
+mode only after draining queued and running smokes and the approved routing
+rollback.
 
-Only a run against the tenant smoke host reads and records the production alert
-state and may send an SMS. Every other target, including a `PROD_BASE_URL` that
-differs from it, is summary-only: the run still fails on a failing check and its
-job summary says that no alert state was read or recorded, but the alert gate
-does not run, so it can neither arm, clear nor page a production check. The
-operator secret is never sent to such a target and the smoke step gets no member
-credentials, so its reseed and its member checks are skipped.
+Only a run against the tenant smoke host reads and records production alert
+state and may send an SMS; a cluster dispatch must also run on `refs/heads/main`.
+Every other dispatch, including a cluster dispatch off `main` or one with a different `PROD_BASE_URL`,
+is diagnostic: it still fails on a failing check and reports to its summary,
+but reads no production credentials, runs no alert gate and creates no pass
+marker. It cannot arm, clear or page a production check. Its reseed and member
+checks are skipped, with a diagnostic notice rather than a missing-secret notice.
+
+While a served commit keeps failing, nominal ten-minute polling can perform six
+fixture resets and six member password sign-ins per hour (144 each per day).
+That rate alone does not trip the configured production defaults: password
+sign-in is limited to 60 requests per IP per minute and 10 per normalized email
+per ten minutes in `apps/server/src/public-rate-limit.ts`, plus 20 per 60 seconds
+in `adapters/auth/create-auth.ts`. `scripts/remote-smoke.ts` makes one password
+sign-in attempt per measurement, with no retry or email-link request. No back-off
+is needed for those defaults. Lower environment overrides, additional manual
+runs or other traffic sharing the member/IP can still exhaust a budget.
 
 The wait comes first so the reseed always reaches the build under test — on the
 deployment the alias would otherwise still be answering from the previous one,
@@ -343,7 +416,8 @@ the reason `SMOKE_MEMBER_EMAIL and SMOKE_MEMBER_PASSWORD are not configured`,
 prints `smoke:remote: NOTICE member checks skipped — set SMOKE_MEMBER_EMAIL and
 SMOKE_MEMBER_PASSWORD`, and exits 0. The public surface is still smoked, the run
 stays green and no SMS is sent. A run against any target other than the tenant
-smoke host skips the four checks the same way, whatever secrets are set.
+smoke host, or a cluster dispatch off `main`, skips the four checks the same way,
+whatever secrets are set.
 
 When only **one** of the two is set the smoke fails `member-sign-in` with the
 name of the missing variable: a half-configured secret pair is a
@@ -401,18 +475,33 @@ synthetic demo tenant instead of the deployment that matters.
 | `SMOKE_TENANT` | prod-health, prod-smoke, main-watchdog | `acme` — the tenant slug the production smoke variables build their default host from. |
 | `PROD_HEALTH_HOST` | prod-health, main-watchdog | `<SMOKE_TENANT>.togethercommunity.app` — the host `/api/health` and `/api/health/deep` are probed on. |
 | `MAIN_WATCHDOG_ACKNOWLEDGED_SHA` | main-watchdog | Empty — nothing is acknowledged. The owner sets it to the full commit at the head of `main` when that commit can get no `ci` push run (see [Main watchdog](#main-watchdog)). |
+| `PROD_SMOKE_DELIVERY` | prod-smoke | Unset or `hosting`: successful Production provider events; `cluster`: ten-minute served-SHA polling instead. Manual dispatch repeats a measurement in the active delivery mode; only canonical targets count as production, and cluster dispatch also requires `main`. |
 | `PROD_BASE_URL` | prod-smoke | `https://<SMOKE_TENANT>.togethercommunity.app` — the deployment smoked by a dispatch that leaves `base_url` empty; `deployment_status` runs always smoke the tenant smoke host. It must be a canonical https origin, and any value other than the tenant smoke host makes such a dispatch summary-only. |
 | `STAGING_HOST` | staging-links | `acme.staging.togethercommunity.app` — the seeded tenant host published as the deployment's environment URL and pinned on the promotion pull request. |
 | `STAGING_IMAGE_BUILDS` | build-staging-image | Unset / non-`true` — opt-in gate for building and publishing the Kubernetes staging image on pushes to `staging` (see [Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)). |
 | `STAGING_APP_BASE_DOMAIN` | build-staging-image | Empty — required base domain embedded into the Kubernetes staging image when `STAGING_IMAGE_BUILDS=true`; an empty value stops the build before Docker runs. |
 | `VERCEL_DEPLOYMENTS_URL` | staging-links | `https://vercel.com/dashboard` — the deployments list linked from the same places. |
 
-On Kubernetes deployments, trigger `prod-smoke.yml` via manual
-`workflow_dispatch` with the full 40-character `expected_sha`; its
-`deployment_status` trigger fires only if an external delivery step publishes a
-GitHub `Production` deployment status. Pointing `SMOKE_TENANT` at another tenant also skips the reseed with a notice:
-the route rebuilds `tenant-acme` only, and wiping it would serve no run that
-checks something else.
+Kubernetes trigger behavior follows the `PROD_SMOKE_DELIVERY` row above and
+its switching prerequisites below. Pointing `SMOKE_TENANT` at another tenant
+also skips the reseed with a notice: the route rebuilds `tenant-acme` only, and
+wiping it would serve no run that checks something else.
+
+### PROD_SMOKE_DELIVERY
+
+Today's Kubernetes path remains manual `workflow_dispatch` with the full
+40-character `expected_sha` until the repository variable is switched to
+`cluster`. Change it only after all three prerequisites are satisfied:
+
+1. Production already serves a commit containing this change, including the
+   alert-gate `state_written` output, so a scheduled measurement can record a
+   pass marker rather than repeat a green commit every tick.
+2. Drain queued and running smokes, then complete public routing and sole-writer
+   acceptance before enabling cluster delivery.
+3. CI is green on the promoted head for
+   `app/config-regression/prod-smoke-workflow.test.ts`,
+   `app/config-regression/alert-gate-action.test.ts`, and
+   `app/config-regression/k3s-release.test.ts`.
 
 ## Main watchdog
 

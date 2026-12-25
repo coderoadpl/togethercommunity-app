@@ -124,6 +124,7 @@ export const tenants = pgTable(
     ksefSubmissionMode: text('ksef_submission_mode', { enum: ['automatic', 'manual'] }).notNull().default('automatic'),
     invoiceSellerName: text('invoice_seller_name'),
     invoiceSellerAddress: text('invoice_seller_address'),
+    crossBorderVat: jsonb('cross_border_vat'),
     organizationId: text('organization_id').references(() => organizations.id, { onDelete: 'restrict' }),
   },
   (table) => [
@@ -783,6 +784,39 @@ export const ksefInvoiceSeries = pgTable(
   },
   (table) => [
     check('ksef_invoice_series_series_check', sql`${table.series} ~ '^[A-Z0-9]{1,12}$'`),
+  ],
+);
+
+export const orderVatDecisions = pgTable(
+  'order_vat_decisions',
+  {
+    orderId: text('order_id').primaryKey(),
+    tenantId: text('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    mode: text('mode', { enum: ['live', 'test'] }).notNull(),
+    status: text('status', { enum: ['decided', 'manual', 'pending'] }).notNull(),
+    taxYear: integer('tax_year').notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true, mode: 'string' }).notNull(),
+    thresholdNetPlnCents: bigint('threshold_net_pln_cents', { mode: 'number' }),
+    thresholdExceeded: boolean('threshold_exceeded').notNull().default(false),
+    domestic: boolean('domestic').notNull(),
+    businessBuyer: boolean('business_buyer').notNull(),
+    decision: jsonb('decision').notNull(),
+    sequence: bigint('sequence', { mode: 'number' }).generatedAlwaysAsIdentity().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'order_vat_decisions_tenant_order_fk',
+      columns: [table.tenantId, table.orderId],
+      foreignColumns: [orders.tenantId, orders.id],
+    }),
+    index('order_vat_decisions_tenant_mode_year_idx').on(table.tenantId, table.mode, table.taxYear, table.sequence),
+    check('order_vat_decisions_mode_check', sql`${table.mode} IN ('live', 'test')`),
+    check('order_vat_decisions_status_check', sql`${table.status} IN ('decided', 'manual', 'pending')`),
+    check('order_vat_decisions_decision_object_check', sql`jsonb_typeof(${table.decision}) = 'object'`),
+    check('order_vat_decisions_threshold_check', sql`${table.thresholdNetPlnCents} IS NULL OR ${table.thresholdNetPlnCents} >= 0`),
+    check('order_vat_decisions_pending_check', sql`(${table.status} = 'pending') = (${table.thresholdNetPlnCents} IS NULL)`),
   ],
 );
 

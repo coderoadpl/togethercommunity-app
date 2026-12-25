@@ -57,6 +57,7 @@ const periodRange = (preset: PeriodPreset | null, from: string, to: string): Con
 const emptySummary = (summary: ConsumerSalesSummary): boolean => summary.totals.lineCount === 0
   && summary.refundsNeedingManualAllocation.rows.length === 0
   && summary.foreignOrders.length === 0
+  && summary.crossBorderOrders.length === 0
   && summary.refundsToReconcile.length === 0
   && summary.ordersNeedingManualHandling.length === 0;
 
@@ -132,6 +133,15 @@ const SummarySections = ({ data, language, t }: { data: ConsumerSalesSummary; la
     rows={data.foreignOrders.map((order) => ({
       key: order.orderId,
       cells: [<OrderLink key="order" id={order.orderId} />, order.paidDate, formatPrice(order.grossCents, order.currency, language), order.reasons.map((reason) => t.sales.consumerSalesForeignReasons[reason]).join(', ')],
+    }))}
+  />
+  <SectionTable
+    title={t.sales.consumerSalesCrossBorderTitle}
+    hint={t.sales.consumerSalesCrossBorderHint}
+    headers={[t.sales.consumerSalesOrders, t.sales.consumerSalesPaidDate, t.sales.status, t.sales.consumerSalesGross]}
+    rows={data.crossBorderOrders.map((order) => ({
+      key: order.orderId,
+      cells: [<OrderLink key="order" id={order.orderId} />, order.paidDate, t.sales[order.status], formatPrice(order.grossCents, order.currency, language)],
     }))}
   />
 </>;

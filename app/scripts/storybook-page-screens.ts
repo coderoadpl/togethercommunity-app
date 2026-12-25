@@ -34,6 +34,7 @@ const pageScreenNames = new Set([
   'panel-dashboard',
   'panel-settings-security',
   'panel-settings-team',
+  'panel-settings-security-unusable-passkey',
   'panel-settings-domains',
   'panel-settings-storefront',
   'panel-settings-redirects',

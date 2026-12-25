@@ -80,6 +80,10 @@ import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
 import { createFakeVatRegister } from '#adapters/invoicing/vat-register-fake.js';
+import { createFakeVies, createVies } from '#adapters/invoicing/vies.js';
+import { createFakeNbpInvoiceRates, createNbpInvoiceRates } from '#adapters/currency-rates/nbp-invoice-rate.js';
+import { createOrderVatDecisionRepository } from '#adapters/db/order-vat-decisions.js';
+import { createStripePaymentCountryReader } from '#adapters/payment/stripe-payment-country.js';
 import { createVatRegister } from '#adapters/invoicing/vat-register.js';
 import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
@@ -450,6 +454,7 @@ import type {
   OrderRepository,
   OrderDetailRepository,
   OrderRefundJobRepository,
+  InvoiceCrossBorderDeps,
   ListLayoutRepository,
   PaymentEventRejectionRepository,
   OrderStaffRefundRepository,
@@ -509,7 +514,7 @@ import type {
   AvatarSourceReader,
   VideoLibraryPort,
 } from '#core/server/index.js';
-import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, servesCustomAccountHost, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
+import { campaignTick, CONSENT_EVIDENCE_PURGE_BATCH_SIZE, CONSENT_EVIDENCE_PURGE_INTERVAL_MS, CONSENT_EVIDENCE_PURGE_TIME_BUDGET_MS, createLayeredTransactionalEmailSender, createScheduledMaintenanceBackoff, createSesWebhookBaseUrlResolver, createProviderWebhookOriginResolver, createServerSurfaceLinks, createSmokeTenantSilencedCredentials, dispatchAutoInvoiceJobs, dispatchEmailBatch, dispatchOrderRefundJobs, dispatchKsefJob, drainNotificationFanoutJobs, enforceTermsConsent, importGoogleAvatar, marketingRetentionCutoff, purgeExpiredConsentEvidence, refreshSesIdentity, resolveTenant, runMarketingRetentionJobs, runReputationAlerts, runScheduledMarketingJobs, runTenantDomainChecks, type SmokeTenantReseedDeps, type SanitizeStagingSecretsDeps, SES_IDENTITY_REFRESH_INTERVAL_MS, customAccountDomainAddedAt, sweepLapsedImpersonations, validateTermsConsent, type DispatchAutoInvoiceJobsResult, type DispatchEmailBatchResult, type DispatchOrderRefundJobsOptions, type DispatchOrderRefundJobsResult, type NotificationFanoutDrainResult, type TenantDomainCheckResult } from '#core/server/index.js';
 import { safeLogMessage } from '#core/server/log-safety.js';
 import {
   DEMO_SEED_PASSWORD,
@@ -786,6 +791,7 @@ export interface AppDeps extends SignInClientDeps {
   invoices: InvoiceRepository;
   invoicing: InvoicingPort;
   ksef?: KsefAppDeps;
+  crossBorder?: InvoiceCrossBorderDeps;
   coupons?: CouponManagementRepository;
   couponRedemptions?: CouponRedemptionRepository;
   couponCheckoutSessions?: CouponCheckoutSessionRepository;
@@ -1304,6 +1310,14 @@ export const createDeps = (
   const ksefNumbers = createKsefNumberRepository(db);
   const fiscalArtifacts = createFiscalArtifactRepository(db);
   const ksefJobs = createKsefSubmissionJobRepository(db);
+  const liveTaxAuthorities = !isLocalDevelopmentEnvironment(env) && env.NODE_ENV !== 'test' && env.PAYMENT_PROVIDER !== 'fake';
+  const crossBorder: InvoiceCrossBorderDeps = {
+    settings: tenants,
+    decisions: createOrderVatDecisionRepository(db),
+    exchangeRates: liveTaxAuthorities ? createNbpInvoiceRates() : createFakeNbpInvoiceRates(),
+    vies: liveTaxAuthorities ? createVies() : createFakeVies({ valid: new Map([['DE123456789', 'Example GmbH']]) }),
+    paymentCountry: createStripePaymentCountryReader({ resolver: paymentSecretResolvers.effective }),
+  };
   const contentHash = createContentHash();
   const importUsers = createImportUsersRepository(db);
   const importUsersReader: ImportUsersReader = {
@@ -1492,6 +1506,7 @@ export const createDeps = (
       pdf: ksefPdf,
       client: ksefClient,
     },
+    crossBorder,
   });
   const emailTransport = deliveryRepos.emailTransport;
   const tenantMarketingCredentials = createMarketingSesCredentialResolver(emailTransport);
@@ -1846,7 +1861,7 @@ export const createDeps = (
       )));
     },
     isVerifiedCustomHost: verifiedCustomHostCheck(tenantDomains),
-    isCustomAccountHost: (host) => servesCustomAccountHost(host, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins }),
+    customAccountDomainAddedAt: (host) => customAccountDomainAddedAt(host, { tenantDomains, tenants, baseDomain, platformHost, singleTenantMode, surfaceOrigins }),
     validateSignUpConsent: async ({ request, accepted }) => {
       const resolved = await resolveTenant(
         request.headers.get('host') ?? new URL(request.url).host,
@@ -2154,6 +2169,7 @@ export const createDeps = (
       dispatchSecret: env.CRON_SECRET ?? env.MARKETING_TICK_SECRET,
       dispatch: dispatchKsef,
     },
+    crossBorder,
     coupons: createCouponRepository(db),
     couponRedemptions: createCouponRedemptionRepository(db),
     couponCheckoutSessions: createCouponCheckoutSessionRepository(db),

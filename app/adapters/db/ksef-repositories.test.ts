@@ -284,6 +284,7 @@ const invoiceDeps = (database: Db = db): InvoiceDeps => ({
   configSources: createEffectiveTenantConfigReader(database),
   ids: { nextId: () => crypto.randomUUID() },
   clock: { nowIso: () => now },
+  crossBorder: null,
   ksef: {
     environment: 'production',
     credentials: { resolve: async (_tenantId, mode = 'live') => ok({ tenantId: 'tenant-ksef', credentialSlot: mode, token: 'synthetic-token', contextNip: '5555555555' }) },

@@ -1,5 +1,6 @@
-import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { and, eq, sql } from 'drizzle-orm';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createContentHash } from '#adapters/crypto/content-hash.js';
 import {
@@ -12,6 +13,7 @@ import {
 import {
   importM2mContent,
   importM2mUsers,
+  publishProduct,
   type Ctx,
   type M2mImportContentDeps,
   type M2mImportUsersDeps,
@@ -20,6 +22,7 @@ import {
 import type { Db } from './client.js';
 import { createImportContentRepository } from './content-import.js';
 import { createImportAuditEventRepository } from './import-audit-events.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import {
   createCourseLessonRepository,
   createCourseModuleRepository,
@@ -27,10 +30,14 @@ import {
   createProductRepository,
 } from './repositories.js';
 import {
+  courseLessons,
+  courseModules,
   courses,
+  entityVersions,
   memberCourseProgress,
   members,
   productGrants,
+  productPrices,
   tenantApiKeys,
   tenants,
 } from './schema.js';
@@ -92,11 +99,14 @@ const tenantA = tenantFixture('composite-a');
 const tenantB = tenantFixture('composite-b');
 
 let db: Db;
+let databaseUrl: string;
 let closeTestDatabase: () => Promise<void>;
 let contentDeps: M2mImportContentDeps;
 let usersDeps: M2mImportUsersDeps;
 let idSequence = 0;
 let contentReads = 0;
+
+const { untilBlockedBy } = createLockWaitWatch(beforeEach);
 
 const ids = { nextId: (): string => `generated-${String((idSequence += 1))}` };
 const clock = { nowIso: (): string => NOW };
@@ -240,27 +250,30 @@ const progressRow = async (tenant: Tenant, id: string) => {
   return rows[0] ?? null;
 };
 
+const insertTenant = async (tenant: Tenant): Promise<void> => {
+  await db.insert(tenants).values({
+    id: tenant.id,
+    slug: tenant.slug,
+    name: tenant.slug,
+    createdAt: NOW,
+  });
+  await db.insert(tenantApiKeys).values({
+    id: tenant.apiKey.id,
+    tenantId: tenant.id,
+    name: tenant.apiKey.name,
+    keyHash: tenant.apiKey.keyHash,
+    scopes: tenant.apiKey.scopes,
+    createdAt: NOW,
+    expiresAt: tenant.apiKey.expiresAt,
+  });
+};
+
 beforeAll(async () => {
   const testDatabase = await createTestDatabase('together_tenant_composite_ids', baseDatabaseUrl);
   db = testDatabase.db;
+  databaseUrl = testDatabase.url;
   closeTestDatabase = testDatabase.close;
-  for (const tenant of [tenantA, tenantB]) {
-    await db.insert(tenants).values({
-      id: tenant.id,
-      slug: tenant.slug,
-      name: tenant.slug,
-      createdAt: NOW,
-    });
-    await db.insert(tenantApiKeys).values({
-      id: tenant.apiKey.id,
-      tenantId: tenant.id,
-      name: tenant.apiKey.name,
-      keyHash: tenant.apiKey.keyHash,
-      scopes: tenant.apiKey.scopes,
-      createdAt: NOW,
-      expiresAt: tenant.apiKey.expiresAt,
-    });
-  }
+  for (const tenant of [tenantA, tenantB]) await insertTenant(tenant);
 
   const courseRepository = createCourseRepository(db);
   const moduleRepository = createCourseModuleRepository(db);
@@ -543,5 +556,176 @@ describe('composite foreign keys', () => {
         constraint: 'product_grants_tenant_member_fk',
       },
     });
+  });
+});
+
+describe('content import against a concurrent publication', () => {
+  const lessonRecord = (name: string) => ({ importKey: 'lesson', name, isPreview: false, contents: [] });
+  const moduleRecord = (importKey: string, title: string) => ({
+    importKey, courseKeys: ['course'], title, prefix: null,
+    chapters: importKey === 'module'
+      ? [{ id: 'chapter', name: 'Chapter', contents: [{ id: 'content', name: 'Lesson', lessonKey: 'lesson' }] }]
+      : [],
+  });
+  const courseRecord = (name: string) => ({ importKey: 'course', name, description: '', imageUrl: null, moduleOrder: [] });
+
+  type ReachableKind = 'course' | 'module' | 'lesson';
+
+  const importOne = async (tenant: Tenant, kind: ReachableKind | 'product', record: unknown, deps = contentDeps) => {
+    const { results } = unwrap(await importM2mContent(tenant.ctx, tenant.apiKey, kind, {
+      datasetVersion: DATASET_VERSION, records: [record],
+    }, deps));
+    return results[0];
+  };
+
+  const draftCatalogue = async (slug: string): Promise<Tenant> => {
+    const tenant = tenantFixture(slug);
+    await insertTenant(tenant);
+    const written = [
+      await importOne(tenant, 'course', courseRecord('Course')),
+      await importOne(tenant, 'lesson', lessonRecord('Lesson')),
+      await importOne(tenant, 'module', moduleRecord('module', 'Module')),
+      await importOne(tenant, 'product', {
+        importKey: 'product', type: 'course', slug: 'product', title: 'Product', description: '', coverUrl: null,
+        priceCents: 0, currency: 'EUR', accessItems: [{ level: 'course', courseKey: 'course' }],
+      }),
+    ];
+    expect(written.map((result) => result?.action)).toEqual(['created', 'created', 'created', 'created']);
+    await db.insert(productPrices).values({
+      id: `price-${slug}`, tenantId: tenant.id, productId: 'product', kind: 'one_time', amountCents: 900, currency: 'EUR', active: true, createdAt: NOW,
+    });
+    return tenant;
+  };
+
+  const ownerOf = (tenant: Tenant): Ctx => ({
+    identity: { ...tenant.ctx.identity, userId: 'owner', tenantAccess: 'staff', staffRole: 'owner' },
+  });
+
+  const publish = async (tenant: Tenant, executor: Db = db): Promise<void> => {
+    const published = await publishProduct(ownerOf(tenant), { id: 'product' }, { products: createProductRepository(executor) });
+    if (!published.ok) throw new Error(published.error.message);
+  };
+
+  const storedNames = async (tenant: Tenant) => {
+    const [lesson] = await db.select({ name: courseLessons.name }).from(courseLessons).where(eq(courseLessons.tenantId, tenant.id));
+    const [course] = await db.select({ name: courses.name }).from(courses).where(eq(courses.tenantId, tenant.id));
+    const modules = await db.select({ title: courseModules.title }).from(courseModules).where(eq(courseModules.tenantId, tenant.id));
+    return { lesson: lesson?.name, course: course?.name, modules: modules.map((module) => module.title) };
+  };
+
+  const versionCount = async (tenant: Tenant): Promise<number> =>
+    (await db.select({ id: entityVersions.id }).from(entityVersions).where(eq(entityVersions.tenantId, tenant.id))).length;
+
+  const refusal = (importKey: string, message: string) => ({ importKey, action: 'error', error: { code: 'conflict', message } });
+
+  const cases: { name: string; kind: ReachableKind; record: unknown; refused: ReturnType<typeof refusal> }[] = [
+    {
+      name: 'a lesson update', kind: 'lesson', record: lessonRecord('Replaced'),
+      refused: refusal('lesson', 'Imported lesson "lesson" is reachable from a published product and cannot be updated'),
+    },
+    {
+      name: 'a course update', kind: 'course', record: courseRecord('Replaced'),
+      refused: refusal('course', 'Imported course "course" is reachable from a published product and cannot be updated'),
+    },
+    {
+      name: 'a module update', kind: 'module', record: moduleRecord('module', 'Replaced'),
+      refused: refusal('module', 'Imported module "module" would attach to a course reachable from a published product'),
+    },
+    {
+      name: 'a new module of the course', kind: 'module', record: moduleRecord('module-two', 'Added'),
+      refused: refusal('module-two', 'Imported module "module-two" would attach to a course reachable from a published product'),
+    },
+  ];
+
+  it.each(cases)('refuses $name when the product is published between its read and its write', async ({ name, kind, record, refused }) => {
+    const tenant = await draftCatalogue(`between-${name.replaceAll(' ', '-')}`);
+    const versionsBefore = await versionCount(tenant);
+
+    const result = await importOne(tenant, kind, record, {
+      ...contentDeps,
+      importContent: {
+        commit: async (...input) => {
+          await publish(tenant);
+          return contentDeps.importContent.commit(...input);
+        },
+      },
+    });
+
+    expect(await storedNames(tenant)).toEqual({ lesson: 'Lesson', course: 'Course', modules: ['Module'] });
+    expect(result).toEqual(refused);
+    expect(await versionCount(tenant)).toBe(versionsBefore);
+  });
+
+  const withClients = async (run: (holder: pg.Client, observer: pg.Client) => Promise<void>): Promise<void> => {
+    const holder = new pg.Client({ connectionString: databaseUrl });
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    await Promise.all([holder.connect(), observer.connect()]);
+    try {
+      await run(holder, observer);
+    } finally {
+      await Promise.all([holder.end(), observer.end()]);
+    }
+  };
+
+  const pidOf = async (client: pg.Client): Promise<number> => {
+    const { rows: [row] } = await client.query<{ pid: number }>('select pg_backend_pid() as pid');
+    if (row === undefined) throw new Error('The session has no backend');
+    return row.pid;
+  };
+
+  it.each(cases)('makes $name wait for an open publication and then refuses it', async ({ name, kind, record, refused }) => {
+    const tenant = await draftCatalogue(`waiting-${name.replaceAll(' ', '-')}`);
+    await withClients(async (_holder, observer) => {
+      let importing: ReturnType<typeof importOne> | undefined;
+      await db.transaction(async (tx) => {
+        await publish(tenant, tx);
+        const [session] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
+        if (session === undefined) throw new Error('The publication has no backend');
+        importing = importOne(tenant, kind, record);
+        await untilBlockedBy(observer, session.pid);
+      });
+      expect(await importing).toEqual(refused);
+    });
+    expect(await storedNames(tenant)).toEqual({ lesson: 'Lesson', course: 'Course', modules: ['Module'] });
+  });
+
+  it('makes a publication wait for a lesson update that decided first', async () => {
+    const tenant = await draftCatalogue('import-first');
+    await withClients(async (holder, observer) => {
+      await holder.query('begin');
+      await holder.query('lock table import_audit_events in exclusive mode');
+      const importing = importOne(tenant, 'lesson', lessonRecord('Replaced'));
+      const [importPid] = await untilBlockedBy(observer, await pidOf(holder));
+      if (importPid === undefined) throw new Error('The import does not wait');
+      const publishing = publish(tenant);
+      await untilBlockedBy(observer, importPid);
+      await holder.query('commit');
+
+      expect(await importing).toEqual({ importKey: 'lesson', action: 'updated', id: 'lesson' });
+      await publishing;
+    });
+    expect(await storedNames(tenant)).toMatchObject({ lesson: 'Replaced' });
+    expect(await createProductRepository(db).findById(tenant.id, 'product')).toMatchObject({ published: true });
+  });
+
+  it('takes no product row while an approval that locks products out of id order is open', async () => {
+    const tenant = await draftCatalogue('approval-first');
+    await importOne(tenant, 'product', {
+      importKey: 'product-z', type: 'physical', slug: 'product-z', title: 'Later id', description: '', coverUrl: null,
+      priceCents: 0, currency: 'EUR', accessItems: [],
+    });
+    await withClients(async (holder, observer) => {
+      const publishProductRow = 'update products set published = true where tenant_id = $1 and id = $2';
+      await holder.query('begin');
+      await holder.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`change-proposal-transaction:${tenant.id}`]);
+      await holder.query(publishProductRow, [tenant.id, 'product-z']);
+      const importing = importOne(tenant, 'lesson', lessonRecord('Replaced'));
+      await untilBlockedBy(observer, await pidOf(holder));
+      await holder.query(publishProductRow, [tenant.id, 'product']);
+      await holder.query('commit');
+
+      expect(await importing).toEqual(cases[0]?.refused);
+    });
+    expect(await storedNames(tenant)).toMatchObject({ lesson: 'Lesson' });
   });
 });

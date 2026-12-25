@@ -4567,6 +4567,7 @@ describe('member erasure repository', () => {
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl: ERASURE_AVATAR_URL,
+      closedSubscriptions: [{ id: 'sub-erasure', provider: 'stripe', providerSubscriptionId: 'psub-erasure', mode: 'live' }],
     });
 
     const rows = await db.select().from(members).where(eq(members.id, 'mem-erasure'));
@@ -4755,6 +4756,7 @@ describe('member erasure repository', () => {
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl: null,
+      closedSubscriptions: [],
     });
   });
 
@@ -4771,6 +4773,7 @@ describe('member erasure repository', () => {
       deletedTeamInvitations: 0,
       erasureRequestId: null,
       avatarUrl: null,
+      closedSubscriptions: [],
     });
 
     const authRows = await db.select().from(user).where(eq(user.id, 'user-erasure-shared'));

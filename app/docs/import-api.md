@@ -296,7 +296,7 @@ Every write is an upsert keyed by `importKey`, so submitting the same dataset tw
 
 - First submission → `created`.
 - Same payload again → no write, `unchanged`.
-- Different payload → `updated`, but only if the target was created by import for this tenant under the same kind and key and remains updatable. Products must still be unpublished; a member's e-mail, a grant's member/product pair, and a progress record's member/course pair cannot change.
+- Different payload → `updated`, but only if the target was created by import for this tenant under the same kind and key and remains updatable. Products must still be unpublished, and a course, module or lesson must not be reachable through a published product, which is checked again in the transaction that writes it; a member's e-mail, a grant's member/product pair, and a progress record's member/course pair cannot change.
 - Anything else → `action: "error"` with `error.code: "conflict"` for that record. In particular, two different payloads sharing one `importKey` in a write batch surface as a conflict rather than silently overwriting each other.
 
 The validate plan uses the outcome names `create`, `update`, and `unchanged`. Write results use `created`, `updated`, and `unchanged`; failures use `action: "error"`, with `conflict` appearing as an error code rather than an action.
@@ -349,7 +349,7 @@ Request-level failures use HTTP status codes:
 Record-level failures appear inside `results[]` (or `errors[]` for validate) and never change the HTTP status:
 
 - `validation` — the record does not match its schema, or a field exceeds its limit.
-- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, an e-mail belongs to a pre-existing identity, or a second grant/progress row exists for the same logical pair.
+- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, a course, module or lesson is reachable through a published product (also when the product was published while the batch was running), a module would attach to a course reachable through one, an e-mail belongs to a pre-existing identity, or a second grant/progress row exists for the same logical pair.
 - `slug_reserved` — another product already uses the submitted slug.
 
 ## Drafts only

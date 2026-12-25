@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { storableText } from './storable-text.js';
+
 export const TENANT_REDIRECT_PAGE_SIZE = 50;
 
 export const redirectPathSchema = z
@@ -41,23 +43,23 @@ export interface TenantRedirectPage {
 }
 
 const tenantRedirectTargetInputSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('course'), courseId: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('course'), courseId: z.string().min(1).refine(storableText) }).strict(),
   z
     .object({
       kind: z.literal('lesson'),
-      courseId: z.string().min(1),
-      lessonId: z.string().min(1),
+      courseId: z.string().min(1).refine(storableText),
+      lessonId: z.string().min(1).refine(storableText),
       anchor: redirectAnchorSchema.optional(),
     })
     .strict(),
-  z.object({ kind: z.literal('path'), path: redirectPathSchema }).strict(),
+  z.object({ kind: z.literal('path'), path: redirectPathSchema.refine(storableText) }).strict(),
 ]);
 
 export type TenantRedirectTargetInput = z.output<typeof tenantRedirectTargetInputSchema>;
 
 export const tenantRedirectCreateInputSchema = z
   .object({
-    fromPath: z.string().trim().min(1).max(2_000),
+    fromPath: z.string().trim().min(1).max(2_000).refine(storableText),
     target: tenantRedirectTargetInputSchema,
     permanent: z.boolean().default(false),
     locked: z.boolean().default(false),

@@ -39,12 +39,12 @@ transaction's level.
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
-  course editor save, a course history restore, a module attach or detach, a
-  module edit, the removal of a deleted lesson from a module, and a course
-  archive or restore with the previous version each write records in one
-  transaction. For a history restore that is the course
-  write only: the version lookup before it and the audit event after it run
-  outside the transaction. Attach and detach commit or roll back the changes
+  course editor save, a course or lesson history restore, a module attach or
+  detach, a module edit, a lesson edit, the removal of a deleted lesson from a
+  module, and a course archive or restore with the previous version each write
+  records in one transaction. For a history restore that is the course or
+  lesson write only: the version lookup before it and the audit event after it
+  run outside the transaction. Attach and detach commit or roll back the changes
   they need to the module's course list and the course's module order as a
   unit.
 - Product-draft deletion: `ProductDraftRepository.deleteDraft` holds the
@@ -56,7 +56,9 @@ transaction's level.
   [Product drafts](products.md); stored-object cleanup follows commit.
 - Privacy and identity: `MemberErasurePort.pseudonymize` commits member
   pseudonymization, buyer conversation scrubbing and attachment-row deletion
-  as one unit. Private attachment object deletion is attempted after commit.
+  as one unit. Private attachment object deletion is attempted after commit, as
+  is the provider cancellation of a subscription recorded after the removal
+  listed the member's subscriptions.
   `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together.
@@ -822,6 +824,21 @@ changes, and build the previous version, from the locked row, and a history
 restore of a course keeps the stored module order only for modules attached
 when it holds the lock. The content version bump runs after the commit.
 
+A lesson edit is one such transaction that names only the lesson: it locks the
+`course_lessons` row and no course or module row. From the locked row it
+decides whether the lesson exists and whether the request turns the free
+preview on, and it builds the previous version it records. It writes only the
+fields the request sent, so an edit that waited for another edit or for a
+proposal approval keeps the name, contents, duration or preview flag saved
+meanwhile when it does not send that field. A lesson history restore uses the
+same write and sends all four fields. When the request turns the preview on,
+the courses and modules that decide whether it may are read after the lesson
+lock and are not locked, so a course made private or a module moved after that
+read is not noticed. The edit does not compare what it sends with what the
+sender had loaded: an open lesson form that sends every field still overwrites
+newer text saved by someone else. Refusing that needs an expected-version
+check, which does not exist.
+
 Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
 `FOR NO KEY UPDATE` and build any previous version they record from it. A
@@ -877,6 +894,33 @@ These windows stay open:
 - seeds write published products directly;
 - inside a change proposal approval the publication runs at the level of that
   transaction, which sets none itself.
+
+A content import (`ImportContentRepository.commit`) writes each record in its own
+`READ COMMITTED` transaction. Before it creates or updates a course, module or
+lesson, that transaction takes, in this order, the workspace's change proposal
+transaction lock in shared mode, so it never overlaps a proposal dry run or
+approval; the target's row with `FOR UPDATE`, when it exists; and every product
+row of the workspace with `FOR SHARE`, ordered by id. It then reads the
+published products and, when there is one, the modules again, and refuses the
+record with the import's `conflict` when the target is reachable through a
+published product or the module would attach to a course that is. A refusal
+writes nothing. Publishing a product updates its row, so it waits for an import
+that holds these locks, and an import that waited for a publication decides on
+the published product. The waits of the import have no bound of their own; an
+approval or dry run that waits longer than its bound for an import answers busy.
+
+These locks do not cover a product that is both created and published while the
+import holds them, nor a change to a module's courses or chapters, or to a
+course's modules, that makes the target reachable through an already published
+product after the import read the modules. The demo reseed
+(`adapters/db/reseed-run.ts`), which deletes all products of the demo workspaces
+in one statement, neither takes the shared lock nor locks product rows in id
+order, so it can deadlock with an import into the same workspace, and PostgreSQL
+then aborts one of the two. The operator script `scripts/import.ts` does not take
+the shared lock either, but it locks the courses its products name and then the
+products it updates, each in id order. A record that needs no content write
+(`unchanged`) and a product record take none of these locks, except that a lesson
+record marking an edition locks its lesson row.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent
@@ -980,13 +1024,116 @@ payment transaction, recording an order of a subscription
 after the `sales-links:` workspace lock of an order from a sales link and the
 coupon row lock of a coupon order. The order is therefore settlement lock,
 tenant lock, sales-link lock, coupon row, subscription lock, each taken only
-when it applies. Only `PaymentTransactionPort.run` takes the
-settlement lock, and no transaction takes it after the tenant lock. At runtime,
+when it applies. `SubscriptionAdoptionTransaction.run` also takes the settlement
+lock, before its own workspace, subscription and customer locks, and never takes
+the tenant lock. Nothing else takes the settlement lock, and no transaction takes
+it after the tenant lock. At runtime,
 only orders recorded by Stripe invoice and checkout events carry a subscription ID, and
-those events run in the payment transaction, so every holder of a subscription
-lock already holds the settlement and tenant locks of that workspace. Orders
-recorded elsewhere, such as test checkouts, simulated purchases and
-enrollments, carry no subscription ID and take no subscription lock.
+those events run in the payment transaction, so every holder of a
+`subscription-orders:` lock already holds the settlement and tenant locks of that
+workspace. Orders recorded elsewhere, such as test checkouts, simulated purchases
+and enrollments, carry no subscription ID and take no `subscription-orders:` lock.
+
+Adoption calls Stripe before that transaction, so no lock is held during the
+call. It reads the stored subscription before the call and again under the locks.
+Under the locks the checks of the owning workspace, the member and the product
+come first, so an adoption for an erased member, for example, is refused without
+another call. If they pass and the stored status, period end, cancellation flag or
+update time differs, or the subscription was stored in between, the transaction
+ends without writing and the adoption starts again with a new call. If that
+happens after the third call too, it stops with a `conflict` and nothing saved.
+The other checks come after that comparison. One of them refuses a subscription
+stored for another member, product or price, so an adoption that finds such a
+subscription stored during its call asks Stripe again before it is refused.
+
+When the stored subscription is unchanged and the adoption is not refused,
+Stripe's `active` or `past_due` state replaces the stored one, even with an
+earlier period end. Any other Stripe state leaves the stored status, period end
+and cancellation flag as they are.
+
+When an adoption writes the subscription row, the update time is the server time
+at which Stripe's answer arrived, or the stored update time if that is later. A
+webhook ignores a `customer.subscription.updated` event created before the stored
+update time. Because the adoption takes the time of the answer and not the time of
+the write, its own wait for the locks does not make a webhook ignore the event of a
+change made during that wait. The event can still be ignored for the reasons listed
+below.
+
+Every such write also adds its own `subscription-change` entry to the member
+history. An adoption that updates a stored row passes a new change ID that becomes
+part of the entry ID, so the entry is added even when the stored update time is
+kept and only the cancellation flag changes. A first adoption passes none; its
+entry ID is unique because the row ID is new. Other writers pass none either, so
+for them a repeated write to a stored row with the same update time, status and
+period end still adds no second entry.
+
+Known windows that remain:
+
+- Event times are whole seconds and come from Stripe's clock. The event of a
+  change made after Stripe read the state, but before its answer arrived or later
+  in the same second, can be ignored. A difference between the two clocks moves
+  this boundary either way: it can widen the window, or let an event older than
+  the answer be applied. A later event can correct the row; a repeated adoption
+  copies the current state while Stripe reports `active` or `past_due`.
+- Subscription and invoice events for a subscription that is not stored yet are
+  ignored and not replayed after the first adoption saves it. A deletion handled
+  between Stripe's answer and that save leaves the subscription stored as
+  `active` or `past_due`, and repeating the adoption does not correct it, because
+  Stripe then reports a state the adoption does not copy.
+- Other handlers do not always store the time of the change they handle, so with or
+  without an adoption the event of a change that arrives late can be ignored, or
+  applied after something newer:
+  - A subscription event stores its own time only when that is later than the stored
+    update time. Otherwise it stores the server time of the write, for example for
+    a second `customer.subscription.updated` event with the same time as the first.
+    The event of a change made between those two times is then ignored when it
+    arrives later. No invoice or clock difference is needed.
+  - A paid invoice that renews the subscription, a failed invoice that marks it
+    `past_due`, and a paid invoice that makes it `active` again after its last
+    failed invoice store the server time of the write. The event of a change made
+    before that write is ignored when it arrives after it.
+  - A paid invoice that does neither, for example for a proration, leaves the update
+    time as it is. The event of a change made before that invoice is therefore still
+    applied when it arrives after it, unless the stored update time is later than
+    the event for another reason.
+
+  A later event can correct the row; a repeated adoption copies the current state
+  while Stripe reports `active` or `past_due`.
+
+Purchases, paid renewals and manual grants write an access window through
+`createOrRenewGrant` in `core/server/usecases/grant-window.ts`. When two of them
+create the first grant of a member and product at the same time, one insert wins
+and the other call then finds that grant. It leaves the grant as it is when the
+grant has no end date or ends no earlier than the window the call would write;
+otherwise it writes its own window. A paid renewal that loses its insert to a
+lifetime grant therefore leaves it lifetime.
+
+The write compares the grant's member, start and end with the decision's read
+under the row lock. If another call changed one of them in between, the call that
+lost its insert reads the grant again and applies the same rule. A shorter grant
+that a third call makes lifetime before that write therefore stays lifetime.
+
+A grant that the call finds on its first read, before any insert, is treated
+differently: the call writes its own end date, even over lifetime access or a
+later end. A paid renewal therefore still puts an end date on a lifetime grant
+committed before the renewal read it, and on a stored grant that was changed to
+lifetime while the renewal waited for its row.
+
+Known grant windows that remain:
+
+- If a call loses its insert and the grant that won is then revoked or shortened
+  to end before the window the call would write, the call's window replaces that
+  revocation or shortening. This holds for a change committed before the read the
+  call decides on, or between that read and the call's write. The same call
+  handled after the change replaces it too. Before this rule the change stayed. A
+  shortened grant that still ends no earlier than the call's window is kept, and a
+  change made after the call decided to keep the grant stays.
+- A staff grant that loses its insert to a longer grant gets a success answer
+  while the longer grant stays, and the answer does not show the kept end date;
+  the answer had no end date before this rule either.
+- When an insert stores nothing and no grant is found afterwards, for example
+  because a live grant blocks a test-mode insert, `createOrRenewGrant` returns the
+  ID of a grant that was never stored, as it did before this rule.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change
@@ -1101,8 +1248,9 @@ id order, and then, exclusively, the products of file changes and draft
 deletions. A payment can hold the shared settings row, stock rows and key-share
 locks on the products it grants when it takes the advisory lock, so a group that
 holds that lock never waits for a product or stock row in that step; it answers
-busy instead. The remaining windows are listed in the same section. The
-content import locks the products it updates in one id-ordered statement. Deletion marks the projection deleted and preserves its events.
+busy instead. The remaining windows are listed in the same section. The operator
+script `scripts/import.ts` locks the products it updates in one id-ordered
+statement. Deletion marks the projection deleted and preserves its events.
 Paid-order creation takes the same workspace lock before insertion; deletion
 refuses a link referenced by a paid, partially refunded or refunded order.
 An already-started checkout may still finish after deactivation or deletion,

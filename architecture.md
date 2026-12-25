@@ -136,8 +136,10 @@ inside the application:
 - Authenticated application entry points receive `ctx: Ctx`. Public checkout,
   terms-consent helpers, and Stripe webhook processing instead accept explicit
   tenant inputs without `Ctx`.
-- Tenant-scoped repository operations require `tenantId`; named platform
-  exceptions are recorded in `app/scripts/tenant-scope-check.ts`.
+- Tenant-scoped repository operations require `tenantId`, and query-builder
+  reads, updates and deletes on tenant-owned tables need a tenant condition;
+  named exceptions are recorded in `app/scripts/tenant-scope-check.ts`, which
+  does not check raw `sql` statements or inserts.
 - A tenant identifier supplied by a caller never substitutes for the tenant in
   the authenticated identity.
 - Staff-only operations require a staff role; owner-only integration and secret

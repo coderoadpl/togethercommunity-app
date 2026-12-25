@@ -1382,6 +1382,9 @@ const importTenant = async (
       if (!await lockActiveCourses(tx, tenantId, courseIds)) {
         throw new ImportFailure('Product access items may only reference existing, active courses');
       }
+      await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.tenantId, tenantId), inArray(products.id, productPlan.updates.map((update) => update.id))))
+        .orderBy(asc(products.id)).for('no key update');
       for (const batch of chunk(productPlan.creates, 100)) await tx.insert(products).values(batch);
       for (const update of productPlan.updates) {
         await tx

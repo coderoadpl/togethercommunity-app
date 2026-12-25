@@ -156,7 +156,8 @@ to serve the pushed commit, then checks:
 - the public offer and storefront page of `acme`;
 - the seeded member: password sign-in, membership, course list and lesson
   playback;
-- delivery of a sign-in message, when the operator secret is configured.
+- acceptance of a sign-in message by the mail transport, checked with the
+  member's own session.
 
 It signs in as the seeded member, not as the Studio account, and does not open
 Studio. [Staging smoke](observability.md#staging-smoke) lists every check, secret
@@ -175,16 +176,18 @@ deployment owner-only although staging already runs from these images.
 
 ### Operator Routes and the Smoke
 
-With the operator secret configured, the smoke calls two operator routes through
-the public host: `POST /api/internal/sanitize-staging-secrets` before the checks,
-and `GET /api/internal/auth-send-log/latest` for the sign-in message check
-(`auth-mail-serverless`). The staging overlay sets
-`INTERNAL_ROUTES=unproxied-only`, and a release that reads that variable answers
-404 on both. The failed sanitize call does not fail the run, but
-`auth-mail-serverless` does, and `promotion-guard` then rejects the commit.
+With the operator secret configured, the smoke workflow calls one operator route
+through the public host: `POST /api/internal/sanitize-staging-secrets`, before the
+checks. The staging overlay sets `INTERNAL_ROUTES=unproxied-only`, and a release
+that reads that variable answers 404 on it. The failed sanitize call does not fail
+the run.
 
-The passing push runs so far measured releases from before that variable. Decide
-how the smoke gets this evidence before rolling out a release that has it.
+The sign-in message check (`auth-mail-serverless`) uses no operator route. It
+reads `GET /api/me/sign-in-mail/latest` with the session of the member it signed
+in, so `INTERNAL_ROUTES` does not affect it. The smoke of a release that reads the
+variable but does not have that member route still reads the closed
+`GET /api/internal/auth-send-log/latest`: with the operator secret configured the
+check fails, and `promotion-guard` then rejects the commit.
 
 ## Troubleshooting
 

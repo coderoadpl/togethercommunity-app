@@ -3456,6 +3456,44 @@ describe('createAuthPort.requestMagicLink', () => {
     }
   });
 
+  it('records the member behind a requested sign-in mail, and no owner for an account without a member row', async () => {
+    const { auth, authPort, db } = buildAuth();
+    const tenantId = `tenant-sign-in-owner-${crypto.randomUUID()}`;
+    await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Sign-in owner', createdAt: new Date().toISOString() });
+    const memberEmail = `sign-in-owner-${crypto.randomUUID()}@example.test`;
+    const staffEmail = `sign-in-staff-${crypto.randomUUID()}@example.test`;
+    const { userId } = await authPort.ensureUser(memberEmail);
+    await authPort.ensureUser(staffEmail);
+    const memberId = `member-${userId}`;
+    await db.insert(members).values({ id: memberId, tenantId, userId, email: memberEmail, createdAt: new Date().toISOString() });
+
+    for (const email of [memberEmail, staffEmail]) {
+      auth.setMagicLinkDeliveryContext(email, { tenantId, language: 'en', mode: 'email', baseUrl: authBaseUrl });
+      const response = await auth.handler(new Request(`${authBaseUrl}/api/auth/sign-in/magic-link`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: authBaseUrl,
+          'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
+        },
+        body: JSON.stringify({ email, callbackURL: `${authBaseUrl}/login?verification=verified` }),
+      }));
+      expect(response.status, await response.clone().text()).toBe(200);
+    }
+    await auth.flushAuthEmails();
+
+    const rows = await db.select({
+      to: emailOutboxTable.to,
+      status: emailOutboxTable.status,
+      ownerMemberId: emailOutboxTable.ownerMemberId,
+      ownerRecordedAt: emailOutboxTable.ownerRecordedAt,
+    }).from(emailOutboxTable).where(eq(emailOutboxTable.tenantId, tenantId)).orderBy(asc(emailOutboxTable.to));
+    expect(rows).toEqual([
+      { to: memberEmail, status: 'sent', ownerMemberId: memberId, ownerRecordedAt: expect.any(String) },
+      { to: staffEmail, status: 'sent', ownerMemberId: null, ownerRecordedAt: expect.any(String) },
+    ]);
+  });
+
   it('registers only tenant-bound auth sends for background lifetime extension', async () => {
     const keepAlive = vi.fn<(task: Promise<unknown>) => void>();
     let releaseTransport: () => void = () => undefined;

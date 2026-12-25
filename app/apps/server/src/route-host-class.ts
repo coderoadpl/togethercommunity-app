@@ -249,6 +249,7 @@ export const ROUTE_HOST_CLASSES: readonly Entry[] = [
     API_ROUTES.avatarComplete,
     API_ROUTES.avatarRemove,
     API_ROUTES.accountSessions,
+    API_ROUTES.ownSignInMailLatest,
     API_ROUTES.accountSessionRevoke,
     API_ROUTES.accountSessionsRevokeOthers,
     API_ROUTES.memberBillingOrders,

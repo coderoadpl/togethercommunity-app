@@ -181,7 +181,7 @@ try {
           }
           if (spec.fullPage) await rasterizeFullDocument(page);
         } catch (error) { failure = String(error); }
-        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [] })
+        await captureScreenshot(page, { path: join(shots, `${file}.png`), fullPage: spec.fullPage ?? false, mask: spec.mask?.(page) ?? [], beforeShot: async () => { if (failure === undefined) await spec.beforeShot?.(page); } })
           .catch((error: unknown) => { throw new Error([file, failure, String(error)].filter(Boolean).join(': '), { cause: error }); });
         const size = (await stat(join(shots, `${file}.png`))).size;
         const minBytes = spec.minBytes ?? 10 * 1024;

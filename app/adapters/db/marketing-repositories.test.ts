@@ -684,6 +684,45 @@ describe('marketing database repositories', () => {
       expect(await createConsentConfirmationTokenRepository(db).findByToken(otherTenantId, otherLink.token)).toMatchObject({ marketingConsentRowId: other.id });
     });
 
+    it('does not wait for a link another workspace is storing for its own old consent', async () => {
+      const own = pendingConsent('own-while-other-links');
+      const other = { ...pendingConsent('other-being-linked'), tenantId: otherTenantId, definitionId: otherDefinitionId };
+      const repository = createMarketingConsentRepository(db);
+      await repository.record(tenantId, own, confirmationLink(own.id, collectedAt));
+      await repository.record(otherTenantId, other);
+
+      await withObserver(async (observer) => {
+        const firstOutcome = await whileUncommitted(
+          (tx) => createConsentConfirmationTokenRepository(tx).create(otherTenantId, { ...confirmationLink(other.id, storedAt), tenantId: otherTenantId }),
+          (linkingPid) => Promise.race([
+            repository.purgeStalePending(tenantId, storedAt, [definitionId, otherDefinitionId], NOW),
+            untilBlockedBy(observer, linkingPid).then(() => 'waited for the other workspace'),
+          ]),
+        );
+        expect(firstOutcome).toBe(1);
+      });
+
+      expect(await storedConsent(own.email)).toEqual([]);
+    });
+
+    it('does not delete a locked consent that belongs to another workspace by the time of the delete', async () => {
+      const moved = pendingConsent('moved-before-delete');
+      const undoMove = new Error('Undo the move');
+
+      await expect(db.transaction(async (tx) => {
+        const repository = createMarketingConsentRepository(tx);
+        await repository.record(tenantId, moved, confirmationLink(moved.id, collectedAt));
+        await tx.execute(sql`create function move_locked_consent() returns trigger language plpgsql as $$
+          begin update marketing_consents set tenant_id = 'pending-period-other' where id = 'moved-before-delete'; return null; end $$`);
+        await tx.execute(sql`create trigger move_locked_consent after update on ${campaignSends} for each statement execute function move_locked_consent()`);
+
+        expect(await repository.purgeStalePending(tenantId, storedAt, [definitionId], NOW)).toBe(0);
+
+        expect(await repository.listByEmail(otherTenantId, moved.email, definitionId)).toMatchObject([{ id: moved.id }]);
+        throw undoMove;
+      })).rejects.toBe(undoMove);
+    });
+
     it.each(['api', 'checkout'] as const)('keeps a consent from the %s path when the clean-up runs before its link is stored', async (path) => {
       const email = `overlap-${path}@example.test`;
       const token = `pending_period_overlap_${path}_0123456789abcdef`;
@@ -814,6 +853,36 @@ describe('marketing database repositories', () => {
       expect(await overlap.purging).toBe(1);
       expect(await overlap.linking).toMatchObject([{ status: 'rejected', reason: { cause: { code: '23503' } } }]);
       expect(await storedConsent(stale.email)).toEqual([]);
+    });
+
+    it('stores a link that waited for the lock of a consent the clean-up then keeps', async () => {
+      const kept = pendingConsent('linked-while-locked');
+      const stale = pendingConsent('purged-beside-linked');
+      const repository = createMarketingConsentRepository(db);
+      const links = createConsentConfirmationTokenRepository(db);
+      const laterLink = { ...confirmationLink('link-after-lock', storedAt), marketingConsentRowId: kept.id };
+      await repository.record(tenantId, kept, confirmationLink(kept.id, collectedAt));
+      await repository.record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+      const overlap: { purging?: Promise<number>; linking?: Promise<unknown> } = {};
+
+      await withObserver((observer) => whileUncommitted(
+        (tx) => tx.execute(sql`lock table ${campaignSends} in access exclusive mode`),
+        async (holderPid) => {
+          overlap.purging = purgeWaitingFor((tx) => createConsentConfirmationTokenRepository(tx).create(tenantId, {
+            ...confirmationLink('link-before-lock', storedAt), marketingConsentRowId: kept.id,
+          }));
+          const [purgePid] = await untilBlockedBy(observer, holderPid);
+          if (purgePid === undefined) throw new Error('The clean-up did not wait');
+          overlap.linking = Promise.allSettled([links.create(tenantId, laterLink)]);
+          await untilBlockedBy(observer, purgePid);
+        },
+      ));
+
+      expect(await overlap.purging).toBe(1);
+      expect(await overlap.linking).toMatchObject([{ status: 'fulfilled' }]);
+      expect(await storedConsent(stale.email)).toEqual([]);
+      expect(await storedConsent(kept.email)).toMatchObject([{ id: kept.id }]);
+      expect(await links.findByToken(tenantId, laterLink.token)).toMatchObject({ marketingConsentRowId: kept.id });
     });
 
     it('reads the links once however many old consents wait for confirmation', async () => {

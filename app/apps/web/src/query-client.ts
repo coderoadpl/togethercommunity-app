@@ -66,7 +66,7 @@ export const queryClient = new QueryClient({
       gcTime: 5 * 60_000,
       retry: (failureCount, error) => {
         if (failureCount >= MAX_RETRIES) return false;
-        if (error instanceof ApiError) return error.appError.code === 'internal';
+        if (error instanceof ApiError) return error.appError.code === 'internal' || error.appError.code === 'unavailable';
         return true;
       },
     },

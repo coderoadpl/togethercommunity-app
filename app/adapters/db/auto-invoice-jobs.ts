@@ -56,7 +56,7 @@ export const createAutoInvoiceJobRepository = (db: Db): AutoInvoiceJobRepository
           .returning()
       )[0];
       return claimed ?? null;
-    }),
+    }, { isolationLevel: 'read committed' }),
   reschedule: async (tenantId, jobId, claim, input) => {
     const rescheduled = await db
       .update(autoInvoiceJobs)

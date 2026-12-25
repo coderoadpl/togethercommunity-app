@@ -44,7 +44,7 @@ export const createShopManagementKeyRepository = (db: Db): ShopManagementKeyRepo
         ...parsed, scopes: ['shop:catalog:read'], expiresAt: '1970-01-01T00:00:00.000Z', purposeExpiresAt: parsed.expiresAt,
       } : parsed);
       await insertShopManagementKeyEvent(tx, tenantId, event);
-    }));
+    }, { isolationLevel: 'read committed' }));
   },
   findByHash: async (tenantId, keyHash) => {
     const rows = await withoutKeyHashInErrors('API key lookup failed', () => db

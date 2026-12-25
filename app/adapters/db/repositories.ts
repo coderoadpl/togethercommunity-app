@@ -497,7 +497,7 @@ export const createProductRepository = (
           createdAt: product.createdAt,
         });
         return 'created';
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (uniqueViolation(cause, 'products_tenant_slug_uidx')) return 'slug_taken';
       throw cause;
@@ -533,7 +533,7 @@ export const createProductRepository = (
       .returning();
     const row = rows[0];
     return row ? ok(parseProduct(row)) : null;
-  }),
+  }, { isolationLevel: 'read committed' }),
   updateAccessItems: async (tenantId, id, accessItems, version, checkoutConsentDefinitionIds, options = {}) =>
     busyAfterRollback(() => db.transaction(async (tx) => {
       const submitted = typeof accessItems === 'function' ? [] : accessItems ?? [];
@@ -557,7 +557,7 @@ export const createProductRepository = (
         .returning();
       const row = rows[0];
       return row ? ok(parseProduct(row)) : null;
-    }), 'busy' as const),
+    }, { isolationLevel: 'read committed' }), 'busy' as const),
   publish: async (tenantId, id, decide) =>
     db.transaction(async (tx) => {
       const product = await lockProduct(tx, tenantId, id);
@@ -1264,7 +1264,7 @@ export const createMemberCourseProgressRepository = (db: Db): MemberCourseProgre
       occurredAt: input.now,
     }));
     return progressFromRow(changed);
-  }),
+  }, { isolationLevel: 'read committed' }),
   setLastViewed: async (tenantId, input) => {
     const pointers = {
       ...(input.lessonId === undefined ? {} : { lastViewedLessonId: input.lessonId }),
@@ -1319,7 +1319,7 @@ export const createMemberCourseProgressRepository = (db: Db): MemberCourseProgre
       }));
     }
     return progressFromRow(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   removeCompletedLesson: async (tenantId, input) => db.transaction(async (tx) => {
     if (input.courseIds.length === 0) return [];
     const locked = await tx
@@ -1349,7 +1349,7 @@ export const createMemberCourseProgressRepository = (db: Db): MemberCourseProgre
       if (updated !== undefined) saved.push(updated);
     }
     return saved.map(progressFromRow);
-  }),
+  }, { isolationLevel: 'read committed' }),
   countReferencingLesson: async (tenantId, lessonId) => {
     const rows = await db
       .select({ value: sql<number>`count(*)::int` })
@@ -1592,7 +1592,7 @@ export const createPostRepository = (db: Db): PostRepository => ({
     await tx.delete(posts).where(and(eq(posts.tenantId, tenantId), inArray(posts.id, ids)));
     await tx.insert(tenantAuditEvents).values({ ...audit, tenantId });
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   setPinned: async (tenantId, input) => {
     const rows = await db
       .update(posts)
@@ -3421,7 +3421,7 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       occurredAt: window.occurredAt,
     }, row.eventRevision);
     return parseGrant(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   revokeGrant: async (tenantId, grantId, expiresAt) => db.transaction(async (tx) => {
     const [current] = await tx.select().from(productGrants)
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
@@ -3443,7 +3443,7 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       occurredAt: expiresAt,
     }, row.eventRevision);
     return parseGrant(row);
-  }),
+  }, { isolationLevel: 'read committed' }),
   listForMemberWithProductNames: async (tenantId, memberId, now) =>
     (
       await db
@@ -4604,7 +4604,7 @@ export const createProcessedPaymentEventRepository = (db: Db): ProcessedPaymentE
         .where(and(claim, gt(processedPaymentEvents.leaseExpiresAt, finalizedAt)))
         .returning({ id: processedPaymentEvents.id });
       if (finalized === undefined) throw new Error('Payment event claim is no longer held');
-    }),
+    }, { isolationLevel: 'read committed' }),
     release: async (tenantId, eventId, workerId) => {
       await db
         .delete(processedPaymentEvents)
@@ -4681,7 +4681,7 @@ export const createPurchaseRepository = (db: Db): PurchaseRepository => ({
       }
 
       return { member, grantCreated: grantRows.length > 0 };
-    }),
+    }, { isolationLevel: 'read committed' }),
 });
 
 export const createDevMagicLinkReader = (db: Db): DevMagicLinkReader => ({

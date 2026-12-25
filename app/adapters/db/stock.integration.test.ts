@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { lowStockAlertFor, type StockCommitEffect } from '#core/domain/index.js';
 
+import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { products, productStock, stockEvents, stockReservations, tenants } from './schema.js';
 import { createStockRepository, orderCommitLookup } from './stock.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -13,6 +15,7 @@ const now = '2026-11-05T10:00:00.000Z';
 const later = '2026-11-05T10:35:00.000Z';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const productFor = async (tenantId: string, onHand: number | null, lowStockThreshold: number | null = null): Promise<string> => {
   sequence += 1;
@@ -539,5 +542,32 @@ describe('stock quantities on Postgres', () => {
     } finally {
       await observer.end();
     }
+  });
+
+  it('reports the product sold out when another checkout took the last unit during the wait and the session default is repeatable read', async () => {
+    const productId = await productFor('workspace', 1);
+    const reserveLastUnit = (session: Db, checkoutSnapshotId: string) => createStockRepository(session).reserve('workspace', {
+      checkoutSnapshotId, items: [{ productId, quantity: 1 }], expiresAt: later, now,
+    });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => reserveLastUnit(tx, 'first-taker'),
+      take: (session) => reserveLastUnit(session, 'second-taker'),
+    })).toEqual({ ok: false, error: { soldOutProductId: productId } });
+    expect(await level(productId)).toMatchObject({ onHand: 1, reserved: 1 });
+  });
+
+  it('adds an adjustment to the one it waited for when the session default is repeatable read', async () => {
+    const productId = await productFor('workspace', 10);
+    const remove = (session: Db, units: number) => createStockRepository(session).adjust('workspace', {
+      productId, delta: -units, reason: 'damaged', actorUserId: 'staff', now,
+    });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => remove(tx, 1),
+      take: (session) => remove(session, 2),
+    })).toMatchObject({ ok: true, value: { onHand: 7 } });
   });
 });

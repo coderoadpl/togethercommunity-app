@@ -498,7 +498,9 @@ patterns across every tracked file. An exception needs a line in
 - No `any`. No `as` (except `as const`). Parse with zod at every boundary.
 - Expected domain and application failures return `Result<T, AppError>`. Infrastructure
   promise rejections propagate to the server error seam, which normalizes them to
-  `internal`; do not catch them separately in each use-case.
+  `internal`, or to `unavailable` for a PostgreSQL lock error on a route that is
+  safe to repeat ([Answers to lock errors](docs/data-atomicity.md#answers-to-lock-errors));
+  do not catch them separately in each use-case.
   New error kinds go into `ERROR_CODES` in `core/domain/errors.ts` and get an
   HTTP status + exit code mapping in `core/contract/http-status.ts` (exhaustive).
 - Authenticated application entry points use `ctx: Ctx` and the capability
@@ -506,8 +508,11 @@ patterns across every tracked file. An exception needs a line in
   Public checkout, terms-consent helpers, and Stripe webhook processing accept
   explicit tenant inputs without `Ctx`. The permission inventory classifies
   exported `Ctx` functions, not every function under `core/server/usecases/`.
-  Tenant-scoped repository methods require `tenantId`; platform exceptions are
-  recorded in `scripts/tenant-scope-check.ts`.
+  Tenant-scoped repository methods require `tenantId`, and a query-builder
+  `select`, `update` or `delete` on a table with a `tenant_id` column needs a
+  condition on that column; exceptions, each with a reason, are recorded in
+  `scripts/tenant-scope-check.ts`. The check does not read raw `sql` statements
+  or inserts.
 
 ### Lifecycle data
 

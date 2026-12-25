@@ -393,7 +393,7 @@ const changeProposalRepositoryOver = (db: Db, bounds: ChangeProposalBounds): Cha
   },
   listByKey: (tenantId, keyId, query) =>
     listPage(db, and(eq(changeProposals.tenantId, tenantId), eq(changeProposals.proposedByKeyId, keyId)), query),
-  lockPending: (tenantId, id, guard = {}) => db.transaction((tx) => lockPendingRow(tx, tenantId, id, guard)),
+  lockPending: (tenantId, id, guard = {}) => db.transaction((tx) => lockPendingRow(tx, tenantId, id, guard), { isolationLevel: 'read committed' }),
   transition: (tenantId, id, transition, guard = {}) => boundedWrite(db, bounds, async (tx) => {
     const locked = await lockPendingRow(tx, tenantId, id, guard);
     if (locked === null) return null;

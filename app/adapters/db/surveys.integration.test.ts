@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { surveySchema, memberTombstone, DELETED_MEMBER_DISPLAY } from '#core/domain/index.js';
 import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { members, tenants, user, surveyEvents, surveyResponses } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 import { createSurveyRepository } from './surveys.js';
@@ -13,9 +14,11 @@ const survey = surveySchema.parse({ id: 'survey', tenantId: 'tenant', title: 'Fe
 const answer = (id: string, memberId: string | null, score = 8) => ({ id, tenantId: 'tenant', surveyId: 'survey', memberId, score, comment: 'Feedback', createdAt: now, updatedAt: now });
 describe('survey persistence', () => {
   let db: Db;
+  let url: string;
   let close: () => Promise<void>;
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
   beforeAll(async () => {
-    ({ db, close } = await createTestDatabase('together_surveys', baseDatabaseUrl));
+    ({ db, url, close } = await createTestDatabase('together_surveys', baseDatabaseUrl));
     await db.insert(tenants).values([{ id: 'tenant', slug: 'workspace', name: 'Workspace', createdAt: now }, { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now }]);
     await db.insert(user).values([{ id: 'user', email: 'member@example.org', name: 'Member' }, { id: 'erase-user', email: 'erase@example.org', name: 'Erase' }]);
     await db.insert(members).values([{ id: 'member', tenantId: 'tenant', userId: 'user', email: 'member@example.org', displayName: 'Member', createdAt: now }, { id: 'erase-member', tenantId: 'tenant', userId: 'erase-user', email: 'erase@example.org', displayName: 'Erase', createdAt: now }]);
@@ -56,6 +59,16 @@ describe('survey persistence', () => {
     expect(await repo.submit('other', survey, answer('foreign', null))).toMatchObject({ ok: false });
     expect(await repo.save('other', { ...survey, id: 'other-survey', tenantId: 'other' }, null)).toMatchObject({ ok: true });
     expect(await repo.save('tenant', { ...survey, id: 'duplicate' }, null)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+  it('refuses a slug another survey took while the save waited when the session default is repeatable read', async () => {
+    const saveOver = (session: Db, id: string) =>
+      createSurveyRepository(session).save('other', { ...survey, id, tenantId: 'other', slug: 'taken-meanwhile' }, null);
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => saveOver(tx, 'first-taker'),
+      take: (session) => saveOver(session, 'second-taker'),
+    })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Survey slug already exists' }) });
   });
   it('serializes member erasure with submits and never recreates erased responses', async () => {
     const repo = createSurveyRepository(db);

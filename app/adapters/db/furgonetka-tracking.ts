@@ -189,7 +189,7 @@ export const createFurgonetkaTrackingRepository = (
     const ids = matched.map((row) => row.id);
     await tx.update(shipments).set({ trackingRefreshDueAt: sql`greatest(${shipments.trackingRefreshDueAt}, ${shift(now, 1)}::timestamptz)` })
       .where(and(orgScope, inArray(shipments.id, ids)));
-  }),
+  }, { isolationLevel: 'read committed' }),
   listDue: async (now) => {
     const duePredicate = and(
       carrier,

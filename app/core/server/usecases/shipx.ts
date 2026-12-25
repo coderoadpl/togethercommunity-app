@@ -268,7 +268,7 @@ export interface ShipxOrderDeps extends ShipxConfigDeps {
   shipx: ShipxClients;
   clock: Clock;
   tracking?: ShipmentTrackingRepository;
-  dispatchCarrier?: (tenantId: string, input: { orderId: string; carrier: 'inpost'; trackingNumber: string; trackingEventId: string }) => Promise<Result<{ order: OrderListItem }, AppError>>;
+  dispatchCarrier?: (tenantId: string, input: { orderId: string; carrier: 'inpost'; trackingNumber: string; trackingEventId: string; providerShipmentId: string }) => Promise<Result<{ order: OrderListItem }, AppError>>;
 }
 
 export interface CreateInpostShipmentDeps extends ShipxOrderDeps {
@@ -422,7 +422,9 @@ const refreshedShipment = async (
   }
   let retry = false;
   if (order.fulfilmentStatus === 'to_pack' && deps.dispatchCarrier !== undefined && shipmentTrackingConfirmsDispatch(normalized) && refreshed.trackingNumber !== null) {
-    const dispatched = await deps.dispatchCarrier(tenantId, { orderId: order.id, carrier: 'inpost', trackingNumber: refreshed.trackingNumber, trackingEventId: providerEventId });
+    const dispatched = await deps.dispatchCarrier(tenantId, {
+      orderId: order.id, carrier: 'inpost', trackingNumber: refreshed.trackingNumber, trackingEventId: providerEventId, providerShipmentId: refreshed.shipxShipmentId,
+    });
     retry = !dispatched.ok && dispatched.error.code !== 'fulfilment_conflict' && dispatched.error.code !== 'validation';
   }
   return { shipment: refreshed, observedAt: remote.value.updatedAt ?? null, retry };

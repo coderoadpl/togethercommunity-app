@@ -37,9 +37,16 @@ export const shipmentTrackingHistoryOutputSchema = z.object({
 });
 export type ShipmentTrackingHistoryOutput = z.infer<typeof shipmentTrackingHistoryOutputSchema>;
 
-const dispatchStatuses = new Set<ShipmentTrackingStatus>(['dispatched', 'in_transit', 'out_for_delivery', 'delivered']);
+const movingStatuses: ReadonlySet<ShipmentTrackingStatus> = new Set(['dispatched', 'in_transit', 'out_for_delivery']);
+const dispatchStatuses: ReadonlySet<ShipmentTrackingStatus> = new Set([...movingStatuses, 'delivered']);
 
 export const shipmentTrackingConfirmsDispatch = (status: ShipmentTrackingStatus): boolean => dispatchStatuses.has(status);
+
+export const shipmentSeenMoving = (
+  readings: readonly Pick<ShipmentTrackingEvent, 'provider' | 'providerShipmentId' | 'source' | 'status'>[],
+  shipment: { provider: ShipmentProvider; providerShipmentId: string },
+): boolean => readings.some((reading) => reading.source !== 'webhook' && reading.provider === shipment.provider
+  && reading.providerShipmentId === shipment.providerShipmentId && movingStatuses.has(reading.status));
 
 const normalize = (value: string): string => value.toLowerCase().replaceAll(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 

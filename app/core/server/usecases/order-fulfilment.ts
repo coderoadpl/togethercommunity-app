@@ -1,5 +1,6 @@
 import {
   appError,
+  carrierShipmentAllowed,
   correctOrderPersonalizationInputSchema,
   emailBrandingFrom,
   err,
@@ -15,6 +16,7 @@ import {
   productLines,
   resolveEmailLanguage,
   SALES_LINK_TIME_ZONE,
+  shipmentSeenMoving,
   shipmentTrackingUrl,
   shipOrderInputSchema,
   validation,
@@ -26,11 +28,13 @@ import {
   type Result,
 } from '#core/domain/index.js';
 import { neutralizeFormula, quoteCsv } from '#core/domain/csv.js';
+import type { ShipmentProvider } from '#core/domain/furgonetka-fulfilment.js';
 
 import { authorizeTenant } from '../authorize.js';
 import type { Ctx } from '../context.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository, OrderShipmentEmail } from '../order-fulfilment-ports.js';
 import type { Clock, IdGenerator, MemberRepository, OrderDetailRepository, OrderRepository, TenantRepository } from '../ports.js';
+import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
 import { surfaceUrl } from '../surface-links.js';
 import type { SurfaceOriginDeps } from '../surface-origin.js';
 
@@ -86,23 +90,25 @@ const shipmentEmail = async (
 const shipOrderForTenant = async (
   tenantId: string,
   tenantIdentity: Pick<Ctx['identity'], 'userId' | 'tenantSlug' | 'tenantName'>,
-  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string; trackingEventId?: string },
+  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string; observation?: { trackingEventId: string; seenMoving: boolean } },
   deps: ShipOrderDeps,
 ): Promise<Result<{ order: OrderListItem }, AppError>> => {
   const order = await deps.orderDetails.findById(tenantId, input.orderId);
   if (order === null) return err(notFound('Order was not found'));
-  if (input.trackingEventId !== undefined && order.fulfilmentStatus === 'shipped') {
+  const { observation } = input;
+  if (observation !== undefined && order.fulfilmentStatus === 'shipped') {
     return order.shipment?.carrier === input.carrier && order.shipment.trackingNumber === input.trackingNumber
       ? ok({ order })
       : err(appError('fulfilment_conflict', 'This order was already dispatched with different tracking details.'));
   }
-  const allowed = orderShipmentAllowed(order);
+  const allowed = observation === undefined ? orderShipmentAllowed(order) : carrierShipmentAllowed(order);
   if (!allowed.ok) return allowed;
   const shipment = { carrier: input.carrier, trackingNumber: input.trackingNumber, shippedAt: deps.clock.nowIso(), shippedBy: tenantIdentity.userId };
-  const email = await shipmentEmail({ id: tenantId, slug: tenantIdentity.tenantSlug, name: tenantIdentity.tenantName }, order, shipment, deps);
+  const email = observation?.seenMoving === false ? ok(null)
+    : await shipmentEmail({ id: tenantId, slug: tenantIdentity.tenantSlug, name: tenantIdentity.tenantName }, order, shipment, deps);
   if (!email.ok) return email;
   const shipped = await deps.fulfilment.ship(tenantId, { orderId: order.id, eventId: deps.ids.nextId(), shipment, email: email.value,
-    ...(input.trackingEventId === undefined ? {} : { trackingEventId: input.trackingEventId }),
+    ...(observation === undefined ? {} : { trackingEventId: observation.trackingEventId }),
   });
   if (!shipped.ok) return shipped;
   if (email.value !== null) deps.dispatchEmail();
@@ -121,16 +127,27 @@ export const shipOrder = async (
   return shipOrderForTenant(tenant.value, ctx.identity, parsed.data, deps);
 };
 
+const TRACKING_PROVIDER_BY_CARRIER: Record<'inpost' | 'furgonetka', ShipmentProvider> = {
+  inpost: 'inpost_shipx',
+  furgonetka: 'furgonetka',
+};
+
 export const shipOrderFromCarrier = async (
   tenantId: string,
-  input: { orderId: string; carrier: ShippingCarrier; trackingNumber: string; trackingEventId: string },
-  deps: ShipOrderDeps & { tenantLookup: Pick<TenantRepository, 'findById'> },
+  input: { orderId: string; carrier: 'inpost' | 'furgonetka'; trackingNumber: string; trackingEventId: string; providerShipmentId: string },
+  deps: ShipOrderDeps & { tenantLookup: Pick<TenantRepository, 'findById'>; tracking: Pick<ShipmentTrackingRepository, 'list'> | undefined },
 ): Promise<Result<{ order: OrderListItem }, AppError>> => {
   const parsed = shipOrderInputSchema.safeParse({ orderId: input.orderId, carrier: input.carrier, trackingNumber: input.trackingNumber });
   if (!parsed.success || parsed.data.trackingNumber !== input.trackingNumber) return err(validation('Invalid carrier shipment'));
   const tenant = await deps.tenantLookup.findById(tenantId);
   if (tenant === null) return err(notFound('Tenant was not found'));
-  return shipOrderForTenant(tenantId, { userId: 'shipment-tracking', tenantSlug: tenant.slug, tenantName: tenant.name }, input, deps);
+  const seenMoving = shipmentSeenMoving(await deps.tracking?.list(tenantId, input.orderId) ?? [], {
+    provider: TRACKING_PROVIDER_BY_CARRIER[input.carrier], providerShipmentId: input.providerShipmentId,
+  });
+  return shipOrderForTenant(tenantId, { userId: 'shipment-tracking', tenantSlug: tenant.slug, tenantName: tenant.name }, {
+    orderId: input.orderId, carrier: input.carrier, trackingNumber: input.trackingNumber,
+    observation: { trackingEventId: input.trackingEventId, seenMoving },
+  }, deps);
 };
 
 export const correctOrderPersonalization = async (

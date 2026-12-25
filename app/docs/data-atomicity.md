@@ -153,7 +153,8 @@ transaction's level.
   `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
   provider, environment, shipment id and status must match, and the label must
   still carry the requested tracking number. A notification alone cannot
-  authorize dispatch. The `shipped` status, shipment projection, append-only
+  authorize dispatch, and a refunded order is refused for automatic dispatch
+  only. The `shipped` status, shipment projection, append-only
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
   a failed enqueue rolls back the whole transition. The buyer e-mail of a member

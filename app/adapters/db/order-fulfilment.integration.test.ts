@@ -1,9 +1,9 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DELETED_MEMBER_DISPLAY, err, memberTombstone, notFound, ok, orderSchema } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, err, mapShipmentTrackingStatus, memberTombstone, notFound, ok, orderSchema } from '#core/domain/index.js';
 import type { Ctx, OrderShipmentEmail } from '#core/server/index.js';
 import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
-import { shipOrder } from '#core/server/usecases/order-fulfilment.js';
+import { shipOrder, shipOrderFromCarrier } from '#core/server/usecases/order-fulfilment.js';
 import { createAccountEmailChangeRepository } from './account-email-change.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
@@ -24,6 +24,15 @@ const shipping = {
   pickupPoint: { provider: 'inpost', code: 'WAW01M', name: null, address: null },
   address: { name: 'Jane Buyer', line1: 'Garden Street 5', line2: null, postalCode: '00-950', city: 'Warsaw', country: 'PL' },
   phone: null,
+};
+
+const staff: Ctx = {
+  identity: {
+    userId: 'first-staff', email: 'first@example.org', name: 'First Packer', emailVerified: true, image: null, tenantAccess: 'staff',
+    tenantId: 'workspace', tenantSlug: 'workspace', tenantName: 'Workspace', staffRole: 'admin', memberId: null, memberDisplayName: null,
+    memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
+  },
+  capabilities: ['order:write'],
 };
 
 const gate = () => {
@@ -387,4 +396,84 @@ it.each(['automatic', 'manual race'] as const)('commits one dispatch, tracking o
   if (scenario === 'automatic') expect(automatic).toBe(true);
   expect(await tracking.list('workspace', orderId)).toMatchObject([{ shipped: automatic, emailQueued: automatic }]);
   expect(await outboxFor(inputs.map((input) => input.email.id))).toMatchObject([{ kind: 'order-shipped', status: 'queued' }]);
+});
+
+describe('automatic carrier dispatch', () => {
+  const trackingNumber = 'TRACK67890';
+
+  const scenario = async (orderId: string, status: 'paid' | 'partially_refunded' | 'refunded') => {
+    const { db } = database;
+    const orderDetails = createOrderRepository(db);
+    const tenantRepository = createTenantRepository(db);
+    const tracking = createShipmentTrackingRepository(db);
+    await orderDetails.create('workspace', order(orderId));
+    await db.update(orders).set({ status }).where(and(eq(orders.tenantId, 'workspace'), eq(orders.id, orderId)));
+    await db.insert(orderShipments).values({
+      id: `label-${orderId}`, tenantId: 'workspace', orderId, provider: 'inpost_shipx', environment: 'production', organizationId: '1234',
+      providerShipmentId: orderId, status: 'confirmed', trackingNumber, boughtAt: now, createdAt: now, updatedAt: now,
+    });
+    const dispatchEmail = vi.fn();
+    const deps = {
+      surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false }),
+      orderDetails, fulfilment: createOrderFulfilmentRepository(db), members: createMemberRepository(db), tenants: tenantRepository,
+      ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now }, dispatchEmail, tenantLookup: tenantRepository, tracking,
+    };
+    const observe = async (rawStatus: string, occurredAt = now) => {
+      const providerEventId = `${orderId}-${rawStatus}-${occurredAt}`;
+      await db.update(orderShipments).set({ status: rawStatus }).where(and(eq(orderShipments.tenantId, 'workspace'), eq(orderShipments.orderId, orderId)));
+      await tracking.record({ tenantId: 'workspace', orderId, provider: 'inpost_shipx', environment: 'production', providerShipmentId: orderId,
+        providerEventId, rawStatus, status: mapShipmentTrackingStatus('inpost_shipx', rawStatus), trackingNumber, source: 'poll',
+        occurredAt, receivedAt: occurredAt, details: {} });
+      return shipOrderFromCarrier('workspace', { orderId, carrier: 'inpost', trackingNumber, trackingEventId: providerEventId, providerShipmentId: orderId }, deps);
+    };
+    const queued = async () => (await db.select().from(emailOutbox).where(eq(emailOutbox.tenantId, 'workspace')))
+      .filter((row) => row.kind === 'order-shipped' && JSON.stringify(row.payload).includes(`"orderNumber":"${orderId}"`));
+    const stored = () => orderDetails.findById('workspace', orderId);
+    return { deps, dispatchEmail, observe, queued, stored, tracking };
+  };
+
+  it.each(['paid', 'partially_refunded'] as const)('queues exactly one e-mail for a %s order first seen moving, also after repeated and later readings', async (status) => {
+    const h = await scenario(`moving-${status}`, status);
+    expect(await h.observe('collected_from_sender')).toMatchObject({ ok: true, value: { order: { status, fulfilmentStatus: 'shipped' } } });
+    expect(await h.queued()).toMatchObject([{ to: 'buyer@example.org', status: 'queued' }]);
+    expect(await h.observe('collected_from_sender')).toMatchObject({ ok: true });
+    expect(await h.observe('delivered', '2026-11-05T12:00:00.000Z')).toMatchObject({ ok: true });
+    expect(await h.queued()).toHaveLength(1);
+    expect(await eventsFor(`moving-${status}`)).toHaveLength(1);
+    expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['paid', 'partially_refunded'] as const)('ships a %s order first seen delivered without an e-mail', async (status) => {
+    const orderId = `delivered-${status}`;
+    const h = await scenario(orderId, status);
+    expect(await h.observe('delivered')).toMatchObject({ ok: true, value: { order: { status, fulfilmentStatus: 'shipped' } } });
+    expect(await h.observe('delivered', '2026-11-05T12:00:00.000Z')).toMatchObject({ ok: true });
+    expect(await h.queued()).toEqual([]);
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+    expect(await eventsFor(orderId)).toMatchObject([{ actorUserId: 'shipment-tracking', payload: { emailQueued: false } }]);
+    expect((await h.tracking.list('workspace', orderId)).map(({ shipped, emailQueued }) => ({ shipped, emailQueued })))
+      .toEqual([{ shipped: true, emailQueued: false }, { shipped: false, emailQueued: false }]);
+  });
+
+  it.each(['collected_from_sender', 'delivered'])('leaves a refunded order seen as %s for staff, who can still ship it with an e-mail', async (rawStatus) => {
+    const orderId = `refunded-${rawStatus}`;
+    const h = await scenario(orderId, 'refunded');
+    expect(await h.observe(rawStatus)).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await h.stored()).toMatchObject({ fulfilmentStatus: 'to_pack', shipment: null });
+    expect(await eventsFor(orderId)).toEqual([]);
+    expect(await h.queued()).toEqual([]);
+    expect(await shipOrder(staff, { orderId, carrier: 'inpost', trackingNumber }, h.deps)).toMatchObject({ ok: true, value: { order: { fulfilmentStatus: 'shipped' } } });
+    expect(await h.queued()).toHaveLength(1);
+  });
+
+  it('rechecks the refund under the order lock', async () => {
+    const orderId = 'refunded-meanwhile';
+    const h = await scenario(orderId, 'paid');
+    const paid = await h.stored();
+    await database.db.update(orders).set({ status: 'refunded' }).where(and(eq(orders.tenantId, 'workspace'), eq(orders.id, orderId)));
+    h.deps.orderDetails = { ...h.deps.orderDetails, findById: async () => paid };
+    expect(await h.observe('collected_from_sender')).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await h.stored()).toMatchObject({ status: 'refunded', fulfilmentStatus: 'to_pack', shipment: null });
+    expect(await h.queued()).toEqual([]);
+  });
 });

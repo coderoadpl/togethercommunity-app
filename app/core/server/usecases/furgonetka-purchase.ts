@@ -15,7 +15,7 @@ import { shipOrder, shipOrderFromCarrier, type ShipOrderDeps } from './order-ful
 export type FurgonetkaPurchaseDeps = Omit<FurgonetkaQuoteDeps, 'provider'> & {
   provider: FurgonetkaFulfilmentProvider; shipments: FurgonetkaShipmentRepository; ship: ShipOrderDeps;
   tenants: Pick<TenantRepository, 'findById'>;
-  tracking?: ShipmentTrackingRepository;
+  tracking?: Pick<ShipmentTrackingRepository, 'record' | 'list'>;
   ids: IdGenerator;
 };
 
@@ -108,7 +108,7 @@ const saveTracking = async (tenantId: string, row: FurgonetkaShipmentRecord, pkg
 };
 
 const refreshTracking = async (tenantId: string, account: FurgonetkaAccount & { generation: string }, row: FurgonetkaShipmentRecord,
-  current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps, bestEffort: boolean, pkg?: FurgonetkaPackage | null) => {
+  current: () => FurgonetkaClaim, deps: FurgonetkaPurchaseDeps, bestEffort: boolean, pkg?: FurgonetkaPackage | null, staffShips = false) => {
   if (row.packageId === null || row.boughtAt === null) return ok(view(row));
   const saved = await saveTracking(tenantId, row, pkg ?? null, current, deps);
   if (!saved.ok) return saved;
@@ -131,10 +131,11 @@ const refreshTracking = async (tenantId: string, account: FurgonetkaAccount & { 
   } else if (row.tracking?.trackingObservedAt !== observation.trackingObservedAt || row.tracking.trackingState !== observation.trackingState) {
     return saved;
   }
-  if (shipmentTrackingConfirmsDispatch(normalized) && trackingNumber !== null) {
+  const leftToStaff = staffShips && normalized === 'delivered';
+  if (!leftToStaff && shipmentTrackingConfirmsDispatch(normalized) && trackingNumber !== null) {
     const shipped = await shipOrderFromCarrier(tenantId, {
-      orderId: row.orderId, carrier: 'furgonetka', trackingNumber, trackingEventId: providerEventId,
-    }, { ...deps.ship, tenantLookup: deps.tenants });
+      orderId: row.orderId, carrier: 'furgonetka', trackingNumber, trackingEventId: providerEventId, providerShipmentId: row.packageId,
+    }, { ...deps.ship, tenantLookup: deps.tenants, tracking: deps.tracking });
     if (!shipped.ok && shipped.error.code !== 'fulfilment_conflict' && shipped.error.code !== 'validation') return shipped;
   }
   return ok(isNewObservation ? { ...saved.value, ...observation } : saved.value);
@@ -171,7 +172,7 @@ const chargeResult = async (tenantId: string, account: FurgonetkaAccount & { gen
     if (row.tracking?.trackingState === 'canceled' || pkg?.state === 'cancelled') return err(canceled());
     if (pkg?.state !== 'ordered') return err(conflict('Furgonetka did not confirm an active shipment.'));
   }
-  return refreshTracking(tenantId, account, { ...row, boughtAt: row.boughtAt ?? confirmed.now }, current, deps, bestEffortTracking, pkg);
+  return refreshTracking(tenantId, account, { ...row, boughtAt: row.boughtAt ?? confirmed.now }, current, deps, bestEffortTracking, pkg, dispatch === true);
 };
 
 const confirmDispatch = async (ctx: Ctx, order: OrderListItem, result: Result<FurgonetkaShipmentView, AppError>, markShipped: boolean | undefined, deps: FurgonetkaPurchaseDeps) => {

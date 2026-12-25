@@ -14,6 +14,11 @@ operator; it does not decide a schedule or authorize execution. "Previous
 release" means the code at `5d6d32b9c`, whose last migration is `0205`.
 Compatibility with an older release is not determined.
 
+These four files are part of twelve that `staging-next` has and `staging` lacks.
+The [promotion preparation](promotion-preparation-staging-next.md) covers all of
+them: the release cuts with their commits, the configuration, the order of steps
+and the open decisions.
+
 ## One run, one transaction
 
 The runner applies every pending file in one transaction and cannot select a
@@ -25,7 +30,9 @@ holds for `0210`, whose [review](oidc-migration-review.md#scheduling-conditions)
 requires exactly one pending migration. The choice needs a recorded decision:
 
 - separate releases in journal order, each from a build whose migration folder
-  ends at the intended file; this keeps the declarations; or
+  ends at the intended file; this keeps the declarations, and the
+  [release cuts](promotion-preparation-staging-next.md#release-cuts) name the
+  commits; or
 - one planned window for the combined run; this departs from the `alone`
   declarations and from the `0210` conditions, and must say so.
 
@@ -75,7 +82,9 @@ WHERE CASE WHEN jsonb_typeof(checkout_return_origins) = 'array'
 - `long_transactions` should be 0: the run waits behind any that hold a
   conflicting lock. A role without monitoring rights does not see the
   transactions of other roles, so its count can be too low.
-- `existing_tables` must be 0; otherwise a plain `CREATE TABLE` fails.
+- `existing_tables` must be 0; otherwise a plain `CREATE TABLE` fails. With
+  separate releases this holds only before `0213`. After it, use the
+  [objects query](promotion-preparation-staging-next.md#before-every-cut).
 - **`origins_not_an_array` must be 0**; otherwise `0212` fails and the whole run
   rolls back. Correcting such a value is a separate, reviewed data change.
 - `workspaces_to_external` is the number of rows `0212` updates.
@@ -164,7 +173,11 @@ column, and the consumer sales report reads the table.
 takes no VAT decision for new orders, and its consumer sales report does not
 exclude orders with a cross-border decision, so the accountant must be told which
 periods are affected. An order with a stored decision cannot be deleted by
-itself; deleting its workspace still works. Before a rollback, record:
+itself; deleting its workspace still works. The demo reseed and the platform data
+reset of the previous release delete orders first, so they fail while an order of a
+demo workspace has a decision (the reseed was run with the code before this file, the
+data reset was read). The new release deletes those decisions in its own reseed.
+Before a rollback, record:
 
 ```sql
 SELECT count(*) AS enabled_workspaces FROM tenants

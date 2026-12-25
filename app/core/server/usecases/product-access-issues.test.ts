@@ -108,7 +108,6 @@ const repos = (
     findById: async (_t, id) => courses.find((c) => c.id === id) ?? null,
     findByIds: async (_t, ids) => courses.filter((c) => ids.includes(c.id)),
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   } satisfies CourseRepository,
   modules: {
@@ -116,7 +115,6 @@ const repos = (
     findById: async (_t, id) => modules.find((m) => m.id === id) ?? null,
     findByIds: async (_t, ids) => modules.filter((m) => ids.includes(m.id)),
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   } satisfies CourseModuleRepository,
   lessons: {

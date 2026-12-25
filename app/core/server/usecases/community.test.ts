@@ -181,7 +181,6 @@ const coursesRepo: CourseRepository = {
   findById: async (_tenantId, id) => (id === course.id ? course : null),
   findByIds: async () => [course],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 
@@ -190,7 +189,6 @@ const modulesRepo: CourseModuleRepository = {
   findById: async (_tenantId, id) => (id === moduleRow.id ? moduleRow : null),
   findByIds: async () => [moduleRow],
   create: async () => undefined,
-  update: async () => null,
   delete: async () => false,
 };
 

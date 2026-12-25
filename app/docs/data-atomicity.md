@@ -34,9 +34,9 @@ transaction's level.
   tenant dispatch boundary, without stalling other tenants or email dispatch.
 
 - Content history: `ProductMetadataRepository.update`,
-  `ProductRepository.updateAccessItems`,
-  `CourseRepository.update`, `CourseArchiveRepository.setArchived`, and
-  `CourseModuleRepository.update` write the previous version with the mutation.
+  `ProductRepository.updateAccessItems`, and
+  `CourseArchiveRepository.setArchived` write the previous version with the
+  mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
   course editor save, a course or lesson history restore, a module attach or
   detach, a module edit, a lesson edit, the removal of a deleted lesson from a
@@ -717,9 +717,10 @@ the code and is not complete:
   `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
   apply and restore runs of the order billing repair;
 - catalogue and content: `ProductRepository.create` and `updateAccessItems`,
-  `ProductMetadataRepository.update`, `CourseArchiveRepository.setArchived`, the
-  `markReady` and `delete` methods of `ProductDownloadAssetRepository`,
-  `ProductDraftRepository.deleteDraft`, `LessonEditionTransaction.run`,
+  `ProductMetadataRepository.update`, `CourseArchiveRepository.setArchived`,
+  `CourseWriteTransaction.run`, the `markReady` and `delete` methods of
+  `ProductDownloadAssetRepository`, `ProductDraftRepository.deleteDraft`,
+  `LessonEditionTransaction.run`,
   `ImportContentRepository.commit`, the product step of the legacy importer,
   the `save` and `submit` methods of `SurveyRepository`, and the `save` and
   `delete` methods of `SalesLinkRepository`;
@@ -729,6 +730,7 @@ the code and is not complete:
   `PurchaseRepository.createMemberGrant`, `DownloadCopyRepository.create`,
   `PostRepository.purge`, `PushDeviceRepository.register` and
   `NotificationFanoutJobRepository.claimDue`;
+- space events: `SpaceEventRepository.update`;
 - change proposals: `ChangeProposalTransaction` for approvals and dry runs, the
   `create`, `lockPending`, `transition`, `decide` and `recordExpiry` methods of
   `ChangeProposalRepository`, the `create`, `addItem`, `decide`, `transition`,
@@ -778,8 +780,9 @@ the code and is not complete:
   `MarketingImportTransaction.run` and `MarketingSignupTransaction.run`;
 - privacy: `MemberErasurePort.pseudonymize`, including the contact events it
   appends, `BuyerConversationRepository.addNote`,
-  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`, the
-  marketing-consent batches of `ConsentEvidenceRetentionRepository.purgeExpired`,
+  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`,
+  `MarketingConsentRepository.purgeStalePending`, the marketing-consent batches
+  of `ConsentEvidenceRetentionRepository.purgeExpired`,
   the write pages of `ErasedAddressBackfillRepository`, the send ownership
   backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`;
 - demo and smoke fixtures: `PurchaseSmokeTransaction.run`, the writes to the
@@ -967,6 +970,38 @@ by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
 such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
+
+Space event edits (`SpaceEventRepository.update`) are one `READ COMMITTED`
+transaction that locks the tenant-scoped `space_events` row with
+`FOR NO KEY UPDATE`, refuses a deleted event, applies the fields the edit was
+sent to that row and checks the event against it, including that it ends after
+it starts. An edit does not write the discussion link, so a discussion purged
+meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
+time of an event that is not deleted yet, so the first of two overlapping
+deletions keeps its time and the later one does not find the event. It states no
+isolation level, and neither do a discussion purge (`PostRepository.purge`) and
+a space deletion (`SpaceRepository.delete`), which also write to the event row:
+the purge clears its discussion link and the space deletion removes it by
+cascade. Under a `REPEATABLE READ` session default, an event deletion, a
+discussion purge or a space deletion that waited for an edit fails with a
+serialization error once that edit commits a change to the event, and so does an
+event deletion that waited for another deletion.
+
+Two edits of a space event that send the same field end with the one that locked
+the row last, and the event form of the Studio sends every field, so a form
+opened before another person saved overwrites their text. Refusing that needs an
+expected-version check, which does not exist. The edit time is taken before the
+lock, so an edit that waited can store an earlier time than the one it replaces.
+An RSVP reads the event without locking it, so it can be stored for an event
+deleted or moved meanwhile.
+
+Creating a space event checks without a lock that its space exists and is not
+archived, so an event can be stored in a space archived after that check. It
+commits the discussion post before the event, so a failure between the two
+leaves the post without an event. A space deleted between the check and the
+event insert is such a failure: the insert is refused by the foreign key and the
+post stays. A discussion deleted and purged between the two writes leaves the
+event with a link to a post that no longer exists.
 
 A content import (`ImportContentRepository.commit`) writes each record in its own
 `READ COMMITTED` transaction. Before it creates or updates a course, module or

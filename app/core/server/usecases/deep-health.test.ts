@@ -145,7 +145,6 @@ const deps = (overrides: Partial<DeepHealthDeps> = {}): DeepHealthDeps => ({
     findById: async () => course,
     findByIds: async () => [course],
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   },
   modules: {
@@ -153,7 +152,6 @@ const deps = (overrides: Partial<DeepHealthDeps> = {}): DeepHealthDeps => ({
     findById: async () => module,
     findByIds: async () => [module],
     create: async () => undefined,
-    update: async () => null,
     delete: async () => false,
   },
   lessons: {

@@ -220,10 +220,10 @@ the server middleware and the static hosting headers. `connect-src` is not part
 of that change: each document keeps its base value, `'self' https:` on
 `/checkout/*` documents and in the static hosting headers, and
 `'self' https://*.sentry.io` on `/offer/*` server responses, which on Kubernetes
-include these form documents. On an
-`/offer/*` form document answered by the server the map may therefore fail to reach
-InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. Success, sign-in, member and Studio documents never
+include these form documents. Neither
+value limits the map: its requests to InPost come from InPost's own iframe, which
+`frame-src https:` allows. The typed locker code input stays available in the
+delivery step. Success, sign-in, member and Studio documents never
 list that origin, and leaving a form document after the map script was injected
 uses a full document navigation. See
 [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).

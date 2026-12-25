@@ -2810,9 +2810,10 @@ The server middleware (`apps/server/src/app.ts`) and the static hosting headers
 [Routing](kubernetes.md#routing)) apply the same rule. No `connect-src` change is part of it: each
 document keeps its base value, `'self' https:` on `/checkout/*` documents and in
 the static hosting headers, and `'self' https://*.sentry.io` on `/offer/*`
-server responses, which on Kubernetes include these form documents. On an
-`/offer/*` form document answered by the server the map may therefore fail to
-reach InPost's API; the buyer then enters the locker code in the typed input, which the delivery step always offers. `img-src` already allows
+server responses, which on Kubernetes include these form documents. Neither
+value limits the map: its requests to InPost come from InPost's own iframe, which
+`frame-src https:` allows. The typed locker code input stays available in the
+delivery step. `img-src` already allows
 `https:`. Success documents keep the
 analytics policy described in [Security](security.md) and never allow the map
 origin. No other document allows it; `vercel.json` (and the generated Kubernetes

@@ -842,10 +842,10 @@ the server middleware and the static hosting headers. `connect-src` is not part
 of that change: each document keeps its base value, `'self' https:` on
 `/checkout/*` documents and in the static hosting headers, and
 `'self' https://*.sentry.io` on `/offer/*` server responses, which on Kubernetes
-include these form documents. On an
-`/offer/*` form document answered by the server the map may therefore fail to reach
-InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. The page injects the map script and stylesheet only
+include these form documents. Neither
+value limits the map: its requests to InPost come from InPost's own iframe, which
+`frame-src https:` allows. The typed locker code input stays available in the
+delivery step. The page injects the map script and stylesheet only
 when the workspace has a Geowidget token, the buyer has chosen a parcel locker
 option and opened the parcel locker picker, the checkout runs in live mode and the viewer holds no staff session
 (owner or admin) for the workspace (owner decision 2026-11-05), so the map code

@@ -313,10 +313,17 @@ leaves the origin as no answer.
    - static files of the external storefront, such as its scripts and images. A
      stored redirect [never answers](custom-domains.md#redirects-for-links-minted-elsewhere)
      a static file path;
+   - addresses that the external storefront does not know, if it answers them with a
+     page of its own and a `2xx` status. The script recognises such a page only on the
+     second origin. Here it counts the address as answered and asks for a redirect,
+     and in step 7 it reports the same address as `NO ANSWER`;
    - addresses with side effects. The script sends `GET` requests to both origins.
 
 2. Compare. The first form takes the paths from the external storefront's sitemap,
-   the second from your file:
+   the second from your file. The first form skips sitemap entries on another origin,
+   `http` entries of the shop address included, and only counts them at the end of the
+   summary. If the count is not `0`, write the paths of the shop's own entries to your
+   file.
 
    ```sh
    pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --sitemap /sitemap.xml
@@ -390,23 +397,26 @@ product or price: 2 differ, 3 could not be compared
 ```
 
 - For each `differs`, open both addresses and decide whether it is the same
-  product. A catalogue instead of a product page also shows up here.
+  product. A page without structured data is compared by its title, so a catalogue
+  instead of a product page usually shows up here too.
+- `same` for a price does not cover the billing interval of a recurring price. Check
+  that by eye.
 - For each `could not compare`, check by eye. A built-in product page states its product
-  and price where the script reads them, so there the missing value is on the external
-  page. A built-in sales-link page states a title and no price: expect
+  and price where the script reads them, so there the value that could not be read is on
+  the external page. A built-in sales-link page states a title and no price: expect
   `could not compare` for the price of every sales link.
 - The row `/` says nothing about the shop's first page: on the main address `/` is the
   workspace's home, and the catalogue is at `/shop`. Check `/` on the shop address
   after step 5.
-- `NO ANSWER` with `429` or `5xx` in the `SECOND` column can be a passing failure.
-  The script does not try again, so run it once more before you treat the path as
-  missing.
+- `NO ANSWER` with `429`, `5xx`, `timed out` or `connection failed` in the `SECOND`
+  column can be a passing failure. The script does not try again, so run it once more
+  before you treat the path as missing.
 - `not on first` rows did not answer on the external storefront either. They do not
   fail the run.
 
-"No answer" also covers a request over 20 seconds, more than 5 redirects and a
-redirect to another origin. A run reads at most 5000 paths and 50 sitemap files.
-The full rules are in [Compare two storefront
+"No answer" also covers a failed connection, a request over 20 seconds, more than 5
+redirects and a redirect to another origin. A run reads at most 5000 paths and 50
+sitemap files. The full rules are in [Compare two storefront
 origins](shop.md#compare-two-storefront-origins) and in `--help`.
 
 **Rollback of this step:** delete the rows you added, with the ids from
@@ -551,7 +561,8 @@ route from your saved configuration.
 2. Read the same two numbers as in step 3. `PASS` does not say that products and
    prices match. The rows that differ or could not be compared must be the ones you
    already checked by eye; open any other.
-3. Run it again before you act on `NO ANSWER` with `429` or `5xx`.
+3. Run it again before you act on `NO ANSWER` with `429`, `5xx`, `timed out` or
+   `connection failed`.
 4. Open a sample of the recorded addresses in a browser, with a campaign parameter,
    for example `https://shop.example.com/products/bundle?utm_source=mail`. Each
    leads to the same product and the parameter is still in the address.
@@ -593,7 +604,11 @@ pnpm --silent run storefront:compare -- --saved before.json --second https://sho
 ```
 
 Expected: exit status `0`, `0 differ`, and `could not be compared` only for pages on
-which the external storefront states no product or price itself.
+which the script finds no product or price of the external storefront. In this run the
+external storefront is the second origin. An address that it answers with its own page
+for unknown addresses is therefore `NO ANSWER` with `made-up address page`, and the
+exit status is `1`. Such a row is not a failed rollback; any other `NO ANSWER` row or a
+row that `differs` needs a look.
 
 **After the rollback:** the main address still redirects `/shop`, `/p/…` and
 `/cart` to the shop address. For another attempt soon, leave the workspace as it is

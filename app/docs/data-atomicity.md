@@ -784,9 +784,16 @@ for that publication:
 
 - on the product row: an access list save, and the deletion of a file by staff
   or by a key;
-- on the price row: a deactivation, which does not lock the product;
+- on the price row: a deactivation outside a change proposal, which does not
+  lock the product;
 - on the space row: archiving or deleting a space, opening it to all members or
   taking the product off its list, none of which locks the product.
+
+A change proposal that deactivates a price locks the price's product and then
+the price. The other proposals that change a product, its prices, stock or
+files lock that product before those rows, so once a group approval holds any of
+them a publication of that product waits at the product row, holding no price or
+space, whichever item of the group comes next.
 
 These windows stay open:
 
@@ -801,10 +808,6 @@ These windows stay open:
 - `ProductRepository.setPublished` writes the flag without this check. The only
   use case that calls it unpublishes;
 - seeds write published products directly;
-- a change proposal that deactivates a price locks the price and not the
-  product. A publication in the same group as such a change locks its product
-  after that price, the reverse of the order above; the approval's lock timeout
-  bounds that wait;
 - inside a change proposal approval the publication runs at the level of that
   transaction, which sets none itself.
 

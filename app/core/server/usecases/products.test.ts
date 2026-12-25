@@ -188,7 +188,7 @@ const publicationDeps = (
       if (current === undefined) return null;
       const decided = decide({
         product: current,
-        activePrices: prices.filter((candidate) => candidate.tenantId === tenantId && candidate.productId === id && candidate.active),
+        activePrices: prices.filter((candidate) => candidate.tenantId === tenantId && candidate.productId === id && candidate.active && candidate.imported !== true),
         readyDownloads: downloads.filter((candidate) => candidate.tenantId === tenantId && candidate.productId === id && candidate.status === 'ready'),
         spaces: spaces.filter((candidate) => candidate.tenantId === tenantId && candidate.archivedAt === null),
       });

@@ -555,6 +555,14 @@ const lockProductForDeletion = async (db: Db, tenantId: string, productId: strin
   return true;
 };
 
+const lockPriceBehindItsProduct = async (db: Db, tenantId: string, priceId: string): Promise<boolean> => {
+  const price = and(eq(productPrices.tenantId, tenantId), eq(productPrices.id, priceId));
+  await db.select({ id: products.id }).from(products)
+    .where(and(eq(products.tenantId, tenantId), inArray(products.id, db.select({ id: productPrices.productId }).from(productPrices).where(price))))
+    .for('no key update');
+  return lockedRowExists(db.select({ id: productPrices.id }).from(productPrices).where(price).for('no key update'));
+};
+
 const lockedIdsIn = async (rows: PromiseLike<ReadonlyArray<{ id: string }>>): Promise<string[]> => (await rows).map((row) => row.id);
 
 export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLocks => ({
@@ -578,8 +586,7 @@ export const createChangeProposalTargetLocks = (db: Db): ChangeProposalTargetLoc
       }
       case 'price':
         if (target.id === null) return false;
-        return lockedRowExists(db.select({ id: productPrices.id }).from(productPrices)
-          .where(and(eq(productPrices.tenantId, tenantId), eq(productPrices.id, target.id))).for('no key update'));
+        return lockPriceBehindItsProduct(db, tenantId, target.id);
       case 'course':
         if (target.id === null) return true;
         return lockedRowExists(db.select({ id: courses.id }).from(courses)

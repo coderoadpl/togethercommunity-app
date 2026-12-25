@@ -1642,7 +1642,8 @@ transaction:
    key's allow-list), makes the proposal `stale` without running anything and
    before any course or target lock;
 3. lock the target row (for a draft deletion: the product, its prices,
-   downloads and stock, exclusively; for a product access change: first the
+   downloads and stock, exclusively; for a price deactivation: the price's
+   product, then the price; for a product access change: first the
    courses its new list names, then the product, see
    [Product access](#product-access)), read the target again (for a
    [reach item](#course-reach), a read that also locks the module rows placed

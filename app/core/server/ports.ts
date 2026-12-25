@@ -371,7 +371,6 @@ export interface ProductPublicationState {
 }
 
 export interface ProductPublicationRepository {
-  /** Locks the product, then its active prices, then the spaces that deliver it, and writes only when `decide` answers `publish`. */
   publish(
     tenantId: string,
     id: string,

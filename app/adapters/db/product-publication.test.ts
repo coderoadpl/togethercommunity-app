@@ -3,13 +3,15 @@ import { and, eq } from 'drizzle-orm';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import type { Identity, Product } from '#core/domain/index.js';
+import { err, ok, notFound, type Identity, type Product } from '#core/domain/index.js';
+import type { ChangeProposalTargetLocks } from '#core/server/index.js';
 import { publishProduct } from '#core/server/usecases/products.js';
 
+import { createChangeProposalTransaction } from './change-proposal-transaction.js';
 import { createChangeProposalTargetLocks } from './change-proposals.js';
 import type { Db } from './client.js';
 import { createKeyDownloadAttachRepository } from './key-download-files.js';
-import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
+import { createLockWaitWatch, PATIENT_BOUNDS, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import {
   createProductDownloadAssetRepository,
   createProductPriceRepository,
@@ -25,7 +27,7 @@ const now = '2026-11-01T00:00:00.000Z';
 const ACME = 'product-publication-acme';
 const COURSE = 'publication-course';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
-const { takeAfterHolderCommits, untilBlockedBy } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits, untilBlockedBy, untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_product_publication', baseDatabaseUrl);
@@ -42,6 +44,9 @@ const owner: { identity: Identity } = { identity: {
 } };
 
 const publish = (id: string) => (db: Db) => publishProduct(owner, { id }, { products: createProductRepository(db) });
+
+type LockTarget = Parameters<ChangeProposalTargetLocks['lock']>[1];
+type LockPurpose = Parameters<ChangeProposalTargetLocks['lock']>[2];
 
 type Delivery = 'course' | 'file' | 'space';
 
@@ -233,7 +238,7 @@ describe('a publication decides on the rows it locks', () => {
     expect(await contentVersion()).toBe((before ?? 0) + 1);
   });
 
-  it('lets a price proposal that locked its price first deactivate it while a publication waits', async () => {
+  it('lets a price proposal deactivate its price while a publication waits for its locks', async () => {
     await seedDraft('proposed-price', 'course', 'course');
     const holder = new pg.Client({ connectionString: database.url });
     const observer = new pg.Client({ connectionString: database.url });
@@ -246,7 +251,7 @@ describe('a publication decides on the rows it locks', () => {
         const started = publish('proposed-price')(database.db);
         await Promise.race([
           untilBlockedBy(observer, backend.pid),
-          started.then(() => { throw new Error('The publication finished without waiting for the price'); }),
+          started.then(() => { throw new Error('The publication finished without waiting for the proposal'); }),
         ]);
         await createProductPriceRepository(tx).setActive(ACME, 'proposed-price-price', false);
         return { publishing: started };
@@ -255,6 +260,46 @@ describe('a publication decides on the rows it locks', () => {
       expect(await isPublished('proposed-price')).toBe(false);
     } finally {
       await Promise.all([holder.end(), observer.end()]);
+    }
+  });
+
+  it.each<{ next: string; locks: (id: string) => LockTarget; purpose?: LockPurpose }>([
+    { next: 'change-of-the-product', locks: (id) => ({ kind: 'product', id }) },
+    { next: 'file-change-of-the-product', locks: (id) => ({ kind: 'product', id }), purpose: 'files' },
+    { next: 'deletion-of-the-product', locks: (id) => ({ kind: 'product', id }), purpose: 'delete' },
+    { next: 'deactivation-of-a-lower-price', locks: (id) => ({ kind: 'price', id: `${id}-a-price` }) },
+  ])('answers a publication that meets a group approval between a price deactivation and a $next', async ({ next, locks, purpose }) => {
+    const id = `crossing-${next}`;
+    await seedDraft(id, 'course', 'course');
+    await seedPrice(id, `${id}-a-price`);
+    const publishers = new pg.Pool({ connectionString: database.url });
+    const observer = new pg.Client({ connectionString: database.url });
+    const approvals = createChangeProposalTransaction(
+      database.db,
+      { error: (message) => { throw new Error(message); } },
+      () => ({ resolve: async () => err(notFound()) }),
+      PATIENT_BOUNDS,
+    );
+    try {
+      await observer.connect();
+      let publishing: Promise<PromiseSettledResult<unknown>[]> = Promise.resolve([]);
+      const approved = await approvals.run(ACME, async ({ repositories }) => {
+        await repositories.targets.lock(ACME, { kind: 'price', id: `${id}-price` });
+        await repositories.prices.setActive(ACME, `${id}-price`, false);
+        publishing = Promise.allSettled([publish(id)(drizzle(publishers, { schema }))]);
+        await untilLockWaiters(observer, 1);
+        const found = await repositories.targets.lock(ACME, locks(id), purpose);
+        await repositories.prices.setActive(ACME, `${id}-a-price`, false);
+        return found ? ok('approved') : err(notFound('The next target is missing'));
+      });
+      const [published] = await publishing;
+      expect({ approved, published }).toMatchObject({
+        approved: { ok: true, value: 'approved' },
+        published: { status: 'fulfilled', value: { ok: false, error: { code: 'validation', message: NO_PRICE } } },
+      });
+      expect(await isPublished(id)).toBe(false);
+    } finally {
+      await Promise.all([observer.end(), publishers.end()]);
     }
   });
 });

@@ -382,7 +382,7 @@ const catalogRepositoriesOver = (
         if (found === null) return null;
         const decided = decide({
           product: { ...found },
-          activePrices: state.prices.filter((price) => price.tenantId === tenantId && price.productId === id && price.active),
+          activePrices: state.prices.filter((price) => price.tenantId === tenantId && price.productId === id && price.active && price.imported !== true),
           readyDownloads: state.downloadAssets.filter((asset) => asset.tenantId === tenantId && asset.productId === id && asset.status === 'ready'),
           spaces: [],
         });

@@ -298,7 +298,8 @@ visual coverage.
 `app/apps/web/src/features/checkout/core/` contains checkout state, events, and
 a reducer for price selection and coupon state. ESLint classifies it as an
 island core; dependency-cruiser enforces the framework-agnostic and portable
-boundaries. `typecheck:islands` checks the island TypeScript configuration.
+boundaries. `typecheck:islands` checks the island TypeScript configuration;
+`typecheck` checks all application files as several compiler programs.
 Server state remains in typed descriptors; trivial view state remains in React.
 
 ## Gates

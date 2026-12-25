@@ -5,6 +5,7 @@ import { FREE_CHECKOUT_FULFILMENT_MAX_ATTEMPTS, type FreeCheckoutEvent } from '#
 
 import { failPendingFreeCheckoutsOfErasedBuyer } from './free-checkout-fulfilment-erasure.js';
 import { createFreeCheckoutFulfilmentRepository } from './free-checkout-fulfilments.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { freeCheckoutFulfilments, processedPaymentEvents, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -14,6 +15,7 @@ const retryAt = '2026-12-22T10:01:00.000Z';
 const later = '2026-12-22T10:10:00.000Z';
 const leaseMs = 5 * 60_000;
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const freeEvent = (tenantId: string, captureId: string): FreeCheckoutEvent => ({
   id: `event_free_${captureId}`,
@@ -208,5 +210,23 @@ describe('free checkout fulfilments', () => {
     expect(row).toMatchObject({
       ...closed, lockedAt: null, nextAttemptAt: null, event: { checkoutSession: { email: null, metadata: { memberEmail: null } } },
     });
+  });
+
+  it.each(SESSION_DEFAULTS)('closes an intent as completed when its payment commits while the close waits, with %s as the session default', async (sessionDefault) => {
+    const eventId = 'event_free_capture-1';
+    const opened = await createFreeCheckoutFulfilmentRepository(database.db).open('tenant-a', { event: freeEvent('tenant-a', 'capture-1'), now, leaseMs });
+    if (opened === null) throw new Error('intent not opened');
+    const closed = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: async (tx) => {
+        await createFreeCheckoutFulfilmentRepository(tx).lockStatus('tenant-a', eventId);
+        await tx.insert(processedPaymentEvents).values({
+          id: eventId, tenantId: 'tenant-a', type: 'checkout.session.completed', objectId: 'free_capture-1', processedAt: now, status: 'processed',
+        });
+      },
+      take: (db) => createFreeCheckoutFulfilmentRepository(db).close('tenant-a', eventId, opened.lease, { lastError: 'exhausted:unsettled', now: later }),
+    });
+    expect(closed).toBe('completed');
   });
 });

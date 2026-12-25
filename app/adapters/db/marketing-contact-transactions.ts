@@ -25,7 +25,7 @@ export const createMarketingImportTransaction = (db: Db, deps: DirectoryReposito
         const result = await operation(createMarketingImportTransactionRepos(tx, deps));
         if (!result.ok) throw new DirectoryRollback(result.error);
         return result;
-      });
+      }, { isolationLevel: 'read committed' });
     } catch (error) {
       if (error instanceof DirectoryRollback) return { ok: false, error: error.failure };
       throw error;

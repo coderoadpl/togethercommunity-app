@@ -41,6 +41,7 @@ import { STRIPE_WEBHOOK_API_VERSION } from '../payment/stripe.js';
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createOrderStaffRefundRepository } from './order-staff-refunds.js';
 import { createOrderVerificationRepository } from './order-verification.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
@@ -87,6 +88,7 @@ const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:toge
 const start = '2026-11-22T10:00:00.000Z';
 const minutes = (count: number) => new Date(Date.parse(start) + count * 60_000).toISOString();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const shipping: OrderShipping = {
   rateId: 'courier', label: 'Courier', amountCents: 1999, vatRatePercent: 8, carrier: 'other', pickupPoint: null,
@@ -247,6 +249,56 @@ beforeEach(async () => {
   await database.db.delete(processedPaymentEvents);
   await database.db.delete(orders);
   await insertOrder('order-1', { shipping, fulfilmentStatus: 'to_pack' });
+});
+
+const commitStaffRefund = async (tx: Db, over: Partial<typeof orderStaffRefunds.$inferInsert> = {}) => {
+  await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, 'order-1')).for('update');
+  await tx.insert(orderStaffRefunds).values({
+    id: 'earlier', tenantId: 'tenant-a', orderId: 'order-1', paymentIntentId: 'pi_order-1', amountCents: 1000, currency: 'PLN', kind: 'amount',
+    requestKey: 'req-earlier', idempotencyKey: 'staff-refund-earlier', status: 'succeeded', requestedByUserId: 'staff',
+    requestedByEmail: 'staff@example.com', createdAt: start, updatedAt: start, ...over,
+  });
+};
+
+describe.each(SESSION_DEFAULTS)('decisions made after waiting for the order, with %s as the session default', (sessionDefault) => {
+  it('refuses a refund of money returned while the request waited', async () => {
+    const h = harness();
+    const requested = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: (tx) => commitStaffRefund(tx),
+      take: (db) => createStaffRefund(staff('tenant-a'), 'order-1', { requestKey: 'req-later', amountCents: 4099, expectedRemainderCents: 4099 },
+        { ...h.deps, staffRefunds: createOrderStaffRefundRepository(db) }),
+    });
+    expect(requested).toMatchObject({ ok: false, error: { code: 'conflict' } });
+    expect((await refundRows('order-1')).map(({ id }) => id)).toEqual(['earlier']);
+  });
+
+  it('keeps the packing choice of a staff refund committed while an external refund waited', async () => {
+    const applied = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: (tx) => commitStaffRefund(tx, { packingChoiceOffered: true }),
+      take: (db) => createOrderStaffRefundRepository(db).applyExternalRefundFulfilment('tenant-a', {
+        orderId: 'order-1', providerEventId: 'evt-refund', now: start, refundSucceeded: true,
+      }),
+    });
+    expect(applied).toBe('staff_refund_exists');
+    expect(await fulfilmentOf('order-1')).toBe('to_pack');
+  });
+
+  it('settles a payment on the order state left by the settlement it waited for', async () => {
+    const settled = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: (tx) => createPaymentTransactionPort(tx).run(async () => {
+        await tx.update(orders).set({ status: 'refunded' }).where(eq(orders.id, 'order-1'));
+        return ok(null);
+      }, 'tenant-a'),
+      take: (db) => createPaymentTransactionPort(db).run(async (repos) => ok(await repos.paymentRefunds.findOrderByProviderObjectIds('tenant-a', { paymentIntent: 'pi_order-1' })), 'tenant-a'),
+    });
+    expect(settled).toMatchObject({ ok: true, value: { status: 'refunded' } });
+  });
 });
 
 describe('external refund fulfilment against a real database', () => {

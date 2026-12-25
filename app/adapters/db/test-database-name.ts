@@ -1,3 +1,4 @@
+import type { Logger } from 'drizzle-orm/logger';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 
@@ -44,6 +45,7 @@ export const createTestDatabase = async (
   base: string,
   baseUrl: string,
   templateName = process.env['TOGETHER_TEST_DATABASE_TEMPLATE'],
+  logger?: Logger,
 ): Promise<TestDatabase> => {
   const databaseName = uniqueTestDatabaseName(base);
   const url = new URL(baseUrl);
@@ -59,7 +61,7 @@ export const createTestDatabase = async (
     idleError ??= error;
   };
   pool.on('error', captureIdleError);
-  const db = drizzle(pool, { schema: dbSchema });
+  const db = drizzle(pool, { schema: dbSchema, ...(logger ? { logger } : {}) });
 
   try {
     if (!templateName) await runMigrations({ connectionString: url.toString(), migrationsFolder: 'drizzle' });

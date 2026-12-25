@@ -416,6 +416,20 @@ transaction's level.
   unpublished version or, when the latest version is published, adds the next
   number. A save that waited for a publication therefore becomes the next
   draft and leaves the published version as it is.
+- Consent definition updates: `ConsentDefinitionRepository.update` locks the
+  definition row before it reads the wording versions, so updates of one
+  definition take turns. Under the lock it compares the submitted wording and
+  the document version it refers to with the latest wording version and, when
+  either differs, adds the next number in the same transaction as the
+  definition change. An update that waited for another one therefore compares
+  with the wording that one stored. The submitted definition fields replace
+  the stored ones, so the later update decides them. The method states no
+  isolation level: with `REPEATABLE READ` as the session default, an update
+  that waited for another update of the definition fails with a serialization
+  error once that one commits, and writes nothing. The published version of
+  a hosted document is read under the definition lock but without a lock on
+  the document: a publication that commits after that read is picked up by
+  the next update of the definition.
 - Operator retry of uncertain campaign messages:
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
@@ -586,37 +600,56 @@ the invoice in the KSeF session and can close that session, queue the invoice
 again and submit it in a new session; the stalled worker's submission call can
 still go out after that.
 
-Each claim checks the session at most once, and `correlationChecks` counts the
-checks; a session listing that fails is not counted. A check without a match
-adds one, and if the count is then three or more, it closes the session and
-queues the invoice again. If closing fails, the next check without a match tries
-again. For an invoice that no check has found yet, the third check without a
-match is therefore the first that can queue it again. A check that finds the
-invoice adds one too, unless its status is retryable. The count is kept when
-`poll` returns the invoice to `submitting` on a retryable status and when a
-check without a match queues it again, so after such a requeue a single check
-without a match is enough. Only a check that finds the invoice with a retryable
-status and queues it again sets the count back to zero.
+Each claim checks the session at most once. `correlationChecks` counts the
+checks of the current submission that did not find the invoice; a session
+listing that fails and a check that finds the invoice are not counted. A check
+without a match adds one, and if the count is then three or more, it closes the
+session and queues the invoice again. If closing fails, the next check without a
+match tries again. The count is kept when `poll` returns the invoice to
+`submitting` on a retryable status, because that is still the same submission:
+having been found once brings the limit no closer.
+
+The `submitting` checkpoint that starts a submission adds one to `attempt` and
+sets `correlationChecks` to zero in the same version-conditional write. Every
+submission therefore needs three checks without a match before the invoice is
+queued again on that ground, and a refused checkpoint changes neither value. A
+check that finds the invoice with a retryable status queues it again without
+waiting for that limit.
+
+The delay after a check without a match doubles with each such check and also
+with each earlier submission, up to the longest retry delay, so a new submission
+does not restart the delays from the shortest one. The exception is a check that
+reaches the limit but fails to close the session: that delay does not depend on
+the count, only on `attempt`, doubling with each earlier submission up to the
+same longest delay, and it is longer if KSeF asks for a longer wait.
+
+A submission that was started or checked by a worker version without these rules
+keeps the count stored then. That count can include checks of earlier
+submissions and checks that found the invoice, so the invoice can be queued again
+after fewer than three checks without a match, and the delays can be longer. The
+next submission that a current worker starts begins at zero.
 
 ### Lock takers without their own isolation level
 
 These places take a lock, read in the same transaction, and set no isolation
 level themselves. They run at the session default or at the level of the
-transaction that calls them. The list comes from reading the code and does not
-rank the entries:
+transaction that calls them. The list comes from reading the code, is not
+complete, and does not rank the entries:
 
 - sales link and survey slugs, and key download limits;
-- the invoicing source read under the invoice order lock, and the invoicing
-  source and series read of the KSeF number allocation;
-- opening an impersonation session;
 - the versions of a hosted document, read under its row lock when a draft is
   saved or published;
+- the wording versions of a consent definition and the versions of the hosted
+  document it refers to, read under the definition row lock when the
+  definition is updated;
 - the change-proposal image and upload caps;
-- the creation date of a subscription order and the marketing contact event
-  sequence, both in the caller's transaction;
+- the creation date of a subscription order, in the caller's transaction;
 - first-workspace creation;
-- payment settlement, including a coupon claim made inside the payment
-  transaction;
+- `MemberErasurePort.pseudonymize`, including the contact events it appends;
+- the `claimDue` methods of `RefundJobQueue`, `OrderRefundJobRepository`,
+  `FreeCheckoutFulfilmentRepository` and `KsefSubmissionJobRepository`;
+- `FreeCheckoutFulfilmentRepository.open`: it takes the tenant erasure lock and
+  then only inserts the intent;
 - `OrganizationRepository.createWithOwner`: it creates a new organization with
   its first owner and changes no existing organization;
 - `findStorageInEffect`: it never waits for a storage switch. It tries the
@@ -630,6 +663,48 @@ rank the entries:
   refused in production;
 - `rotateOrganizationWebhook`: it decides on the organization row it locked and
   on the condition of its one update of the connection, and reads no other row.
+
+`ImpersonationSessionRepository.end` and `endLapsed`,
+`AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
+`update`, `createFrozenKsef` and `checkpointKsef` methods of `InvoiceRepository`
+set no level either. They take no lock before their first write.
+
+These transactions set `READ COMMITTED` themselves:
+
+- payments and refunds: `PaymentTransactionPort.run`,
+  `FreeCheckoutFulfilmentRepository.close`, `OrderRefundJobRepository.release`,
+  `RefundJobQueue.release`, and the `create`, `applyExternalRefundFulfilment` and
+  `shipAnyway` methods of `OrderStaffRefundRepository`;
+- invoices: `InvoiceRepository.withInvoiceOrderLock` and
+  `KsefNumberRepository.allocate`;
+- accounts: `ImpersonationSessionRepository.open`,
+  `AccountEmailChangeRepository.apply`, `MemberCreationTransaction.run`,
+  `MemberEmailReassignmentTransaction.run`, and the account checks of a
+  magic-link sign-in and of a password sign-in or sign-up in
+  `adapters/auth/create-auth.ts`;
+- contacts: the `upsertByEmail`, `update` and `archive` methods of
+  `MarketingContactRepository`, the `save`, `addMembers` and `removeMembers`
+  methods of `MarketingListRepository`,
+  `MarketingContactImportRepository.purgeStaging`,
+  `MarketingImportTransaction.run` and `MarketingSignupTransaction.run`;
+- privacy: `BuyerConversationRepository.addNote`,
+  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`, the
+  marketing-consent batches of `ConsentEvidenceRetentionRepository.purgeExpired`,
+  the write pages of `ErasedAddressBackfillRepository`, the send ownership
+  backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
+
+When one of them is called inside another transaction, it runs as a savepoint
+and the level of the outer transaction applies.
+
+A magic-link sign-in to an existing account compares the account address under
+the account lock twice: before the session is created and again after it. For an
+account that the link itself creates, only the comparison after the session
+runs. When the account moved to another address or no longer exists, either
+comparison refuses the sign-in: it redirects with `error=INVALID_TOKEN` and the
+link stays consumed. The comparison after the session also deletes that
+session. A second-factor challenge is stored after both comparisons, so an
+address change that commits just before it leaves the challenge in place; it
+still needs the account's second factor.
 
 ## Data conventions
 

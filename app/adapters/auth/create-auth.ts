@@ -813,6 +813,15 @@ const additionalTwoFactorPaths = new Set([
 
 const magicLinkTeamProofSchema = z.object({ userId: z.string(), origin: z.string().url() });
 
+const magicLinkReturnSchema = z.object({ callbackURL: z.string().optional(), errorCallbackURL: z.string().optional() });
+
+const invalidMagicLinkAddress = (query: unknown, baseUrl: string): string => {
+  const { callbackURL, errorCallbackURL } = magicLinkReturnSchema.parse(query);
+  const address = new URL(errorCallbackURL || callbackURL || '/', baseUrl);
+  address.searchParams.set('error', BASE_ERROR_CODES.INVALID_TOKEN.code);
+  return address.toString();
+};
+
 const magicLinkMailboxProof = (db: Db, settings: AuthSettings) => ({
   id: 'magic-link-mailbox-proof',
   hooks: {
@@ -845,11 +854,11 @@ const magicLinkMailboxProof = (db: Db, settings: AuthSettings) => ({
             // Return the locked state so it cannot challenge with a revoked 2FA enrollment.
             const verified = await db.transaction(async (tx) => {
               const [current] = await tx.select({
-                emailVerified: user.emailVerified, twoFactorEnabled: user.twoFactorEnabled,
+                email: user.email, emailVerified: user.emailVerified, twoFactorEnabled: user.twoFactorEnabled,
                 ...(settings.captureSignInBinding === undefined ? {} : { incarnation: sql<string>`${user}."sign_in_incarnation"` }),
               }).from(user)
                 .where(eq(user.id, found.user.id)).for('update');
-              if (current === undefined) throw new Error('Magic-link user no longer exists');
+              if (current?.email !== found.user.email) throw ctx.redirect(invalidMagicLinkAddress(ctx.query, ctx.context.baseURL));
               if (accountObservation(found.user)?.incarnation !== current.incarnation) discardAccountObservation(found.user);
               if (current.emailVerified) return { emailVerified: true, twoFactorEnabled: current.twoFactorEnabled };
               await tx.delete(account).where(and(
@@ -871,11 +880,29 @@ const magicLinkMailboxProof = (db: Db, settings: AuthSettings) => ({
               await tx.update(user).set({ emailVerified: true, twoFactorEnabled: false, updatedAt: new Date() })
                 .where(eq(user.id, found.user.id));
               return { emailVerified: true, twoFactorEnabled: false };
-            });
+            }, { isolationLevel: 'read committed' });
             mailboxUserId = found.user.id;
             return { ...found, user: { ...found.user, ...verified } };
           },
         };
+      }),
+    }],
+    after: [{
+      matcher: (ctx: { path?: string }) => ctx.path === '/magic-link/verify',
+      handler: createAuthMiddleware(async (ctx) => {
+        const signedIn = ctx.context.newSession;
+        if (signedIn === null) return;
+        const addressIsCurrent = await db.transaction(async (tx) => {
+          const [current] = await tx.select({ email: user.email }).from(user)
+            .where(eq(user.id, signedIn.user.id)).for('update');
+          if (current?.email === signedIn.user.email) return true;
+          await tx.delete(session).where(eq(session.id, signedIn.session.id));
+          return false;
+        }, { isolationLevel: 'read committed' });
+        if (addressIsCurrent) return;
+        ctx.context.newSession = null;
+        deleteSessionCookie(ctx);
+        throw ctx.redirect(invalidMagicLinkAddress(ctx.query, ctx.context.baseURL));
       }),
     }],
   },
@@ -900,7 +927,7 @@ const passwordSessionGuard = (db: Db) => ({
           if (credentials.length > 0) return true;
           await tx.delete(session).where(eq(session.id, signedIn.session.id));
           return false;
-        });
+        }, { isolationLevel: 'read committed' });
         if (credentialExists) return;
         ctx.context.newSession = null;
         deleteSessionCookie(ctx);

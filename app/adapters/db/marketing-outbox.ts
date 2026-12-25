@@ -116,10 +116,14 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
     eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.id, row.id), eq(marketingOutbox.claimVersion, row.claimVersion),
   )).returning({ id: marketingOutbox.id })).length > 0,
   recoverExpired: async (tenantId, now) => db.transaction(async (tx) => {
+    const expired = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox)
+      .where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'dispatching'), lte(marketingOutbox.lockedUntil, now)))
+      .for('update', { skipLocked: true });
+    if (expired.length === 0) return 0;
     const rows = await tx.update(marketingOutbox).set({
       status: 'uncertain', lockedBy: null, lockedUntil: null, updatedAt: now, uncertainAt: now, uncertainCause: 'lease_expired',
       claimVersion: sql`${marketingOutbox.claimVersion} + 1`, lastError: 'Worker lease expired after dispatch began',
-    }).where(and(eq(marketingOutbox.tenantId, tenantId), eq(marketingOutbox.status, 'dispatching'), lte(marketingOutbox.lockedUntil, now))).returning();
+    }).where(and(eq(marketingOutbox.tenantId, tenantId), inArray(marketingOutbox.id, expired.map(({ id }) => id)))).returning();
     for (const row of rows) await tx.insert(emailEvents).values({
       id: `${row.id}:uncertain:${String(row.claimVersion)}`, tenantId, mailKind: 'marketing', refId: row.campaignSendId,
       type: 'uncertain', meta: { error: row.lastError ?? 'Worker lease expired after dispatch began', cause: 'lease_expired' }, occurredAt: now, createdAt: now,
@@ -207,7 +211,7 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
       })));
     }
     return ok({ affected: closed.length, remaining: await countOpen(tx, tenantId, campaignId) });
-  }),
+  }, { isolationLevel: 'read committed' }),
   retryUncertain: async (tenantId, campaignId, input) => db.transaction(async (tx) => {
     await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
     await lockEmailEventErasure(tx, tenantId);

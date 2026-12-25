@@ -461,26 +461,40 @@ transaction's level.
   committed. At `REPEATABLE READ` the re-read would keep the snapshot from before
   the wait and could still see the old confirmation.
 - Operator close of uncertain campaign messages:
-  `MarketingOutboxRepository.markNotSent` takes the tenant erasure lock and
-  then, in one statement, selects and locks every `uncertain` outbox row of the
-  campaign with `FOR UPDATE`. The number of rows that statement locked is the
-  number compared with the count the operator confirmed, and only those rows
-  are closed, in the same transaction as their sends, the campaign counter and
-  the events. A different number closes nothing. The statement does not skip
-  locked rows, because a skipped row would be missing from the compared number;
-  every other application path that locks an `uncertain` row already holds the
-  erasure lock at that point. The worker's lease recovery (`recoverExpired`)
-  does not take that lock and can still make a row `uncertain` while the action
-  runs. A row it commits before the locking statement starts is part of the
-  compared number; a row it commits later stays open and is counted in
-  `remaining` when it commits before that final count. Three limits remain. The comparison is by
-  number, not by message: if one message left the set and another joined it
-  after the operator read the count, the action closes the current set. Above
-  10,000 open messages the full number is compared, the 10,000 with the oldest
-  uncertain time are closed and the rest is reported in `remaining`. The method
-  sets no isolation level and relies on the default `READ COMMITTED`, where the
-  locking statement sees what was committed while the action waited for the
-  erasure lock.
+  `MarketingOutboxRepository.markNotSent` takes the tenant erasure lock, at an
+  explicit `READ COMMITTED`, and then, in one statement, selects and locks every
+  `uncertain` outbox row of the campaign with `FOR UPDATE`. The number of rows
+  that statement returned is the number compared with the count the operator
+  confirmed, and only those rows are closed, in the same transaction as their
+  sends, the campaign counter and the events. A different number closes nothing.
+  The statement waits for locked rows instead of skipping them, because a
+  skipped row would be missing from the compared number. A row that leaves
+  `uncertain` during that wait is not counted and not closed. The explicit
+  isolation level makes the statement see what was committed while the action
+  waited for the erasure lock, whatever the session default is.
+  The worker's lease recovery (`recoverExpired`) makes rows `uncertain` without
+  the erasure lock. It selects the expired rows with `FOR UPDATE SKIP LOCKED`,
+  so it never waits for an outbox row while it holds others, and the action can
+  wait for it but not the other way round. A locked row it skipped stays
+  `dispatching` until a later recovery.
+  These limits remain. A row that becomes `uncertain` after the locking
+  statement has started stays open; it is counted in `remaining` when it commits
+  before that final count. The comparison is by number, not by message: if one
+  message left the set and another joined it after the operator read the count,
+  the action closes the current set. Above 10,000 open messages the full number
+  is compared, the 10,000 with the oldest uncertain time are closed and the rest
+  is reported in `remaining`. The action holds the erasure lock while it waits
+  for locked rows, and the method sets no limit on that wait. The payload purge
+  (`purge`) updates many closed rows without the erasure lock and does wait for
+  locked rows. It could meet the action in the opposite order only if at least
+  two of the rows it selected were retried, dispatched and became `uncertain`
+  again while its one statement was still running.
+  The retention update of rendered bodies (`ageOutRenderedBodies`) also updates
+  many send rows without the erasure lock. It can meet the action's update of
+  the sends in the opposite order when at least two of the sends being closed
+  are older than the retention cutoff. In either case PostgreSQL can end the
+  action as the victim of a deadlock; it then writes nothing and answers with an
+  internal error.
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in

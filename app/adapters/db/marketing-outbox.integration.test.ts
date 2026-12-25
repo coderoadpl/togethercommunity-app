@@ -1,6 +1,6 @@
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { eq, sql } from 'drizzle-orm';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, err, memberTombstone } from '#core/domain/index.js';
 import { applyVerifiedSesEvent, pauseCampaign, sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
@@ -10,6 +10,7 @@ import { markCampaignUncertainNotSent } from '#core/server/usecases/marketing-un
 import { createCronMarketingScheduler } from '../scheduler/marketing.js';
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createMarketingDirectoryEventRepository } from './marketing-contact-repositories.js';
 import { createMarketingOutboxRepository } from './marketing-outbox.js';
 import { createMarketingAudienceRepository } from './marketing-repositories.js';
@@ -23,6 +24,8 @@ afterEach(async () => { await fixture?.close(); });
 const message = (to: string) => ({ to, memberId: null, campaignId: null, source: 'api' as const, consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p><a href="https://courses.example.org/course">Learn</a></p>', data: {} });
 
 describe('durable marketing outbox', () => {
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
+
   it.each(['sole', 'reassigned', 'ambiguous', 'no-contact', 'staff-set-source', 'erasure-contact', 'other-member-contact', 'erased-member'])('records ownership only for a consent member who is the sole holder (%s)', async (scenario) => {
     fixture = await createDeliveryFixture();
     const email = 'member@example.test';
@@ -361,8 +364,8 @@ describe('durable marketing outbox', () => {
   const setCampaignPaused = (current: Awaited<ReturnType<typeof createDeliveryFixture>>, paused: boolean) =>
     pauseCampaign(deliveryCtx(), { campaignId: 'campaign-a', resume: !paused }, { ...current.deps, audience: createMarketingAudienceRepository(current.db), scheduler: createCronMarketingScheduler() });
   const messageStatuses = async (db: Db) => (await db.select({ status: marketingOutbox.status }).from(marketingOutbox)).map((row) => row.status).sort();
-  const markNotSent = (current: Awaited<ReturnType<typeof createDeliveryFixture>>, expectedCount: number) =>
-    markCampaignUncertainNotSent(deliveryCtx(), { campaignId: 'campaign-a', expectedCount }, current.deps);
+  const markNotSent = (current: Awaited<ReturnType<typeof createDeliveryFixture>>, expectedCount: number, db: Db = current.db) =>
+    markCampaignUncertainNotSent(deliveryCtx(), { campaignId: 'campaign-a', expectedCount }, { ...current.deps, marketingOutbox: createMarketingOutboxRepository(db) });
 
   it('closes nothing when a lease expiry adds an unconfirmed message while the operator confirms the earlier count', async () => {
     const h = await abandonedCampaign();
@@ -423,6 +426,78 @@ describe('durable marketing outbox', () => {
     expect(await failedCount()).toBe(1);
     expect(await setCampaignPaused(h, false)).toMatchObject({ ok: true, value: { status: 'running' } });
     expect(await markNotSent(h, 1)).toEqual({ ok: true, value: { affected: 1, remaining: 0 } });
+  }, 60000);
+
+  it('refuses the earlier count when a lease expiry commits during the wait and the session default is repeatable read', async () => {
+    const h = await abandonedCampaign();
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault: 'repeatable read',
+      hold: async (tx) => {
+        await lockEmailEventErasure(tx, 'delivery-a');
+        await createMarketingOutboxRepository(tx).recoverExpired('delivery-a', LEASE_EXPIRED_AT);
+      },
+      take: (session) => markNotSent(h, 1, session),
+    })).toMatchObject({ ok: false, error: { code: 'conflict', details: { gate: 'count_mismatch' } } });
+    expect(await messageStatuses(h.db)).toEqual(['uncertain', 'uncertain']);
+    expect(await failedCount()).toBe(0);
+  }, 60000);
+
+  it.each(SESSION_DEFAULTS.flatMap((sessionDefault) => [
+    { sessionDefault, outcome: 'closes nothing', expectedCount: 2, marked: { ok: false, error: { code: 'conflict', details: { gate: 'count_mismatch' } } }, statuses: ['sent', 'uncertain'], failed: 0 },
+    { sessionDefault, outcome: 'closes the remaining message', expectedCount: 1, marked: { ok: true, value: { affected: 1, remaining: 0 } }, statuses: ['failed', 'sent'], failed: 1 },
+  ]))('$outcome for a confirmed count of $expectedCount when one of two messages leaves during the wait and the session default is $sessionDefault', async ({ sessionDefault, expectedCount, marked, statuses, failed }) => {
+    const h = await uncertainCampaign(['one@example.test', 'two@example.test']);
+    const [leaving] = await h.db.select({ id: marketingOutbox.id }).from(marketingOutbox).limit(1);
+    if (leaving === undefined) throw new Error('Message is missing');
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault,
+      hold: (tx) => tx.update(marketingOutbox).set({ status: 'sent' }).where(eq(marketingOutbox.id, leaving.id)),
+      take: (session) => markNotSent(h, expectedCount, session),
+    })).toMatchObject(marked);
+    expect(await messageStatuses(h.db)).toEqual(statuses);
+    expect(await failedCount()).toBe(failed);
+  }, 60000);
+
+  it('finishes the operator action and a lease recovery without a deadlock when messages become unconfirmed in the opposite order', async () => {
+    const h = await createDeliveryFixture();
+    fixture = h;
+    const ids = { first: 'message-1', second: 'message-2', third: 'message-3' };
+    await h.db.insert(campaigns).values({ id: 'campaign-a', tenantId: 'delivery-a', name: 'News', subject: 'News', bodyHtml: '<p>News</p>', bodySource: '<p>News</p>', consentDefinitionId: 'consent', status: 'running', toSend: 3, createdAt: DELIVERY_NOW });
+    for (const [index, id] of Object.values(ids).entries()) {
+      await h.db.insert(campaignSends).values({ id: `${id}-send`, tenantId: 'delivery-a', campaignId: 'campaign-a', source: 'broadcast', email: `${id}@example.test`, subject: 'News', status: 'sending', createdAt: DELIVERY_NOW });
+      await h.db.insert(marketingOutbox).values({
+        id, tenantId: 'delivery-a', campaignSendId: `${id}-send`, payload: null, status: 'dispatching', attempts: 1, nextAttemptAt: `2026-09-09T10:00:0${String(index)}.000Z`,
+        lockedBy: 'worker', lockedUntil: DELIVERY_NOW, createdAt: DELIVERY_NOW, updatedAt: DELIVERY_NOW,
+      });
+    }
+    const becomeUncertain = (db: Db, id: string, uncertainAt: string) => db.update(marketingOutbox)
+      .set({ status: 'uncertain', uncertainAt, uncertainCause: 'timeout', lockedBy: null, lockedUntil: null }).where(eq(marketingOutbox.id, id));
+
+    const firstHolder = await holdLock(h.db, (tx) => becomeUncertain(tx, ids.first, '2026-09-09T10:04:00.000Z'));
+    const secondHolder = await holdLock(h.db, (tx) => tx.select().from(marketingOutbox).where(eq(marketingOutbox.id, ids.second)).for('update'));
+    const { recovered, marked } = await releasing(firstHolder, () => releasing(secondHolder, async (started) => {
+      const recovery = started(h.deps.marketingOutbox.recoverExpired('delivery-a', LEASE_EXPIRED_AT));
+      await untilSettledOrWaitingOn(h.db, recovery, firstHolder.pid);
+      const recoveryPid = (await waitingOn(h.db, firstHolder.pid))[0];
+      await becomeUncertain(h.db, ids.third, '2026-09-09T10:03:00.000Z');
+      await firstHolder.release();
+      await untilSettledOrWaitingOn(h.db, recovery, secondHolder.pid);
+      const operation = started(markNotSent(h, 2));
+      await untilSettledOrWaitingOn(h.db, operation, recoveryPid ?? secondHolder.pid);
+      return { recovered: recovery, marked: operation };
+    }));
+
+    const [recovery, mark] = await Promise.allSettled([recovered, marked]);
+    expect(mark).toEqual({ status: 'fulfilled', value: { ok: true, value: { affected: 2, remaining: 0 } } });
+    expect(recovery).toEqual({ status: 'fulfilled', value: 1 });
+    expect(await messageStatuses(h.db)).toEqual(['dispatching', 'failed', 'failed']);
+    expect(await failedCount()).toBe(2);
+    expect(await h.db.select({ refId: emailEvents.refId }).from(emailEvents).where(eq(emailEvents.type, 'failed')).orderBy(emailEvents.refId))
+      .toEqual([{ refId: 'message-1-send' }, { refId: 'message-3-send' }]);
+    expect(await h.deps.marketingOutbox.recoverExpired('delivery-a', LEASE_EXPIRED_AT)).toBe(1);
+    expect(await messageStatuses(h.db)).toEqual(['failed', 'failed', 'uncertain']);
   }, 60000);
 
   type Fixture = Awaited<ReturnType<typeof createDeliveryFixture>>;

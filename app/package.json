@@ -32,7 +32,7 @@
     "coverage": "vitest run --coverage --maxWorkers=1 --test-timeout=60000 && tsx scripts/coverage-report.ts && tsx scripts/coverage-check.ts",
     "coverage:check": "tsx scripts/coverage-check.ts",
     "coverage:baseline": "vitest run --coverage --maxWorkers=1 --test-timeout=60000 && tsx scripts/coverage-report.ts --write-baseline",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node --max-old-space-size=8192 node_modules/typescript/bin/tsc --noEmit",
     "typecheck:islands": "tsc --noEmit -p tsconfig.islands.json",
     "lint": "tsx scripts/lint-shards.ts",
     "lint:all": "eslint .",

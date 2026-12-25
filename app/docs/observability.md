@@ -627,15 +627,21 @@ Checks, in order:
 10. `student-courses` — the seeded smoke member sees `Acme Course` and has an accessible lesson.
 11. `lesson-playback` — the seeded lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playable Bunny Stream URL.
 12. `studio-tenant-settings` — skipped for the same API-key scope reason as production smoke.
-13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped, not failed, when the workflow carries no operator secret.
+13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped when `member-sign-in` failed, which already fails the run.
 
-The evidence behind `auth-mail-serverless` comes from `GET /api/internal/auth-send-log/latest`,
-an operator-secret-gated read that reports the latest send-log row of the
-**seeded smoke member** on the requested tenant — the recipient is fixed to that
-seed constant, so the route answers for no other address. It returns only
-`status`, `kind`, `queuedAt` and `settledAt`: never an address, a subject, a
-provider message id or a link. `settledAt` carries the delivery timestamp of a
-`sent` row and is null for every other status.
+The evidence behind `auth-mail-serverless` comes from `GET /api/me/sign-in-mail/latest`,
+which the smoke reads with the session of the member it has just signed in. The
+route takes only `since`; the workspace and the address come from the session,
+so it answers for no other person. It returns only `status`, `kind`, `queuedAt`
+and `settledAt`: never an address, a subject, a provider message id or a link.
+`settledAt` carries the delivery timestamp of a `sent` row and is null for every
+other status. Unless `APP_ENV` is `staging` the route answers 404.
+
+`GET /api/internal/auth-send-log/latest` reports the same fields for the seeded
+smoke member behind the operator secret. A deployment with
+`INTERNAL_ROUTES=unproxied-only` answers 404 on it, and on
+`POST /api/internal/sanitize-staging-secrets`, to every request that came through
+the proxy, so the staging smoke does not depend on it.
 
 A staging deployment wired to the production database therefore fails within a
 deploy instead of within days. The fingerprint is asserted against both ends:
@@ -745,7 +751,7 @@ deployment without deployment protection.
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Required: unset → the smoke stops before any request, the run fails and alerts as `unreachable`. |
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Unset → `acme.staging.togethercommunity.app`. |
-| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize is skipped with a notice and every check still runs. |
 | `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
 Obtain the bypass secret in Vercel → Settings → Deployment Protection →

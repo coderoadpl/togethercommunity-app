@@ -159,7 +159,9 @@ No `/api/internal/*` route is public. With `INTERNAL_ROUTES=unproxied-only` the
 app answers 404 on those paths to every request that carries
 `X-Forwarded-For`, which Traefik adds to each request it forwards. A loopback
 port-forward to `svc/together-app` adds no such header and remains the way to
-reach the reseed and other operator routes.
+reach the reseed and other operator routes. The staging smoke reads its sign-in
+mail evidence from `GET /api/me/sign-in-mail/latest` with the smoke member's own
+session, so it needs no operator route.
 
 ## Publishing
 

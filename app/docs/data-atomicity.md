@@ -1194,22 +1194,27 @@ nothing when it finds one, so webhook retries of such an order decrement once;
 the partial index `stock_events_tenant_product_order_commit_idx` on
 `(tenant_id, product_id, reference->>'orderId')` for those two event types keeps
 that lookup off the product's full event history.
-The payment webhook locks the `product_stock` rows through `lockForCommit`
-before it records its order, which takes the sales-link lock. The simulated
-purchase therefore reserves stock before it records its order and commits the
-stock afterwards, so both purchase paths take the stock rows first and the
-sales-link lock second and never deadlock on each other. `on_hand` and
+For a one-time order the payment webhook locks the `product_stock` rows through
+`lockForCommit` before it records its order, which takes the sales-link lock.
+The simulated purchase therefore reserves stock before it records its order and
+commits the stock afterwards, so both purchase paths take the stock rows first
+and the sales-link lock second and never deadlock on each other. `on_hand` and
 `reserved` carry `CHECK (>= 0)`; the commit clamps `on_hand` at zero and records
-the shortfall as an `oversold` event. The payment webhook first calls
-`lockForCommit` in the payment transaction, which takes the same locks in the
-same order and keeps them until that transaction ends; a late line that no
-longer fits cancels the whole order instead of committing, and the
+the shortfall as an `oversold` event. For a one-time order the payment webhook
+first calls `lockForCommit` in the payment transaction, which takes the same
+locks in the same order and keeps them until that transaction ends; a late line
+that no longer fits cancels the whole order instead of committing, and the
 `order_refund_jobs` row of that order is inserted in the same transaction. Its
 unique `(tenant_id, order_id)` and `idempotency_key` indexes keep one refund job
-per order. The refund dispatcher saves a job's new state and the staff alert
-rows for that state in the e-mail outbox in one transaction, so a failed alert
-write leaves the job unsettled and it is retried. Stock events are never updated or deleted
-except through the product foreign-key cascade when a draft product is deleted.
+per order. A subscription order skips `lockForCommit`: it locks its reservations
+and stock rows only in the commit, after its grant and its order row. It never
+takes the sales-link lock, but it can meet a file change of the same product in
+the opposite order ([Remaining
+windows](change-proposals.md#approval-as-one-unit)). The refund dispatcher saves
+a job's new state and the staff alert rows for that state in the e-mail outbox
+in one transaction, so a failed alert write leaves the job unsettled and it is
+retried. Stock events are never updated or deleted except through the product
+foreign-key cascade when a draft product is deleted.
 
 A zero-value checkout inserts its `free_checkout_fulfilments` row, already
 leased (`attempts = 1`, `locked_at` set), before it records the order. The
@@ -1246,11 +1251,12 @@ settings or can move the content version, the advisory lock when an item writes 
 sales link, the products in id order, the stock rows of the changed products in
 id order, and then, exclusively, the products of file changes and draft
 deletions. A payment can hold the shared settings row, stock rows and key-share
-locks on the products it grants when it takes the advisory lock, so a group that
-holds that lock never waits for a product or stock row in that step; it answers
-busy instead. The remaining windows are listed in the same section. The operator
-script `scripts/import.ts` locks the products it updates in one id-ordered
-statement. Deletion marks the projection deleted and preserves its events.
+locks on the products it newly grants when it takes the advisory lock, so a
+group that holds that lock never waits for a product or stock row in that step;
+it answers busy instead. The remaining windows are listed in the same section.
+The operator script `scripts/import.ts` locks the products it updates in one
+id-ordered statement.
+Deletion marks the projection deleted and preserves its events.
 Paid-order creation takes the same workspace lock before insertion; deletion
 refuses a link referenced by a paid, partially refunded or refunded order.
 An already-started checkout may still finish after deactivation or deletion,

@@ -2199,15 +2199,24 @@ payment, which it keeps until it commits:
 
 1. the settings row, shared, only when the workspace uses the payment account
    of its organization;
-2. for a one-time order, the stock reservations and then the stock rows of its
-   products;
-3. for each product it grants, in the order of the purchase, a key-share lock
-   on the product, on the member and on the settings row, through the foreign
-   keys of the grant;
+2. for a live one-time order, the stock reservations and then the stock rows of
+   its products;
+3. for each product that the buyer gets a new grant for, in the order of the
+   purchase, a key-share lock on the product, on the member and on the settings
+   row, through the foreign keys of the grant. A grant that already exists is
+   updated in place and takes none of these, and a physical product gets no
+   grant;
 4. the workspace lock of the sales links, when the order came from one;
 5. the coupon row, then the lock of the subscription, when it has them;
 6. key-share locks on the product, the price, the coupon and the member of the
-   order, and the rows it writes after the order.
+   order;
+7. for a live subscription order, the stock reservations and then the stock rows
+   of its products, which it has not locked before; then the other rows it writes
+   after the order.
+
+A one-time order commits its stock at step 7 as well, on rows it has held since
+step 2. A subscription order cannot come from a sales link, so it never holds
+the lock of step 4 while it waits for a stock row.
 
 Beside these it takes workspace-wide advisory locks for the payment mode, the
 settlement and the workspace's stored e-mail events
@@ -2230,7 +2239,7 @@ in these steps is bounded ([Lock waits](#lock-waits)).
 
 A payment that arrives while a group holds the settings row, the lock of the
 sales links, a stock row or an exclusively locked product waits until the group
-ends and is then recorded.
+ends and is then recorded, except in the windows below.
 
 A product or price that does not exist is skipped here and judged when its item
 runs. The remaining rows are locked in item order, one item after the other:
@@ -2247,6 +2256,21 @@ the group already has.
   sales links. A single file proposal, or a group with one file change or draft
   deletion and no sales-link item, can stand in the place of the direct file
   write.
+- Two transactions can close a cycle around a product with tracked stock. A
+  subscription payment holds a key-share lock on the product, from a new grant or
+  from the order, and waits for the stock row (step 7 of a payment). A key's file
+  change holds the stock row and waits for the exclusive lock on the product.
+  This applies to a direct attachment or removal, to a single file proposal, and
+  to a group without a sales-link item whose file changes and draft deletions
+  concern one product. Measured with a direct removal, a single removal proposal
+  and a group with one removal: either the payment fails with `500` and the other
+  side answers `200`, or the payment is recorded and the other side fails, a
+  proposal or group with `503`, a direct removal with `500`. That an attachment
+  behaves the same is read from the code, which takes the same locks. A draft
+  deletion takes them in the same order too, but only a product that was never
+  published can be deleted. A group that also has a sales-link item does not wait
+  for the product, so it answers busy and the payment is recorded, or it has all
+  its locks first and the payment waits for it.
 - A payment's wait for the lock of the sales links has no time limit of its own.
   It ends when the holder ends. The proposal transaction bounds each of its lock
   waits and statements, not its whole duration.
@@ -2257,9 +2281,10 @@ the group already has.
 
 The database ends one transaction of a cycle, and which one is not fixed. When
 it is the approval or the submission, the answer is busy, with nothing applied
-or stored, and the caller retries. When it is a payment, its whole transaction is
-rolled back, so it records no order and no grant, the webhook answers `500`, and
-its claim on the event is released, so the payment provider's next delivery
+or stored, and the caller retries. When it is a direct file change by a key, it
+answers `500` with nothing changed. When it is a payment, its whole transaction
+is rolled back, so it records no order and no grant, the webhook answers `500`,
+and its claim on the event is released, so the payment provider's next delivery
 of the event is processed from the start. The buyer has paid but has no access
 until that delivery.
 

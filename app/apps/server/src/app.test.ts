@@ -10048,6 +10048,37 @@ describe('anonymous public surface routes', () => {
     }
   });
 
+  it.each([
+    ['a letter outside Latin-1', 'course-\u017c', 'course-%C5%BC'],
+    ['an emoji', 'course-\u{1f680}', 'course-%F0%9F%9A%80'],
+    ['a line break', 'course\r\nx-injected: 1', 'course%0D%0Ax-injected%3A%201'],
+    ['a control character', 'course\u0001', 'course%01'],
+    ['a delete character', 'course\u007f', 'course%7F'],
+    ['a letter inside Latin-1', 'course-\u00e9', 'course-\u00e9'],
+    ['a tab', 'course\tone', 'course\tone'],
+    ['a quote', 'course"', 'course"'],
+    ['a percent sign', 'course%25 one', 'course%25 one'],
+  ])('answers 200 and 304 for a stored course id with %s', async (_case, courseId, tagText) => {
+    const path = API_PATHS.publicCourseStructure.replace(':courseId', encodeURIComponent(courseId));
+    const app = publicApp({ courses: [{ ...publicCourse, id: courseId }] });
+
+    const first = await anonymousRequest(app, path);
+    const etag = first.headers.get('etag') ?? '';
+
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ ok: true, data: { structure: { courseId } } });
+    expect(etag).toBe(`W/"pubcourse-${acme.id}-${tagText}-${acme.contentVersion}"`);
+    expect(etag).toMatch(/^[\t\x20-\x7e\x80-\xff]*$/u);
+    expect(first.headers.has('x-injected')).toBe(false);
+
+    const unchanged = await anonymousRequest(app, path, { 'if-none-match': etag });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get('etag')).toBe(etag);
+
+    const olderVersion = `W/"pubcourse-${acme.id}-${tagText}-${acme.contentVersion - 1}"`;
+    expect((await anonymousRequest(app, path, { 'if-none-match': olderVersion })).status).toBe(200);
+  });
+
   it('serves a viewerless feed and thread for a publicly readable space', async () => {
     const post = rootPost('post-open', 'open');
     const app = publicApp({ spaces: [space({ id: 'open', publicReadOnly: true })], posts: [post] });

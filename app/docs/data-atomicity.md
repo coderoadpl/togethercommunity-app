@@ -1586,7 +1586,10 @@ The payment webhook locks the `product_stock` rows of a live checkout through
 when the order came from a sales link.
 The simulated purchase therefore reserves stock before it records its order and
 commits the stock afterwards, so both purchase paths take the stock rows first
-and the sales-link lock second and never deadlock on each other. `on_hand` and
+and the sales-link lock second and do not deadlock on each other over stock rows
+that existed when each of them first locked its stock rows. The row of a product
+whose tracking is enabled later is locked only in the commit, after the
+sales-link lock, so a deadlock over that row remains possible. `on_hand` and
 `reserved` carry `CHECK (>= 0)`; the commit clamps `on_hand` at zero and records
 the shortfall as an `oversold` event. The payment webhook first calls
 `lockForCommit` in the payment transaction, which takes the same locks in the

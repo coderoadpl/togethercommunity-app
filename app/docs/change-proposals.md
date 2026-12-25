@@ -2281,6 +2281,13 @@ the group already has.
   tracking was on before step 2, the payment waits for the stock row before it
   holds a lock on the product, so the two do not close this cycle. A group that
   also has a sales-link item does not wait for the product.
+- Two transactions can close a cycle over the stock rows of two products when
+  the stock tracking of one is turned on after a payment has passed its step 2.
+  The payment holds the stock row of the second product. A group without a
+  sales-link item that changes both products then locks the new stock row of the
+  first and waits for that of the second, and the payment waits for the new row
+  in its step 7. Both rows can exist before the group starts. A simulated
+  purchase that reserves stock can stand in the place of the payment.
 - A payment's wait for the lock of the sales links has no time limit of its own.
   It ends when the holder ends. The proposal transaction bounds each of its lock
   waits and statements, not its whole duration.
@@ -4736,10 +4743,13 @@ is written. The live writes of the course editors that
 lock both a course and a module take the course first, as the advance locks
 do, and a live lesson save locks only its lesson. A stock transaction that changes
 several products takes their stock rows in product id order, as the advance
-locks do, so the two do not wait on each other in a cycle over the stock rows
-that exist when the advance locks are taken. A stock row created later, when
-stock tracking of a product is turned on, is locked only when an item of that
-product runs, so a deadlock over such a row remains possible.
+locks do, so the two do not wait on each other in a cycle over stock rows that
+already existed when each of them first locked its stock rows. A stock row
+created after that point, when stock tracking of a product is turned on, is
+locked late: by a group only when an item of that product runs, by a payment or
+a simulated purchase only when it commits its stock. A deadlock over such a row
+remains possible (see the remaining windows of
+[Approval as one unit](#approval-as-one-unit)).
 
 **Writes.** Approval writes the lesson's name, or the module columns the
 input names, and records the entity version that the live lesson or module

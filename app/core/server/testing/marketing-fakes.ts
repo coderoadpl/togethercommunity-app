@@ -352,9 +352,10 @@ export class InMemoryMarketingConsentRepository implements MarketingConsentRepos
     this.rows.splice(0, this.rows.length, ...structuredClone(rows));
   }
 
-  async record(tenantId: string, consent: MarketingConsent): Promise<void> {
+  async record(tenantId: string, consent: MarketingConsent, confirmation?: ConsentConfirmationToken): Promise<void> {
     if (!sameTenant(tenantId, consent)) throw new Error('Tenant mismatch');
     if (this.rows.some((row) => row.id === consent.id)) throw new Error('Consent repository is append-only');
+    if (confirmation !== undefined) this.confirmations.add(tenantId, confirmation);
     this.rows.push(structuredClone(consent));
   }
 
@@ -404,9 +405,13 @@ export class InMemoryConsentConfirmationTokenRepository implements ConsentConfir
     this.rows.splice(0, this.rows.length, ...retained);
   }
 
-  async create(tenantId: string, token: ConsentConfirmationToken): Promise<void> {
+  add(tenantId: string, token: ConsentConfirmationToken): void {
     if (!sameTenant(tenantId, token) || this.rows.some((row) => row.token === token.token)) throw new Error('Token already exists');
     this.rows.push(structuredClone(token));
+  }
+
+  async create(tenantId: string, token: ConsentConfirmationToken): Promise<void> {
+    this.add(tenantId, token);
   }
 
   async findByToken(tenantId: string, token: string): Promise<ConsentConfirmationToken | null> {

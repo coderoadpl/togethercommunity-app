@@ -209,11 +209,13 @@ export const recordMarketingConsent = async (
     wordingSnapshot: version.label, documentRefSnapshot: version.documentVersionRef, status: 'granted',
     previousId: null, source: input.source, evidence: input.evidence, occurredAt: input.evidence.collectedAt,
   };
-  await deps.consents.record(tenantId.value, consent);
-  if (!definition.doubleOptIn) return ok({ consent, state: 'active' });
+  if (!definition.doubleOptIn) {
+    await deps.consents.record(tenantId.value, consent);
+    return ok({ consent, state: 'active' });
+  }
   const tokenValue = deps.tokens.nextToken();
   const now = deps.clock.nowIso();
-  await deps.confirmations.create(tenantId.value, {
+  await deps.consents.record(tenantId.value, consent, {
     id: deps.ids.nextId(), tenantId: tenantId.value, token: tokenValue, marketingConsentRowId: consent.id,
     createdAt: now, expiresAt: new Date(Date.parse(now) + confirmationTokenTtlMs).toISOString(), usedAt: null,
   });

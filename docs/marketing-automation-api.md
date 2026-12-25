@@ -277,7 +277,7 @@ curl 'https://acme.example.com/api/m2m/marketing/consents' \
   }'
 ```
 
-`memberId` defaults to `null`; `source` defaults to `api` and may be `checkout`, `panel`, `import`, `api`, or `preference_page`. `collectedAt` must be an ISO 8601 timestamp that is not in the future, and `proofRef` must be non-empty. `collectedAt` is stored as evidence and as the consent's `occurredAt`; an old value does not shorten how long the confirmation link works or how long an unconfirmed consent is kept: both count from when the server issued the link. `ip` and `userAgent` are optional.
+`memberId` defaults to `null`; `source` defaults to `api` and may be `checkout`, `panel`, `import`, `api`, or `preference_page`. `collectedAt` must be an ISO 8601 timestamp that is not in the future, and `proofRef` must be non-empty. `collectedAt` is stored as evidence and as the consent's `occurredAt`; an old value does not shorten how long the confirmation link works or how long an unconfirmed consent is kept: both count from when the server issued the link, and the consent and its link are stored together or not at all. A consent recorded while its definition did not require confirmation has no link: if the definition later requires it, the clean-up counts from `occurredAt`, so an old `collectedAt` lets the next clean-up remove it. `ip` and `userAgent` are optional.
 
 Response (`201`), with record fields abbreviated:
 

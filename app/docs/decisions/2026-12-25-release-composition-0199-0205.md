@@ -1,0 +1,142 @@
+# Release composition for migrations 0199–0205 (2026-12-25)
+
+**Status: owner decision, dated 2026-12-25, on one point: migrations 0199–0205
+ship in one release, with a database restore point taken right before that
+release. The class review and the lock analysis below are repository review, not
+words of the owner. This record is not approval of any commit, merge or
+deployment, and it does not state that a restore point exists.**
+
+It covers the promotion in
+[pull request #698](https://github.com/coderoadpl/togethercommunity-app/pull/698)
+and only the seven files listed below with their SHA-256 hashes. It covers no
+changed file and no further migration in the same release.
+
+## The owner's words
+
+The repository owner, 2026-12-25 14:30 CET, in an English rendering:
+
+> "#698: one release, a copy right before it, I accept the e-mails."
+
+The owner wrote the sentence in Polish. The original is quoted in the
+description of pull request #698, because the language check of this repository
+allows no Polish text in this file. A contributor account maintains that
+description and wrote this file; the owner wrote only the sentence.
+
+The sentence is recorded here for exactly two things:
+
+1. **One release** for migrations 0199–0205. This includes 0204 and 0205, whose
+   declared class `alone` otherwise means the only migration of its release.
+2. **A database restore point taken right before that release** ("a copy right
+   before it").
+
+The last part, "I accept the e-mails", is **not** recorded here as acceptance of
+any e-mail effect. It was given for a narrower condition than the code had. That
+effect is to be removed by a separate change instead, and nothing in this record
+permits it.
+
+The rule in [deployment environments](../deployment-environments.md#runtime-and-build-configuration)
+is unchanged: a production release containing a constraint or destructive
+migration requires an owner-recorded restore point before promotion. 0201 and
+0203 add constraints, so it applies. This record is not that restore-point
+record.
+
+## Declared and reviewed classes
+
+Declared classes are those in `drizzle/release-classes.json`. Reviewed classes
+come from reading each SQL file against
+[migration release classes](../migration-release-classes.md#classes).
+
+| Migration | Declared | Reviewed | Reason |
+|---|---|---|---|
+| `0199_shipment_tracking_history` | `unknown-needs-review` | `window` | Two new tables with foreign keys to `tenants`, and a non-concurrent partial index on the existing `order_shipments`. The index build blocks writes to that table. Additive. |
+| `0200_shipment_tracking_event_scope` | `unknown-needs-review` | `window` | Adds and constrains `environment` and replaces a unique index on the events table that 0199 creates, which is empty in this release. Then one `UPDATE` sets `tracking_refresh_due_at` on existing `order_shipments` rows: bought InPost ShipX shipments with a provider id, no due time and no final status. Every `UPDATE` is `window`. |
+| `0201_organization_storage` | `window` | `window` | Adds nullable `tenant_config_sources.subfolder`, replaces the `config_group` check with the same list plus `storage`, and adds a `subfolder` check. Both checks are validated by a table scan. Existing rows pass: the new list contains the old one and `subfolder` is null. |
+| `0202_marketing_outbox_uncertain_resolution` | `window` | `window` | Adds seven columns to `marketing_outbox` (two `NOT NULL` with a constant default, no table rewrite), updates the rows with status `uncertain` (`uncertain_at` and `uncertain_cause`, both new), and builds two non-concurrent partial indexes. |
+| `0203_product_variant_position` | `unknown-needs-review` | `window` | Adds nullable `products.variant_position` and a check without `NOT VALID`, so `products` is scanned under an exclusive lock. Existing rows pass because the column is null. Additive in effect. |
+| `0204_push_devices` | `alone` | `alone` | One new table with foreign keys to `user` and `tenants`, and indexes on that table only. Additive. |
+| `0205_account_email_change_requests` | `alone` | `alone` | One new table with foreign keys to `user` and `tenants`, two checks, and indexes on that table only. Additive. |
+
+No file drops a table or a column or changes a column type. 0200 and 0202 do
+write to existing rows, only to the columns named above.
+
+For 0204 and 0205 the class stays `alone`; the one-release decision is a
+departure from it for this release only. Review found no statement in them that
+depends on, or conflicts with, 0199–0203. What the shared release adds is lock
+time, described below.
+
+### Why `release-classes.json` is unchanged
+
+The doctrine asks a reviewer to resolve an `unknown-needs-review` class before
+execution is scheduled, but not by lowering the declaration. A declaration
+weaker than the detected minimum fails `migration-release-lint`, and "a `window`
+label cannot replace an unknown minimum"
+([add a migration](../migration-release-classes.md#add-a-migration)).
+Changing the minimum would take a new tested detector rule. The declared values
+of 0199, 0200 and 0203 therefore stay, and the table above is the resolution.
+
+## What one transaction means
+
+The migration runner applies all pending migrations in one `READ COMMITTED`
+transaction ([migration journal](../deployment-environments.md#migration-journal)).
+Either all seven apply or none does. Every lock is kept until the final commit,
+so each wait below lasts from the named migration to the end of 0205, not for
+one statement.
+
+| Table | Strongest lock, held from | What waits until the commit |
+|---|---|---|
+| `tenants` | `SHARE ROW EXCLUSIVE`, 0199 | Writes. Reads and foreign-key checks from other tables continue. |
+| `order_shipments` | `SHARE`, 0199; also `ROW EXCLUSIVE`, 0200 | Writes. Reads continue. |
+| `tenant_config_sources` | `ACCESS EXCLUSIVE`, 0201 | Reads and writes, so also any request that resolves inherited configuration. |
+| `marketing_outbox` | `ACCESS EXCLUSIVE`, 0202 | Reads and writes: marketing dispatch and its feedback. |
+| `products` | `ACCESS EXCLUSIVE`, 0203 | Reads and writes, including foreign-key checks against `products`: catalogue, checkout and Studio. |
+| `user` | `SHARE ROW EXCLUSIVE`, 0204 | Writes. Reads and foreign-key checks from other tables continue. |
+
+From 0204 to the commit all six are held together. The duration depends on the
+row counts of `order_shipments`, `tenant_config_sources`, `marketing_outbox` and
+`products`, which are scanned or indexed in turn. It was not measured on
+production data.
+
+Each lock request also queues behind transactions already using the table, and
+new requests queue behind it. The release therefore needs a planned quiet window
+and a `MIGRATION_LOCK_TIMEOUT_MS` budget
+([migration preflight](../deployment-environments.md#optional-migration-preflight)),
+so that a blocked request ends in a full rollback instead of an unbounded wait.
+
+## Rolling the application back
+
+The previous production commit is `f075b25d29f6066d8f3ffd039eaaba27e7809411`.
+The migrations stay in place after an application rollback. Reading that
+commit's code against the new schema gives:
+
+- **0199, 0200:** it does not read the two new tables. It reads
+  `tracking_refresh_due_at` for Furgonetka shipments only, so the values set on
+  ShipX rows have no effect there.
+- **0201:** compatible until a workspace inherits storage. That commit rejects
+  the `storage` value when it lists a workspace's configuration sources, so the
+  listing fails for such a workspace. Before a rollback, switch every such
+  workspace back to its own storage
+  ([organization storage](../storage.md#organization-storage)).
+- **0202:** its inserts omit the new columns and get null or the default 0. Rows
+  the new release has already closed as `failed` stay closed.
+- **0203:** it omits the nullable column.
+- **0204, 0205:** it does not use the tables. A member erasure performed on that
+  commit does not delete the member's rows there, which the current
+  [member erasure](../member-erasure.md) does; they need a repair after the roll
+  forward.
+
+A rollback of the application does not undo the row updates of 0200 and 0202.
+Returning the data to its earlier state takes the restore point.
+
+## Reviewed files
+
+SHA-256 of each complete file in `drizzle/`:
+
+```text
+a1892850ac2f7f2afbd30888a6c58a57cf37e7a8aa2f9e139ba8a410c14051d8  0199_shipment_tracking_history.sql
+1909e3dfc5add74f513a594f47e0d38f9592289f69cbf75f410640e43b692297  0200_shipment_tracking_event_scope.sql
+6736ad750a9a4d7e9ac3cd623ca84775d50955a6cf9bd976a1153801809b22b1  0201_organization_storage.sql
+481bb219df788ce7951172665b3559bbacbc3cfc2096b8c121ec9e3c7d0895d1  0202_marketing_outbox_uncertain_resolution.sql
+6b488148284615eedfdf41d110dfc8d1cd720c949de201ac0f38d454154a3fb1  0203_product_variant_position.sql
+4c5e5261fe93ed542a54e2a8e99af6b369a46f8bdd8d497f45de02dd96877caf  0204_push_devices.sql
+5984b44236e1cf7f012c8062bf4f9b68366983ed3942fa589ba866882b912af2  0205_account_email_change_requests.sql
+```

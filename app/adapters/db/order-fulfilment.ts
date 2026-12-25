@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
-import { appError, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
+import { appError, carrierShipmentAllowed, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { orders } from './app-schema.js';
@@ -21,7 +21,7 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
         const [row] = await tx.select().from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
         if (row === undefined) return err(notFound('Order was not found'));
         const lockedOrder = orderSchema.parse(normalizeOrderDates(row));
-        const allowed = orderShipmentAllowed(lockedOrder);
+        const allowed = input.trackingEventId === undefined ? orderShipmentAllowed(lockedOrder) : carrierShipmentAllowed(lockedOrder);
         if (!allowed.ok) return allowed;
         if (input.trackingEventId !== undefined) {
           const [event] = await tx.select({ id: orderShipmentTrackingEvents.id }).from(orderShipments)

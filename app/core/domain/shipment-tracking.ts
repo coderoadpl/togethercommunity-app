@@ -32,14 +32,30 @@ export const shipmentTrackingEventSchema = z.object({
 });
 export type ShipmentTrackingEvent = z.infer<typeof shipmentTrackingEventSchema>;
 
+export const shipmentTrackingReadingSchema = shipmentTrackingEventSchema.pick({
+  provider: true, providerShipmentId: true, source: true, status: true,
+});
+export type ShipmentTrackingReading = z.infer<typeof shipmentTrackingReadingSchema>;
+
 export const shipmentTrackingHistoryOutputSchema = z.object({
   events: z.array(shipmentTrackingEventSchema),
 });
 export type ShipmentTrackingHistoryOutput = z.infer<typeof shipmentTrackingHistoryOutputSchema>;
 
-const dispatchStatuses = new Set<ShipmentTrackingStatus>(['dispatched', 'in_transit', 'out_for_delivery', 'delivered']);
+const movingStatuses: ReadonlySet<ShipmentTrackingStatus> = new Set(['dispatched', 'in_transit', 'out_for_delivery']);
+const dispatchStatuses: ReadonlySet<ShipmentTrackingStatus> = new Set([...movingStatuses, 'delivered']);
 
 export const shipmentTrackingConfirmsDispatch = (status: ShipmentTrackingStatus): boolean => dispatchStatuses.has(status);
+
+export const shipmentSeenMoving = (
+  readingsInStoredOrder: readonly ShipmentTrackingReading[],
+  shipment: { provider: ShipmentProvider; providerShipmentId: string },
+): boolean => {
+  const firstConfirmingDispatch = readingsInStoredOrder.find((reading) => reading.source !== 'webhook'
+    && reading.provider === shipment.provider && reading.providerShipmentId === shipment.providerShipmentId
+    && shipmentTrackingConfirmsDispatch(reading.status));
+  return firstConfirmingDispatch !== undefined && movingStatuses.has(firstConfirmingDispatch.status);
+};
 
 const normalize = (value: string): string => value.toLowerCase().replaceAll(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 

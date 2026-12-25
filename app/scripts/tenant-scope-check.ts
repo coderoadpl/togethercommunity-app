@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -319,6 +319,9 @@ const callableParameters = (member: ts.TypeElement): readonly ts.ParameterDeclar
   return null;
 };
 
+const hasReason = (exceptions: Readonly<Record<string, string>>, subject: string): boolean =>
+  Object.hasOwn(exceptions, subject) && exceptions[subject]?.trim() !== '';
+
 const methodName = (member: ts.TypeElement, sourceFile: ts.SourceFile): string => {
   if (ts.isMethodSignature(member) || ts.isPropertySignature(member)) {
     return propertyName(member.name) ?? member.name.getText(sourceFile);
@@ -490,7 +493,7 @@ export const auditTenantRepositoryScopes = (
       const declaration = declarationMembers(statement);
       if (declaration === null) continue;
       seenDeclarations.add(declaration.name);
-      const excluded = declaration.name in excludedPorts;
+      const excluded = hasReason(excludedPorts, declaration.name);
       if (excluded) seenExcludedPorts.add(declaration.name);
       for (const member of declaration.members) {
         const parameters = callableParameters(member);
@@ -509,7 +512,7 @@ export const auditTenantRepositoryScopes = (
         methods.push(found);
         if (tenantScoped(parameters, declarations)) {
           scoped.push(found);
-        } else if (subject in exceptions) {
+        } else if (hasReason(exceptions, subject)) {
           approved.push(found);
           seenExceptions.add(subject);
         } else {
@@ -533,6 +536,694 @@ export const auditTenantRepositoryScopes = (
       return !seenExceptions.has(subject) && (reportAllStale || seenDeclarations.has(declaration));
     }),
     violations,
+  };
+};
+
+export const WORKSPACE_STATEMENT_EXCEPTIONS: Readonly<Record<string, string>> = {
+  'adapters/db/account-email-change.ts#applyInTransaction:select members': 'The sign-in address belongs to the account, so the change covers its rows in every workspace.',
+  'adapters/db/account-email-change.ts#applyInTransaction:update members': 'The sign-in address belongs to the account, so the change covers its rows in every workspace.',
+  'adapters/db/account-email-change.ts#applyInTransaction:delete member_sign_in_proofs': 'The sign-in address belongs to the account, so the change covers its rows in every workspace.',
+  'adapters/db/account-email-change.ts#applyInTransaction:delete account_email_change_requests': 'The sign-in address belongs to the account, so the change covers its rows in every workspace.',
+  'adapters/db/account-email-change.ts#createAccountEmailChangeRepository.replacePending:delete account_email_change_requests': 'An account has one pending address change across workspaces.',
+  'adapters/db/account-email-change.ts#createAccountEmailChangeRepository.discardPending:delete account_email_change_requests': 'An account has one pending address change across workspaces.',
+  'adapters/db/account-email-change.ts#createAccountEmailChangeRepository.findPending:select account_email_change_requests': 'The secret token hash finds the request before its workspace is known.',
+  'adapters/db/account-email-change.ts#createAccountEmailChangeRepository.purgeExpiredBefore:delete account_email_change_requests': 'Scheduled purge of expired requests in every workspace.',
+  'adapters/db/auto-invoice-jobs.ts#createAutoInvoiceJobRepository.claimDue:update auto_invoice_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/auto-invoice-jobs.ts#createAutoInvoiceJobRepository.claimDue:select auto_invoice_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/change-proposal-images.ts#createQuarantinedImageLocks.claimPublications:select change_proposal_image_publications': 'Every branch built by publicationOf has the workspace condition; an empty list returns earlier.',
+  'adapters/db/change-proposal-images.ts#createQuarantinedImageRepository.markReleaseAttempted:update change_proposal_images': 'Every branch built by imageOfKey has the workspace condition; an empty list returns earlier.',
+  'adapters/db/change-proposal-images.ts#createQuarantinedImageRepository.listTenantIdsToSweep:select change_proposal_images': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/change-proposal-images.ts#createQuarantinedImageRepository.listTenantIdsWithUploadsBefore:select change_proposal_image_uploads': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/change-proposal-images.ts#createQuarantinedImageRepository.listTenantIdsWithPublicationsBefore:select change_proposal_image_publications': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/checkout-test-tokens.ts#createCheckoutTestTokenRepository.purgeExpiredBefore:delete checkout_test_tokens': 'Scheduled purge of expired tokens in every workspace.',
+  'adapters/db/consent-evidence-retention.ts#createConsentEvidenceRetentionRepository.listExpiredTenantIds:select consents': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/consent-evidence-retention.ts#createConsentEvidenceRetentionRepository.listExpiredTenantIds:select marketing_consents': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.enqueue:select email_outbox': 'Compares the workspace of the message, or its absence for a platform message.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.claimBatch:update email_outbox': 'The platform worker claims due work across workspaces.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.claimBatch:select email_outbox': 'The platform worker claims due work across workspaces.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.claimBatch:update email_outbox (2)': 'The platform worker claims due work across workspaces.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.markSent:select email_outbox': 'The platform worker settles the message it claimed, by its id.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.markSent:update email_outbox': 'The platform worker settles the message it claimed, by its id.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.markFailed:select email_outbox': 'The platform worker settles the message it claimed, by its id.',
+  'adapters/db/email-outbox.ts#createEmailOutboxRepository.markFailed:update email_outbox': 'The platform worker settles the message it claimed, by its id.',
+  'adapters/db/email-send-erasure.ts#cancelErasedOwnerOutboxSends:update email_outbox': 'The platform worker passes only the ids of messages it claimed.',
+  'adapters/db/free-checkout-fulfilments.ts#createFreeCheckoutFulfilmentRepository.claimDue:select free_checkout_fulfilments': 'The platform worker claims due work across workspaces.',
+  'adapters/db/free-checkout-fulfilments.ts#createFreeCheckoutFulfilmentRepository.countDue:select free_checkout_fulfilments': 'The platform worker counts due work across workspaces.',
+  'adapters/db/furgonetka-settings.ts#organizationInheritsFurgonetka:select tenant_config_sources': 'Restricted to the workspaces of one organization.',
+  'adapters/db/furgonetka-settings.ts#sanitizeFurgonetkaConnections:select furgonetka_slots': 'Staging sanitization visits the carrier slots of every workspace.',
+  'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.findWebhook:select furgonetka_slots': 'The secret webhook hash finds the workspace.',
+  'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.enqueue:select order_shipments': 'Restricted to the workspaces of one organization.',
+  'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.enqueue:update order_shipments': 'Updates the ids just selected among the workspaces of one organization.',
+  'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.listDue:select order_shipments': 'The platform worker claims due work across workspaces.',
+  'adapters/db/furgonetka-tracking.ts#createFurgonetkaTrackingRepository.listDue:select order_shipments (2)': 'The platform worker claims due work across workspaces.',
+  'adapters/db/impersonation.ts#createImpersonationSessionRepository.listLapsedTenantIds:select impersonation_sessions': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_uploads': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_files': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_deletions': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/key-download-files.ts#createKeyDownloadFileRepository.listTenantIdsToSweep:select change_proposal_download_upload_events': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/ksef-repositories.ts#createKsefSubmissionJobRepository.claimDue:update ksef_submission_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/ksef-repositories.ts#createKsefSubmissionJobRepository.claimDue:select ksef_submission_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/marketing-contact-import-repository.ts#createMarketingDirectoryJobs.tenantIds:select marketing_contact_imports': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-contact-import-repository.ts#createMarketingDirectoryJobs.tenantIds:select marketing_member_sync_jobs': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-outbox.ts#createMarketingOutboxRepository.listTenantIds:select marketing_outbox': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-repositories.ts#listSesMaintenanceTenantIds:select tenant_ses_settings': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-repositories.ts#createMarketingJobRepository.listRetentionTenantIds:select marketing_consents': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-repositories.ts#createMarketingJobRepository.listRetentionTenantIds:select campaign_sends': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-repositories.ts#createMarketingJobRepository.listRetentionTenantIds:select marketing_idempotency_keys': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/marketing-repositories.ts#createMarketingJobRepository.listRunnableCampaigns:select campaigns': 'The platform scheduler lists the campaigns to run, with their workspaces.',
+  'adapters/db/marketing-repositories.ts#createTenantSesSettingsRepository.findByWebhookToken:select tenant_ses_settings': 'The secret webhook token finds the workspace.',
+  'adapters/db/marketing-repositories.ts#createTenantSesSettingsRepository.upsertIfSesStateMatches:select tenant_ses_settings': 'Checks sender claims of the other workspaces in the same organization.',
+  'adapters/db/marketing-repositories.ts#createAutomationIdempotencyRepository.sweepExpired:delete marketing_idempotency_keys': 'Scheduled purge of expired keys in every workspace.',
+  'adapters/db/marketing-sns-inbox.ts#createMarketingSnsInboxRepository.listTenantIds:select marketing_sns_inbox': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/meta-capi.ts#createMetaCapiRepository.listDueTenantIds:select meta_capi_outbox': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+  'adapters/db/notification-fanout-jobs.ts#createNotificationFanoutJobRepository.claimDue:select notification_fanout_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/notification-fanout-jobs.ts#createNotificationFanoutJobRepository.claimDue:update notification_fanout_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/oauth2.ts#selectClient:select sign_in_clients': 'The public client id finds the client before its workspace is known; every other call passes the workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredRequests:select oauth_authorization_requests': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredRequests:delete oauth_authorization_requests': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCodes.tokensForCode:select oauth_access_tokens': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCodes:select oauth_authorization_codes': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCodes:select oauth_access_tokens': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCodes:delete oauth_access_tokens': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCodes:select oauth_authorization_codes (2)': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCodes:delete oauth_authorization_codes': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCredentials:select oauth_authorization_codes': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCredentials:select oauth_access_tokens': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#purgeExpiredCredentials:delete oauth_access_tokens': 'Purges expired sign-in state in every workspace.',
+  'adapters/db/oauth2.ts#createOAuth2Repository.findRequestTenant:select oauth_authorization_requests': 'The random request id finds the workspace.',
+  'adapters/db/oauth2.ts#createOAuth2Repository.findAccessToken:select oauth_access_tokens': 'The secret token hash finds the workspace.',
+  'adapters/db/oauth2.ts#removeCopiedSignInState:update sign_in_clients': 'Staging sanitization clears copied sign-in state of every workspace.',
+  'adapters/db/oauth2.ts#removeCopiedSignInState:update sign_in_clients (2)': 'Staging sanitization clears copied sign-in state of every workspace.',
+  'adapters/db/oauth2.ts#removeCopiedSignInState:delete oauth_authorization_requests': 'Staging sanitization clears copied sign-in state of every workspace.',
+  'adapters/db/oauth2.ts#removeCopiedSignInState:delete oauth_authorization_codes': 'Staging sanitization clears copied sign-in state of every workspace.',
+  'adapters/db/oauth2.ts#removeCopiedSignInState:delete oauth_access_tokens': 'Staging sanitization clears copied sign-in state of every workspace.',
+  'adapters/db/order-refund-jobs.ts#createOrderRefundJobRepository.claimDue:update order_refund_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/order-refund-jobs.ts#createOrderRefundJobRepository.claimDue:select order_refund_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/order-refund-jobs.ts#createOrderRefundJobRepository.countDue:select order_refund_jobs': 'The platform worker counts due work across workspaces.',
+  'adapters/db/order-vat-decisions.ts#storedDecision:select order_vat_decisions': 'The caller refuses a decision that belongs to another workspace.',
+  'adapters/db/organization-storage.ts#countInheritingWorkspaces:select tenant_config_sources': 'Restricted to the workspaces of one organization.',
+  'adapters/db/organization-stripe.ts#readRows:select tenant_config_sources': 'Restricted to the workspaces of one organization.',
+  'adapters/db/organizations.ts#inheritsGroup:select tenant_config_sources': 'Restricted to the workspaces of one organization.',
+  'adapters/db/organizations.ts#clearInheritedSesVerification:select tenant_config_sources': 'Restricted to the workspaces of one organization.',
+  'adapters/db/provider-customer-owners.ts#createProviderCustomerOwnerRepository.claimStripeCustomer:select provider_customer_owners': 'Answers only whether the customer belongs to another workspace.',
+  'adapters/db/push-devices.ts#createPushDeviceRepository.register:delete push_devices': "Removes the person's own device from their other workspaces.",
+  'adapters/db/push-devices.ts#createPushDeviceRepository.removeForUser:delete push_devices': "Removes the person's own device by its token, in any workspace.",
+  'adapters/db/refund-job-queue.ts#createRefundJobQueue.claimDue:update order_refund_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/refund-job-queue.ts#createRefundJobQueue.claimDue:update order_staff_refunds': 'The platform worker claims due work across workspaces.',
+  'adapters/db/refund-job-queue.ts#createRefundJobQueue.claimDue:select order_refund_jobs': 'The platform worker claims due work across workspaces.',
+  'adapters/db/refund-job-queue.ts#createRefundJobQueue.claimDue:select order_staff_refunds': 'The platform worker claims due work across workspaces.',
+  'adapters/db/refund-job-queue.ts#createRefundJobQueue.countDue:select order_refund_jobs': 'The platform worker counts due work across workspaces.',
+  'adapters/db/refund-job-queue.ts#createRefundJobQueue.countDue:select order_staff_refunds': 'The platform worker counts due work across workspaces.',
+  'adapters/db/repositories.ts#createAccountAvatarTenantReader.listTenantIdsForUser:select members': "Lists the person's own workspaces.",
+  'adapters/db/repositories.ts#createMemberErasureRepository.pseudonymize:select members': 'Counts the links that still hold the account in any workspace.',
+  'adapters/db/repositories.ts#createMemberErasureRepository.pseudonymize:select tenant_admins': 'Counts the links that still hold the account in any workspace.',
+  'adapters/db/repositories.ts#createMemberErasureRepository.pseudonymize:select tenant_admin_invitations': 'Counts the links that still hold the account in any workspace.',
+  'adapters/db/repositories.ts#createCertificateAdmissionDirectory.readSnapshot:select tenant_domains': 'Certificate admission needs the verified hosts of every workspace.',
+  'adapters/db/repositories.ts#createTenantSecretScan.listAll:select tenant_secrets': 'Staging sanitization checks the secrets of every workspace.',
+  'adapters/db/repositories.ts#createTenantSecretScan.deleteById:select tenant_secrets': 'Staging sanitization checks the secrets of every workspace.',
+  'adapters/db/repositories.ts#createTenantSecretScan.deleteById:delete tenant_secrets': 'Staging sanitization checks the secrets of every workspace.',
+  'adapters/db/repositories.ts#createTenantDomainRepository.findByDomain:select tenant_domains': 'The host finds the workspace.',
+  'adapters/db/repositories.ts#createTenantDomainRepository.findAnyByDomain:select tenant_domains': 'The host finds the workspace.',
+  'adapters/db/repositories.ts#createTenantDomainRepository.listVerifiedDomains:select tenant_domains': 'Lists the verified hosts of every workspace for the platform.',
+  'adapters/db/repositories.ts#createTenantDomainRepository.listOldestPendingPerTenant:select tenant_domains': 'The platform sweep checks the oldest pending host of every workspace.',
+  'adapters/db/repositories.ts#createTenantDomainRepository.listOldestPendingPerTenant:select tenant_domains (2)': 'The platform sweep checks the oldest pending host of every workspace.',
+  'adapters/db/reseed-run.ts#runReseed:select scheduler_run_tenants': 'Looks for a workspace outside the demo fixtures before a run is deleted.',
+  'adapters/db/reseed-run.ts#runReseed.wipeTenantTable:delete table': 'The table is a parameter; the condition names the demo workspaces.',
+  'adapters/db/scheduler-runs.ts#createSchedulerRunRepository.filtersFor:select campaign_sends': 'The workspace is optional; only the platform-wide run list omits it.',
+  'adapters/db/scheduler-runs.ts#createSchedulerRunRepository.getWithTenants:select scheduler_run_tenants': 'Platform-wide run detail behind the scheduler secret.',
+  'adapters/db/seed-data.ts#applySeed:update orders': 'Changes one demo order by its fixed id.',
+  'adapters/db/send-ownership-backfill.ts#backfillTable:update email_outbox': 'The condition is written on the table parameter, which is the same table.',
+  'adapters/db/send-ownership-backfill.ts#backfillTable:update campaign_sends': 'The condition is written on the table parameter, which is the same table.',
+  'adapters/db/shipment-tracking.ts#createShipmentTrackingRepository.listDueShipx:select order_shipments': 'The platform worker claims due work across workspaces.',
+  'adapters/db/shipment-tracking.ts#createShipmentTrackingRepository.findShipxWebhook:select shipx_tracking_webhooks': 'The secret webhook hash finds the workspace.',
+  'adapters/db/sign-in-client-host-exclusion.ts#signInClientHostExclusion:select tenant_domains': 'Answers only whether any workspace serves the host.',
+  'adapters/db/sign-in-clients.ts#createActivationRepository.findActivationTenant:select sign_in_clients': 'The platform owner opens a client by its id, which finds the workspace.',
+  'adapters/db/sign-in-clients.ts#createActivationRepository.listPendingActivation:select sign_in_clients': 'Platform approval queue behind the activation capability.',
+  'adapters/db/smoke-tenant-reseed.ts#runSmokeTenantReseed.wipeTenantTable:delete table': 'The table is a parameter; the condition names the smoke workspace.',
+  'adapters/db/stock.ts#createStockRepository.releaseExpired:select stock_reservations': 'The workspace is optional; only the platform sweep omits it.',
+  'adapters/db/stripe-webhook-ownership.ts#createStripeWebhookOwnershipReader.hasForeignOwner:select provider_customer_owners': 'Answers only whether another workspace owns the payment object.',
+  'adapters/db/stripe-webhook-ownership.ts#createStripeWebhookOwnershipReader.hasForeignOwner:select members': 'Answers only whether another workspace owns the payment object.',
+  'adapters/db/stripe-webhook-ownership.ts#createStripeWebhookOwnershipReader.hasForeignOwner:select member_subscriptions': 'Answers only whether another workspace owns the payment object.',
+  'adapters/db/stripe-webhook-ownership.ts#createStripeWebhookOwnershipReader.hasForeignOwner:select orders': 'Answers only whether another workspace owns the payment object.',
+  'adapters/db/surface-assignment-repository.ts#createStudioReachabilityRepository.listLeastRecentlyChecked:select surface_assignments': 'The platform sweep picks the hosts to check in every workspace.',
+  'adapters/db/telemetry-outbox.ts#createTelemetryOutbox.status:select telemetry_accounting': 'The platform-wide total only decides whether admission is paused.',
+  'adapters/db/telemetry-outbox.ts#createTelemetryTenantDirectory.listTenantIds:select telemetry_connections': 'The platform sweep lists the workspaces that have work and reads nothing else.',
+};
+
+type StatementKind = 'delete' | 'select' | 'update';
+
+export interface WorkspaceStatement {
+  file: string;
+  kind: StatementKind;
+  line: number;
+  subject: string;
+  table: string;
+}
+
+export interface WorkspaceStatementAudit {
+  exceptions: WorkspaceStatement[];
+  scoped: WorkspaceStatement[];
+  staleExceptions: string[];
+  violations: WorkspaceStatement[];
+  workspaceTables: string[];
+}
+
+interface TableDefinition {
+  name: string;
+  workspaceColumn: string | null;
+}
+
+interface TableReference extends TableDefinition {
+  source: ts.Symbol;
+}
+
+interface WorkspaceCondition {
+  comparedSource: ts.Symbol | null;
+  source: ts.Symbol;
+}
+
+interface Binding {
+  bindings: Bindings;
+  expression: ts.Expression;
+}
+
+type Bindings = ReadonlyMap<ts.Symbol, Binding>;
+
+interface StatementChain {
+  calls: ReadonlyArray<{ arguments: readonly ts.Expression[]; name: string }>;
+  end: ts.Expression;
+}
+
+type LocalFunction = ts.ArrowFunction | ts.FunctionDeclaration | ts.FunctionExpression;
+
+const WORKSPACE_COLUMN = 'tenant_id';
+const WORKSPACE_TABLE = { column: 'id', name: 'tenants' };
+const MAX_RESOLUTION_DEPTH = 24;
+const NO_BINDINGS: Bindings = new Map();
+
+const virtualPath = (file: string): string => `/${file}`;
+
+const importedSourcePath = (specifier: string, importer: string): string | null => {
+  if (specifier.startsWith('#')) return virtualPath(specifier.slice(1).replace(/\.js$/, '.ts'));
+  if (specifier.startsWith('.')) return posix.join(posix.dirname(importer), specifier).replace(/\.js$/, '.ts');
+  return null;
+};
+
+const programOf = (sources: readonly TenantScopeSource[]): ts.Program => {
+  const contents = new Map(sources.map((input) => [virtualPath(input.file), input.source]));
+  const host: ts.CompilerHost = {
+    fileExists: (path) => contents.has(path),
+    getCanonicalFileName: (path) => path,
+    getCurrentDirectory: () => '/',
+    getDefaultLibFileName: () => '/lib.d.ts',
+    getNewLine: () => '\n',
+    getSourceFile: (path, languageVersion) => {
+      const source = contents.get(path);
+      return source === undefined ? undefined : ts.createSourceFile(path, source, languageVersion, true);
+    },
+    readFile: (path) => contents.get(path),
+    resolveModuleNameLiterals: (literals, importer) => literals.map((literal) => {
+      const path = importedSourcePath(literal.text, importer);
+      return {
+        resolvedModule: path !== null && contents.has(path)
+          ? { extension: ts.Extension.Ts, resolvedFileName: path }
+          : undefined,
+      };
+    }),
+    useCaseSensitiveFileNames: () => true,
+    writeFile: () => undefined,
+  };
+  return ts.createProgram({
+    host,
+    options: { module: ts.ModuleKind.ESNext, noLib: true, target: ts.ScriptTarget.Latest, types: [] },
+    rootNames: [...contents.keys()],
+  });
+};
+
+const unwrapped = (expression: ts.Expression): ts.Expression =>
+  ts.isParenthesizedExpression(expression)
+  || ts.isNonNullExpression(expression)
+  || ts.isAwaitExpression(expression)
+  || ts.isSatisfiesExpression(expression)
+    ? unwrapped(expression.expression)
+    : expression;
+
+const calledName = (expression: ts.Expression): string | null => {
+  if (!ts.isCallExpression(expression)) return null;
+  const callee = expression.expression;
+  if (ts.isIdentifier(callee)) return callee.text;
+  return ts.isPropertyAccessExpression(callee) ? callee.name.text : null;
+};
+
+const statementChain = (start: ts.Expression): StatementChain => {
+  const calls: Array<{ arguments: readonly ts.Expression[]; name: string }> = [];
+  let end = start;
+  while (
+    ts.isPropertyAccessExpression(end.parent)
+    && end.parent.expression === end
+    && ts.isCallExpression(end.parent.parent)
+    && end.parent.parent.expression === end.parent
+  ) {
+    calls.push({ arguments: end.parent.parent.arguments, name: end.parent.name.text });
+    end = end.parent.parent;
+  }
+  return { calls, end };
+};
+
+const startsWithSelect = (expression: ts.Expression): boolean => {
+  if (!ts.isCallExpression(expression)) return false;
+  if (/^select(Distinct(On)?)?$/.test(calledName(expression) ?? '')) return true;
+  return ts.isPropertyAccessExpression(expression.expression)
+    && startsWithSelect(expression.expression.expression);
+};
+
+const isLocalFunction = (node: ts.Node | undefined): node is LocalFunction =>
+  node !== undefined
+  && (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node));
+
+const returnedExpressions = (body: ts.ConciseBody): Array<ts.Expression | undefined> => {
+  if (!ts.isBlock(body)) return [body];
+  const returned: Array<ts.Expression | undefined> = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isReturnStatement(node)) returned.push(node.expression);
+    if (!implementedFunction(node)) ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(body, visit);
+  return returned;
+};
+
+const sharedByAll = (branches: readonly WorkspaceCondition[][]): WorkspaceCondition[] => {
+  const [first, ...others] = branches;
+  return (first ?? []).filter((condition) => others.every((branch) => branch.some(
+    (other) => other.source === condition.source && other.comparedSource === condition.comparedSource,
+  )));
+};
+
+const createStatementResolver = (checker: ts.TypeChecker) => {
+  const symbolOf = (node: ts.Node): ts.Symbol | null => {
+    const found = checker.getSymbolAtLocation(node);
+    if (found === undefined) return null;
+    return (found.flags & ts.SymbolFlags.Alias) === 0 ? found : checker.getAliasedSymbol(found);
+  };
+
+  const constantInitializer = (symbol: ts.Symbol): ts.Expression | null => {
+    const declaration = symbol.valueDeclaration;
+    return declaration !== undefined
+      && ts.isVariableDeclaration(declaration)
+      && ts.isVariableDeclarationList(declaration.parent)
+      && (declaration.parent.flags & ts.NodeFlags.Const) !== 0
+      && declaration.initializer !== undefined
+      ? unwrapped(declaration.initializer)
+      : null;
+  };
+
+  const localFunction = (callee: ts.Expression): LocalFunction | null => {
+    const symbol = ts.isIdentifier(callee) ? symbolOf(callee) : null;
+    if (symbol === null) return null;
+    const declared = constantInitializer(symbol) ?? symbol.valueDeclaration;
+    return isLocalFunction(declared) ? declared : null;
+  };
+
+  const isWorkspaceColumn = (initializer: ts.Expression): boolean => {
+    if (!ts.isCallExpression(initializer)) return false;
+    if (ts.isPropertyAccessExpression(initializer.expression)) return isWorkspaceColumn(initializer.expression.expression);
+    const name = initializer.arguments[0];
+    if (name !== undefined) return ts.isStringLiteral(name) && name.text === WORKSPACE_COLUMN;
+    const body = localFunction(initializer.expression)?.body;
+    return body !== undefined && returnedExpressions(body).some((value) => value !== undefined && isWorkspaceColumn(value));
+  };
+
+  const columnsLiteral = (input: ts.Expression): ts.ObjectLiteralExpression | null => {
+    const expression = unwrapped(input);
+    if (ts.isObjectLiteralExpression(expression)) return expression;
+    const body = ts.isCallExpression(expression) ? localFunction(expression.expression)?.body : undefined;
+    const [returned] = body === undefined ? [] : returnedExpressions(body);
+    return returned === undefined ? null : columnsLiteral(returned);
+  };
+
+  const tableDefinition = (initializer: ts.Expression): TableDefinition | null => {
+    if (!ts.isCallExpression(initializer) || calledName(initializer) !== 'pgTable') return null;
+    const [name, columnsArgument] = initializer.arguments;
+    const columns = columnsArgument === undefined ? null : columnsLiteral(columnsArgument);
+    if (name === undefined || !ts.isStringLiteral(name) || columns === null) return null;
+    const workspaceColumn = columns.properties.find(
+      (property) => ts.isPropertyAssignment(property) && isWorkspaceColumn(property.initializer),
+    );
+    return {
+      name: name.text,
+      workspaceColumn: workspaceColumn?.name === undefined ? null : propertyName(workspaceColumn.name),
+    };
+  };
+
+  const tablesOfType = (type: ts.TypeNode | undefined): TableDefinition[] => {
+    if (type === undefined) return [];
+    if (ts.isUnionTypeNode(type)) return type.types.flatMap(tablesOfType);
+    if (ts.isTypeQueryNode(type)) {
+      const table = symbolOf(type.exprName);
+      const initializer = table === null ? null : constantInitializer(table);
+      const definition = initializer === null ? null : tableDefinition(initializer);
+      return definition === null ? [] : [definition];
+    }
+    if (!ts.isTypeReferenceNode(type)) return [];
+    const declaration = symbolOf(type.typeName)?.declarations?.[0];
+    return declaration !== undefined && ts.isTypeAliasDeclaration(declaration) ? tablesOfType(declaration.type) : [];
+  };
+
+  const sourceOf = (input: ts.Expression, bindings: Bindings): ts.Symbol | null => {
+    const expression = unwrapped(input);
+    const symbol = symbolOf(ts.isPropertyAccessExpression(expression) ? expression.name : expression);
+    if (symbol === null) return null;
+    const bound = bindings.get(symbol);
+    if (bound !== undefined) return sourceOf(bound.expression, bound.bindings);
+    const initializer = constantInitializer(symbol);
+    return initializer !== null && ts.isIdentifier(initializer) ? sourceOf(initializer, bindings) : symbol;
+  };
+
+  const tableOf = (expression: ts.Expression, bindings: Bindings): TableReference | null => {
+    const source = sourceOf(expression, bindings);
+    if (source === null) return null;
+    const initializer = constantInitializer(source);
+    if (initializer === null) {
+      const parameter = source.valueDeclaration;
+      const definitions = parameter !== undefined && ts.isParameter(parameter) ? tablesOfType(parameter.type) : [];
+      const [definition] = definitions;
+      if (definition === undefined) return null;
+      return {
+        name: definitions.map(({ name }) => name).join('|'),
+        source,
+        workspaceColumn: definitions.find(({ workspaceColumn }) => workspaceColumn !== null)?.workspaceColumn ?? null,
+      };
+    }
+    const aliased = calledName(initializer) === 'alias' && ts.isCallExpression(initializer) ? initializer.arguments[0] : undefined;
+    const definition = aliased === undefined ? tableDefinition(initializer) : tableOf(aliased, bindings);
+    return definition === null ? null : { ...definition, source };
+  };
+
+  const isDerivedSource = (input: ts.Expression): boolean => {
+    const expression = unwrapped(input);
+    if (ts.isTaggedTemplateExpression(expression) || calledName(expression) === 'as') return true;
+    if (ts.isCallExpression(expression)) {
+      const body = localFunction(expression.expression)?.body;
+      const [returned] = body === undefined ? [] : returnedExpressions(body);
+      return returned !== undefined && isDerivedSource(returned);
+    }
+    const symbol = ts.isIdentifier(expression) ? symbolOf(expression) : null;
+    const initializer = symbol === null ? null : constantInitializer(symbol);
+    return initializer !== null && isDerivedSource(initializer);
+  };
+
+  const workspaceColumnSource = (input: ts.Expression, bindings: Bindings): ts.Symbol | null => {
+    const expression = unwrapped(input);
+    if (!ts.isPropertyAccessExpression(expression)) return null;
+    const table = tableOf(expression.expression, bindings);
+    if (table === null) return null;
+    const column = table.name === WORKSPACE_TABLE.name ? WORKSPACE_TABLE.column : table.workspaceColumn;
+    return expression.name.text === column ? table.source : null;
+  };
+
+  const columnSource = (input: ts.Expression, bindings: Bindings): ts.Symbol | null => {
+    const expression = unwrapped(input);
+    if (ts.isPropertyAccessExpression(expression)) return sourceOf(expression.expression, bindings);
+    const symbol = ts.isIdentifier(expression) ? symbolOf(expression) : null;
+    const bound = symbol === null ? undefined : bindings.get(symbol);
+    return bound === undefined ? null : columnSource(bound.expression, bound.bindings);
+  };
+
+  const comparison = (left: ts.Expression, right: ts.Expression, bindings: Bindings): WorkspaceCondition[] => {
+    const source = workspaceColumnSource(left, bindings);
+    return source === null ? [] : [{ comparedSource: columnSource(right, bindings), source }];
+  };
+
+  const parameterBindings = (called: LocalFunction, call: ts.CallExpression, bindings: Bindings): Bindings => {
+    const bound = new Map(bindings);
+    called.parameters.forEach((parameter, index) => {
+      const symbol = symbolOf(parameter.name);
+      const expression = parameter.dotDotDotToken === undefined
+        ? call.arguments[index] ?? parameter.initializer
+        : ts.factory.createArrayLiteralExpression(call.arguments.slice(index));
+      if (symbol !== null && expression !== undefined) bound.set(symbol, { bindings, expression });
+    });
+    return bound;
+  };
+
+  type Evaluate = (expression: ts.Expression, bindings: Bindings, depth: number) => WorkspaceCondition[];
+
+  const throughDefinition = (expression: ts.Expression, bindings: Bindings, depth: number, evaluate: Evaluate): WorkspaceCondition[] => {
+    if (ts.isConditionalExpression(expression)) {
+      return sharedByAll([expression.whenTrue, expression.whenFalse].map((branch) => evaluate(branch, bindings, depth)));
+    }
+    if (ts.isIdentifier(expression)) {
+      const symbol = symbolOf(expression);
+      if (symbol === null) return [];
+      const bound = bindings.get(symbol);
+      if (bound !== undefined) return evaluate(bound.expression, bound.bindings, depth);
+      const initializer = constantInitializer(symbol);
+      return initializer === null ? [] : evaluate(initializer, bindings, depth);
+    }
+    if (!ts.isCallExpression(expression)) return [];
+    const called = localFunction(expression.expression);
+    if (called?.body === undefined) return [];
+    const inner = parameterBindings(called, expression, bindings);
+    return sharedByAll(returnedExpressions(called.body).map(
+      (returned) => returned === undefined ? [] : evaluate(returned, inner, depth),
+    ));
+  };
+
+  const conditionsOfList: Evaluate = (input, bindings, depth) => {
+    const expression = unwrapped(input);
+    if (depth > MAX_RESOLUTION_DEPTH) return [];
+    return ts.isArrayLiteralExpression(expression)
+      ? conditionsOfAll(expression.elements, bindings, depth + 1)
+      : throughDefinition(expression, bindings, depth + 1, conditionsOfList);
+  };
+
+  const conditionsOfAll = (elements: readonly ts.Expression[], bindings: Bindings, depth: number): WorkspaceCondition[] =>
+    elements.flatMap((element) => ts.isSpreadElement(element)
+      ? conditionsOfList(element.expression, bindings, depth)
+      : conditionsOf(element, bindings, depth));
+
+  const conditionsOf: Evaluate = (input, bindings, depth) => {
+    const expression = unwrapped(input);
+    if (depth > MAX_RESOLUTION_DEPTH) return [];
+    if (!ts.isCallExpression(expression) || localFunction(expression.expression) !== null) {
+      return throughDefinition(expression, bindings, depth + 1, conditionsOf);
+    }
+    const [left, right] = expression.arguments;
+    switch (calledName(expression) ?? '') {
+      case 'and':
+        return conditionsOfAll(expression.arguments, bindings, depth + 1);
+      case 'or':
+        return expression.arguments.some(ts.isSpreadElement)
+          ? []
+          : sharedByAll(expression.arguments.map((branch) => conditionsOf(branch, bindings, depth + 1)));
+      case 'eq':
+        return left === undefined || right === undefined
+          ? []
+          : [...comparison(left, right, bindings), ...comparison(right, left, bindings)];
+      case 'inArray':
+        return left === undefined || right === undefined ? [] : comparison(left, right, bindings);
+      default:
+        return [];
+    }
+  };
+
+  const joinConditions = (join: StatementChain['calls'][number], bindings: Bindings): WorkspaceCondition[] => {
+    const [joined, on] = join.arguments;
+    if (joined === undefined || on === undefined) return [];
+    const conditions = conditionsOf(on, bindings, 0);
+    if (join.name === 'innerJoin') return conditions;
+    const source = sourceOf(joined, bindings);
+    return join.name === 'leftJoin' ? conditions.filter((condition) => condition.source === source) : [];
+  };
+
+  const restrictsToWorkspace = (table: TableReference, calls: StatementChain['calls'], bindings: Bindings): boolean => {
+    const where = calls.filter(({ name }) => name === 'where').at(-1)?.arguments[0];
+    const joins = calls.filter(({ name }) => name === 'from' || name.endsWith('Join'));
+    const conditions = [
+      ...(where === undefined ? [] : conditionsOf(where, bindings, 0)),
+      ...joins.flatMap((join) => joinConditions(join, bindings)),
+    ];
+    const statementSources = new Set([
+      table.source,
+      ...joins.flatMap(({ arguments: [joined] }) => joined === undefined ? [] : [sourceOf(joined, bindings)]),
+    ]);
+    const restricted = new Set<ts.Symbol>();
+    let previousSize = -1;
+    while (restricted.size !== previousSize) {
+      previousSize = restricted.size;
+      for (const { comparedSource, source } of conditions) {
+        if (comparedSource === null || !statementSources.has(comparedSource) || restricted.has(comparedSource)) restricted.add(source);
+      }
+    }
+    return restricted.has(table.source);
+  };
+
+  return { isDerivedSource, parameterBindings, restrictsToWorkspace, symbolOf, tableDefinition, tableOf };
+};
+
+const STATEMENT_KINDS: Readonly<Record<string, StatementKind>> = {
+  $count: 'select',
+  delete: 'delete',
+  from: 'select',
+  update: 'update',
+};
+
+const statementKind = (call: ts.CallExpression): StatementKind | null => {
+  if (!ts.isPropertyAccessExpression(call.expression)) return null;
+  const method = call.expression.name.text;
+  if (method === 'from' && !startsWithSelect(call.expression.expression)) return null;
+  return Object.hasOwn(STATEMENT_KINDS, method) ? STATEMENT_KINDS[method] ?? null : null;
+};
+
+const declaredName = (node: ts.Node): string | null => {
+  if (ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) {
+    return propertyName(node.name);
+  }
+  return null;
+};
+
+const enclosingFunctionPath = (node: ts.Node): string => {
+  const names: string[] = [];
+  for (let current = node; !ts.isSourceFile(current); current = current.parent) {
+    const parent = current.parent;
+    const named = ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current)
+      ? current
+      : implementedFunction(current) ? parent : null;
+    const name = named === null ? null : declaredName(named);
+    if (name !== null) names.unshift(name);
+  }
+  return names.length === 0 ? '<module>' : names.join('.');
+};
+
+const enclosingLocalFunction = (node: ts.Node): { called: LocalFunction; name: ts.Identifier } | null => {
+  let current = node.parent;
+  while (!ts.isSourceFile(current)) {
+    if (ts.isFunctionDeclaration(current) && current.name !== undefined) return { called: current, name: current.name };
+    if (isLocalFunction(current) && ts.isVariableDeclaration(current.parent) && ts.isIdentifier(current.parent.name)) {
+      return { called: current, name: current.parent.name };
+    }
+    if (implementedFunction(current)) return null;
+    current = current.parent;
+  }
+  return null;
+};
+
+const isReturnedBy = (expression: ts.Expression, called: LocalFunction): boolean =>
+  called.body !== undefined && returnedExpressions(called.body).includes(expression);
+
+const isRuntimeUse = (name: ts.Identifier): boolean =>
+  !ts.isTypeQueryNode(name.parent)
+  && !ts.isImportSpecifier(name.parent)
+  && !ts.isExportSpecifier(name.parent)
+  && !(ts.isVariableDeclaration(name.parent) && name.parent.name === name)
+  && !(ts.isFunctionDeclaration(name.parent) && name.parent.name === name);
+
+const isBuilderStatement = (kind: StatementKind, chain: StatementChain): boolean =>
+  kind === 'select' || chain.calls.some(({ name }) => name === 'set' || name === 'where' || name === 'returning');
+
+const uniqueSubjects = (statements: readonly WorkspaceStatement[]): WorkspaceStatement[] => {
+  const seen = new Map<string, number>();
+  return statements.map((statement) => {
+    const occurrence = (seen.get(statement.subject) ?? 0) + 1;
+    seen.set(statement.subject, occurrence);
+    return occurrence === 1 ? statement : { ...statement, subject: `${statement.subject} (${String(occurrence)})` };
+  });
+};
+
+export const auditWorkspaceStatements = (
+  sources: readonly TenantScopeSource[],
+  exceptions: Readonly<Record<string, string>> = WORKSPACE_STATEMENT_EXCEPTIONS,
+  reportAllStale = true,
+): WorkspaceStatementAudit => {
+  const audited = sources.filter(({ file, source }) =>
+    (file.startsWith('adapters/') || source.includes('#adapters/db/')) && !file.endsWith('.fixture.ts'));
+  const program = programOf(audited);
+  const resolver = createStatementResolver(program.getTypeChecker());
+  const uses = new Map<ts.Symbol, ts.Identifier[]>();
+  const statementCalls: Array<{ call: ts.CallExpression; kind: StatementKind; target: ts.Expression }> = [];
+  const workspaceTables = new Set<string>();
+
+  for (const { file } of audited) {
+    const visit = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && isRuntimeUse(node)) {
+        const symbol = resolver.symbolOf(node);
+        const known = symbol === null ? undefined : uses.get(symbol);
+        if (known !== undefined) known.push(node);
+        else if (symbol !== null) uses.set(symbol, [node]);
+      }
+      if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+        const definition = resolver.tableDefinition(node.initializer);
+        if (definition !== null && definition.workspaceColumn !== null) workspaceTables.add(definition.name);
+      }
+      if (ts.isCallExpression(node)) {
+        const kind = statementKind(node);
+        const target = node.arguments[0];
+        if (kind !== null && target !== undefined) statementCalls.push({ call: node, kind, target });
+      }
+      ts.forEachChild(node, visit);
+    };
+    const sourceFile = program.getSourceFile(virtualPath(file));
+    if (sourceFile !== undefined) visit(sourceFile);
+  }
+
+  const described = (node: ts.Expression, kind: StatementKind, table: string): WorkspaceStatement => {
+    const sourceFile = node.getSourceFile();
+    const file = sourceFile.fileName.slice(1);
+    const start = ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node;
+    return {
+      file,
+      kind,
+      line: sourceFile.getLineAndCharacterOfPosition(start.getStart(sourceFile)).line + 1,
+      subject: `${file}#${enclosingFunctionPath(node)}:${kind} ${table}`,
+      table,
+    };
+  };
+
+  const unrestrictedPlaces = (call: ts.CallExpression, table: TableReference): ts.Expression[] => {
+    const chain = statementChain(call);
+    const counted = ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === '$count';
+    const calls = [{ arguments: counted ? call.arguments.slice(1) : call.arguments, name: counted ? 'where' : 'from' }, ...chain.calls];
+    if (resolver.restrictsToWorkspace(table, calls, NO_BINDINGS)) return [];
+    const helper = enclosingLocalFunction(call);
+    const symbol = helper === null ? null : resolver.symbolOf(helper.name);
+    if (helper === null || symbol === null) return [call];
+    const places = uses.get(symbol) ?? [];
+    const unrestricted = places.filter((place) => {
+      const site = place.parent;
+      if (!ts.isCallExpression(site) || site.expression !== place) return true;
+      const continued = isReturnedBy(chain.end, helper.called) ? statementChain(site).calls : [];
+      return !resolver.restrictsToWorkspace(table, [...calls, ...continued], resolver.parameterBindings(helper.called, site, NO_BINDINGS));
+    });
+    return unrestricted.length === places.length ? [call] : unrestricted;
+  };
+
+  const scoped: WorkspaceStatement[] = [];
+  const unresolved: WorkspaceStatement[] = [];
+  for (const { call, kind, target } of statementCalls) {
+    const table = resolver.tableOf(target, NO_BINDINGS);
+    if (table === null) {
+      if (isBuilderStatement(kind, statementChain(call)) && !resolver.isDerivedSource(target)) {
+        unresolved.push(described(call, kind, target.getText()));
+      }
+      continue;
+    }
+    if (table.workspaceColumn === null) continue;
+    const places = unrestrictedPlaces(call, table);
+    if (places.length === 0) scoped.push(described(call, kind, table.name));
+    unresolved.push(...places.map((place) => described(place, kind, table.name)));
+  }
+
+  const undecided = uniqueSubjects(unresolved);
+  const found = new Set(undecided.map(({ subject }) => subject));
+  const files = new Set(audited.map(({ file }) => file));
+  return {
+    exceptions: undecided.filter(({ subject }) => hasReason(exceptions, subject)),
+    scoped,
+    staleExceptions: Object.keys(exceptions).filter(
+      (subject) => !found.has(subject) && (reportAllStale || files.has(subject.split('#')[0] ?? '')),
+    ),
+    violations: undecided.filter(({ subject }) => !hasReason(exceptions, subject)),
+    workspaceTables: [...workspaceTables].sort(),
   };
 };
 
@@ -561,8 +1252,10 @@ export const collectTenantScopeSources = (
 const invokedPath = process.argv[1];
 if (invokedPath !== undefined && fileURLToPath(import.meta.url) === invokedPath) {
   const requestedPaths = process.argv.slice(2).map((path) => resolve(appRoot, path));
+  const sources = collectTenantScopeSources(requestedPaths.length > 0 ? requestedPaths : undefined);
+  const statements = auditWorkspaceStatements(sources, WORKSPACE_STATEMENT_EXCEPTIONS, requestedPaths.length === 0);
   const audit = auditTenantRepositoryScopes(
-    collectTenantScopeSources(requestedPaths.length > 0 ? requestedPaths : undefined),
+    sources,
     TENANT_SCOPE_EXCEPTIONS,
     NON_DATA_PORTS,
     requestedPaths.length === 0,
@@ -572,6 +1265,8 @@ if (invokedPath !== undefined && fileURLToPath(import.meta.url) === invokedPath)
     || audit.ignoredTenantParameters.length > 0
     || audit.staleExceptions.length > 0
     || audit.staleExcludedPorts.length > 0
+    || statements.violations.length > 0
+    || statements.staleExceptions.length > 0
   ) {
     process.stderr.write('tenant-scope-check: repository scope contract failed\n');
     for (const violation of audit.violations) {
@@ -585,14 +1280,22 @@ if (invokedPath !== undefined && fileURLToPath(import.meta.url) === invokedPath)
       );
     }
     for (const exception of audit.staleExceptions) {
-      process.stderr.write(`  stale exception: ${exception}\n`);
+      process.stderr.write(`  stale exception or exception without a reason: ${exception}\n`);
     }
     for (const port of audit.staleExcludedPorts) {
-      process.stderr.write(`  stale non-data port: ${port}\n`);
+      process.stderr.write(`  stale non-data port or port without a reason: ${port}\n`);
+    }
+    for (const statement of statements.violations) {
+      process.stderr.write(
+        `  ${statement.file}:${String(statement.line)} ${statement.kind} on ${statement.table} has no workspace condition this check can see and no exception with a reason (${statement.subject})\n`,
+      );
+    }
+    for (const exception of statements.staleExceptions) {
+      process.stderr.write(`  stale statement exception: ${exception}\n`);
     }
     process.exit(1);
   }
   process.stdout.write(
-    `tenant-scope-check: OK — ${String(audit.methods.length)} method(s), ${String(audit.exceptions.length)} justified platform exception(s), ${String(audit.excludedPorts.length)} non-data port(s)\n`,
+    `tenant-scope-check: OK — ${String(audit.methods.length)} method(s), ${String(audit.exceptions.length)} justified platform exception(s), ${String(audit.excludedPorts.length)} non-data port(s), ${String(statements.scoped.length)} workspace statement(s), ${String(statements.exceptions.length)} justified statement exception(s)\n`,
   );
 }

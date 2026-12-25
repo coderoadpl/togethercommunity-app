@@ -379,7 +379,8 @@ request reads again. How the refusal reaches the client differs by path:
 
 - The request origin check rejects when either the domain list or the surface
   assignments cannot be read, and the request ends in `500` through the server
-  error seam.
+  error seam, or in a retryable `503` for a lock error on a request that is safe
+  to repeat ([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)).
 - When the trusted-origin list cannot be computed as the sign-in handler
   starts, the handler rejects and the request also ends in `500` through the
   server error seam.
@@ -541,6 +542,7 @@ marker is removed, from the request's `Cookie` header and, as its own
 directions.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
+(or the retryable `503` of [Answers to lock errors](data-atomicity.md#answers-to-lock-errors))
 and never reaches its handler. An `any` or `platform` route that needs the
 lookup is then handled as on a public host, so health checks and webhooks keep
 answering.
@@ -610,15 +612,18 @@ token cannot turn a live checkout into a test one by itself. Where Studio and
 Checkout share a host, the staff switch works as before and needs no token.
 A marker can still sit on such a host, for example one set before the
 workspace moved Checkout onto the Studio host; turning the switch off clears
-the marker too, so selecting live runs live. Every hosted single-product and
-sales-link checkout request names the mode the page displays
+the marker too, so selecting live runs live. Every single-product, sales-link
+and cart checkout request of the web app names the mode the page displays
 (`expectedMode`); a server that resolves another mode refuses it with
 `Checkout mode changed` and creates no session, and the page reads the mode
-again. A cart request names the mode only when it is inline or names an
-inline attempt, a hosted retry after the inline form failed to start included,
-so a cart page that never went inline sends a hosted request that a server
-running the release before this one, whose cart request schema refuses unknown
-fields, still accepts; the server still accepts a request that names none.
+again. This also holds after the browser's Back button: the redirect test
+session cleared the marker, so a page restored in test mode is refused instead
+of opening a live session. A server whose cart request schema predates the field
+refuses a cart request that names it, so during a rolling deploy from such a
+release, or after a rollback to it, a cart page of the newer release gets a
+validation error and starts no payment until a retry reaches a newer server or
+a reload brings the older page. The server still accepts a request that names no
+mode.
 Stored tokens are removed by the scheduled purge one day after they expire.
 
 ### Absolute links between surfaces

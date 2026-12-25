@@ -77,7 +77,7 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
     if (row === undefined) return false;
     await event(tx, row, type, claim, claim.token, details);
     return true;
-  });
+  }, { isolationLevel: 'read committed' });
   const sameGeneration = (
     tenantId: string,
     generation: string,
@@ -179,6 +179,6 @@ export const createFurgonetkaShipmentRepository = (db: Db): FurgonetkaShipmentRe
       const [order] = await tx.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).for('update');
       if (order === undefined) return false;
       return await discardUnattemptedFurgonetkaShipment(tx, tenantId, orderId, audit) === 'discarded';
-    }),
+    }, { isolationLevel: 'read committed' }),
   };
 };

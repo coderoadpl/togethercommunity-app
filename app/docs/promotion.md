@@ -144,7 +144,8 @@ promotion guard rejects the cancelled run, so re-run the push run. A push to
 `staging` or a re-run of a push run cancels the smoke in progress. A push run is
 re-run only when it was cancelled (for example by a scheduled or manual run
 queued behind it) or after the identified cause of its failure has been fixed
-(for example the owner redeployed `staging`). An unexplained failure is a P1
+(for example an operator has since
+rolled the image out to staging). An unexplained failure is a P1
 defect to fix, not to re-run. Re-run the newest push run for that commit with
 `gh run rerun <run-id>`. A re-run keeps its run ID and creation time, so
 re-running an older push run for the same commit never changes the verdict. If

@@ -101,9 +101,9 @@ storefront that uses one of these names can lose what it keeps there after step 
   mode](custom-domains.md#manual-mode) the operator approves the domain in step 1.
 - **The operator can change one route at the edge**: which upstream receives
   `shop.example.com`, over HTTPS and over public HTTP. They must be able to apply
-  the change by a reload that does not drop open connections, to put the previous
-  route back the same way, and to send a request directly to the application
-  behind the edge.
+  the change by a reload instead of a restart, to put the previous route back the
+  same way, and to send a request directly to the application behind the edge. They
+  know [what a reload does to requests in flight](#requests-during-a-reload) there.
 - **The edge logs the requested paths of the shop address** from step 5 until step 8.
   Without them nobody can see which old addresses [the recorded list
   missed](#old-addresses-missing-from-the-recorded-list). The edge configurations of
@@ -173,6 +173,20 @@ The approval of a domain, by hand too, also takes up to 60 seconds to reach ever
 server process. This covers the shop address in step 1 and a main address that you
 have just connected: until then a sign-in there can fail with `Authentication failed`.
 
+### Requests during a reload
+
+What an edge does with requests in flight while it reloads depends on the edge. With
+the [`Caddyfile`](../Caddyfile) of this repository, requests that already waited for
+the old upstream finished there in the [rehearsal](#requests-during-the-edge-changes),
+but some reloads broke a connection in the moment of the reload. That also happened when
+the reload changed nothing, so it comes with the reload and not with the new route. The
+next requests succeeded.
+
+Measure it on a test address behind the same edge before step 5: send requests without
+a long pause while you reload several times, and count the ones that fail. If the shop
+cannot accept that number, change the route in a quiet hour, or first use an edge that
+keeps every connection through a change.
+
 ## Step 1: Prepare
 
 **Who:** the owner. The operator, if the edge answers the challenge path itself or
@@ -200,7 +214,9 @@ address.
    domain** and press **Add domain**. There is no CLI command for this.
 3. In DNS mode, publish the `TXT` record that Studio shows. The address record stays
    as it is when it already points at the same edge. In manual mode there is no `TXT`
-   record and DNS stays as it is.
+   record and DNS stays as it is. Studio shows a pending `CNAME` to the platform's
+   address there, also after **Check now**. Do not change DNS because of it while the
+   name already points at the same edge.
 4. In DNS mode, press **Check now**. If the installation's
    [scheduler](kubernetes.md#scheduled-endpoints) is enabled, it also checks pending
    domains every 15 minutes and can verify the domain without you. In manual mode
@@ -542,8 +558,9 @@ the external storefront, and apply it with a reload. In the terms of the
   surface answers.
 
 DNS does not change. The edge keeps the certificate it holds for the name or
-issues one on demand, because the domain is verified. Whether open requests finish
-on the old upstream depends on the edge: check that on a test address first.
+issues one on demand, because the domain is verified. A visitor who opens a
+connection in the moment of the reload [can get an error
+once](#requests-during-a-reload).
 
 **Check:**
 
@@ -626,6 +643,12 @@ the external storefront may not know. One who opened it from the built-in cart i
 back to `/cart` there, and [the built-in cart keeps the paid
 products](#the-cart-during-the-move). The purchase itself is not affected.
 
+A visitor who follows a redirect row in the moment of the rollback can arrive at
+`/p/<slug>` on the external storefront and get its page for unknown addresses. A
+browser that opened the built-in catalogue or a product page shortly before may show
+[its own copy](shop.md#built-in-storefront) for up to 30 seconds; the commands below do
+not use that copy.
+
 **Check:** the shop address shows the external storefront. The first command no longer
 prints `surfaces: storefront`; an external storefront that does not know the address
 makes it fail. Only then run the second, which finds nothing changed against the saved
@@ -702,7 +725,9 @@ Compare the paths that visitors asked for instead:
    ```
 
 3. Read the rows, not the summary. `NO ANSWER` with `made-up address page` is an address
-   that the shop does not know: an old address, a typing error or a robot's guess. Add a
+   that the shop does not know: an old address, a typing error or a robot's guess. The
+   comparison script itself requests one random address per run, such as
+   `/3d98ff1a-35af-4180-b961-ec0d75efd324`, so the log holds those too: ignore them. Add a
    temporary row for each old address, as in point 3 of step 3, and repeat point 2 until
    no old address is left. `404` in the `SECOND` column is an address under a path of the
    server. Under `/courses/…` a row helps, so add one for an old address there as well.
@@ -795,10 +820,15 @@ The purchase does not go through the external storefront.
 
 | | |
 |---|---|
-| Date | 2026-12-24 |
-| Commit rehearsed | `c179a94caa9aba83fb439622d2e384504930ef26` |
-| Result | Steps 1–7 passed, then step 7 was followed by steps 5 and 6 again. No request on the shop address failed. All five products recorded before the switch answered with the same name and price after it |
-| Open | [Gaps](#gaps) 1–9 in the text above; the steps are not corrected yet |
+| Date | 2026-12-25 |
+| Commit rehearsed | `6ecc754533ac2d42680ab2ab23ad6d8d0ee4c4c5`, the whole runbook in one pass. An earlier pass on the same day used `1cd3a36e94c03308433722c51e589e9959717cc0` |
+| Result | Steps 1–7, steps 5 and 6 again, and giving the attempt up gave the documented answers in both passes. No request on the shop address failed in step 5, step 7 or step 5 again. The second rollback of each pass had two failed requests. All five products recorded before the switch answered with the same name and price after it |
+| Open | [Gap 11](#gaps): connections that the edge drops while it reloads |
+
+The corrections named under [Gaps](#gaps) were written after the second pass. They add
+explanations and change no step, command or order.
+In the first pass the rehearsal's own name proxy replaced the Host header, so the direct
+requests of step 4 could not be judged; the proxy was corrected before the second pass.
 
 ### Test installation
 
@@ -808,10 +838,10 @@ Everything ran on one machine, on loopback ports, and was removed afterwards:
   domains in manual mode and its own PostgreSQL 16 database;
 - Caddy 2.11.9 with the repository's `Caddyfile`, in which only the ports and
   upstream addresses were replaced and certificates came from Caddy's local
-  authority. Two stages put a more specific route for the shop address in front of
-  it: `external` (everything to the stand-in) and `challenge` (the same, with the
-  challenge path sent to Together, as after step 1). `builtin` is the `Caddyfile`
-  without that route;
+  authority. The stage `external` puts a more specific route for the shop address in
+  front of it, which sends everything to the stand-in. The stage `builtin` is the
+  `Caddyfile` without that route. A third stage, `challenge`, belongs to DNS mode and
+  was not used;
 - a stand-in external storefront that builds its pages from the workspace's public
   offer: `/products/<slug>`, `/sets/<slug>`, `/cart`, `/pages/about` and a sitemap;
 - the workspace `acme` with a bundle, two variants of a mug, a sold-out poster, a
@@ -824,18 +854,25 @@ and nothing left the machine.
 
 ### Result per step
 
+The counts are those of the second pass.
+
 | Step | Result | What was seen |
 |---|---|---|
-| Prerequisites | passed | the sign-in needed `--password` (gap 1) |
-| 1 Prepare | passed, manual mode | domain added in Studio, approved with the statement for manual mode; `active`, no surface names it, shop address unchanged |
-| 2 Shadow | passed | `storefront: built-in`, the shop address is a listed return origin, `/shop` and `/p/bundle` answer `200` |
-| 3 Compare | passed with exit status `1` | without redirects 8 of 9 paths had no answer. With six redirects: 9 paths, 6 `ok`, 3 `NO ANSWER` (`/pages/about`, `/cart`, `/sets/starter-set`, see gap 5), `0 differ, 1 could not be compared` |
-| 4 Assign | passed | only the storefront's origin changed; the three direct requests answered `200`, `302`, `200` |
-| 5 Switch | passed | `surfaces: storefront`, `/brand.css` answers `200` |
-| 6 Verify | passed with exit status `1` | 9 paths, 7 `ok`, 2 `NO ANSWER` (`/pages/about`, `/cart`), `0 differ, 2 could not be compared` (`/` and the sales link). The campaign parameter stayed; **Buy now** and **Buy** opened the right checkout; redirects counted hits |
-| 7 Roll back | passed with exit status `0` | 9 paths, all `ok`, `0 differ, 4 could not be compared`; the stand-in states no product on those four |
+| Prerequisites | passed | except those listed under [Not rehearsed](#not-rehearsed) |
+| 1 Prepare | passed, manual mode | domain added in Studio, which kept showing a pending `CNAME` after **Check now** (gap 2); approved with the statement for manual mode; after 90 seconds `active`, no surface names it, shop address unchanged |
+| 2 Shadow | passed | `storefront: built-in`, the shop address is a listed return origin, `/shop`, `/p/bundle` and `/cart` answer `200` on the main address |
+| 3 Compare | passed with exit status `1` | without redirects 8 of 11 paths had no answer. With six redirects: 11 paths, 8 answer on both, 2 `NO ANSWER` (`/pages/about`, and `/sets/starter-set` until step 5), 1 `not on first`, `0 differ, 2 could not be compared` |
+| 4 Assign | passed | only the storefront's origin changed; the five direct requests answered as documented |
+| 5 Switch | passed | `surfaces: storefront`, `/brand.css` answers `200 text/css` |
+| 6 Verify | passed with exit status `1` | 11 paths, 9 answer on both, 1 `NO ANSWER` (`/pages/about`), 1 `not on first`, `0 differ, 3 could not be compared`. The campaign parameter stayed; **Buy now** and **Buy** opened the right checkout, and both simulated purchases were completed; the built-in cart with two products opened the checkout with the right total, where payment needs a provider |
+| 7 Roll back | passed with exit status `0` | `public surfaces` fails; 11 paths, 10 answer on both, 1 `not on first`, `0 differ, 4 could not be compared` |
 | 5 and 6 again | passed | same result as the first time |
-| Giving up | passed | steps 4, 2, 3 and 1 undone in that order. Undoing step 2 before step 4, and assigning before step 2, were refused with exit status `2` and the documented messages |
+| Giving up | passed | rolled back, then steps 4, 2, 3 and 1 undone in that order. Undoing step 2 before step 4, and assigning before step 2, were refused with exit status `2` and the documented messages |
+| 8, only [the old addresses](#old-addresses-missing-from-the-recorded-list) | passed, first pass only | the raw list from the edge's log was refused with exit status `2` because of a path that starts with `//`. Cleaned, it had 25 paths: 7 `NO ANSWER`, of which 2 were the comparison script's own requests (gap 10). A redirect added for one of the others made it end with `200` |
+
+`storefront:compare` behaved as the runbook says with `--sitemap`, `--paths`, `--json`
+and `--saved`. It told apart a page that answers directly, a redirect row, and a missing
+page.
 
 ### Requests during the edge changes
 
@@ -844,69 +881,63 @@ between requests: a new connection each time, one kept connection, public HTTP f
 HTTPS, and a request that the stand-in answers only after three seconds. A request
 failed when the connection broke, it took over 20 seconds, or its final answer was
 not a `2xx`. For the slow request a `404` from the built-in storefront, which does
-not have that path, counts as an answer.
+not have that path, counts as an answer. The probe ran from step 1 to the end
+of each pass: 64,731 requests with 2 failed in the first pass, and 37,771 with 14 failed
+in the second.
 
-| Edge change | Seconds | Requests | Failed |
+| Edge change | Changes | Failed requests, first pass | Failed requests, second pass |
 |---|---|---|---|
-| Step 1, challenge path added | 12 | 754 | 0 |
-| Step 5 | 35 | 2075 | 0 |
-| Step 7 | 35 | 2149 | 0 |
-| Step 5 again | 25 | 1878 | 0 |
+| Step 5 | 1 in each pass | 0 | 0 |
+| Step 7 | 1 in each pass | 0 | 0 |
+| Step 5 again | 1 in each pass | 0 | 0 |
+| Rollback before giving up | 1 in each pass | 2 | 2 |
+| Ten more switches and ten more rollbacks | 20, second pass only | – | 12 |
 
-In both switches a slow request that was open during the reload finished on the
-stand-in.
+Of the 16 failed requests, 11 were connections that broke in the moment of the reload.
+The other 5 were visitors whom a redirect row had just sent to `/p/bundle` when the edge
+went back to the stand-in, which answered `404`. In every switch the slow requests that
+were open during the reload finished on the stand-in.
+
+A separate measurement reloaded the edge 12 times without a change to its
+configuration: 3,308 requests, 3 broken connections. The breaks therefore come with a
+reload, not with the switch.
+
+A browser that had opened the built-in catalogue just before a rollback showed its own
+copy 1, 10 and 25 seconds after it, and the stand-in after 32 seconds.
 
 ### Gaps
 
-Each entry names the step, the text, what happened and the smallest correction.
+Gaps 1–9 were found by an earlier rehearsal of an older text, 10–12 by this one.
 
-1. **Introduction**, "`login --email <email>`". The CLI answers
-   `required option '--password <password>' not specified` with exit status `2`.
-   Add `--password <password>`.
-2. **Step 1, points 3 and 4**, "Publish the `TXT` record that Studio shows" and "In
-   manual mode the operator approves the domain instead". In manual mode Studio
-   shows no `TXT` record but a pending `CNAME` to the platform's address, and
-   **Check now** changes nothing. The runbook does not say how to approve. Say that
-   point 3 and **Check now** are for DNS mode only, that DNS stays as it is in manual
-   mode, and link to the [statement](custom-domains.md#manual-mode).
-3. **How long changes take**, "Wait 90 seconds after steps 2 and 4". A manual
-   approval also needs up to 60 seconds. Until then a sign-in on a newly approved
-   main address fails with `Authentication failed`, which looks like a wrong
-   password. Name step 1 and the main address too.
-4. **Step 1, point 1**, "make sure `…/together-domain-check` reaches Together".
-   There is no check. Without a valid query, or in manual mode, Together answers
-   with an empty `4xx`; the stand-in answered `404` as well. Only
-   `Cache-Control: no-store` told them apart. Add that check, and say that manual
-   mode does not use the path.
-5. **Step 3, point 3 and Check**, "`/offer/<slug>` for a sales link". While the main
-   address also serves the checkout, `/offer/<slug>` leads there to the web app's
-   checkout page, and the row stays `NO ANSWER` with `made-up address page` although
-   the redirect is right. After step 5 it is `ok`. Say that such a row is expected
-   until step 5 and is checked by eye.
-6. **Step 6, point 1**, "Expected: the exit status of step 3". Because of gap 5 a
-   shop whose only `NO ANSWER` rows are sales links has `1` in step 3 and `0` in
-   step 6. Write "the exit status of step 3 or `0`".
-7. **Prerequisites**, "Terms and privacy addresses are set in Settings".
-   `tenant settings` does not print them, so the listed commands cannot confirm it.
-   Say that the check is in Studio.
-8. **Step 4, Check**, "the second `302` to the row's destination". The command
-   prints the full address `http://app:48730/p/bundle`, not `/p/bundle`. Add the
-   expected line.
-9. **Step 3**, the row `/`. On the main address `/` is the workspace's home, not the
-   catalogue, so its `ok` says nothing about the shop's first page. Say that `/` is
-   checked after step 5.
+| Gap | State |
+|---|---|
+| 1. The sign-in command lacked `--password` | closed: introduction |
+| 2. Step 1 did not say what manual mode shows and how to approve | closed: step 1, points 3 and 4. This rehearsal added that the pending `CNAME` stays |
+| 3. The wait after an approval was missing | closed: [How long changes take](#how-long-changes-take) |
+| 4. No check that the challenge path reaches Together | closed: step 1, point 1; the check itself was not run, because manual mode does not use the path |
+| 5. A sales link is `NO ANSWER` until step 5 | closed: step 3, point 3 |
+| 6. The exit status of step 6 can be `0` after `1` in step 3 | closed: step 6, point 1 |
+| 7. `tenant settings` does not print the terms and privacy addresses | closed: [The workspace](#the-workspace) |
+| 8. Step 4 did not show the full address of the redirect | closed: check of step 4 |
+| 9. The row `/` of step 3 says nothing about the shop's first page | closed: step 3 |
+| 10. The comparison script's own request for a random address appears in the edge's log and looks like an old address | closed: [Old addresses missing from the recorded list](#old-addresses-missing-from-the-recorded-list), point 3 |
+| 11. The prerequisites asked for a reload that drops no connection, which the repository's `Caddyfile` does not guarantee | **open**. The text now [says so and asks for a measurement](#requests-during-a-reload). Whether single failed requests are acceptable, or the edge has to change first, is the operator's decision |
+| 12. After a rollback a browser can show its own copy of a built-in page, and a visitor on a redirect row can get a `404` | closed: step 7 |
 
 ### Not rehearsed
 
-- DNS mode: the `TXT` record, **Check now** and the signed challenge.
+- DNS mode: the `TXT` record, **Check now** with a result, the signed challenge and the
+  check of its path.
 - Certificates from a public authority, a change of DNS, HTTP/3, and an edge other
   than Caddy or with more than one instance.
 - The [test purchase](#test-purchase) with a payment provider, and
-  `stripe test-mode status` with a configured test mode. Simulated purchases went
-  from the shop address through the checkout to a paid order instead.
+  `stripe test-mode status` with a configured test mode. A purchase from the built-in
+  cart was not paid, so **Back to shop** after it was not seen.
 - Step 1, point 5: the shop address as the first verified domain.
-- Step 8, the built-in cart, and a storefront that starts checkouts through the API.
-- The Studio variants of steps 2 and 4. Only the domain was added and removed there.
+- The rest of step 8: the waiting period, permanent redirects and the shutdown of the
+  external storefront.
+- A storefront that starts checkouts through the API.
+- The Studio variants of steps 2 and 4.
 - More than one application process, and the traffic of a real shop.
 
 ### Repeat it
@@ -919,7 +950,7 @@ APP_BASE_DOMAIN=platform.example pnpm run build:web
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/postgres pnpm --silent run storefront:rehearsal -- up --dir <directory> --caddy <binary>
 ```
 
-`up` prints the account, the file with the shell environment and the three edge
+`up` prints the account, the file with the shell environment and the edge
 commands; stopping it with Ctrl+C removes the database and every process. In another
 shell, load that file and follow the runbook as written. In step 1 approve the domain
 with the first command; run the second while the edge changes:
@@ -929,4 +960,6 @@ pnpm --silent run storefront:rehearsal -- approve shop.example.com --dir <direct
 pnpm --silent run storefront:rehearsal -- probe --dir <directory> --seconds 30
 ```
 
-The exit status of `probe` is `1` when a request failed.
+The exit status of `probe` is `1` when a request failed. The edge of the rehearsal
+writes no access log. To rehearse the old addresses of step 8, add a `log` block to the
+`https://` site in `edge-builtin.caddyfile` in that directory before step 5.

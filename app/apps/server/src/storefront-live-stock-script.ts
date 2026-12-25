@@ -2,6 +2,7 @@
 export const STOREFRONT_LIVE_STOCK_SCRIPT = `
 "use strict";
 (() => {
+  var PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
   var PRICE_KINDS = { one_time: true, recurring: true };
   var PRICE_INTERVALS = { day: true, week: true, month: true, year: true };
   var STOCK_STATES = { available: true, low: true, sold_out: true };
@@ -26,6 +27,12 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     if (product.stock.soldOut || maxQuantity < 1) return { stock: "sold_out", maxQuantity: 0 };
     return { stock: product.stock.low ? "low" : "available", maxQuantity };
   };
+  var cartTakesTerms = ({ type, vatRate, personalization }) => type !== "membership" && personalization === null && vatRate != null;
+  var hasCartPrice = ({ prices, currency }) => {
+    const oneTime = prices.filter(({ kind }) => kind === "one_time");
+    return oneTime.length === 1 || oneTime.filter((price) => price.currency === currency).length === 1;
+  };
+  var cartTakesOffer = (product) => cartTakesTerms(product) && PRODUCT_ID.test(product.id) && hasCartPrice(product);
   var storefrontOfferAddress = (productId) => \`/api/public/offer?productRef=\${encodeURIComponent(productId)}\`;
   var readStorefrontOffer = (answer, productId) => {
     if (!isRecord(answer) || !isRecord(answer.data) || !Array.isArray(answer.data.products)) return { kind: "unreadable" };
@@ -46,9 +53,11 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
       };
     }
     const { product } = answer;
-    const availability = storefrontAvailability(product, shown.singlePiece);
+    const singlePiece = !cartTakesOffer(product);
+    const availability = storefrontAvailability(product, singlePiece);
     return {
       ...shown,
+      singlePiece,
       ...availability,
       prices: storefrontPrices(product),
       variants: shown.variants.map((variant) => ({ ...variant, soldOut: variantSoldOut(variant, product, availability.stock) }))
@@ -128,6 +137,7 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
   var quantityAboveLimitNotice = (maxQuantity, template) => template.replace("{max}", () => String(maxQuantity));
   var SECTION = "[data-storefront-product]";
   var latestRead = 0;
+  var latestNavigation = 0;
   var handoffRead = null;
   var confirmedForm = null;
   var find = (root, selector) => {
@@ -141,8 +151,8 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
       return null;
     }
   };
-  var shownProduct = () => {
-    const section = find(document, SECTION);
+  var productOf = (page) => {
+    const section = find(page, SECTION);
     const live = section === null ? null : find(section, "[data-live-offer]");
     const offer = parsed(live?.dataset.liveOffer);
     const copy = parsed(live?.dataset.liveCopy);
@@ -228,42 +238,58 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
       if (!response.ok || response.redirected) return null;
       const page = document.createElement("template");
       page.innerHTML = await response.text();
-      return find(document.adoptNode(page.content), SECTION);
+      return productOf(document.adoptNode(page.content));
     } catch {
       return null;
     }
   };
-  var lacksControls = (section, { stock, maxQuantity }) => stock !== "sold_out" && (find(section, "form.purchase") === null || maxQuantity > 1 && quantityInput(section) === null);
+  var lacksControls = (section, { stock, maxQuantity, singlePiece }) => stock !== "sold_out" && (find(section, "form.purchase") === null || maxQuantity > 1 && quantityInput(section) === null || !singlePiece && find(section, "[data-cart-add]") === null);
   var purchaseButtons = (section) => [...find(section, "form.purchase")?.querySelectorAll("button") ?? []];
-  var showServedControls = async (section, offer) => {
-    const read = latestRead;
-    const next = await servedAgain();
-    if (next === null || read !== latestRead || !section.isConnected || find(next, "form.purchase") === null) return;
-    if (find(section, "form.purchase") !== null && lacksControls(next, offer)) return;
-    const focused = purchaseButtons(section).findIndex((button) => button === document.activeElement);
-    section.replaceWith(next);
-    purchaseButtons(next)[focused]?.focus();
+  var correctCartButton = (section, singlePiece) => {
+    const button = section.querySelector("[data-cart-add]");
+    if (!(button instanceof HTMLButtonElement)) return;
+    const hadFocus = button === document.activeElement;
+    button.hidden = singlePiece;
+    button.disabled = singlePiece;
+    if (hadFocus && singlePiece) purchaseButtons(section)[0]?.focus();
   };
-  var correct = (shown, fresh) => {
+  var correct = (shown, answer) => {
+    const fresh = freshStorefrontOffer(shown.offer, answer);
     const { prices, availability, variants } = storefrontCorrections(shown.offer, fresh);
     if (prices !== null) correctPrices(shown, prices);
     if (availability !== null) correctAvailability(shown, availability);
     variants.forEach(({ position, variant }) => {
       correctVariant(shown, position, variant);
     });
+    correctCartButton(shown.section, fresh.singlePiece);
     const live = find(shown.section, "[data-live-offer]");
     if (live !== null) live.dataset.liveOffer = JSON.stringify(fresh);
-    if (lacksControls(shown.section, fresh)) void showServedControls(shown.section, fresh);
+    return fresh;
+  };
+  var showServedControls = async (section, offer, answer) => {
+    const read = latestRead;
+    const navigation = latestNavigation;
+    const next = await servedAgain();
+    if (read !== latestRead || navigation !== latestNavigation || !section.isConnected) return;
+    if (next?.offer.productId !== offer.productId || find(next.section, "form.purchase") === null) return;
+    if (find(section, "form.purchase") !== null && lacksControls(next.section, offer)) return;
+    const focused = purchaseButtons(section).findIndex((button) => button === document.activeElement);
+    section.replaceWith(next.section);
+    correct(next, answer);
+    purchaseButtons(next.section)[focused]?.focus();
   };
   var readAgain = async () => {
     latestRead += 1;
     const read = latestRead;
-    const shown = shownProduct();
+    const shown = productOf(document);
     if (shown === null) return enteredQuantity();
     const answer = await readOffer(shown.offer.productId, offerReadLimit());
     if (read !== latestRead || !shown.section.isConnected) return null;
     const quantity = enteredQuantity();
-    if (answer.kind !== "unreadable") correct(shown, freshStorefrontOffer(shown.offer, answer));
+    if (answer.kind !== "unreadable") {
+      const fresh = correct(shown, answer);
+      if (lacksControls(shown.section, fresh)) void showServedControls(shown.section, fresh, answer);
+    }
     return quantity;
   };
   var handOff = async (form, submitter) => {
@@ -274,7 +300,7 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     const quantityAfterRead = await reading;
     if (handoffRead === read) handoffRead = null;
     if (quantityAfterRead !== quantity) return;
-    const shown = shownProduct();
+    const shown = productOf(document);
     if (shown !== null && storefrontHandoffRefusal(shown.offer, quantity) !== null) return;
     confirmedForm = form;
     form.requestSubmit(submitter);
@@ -286,6 +312,9 @@ export const STOREFRONT_LIVE_STOCK_SCRIPT = `
     event.preventDefault();
     if (handoffRead !== null && handoffRead === latestRead) return;
     void handOff(form, event.submitter);
+  });
+  document.addEventListener("storefront-product-loading", () => {
+    latestNavigation += 1;
   });
   document.addEventListener("storefront-product-shown", () => {
     void readAgain();

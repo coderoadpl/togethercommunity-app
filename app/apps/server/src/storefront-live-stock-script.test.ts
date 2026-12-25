@@ -11,6 +11,10 @@ import { STOREFRONT_CART_SCRIPT } from './storefront-cart-script.js';
 import { storefrontCopyEn } from './storefront-copy.en.js';
 import { STOREFRONT_LIVE_STOCK_SCRIPT } from './storefront-live-stock-script.js';
 import { productPageMarkup } from './storefront-product-page.js';
+import { STOREFRONT_PRODUCT_SCRIPT } from './storefront-product-script.js';
+
+const posterId = '00000000-0000-4000-8000-0000000000a1';
+const largeId = '00000000-0000-4000-8000-0000000000a2';
 
 const eur = (amountCents: number) => ({ kind: 'one_time', interval: null, amountCents, currency: 'EUR' }) as const;
 const variants = [
@@ -18,11 +22,11 @@ const variants = [
   { slug: 'poster-large', label: 'A2', soldOut: false, current: false },
 ];
 const product = (overrides: Partial<StorefrontProduct> = {}): StorefrontProduct => ({
-  id: 'poster-id', slug: 'poster', title: 'Poster', descriptionHtml: '', descriptionText: '', images: [], price: { ...eur(4900), from: false }, otherPrices: [], vat: null,
+  id: posterId, slug: 'poster', title: 'Poster', descriptionHtml: '', descriptionText: '', images: [], price: { ...eur(4900), from: false }, otherPrices: [], vat: null,
   delivery: { kind: 'online' }, safety: null, variants, stock: 'available', maxQuantity: 5, singlePiece: false, cartable: true, ...overrides,
 });
 const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontOfferedProduct => ({
-  id: 'poster-id', type: 'physical', vatRate: 23, personalization: null, priceCents: 4900, currency: 'EUR', prices: [eur(4900)], stock: { soldOut: false, low: false }, maxQuantity: 5,
+  id: posterId, type: 'physical', vatRate: 23, personalization: null, priceCents: 4900, currency: 'EUR', prices: [eur(4900)], stock: { soldOut: false, low: false }, maxQuantity: 5,
   variants: [{ slug: 'poster', soldOut: false }, { slug: 'poster-large', soldOut: false }], ...overrides,
 });
 const soldOut = offered({ stock: { soldOut: true, low: false }, maxQuantity: 0, variants: [{ slug: 'poster', soldOut: true }, { slug: 'poster-large', soldOut: false }] });
@@ -52,8 +56,8 @@ describe('live stock script of the product page', () => {
     vi.restoreAllMocks();
   });
 
-  const openPage = (html = markup()) => {
-    window.history.replaceState(null, '', '/p/poster?buy=1');
+  const openPage = (html = markup(), address = '/p/poster?buy=1', scripts = [STOREFRONT_LIVE_STOCK_SCRIPT]) => {
+    window.history.replaceState(null, '', address);
     document.body.innerHTML = `<main>${html}</main>`;
     const requests: { address: string; answer: (body: unknown, ok?: boolean) => Promise<unknown>; fail: () => Promise<unknown> }[] = [];
     vi.stubGlobal('fetch', (address: string, init: { signal?: AbortSignal } = {}) => new Promise((resolve, reject) => {
@@ -68,7 +72,7 @@ describe('live stock script of the product page', () => {
       });
     }));
     const handoffs: string[] = [];
-    new Function(STOREFRONT_LIVE_STOCK_SCRIPT)();
+    for (const script of scripts) new Function(script)();
     const recordHandoff = (event: Event) => {
       if (event.defaultPrevented || !(event.target instanceof HTMLFormElement)) return;
       event.preventDefault();
@@ -86,7 +90,7 @@ describe('live stock script of the product page', () => {
     const before = query('article')?.outerHTML;
     await offer(0, offered());
 
-    expect(requests.map(({ address }) => address)).toEqual([`${API_PATHS.publicOffer}?productRef=poster-id`]);
+    expect(requests.map(({ address }) => address)).toEqual([`${API_PATHS.publicOffer}?productRef=${posterId}`]);
     expect(query('article')?.outerHTML).toBe(before);
   });
 
@@ -212,12 +216,12 @@ describe('live stock script of the product page', () => {
 
   it('drops the answer for a variant the buyer has left and reads the shown one', async () => {
     const { requests, offer } = openPage();
-    document.body.innerHTML = `<main>${markup({ id: 'large-id', slug: 'poster-large' })}</main>`;
+    document.body.innerHTML = `<main>${markup({ id: largeId, slug: 'poster-large' })}</main>`;
     document.dispatchEvent(new Event('storefront-product-shown'));
-    await offer(1, offered({ id: 'large-id' }));
+    await offer(1, offered({ id: largeId }));
     await offer(0, soldOut);
 
-    expect(requests.map(({ address }) => address)).toEqual(['poster-id', 'large-id'].map((id) => `${API_PATHS.publicOffer}?productRef=${id}`));
+    expect(requests.map(({ address }) => address)).toEqual([posterId, largeId].map((id) => `${API_PATHS.publicOffer}?productRef=${id}`));
     expect(query('form.purchase')).not.toBeNull();
     expect(query(soldOutLabel)).toBeNull();
   });
@@ -274,67 +278,182 @@ describe('live stock script of the product page', () => {
   });
 
   describe('together with the cart script', () => {
-    const poster = '00000000-0000-4000-8000-0000000000a1';
-    const large = '00000000-0000-4000-8000-0000000000a2';
     const cart = () => readStoredStorefrontCart(localStorage.getItem(STOREFRONT_CART_STORAGE_KEY));
     const add = () => { query('[data-cart-add]')?.click(); };
-    const openWithCart = (html = markup({ id: poster })) => {
+    const openWithCart = (html = markup()) => {
       localStorage.clear();
-      const page = openPage(html);
-      new Function(STOREFRONT_CART_SCRIPT)();
-      return page;
+      return openPage(html, '/p/poster', [STOREFRONT_PRODUCT_SCRIPT, STOREFRONT_LIVE_STOCK_SCRIPT, STOREFRONT_CART_SCRIPT]);
     };
+    const servedPage = (overrides: Partial<StorefrontProduct> = {}) => `<title>Shop</title><main>${markup(overrides)}</main>`;
+    const largeProduct = { id: largeId, slug: 'poster-large', variants: variants.map((variant) => ({ ...variant, current: !variant.current })) };
+    const visit = (address: string) => {
+      window.history.replaceState(null, '', address);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    };
+    const notForCart = { maxQuantity: 1, singlePiece: true, cartable: false };
 
     it.each([
-      ['a quantity field', markup({ id: poster })],
-      ['no quantity field', markup({ id: poster }).replace(/<label>(?:(?!<\/label>).)*name="quantity".*?<\/label>/su, '')],
+      ['a quantity field', markup({ id: posterId })],
+      ['no quantity field', markup({ id: posterId }).replace(/<label>(?:(?!<\/label>).)*name="quantity".*?<\/label>/su, '')],
     ])('holds "Add to cart" to the fresh limit on a page with %s', async (_name, html) => {
       const { offer } = openWithCart(html);
       expect(document.querySelectorAll('input[name="quantity"]')).toHaveLength(html.includes('name="quantity"') ? 1 : 0);
-      await offer(0, offered({ id: poster, maxQuantity: 1 }));
+      await offer(0, offered({ id: posterId, maxQuantity: 1 }));
       add();
       add();
 
-      expect(cart()).toEqual([{ productId: poster, quantity: 1 }]);
+      expect(cart()).toEqual([{ productId: posterId, quantity: 1 }]);
       expect(text('[data-cart-notice]')).toBe(storefrontCopyEn.cartLineMaximum.replace('{max}', '1'));
     });
 
     it('takes "Add to cart" for no purchase and reads nothing for it', async () => {
-      const { requests, handoffs, offer } = openWithCart(markup({ id: poster }, 2));
-      await offer(0, offered({ id: poster }));
+      const { requests, handoffs, offer } = openWithCart(markup({ id: posterId }, 2));
+      await offer(0, offered({ id: posterId }));
       add();
       await settled();
 
-      expect(cart()).toEqual([{ productId: poster, quantity: 2 }]);
+      expect(cart()).toEqual([{ productId: posterId, quantity: 2 }]);
       expect(requests).toHaveLength(1);
       expect(handoffs).toEqual([]);
     });
 
     it('adds the shown variant after the section was replaced, up to its own fresh limit', async () => {
       const { offer } = openWithCart();
-      await offer(0, offered({ id: poster }));
+      await offer(0, offered({ id: posterId }));
       add();
-      document.body.innerHTML = `<main>${markup({ id: large, slug: 'poster-large' })}</main>`;
+      document.body.innerHTML = `<main>${markup({ id: largeId, slug: 'poster-large' })}</main>`;
       document.dispatchEvent(new Event('storefront-product-shown'));
-      await offer(1, offered({ id: large, maxQuantity: 1 }));
+      await offer(1, offered({ id: largeId, maxQuantity: 1 }));
       add();
       add();
 
-      expect(cart()).toEqual([{ productId: poster, quantity: 1 }, { productId: large, quantity: 1 }]);
+      expect(cart()).toEqual([{ productId: posterId, quantity: 1 }, { productId: largeId, quantity: 1 }]);
     });
 
     it('takes the button away with the stock, keeps the cart and adds again once the product is back', async () => {
       const { requests, offer } = openWithCart();
-      await offer(0, { ...soldOut, id: poster });
+      await offer(0, { ...soldOut, id: posterId });
       expect(query('[data-cart-add]')).toBeNull();
       expect(query('a[href="/cart"]')).not.toBeNull();
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-      await offer(1, offered({ id: poster }));
-      await requests[2]?.answer(`<main>${markup({ id: poster })}</main>`);
+      await offer(1, offered({ id: posterId }));
+      await requests[2]?.answer(`<main>${markup({ id: posterId })}</main>`);
       add();
 
-      expect(cart()).toEqual([{ productId: poster, quantity: 1 }]);
+      expect(cart()).toEqual([{ productId: posterId, quantity: 1 }]);
       expect(text('[data-cart-notice]')).toBe(storefrontCopyEn.cartAdded);
+    });
+
+    it('keeps the variant of the address when a copy loaded for another address answers after Back and Forward', async () => {
+      const { requests, handoffs, offer, buy } = openWithCart(markup({ maxQuantity: 1 }));
+      visit('/p/poster-large');
+      await offer(0, offered());
+      expect(requests.map(({ address }) => address).slice(1)).toEqual(['/p/poster-large', '/p/poster-large']);
+      visit('/p/poster');
+      await requests[2]?.answer(servedPage(largeProduct));
+      await requests[1]?.answer(servedPage(largeProduct));
+      add();
+      expect(cart()).toEqual([{ productId: posterId, quantity: 1 }]);
+
+      await offer(3, offered());
+      expect(requests[4]?.address).toBe('/p/poster');
+      await requests[4]?.answer(servedPage());
+      expect(document.querySelector('input')?.max).toBe('5');
+      buy();
+      await offer(5, offered());
+
+      expect(query('form.purchase')?.getAttribute('action')).toBe('/p/poster');
+      expect(handoffs).toEqual(['quantity=1&buy=1']);
+    });
+
+    it('takes no copy that shows another product than the one it read', async () => {
+      const { requests, offer } = openWithCart(markup({ maxQuantity: 1 }));
+      const section = query('[data-storefront-product]');
+      await offer(0, offered());
+      await requests[1]?.answer(servedPage({ id: largeId }));
+
+      expect(query('[data-storefront-product]')).toBe(section);
+    });
+
+    it('drops a running copy once the buyer chooses another variant', async () => {
+      const { requests, offer } = openWithCart(markup({ maxQuantity: 1 }));
+      await offer(0, offered());
+      const section = query('[data-storefront-product]');
+      document.querySelector<HTMLElement>('a[href="/p/poster-large"]')?.click();
+      expect(requests[2]?.address).toBe('/p/poster-large');
+      await requests[1]?.answer(servedPage());
+      expect(query('[data-storefront-product]')).toBe(section);
+      await requests[2]?.answer(servedPage(largeProduct));
+
+      expect(query('[data-cart-add]')?.dataset.cartAdd).toBe(largeId);
+    });
+
+    it.each<[string, Partial<StorefrontOfferedProduct>]>([
+      ['its VAT rate', { vatRate: null }],
+      ['its one-time price', { prices: [{ ...eur(900), kind: 'recurring', interval: 'month' }] }],
+      ['the cart to a personalization', { personalization: { label: 'Engraving' } }],
+      ['the cart to its type', { type: 'membership' }],
+    ])('sells one piece and nothing through the cart once the product lost %s, until it is back', async (_name, change) => {
+      const { requests, handoffs, offer, buy } = openWithCart(markup({}, 2));
+      query('[data-cart-add]')?.focus();
+      await offer(0, offered(change));
+      expect(document.activeElement).toBe(query('button[name="buy"]'));
+      add();
+      expect(cart()).toEqual([]);
+      expect(query('[data-cart-add]')?.hidden).toBe(true);
+      expect(document.querySelector('input')?.max).toBe('1');
+      buy();
+      await offer(1, offered(change));
+      expect(handoffs).toEqual(['quantity=1&buy=1']);
+
+      buy();
+      await offer(2, offered());
+      expect(requests).toHaveLength(3);
+      expect(query('[data-cart-add]')?.hidden).toBe(false);
+      expect(document.querySelector('input')?.max).toBe('5');
+      add();
+      expect(cart()).toEqual([{ productId: posterId, quantity: 1 }]);
+    });
+
+    it('takes the last piece away from the cart when only the VAT rate changed', async () => {
+      const { offer } = openWithCart(markup({ maxQuantity: 1 }));
+      await offer(0, offered({ maxQuantity: 1, vatRate: null }));
+      add();
+
+      expect(cart()).toEqual([]);
+      expect(query('form.purchase')).not.toBeNull();
+    });
+
+    it.each([[5], [1]])('loads the cart button once a product served without a VAT rate has one, with the limit %i', async (maxQuantity) => {
+      const { requests, offer } = openWithCart(markup(notForCart));
+      await offer(0, offered({ maxQuantity }));
+      expect(requests[1]?.address).toBe('/p/poster');
+      await requests[1]?.answer(servedPage({ maxQuantity }));
+      add();
+
+      expect(cart()).toEqual([{ productId: posterId, quantity: 1 }]);
+      expect(document.querySelectorAll('input[name="quantity"]')).toHaveLength(maxQuantity > 1 ? 1 : 0);
+    });
+
+    it('refuses a copy without the cart button for a page with a form', async () => {
+      const { requests, offer } = openWithCart(markup(notForCart));
+      const section = query('[data-storefront-product]');
+      await offer(0, offered({ maxQuantity: 1 }));
+      await requests[1]?.answer(servedPage(notForCart));
+
+      expect(query('[data-storefront-product]')).toBe(section);
+    });
+
+    it('holds an older copy to the offer that was read for it', async () => {
+      const { requests, offer } = openWithCart(markup({ stock: 'sold_out', maxQuantity: 0, cartable: false }));
+      await offer(0, offered({ vatRate: null, prices: [eur(3900)] }));
+      await requests[1]?.answer(servedPage());
+      add();
+
+      expect(cart()).toEqual([]);
+      expect(text('.price')).toBe('€39');
+      expect(document.querySelector('input')?.max).toBe('1');
+      expect(requests).toHaveLength(2);
     });
   });
 });

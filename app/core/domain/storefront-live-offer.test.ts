@@ -14,10 +14,11 @@ import {
   type StorefrontPriceTerms,
 } from './storefront-live-offer.js';
 
+const posterId = '00000000-0000-4000-8000-0000000000a1';
 const oneTime = (amountCents: number): StorefrontPriceTerms => ({ kind: 'one_time', interval: null, amountCents, currency: 'EUR' });
 const monthly = (amountCents: number): StorefrontPriceTerms => ({ kind: 'recurring', interval: 'month', amountCents, currency: 'EUR' });
 const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontOfferedProduct => ({
-  id: 'poster',
+  id: posterId,
   type: 'physical',
   vatRate: 23,
   personalization: null,
@@ -30,7 +31,7 @@ const offered = (overrides: Partial<StorefrontOfferedProduct> = {}): StorefrontO
   ...overrides,
 });
 const shown = (overrides: Partial<StorefrontLiveOffer> = {}): StorefrontLiveOffer => ({
-  productId: 'poster',
+  productId: posterId,
   singlePiece: false,
   prices: [oneTime(4900)],
   stock: 'available',
@@ -53,12 +54,12 @@ describe('storefront live offer', () => {
   it('reads the product with the shown id, not the first one of the answer', () => {
     const product = offered({ maxQuantity: 2 });
 
-    expect(readStorefrontOffer(answer({ ...offered(), id: 'namesake' }, product), 'poster')).toEqual({ kind: 'offered', product });
+    expect(readStorefrontOffer(answer({ ...offered(), id: 'namesake' }, product), posterId)).toEqual({ kind: 'offered', product });
   });
 
   it('tells a product that is no longer offered from an answer it cannot read', () => {
-    expect(readStorefrontOffer(answer(), 'poster')).toEqual({ kind: 'not_offered' });
-    expect(readStorefrontOffer(answer({ ...offered(), id: 'other' }), 'poster')).toEqual({ kind: 'not_offered' });
+    expect(readStorefrontOffer(answer(), posterId)).toEqual({ kind: 'not_offered' });
+    expect(readStorefrontOffer(answer({ ...offered(), id: 'other' }), posterId)).toEqual({ kind: 'not_offered' });
   });
 
   it.each([
@@ -75,7 +76,7 @@ describe('storefront live offer', () => {
     ['a currency that is markup', answer(offered({ currency: '<b>' }))],
     ['a variant without a slug', answer({ ...offered(), variants: [{ soldOut: true }] })],
   ])('cannot read an answer with %s and keeps the page as shown', (_name, body) => {
-    const read = readStorefrontOffer(body, 'poster');
+    const read = readStorefrontOffer(body, posterId);
 
     expect(read).toEqual({ kind: 'unreadable' });
     expect(freshStorefrontOffer(shown(), read)).toEqual(shown());

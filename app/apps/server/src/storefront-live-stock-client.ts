@@ -6,6 +6,7 @@ import {
   type StorefrontAvailability,
   type StorefrontLiveOffer,
   type StorefrontLiveVariant,
+  type StorefrontOfferAnswer,
   type StorefrontPriceTerms,
 } from '#core/domain/storefront-live-offer.js';
 
@@ -23,6 +24,7 @@ interface ShownProduct {
 const SECTION = '[data-storefront-product]';
 
 let latestRead = 0;
+let latestNavigation = 0;
 let handoffRead: number | null = null;
 let confirmedForm: HTMLFormElement | null = null;
 
@@ -39,8 +41,8 @@ const parsed = (json: string | undefined): unknown => {
   }
 };
 
-const shownProduct = (): ShownProduct | null => {
-  const section = find(document, SECTION);
+const productOf = (page: ParentNode): ShownProduct | null => {
+  const section = find(page, SECTION);
   const live = section === null ? null : find(section, '[data-live-offer]');
   const offer = parsed(live?.dataset.liveOffer);
   const copy = parsed(live?.dataset.liveCopy);
@@ -129,7 +131,7 @@ const correctAvailability = (shown: ShownProduct, { stock, maxQuantity }: Storef
   showQuantityLimit(shown, maxQuantity);
 };
 
-const servedAgain = async (): Promise<HTMLElement | null> => {
+const servedAgain = async (): Promise<ShownProduct | null> => {
   const address = new URL(location.href);
   address.searchParams.delete('buy');
   try {
@@ -137,47 +139,66 @@ const servedAgain = async (): Promise<HTMLElement | null> => {
     if (!response.ok || response.redirected) return null;
     const page = document.createElement('template');
     page.innerHTML = await response.text();
-    return find(document.adoptNode(page.content), SECTION);
+    return productOf(document.adoptNode(page.content));
   } catch {
     return null;
   }
 };
 
-const lacksControls = (section: HTMLElement, { stock, maxQuantity }: StorefrontAvailability): boolean =>
-  stock !== 'sold_out' && (find(section, 'form.purchase') === null || maxQuantity > 1 && quantityInput(section) === null);
+const lacksControls = (section: HTMLElement, { stock, maxQuantity, singlePiece }: StorefrontLiveOffer): boolean =>
+  stock !== 'sold_out' && (find(section, 'form.purchase') === null
+    || maxQuantity > 1 && quantityInput(section) === null
+    || !singlePiece && find(section, '[data-cart-add]') === null);
 
 const purchaseButtons = (section: HTMLElement): HTMLButtonElement[] =>
   [...find(section, 'form.purchase')?.querySelectorAll('button') ?? []];
 
-const showServedControls = async (section: HTMLElement, offer: StorefrontAvailability): Promise<void> => {
-  const read = latestRead;
-  const next = await servedAgain();
-  if (next === null || read !== latestRead || !section.isConnected || find(next, 'form.purchase') === null) return;
-  if (find(section, 'form.purchase') !== null && lacksControls(next, offer)) return;
-  const focused = purchaseButtons(section).findIndex((button) => button === document.activeElement);
-  section.replaceWith(next);
-  purchaseButtons(next)[focused]?.focus();
+const correctCartButton = (section: HTMLElement, singlePiece: boolean): void => {
+  const button = section.querySelector('[data-cart-add]');
+  if (!(button instanceof HTMLButtonElement)) return;
+  const hadFocus = button === document.activeElement;
+  button.hidden = singlePiece;
+  button.disabled = singlePiece;
+  if (hadFocus && singlePiece) purchaseButtons(section)[0]?.focus();
 };
 
-const correct = (shown: ShownProduct, fresh: StorefrontLiveOffer): void => {
+const correct = (shown: ShownProduct, answer: StorefrontOfferAnswer): StorefrontLiveOffer => {
+  const fresh = freshStorefrontOffer(shown.offer, answer);
   const { prices, availability, variants } = storefrontCorrections(shown.offer, fresh);
   if (prices !== null) correctPrices(shown, prices);
   if (availability !== null) correctAvailability(shown, availability);
   variants.forEach(({ position, variant }) => { correctVariant(shown, position, variant); });
+  correctCartButton(shown.section, fresh.singlePiece);
   const live = find(shown.section, '[data-live-offer]');
   if (live !== null) live.dataset.liveOffer = JSON.stringify(fresh);
-  if (lacksControls(shown.section, fresh)) void showServedControls(shown.section, fresh);
+  return fresh;
+};
+
+const showServedControls = async (section: HTMLElement, offer: StorefrontLiveOffer, answer: StorefrontOfferAnswer): Promise<void> => {
+  const read = latestRead;
+  const navigation = latestNavigation;
+  const next = await servedAgain();
+  if (read !== latestRead || navigation !== latestNavigation || !section.isConnected) return;
+  if (next?.offer.productId !== offer.productId || find(next.section, 'form.purchase') === null) return;
+  if (find(section, 'form.purchase') !== null && lacksControls(next.section, offer)) return;
+  const focused = purchaseButtons(section).findIndex((button) => button === document.activeElement);
+  section.replaceWith(next.section);
+  correct(next, answer);
+  purchaseButtons(next.section)[focused]?.focus();
 };
 
 const readAgain = async (): Promise<number | null> => {
   latestRead += 1;
   const read = latestRead;
-  const shown = shownProduct();
+  const shown = productOf(document);
   if (shown === null) return enteredQuantity();
   const answer = await readOffer(shown.offer.productId, offerReadLimit());
   if (read !== latestRead || !shown.section.isConnected) return null;
   const quantity = enteredQuantity();
-  if (answer.kind !== 'unreadable') correct(shown, freshStorefrontOffer(shown.offer, answer));
+  if (answer.kind !== 'unreadable') {
+    const fresh = correct(shown, answer);
+    if (lacksControls(shown.section, fresh)) void showServedControls(shown.section, fresh, answer);
+  }
   return quantity;
 };
 
@@ -189,7 +210,7 @@ const handOff = async (form: HTMLFormElement, submitter: HTMLElement | null): Pr
   const quantityAfterRead = await reading;
   if (handoffRead === read) handoffRead = null;
   if (quantityAfterRead !== quantity) return;
-  const shown = shownProduct();
+  const shown = productOf(document);
   if (shown !== null && storefrontHandoffRefusal(shown.offer, quantity) !== null) return;
   confirmedForm = form;
   form.requestSubmit(submitter);
@@ -204,6 +225,7 @@ document.addEventListener('submit', (event) => {
   void handOff(form, event.submitter);
 });
 
+document.addEventListener('storefront-product-loading', () => { latestNavigation += 1; });
 document.addEventListener('storefront-product-shown', () => { void readAgain(); });
 addEventListener('pageshow', (event) => { if (event.persisted) void readAgain(); });
 void readAgain();

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { formatCartLinesParam, hostedCartAddress, parseCartLinesParam, resolveSellableOneTimePrice } from './checkout-cart.js';
+import { hostedCartAddress } from './checkout-cart.js';
 import { CHECKOUT_RETURN_PARAM } from './checkout-return.js';
 import { priceIntervalSchema, priceKindSchema } from './commerce.js';
 import { publicProductComplianceSchema, publicProductVariantSchema, shownResponsiblePerson, type ResponsiblePerson } from './product-compliance.js';
@@ -8,7 +8,7 @@ import { productVatRateSchema, type ProductVatRate } from './product-vat.js';
 import { productTypeSchema, type ProductImage } from './product.js';
 import { deliveryMethodSchema, publicShippingRateSchema } from './shipping.js';
 import type { StorefrontCataloguePrice } from './storefront-catalogue.js';
-import { cartTakesTerms, storefrontAvailability, storefrontPrices, type StorefrontLiveOffer, type StorefrontLiveVariant, type StorefrontStockState } from './storefront-live-offer.js';
+import { cartTakesOffer, storefrontAvailability, storefrontPrices, type StorefrontLiveOffer, type StorefrontLiveVariant, type StorefrontStockState } from './storefront-live-offer.js';
 import { storefrontProductPath } from './surface-path.js';
 
 const complianceSourceSchema = publicProductComplianceSchema.pick({
@@ -107,11 +107,6 @@ export const storefrontGallery = (product: { coverUrl: string | null; images: re
   return [...cover, ...images].filter((image, index, all) => all.findIndex((candidate) => candidate.url === image.url) === index);
 };
 
-export const cartHandoffTakes = (product: Pick<SourceProduct, 'id' | 'type' | 'currency' | 'prices' | 'personalization' | 'vatRate'>): boolean =>
-  cartTakesTerms(product)
-  && parseCartLinesParam(formatCartLinesParam([{ productId: product.id, quantity: 1 }])) !== null
-  && resolveSellableOneTimePrice(product.prices, undefined, product.currency).kind === 'selected';
-
 const delivery = (product: SourceProduct, rates: SourceRates, currency: string): StorefrontDelivery => {
   if (product.type !== 'physical') return { kind: 'online' };
   if (product.deliveryMethod === 'pickup') return { kind: 'pickup' };
@@ -142,7 +137,7 @@ export const storefrontProduct = (
   description: Pick<StorefrontProduct, 'descriptionHtml' | 'descriptionText'>,
 ): StorefrontProduct => {
   const [lead, ...otherPrices] = storefrontPrices(product);
-  const singlePiece = !cartHandoffTakes(product);
+  const singlePiece = !cartTakesOffer(product);
   const availability = storefrontAvailability(product, singlePiece);
   return {
     id: product.id,

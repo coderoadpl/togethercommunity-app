@@ -6,7 +6,7 @@ export const STOREFRONT_CART_STORAGE_KEY = 'storefront-cart';
 export const STOREFRONT_CART_HANDOFF_STORAGE_KEY = 'storefront-cart-handoff';
 const STOREFRONT_CART_HANDOFF_PARAM = 'handoff';
 const STORED_CART_VERSION = 1;
-const PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+export const PRODUCT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
 export interface StorefrontCartLine {
   productId: string;

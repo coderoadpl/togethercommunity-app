@@ -1,4 +1,5 @@
 import type { PriceInterval, PriceKind } from './commerce.js';
+import { PRODUCT_ID } from './storefront-cart-lines.js';
 
 export type StorefrontStockState = 'available' | 'low' | 'sold_out';
 
@@ -135,8 +136,16 @@ export const storefrontAvailability = (
   return { stock: product.stock.low ? 'low' : 'available', maxQuantity };
 };
 
-export const cartTakesTerms = ({ type, vatRate, personalization }: StorefrontCartTerms): boolean =>
+const cartTakesTerms = ({ type, vatRate, personalization }: StorefrontCartTerms): boolean =>
   type !== 'membership' && personalization === null && vatRate != null;
+
+const hasCartPrice = ({ prices, currency }: Pick<PricedProduct, 'prices' | 'currency'>): boolean => {
+  const oneTime = prices.filter(({ kind }) => kind === 'one_time');
+  return oneTime.length === 1 || oneTime.filter((price) => price.currency === currency).length === 1;
+};
+
+export const cartTakesOffer = (product: StorefrontCartTerms & Pick<StorefrontOfferedProduct, 'id' | 'prices' | 'currency'>): boolean =>
+  cartTakesTerms(product) && PRODUCT_ID.test(product.id) && hasCartPrice(product);
 
 export const storefrontOfferTerms = (product: Omit<StorefrontOfferedProduct, 'id' | 'priceCents' | 'variants'>): string => {
   const prices = product.prices.map(({ kind, interval, amountCents, currency }) => `${kind}.${interval ?? ''}.${String(amountCents)}.${currency}`);
@@ -167,9 +176,11 @@ export const freshStorefrontOffer = (shown: StorefrontLiveOffer, answer: Storefr
     };
   }
   const { product } = answer;
-  const availability = storefrontAvailability(product, shown.singlePiece);
+  const singlePiece = !cartTakesOffer(product);
+  const availability = storefrontAvailability(product, singlePiece);
   return {
     ...shown,
+    singlePiece,
     ...availability,
     prices: storefrontPrices(product),
     variants: shown.variants.map((variant) => ({ ...variant, soldOut: variantSoldOut(variant, product, availability.stock) })),

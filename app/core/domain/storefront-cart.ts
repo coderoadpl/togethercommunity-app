@@ -2,8 +2,8 @@ import type { z } from 'zod';
 
 import { cartCurrencies, hostedCartAddress, resolveSellableOneTimePrice } from './checkout-cart.js';
 import { storefrontCartReturnAddress, type StorefrontCartLine } from './storefront-cart-lines.js';
-import { storefrontOfferTerms } from './storefront-live-offer.js';
-import { cartHandoffTakes, storefrontProductSourceSchema } from './storefront-product.js';
+import { cartTakesOffer, storefrontOfferTerms } from './storefront-live-offer.js';
+import { storefrontProductSourceSchema } from './storefront-product.js';
 
 export const storefrontCartSourceSchema = storefrontProductSourceSchema.pick({
   id: true,
@@ -45,7 +45,7 @@ const cartItem = (line: StorefrontCartLine, product: SourceProduct | undefined):
   const offered = { ...line, offerTerms: storefrontOfferTerms(product) };
   const { slug, title, maxQuantity } = product;
   const price = resolveSellableOneTimePrice(product.prices, undefined, product.currency);
-  if (!cartHandoffTakes(product) || price.kind !== 'selected') return { ...offered, state: 'unavailable', slug, title };
+  if (!cartTakesOffer(product) || price.kind !== 'selected') return { ...offered, state: 'unavailable', slug, title };
   if (product.stock.soldOut || maxQuantity < 1) return { ...offered, state: 'sold_out', slug, title };
   const { amountCents, currency } = price.price;
   return { ...offered, state: quantity > maxQuantity ? 'above_maximum' : 'ready', slug, title, maxQuantity, unitPrice: { amountCents, currency } };

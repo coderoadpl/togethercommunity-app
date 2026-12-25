@@ -614,6 +614,18 @@ under the bundle's legacy id, and does not mention the change. The verification
 after the import then finds one record of that kind too few and fails, unless
 another row carries the legacy id.
 
+A row the import creates takes its legacy id as its row id. When a row of the
+same workspace already holds that id, or the same run has already planned it for
+that workspace, the new row takes the legacy id prefixed with the workspace
+slug. When that is taken as well, the import fails before it writes any row of
+that bundle; accounts it created for the users and earlier bundles of the same
+run stay. This holds for courses, modules, lessons, products, members, grants
+and progress, whose primary keys all consist of the workspace id and the row id.
+Ids that other workspaces hold, or get in the same run, are neither read nor
+counted, so several workspaces can hold rows with the same legacy id and the
+same row id. A row that is already stored keeps its id, also when that id
+carries the prefix.
+
 None of these transactions locks rows of a second table, so none can cross the
 course, module, lesson order of the other writers. Those that lock several
 courses at once do so ordered by id as well. A proposal approval or dry run

@@ -631,12 +631,13 @@ details form of the Studio course editor sends only the fields whose value
 differs from the one the form was loaded with or the value a successful save
 last sent for that field), attach and
 detach the course's module order and the module's course list, and a module
-edit the title, prefix and chapters it was sent. Lesson deletion runs one such
-transaction for each module that names the lesson, locks that module row and
-writes the locked chapters without the lesson. Attach and detach commit or
-roll back the list changes they need as a unit. A write that waited for a lock
-therefore keeps a change another writer committed meanwhile to a column it
-does not write. Two requests that both send a value for the same field end
+edit the title, prefix and chapters it was sent. Lesson deletion lists the
+modules after it deletes the lesson and runs one such transaction for each
+listed module that names it: it locks that module row and, when the locked
+chapters still name the lesson, writes them without it. Attach and detach
+commit or roll back the list changes they need as a unit. A write that waited
+for a lock therefore keeps a change another writer committed meanwhile to a
+column it does not write. Two requests that both send a value for the same field end
 with the later one, so a form opened before another person saved that field
 overwrites it when it sends that field. Archive and restore decide whether anything
 changes, and build the previous version, from the locked row, and a history
@@ -645,14 +646,19 @@ when it holds the lock. The content version bump runs after the commit.
 
 Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
-`FOR NO KEY UPDATE` and build the previous version from it. A details edit takes
-the fields it was not sent, and checks the VAT, delivery, sales channel and
-personalization rules, from that row; the workspace's default VAT exemption
-basis comes from the settings read before the lock. Lesson deletion removes the
-lesson from the access list stored in that row and locks no course. An access
-list save first locks the courses its list names, ordered by id, with
-`FOR UPDATE`, then the product, and replaces the whole list: of two saves of the
-list the later one stays.
+`FOR NO KEY UPDATE` and build any previous version they record from it. A
+details edit takes the fields it was not sent from that row, except that it
+clears the VAT exemption basis when the rate is not exempt, and checks the VAT,
+delivery, sales channel and personalization rules against that row; the
+workspace's default VAT exemption basis comes from the settings read before the
+lock. Lesson deletion removes the lesson from the access list stored in that row
+and locks no course; a product that stays busy keeps the lesson in its list. An
+access list save compares the submitted list with the one it read before the
+lock. When they differ, it locks the courses the submitted list names, ordered
+by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
+such saves that both commit, the list of the one that locked the product last
+stays. An equal list is not written, so a different list saved after that read
+stays.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

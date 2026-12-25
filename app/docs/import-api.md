@@ -349,7 +349,7 @@ Request-level failures use HTTP status codes:
 Record-level failures appear inside `results[]` (or `errors[]` for validate) and never change the HTTP status:
 
 - `validation` — the record does not match its schema, or a field exceeds its limit.
-- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, a course, module or lesson is reachable through a published product (also when the product was published while the batch was running), a module would attach to a course reachable through one, an e-mail belongs to a pre-existing identity, or a second grant/progress row exists for the same logical pair.
+- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, a course, module or lesson is reachable through a published product (also when the product was published while the batch was running), a module would attach to a course reachable through one, an e-mail belongs to a pre-existing identity, a second grant/progress row exists for the same logical pair, or another request imported the same course, module, lesson or product key, or deleted its target, while the batch was running (`changed concurrently`; send the record again).
 - `slug_reserved` — another product already uses the submitted slug.
 
 ## Drafts only

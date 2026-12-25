@@ -197,6 +197,7 @@ import type {
   TenantAuditEventListQuery,
   TenantAuditEventPage,
   ImportAuditEvent,
+  ImportContentKind,
   ImportAuditResourceType,
   FiscalArtifact,
   KsefEnvironment,
@@ -1311,11 +1312,35 @@ export interface ImportReachabilityState {
   modules: CourseModule[];
 }
 
+export interface ImportContentPlan {
+  kind: ImportContentKind;
+  action: ImportContentMutation['action'];
+  importKey: string;
+  resourceId: string;
+  accessCourseIds: string[];
+}
+
+export type ImportLockedTarget =
+  | { kind: 'course'; archivedAt: string | null }
+  | { kind: 'module' }
+  | { kind: 'lesson' }
+  | { kind: 'product'; product: Product };
+
+/**
+ * Read after the import holds its locks. `publishedProducts` and `modules` are
+ * read, and filled, only when the plan writes a course, module or lesson.
+ */
+export interface ImportLockedState extends ImportReachabilityState {
+  latestEvent: ImportAuditEvent | null;
+  target: ImportLockedTarget | null;
+}
+
 export interface ImportContentRepository {
+  /** Locks what `plan` names and writes only the mutation `decide` returns for the locked rows. */
   commit(
     tenantId: string,
-    mutation: ImportContentMutation,
-    refusalFor: (state: ImportReachabilityState) => AppError | null,
+    plan: ImportContentPlan,
+    decide: (state: ImportLockedState) => Result<ImportContentMutation, AppError>,
   ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 

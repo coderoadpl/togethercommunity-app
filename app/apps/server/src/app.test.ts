@@ -10,7 +10,7 @@ import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.j
 import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EmailOutboxEnqueueInput, EntityVersionRecord, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, ImportContentMutation, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -1788,7 +1788,7 @@ const importM2mApp = (options: {
   overrides?: Partial<AppDeps>;
 } = {}) => {
   const configured = { ...deps(), ...options.overrides };
-  const mutations: Parameters<AppDeps['importContent']['commit']>[1][] = [];
+  const mutations: ImportContentMutation[] = [];
   const userMutations: Parameters<AppDeps['importUsers']['commit']>[1][] = [];
   const redirectMutations: Parameters<AppDeps['redirects']['commit']>[1][] = [];
   configured.tenantApiKeys = {
@@ -1807,8 +1807,10 @@ const importM2mApp = (options: {
     revoke: async () => null,
   };
   configured.importContent = {
-    commit: async (_tenantId, mutation) => {
-      mutations.push(mutation);
+    commit: async (_tenantId, _plan, decide) => {
+      const decided = decide({ latestEvent: null, target: null, publishedProducts: [], modules: [] });
+      if (!decided.ok) return { refused: decided.error };
+      mutations.push(decided.value);
       return 'saved';
     },
   };

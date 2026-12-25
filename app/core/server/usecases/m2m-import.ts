@@ -32,6 +32,7 @@ import {
   type CourseLesson,
   type CourseModule,
   type EntityKind,
+  type ImportAuditEvent,
   type ImportBatchResponse,
   type ImportBatchResult,
   type ImportContentKind,
@@ -75,7 +76,10 @@ import type {
   IdGenerator,
   ImportAuditEventRepository,
   ImportContentMutation,
+  ImportContentPlan,
   ImportContentRepository,
+  ImportLockedState,
+  ImportLockedTarget,
   ImportReachabilityState,
   ProductRepository,
   TenantRepository,
@@ -138,7 +142,7 @@ type PreparedContent =
   | { kind: 'course'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: Course }
   | { kind: 'module'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: CourseModule }
   | { kind: 'lesson'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: CourseLesson; edition?: LessonEditionInput }
-  | { kind: 'product'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: Product };
+  | { kind: 'product'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: Product; resourceFrom: (stored: Product | null) => Result<Product, AppError> };
 
 type PublishedReachability = {
   courseIds: Set<string>;
@@ -564,6 +568,20 @@ const resolveAccessItems = async (
   return ok(accessItems);
 };
 
+const storedProductFields = (
+  record: ImportProductRecord,
+  stored: Product | null,
+): Result<{ salesChannel: Product['salesChannel']; images: ProductImage[] }, AppError> => {
+  const salesChannel = record.salesChannel ?? stored?.salesChannel ?? 'any';
+  if (!salesChannelAllowed(record.type, salesChannel)) return err(validation(SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE));
+  const images = productImagesSchema.safeParse(record.images ?? stored?.images ?? []);
+  if (!images.success) return err(validation('Invalid product images', images.error.flatten()));
+  if (!personalizationAllowed(record.type, record.personalization === undefined ? stored?.personalization : record.personalization)) {
+    return err(validation(PERSONALIZATION_MEMBERSHIP_MESSAGE));
+  }
+  return ok({ salesChannel, images: images.data });
+};
+
 const prepareProduct = async (
   tenantId: string,
   record: ImportProductRecord,
@@ -590,23 +608,10 @@ const prepareProduct = async (
   if (slugOwner !== undefined && slugOwner.id !== predicted.value.id) {
     return err(slugReserved(`A product with slug "${record.slug}" already exists`));
   }
-  const salesChannel = record.salesChannel
-    ?? tenantProducts.find((product) => product.id === predicted.value.id)?.salesChannel
-    ?? 'any';
-  if (!salesChannelAllowed(record.type, salesChannel)) return err(validation(SALES_LINKS_ONLY_MEMBERSHIP_MESSAGE));
-  const storedProduct = tenantProducts.find((product) => product.id === predicted.value.id);
-  const images = productImagesSchema.safeParse(record.images ?? storedProduct?.images ?? []);
-  if (!images.success) return err(validation('Invalid product images', images.error.flatten()));
-  const storedPersonalization = storedProduct?.personalization;
-  if (!personalizationAllowed(record.type, record.personalization === undefined ? storedPersonalization : record.personalization)) {
-    return err(validation(PERSONALIZATION_MEMBERSHIP_MESSAGE));
-  }
-  return ok({
-    kind: 'product',
-    importKey: record.importKey,
-    payloadHash,
-    action: predicted.value.action,
-    resource: {
+  const resourceFrom = (stored: Product | null): Result<Product, AppError> => {
+    const kept = storedProductFields(record, stored);
+    if (!kept.ok) return kept;
+    return ok({
       id: predicted.value.id,
       tenantId,
       type: record.type,
@@ -616,11 +621,11 @@ const prepareProduct = async (
       title: record.title,
       description: record.description,
       coverUrl: record.coverUrl,
-      images: images.data,
+      images: kept.value.images,
       priceCents: record.priceCents,
       currency: record.currency,
       visibility: 'listed',
-      salesChannel,
+      salesChannel: kept.value.salesChannel,
       deliveryMethod: 'pickup',
       compliance: record.compliance ?? null,
       ...(record.personalization === undefined ? {} : { personalization: record.personalization }),
@@ -632,7 +637,17 @@ const prepareProduct = async (
       checkoutConsentDefinitionIds: [],
       legacyId: record.legacyId ?? null,
       createdAt: record.createdAt ?? predicted.value.createdAt ?? now,
-    },
+    });
+  };
+  const resource = resourceFrom(tenantProducts.find((product) => product.id === predicted.value.id) ?? null);
+  if (!resource.ok) return resource;
+  return ok({
+    kind: 'product',
+    importKey: record.importKey,
+    payloadHash,
+    action: predicted.value.action,
+    resource: resource.value,
+    resourceFrom,
   });
 };
 
@@ -703,7 +718,7 @@ const mutationFor = (
   apiKey: TenantApiKey,
   version: EntityVersionRecord | undefined,
   deps: Pick<M2mImportContentDeps, 'ids'>,
-  now: string,
+  at: string,
 ): ImportContentMutation => {
   const event = {
     id: deps.ids.nextId(),
@@ -714,13 +729,70 @@ const mutationFor = (
     resourceId: prepared.resource.id,
     action: prepared.action,
     payloadHash: prepared.payloadHash,
-    at: now,
+    at,
   };
   const versioned = version === undefined ? {} : { version };
   if (prepared.kind === 'course') return { ...versioned, kind: prepared.kind, action: prepared.action, resource: prepared.resource, event };
   if (prepared.kind === 'module') return { ...versioned, kind: prepared.kind, action: prepared.action, resource: prepared.resource, event };
   if (prepared.kind === 'lesson') return { ...versioned, ...(prepared.edition === undefined ? {} : { edition: prepared.edition }), kind: prepared.kind, action: prepared.action, resource: prepared.resource, event };
   return { ...versioned, kind: prepared.kind, action: prepared.action, resource: prepared.resource, event };
+};
+
+const planOf = (prepared: PreparedContent): ImportContentPlan => ({
+  kind: prepared.kind,
+  action: prepared.action,
+  importKey: prepared.importKey,
+  resourceId: prepared.resource.id,
+  accessCourseIds: prepared.kind === 'product' ? prepared.resource.accessItems.map((item) => item.courseId) : [],
+});
+
+const changedConcurrently = (kind: ImportContentKind, importKey: string): AppError =>
+  appError('conflict', `Imported ${kind} "${importKey}" changed concurrently`);
+
+const actionOnLockedRows = (
+  prepared: PreparedContent,
+  { latestEvent, target }: ImportLockedState,
+): PredictedAction['action'] | null => {
+  if (latestEvent === null) return target === null ? 'created' : null;
+  if (target === null || latestEvent.resourceId !== prepared.resource.id) return null;
+  return latestEvent.payloadHash === prepared.payloadHash ? 'unchanged' : 'updated';
+};
+
+const completedFromLockedTarget = (
+  prepared: PreparedContent,
+  target: ImportLockedTarget | null,
+): Result<PreparedContent, AppError> => {
+  if (prepared.kind === 'course' && target?.kind === 'course') {
+    return ok({ ...prepared, resource: { ...prepared.resource, archivedAt: target.archivedAt } });
+  }
+  if (prepared.kind !== 'product' || target?.kind !== 'product') return ok(prepared);
+  const resource = prepared.resourceFrom(target.product);
+  return resource.ok ? ok({ ...prepared, resource: resource.value }) : resource;
+};
+
+/** The latest event of a key decides what the next import compares with, so events of a key follow the order of their commits. */
+const eventInstant = (now: string, latestEvent: ImportAuditEvent | null): string =>
+  latestEvent === null || Date.parse(latestEvent.at) < Date.parse(now)
+    ? now
+    : new Date(Date.parse(latestEvent.at) + 1).toISOString();
+
+const decideOnLockedRows = (
+  prepared: PreparedContent,
+  state: ImportLockedState,
+  apiKey: TenantApiKey,
+  deps: Pick<M2mImportContentDeps, 'ids'>,
+  now: string,
+): Result<ImportContentMutation, AppError> => {
+  if (actionOnLockedRows(prepared, state) !== prepared.action) {
+    return err(changedConcurrently(prepared.kind, prepared.importKey));
+  }
+  const refusal = reachabilityRefusal(prepared, reachabilityOf(state));
+  if (refusal !== null) return err(refusal);
+  const completed = completedFromLockedTarget(prepared, state.target);
+  if (!completed.ok) return completed;
+  const version = versionFor(completed.value, apiKey, deps, now);
+  if (!version.ok) return version;
+  return ok(mutationFor(completed.value, apiKey, version.value, deps, eventInstant(now, state.latestEvent)));
 };
 
 export const importM2mContent = async (
@@ -789,15 +861,10 @@ export const importM2mContent = async (
       results.push({ importKey: normalized.record.importKey, action: 'error', error: prepared.error });
       continue;
     }
-    const version = versionFor(prepared.value, apiKey, deps, now);
-    if (!version.ok) {
-      results.push({ importKey: normalized.record.importKey, action: 'error', error: version.error });
-      continue;
-    }
     const committed = await deps.importContent.commit(
       tenantId.value,
-      mutationFor(prepared.value, apiKey, version.value, deps, now),
-      (state) => reachabilityRefusal(prepared.value, reachabilityOf(state)),
+      planOf(prepared.value),
+      (state) => decideOnLockedRows(prepared.value, state, apiKey, deps, now),
     );
     if (typeof committed === 'object') {
       results.push({ importKey: normalized.record.importKey, action: 'error', error: committed.refused });
@@ -809,7 +876,7 @@ export const importM2mContent = async (
         action: 'error',
         error: committed === 'slug_taken'
           ? slugReserved(`A product with slug "${prepared.value.kind === 'product' ? prepared.value.resource.slug : ''}" already exists`)
-          : appError('conflict', `Imported ${kind} "${normalized.record.importKey}" changed concurrently`),
+          : changedConcurrently(kind, normalized.record.importKey),
       });
       continue;
     }

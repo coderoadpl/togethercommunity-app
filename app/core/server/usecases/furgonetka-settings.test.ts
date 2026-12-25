@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { err, ok, orderListItemSchema, type Identity, type TenantSecret } from '#core/domain/index.js';
+import { err, ok, orderListItemSchema, shipmentTrackingEventSchema, type Identity, type OrderListItem, type TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaConnection, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
 import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, finishFurgonetkaOAuth, getFurgonetkaSettings, listFurgonetkaServices, startFurgonetkaOAuth, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
 
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
+import type { ShipmentTrackingEventInput } from '../shipment-tracking-ports.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
 import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, getFurgonetkaSendingCode, getFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
@@ -76,7 +77,7 @@ const harness = () => {
   const configure = (slot: FurgonetkaSlot = sandbox) => configureFurgonetka(ctx, { slot, app }, deps).then(value);
   const start = async (replace = false, slot: FurgonetkaSlot = sandbox) => new URL(value(await startFurgonetkaOAuth(ctx, browser, slot, replace, deps)).url).searchParams.get('state') ?? '';
   const finish = (state: string, current = browser, caller = ctx) => finishFurgonetkaOAuth(caller, current, { state, code }, deps);
-  const connect = async () => { await configure(); return value(await finish(await start())); };
+  const connect = async (slot: FurgonetkaSlot = sandbox) => { await configure(slot); return value(await finish(await start(false, slot))); };
   return { deps, provider, configure, start, finish, connect, advance: (ms: number) => { time += ms; },
     row: (slot: FurgonetkaSlot = sandbox) => read('tenant-one', slot), loseResponse: () => { loseCommit = true; } };
 };
@@ -230,10 +231,10 @@ const quoteOrder = orderListItemSchema.parse({
   },
 });
 
-const setupQuote = async () => {
+const setupQuote = async (slot: FurgonetkaSlot = sandbox) => {
   const h = harness();
-  await h.connect();
-  value(await configureFurgonetka(ctx, { slot: sandbox, defaults: {
+  await h.connect(slot);
+  value(await configureFurgonetka(ctx, { slot, defaults: {
     sender: { name: 'Example Sender', email: 'sender@example.test', phone: '+48500000001', street: 'Example Way 1', city: 'Example City', postcode: '00-002' },
     sendingPoints: { dpd: 'TEST01' }, parcel: { lengthCm: 10, widthCm: 10, heightCm: 10, weightKg: 1 }, labelMode: 'printed',
   } }, h.deps));
@@ -306,11 +307,12 @@ describe('Furgonetka quote confirmation', () => {
   });
 });
 
-const setupPurchase = async () => {
-  const { deps, h } = await setupQuote();
+const setupPurchase = async (orderChange: Partial<OrderListItem> = {}) => {
+  const slot = orderChange.mode === 'live' ? 'production' : sandbox;
+  const { deps, h } = await setupQuote(slot);
   let shipment: FurgonetkaShipmentRecord | null = null;
-  let currentOrder = quoteOrder;
-  const initial: FurgonetkaShipmentRecord = { orderId: quoteOrder.id, slot: sandbox, companyId: 42, packageId: null, stage: null, charge: null,
+  let currentOrder: OrderListItem = { ...quoteOrder, ...orderChange };
+  const initial: FurgonetkaShipmentRecord = { orderId: quoteOrder.id, slot, companyId: 42, packageId: null, stage: null, charge: null,
     token: null, stageAttemptedAt: null, boughtAt: null, trackingNumber: null, tracking: null, consent: null };
   const changeShipment = (claim: FurgonetkaClaim, patch: Partial<FurgonetkaShipmentRecord>) => {
     if (shipment?.token !== claim.token) return false;
@@ -367,6 +369,7 @@ const setupPurchase = async () => {
   const quote = (extra: Record<string, unknown> = {}) => quoteFurgonetkaShipment(ctx, { ...input, ...extra }, purchase);
   const confirmation = value(await quote()).handle;
   return { deps, purchase, provider, shipments, remote, fulfilment, dispatchEmail, input, confirmation, quote,
+    refund: () => { currentOrder = { ...currentOrder, status: 'refunded' }; },
     buy: (confirm = confirmation) => buyFurgonetkaShipment(ctx, { ...input, confirmation: confirm }, purchase), row: () => shipment };
 };
 
@@ -442,6 +445,59 @@ it('refreshes after purchase, ignores out-of-order REST events and retries dispa
   }));
   expect(h.dispatchEmail).not.toHaveBeenCalled();
   expect(h.provider.order).toHaveBeenCalledTimes(1);
+});
+
+const withTrackingHistory = (h: Awaited<ReturnType<typeof setupPurchase>>): FurgonetkaPurchaseDeps => {
+  const readings: ShipmentTrackingEventInput[] = [];
+  return { ...h.purchase, tracking: {
+    record: async (event) => { readings.push(event); return true; },
+    list: async () => readings.map((reading) => shipmentTrackingEventSchema.parse({ ...reading, id: reading.providerEventId, shipped: false, emailQueued: false })),
+  } };
+};
+
+describe('Furgonetka carrier dispatch', () => {
+  const setupDelivered = async (orderChange: Partial<OrderListItem> = {}) => {
+    const h = await setupPurchase(orderChange);
+    const purchase = withTrackingHistory(h);
+    h.provider.orderResult.mockImplementation(async () => {
+      h.remote.state = 'ordered';
+      h.remote.trackingNumber = 'TRACK001';
+      return ok('bought');
+    });
+    expect(value(await buyFurgonetkaShipment(ctx, { ...h.input, confirmation: h.confirmation }, purchase)).state).toBe('bought');
+    h.provider.tracking.mockResolvedValue(ok({ trackingState: 'delivered', trackingObservedAt: h.purchase.clock.nowIso() }));
+    return { ...h, purchase };
+  };
+  const mode = 'live' as const;
+
+  it('ships without an e-mail when the first reading is delivered', async () => {
+    const h = await setupDelivered({ mode });
+    expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).trackingState).toBe('delivered');
+    expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({
+      email: null, trackingEventId: expect.any(String), shipment: expect.objectContaining({ shippedBy: 'shipment-tracking' }),
+    }));
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the e-mail of the staff Mark shipped action when the first reading is delivered', async () => {
+    const h = await setupDelivered({ mode });
+    expect(value(await refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase)).trackingState).toBe('delivered');
+    expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({
+      email: expect.objectContaining({ to: 'buyer@example.test' }),
+    }));
+    expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a refunded order to staff', async () => {
+    const h = await setupDelivered({ mode });
+    h.refund();
+    expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).trackingState).toBe('delivered');
+    expect(h.fulfilment.ship).not.toHaveBeenCalled();
+    expect(value(await refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase)).state).toBe('bought');
+    expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({
+      email: expect.objectContaining({ to: 'buyer@example.test' }), shipment: expect.objectContaining({ shippedBy: identity.userId }),
+    }));
+  });
 });
 
 it('rotates the owner-only webhook URL and uses notification content only to schedule a scoped REST read', async () => {

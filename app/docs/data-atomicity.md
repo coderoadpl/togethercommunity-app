@@ -127,7 +127,8 @@ at all.
   `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
   provider, environment, shipment id and status must match, and the label must
   still carry the requested tracking number. A notification alone cannot
-  authorize dispatch. The `shipped` status, shipment projection, append-only
+  authorize dispatch, and a refunded order is refused for automatic dispatch
+  only. The `shipped` status, shipment projection, append-only
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
   a failed enqueue rolls back the whole transition.
@@ -502,8 +503,8 @@ projection and prevents duplicate collection. Reading or scanning a verification
 Marking an order as shipped follows the same pattern. The repository locks the
 tenant-scoped order row with `FOR UPDATE`, re-checks the payment status and the
 `to_pack` fulfilment status, then sets `fulfilment_status = 'shipped'` and
-`orders.shipment`, appends an `order_fulfilment_events` row and inserts the
-`order-shipped` outbox row with its queued e-mail event. If the outbox insert
+`orders.shipment`, appends an `order_fulfilment_events` row and, when an e-mail
+is due, inserts the `order-shipped` outbox row with its queued e-mail event. If the outbox insert
 fails, the transaction rolls back and the order stays `to_pack`. A unique index
 on the tenant, order and event type backs the row lock. The e-mail is
 dispatched only after commit, so a refused shipment never sends a message.

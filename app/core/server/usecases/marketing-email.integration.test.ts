@@ -33,6 +33,7 @@ import {
   InMemoryCampaignRepository,
   InMemoryCampaignSendRepository,
   InMemoryConsentConfirmationTokenRepository,
+  changeConsentDefinition,
   InMemoryConsentDefinitionRepository,
   InMemoryEmailLayoutRepository,
   InMemoryEmailEventRepository,
@@ -661,7 +662,7 @@ describe('marketing e-mail use-case integration', () => {
 
   it('uses the consent footer label when present and falls back to consent wording otherwise', async () => {
     const labelled = await setup();
-    await labelled.definitions.update('tenant-1', { ...definition, footerLabel: 'Newsletter updates' });
+    await changeConsentDefinition(labelled.definitions, 'tenant-1', definition.id, { footerLabel: 'Newsletter updates' });
     const labelledResult = await enqueueAndDispatchMessages(ctx, [{
       to: 'member@example.test', memberId: 'member-1', campaignId: 'campaign-1', source: 'api',
       consentDefinitionId: definition.id, subject: 'Hello', bodyHtml: '<p>Hello</p>', data: {},
@@ -1369,11 +1370,8 @@ describe('marketing e-mail use-case integration', () => {
 
   it('records only selected checkout consents with the current wording snapshot and DOI mail', async () => {
     const deps = await setup([]);
-    await deps.definitions.appendVersion('tenant-1', {
-      ...version,
-      id: 'version-2',
-      version: 2,
-      label: 'Current checkout wording',
+    await deps.definitions.update('tenant-1', definition.id, { ...definition, footerLabel: null }, {
+      ...version, id: 'version-2', label: 'Current checkout wording',
     });
 
     const refused = await recordCheckoutMarketingConsents(anonymousCtx, {

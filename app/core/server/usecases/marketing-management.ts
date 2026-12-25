@@ -18,7 +18,6 @@ import {
   sesTenantResourcesOwned,
   notFound,
   ok,
-  requiresConsentVersionBump,
   tenantSesBroadcastsReady,
   TRANSACTIONAL_SES_CONFIGURATION_FAILURE,
   validation,
@@ -27,7 +26,6 @@ import {
   type Campaign,
   type ConsentDefinition,
   type ConsentDocumentRef,
-  type ConsentDocumentVersionRef,
   type EmailLayout,
   type EmailTransportBundle,
   type Result,
@@ -62,19 +60,6 @@ import type { SesWebhookBaseUrlResolver } from './ses-webhook-url.js';
 const staffTenantIdFrom = (ctx: Ctx, capability: Capability): Result<string, AppError> =>
   authorizeRequiredTenant(ctx, capability);
 
-const documentVersionRef = async (
-  tenantId: string,
-  documentRef: ConsentDocumentRef,
-  documents: TenantDocumentRepository,
-): Promise<Result<ConsentDocumentVersionRef, AppError>> => {
-  if (documentRef.mode === 'url') return ok(documentRef);
-  const versions = await documents.listVersions(tenantId, documentRef.documentId);
-  const published = versions.filter((version) => version.publishedAt !== null).at(-1);
-  return published === undefined
-    ? err(validation('Hosted consent document must be published'))
-    : ok({ mode: 'hosted', documentVersionId: published.id });
-};
-
 export const getMarketingConsentDefinition = async (
   ctx: Ctx,
   input: { definitionId: string },
@@ -91,40 +76,18 @@ export const getMarketingConsentDefinition = async (
 export const updateMarketingConsentDefinition = async (
   ctx: Ctx,
   input: { definitionId: string; label: string; doubleOptIn: boolean; footerLabel?: string | null | undefined; documentRef: ConsentDocumentRef; status: ConsentDefinition['status'] },
-  deps: { definitions: ConsentDefinitionRepository; documents: TenantDocumentRepository; ids: IdGenerator; clock: Clock },
+  deps: { definitions: ConsentDefinitionRepository; ids: IdGenerator; clock: Clock },
 ): Promise<Result<{ definition: ConsentDefinition; versions: Awaited<ReturnType<ConsentDefinitionRepository['listVersions']>> }, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:consent-definition:write');
   if (!tenantId.ok) return tenantId;
-  const definition = await deps.definitions.findById(tenantId.value, input.definitionId);
-  if (definition === null) return err(notFound('Consent definition was not found'));
-  const versionRef = await documentVersionRef(tenantId.value, input.documentRef, deps.documents);
-  if (!versionRef.ok) return versionRef;
-  const versions = await deps.definitions.listVersions(tenantId.value, definition.id);
-  const latest = versions.at(-1);
-  if (latest === undefined) return err(validation('Consent definition has no wording version'));
   const now = deps.clock.nowIso();
-  const updated = await deps.definitions.update(tenantId.value, {
-    ...definition,
+  return deps.definitions.update(tenantId.value, input.definitionId, {
     doubleOptIn: input.doubleOptIn,
     footerLabel: input.footerLabel ?? null,
     documentRef: input.documentRef,
     status: input.status,
     updatedAt: now,
-  });
-  if (updated === null) return err(notFound('Consent definition was not found'));
-  if (requiresConsentVersionBump(latest, { label: input.label, documentVersionRef: versionRef.value })) {
-    await deps.definitions.appendVersion(tenantId.value, {
-      id: deps.ids.nextId(),
-      tenantId: tenantId.value,
-      definitionId: definition.id,
-      version: latest.version + 1,
-      label: input.label,
-      documentVersionRef: versionRef.value,
-      createdAt: now,
-      createdBy: ctx.identity.userId,
-    });
-  }
-  return ok({ definition: updated, versions: await deps.definitions.listVersions(tenantId.value, definition.id) });
+  }, { id: deps.ids.nextId(), label: input.label, createdAt: now, createdBy: ctx.identity.userId });
 };
 
 export const listTenantDocuments = async (

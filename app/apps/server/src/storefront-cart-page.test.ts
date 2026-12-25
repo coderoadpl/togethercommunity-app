@@ -11,7 +11,7 @@ import { renderStorefrontPage } from './storefront-pages.js';
 const shopName = 'Acme';
 const posterId = '00000000-0000-4000-8000-0000000000a1';
 const address = `https://pay.example.net/checkout/cart/pay?lines=${posterId}.2&return=https%3A%2F%2Fshop.example.net%2Fcart`;
-const poster = { productId: posterId, quantity: 2, slug: 'poster', title: 'Poster' };
+const poster = { productId: posterId, quantity: 2, offerTerms: '5~one_time..4900.EUR', slug: 'poster', title: 'Poster' };
 const ready: StorefrontCartItem = { ...poster, state: 'ready', unitPrice: { amountCents: 4900, currency: 'EUR' }, maxQuantity: 5 };
 const open: StorefrontCart['handoff'] = { kind: 'open', id: 'handoff-one', address, total: { amountCents: 9800, currency: 'EUR' } };
 const cartHtml = (cart: StorefrontCart, language: Language = 'en'): string => renderStorefrontPage({
@@ -38,6 +38,7 @@ describe('storefront cart page', () => {
     expect(html).toContain('data-cart-checkout data-cart-handoff="handoff-one"');
     expect(html).toContain('data-storefront-cart data-shop-origin="https://shop.example.net"');
     expect(html).toContain('<a href="/shop">Continue shopping</a>');
+    expect(html).toContain(`data-cart-product="${posterId}" data-cart-offer="${poster.offerTerms}"`);
   });
 
   it.each([['en', storefrontCopyEn], ['pl', storefrontCopyPl]] as const)('describes itself in %s at its address on the Storefront origin', (language, copy) => {
@@ -59,7 +60,7 @@ describe('storefront cart page', () => {
   });
 
   it.each<[string, StorefrontCartItem, string]>([
-    ['gone', { productId: posterId, quantity: 2, state: 'missing' }, storefrontCopyEn.cartProductMissing],
+    ['gone', { productId: posterId, quantity: 2, offerTerms: '', state: 'missing' }, storefrontCopyEn.cartProductMissing],
     ['not for the cart', { ...poster, state: 'unavailable' }, storefrontCopyEn.cartProductUnavailable],
     ['sold out', { ...poster, state: 'sold_out' }, storefrontCopyEn.stockSoldOut],
     ['above the maximum', { ...ready, state: 'above_maximum', maxQuantity: 1 }, 'You can buy at most 1 now. Lower the quantity.'],
@@ -73,7 +74,7 @@ describe('storefront cart page', () => {
   });
 
   it('names the "Remove" button of every line differently, also without a product title', () => {
-    const missing = (suffix: string): StorefrontCartItem => ({ productId: `00000000-0000-4000-8000-0000000000${suffix}`, quantity: 1, state: 'missing' });
+    const missing = (suffix: string): StorefrontCartItem => ({ productId: `00000000-0000-4000-8000-0000000000${suffix}`, quantity: 1, offerTerms: '', state: 'missing' });
     const html = cartHtml({ items: [ready, missing('b1'), missing('b2')], handoff: { kind: 'blocked', reason: 'lines' } });
     const names = [...html.matchAll(/<button type="button" aria-label="([^"]*)" data-cart-remove=/gu)].map(([, name]) => name);
 
@@ -100,6 +101,8 @@ describe('storefront cart page', () => {
     for (const text of [copy.cartTitle, copy.cartRemove, copy.quantity, copy.cartCheckout, copy.cartDeliveryNote, copy.continueShopping]) expect(html).toContain(text);
     expect(html).toContain(`data-paid="${copy.cartPaid}"`);
     expect(html).toContain(`data-paid_without_handoff="${copy.cartPaidWithoutHandoff}"`);
+    expect(html).toContain(`data-sold_out="${copy.cartStockRefusal}"`);
+    expect(html).toContain(`data-sold_out_untitled="${copy.cartStockRefusalUntitled}"`);
     expect(html).toContain(`data-line_limit="${copy.cartLineLimit.replace('{max}', '20')}"`);
     expect(html).toContain(`data-unit_limit="${copy.cartUnitLimit.replace('{max}', '200')}"`);
   });

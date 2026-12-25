@@ -132,7 +132,10 @@ class.
   detected minimum: it adds the nullable `related_member_id` column to
   `tenant_audit_events` and the nullable `transferred_from_member_id` column to
   `product_grants`, both without a default. The previous release does not read
-  them and its writes leave them empty.
+  them and its writes leave them empty. The release that adds them also stores
+  two new audit event kinds, `member.email_changed` and
+  `member.access_transferred`. The previous release refuses them, so after a
+  rollback every page of the workspace audit list that contains one fails.
 - `0212_tenant_storefront_mode.sql` is declared `window`, the detected minimum:
   it replaces and validates two checks on `tenants` and updates every workspace
   with a listed checkout return origin. The

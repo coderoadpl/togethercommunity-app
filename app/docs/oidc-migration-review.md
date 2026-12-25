@@ -4,9 +4,9 @@
 
 The reviewed SQL is `0210_oidc_provider.sql`, SHA-256
 `c4bb188292dd85a324068a9736881258ceb70790a23442959bf884ff31cdc4f7`.
-A renumber in the merge queue may change the filename and journal position,
-never the SQL bytes. The review resolves the migration's scheduling uncertainty
-with the conditions below, not with unconditional execution clearance.
+The file has landed on `staging-next` under this name. The review resolves the
+migration's scheduling uncertainty with the conditions below, not with unconditional
+execution clearance.
 
 Keep `unknown-needs-review`, without `historical`, in the release-class registry
 and snapshot. The detector cannot classify the standalone added checks; dropping

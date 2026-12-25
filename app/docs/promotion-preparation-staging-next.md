@@ -87,13 +87,14 @@ decision, and has the effects described under
 What the split costs:
 
 - **Each cut deploys the application code of that commit**, without fixes merged
-  later. The reviews compare the release at `5d6d32b9c` with the new release. They
-  do not compare one cut with the next, so rollback from a cut to the one before it
-  is not determined.
+  later. The reviews compare the release at `5d6d32b9c` with the new release. For one
+  cut next to another, see
+  [Neighbouring cuts](#neighbouring-cuts-rollout-overlap-and-rollback).
 - **Between cuts 1 and 3 a workspace can lack its `main` domain.** The code of cuts 1
   and 2 does not assign `main` when a workspace verifies its first custom domain.
-  Such a workspace answers with its platform address until `0209` in cut 3 repairs
-  it. Keep these cuts close together, and avoid domain changes between them.
+  Such a workspace answers with its platform address. `0209` in cut 3 repairs only
+  the domains verified before it runs; see [domains without `main`](#domains-without-main).
+  Keep these cuts close together, and avoid domain changes between them.
 - **`staging-next` has no `ci` push runs**: `ci.yml` starts on a push only for
   `main` and `staging`. The first full run for a cut is the one on its own
   promotion pull request.
@@ -266,9 +267,11 @@ each workspace.
 
 **Members with passkeys, from cut 7.** A passkey on a custom domain stops working if it
 is older than the domain's current record; see [security](security.md). Its holder
-signs in another way and registers a new one. The database cannot show in advance who
-is affected, because `rp_id` is empty for earlier passkeys. Prepare the support answer
-before this cut.
+signs in another way and registers a new one. From cut 3 the code stores `rp_id` for
+every new passkey and fills it at the first successful sign-in with an older one (read
+from the code, not run). It stays empty for a passkey registered by an older release
+and not used to sign in since, so the database cannot show in advance everyone who is
+affected. Prepare the support answer before this cut.
 
 ## Order of operator steps
 
@@ -296,8 +299,9 @@ For each cut:
    number of files in the cut. On a refusal or failure, stop, check the journal and
    remove the cause; the runner does not retry.
 6. Repeat the journal and objects queries. After cut 1, run `workspaces_without_main`
-   from the [`0206` review](surface-assignments-migration-review.md#compatibility-and-rollback).
-   After cut 5, run `builtin_with_origins` from the
+   from the [`0206` review](surface-assignments-migration-review.md#compatibility-and-rollback),
+   and again after cut 3, once every process of cut 2 has stopped. After cut 5, run
+   `builtin_with_origins` from the
    [release preparation](release-preparation-0212-0216.md#0212-storefront-mode).
 7. Remove `MIGRATION_EXPECT_PENDING`. With the old value the next build refuses,
    because nothing is pending any more.
@@ -305,6 +309,77 @@ For each cut:
    the `ci` and `staging-smoke` push runs are green.
 9. To keep the split in production, follow the [production promotion](promotion.md)
    now, with the same pre-checks on the production database, before the next cut.
+
+## Neighbouring cuts: rollout overlap and rollback
+
+No migration was found to break a statement of the cut before it. Problems start when
+the newer code has stored certain rows and the older code runs again.
+
+**When old and new code meet.** The base manifest replaces the app with
+`RollingUpdate`, so old and new pods run together. The staging overlay uses
+`Recreate`: there, old code meets the new schema only between the migration Job and
+the rollout, and after a rollback. New code never meets an old schema if step 5 of the
+[operator steps](#order-of-operator-steps) is followed.
+
+"Run" means that the code of the older cut ran on PostgreSQL 16 with the schema of the
+newer cut and a synthetic row of the kind described. "Read" means that only the code at
+the two commits was read. A rollback is one step back, to the cut before.
+
+| Cuts | Older code on the newer schema | Before a rollback | Evidence |
+| --- | --- | --- | --- |
+| `staging` → 1 | Works. A domain it verifies after the backfill gets no `main`. | Nothing. Before going forward again, see [domains without `main`](#domains-without-main). | Read |
+| 1 → 2 | Works until a workspace stores a Stripe publishable key. Then listing that workspace's secrets fails, and with it the secret list, the setup and operator readiness checks and the deep health check. Reading one key by name still works. | `publishable_keys` must be 0. Cut 2 refuses to save such a key while `STRIPE_ELEMENTS_ENABLED` is `false`. Otherwise delete both secrets with the code of cut 2. | Run: the list with each of the two keys, and again after deletion. Read: the callers and the flag |
+| 2 → 3 | Works. A domain it verifies gets no `main`, also after `0209`. | Nothing. Before going forward again, see [domains without `main`](#domains-without-main). | Run |
+| 3 → 4 | Works until a sign-in client is active. One active client makes the client list of its workspace fail; rotating or retiring that client fails too. A pending client with a stored host proof causes no failure. | `active_clients` must be 0. Otherwise do not roll back; follow the [`0210` review](oidc-migration-review.md#compatibility-and-rollback). With the provider disabled no client can be activated. | Run: list, rotate and retire. Read: the flag |
+| 4 → 5 | Works until staff change a member's e-mail address or transfer access. Then every page of that workspace's audit list that contains such an event fails. Later events move it to an older page, but it stays. | Record `new_audit_events`. No setting prevents these events, and the audit history must not be deleted for a rollback. | Run: each of the two event kinds. Read: which actions store them |
+| 5 → 6 | Works. It never purges test-purchase tokens. | Count the [tokens past retention](release-preparation-0212-0216.md#0213-checkout-test-tokens). | Read |
+| 6 → 7 | Works until a VAT decision is stored for an order of a demo workspace. Then the demo reseed and the platform data reset fail on a foreign key. Other workspaces are not reseeded. | If a reseed is needed after the rollback, `demo_decisions` must be 0; the reseed of cut 7 deletes them. For the other effects see [`0214`](release-preparation-0212-0216.md#0214-cross-border-vat). | Run: the reseed with and without a decision. Read: the data reset and the reseed of cut 7 |
+| 7 → 8 | Works with stale data. Moving Studio to another domain keeps the reachability result of the old one; see [`0215`](migration-release-classes.md#declared-classes-and-reasons). | Avoid moving Studio. If it was moved, clear the role and set it again with cut 8. | Run: the move. Read: the repair |
+| 8 → 9 | Works. It does not process a pending free-checkout fulfilment. | Stop free checkouts and let cut 9 finish; [`pending` must be 0](release-preparation-0212-0216.md#0216-free-checkout-fulfilments). | Read |
+| 9 → 10 | Works on the schema. It saves a campaign as the whole record it read, and deletes it by id only, so it can overwrite or remove a newer change; see [`0217`](migration-release-classes.md#declared-classes-and-reasons). | Pause campaigns, then stop all servers and workers of the other cut before starting this one. Do the same for the rollout. | Run: a stale save and a deletion |
+
+A rollback over several cuts meets the conditions of every pair it crosses. That case
+was not run.
+
+The counts named above, with no personal data. Each query needs the table of its cut;
+all four ran on the schema of cut 7:
+
+```sql
+SELECT count(*) AS publishable_keys FROM tenant_secrets
+WHERE key IN ('stripe.publishableKey', 'stripe.testPublishableKey');
+
+SELECT count(*) AS active_clients FROM sign_in_clients WHERE state = 'active';
+
+SELECT kind, count(*) AS new_audit_events FROM tenant_audit_events
+WHERE kind IN ('member.email_changed', 'member.access_transferred') GROUP BY kind;
+
+SELECT count(*) AS demo_decisions FROM order_vat_decisions
+WHERE tenant_id IN ('tenant-studio', 'tenant-acme', 'tenant-akademia');
+```
+
+**Existing tests.** A separate study ran selected tests of each older cut against the
+schema of the newer one, 714 files in total. Its result files were read here; the run
+was not repeated. Seven tests failed, and none shows a further incompatibility:
+
+- three in 3 → 4 expect the old checks to refuse rows that `0210` allows;
+- two in 4 → 5 and the same two in 6 → 7 use the base database, which that run had not
+  migrated. Run again at cuts 4 and 6 on a migrated database, they pass;
+- two in 6 → 7 test a CI action and use no database. Their cause was not established.
+
+### Domains without `main`
+
+The code of `staging` and of cuts 1 and 2 does not assign `main` when a workspace
+verifies its first custom domain. From cut 1 on, such a workspace answers with its
+platform address. `0209` repairs only domains verified before it runs, and it runs
+once. Cut 3 assigns `main` to a first verified domain itself, but it does not repair a
+workspace that an older process left without one, even when a second domain is verified
+later (run).
+
+So count `workspaces_without_main` from the
+[`0206` review](surface-assignments-migration-review.md#compatibility-and-rollback)
+again after cut 3, once every process of cut 2 has stopped, and repair the workspaces
+with `tenant surfaces set main <domain>`. Do the same after returning from a rollback
+to an older cut.
 
 ## Open decisions
 
@@ -316,7 +391,7 @@ None of these is recorded as made in the repository, except where the text says 
 | Whether production follows every cut | Installation owner |
 | Date, length and traffic drain of each window; timeouts; pause limit | Operator |
 | The proposed classes for `0206`, `0207` and `0209`. Declaring them needs a tested detector rule first | Repository owner, through a reviewed change |
-| `0210` on staging: execution of the reviewed SQL was approved on 2026-12-17, under the conditions in its [review](oidc-migration-review.md#scheduling-conditions) | Decided |
+| `0210` on staging: execution of the reviewed SQL was approved on 2026-12-17, under the conditions in its [review](oidc-migration-review.md#scheduling-conditions). The [approval](https://github.com/coderoadpl/togethercommunity-app/pull/633#issuecomment-7812455628) calls the file `0197_oidc_provider.sql`, its number at that time | Decided |
 | `0210` on production, and enabling the provider anywhere | Repository owner, each with a separate dated decision |
 | Forwarded storefront paths and the accepted checkout return origins (`CLAUDE.md`), and the [surface domains record](decisions/2026-12-22-surface-domains-and-storefront.md) | Repository owner, by an approving review of the promotion to `main` |
 | The [storefront analytics proposal](decisions/2026-12-24-storefront-analytics-proposal.md) | Repository owner |
@@ -350,8 +425,11 @@ for a maintainer review there too.
 
 - The state of any deployment: applied migrations, row counts, traffic, open
   transactions, variables and secrets.
-- How one cut behaves next to the code of the cut before it, during a rollout or a
-  rollback, and whether the code of an intermediate cut passes all gates today.
+- Two versions running at the same time. The [pairs of cuts](#neighbouring-cuts-rollout-overlap-and-rollback)
+  were checked with older code on the newer schema, without a started application.
+- Whether cut 1 fulfils a payment completed in an inline session that cut 2 opened.
+- Whether cut 6 drops the EU VAT id in the billing data that cut 7 stores.
+- Whether the code of an intermediate cut passes all gates today.
 - The outcome of the checks marked "not determined" above.
 - How many members the passkey rule affects.
 

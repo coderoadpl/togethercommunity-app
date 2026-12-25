@@ -173,7 +173,11 @@ column, and the consumer sales report reads the table.
 takes no VAT decision for new orders, and its consumer sales report does not
 exclude orders with a cross-border decision, so the accountant must be told which
 periods are affected. An order with a stored decision cannot be deleted by
-itself; deleting its workspace still works. Before a rollback, record:
+itself; deleting its workspace still works. The demo reseed and the platform data
+reset of the previous release delete orders first, so they fail while an order of a
+demo workspace has a decision (the reseed was run with the code before this file, the
+data reset was read). The new release deletes those decisions in its own reseed.
+Before a rollback, record:
 
 ```sql
 SELECT count(*) AS enabled_workspaces FROM tenants

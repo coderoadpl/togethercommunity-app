@@ -281,10 +281,12 @@ transaction's level.
   own transaction becomes a savepoint of it. Either way the coupon write, its
   coupon event and the proposal decision commit together.
   `createOrderAndClaim` locks the coupon row with `FOR UPDATE` before it counts
-  the redemptions. Called outside another transaction, it runs at an explicit
-  `READ COMMITTED`, so the count includes the claim it waited for. The Stripe
-  webhook handler calls it inside the payment transaction, where it is a
-  savepoint and keeps the level of that transaction.
+  the redemptions. When the workspace has no coupon with that id, it stores
+  nothing and answers `false`, as it does for a reached limit. Called outside
+  another transaction, it runs at an explicit `READ COMMITTED`, so the count
+  includes the claim it waited for. The Stripe webhook handler calls it inside
+  the payment transaction, where it is a savepoint and keeps the level of that
+  transaction.
 - One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
   row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
   mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored

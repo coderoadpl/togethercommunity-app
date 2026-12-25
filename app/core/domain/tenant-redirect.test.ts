@@ -70,6 +70,24 @@ describe('isReservedRedirectPath', () => {
   });
 });
 
+describe('redirect text the database refuses', () => {
+  const accepts = (input: object) => tenantRedirectCreateInputSchema.safeParse(input).success;
+
+  it.each([
+    ['a NUL character', 'a\0b', false],
+    ['an unpaired high surrogate', 'a\ud800b', false],
+    ['an unpaired low surrogate', 'a\udc00b', false],
+    ['a paired surrogate', 'a\u{1f600}b', true],
+  ])('handles %s in every text field', (_name, text, accepted) => {
+    const path = { kind: 'path', path: '/my' };
+    expect(accepts({ fromPath: `/${text}`, target: path })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'path', path: `/${text}` } })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'course', courseId: text } })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'lesson', courseId: text, lessonId: 'lesson' } })).toBe(accepted);
+    expect(accepts({ fromPath: '/printed', target: { kind: 'lesson', courseId: 'course', lessonId: text } })).toBe(accepted);
+  });
+});
+
 describe('redirect lesson anchors', () => {
   it('accepts a public survey as a stored path destination', () => {
     expect(tenantRedirectCreateInputSchema.safeParse({

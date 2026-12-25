@@ -1366,7 +1366,7 @@ export const createDeps = (
     },
     jobs: ksefJobs,
   };
-  const dispatchKsef = () => dispatchKsefJob(ksefSubmissionDeps);
+  const dispatchKsef = () => dispatchKsefJob({ ...ksefSubmissionDeps, logger });
   const payment =
     env.PAYMENT_PROVIDER === 'stripe'
       ? createStripePaymentProvider(stripePaymentProviderConfig(paymentSecretResolvers))

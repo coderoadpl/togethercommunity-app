@@ -1663,7 +1663,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const parsed = marketingConsentDefinitionUpdateInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid consent definition payload', parsed.error.flatten())));
     return respond(await updateMarketingConsentDefinition(ctxOf(c), parsed.data, {
-      definitions: deps.marketing.definitions, documents: deps.marketing.documents, ids: deps.ids, clock: deps.clock,
+      definitions: deps.marketing.definitions, ids: deps.ids, clock: deps.clock,
     }));
   });
 
@@ -3361,7 +3361,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     return response;
   };
 
-  const previewOrderId = z.string().min(1).max(255).refine((id) => !id.includes('\u0000'));
+  const previewOrderId = z.string().min(1).max(255);
   const previewOrderNotFound = () => privateInvoicePreviewResponse(respond(err(notFound('Order was not found'))));
 
   app.get(API_PATHS.invoicePreview, async (c) => {

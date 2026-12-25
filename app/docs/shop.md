@@ -450,6 +450,81 @@ number is the production default of the checkout status limit, and
 `PUBLIC_RATE_LIMIT_CHECKOUT_STATUS_PER_IP_PER_5_MINUTES` changes both; the two
 are counted separately.
 
+### Compare two storefront origins
+
+Before a shop address moves to another storefront, `storefront:compare` checks
+that every address that works today also works on the other origin. It only sends
+`GET` requests to the two origins it is given and changes nothing. Run it from
+`app/`:
+
+```sh
+pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --sitemap /sitemap.xml
+pnpm --silent run storefront:compare -- --first https://shop.example.com --second https://main.example.com --paths paths.txt --json > before.json
+pnpm --silent run storefront:compare -- --saved before.json --second https://shop.example.com
+```
+
+The paths come from a file (one path, or one address on the first origin, per
+line) or from a sitemap on the first origin. A sitemap index is followed one level
+deep. Sitemap entries on another origin are skipped and counted, and that includes
+`http` entries of an `https` origin. The third form repeats the check against a
+saved `--json` report, for the time after the switch when the first storefront no
+longer answers at its address.
+
+For each path the report gives the status codes on both origins, the final address
+on the second, and a separate verdict for the product and for the price: `same`,
+`differs` or `could not compare`, with the source it used:
+
+1. structured data: the name and price of the page's one schema.org `Product` in
+   JSON-LD. Of several offers the lowest price counts, and the billing interval of
+   a recurring price is not compared;
+2. head tags, for what structured data does not state: `og:title` without the
+   `og:site_name` at its end, and `product:price:amount` or `og:price:amount` with
+   its currency.
+
+A page without structured data is therefore compared by its title. The built-in
+storefront states no price in its head tags, so the price of a sales-link page is
+`could not compare`; check it by eye.
+
+`--help` prints the same rules:
+
+```text
+A path ANSWERS on an origin when the request, after at most 5 redirects that all
+stay on that origin, ends with a status from 200 to 299 within 20 seconds per request.
+
+A path has NO ANSWER on an origin when:
+- the last status is anything else (4xx, 5xx, or 3xx without a usable address);
+- a redirect leaves the origin (its target is reported and never requested);
+- there are more than 5 redirects;
+- the connection fails, or a request takes longer than 20 seconds;
+- on the second origin only: the page is the one that origin also returns for a
+  made-up address, so its 2xx status says nothing about the path. Only the
+  requested path / is exempt; a path that is redirected to / is not.
+
+Exit status:
+0  every path that answers on the first origin answers on the second
+1  at least one path answers on the first origin and has no answer on the second
+2  the comparison is incomplete: wrong arguments, an unusable path list, a failed
+   request for the made-up address on the second origin (connection, time-out,
+   429, 5xx or a page over the size limit), no path that answers on the first
+   origin, or a path whose first request failed there (connection, time-out, 429
+   or 5xx)
+When one path calls for 1 and another for 2, the status is 1. Wrong arguments, an
+unusable path list and a failed made-up address request end the run with 2 before
+any path is compared.
+A different product or price does not change the exit status.
+
+Limits: 2 MiB read per response (a larger page keeps its status and is not
+compared), 5000 paths per run, 50 sitemap files, 4 paths at a time.
+```
+
+The made-up address rule exists because a server can answer an unknown path with
+its web-app document and status `200`, as this app does. A page that only its
+scripts fill in looks the same, so the Member area pages of the web app count as no
+answer too; leave them out of the path list.
+
+The [switch runbook](storefront-switch-runbook.md) says when to run each form
+while a shop address moves to the built-in storefront, and how to read the result.
+
 ## Delivery methods
 
 Every product has `deliveryMethod`: `pickup` (the default) or `shipping`.

@@ -193,7 +193,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
           previousOperationStartedAt: isoOrNull(current.operationStartedAt),
         }));
       return { kind: 'acquired', shipment: toShipment(taken) };
-    }),
+    }, { isolationLevel: 'read committed' }),
     update: async (tenantId, orderId, token, patch, step) => await db.transaction(async (tx): Promise<ShipxOwnedUpdate> => {
       const [before] = await tx.select().from(orderShipments).where(owned(tenantId, orderId, token)).for('update');
       if (before === undefined) return { kind: 'lost_lock' };

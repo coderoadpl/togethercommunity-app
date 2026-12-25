@@ -34,6 +34,8 @@ export const lockNotAvailable = (cause: unknown): boolean => pgError(cause)?.['c
 
 export const deadlockDetected = (cause: unknown): boolean => pgError(cause)?.['code'] === '40P01';
 
+export const serializationFailure = (cause: unknown): boolean => pgError(cause)?.['code'] === '40001';
+
 export const undefinedRelation = (cause: unknown): boolean => {
   const code = pgError(cause)?.['code'];
   return code === '42P01' || code === '3F000';

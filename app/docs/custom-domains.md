@@ -602,7 +602,12 @@ reach these answers; on Kubernetes deployments every non-API path does.
 | belongs to no workspace | `404` | `404` |
 
 The shared rules allow `/` and disallow the signed-in Member area, `/panel`,
-`/api` and `/login`. The Member area entries are its home page, public courses
+`/api` and `/login`. Under `/api` they allow only `/api/public/assets/`, the
+images uploaded to the workspace (course and product covers, product images,
+logos, favicons and share images), including those link previews name, and keep
+member avatars (`/api/public/assets/avatar/`) disallowed. A crawler that follows
+the robots standard applies the longest matching rule, so the order of the lines
+does not matter to it. The Member area entries are its home page, public courses
 and public community spaces, on the Member area origin. A Studio-only host
 disallows everything whether or not the built-in storefront is on. A request that
 names its workspace only through the `x-tenant` header gets the answers of a
@@ -684,7 +689,10 @@ A domain moved onto Together usually carries years of links that were minted by
 the site it used to serve: links inside lesson content, bookmarks, and search
 results. Together keeps a redirect table per workspace and answers it on every
 tenant host — custom domains and workspace subdomains alike — so those links
-keep landing on the right page instead of a not-found screen.
+keep landing on the right page instead of a not-found screen. For a shop address
+that an external storefront serves today, the [switch
+runbook](storefront-switch-runbook.md) says when to add the redirects and how to
+check them.
 
 On legacy Vercel deployments, the edge serves the web app directly for most
 paths and forwards only a fixed list of prefixes from `app/vercel.json` to the

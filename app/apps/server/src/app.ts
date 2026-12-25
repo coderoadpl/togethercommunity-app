@@ -28,12 +28,14 @@ import {
 import { marketingSignupCorsMiddleware } from './marketing-signup-routes.js';
 import { memberDownloadNavigation } from './member-download-navigation.js';
 import { registerPublicRoutes } from './public-app.js';
+import { storableRequestPath, withStorableQuery } from './public-request-text.js';
 import { signInTimingMiddleware } from './sign-in-timing.js';
 import { publicRateLimitMiddleware } from './public-rate-limit.js';
 import { respond } from './respond.js';
 import { requestOriginGuard } from './request-origin.js';
 import { assertRequestOriginCoverage } from './request-origin-policy.js';
 import { assertRouteHostClassCoverage } from './route-host-class.js';
+import { routePathMatches } from './route-path-matches.js';
 import { shopManagementKeysSwitchMiddleware } from './shop-machine-auth.js';
 import { registerSocialPreviewRoute } from './social-preview.js';
 import { registerTenantRedirects } from './tenant-redirects.js';
@@ -70,20 +72,6 @@ const isCheckoutFormDocument = (path: string, query: (key: string) => string | u
 const isSpaDocument = (path: string): boolean =>
   path !== '/api' && !path.startsWith('/api/') && !isServerRenderedDocument(path);
 
-const routePathMatches = (routePath: string, requestPath: string): boolean => {
-  const routeSegments = routePath.split('/');
-  const requestSegments = requestPath.split('/');
-  for (let index = 0; index < routeSegments.length; index += 1) {
-    const routeSegment = routeSegments[index];
-    if (routeSegment === '*') return true;
-    const requestSegment = requestSegments[index];
-    if (requestSegment === undefined) return false;
-    if (routeSegment?.startsWith(':')) continue;
-    if (routeSegment !== requestSegment) return false;
-  }
-  return routeSegments.length === requestSegments.length;
-};
-
 const signInClientActivationRoutes = [...Object.values(SIGN_IN_CLIENT_ACTIVATION_ROUTES), ...Object.values(PLATFORM_SIGN_IN_CLIENT_ROUTES)];
 const isSignInClientActivationRoute = (method: string, path: string): boolean => signInClientActivationRoutes.some((route) =>
   route.method === (method === 'HEAD' ? 'GET' : method) && routePathMatches(route.path, path),
@@ -117,7 +105,7 @@ const sensitiveCarrier = (path: string): 'ShipX' | 'Furgonetka' | null => {
 };
 
 export const buildApp = (deps: AppDeps) => {
-  const app = new Hono<AppVars>();
+  const app = new Hono<AppVars>({ getPath: (request): string => storableRequestPath(request, app.routes) });
 
   app.use('*', async (c, next) => {
     const privateResponse = sensitiveCarrier(c.req.path) !== null;
@@ -236,6 +224,10 @@ export const buildApp = (deps: AppDeps) => {
   const publicRouteStart = app.routes.length;
   registerPublicRoutes(app, deps);
   assertPublicRouteManifest(app.routes.slice(publicRouteStart), PUBLIC_ROUTE_MANIFEST);
+  app.use('/api/*', async (c, next) => {
+    c.req.raw = withStorableQuery(c.req.raw);
+    await next();
+  });
   registerInternalRoutes(app, deps);
   app.all('/api/*', (c) =>
     c.req.path.startsWith(betterAuthPathPrefix)

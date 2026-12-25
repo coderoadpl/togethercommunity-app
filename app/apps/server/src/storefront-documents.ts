@@ -4,6 +4,7 @@ import { CART_LINES_PARAM, currencyParameterSchema, parseCartLinesParam } from '
 import { storefrontSalesLinkPath } from '#core/domain/storefront-discovery.js';
 import { storefrontCheckoutAddress, storefrontQuantity, storefrontQuantityRefusal } from '#core/domain/storefront-product.js';
 import { parseSalesLinkVariantParams, SALES_LINK_VARIANT_PARAM } from '#core/domain/sales-link-variants.js';
+import { storableText } from '#core/domain/storable-text.js';
 import { storefrontCheckoutUrl } from '#core/domain/storefront-sales-link.js';
 import { storefrontBrandStylesheet, storefrontShell } from '#core/domain/storefront-shell.js';
 import { storefrontProductSlug } from '#core/domain/surface-path.js';
@@ -84,7 +85,8 @@ const salesLinkSlug = (pathname: string): string | null => {
   const encoded = /^\/offer\/([^/]+)$/u.exec(pathname)?.[1];
   if (encoded === undefined) return null;
   try {
-    return decodeURIComponent(encoded);
+    const slug = decodeURIComponent(encoded);
+    return storableText(slug) ? slug : null;
   } catch {
     return null;
   }

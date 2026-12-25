@@ -44,11 +44,13 @@ export const updateMarketingContact = async (ctx: Ctx, input: unknown, deps: Mar
   const parsed = marketingContactUpdateSchema.safeParse(input);
   if (!parsed.success) return err(validation('Invalid contact update', parsed.error.flatten()));
   const { contactId, ...fields } = parsed.data;
-  const existing = await deps.contacts.findById(tenant.value, contactId);
-  if (existing !== null && deps.hmac.compute(tenant.value, existing.email) !== existing.emailHmac) return err(validation('Erased contacts cannot be edited'));
-  if (fields.source === '') return err(validation('Source cannot be empty'));
-  const contact = await deps.contacts.update(tenant.value, contactId, fields);
-  return contact === null ? err(notFound('Contact was not found')) : ok({ contact: marketingContactPublicSchema.parse(contact) });
+  return deps.transaction.run(tenant.value, async (repos) => {
+    const existing = await repos.contacts.findByIdForUpdate(tenant.value, contactId);
+    if (existing !== null && deps.hmac.compute(tenant.value, existing.email) !== existing.emailHmac) return err(validation('Erased contacts cannot be edited'));
+    if (fields.source === '') return err(validation('Source cannot be empty'));
+    const contact = await repos.contacts.update(tenant.value, contactId, fields);
+    return contact === null ? err(notFound('Contact was not found')) : ok({ contact: marketingContactPublicSchema.parse(contact) });
+  });
 };
 export const archiveMarketingContact = async (ctx: Ctx, input: { contactId: string }, deps: MarketingContactDeps): Promise<Result<{ contact: MarketingContactPublic }, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:contact:write');
@@ -59,10 +61,12 @@ export const archiveMarketingContact = async (ctx: Ctx, input: { contactId: stri
 export const restoreMarketingContact = async (ctx: Ctx, input: { contactId: string }, deps: MarketingContactDeps): Promise<Result<{ contact: MarketingContactPublic }, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:contact:write');
   if (!tenant.ok) return tenant;
-  const existing = await deps.contacts.findById(tenant.value, input.contactId);
-  if (existing !== null && deps.hmac.compute(tenant.value, existing.email) !== existing.emailHmac) return err(validation('Erased contacts cannot be restored'));
-  const contact = await deps.contacts.archive(tenant.value, { ...input, archivedAt: null });
-  return contact === null ? err(notFound('Contact was not found')) : ok({ contact: marketingContactPublicSchema.parse(contact) });
+  return deps.transaction.run(tenant.value, async (repos) => {
+    const existing = await repos.contacts.findByIdForUpdate(tenant.value, input.contactId);
+    if (existing !== null && deps.hmac.compute(tenant.value, existing.email) !== existing.emailHmac) return err(validation('Erased contacts cannot be restored'));
+    const contact = await repos.contacts.archive(tenant.value, { ...input, archivedAt: null });
+    return contact === null ? err(notFound('Contact was not found')) : ok({ contact: marketingContactPublicSchema.parse(contact) });
+  });
 };
 export const exportMarketingContacts = async (ctx: Ctx, input: unknown, deps: MarketingContactDeps): Promise<Result<MarketingContactPage, AppError>> => {
   const tenant = authorizeRequiredTenant(ctx, 'marketing:contact:read');

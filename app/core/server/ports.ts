@@ -322,6 +322,11 @@ interface ProductAccessWriteOptions {
   archivedCourses?: 'refuse' | 'write';
 }
 
+type LockedProductVersion = (current: Product) => Result<EntityVersionRecord, AppError>;
+
+/** Keeps only courses the stored list already names, so the write neither locks them nor refuses archived ones; `null` leaves the list alone. */
+type NarrowProductAccess = (current: Product) => Product['accessItems'] | null;
+
 export interface ProductRepository {
   listByTenant(tenantId: string): Promise<Product[]>;
   listPublishedByTenant(tenantId: string): Promise<Product[]>;
@@ -330,11 +335,11 @@ export interface ProductRepository {
   updateAccessItems(
     tenantId: string,
     id: string,
-    accessItems: Product['accessItems'] | null,
-    version?: EntityVersionRecord,
+    accessItems: Product['accessItems'] | NarrowProductAccess | null,
+    version?: LockedProductVersion,
     checkoutConsentDefinitionIds?: string[],
     options?: ProductAccessWriteOptions,
-  ): Promise<Product | null | 'course_unavailable' | 'busy'>;
+  ): Promise<Result<Product, AppError> | null | 'course_unavailable' | 'busy'>;
   setPublished(tenantId: string, id: string, published: boolean): Promise<void>;
   bumpContentVersion(tenantId: string): Promise<void>;
 }
@@ -345,8 +350,17 @@ export interface ProductBatchReader {
 
 export type ProductMetadataUpdate = Omit<Product, 'salesChannel'> & Partial<Pick<Product, 'salesChannel'>>;
 
+export interface ProductMetadataDecision {
+  product: ProductMetadataUpdate;
+  version: EntityVersionRecord;
+}
+
 export interface ProductMetadataRepository {
-  update(tenantId: string, product: ProductMetadataUpdate, version: EntityVersionRecord): Promise<Product | null>;
+  update(
+    tenantId: string,
+    id: string,
+    decide: (current: Product) => Result<ProductMetadataDecision, AppError>,
+  ): Promise<Result<Product, AppError> | null>;
 }
 
 export interface CourseRepository {

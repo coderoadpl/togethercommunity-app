@@ -229,10 +229,14 @@ const productRepo = (
   updateAccessItems: async (tenantId, id, accessItems, version, checkoutConsentDefinitionIds) => {
     const found = store.find((item) => item.tenantId === tenantId && item.id === id);
     if (!found) return null;
-    if (version) versions.push(version);
-    if (accessItems !== null) found.accessItems = accessItems;
+    const decided = typeof accessItems === 'function' ? accessItems(found) : accessItems;
+    if (decided === null && checkoutConsentDefinitionIds === undefined) return ok(found);
+    const previous = version?.(found);
+    if (previous?.ok === false) return previous;
+    if (previous) versions.push(previous.value);
+    if (decided !== null) found.accessItems = decided;
     if (checkoutConsentDefinitionIds !== undefined) found.checkoutConsentDefinitionIds = checkoutConsentDefinitionIds;
-    return found;
+    return ok(found);
   },
   setPublished: async (tenantId, id, published) => {
     const found = store.find((item) => item.tenantId === tenantId && item.id === id);
@@ -980,7 +984,7 @@ describe('course management use-cases', () => {
 
     expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: true });
     expect(products[0]?.accessItems).toEqual([]);
-    expect(versions.at(-1)).toMatchObject({ id: 'snap-2', payload: expect.objectContaining({ accessItems: [{ level: 'lessons', courseId: 'c1', lessonIds: ['l1'] }] }) });
+    expect(versions.at(-1)).toMatchObject({ id: 'snap-1', payload: expect.objectContaining({ accessItems: [{ level: 'lessons', courseId: 'c1', lessonIds: ['l1'] }] }) });
   });
 
   it('cleans every later product when one stays busy and names the busy ones at the end', async () => {

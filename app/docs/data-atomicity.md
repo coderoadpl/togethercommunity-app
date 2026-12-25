@@ -33,14 +33,16 @@ transaction's level.
   bounded failure/backoff write. Failure of that write propagates to the
   tenant dispatch boundary, without stalling other tenants or email dispatch.
 
-- Content history: `ProductRepository.updateAccessItems`,
+- Content history: `ProductMetadataRepository.update`,
+  `ProductRepository.updateAccessItems`,
   `CourseRepository.update`, `CourseArchiveRepository.setArchived`,
   `CourseModuleRepository.update`, and
   `CourseLessonRepository.update` write the previous version with the mutation.
 - Course structure: `CourseWriteTransaction.run` groups the live writes of a
   course editor save, a course history restore, a module attach or detach, a
-  module edit, and a course archive or restore with the previous version each
-  write records in one transaction. For a history restore that is the course
+  module edit, the removal of a deleted lesson from a module, and a course
+  archive or restore with the previous version each write records in one
+  transaction. For a history restore that is the course
   write only: the version lookup before it and the audit event after it run
   outside the transaction. Attach and detach commit or roll back the changes
   they need to the module's course list and the course's module order as a
@@ -591,7 +593,9 @@ details form of the Studio course editor sends only the fields whose value
 differs from the one the form was loaded with or the value a successful save
 last sent for that field), attach and
 detach the course's module order and the module's course list, and a module
-edit the title, prefix and chapters it was sent. Attach and detach commit or
+edit the title, prefix and chapters it was sent. Lesson deletion runs one such
+transaction for each module that names the lesson, locks that module row and
+writes the locked chapters without the lesson. Attach and detach commit or
 roll back the list changes they need as a unit. A write that waited for a lock
 therefore keeps a change another writer committed meanwhile to a column it
 does not write. Two requests that both send a value for the same field end
@@ -600,6 +604,16 @@ overwrites it when it sends that field. Archive and restore decide whether anyth
 changes, and build the previous version, from the locked row, and a history
 restore of a course keeps the stored module order only for modules attached
 when it holds the lock. The content version bump runs after the commit.
+
+Product edits (`ProductMetadataRepository.update` and
+`ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
+`FOR NO KEY UPDATE` and build the previous version from it. A details edit takes
+the fields it was not sent, and checks the VAT, delivery, sales channel and
+personalization rules, from that row. Lesson deletion removes the lesson from
+the access list stored in that row and locks no course. An access list save
+first locks the courses its list names, ordered by id, with `FOR UPDATE`, then
+the product, and replaces the whole list: of two saves of the list the later
+one stays.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

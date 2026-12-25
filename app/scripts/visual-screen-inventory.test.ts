@@ -363,15 +363,20 @@ describe('storefront capture', () => {
   const pictureBytes = Uint8Array.from({ length: 256 }, (_, index) => index);
   const pictureContent = Buffer.from(pictureBytes).toString('base64');
   const chosenCandidate = (candidates: string): string => candidates.split(', ').at(-1)?.split(' ')[0] ?? '';
-  const picture = (src: string, srcset = '', sources: { srcset: string; applies?: boolean }[] = []) => {
+  const naturalWidth = (candidates: string): number => 200 / Number(/ ([\d.]+)x$/u.exec(candidates)?.[1] ?? 1);
+  const picture = (src: string, srcset = '', sources: { srcset: string; applies?: boolean }[] = [], firstChoice: 'src' | 'srcset' = 'srcset') => {
     let loaded = '';
+    let width = 0;
     const shown: string[] = [];
     return {
       src, srcset, sources, baseURI: 'http://studio.localhost/shop', loading: 'lazy', shown,
       closest: () => ({ querySelectorAll: () => sources }),
       get currentSrc() { return loaded; },
+      get naturalWidth() { return width; },
+      get naturalHeight() { return width / 2; },
       async decode() {
-        const candidates = sources.find((source) => source.applies !== false)?.srcset ?? this.srcset;
+        const candidates = firstChoice === 'src' && shown.length === 0 ? '' : sources.find((source) => source.applies !== false)?.srcset ?? this.srcset;
+        width = naturalWidth(candidates);
         loaded = new URL(candidates === '' ? this.src : chosenCandidate(candidates), this.baseURI).href;
         if (loaded.includes('missing') || loaded.startsWith('data:text/')) throw new Error('The source image cannot be decoded.');
         shown.push(loaded);
@@ -439,6 +444,19 @@ describe('storefront capture', () => {
     servePictures([image]);
     await settleStorefront(firstStorefrontCapture());
     expect(image.srcset).toBe(`data:image/webp;base64,${pictureContent}${descriptor}`);
+  });
+
+  it('shows the copy of src when a denser candidate has loaded since the browser chose', async () => {
+    const image = picture('http://studio.localhost/chosen.webp', 'http://studio.localhost/background.webp 2x', [], 'src');
+    servePictures([image]);
+    await settleStorefront(firstStorefrontCapture());
+    expect(image.shown).toEqual(['http://studio.localhost/chosen.webp', `data:image/webp;base64,${pictureContent}`]);
+  });
+
+  it('fails the capture when the copy changes the natural size of the picture', async () => {
+    const address = 'http://studio.localhost/cover.webp';
+    servePictures([picture(address, `${address} 2x`, [], 'src')]);
+    await expect(settleStorefront(firstStorefrontCapture())).rejects.toThrow(`The whole copy of ${address} changed the picture from 200x100 to 100x50`);
   });
 
   it('fails the capture when the browser still shows a network address after the step', async () => {

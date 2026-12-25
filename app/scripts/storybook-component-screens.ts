@@ -236,18 +236,21 @@ const storefrontScreen = (name: string, viewport: 'desktop' | 'mobile', testId: 
         await image.decode();
       }
       const address = candidateLists.length > 0 ? image.currentSrc : image.src;
+      const naturalSize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
       const response = await fetch(address);
       const bytes = new Uint8Array(await response.arrayBuffer());
       image.loading = 'eager';
       const copy = `data:${response.headers.get('content-type') ?? ''};base64,${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))}`;
       for (const element of candidateLists) {
         const chosen = [...element.srcset.matchAll(/([^\s,](?:\S*[^\s,])?)(\s+[^,]*)?/gu)].find(([, candidate = '']) => new URL(candidate, image.baseURI).href === address);
-        // The descriptor sets the natural size, and Chrome prefers a denser data URL to the density it needs, so only the chosen candidate stays.
-        if (chosen !== undefined) element.srcset = `${copy.replace(/\s/gu, '')}${chosen[2] ?? ''}`;
+        // Chrome prefers a denser candidate that is already loaded or is a data URL to the density it needs, so the lists keep no other candidate.
+        element.srcset = chosen === undefined ? '' : `${copy.replace(/\s/gu, '')}${chosen[2] ?? ''}`;
       }
       if (image.src === address) image.src = copy;
       await image.decode();
       if (!image.currentSrc.startsWith('data:')) throw new Error(`The capture still shows ${image.currentSrc} instead of its whole copy`);
+      const copySize = `${String(image.naturalWidth)}x${String(image.naturalHeight)}`;
+      if (candidateLists.length > 0 && copySize !== naturalSize) throw new Error(`The whole copy of ${address} changed the picture from ${naturalSize} to ${copySize}`);
     }));
   }); },
 });

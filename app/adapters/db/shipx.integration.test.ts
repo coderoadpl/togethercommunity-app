@@ -8,6 +8,7 @@ import { createShipxHttpClient } from '../shipx/http.js';
 import { createEffectiveTenantConfigReader } from './organizations.js';
 import { createProductRepository } from './repositories.js';
 import { members, orders, products, tenantSecrets, tenants, user } from './schema.js';
+import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createShipxSettingsRepository, createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';
 
@@ -339,6 +340,45 @@ describe('ShipX shipment repository', () => {
     expect((await repository.listEvents('workspace', 'order-atomic')).map((event) => event.type)).toEqual(['attempt_claimed', 'status_refreshed', 'operation_finished']);
     await database.db.execute(sql`DROP TRIGGER refuse_shipment_event ON order_shipment_events`);
     await database.db.execute(sql`DROP FUNCTION refuse_shipment_event()`);
+  });
+
+  it.each(['refreshTracked', 'refreshUnclaimed'] as const)('commits the projection, its lifecycle event and the observation of %s together or not at all', async (refresh) => {
+    const repository = createShipxShipmentRepository(database.db);
+    const orderId = `order-observed-${refresh}`;
+    const providerShipmentId = `observed-${refresh}`;
+    await seedShipment(repository, orderId, providerShipmentId);
+    await database.db.execute(sql`
+      CREATE FUNCTION refuse_observed_write() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'write refused'; END $$`);
+    await database.db.execute(sql`
+      CREATE TRIGGER refuse_tracking_event BEFORE INSERT ON order_shipment_tracking_events
+      FOR EACH ROW WHEN (NEW.provider_event_id LIKE 'refused-insert-%') EXECUTE FUNCTION refuse_observed_write()`);
+    await database.db.execute(sql`
+      CREATE CONSTRAINT TRIGGER refuse_projection_commit AFTER INSERT ON order_shipment_events DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW WHEN (NEW.actor_user_id = 'refused-commit') EXECUTE FUNCTION refuse_observed_write()`);
+    const before = await readRow(repository, orderId);
+    const lifecycle = await repository.listEvents('workspace', orderId);
+    const observations = async () => (await createShipmentTrackingRepository(database.db).list('workspace', orderId)).map((event) => event.rawStatus);
+    const attempt = (providerEventId: string, actorUserId: string) => repository[refresh]('workspace', orderId, leaseExpiredBefore, before,
+      { status: 'confirmed', trackingNumber: 'TRACK-OBSERVED', updatedAt: now }, actorUserId, () => ({
+        tenantId: 'workspace', orderId, environment: 'production', provider: 'inpost_shipx', providerShipmentId, providerEventId,
+        rawStatus: 'confirmed', status: 'created', occurredAt: now, receivedAt: now, source: 'poll', trackingNumber: 'TRACK-OBSERVED', details: {},
+      }));
+    try {
+      for (const [providerEventId, actorUserId] of [[`refused-insert-${refresh}`, 'staff'], [`refused-commit-${refresh}`, 'refused-commit']] as const) {
+        await expect(attempt(providerEventId, actorUserId)).rejects.toThrow();
+        expect(await readRow(repository, orderId)).toEqual(before);
+        expect(await repository.listEvents('workspace', orderId)).toEqual(lifecycle);
+        expect(await observations()).toEqual([]);
+      }
+      expect(await attempt(`accepted-${refresh}`, 'staff')).toMatchObject({ status: 'confirmed', trackingNumber: 'TRACK-OBSERVED' });
+      expect((await repository.listEvents('workspace', orderId)).map((event) => event.type)).toEqual([...lifecycle.map((event) => event.type), 'status_refreshed']);
+      expect(await observations()).toEqual(['confirmed']);
+    } finally {
+      await database.db.execute(sql`DROP TRIGGER refuse_projection_commit ON order_shipment_events`);
+      await database.db.execute(sql`DROP TRIGGER refuse_tracking_event ON order_shipment_tracking_events`);
+      await database.db.execute(sql`DROP FUNCTION refuse_observed_write()`);
+    }
   });
 
   it('keeps workspaces apart', async () => {

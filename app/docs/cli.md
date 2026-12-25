@@ -369,10 +369,12 @@ which observation marked the order shipped or queued its e-mail. Use `--json`
 for the typed event list. The session needs `order:read`.
 
 Without `--mark-shipped`, a carrier refresh that confirms physical dispatch
-can mark the order shipped automatically. To do it manually before that, use
+can mark the order shipped automatically, except a refunded order; see
+[Automatic dispatch](shop.md#automatic-dispatch). To do it manually before that, use
 `order ship <orderId> --carrier inpost --tracking <storedTrackingNumber>`
 (or `shop orders ship` with a key). Only dispatch writes the fulfilment event
-and queues the buyer's shipment e-mail; test orders never send it. Repeating
+and can queue the buyer's shipment e-mail; an automatic dispatch of a parcel
+first seen `delivered` queues none, and test orders never send it. Repeating
 label creation on an already bought label makes no second carrier call or
 purchase, and `--mark-shipped` can dispatch that label once. Both actions
 require `order:write`, or `shop:fulfilment:write` for a shop key. See

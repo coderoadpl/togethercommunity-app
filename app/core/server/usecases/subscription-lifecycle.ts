@@ -308,10 +308,11 @@ export const syncGrantToSubscription = async (
         : graceExpiresAt(subscription.currentPeriodEnd);
   const cancellation = subscription.status === 'canceled' || subscription.cancelAtPeriodEnd;
   const appliedExpiry = cancellation || computedExpiry > expiresAt ? computedExpiry : expiresAt;
-  await deps.grants.setGrantWindow(tenantId, grant.id, {
+  const written = await deps.grants.setGrantWindow(tenantId, grant.id, {
     startsAt: grant.startsAt,
     expiresAt: appliedExpiry,
     occurredAt: now,
+    expected: grant,
   });
-  return appliedExpiry;
+  return written === 'changed' ? syncGrantToSubscription(tenantId, subscription, paidThrough, deps) : appliedExpiry;
 };

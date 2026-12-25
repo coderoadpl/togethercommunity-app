@@ -1209,6 +1209,7 @@ describe('marketing e-mail use-case integration', () => {
           deletedTeamInvitations: 0,
           erasureRequestId: null,
           avatarUrl: null,
+          closedSubscriptions: [],
         };
       },
     };

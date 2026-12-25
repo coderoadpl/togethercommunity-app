@@ -24,22 +24,15 @@ export const createOrRenewGrant = async (
   const now = deps.clock.nowIso();
   const existing = await deps.grants.findGrant(tenantId, input.memberId, input.productId, input.mode);
 
-  if (existing && isActive(existing, now)) {
-    await deps.grants.setGrantWindow(tenantId, existing.id, {
-      startsAt: existing.startsAt,
-      expiresAt: input.expiresAt,
-      occurredAt: now,
-    });
-    return { grantId: existing.id, renewed: true };
-  }
-
   if (existing) {
-    await deps.grants.setGrantWindow(tenantId, existing.id, {
-      startsAt: now,
+    const renewed = isActive(existing, now);
+    const written = await deps.grants.setGrantWindow(tenantId, existing.id, {
+      startsAt: renewed ? existing.startsAt : now,
       expiresAt: input.expiresAt,
       occurredAt: now,
+      expected: existing,
     });
-    return { grantId: existing.id, renewed: false };
+    return written === 'changed' ? createOrRenewGrant(tenantId, input, deps) : { grantId: existing.id, renewed };
   }
 
   const grant: ProductGrant = {
@@ -54,6 +47,9 @@ export const createOrRenewGrant = async (
     legacyId: null,
     createdAt: now,
   };
-  await deps.grants.createGrant(tenantId, grant);
+  const created = await deps.grants.createGrant(tenantId, grant);
+  const grantedMeanwhile = !created
+    && await deps.grants.findGrant(tenantId, input.memberId, input.productId, input.mode) !== null;
+  if (grantedMeanwhile) return createOrRenewGrant(tenantId, input, deps);
   return { grantId: grant.id, renewed: false };
 };

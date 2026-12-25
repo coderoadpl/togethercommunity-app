@@ -1,20 +1,24 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 
 import { eq, or } from 'drizzle-orm';
 import pg from 'pg';
 
-import { DELETED_MEMBER_DISPLAY, appError, err, memberTombstone, ok, validation, type StripeSubscriptionSnapshot } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, appError, err, memberTombstone, ok, validation, type Identity, type StripeSubscriptionSnapshot } from '#core/domain/index.js';
 import {
-  m2mAdoptStripeSubscription, m2mListStripeSubscriptions, validateStripeInvoiceTenant,
+  createOrRenewGrant, m2mAdoptStripeSubscription, m2mListStripeSubscriptions, removeMember, validateStripeInvoiceTenant,
   type PaymentWebhookEvent, type StripeSubscriptionAdoptionDeps,
 } from '#core/server/index.js';
 
+import { createFakePaymentProvider } from '../payment/fake.js';
+import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createProviderCustomerOwnerRepository } from './provider-customer-owners.js';
 import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
 import {
-  createMemberErasureRepository, createMemberSubscriptionRepository, createPaymentRefundRepository, createProductGrantRepository,
+  createMemberErasureRepository, createMemberRepository, createMemberSubscriptionRepository, createPaymentRefundRepository, createProductGrantRepository,
 } from './repositories.js';
 import { createTestDatabase } from './test-database-name.js';
+import { createObjectStorageFake, fakeStorageSecrets } from '#core/server/testing/object-storage-fake.js';
 import { workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import {
@@ -23,6 +27,7 @@ import {
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: StripeSubscriptionAdoptionDeps;
+const { commitWhileBlocking } = createLockWaitWatch(beforeEach);
 const now = '1998-07-01T00:00:00.000Z';
 const input = { subscriptionId: 'sub_existing', memberId: 'member-1', productId: 'product-1' };
 
@@ -390,6 +395,57 @@ it('lets an erasure that waited for an adoption cancel the adopted subscription,
   expect(await createProductGrantRepository(database.db).listActiveForMember('t1', 'adoptionfirst-t1', '1998-07-16T00:00:00.000Z'))
     .toEqual([]);
   expect(rows.owners).toEqual([]);
+});
+
+const owner: Identity = {
+  userId: 'staff-owner', email: 'owner@example.com', name: 'Owner', emailVerified: true, tenantAccess: 'staff', tenantId: 't1',
+  tenantSlug: 'acme', tenantName: 'Acme', staffRole: 'owner', memberId: null, image: null, memberDisplayName: null,
+  memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
+};
+
+it('cancels at the provider a subscription adopted while the removal of its member waited', async () => {
+  const email = await addMembers('removed', {});
+  await storeLegacySubscription('t1', 'removed-t1', 'sub_removedListed');
+  const cancelled: string[] = [];
+  const removal = () => removeMember({ identity: owner }, { memberId: 'removed-t1' }, {
+    members: createMemberRepository(database.db), subscriptions: createMemberSubscriptionRepository(database.db),
+    memberErasure: createMemberErasureRepository(database.db, { compute: (tenantId, value) => `${tenantId}:${value}` }),
+    payment: { ...createFakePaymentProvider(fakeStorageSecrets), cancelSubscription: async ({ providerSubscriptionId }) => {
+      cancelled.push(providerSubscriptionId);
+      return ok({ canceled: true, alreadySettled: false });
+    } },
+    clock: { nowIso: () => now }, ids: { nextId: () => crypto.randomUUID() }, logger: { error: (message) => { throw new Error(message); } },
+    secretResolver: fakeStorageSecrets, storage: createObjectStorageFake().storage,
+  });
+
+  const removed = await commitWhileBlocking(database, async (tx) => {
+    expect(await adopt('t1', 'removed-t1', snapshot('sub_removedMissed', 'cus_removed', email),
+      { subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(tx) })).toMatchObject({ ok: true });
+  }, removal);
+
+  expect(cancelled).toEqual(['sub_removedListed', 'sub_removedMissed']);
+  expect(removed).toMatchObject({ ok: true, value: { subscriptionCancellations: [
+    { providerSubscriptionId: 'sub_removedListed', outcome: 'canceled' },
+    { providerSubscriptionId: 'sub_removedMissed', outcome: 'canceled' },
+  ] } });
+  expect((await adoptionRowsOf('removed-t1', 'cus_removed')).subscriptions.map((subscription) => subscription.status)).toEqual(['canceled', 'canceled']);
+});
+
+it.each([
+  { stored: true, name: 'lifetimeheld' }, { stored: false, name: 'lifetimenew' },
+])('keeps a lifetime grant staff gave while the adoption waited for the grant (grant stored before: $stored)', async ({ stored, name }) => {
+  const email = await addMembers(name, {});
+  const memberId = `${name}-t1`;
+  const grantUntil = (executor: Db, expiresAt: string | null) => createOrRenewGrant('t1', { memberId, productId: 'product-1', expiresAt },
+    { grants: createProductGrantRepository(executor), ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now } });
+  if (stored) await grantUntil(database.db, '1998-07-15T00:00:00.000Z');
+
+  const adopted = await commitWhileBlocking(database, (tx) => grantUntil(tx, null),
+    () => adopt('t1', memberId, snapshot(`sub_${name}`, `cus_${name}`, email)));
+
+  const { grants } = await adoptionRowsOf(memberId, `cus_${name}`);
+  expect(grants).toMatchObject([{ expiresAt: null }]);
+  expect(adopted).toMatchObject({ ok: true, value: { grantId: grants[0]?.id, grantCreated: false, grantExtended: false } });
 });
 
 it('lets exactly one of two workspaces adopt different subscriptions of one customer at the same time', async () => {

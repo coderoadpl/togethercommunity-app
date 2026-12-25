@@ -105,20 +105,25 @@ const reconcileGrant = async (
   const grant = await deps.grants.findGrant(tenantId, memberId, productId);
   if (grant === null) {
     const grantId = deps.ids.nextId();
-    await deps.grants.createGrant(tenantId, {
+    const created = await deps.grants.createGrant(tenantId, {
       id: grantId, tenantId, memberId, productId, source: 'stripe', mode: 'live',
       startsAt: now, expiresAt: periodEnd, legacyId: null, createdAt: now,
     });
-    return { grantId, grantCreated: true, grantExtended: false };
+    return created
+      ? { grantId, grantCreated: true, grantExtended: false }
+      : reconcileGrant(tenantId, subscription, now, deps);
   }
   if (!backsAccess(subscription, now)) return { grantId: grant.id, grantCreated: false, grantExtended: false };
   const grantExtended = grant.expiresAt !== null && grant.expiresAt < periodEnd;
-  await deps.grants.setGrantWindow(tenantId, grant.id, {
+  const written = await deps.grants.setGrantWindow(tenantId, grant.id, {
     startsAt: grant.startsAt > now ? now : grant.startsAt,
     expiresAt: grantExtended ? periodEnd : grant.expiresAt,
     occurredAt: now,
+    expected: grant,
   });
-  return { grantId: grant.id, grantCreated: false, grantExtended };
+  return written === 'changed'
+    ? reconcileGrant(tenantId, subscription, now, deps)
+    : { grantId: grant.id, grantCreated: false, grantExtended };
 };
 
 const reconcileAdoption = async (
@@ -142,8 +147,10 @@ const reconcileAdoption = async (
   if (!resolved.ok) return resolved;
   // A customer held by another workspace does not take away a subscription this workspace already stores; the claim then writes nothing.
   await deps.customerOwners.claimStripeCustomer(tenantId, { customerId: remote.customerId, memberId: member.id, claimedAt: now });
+  // The snapshot is fetched before the transaction, so a renewal recorded meanwhile makes all of it older than the stored state.
+  const predatesStoredPeriod = remote.currentPeriodEnd < existing.currentPeriodEnd;
   const billable: Partial<Pick<MemberSubscription, 'status' | 'currentPeriodEnd' | 'cancelAtPeriodEnd'>> =
-    remote.status === 'active' || remote.status === 'past_due'
+    !predatesStoredPeriod && (remote.status === 'active' || remote.status === 'past_due')
       ? { status: remote.status, currentPeriodEnd: remote.currentPeriodEnd, cancelAtPeriodEnd: remote.cancelAtPeriodEnd }
       : {};
   const refreshed: MemberSubscription = {

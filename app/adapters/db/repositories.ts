@@ -2942,6 +2942,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: 0,
           erasureRequestId: null,
           avatarUrl: null,
+          closedSubscriptions: [],
         };
       }
       await tx.select({ id: user.id }).from(user).where(eq(user.id, member.userId)).for('update');
@@ -3102,7 +3103,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           ),
         );
 
-      await tx
+      const closedSubscriptions = await tx
         .update(memberSubscriptions)
         .set({ status: 'canceled', cancelAtPeriodEnd: true, updatedAt: input.deletedAt })
         .where(
@@ -3111,7 +3112,13 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
             eq(memberSubscriptions.memberId, input.memberId),
             ne(memberSubscriptions.status, 'canceled'),
           ),
-        );
+        )
+        .returning({
+          id: memberSubscriptions.id,
+          provider: memberSubscriptions.provider,
+          providerSubscriptionId: memberSubscriptions.providerSubscriptionId,
+          mode: memberSubscriptions.mode,
+        });
 
       await tx
         .update(posts)
@@ -3284,6 +3291,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
           deletedTeamInvitations: deletedInvitations.length,
           erasureRequestId: openErasureRequest?.id ?? null,
           avatarUrl: member.avatarUrl,
+          closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
         };
       }
@@ -3295,6 +3303,7 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         deletedTeamInvitations: deletedInvitations.length,
         erasureRequestId: openErasureRequest?.id ?? null,
         avatarUrl: member.avatarUrl,
+        closedSubscriptions,
           ...(buyerAttachmentKeys.length === 0 ? {} : { buyerAttachmentKeys }),
       };
     }),
@@ -3394,6 +3403,9 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
       .where(and(eq(productGrants.tenantId, tenantId), eq(productGrants.id, grantId)))
       .for('update');
     if (current === undefined) return null;
+    const { expected } = window;
+    if (expected !== undefined && (current.memberId !== expected.memberId
+      || current.startsAt !== expected.startsAt || current.expiresAt !== expected.expiresAt)) return 'changed';
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
       if (current.transferredFromMemberId !== null) {
         await tx.update(productGrants)

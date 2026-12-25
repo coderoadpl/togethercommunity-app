@@ -54,7 +54,9 @@ transaction's level.
   [Product drafts](products.md); stored-object cleanup follows commit.
 - Privacy and identity: `MemberErasurePort.pseudonymize` commits member
   pseudonymization, buyer conversation scrubbing and attachment-row deletion
-  as one unit. Private attachment object deletion is attempted after commit.
+  as one unit. Private attachment object deletion is attempted after commit, as
+  is the provider cancellation of a subscription recorded after the removal
+  listed the member's subscriptions.
   `MemberErasureRequestRepository.create` and
   `MemberErasureRequestRepository.resolve` keep request projections and events
   together.
@@ -703,8 +705,10 @@ payment transaction, recording an order of a subscription
 after the `sales-links:` workspace lock of an order from a sales link and the
 coupon row lock of a coupon order. The order is therefore settlement lock,
 tenant lock, sales-link lock, coupon row, subscription lock, each taken only
-when it applies. Only `PaymentTransactionPort.run` takes the
-settlement lock, and no transaction takes it after the tenant lock. At runtime,
+when it applies. `SubscriptionAdoptionTransaction.run` also takes the settlement
+lock, before its own workspace, subscription and customer locks, and never takes
+the tenant lock. Nothing else takes the settlement lock, and no transaction takes
+it after the tenant lock. At runtime,
 only orders recorded by Stripe invoice and checkout events carry a subscription ID, and
 those events run in the payment transaction, so every holder of a subscription
 lock already holds the settlement and tenant locks of that workspace. Orders

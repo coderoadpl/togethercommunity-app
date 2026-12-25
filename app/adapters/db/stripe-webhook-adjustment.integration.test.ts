@@ -1,15 +1,18 @@
 import { and, eq, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { err, internal, memberSubscriptionSchema, ok, orderSchema, type Identity } from '#core/domain/index.js';
 import {
-  fulfillStripeWebhook, previewStaffRefund, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent, type StripeWebhookDeps,
+  createOrRenewGrant, fulfillStripeWebhook, m2mAdoptStripeSubscription, previewStaffRefund, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent, type StripeWebhookDeps,
 } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
+import { workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
 
+import type { Db } from './client.js';
 import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createConsumerSalesRepository } from './consumer-sales.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import {
   createMemberSubscriptionRepository,
@@ -19,10 +22,13 @@ import {
   createProductGrantRepository,
 } from './repositories.js';
 import { coupons, emailOutbox, members, orders, processedPaymentEvents, productGrants, productPrices, products, tenants, user } from './schema.js';
+import { createStripeWebhookOwnershipReader } from './stripe-webhook-ownership.js';
+import { createSubscriptionAdoptionTransaction } from './subscription-adoption.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 const tenantId = legacyTenant.id;
+const { commitWhileBlocking } = createLockWaitWatch(beforeEach);
 
 beforeAll(async () => {
   database = await createTestDatabase('together_stripe_adjustment', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
@@ -511,6 +517,85 @@ it('serializes the settlement of two failed invoices of one subscription on the 
   expect(await Promise.all([firstPaid, secondPaid])).toEqual([ok({ processed: true }), ok({ processed: true })]);
   expect(await f.state('in_concurrent_first')).toMatchObject({ subscription: { status: 'active' }, orders: [{ status: 'paid' }] });
   expect((await f.state('in_concurrent_second')).orders).toMatchObject([{ status: 'paid' }]);
+});
+
+const STORED_START = '2026-01-01T00:00:00.000Z';
+
+const accessOwner = async (name: string, storedExpiry: string | null | undefined) => {
+  const { db } = database;
+  const owner = { memberId: `${name}-buyer`, productId: 'course', priceId: 'monthly' };
+  await db.insert(user).values({ id: owner.memberId, email: `${owner.memberId}@example.test`, name: 'Buyer' });
+  await db.insert(members).values({ id: owner.memberId, tenantId, userId: owner.memberId, email: `${owner.memberId}@example.test`, createdAt: legacyNow });
+  if (storedExpiry !== undefined) await db.insert(productGrants).values({
+    id: `grant-${name}`, tenantId, memberId: owner.memberId, productId: owner.productId, source: 'stripe', startsAt: STORED_START, expiresAt: storedExpiry, createdAt: STORED_START,
+  });
+  const grantUntil = (executor: Db, expiresAt: string | null, now = legacyNow) => createOrRenewGrant(tenantId, { ...owner, expiresAt },
+    { grants: createProductGrantRepository(executor), ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now } });
+  const grants = () => db.select({ id: productGrants.id, startsAt: productGrants.startsAt, expiresAt: productGrants.expiresAt }).from(productGrants)
+    .where(eq(productGrants.memberId, owner.memberId));
+  return { owner, grantUntil, grants };
+};
+
+it.each(['customer.subscription.updated', 'customer.subscription.deleted'] as const)('keeps a lifetime grant staff gave while %s waited for the grant', async (type) => {
+  const name = `lifetime-${type.endsWith('deleted') ? 'deleted' : 'updated'}`;
+  const { owner, grantUntil, grants } = await accessOwner(name, PERIOD_END);
+  const f = await invoiceFixture(name, {}, owner);
+  const { notices } = await f.state('');
+  const event: PaymentWebhookEvent = {
+    id: `evt_${name}`, type, objectId: f.providerSubscriptionId, mode: 'live', livemode: true, checkoutSession: null,
+    subscription: { id: f.providerSubscriptionId, status: type.endsWith('deleted') ? 'canceled' : 'active', cancelAtPeriodEnd: true, currentPeriodEnd: PERIOD_END, endedAt: null },
+  };
+
+  expect(await commitWhileBlocking(database, (tx) => grantUntil(tx, null), () => f.deliver(event))).toEqual(ok({ processed: true }));
+
+  expect(await grants()).toEqual([{ id: `grant-${name}`, startsAt: STORED_START, expiresAt: null }]);
+  expect((await f.state('')).notices).toBe(notices);
+});
+
+it('keeps the later of two first grants of one product given at the same time', async () => {
+  const { grantUntil, grants } = await accessOwner('first-grants', undefined);
+
+  const later = await commitWhileBlocking(database, (tx) => grantUntil(tx, PERIOD_END), () => grantUntil(database.db, null));
+
+  expect(await grants()).toEqual([{ id: later.grantId, startsAt: legacyNow, expiresAt: null }]);
+  expect(later.renewed).toBe(true);
+});
+
+it('keeps the start of access that another renewal restored while this one waited for the grant', async () => {
+  const restoredAt = '2026-11-01T00:00:00.000Z';
+  const { grantUntil, grants } = await accessOwner('restored', '2026-02-01T00:00:00.000Z');
+
+  const later = await commitWhileBlocking(database, (tx) => grantUntil(tx, PERIOD_END, restoredAt),
+    () => grantUntil(database.db, NEXT_PERIOD_END, '2026-11-02T00:00:00.000Z'));
+
+  expect(await grants()).toEqual([{ id: 'grant-restored', startsAt: restoredAt, expiresAt: NEXT_PERIOD_END }]);
+  expect(later).toEqual({ grantId: 'grant-restored', renewed: true });
+});
+
+it('keeps the period a renewal paid for while an adoption held an older provider snapshot', async () => {
+  const { owner, grants } = await accessOwner('adoptedrenewal', PERIOD_END);
+  await database.db.update(products).set({ published: true }).where(eq(products.id, owner.productId));
+  const f = await invoiceFixture('adoptedrenewal', {}, owner);
+  const renewal = f.event('evt_adoptedrenewal', 'invoice.paid', 'in_adoptedrenewal', { periodEnd: NEXT_PERIOD_END });
+  const adopt = () => m2mAdoptStripeSubscription(tenantId, { subscriptionId: f.providerSubscriptionId, memberId: owner.memberId, productId: owner.productId }, {
+    subscriptionAdoptionTransaction: createSubscriptionAdoptionTransaction(database.db),
+    paymentSource: workspaceOnlyPaymentSource, clock: { nowIso: () => legacyNow }, ids: { nextId: () => crypto.randomUUID() },
+    stripeWebhookOwnership: createStripeWebhookOwnershipReader(database.db),
+    payment: { retrieveStripeSubscription: async () => ok({
+      id: f.providerSubscriptionId, status: 'past_due', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false, customerId: 'cus_adoptedrenewal',
+      customerEmail: null, metadataTenantId: null, price: { id: 'price_monthly', amountCents: 2900, currency: 'PLN', interval: 'month', intervalCount: 1 },
+    }) },
+  });
+
+  const adopted = await commitWhileBlocking(database, async (tx) => {
+    expect(await f.deliver(renewal, createPaymentTransactionPort(tx))).toEqual(ok({ processed: true }));
+  }, adopt);
+
+  const renewed = { status: 'active', currentPeriodEnd: NEXT_PERIOD_END };
+  expect(adopted).toMatchObject({ ok: true, value: { subscriptionCreated: false, grantExtended: false, subscription: renewed } });
+  expect((await f.state('in_adoptedrenewal')).subscription).toMatchObject(renewed);
+  const [grant] = await grants();
+  expect(grant?.expiresAt).not.toBe(PERIOD_END);
 });
 
 const staffOwner = {

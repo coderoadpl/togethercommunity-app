@@ -121,7 +121,7 @@ const vies = (over: Partial<ViesConsultation>): ViesConsultation => ({
 });
 
 const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
-  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, ...over,
+  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterSaleKeptPolishVat: false, ...over,
 });
 
 const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
@@ -495,6 +495,29 @@ describe('Union OSS registration as the destination choice from 2027', () => {
       ...endedRegistration, taxPointDate: '2027-06-01', ...facts,
     });
     expect(result).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' }] });
+  });
+
+  it.each([
+    ['electronic services', { lines: [service] }],
+    ['goods', { lines: [goods], deliveryCountry: 'DE' }],
+  ] as const)('sends covered %s to manual handling when a later sale kept Polish VAT', (_label, facts) => {
+    const at = (taxPointDate: string, ossRegistered: boolean) =>
+      order({ ...facts, taxPointDate, settings: { ...settings, ossRegistered }, threshold: threshold({ laterSaleKeptPolishVat: true }) });
+    expect(at('2027-01-01', true)).toMatchObject({ status: 'manual', lines: null, manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null }] });
+    expect(at('2026-12-31', true)).toMatchObject({ status: 'decided' });
+    expect(at('2027-01-01', false)).toMatchObject({ status: 'decided' });
+  });
+
+  it('reports one later sale once when both the threshold and the registration put it in question', () => {
+    expect(order({ taxPointDate: '2027-01-01', settings, threshold: threshold({ laterSaleKeptPolishVat: true, laterFinalSalesReachPlnCents: 4_200_000 }) }))
+      .toMatchObject({ status: 'manual', manualReasons: [{ reason: 'later_sale_decided_first' }] });
+  });
+
+  it.each([
+    ['a business buyer', { vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) }],
+    ['virtual education', { lines: [{ ...service, supplyKind: 'virtual_education' }] }],
+  ] as const)('ignores a later sale that kept Polish VAT for %s', (_label, facts) => {
+    expect(order({ taxPointDate: '2027-01-01', settings, threshold: threshold({ laterSaleKeptPolishVat: true }), ...facts })).toMatchObject({ status: 'decided' });
   });
 
   it('cites the provision that holds the choice for goods', () => {

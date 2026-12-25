@@ -15,6 +15,7 @@ export const EMPTY_THRESHOLD_TOTALS: OssThresholdTotals = {
   manualOrders: 0,
   laterFinalSalesReachPlnCents: null,
   soldUnderOssRegistration: false,
+  laterSaleKeptPolishVat: false,
 };
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
@@ -66,8 +67,19 @@ const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string |
   .map((row) => row.taxPointDate)
   .toSorted(compareText)[0] ?? null;
 
-const soldUnderOssRegistration = (rows: readonly OrderVatDecision[]): boolean =>
-  rows.some((row) => countedOrAmountUnknown(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate));
+const coveredByOssRegistration = (row: OrderVatDecision): boolean =>
+  countedOrAmountUnknown(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate);
+
+const keptPolishVat = (row: OrderVatDecision): boolean =>
+  row.lines.some((line) => line.treatment.kind === 'domestic' && line.treatment.procedure === 'WSTO_EE');
+
+const laterSaleKeptPolishVat = (ledger: readonly OrderVatDecision[], position: LedgerPosition): boolean => {
+  const others = ledger.filter((row) => row.orderId !== position.orderId);
+  const finalCovered = others.filter((row) => row.status !== 'pending' && coveredByOssRegistration(row));
+  return others.some((row) => keptPolishVat(row)
+    && row.taxPointDate >= position.taxPointDate
+    && finalCovered.every((covered) => row.taxPointDate < covered.taxPointDate));
+};
 
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
@@ -90,7 +102,8 @@ export const createOrderVatDecisionsFake = (options: {
       pendingOrders: base.pendingOrders + current.pending + previous.pending,
       manualOrders: base.manualOrders + current.manual + previous.manual,
       laterFinalSalesReachPlnCents: position === null ? null : laterFinalSalesReach(year, position),
-      soldUnderOssRegistration: base.soldUnderOssRegistration || soldUnderOssRegistration(ledger),
+      soldUnderOssRegistration: base.soldUnderOssRegistration || ledger.some(coveredByOssRegistration),
+      laterSaleKeptPolishVat: base.laterSaleKeptPolishVat || (position !== null && laterSaleKeptPolishVat(ledger, position)),
     };
   };
   const repository: OrderVatDecisionRepository = {

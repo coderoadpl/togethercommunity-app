@@ -427,6 +427,43 @@ describe('decideStoredOrderVat', () => {
     expect(totals).toMatchObject({ currentYearNetPlnCents: 0, soldUnderOssRegistration });
   });
 
+  it.each([
+    ['virtual education only', [line('course', 10_000)], 0, false],
+    ['virtual education with a download', [line('course', 5_000), line('digital_download', 5_000)], null, true],
+  ] as const)('remembers a registered sale of %s to an unknown place without a PLN amount only when a line may count', async (_label, lines, net, soldUnderOssRegistration) => {
+    const h = harness({ cardCountry: null });
+    const covered = await h.run({ ...paidAt('covered', '2027-02-10T10:00:00.000Z'), currency: 'CZK', billing: null, lines: [...lines] }, { ...enabled, courseSupplyClassification: 'virtual_education' });
+
+    expect(covered).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: net, manualReasons: [{ reason: 'currency_unsupported' }] } });
+    expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration });
+  });
+
+  it('sends the first registered sale to manual handling when a later one already kept Polish VAT, and only until a final decision reports it', async () => {
+    const h = harness();
+    const later = paidAt('later', '2027-01-04T10:00:00.000Z');
+    const kept = await h.run(later, { ...enabled, ossRegistered: false });
+    const first = await h.run(paidAt('first', '2027-01-02T10:00:00.000Z'), enabled);
+
+    expect(first).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null }] } });
+    expect(await h.run(paidAt('next', '2027-01-03T10:00:00.000Z'), enabled)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E2' }] } });
+    expect(await h.run(paidAt('earliest', '2027-01-01T10:00:00.000Z'), enabled)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E2' }] } });
+    expect(await h.run(later, enabled)).toEqual(kept);
+  });
+
+  it.each([
+    ['a sale that may count', 'DE', ['currency_unsupported', 'later_sale_decided_first'], null],
+    ['a sale outside the threshold', 'US', ['currency_unsupported'], 0],
+  ] as const)('adds the later sale that kept Polish VAT to the reasons of %s in an unsupported currency', async (_label, country, reasons, net) => {
+    const h = harness({ cardCountry: country });
+    const unsupported = (id: string, settings: CrossBorderVatSettings) =>
+      h.run({ ...paidAt(id, '2027-01-02T10:00:00.000Z'), currency: 'CZK', billing: { ...consumerBilling, country } }, settings);
+    const later = await harness().run(paidAt('later', '2027-01-04T10:00:00.000Z'), { ...enabled, ossRegistered: false });
+    if (later.ok) h.fake.stored.set('later', later.value);
+
+    expect(await unsupported('unregistered', { ...enabled, ossRegistered: false })).toMatchObject({ ok: true, value: { manualReasons: [{ reason: 'currency_unsupported' }] } });
+    expect(await unsupported('registered', enabled)).toMatchObject({ ok: true, value: { thresholdNetPlnCents: net, manualReasons: reasons.map((reason) => ({ reason })) } });
+  });
+
   it('explains to staff whether the registration ended or was never recorded', async () => {
     const h = harness();
     const unregistered = { ...enabled, ossRegistered: false };
@@ -441,7 +478,7 @@ describe('decideStoredOrderVat', () => {
       ok: false, error: { message: expect.stringContaining('no Union OSS registration is recorded for the sale, but one covered another sale dated from 1 January 2027') },
     });
     expect(await refusal(paidAt('missing', '2027-03-02T10:00:00.000Z'), { ...unregistered, destinationTaxationChosen: true })).toMatchObject({
-      ok: false, error: { message: expect.stringContaining('destination taxation applies but the workspace is not registered for the Union OSS scheme') },
+      ok: false, error: { message: expect.stringContaining('destination VAT applies, but no Union OSS registration is recorded for this sale') },
     });
   });
 

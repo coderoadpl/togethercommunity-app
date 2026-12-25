@@ -55,7 +55,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `vat_number_not_tied_to_buyer` | VIES confirms the number but the registered name differs from the buyer's company name |
 | `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
 | `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
-| `later_sale_decided_first` | a sale positioned later in the same year already has a final decision, and counting this sale at its position would change that decision ([OSS threshold](#oss-threshold)) |
+| `later_sale_decided_first` | a sale positioned later in the same year already has a final decision, and counting this sale at its position would change that decision; or this sale is covered by the Union OSS registration and a sale of the same day or later already kept Polish VAT ([OSS threshold](#oss-threshold)) |
 | `currency_unsupported` | the order currency is not one invoices are issued in (PLN, EUR, USD, GBP); no PLN amount is stored, so the sale adds nothing to the threshold counter; stored with a Union OSS registration, it can still count as [covered by it](#oss-threshold) |
 
 ## Sources
@@ -264,8 +264,8 @@ not in the table because sales to Polish buyers are domestic.
   2027-01-01 or later, a recorded Union OSS registration counts as the choice of
   destination taxation, below the threshold too and whatever the separate
   switch says (art. 28k ust. 4a for services, art. 22a ust. 3a for goods). A
-  sale dated 2026-12-31 or earlier follows the switch alone, whenever its
-  decision is taken. The date is the tax point date in Warsaw, the same one
+  sale dated 2026-12-31 or earlier, below the threshold, follows the switch
+  alone, whenever its decision is taken. The date is the tax point date in Warsaw, the same one
   that selects the tax year. The stored legal basis names ust. 4a or ust. 3a
   only when the registration alone causes destination taxation. The
   registration has no start date in the setting: a sale follows the setting at
@@ -298,8 +298,9 @@ not in the table because sales to Polish buyers are domestic.
     or may count toward it. A sale in a currency invoices are not issued in has
     no PLN amount, but art. 28k ust. 4a and 5 and art. 22a ust. 3a and 5 do not
     exclude it. It is covered unless its likely place of supply is known to be
-    Poland or outside the EU or it holds only virtual education. It adds
-    nothing to the counter.
+    Poland or outside the EU or it holds only virtual education. When no
+    billing, delivery or card country is known, it is covered if at least one
+    line is not virtual education. It adds nothing to the counter.
   - There is no end date. The seller or their accountant decides how each such
     sale is taxed; no sale returns to Polish VAT by itself, however much time
     passes.
@@ -307,6 +308,8 @@ not in the table because sales to Polish buyers are domestic.
     covered, and so are a first and any later registration. The switch
     recorded together with the registration changes nothing here. A sale dated
     before the covered one but decided after it goes to manual handling too.
+    A sale that kept Polish VAT before the covered one was stored is described
+    under "A covered sale decided after one that kept Polish VAT" below.
   - Recording the registration again brings back destination VAT for sales
     first stored from then on; a sale already pending keeps its stored setting.
   - One covered sale under a registration recorded by mistake has the same
@@ -345,6 +348,19 @@ not in the table because sales to Polish buyers are domestic.
   (`later_sale_decided_first`) and its amount still counts toward the
   threshold for every later-positioned sale decided from then on. In every
   other case the result equals a sequential computation by position.
+- **A covered sale decided after one that kept Polish VAT.** The registration
+  can be removed while a covered sale is still being decided, or before a
+  covered sale gets its decision. A later sale can then be decided first, with
+  Polish VAT, because no covered sale is stored yet. When Together stores a
+  covered sale, it therefore looks for a sale of the same mode, dated the same
+  day or later in any year, whose final decision gave a consumer in another
+  member state Polish VAT below the threshold (rows E1, E3 and B4). If there is
+  one, the covered sale goes to manual handling (`later_sale_decided_first`)
+  and staff reconcile both sales; the earlier final decision stays as stored.
+  A sale to a confirmed business or of virtual education only is not affected.
+  Staff are told once: a later covered sale is not held for a sale that an
+  earlier-dated or same-day covered sale with a final decision already
+  precedes. A `pending` covered sale is checked when it resolves.
 - **Pending sales.** A sale whose exchange rate is not yet published is stored
   as `pending` (`exchange_rate_unavailable`) and the attempt fails with
   `exchange_rate_unavailable`; only a sale that does not count toward the
@@ -386,7 +402,10 @@ not in the table because sales to Polish buyers are domestic.
   without the order being decided, and stores its row in the same transaction.
   Exchange-rate, VIES and card-country lookups happen before the transaction.
   A stored `decided` or `manual` row is never replaced; a `pending` row is
-  replaced once it resolves.
+  replaced once it resolves. Of two overlapping decisions, the second to take
+  the lock sees the row of the first: an unregistered sale sees the covered one
+  and goes to manual handling, and a covered sale sees the one that kept Polish
+  VAT and goes to manual handling itself.
 
 ## Buyer location evidence
 
@@ -562,8 +581,8 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
   `GET /api/sales/oss-threshold` (`tenant:settings:read`, CLI
   `orders oss-threshold`) returns the current and previous year totals against
   the threshold, also shown under the setting. `soldUnderOssRegistration` is
-  `true` once a counting live sale dated 2027-01-01 or later was stored with
-  the Union OSS registration recorded.
+  `true` once a live sale that counts or may count toward the threshold, dated
+  2027-01-01 or later, was stored with the Union OSS registration recorded.
 - **Card country.** The second item of location evidence is read from the
   order's Stripe payment when the decision is taken. A restricted Stripe key
   needs read access to PaymentIntents and Charges for it; without that access
@@ -587,7 +606,9 @@ Check each point with the accountant before turning the switch on:
    non-Union OSS or IOSS registration must not be recorded there. Record the
    registration only when it exists: after one covered sale under a
    registration recorded by mistake, removing it sends later EU consumer sales
-   to manual handling with no end date.
+   to manual handling with no end date. The seller has no fixed establishment
+   in another member state, a condition of the threshold from 2027 that
+   Together neither records nor checks.
 4. Turnover of the whole year across all channels counts toward the threshold.
    Together sees only its own sales and has no opening balance setting: sales
    made elsewhere earlier in the year, or in the previous year, must be added
@@ -619,7 +640,9 @@ Check each point with the accountant before turning the switch on:
     consumer sales summary.
 11. Sales are ordered for the threshold by tax point date, then order id. A
     sale first decided after a later-positioned sale goes to manual handling
-    when counting it would change that later decision. A previous-year sale
+    when counting it would change that later decision, or when it is covered by
+    the Union OSS registration and a sale of the same day or later already kept
+    Polish VAT. A previous-year sale
     that gets its row only after current-year sales were decided adds to the
     previous-year total but does not reopen those decisions.
 12. Orders that reach the paid state without a Stripe webhook (imports,
@@ -646,9 +669,10 @@ Check each point with the accountant before turning the switch on:
    shipped before payment and WDT go to manual handling; the export prepayment
    case.
 7. Refunds do not reduce the OSS threshold counter.
-8. The threshold base is the net amount at the Polish product rate, computed in
-   the order currency and converted at the order's exchange rate; manual orders
-   count whenever their amount is known.
+8. The threshold base is the net amount at the Polish product rate, or at the
+   destination rate when only the Union OSS registration causes destination
+   taxation, computed in the order currency and converted at the order's
+   exchange rate; manual orders count whenever their amount is known.
 9. Location evidence: two matching items for every consumer service outside
    Poland, a Polish billing address included.
 10. The two-year binding period runs from the date of the first live sale
@@ -697,10 +721,14 @@ Check each point with the accountant before turning the switch on:
     that later decision (the threshold state before or after it, or which sale
     crosses the threshold). Its amount still counts for every later-positioned
     sale decided afterwards, and the earlier final decision stays as stored.
-    The check compares only with final decisions of the same workspace and
-    mode whose tax point date (the Warsaw calendar date of payment, or of the
+    This threshold check compares only with final decisions of the same
+    workspace and mode whose tax point date (the Warsaw calendar date of payment, or of the
     order when no payment time is stored) falls in the same calendar year as
     this sale, so a later-positioned sale of the next year is never looked at.
+    A sale covered by the Union OSS registration is also compared with sales of
+    the same day or later, in any year, that kept Polish VAT below the
+    threshold, and goes to manual handling when there is one that no covered
+    sale with a final decision already precedes.
 26. Each line of a decided order resolves its Polish rate on its own: its own
     product rate or exemption, else the workspace invoice VAT setting, else
     manual handling with that line counted gross toward the threshold.
@@ -718,8 +746,8 @@ Check each point with the accountant before turning the switch on:
     number, also for a business buyer.
 30. From 2027-01-01 a recorded Union OSS registration counts as the choice of
     destination taxation (art. 28k ust. 4a, art. 22a ust. 3a), also for a
-    workspace registered before that date. Sales dated earlier follow the
-    switch alone.
+    workspace registered before that date. Sales dated earlier, below the
+    threshold, follow the switch alone.
 31. Open questions about the choice implied by the registration. Until they are
     answered, Together sends EU consumer sales to manual handling after the
     registration is no longer recorded, with no end date, and does not lock the
@@ -739,3 +767,9 @@ Check each point with the accountant before turning the switch on:
     in 2027 before the registration took effect but first decided after it was
     recorded follows the registration, and a sale stored before it was recorded
     does not.
+33. Eligibility assumption: from 2027 the threshold rule for goods and services
+    also requires that the seller has no fixed establishment in the EU outside
+    the country of its seat (art. 22a ust. 1 pkt 1a, art. 28k ust. 2 pkt 1a).
+    Together assumes this for every workspace that turns cross-border handling
+    on; it neither records nor checks it. With such an establishment, Polish
+    VAT below the threshold is not available from 2027.

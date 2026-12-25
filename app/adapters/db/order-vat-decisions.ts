@@ -92,19 +92,40 @@ const countsTowardThreshold = or(
   and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
 );
 
+const coveredByOssRegistration = and(
+  countedOrAmountUnknown,
+  sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
+  sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
+);
+const keptPolishVat = sql`${orderVatDecisions.decision} @> '{"lines": [{"treatment": {"kind": "domestic", "procedure": "WSTO_EE"}}]}'::jsonb`;
+
 const soldUnderOssRegistration = async (db: Db, tenantId: string, mode: 'live' | 'test'): Promise<boolean> => {
   const covered = await db
     .select({ orderId: orderVatDecisions.orderId })
     .from(orderVatDecisions)
-    .where(and(
-      eq(orderVatDecisions.tenantId, tenantId),
-      eq(orderVatDecisions.mode, mode),
-      countedOrAmountUnknown,
-      sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
-      sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
-    ))
+    .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), coveredByOssRegistration))
     .limit(1);
   return covered.length > 0;
+};
+
+const laterSaleKeptPolishVat = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition): Promise<boolean> => {
+  const otherSales = and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), ne(orderVatDecisions.orderId, position.orderId));
+  const [covered] = await db
+    .select({ first: sql<string | null>`min(${taxPointDate} collate "C")` })
+    .from(orderVatDecisions)
+    .where(and(otherSales, ne(orderVatDecisions.status, 'pending'), coveredByOssRegistration));
+  const firstCovered = covered?.first ?? null;
+  const kept = await db
+    .select({ orderId: orderVatDecisions.orderId })
+    .from(orderVatDecisions)
+    .where(and(
+      otherSales,
+      keptPolishVat,
+      sql`${taxPointDate} collate "C" >= ${position.taxPointDate}`,
+      firstCovered === null ? undefined : sql`${taxPointDate} collate "C" < ${firstCovered}`,
+    ))
+    .limit(1);
+  return kept.length > 0;
 };
 
 const thresholdTotals = async (
@@ -125,6 +146,7 @@ const thresholdTotals = async (
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
     soldUnderOssRegistration: await soldUnderOssRegistration(db, tenantId, mode),
+    laterSaleKeptPolishVat: position !== null && await laterSaleKeptPolishVat(db, tenantId, mode, position),
   };
 };
 

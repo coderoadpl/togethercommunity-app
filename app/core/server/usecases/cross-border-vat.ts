@@ -23,6 +23,7 @@ import {
   type Result,
   type TenantSettings,
 } from '#core/domain/index.js';
+import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import {
   OSS_THRESHOLD_PLN_CENTS,
   countryForVatPrefix,
@@ -193,7 +194,7 @@ const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string
   delivery_country_missing: 'the goods have no delivery country',
   delivery_country_mismatch: 'the goods for a VAT-registered business are delivered to another country',
   destination_rate_missing: 'no destination VAT rate is maintained for this product',
-  oss_registration_missing: 'destination taxation applies but the workspace is not registered for the Union OSS scheme',
+  oss_registration_missing: 'destination VAT applies, but no Union OSS registration is recorded for this sale',
   oss_registration_ended: 'no Union OSS registration is recorded for the sale, but one covered another sale dated from 1 January 2027, and the choice of taxation at destination it implied may still bind: Together cannot establish that deregistration satisfies the withdrawal-notification requirement, so the seller or their accountant decides',
   seller_vat_exempt: 'the seller is VAT-exempt',
   location_evidence_incomplete: 'the buyer location is not confirmed by the payment card',
@@ -206,7 +207,7 @@ const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string
   intra_community_supply: 'an intra-Community supply of goods needs its own tax point and transport evidence',
   product_vat_rate_missing: 'the product VAT rate cannot be resolved from the product or the workspace settings',
   vies_request_date_mismatch: 'the EU VAT number confirmation is not dated on the day it was requested',
-  later_sale_decided_first: 'a later sale counting toward the OSS threshold was decided first, and counting this sale at its date would change that decision',
+  later_sale_decided_first: 'a later sale was decided first and this sale puts that decision in question: either counting this sale at its date changes the OSS threshold for the later one, or the Union OSS registration recorded for this sale may also bind the later one, which kept Polish VAT',
   currency_unsupported: 'invoices are not issued in the order currency',
 };
 
@@ -314,13 +315,19 @@ const pendingOutsideThreshold = (input: DecideOrderVatInput, facts: DecisionFact
 const mayCountTowardThreshold = (facts: DecisionFacts): boolean =>
   orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false });
 
-const placeUnknown = (facts: DecisionFacts): boolean =>
-  facts.buyerCountry === null && facts.deliveryCountry === null && facts.card === null;
+const mayCountAtUnknownPlace = (facts: DecisionFacts): boolean =>
+  facts.buyerCountry === null && facts.deliveryCountry === null && facts.card === null
+  && facts.lines.some((line) => line.supplyKind !== 'virtual_education');
 
-const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision => ({
-  ...undecided(input, facts, now, { status: 'manual', manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }], vies: facts.vies }),
-  thresholdNetPlnCents: placeUnknown(facts) || mayCountTowardThreshold(facts) ? null : 0,
-});
+const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, totals: OssThresholdTotals, now: string): OrderVatDecision => {
+  const mayCount = mayCountAtUnknownPlace(facts) || mayCountTowardThreshold(facts);
+  const coversLaterPolishVatSale = mayCount && totals.laterSaleKeptPolishVat && registrationImpliesDestinationChoice(input.settings, facts.taxPointDate);
+  const reasons = ['currency_unsupported', ...(coversLaterPolishVatSale ? ['later_sale_decided_first' as const] : [])] as const;
+  return {
+    ...undecided(input, facts, now, { status: 'manual', manualReasons: reasons.map((reason) => ({ reason, lineIndex: null, country: null })), vies: facts.vies }),
+    thresholdNetPlnCents: mayCount ? null : 0,
+  };
+};
 
 const computeDecision = (
   input: DecideOrderVatInput,
@@ -329,7 +336,7 @@ const computeDecision = (
   now: string,
 ): Result<OrderVatDecision, AppError> => {
   const { order, settings } = input;
-  if (!facts.currencySupported) return ok(unsupportedCurrencyDecision(input, facts, now));
+  if (!facts.currencySupported) return ok(unsupportedCurrencyDecision(input, facts, totals, now));
   const rateMissing = !facts.rate.ok;
   if (rateMissing && mayCountTowardThreshold(facts)) {
     return ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable'));

@@ -325,6 +325,7 @@ export interface OssThresholdState {
   pendingOrders: number;
   laterFinalSalesReachPlnCents: number | null;
   soldUnderOssRegistration: boolean;
+  laterSaleKeptPolishVat: boolean;
 }
 
 export interface OrderDecisionInput {
@@ -430,7 +431,8 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
   };
-  if (changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) manual('later_sale_decided_first');
+  const coversLaterPolishVatSale = impliedByRegistration && thresholdNetPlnCents > 0 && input.threshold.laterSaleKeptPolishVat;
+  if (coversLaterPolishVatSale || changesLaterFinalSale(input.threshold, thresholdNetPlnCents, thresholdExceeded)) manual('later_sale_decided_first');
   if (!input.linesKnown) manual('order_lines_missing');
   const consumerServices = input.lines.some((line) => line.supplyKind !== 'goods') && !vies.business;
   const buyerEvidence = input.buyerCountry === null ? unknownBuyerEvidence(input) : [];

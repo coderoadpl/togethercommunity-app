@@ -298,6 +298,7 @@ try {
               await waitForVisibleFramePaints(page);
               await waitForPaint(page);
             }
+            await screen.beforeShot?.(page);
             const shotPath = join(currentDir, file);
             await page.screenshot({
               path: shotPath,

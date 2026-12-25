@@ -125,6 +125,34 @@ describe('capture screenshot', () => {
     expect(written.readUInt32BE(20)).toBe(3);
   });
 
+  it('runs the beforeShot step once, after the document screenshot and before freezing and band 0', async () => {
+    const { page } = fakePage();
+    const beforeShot = vi.fn(async () => undefined);
+    await captureScreenshot(page, { ...options, beforeShot });
+    expect(beforeShot).toHaveBeenCalledTimes(1);
+    const step = beforeShot.mock.invocationCallOrder[0] ?? 0;
+    expect(step).toBeGreaterThan(page.screenshot.mock.invocationCallOrder[0] ?? Infinity);
+    expect(step).toBeLessThan(page.evaluateHandle.mock.invocationCallOrder[0] ?? 0);
+    expect(step).toBeLessThan(page.screenshot.mock.invocationCallOrder[1] ?? 0);
+  });
+
+  it.each([{ fullPage: false, height: 3 }, { fullPage: true, height: 1 }])('runs the beforeShot step before a single-call capture of %o', async ({ fullPage, height }) => {
+    const { page } = fakePage(1, height);
+    const beforeShot = vi.fn(async () => undefined);
+    await captureScreenshot(page, { ...options, fullPage, beforeShot });
+    expect(beforeShot).toHaveBeenCalledTimes(1);
+    expect(page.screenshot).toHaveBeenCalledTimes(1);
+    expect(beforeShot.mock.invocationCallOrder[0]).toBeLessThan(page.screenshot.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it('writes nothing when the beforeShot step fails', async () => {
+    const { page } = fakePage();
+    const beforeShot = vi.fn(async () => { throw new Error('Timeout'); });
+    await expect(captureScreenshot(page, { ...options, beforeShot })).rejects.toThrow('Timeout');
+    expect(page.screenshot).toHaveBeenCalledTimes(1);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
   it.each([{ width: 2, height: 3 }, { width: 1, height: 4 }])('fails after the settling screenshot without freezing or capturing a band when page size changes to %o', async (after) => {
     const { page, measure, restore } = fakePage();
     measure.mockResolvedValueOnce({ width: 1, height: 3 }).mockResolvedValueOnce(after);

@@ -2177,9 +2177,10 @@ bindings per slot (`sandbox` and `production`).
   Reconnecting the same company remains permitted to recover from
   `reconnect_required`.
 - Generating or replacing the organization's tracking webhook URL is refused
-  with `409 conflict` when another new URL is saved while the request runs.
-  Nothing is saved for the refused request; read the URL again to get the
-  saved one.
+  with `409 conflict` when another new URL is saved after the request read the
+  current one and before it saves its own. Nothing is saved for the refused
+  request; read the URL again to get the saved one. A request that reads the
+  current URL after another one was saved replaces that URL.
 - Suspended organizations fail closed everywhere: checkout, fulfilment,
   webhooks, and workspace settings return unconfigured/unavailable without
   falling back to dormant workspace credentials or slots.

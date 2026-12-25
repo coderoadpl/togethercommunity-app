@@ -231,6 +231,7 @@ describe('OSS hygiene policy configuration', () => {
 
 describe('OSS hygiene review prompt', () => {
   const prompt = readFileSync(join(root, '.github/oss-hygiene/PROMPT.txt'), 'utf8').replace(/\s+/g, ' ');
+  const listedCategories = /Set kind to exactly one of: ([^.]+)\./.exec(prompt)?.[1]?.split(', ') ?? [];
 
   it('names every reserved example name', () => {
     const rule = /Examples must use reserved example names \(([^)]*)\)/.exec(prompt)?.[1] ?? '';
@@ -240,8 +241,18 @@ describe('OSS hygiene review prompt', () => {
   });
 
   it('lists exactly the categories the job log can print', () => {
-    const listed = /Set kind to exactly one of: ([^.]*)\./.exec(prompt)?.[1]?.split(', ');
-    expect(listed).toEqual(findingCategories);
+    expect(listedCategories).not.toEqual([]);
+    expect(listedCategories).toEqual(findingCategories);
+  });
+
+  it('prints every listed category under its own name and any other as unlisted', () => {
+    const kinds = [...listedCategories, 'synthetic-unknown-category'];
+    const raw = JSON.stringify({ verdict: 'block', findings: kinds.map((kind) => ({ path: 'example.txt', line: 1, kind, reason: 'generic' })) });
+    const { result } = classifyRuntime(raw, ['example.txt'], 'success', false);
+    expect(result.status, result.stderr).toBe(0);
+    const printed = [...result.stdout.matchAll(/^OSS hygiene AI blocked finding: ([^:]*):/gm)].map((match) => match[1]);
+    expect(listedCategories).not.toEqual([]);
+    expect(printed).toEqual([...listedCategories, 'unlisted-category']);
   });
 });
 

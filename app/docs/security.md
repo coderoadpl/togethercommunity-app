@@ -158,6 +158,12 @@ routes revoke the stored sessions through `revokeSessions` in
 `adapters/auth/create-auth.ts` and do not send an expiry cookie; that behaviour
 is unchanged.
 
+On every API route, a path or query parameter that decodes to a NUL, which
+PostgreSQL cannot store, keeps the text `%00`: permission checks run as for any
+other value, then the route answers as for any unknown value. A list cursor or
+tag list that a route decodes again, and a course, lesson, module or coupon id on
+a shop management route, is refused with `400` instead.
+
 ## Session tokens and browsers
 
 Better Auth's bearer plugin copies the session cookie value into a readable

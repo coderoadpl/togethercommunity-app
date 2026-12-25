@@ -4099,9 +4099,9 @@ describe('KSeF invoice preview', () => {
   });
 
   it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf].flatMap((route) => [
-    { route, kind: 'an encoded NUL', id: 'order%00id' },
-    { route, kind: 'a 300-character ID', id: 'x'.repeat(300) },
-  ]))('returns not found on $route with $kind', async ({ route, id }) => {
+    { route, kind: 'an encoded NUL', id: 'order%00id', lookups: [[acme.id, 'order%00id']] },
+    { route, kind: 'a 300-character ID', id: 'x'.repeat(300), lookups: [] },
+  ]))('returns not found on $route with $kind', async ({ route, id, lookups }) => {
     const findById = vi.fn(async (_tenantId: string, orderId: string) => {
       if (orderId.includes('\u0000')) throw new Error('Unsupported character in PostgreSQL text');
       return null;
@@ -4111,7 +4111,7 @@ describe('KSeF invoice preview', () => {
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(await response.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
-    expect(findById).not.toHaveBeenCalled();
+    expect(findById.mock.calls).toEqual(lookups);
   });
 
   it.each([API_PATHS.invoicePreview, API_PATHS.invoicePreviewPdf])('returns the refusal codes on %s without effects', async (route) => {

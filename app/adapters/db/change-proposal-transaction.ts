@@ -130,7 +130,7 @@ const rollingBackErrors = async <T>(
         tx.rollback();
       }
       return result;
-    });
+    }, { isolationLevel: 'read committed' });
   } catch (cause) {
     if (settled !== null) return settled;
     throw cause;

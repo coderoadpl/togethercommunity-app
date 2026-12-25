@@ -35,7 +35,7 @@ export const createSurveyRepository = (db: Db): SurveyRepository => ({
     if (row === undefined) return err(appError('conflict', 'Survey slug or revision conflicts with an existing survey'));
     await tx.insert(surveyEvents).values({ tenantId, surveyId: survey.id, revision: survey.revision, type: expectedRevision === null ? 'created' : 'updated', snapshot: survey, occurredAt: survey.updatedAt });
     return ok(surveySchema.parse({ ...row, createdAt: new Date(row.createdAt).toISOString(), updatedAt: new Date(row.updatedAt).toISOString() }));
-  }),
+  }, { isolationLevel: 'read committed' }),
   delete: async (tenantId, id) => (await db.delete(surveys).where(and(eq(surveys.tenantId, tenantId), eq(surveys.id, id))).returning({ id: surveys.id })).length > 0,
   submit: async (tenantId, survey, input) => db.transaction(async (tx) => {
     if (input.memberId !== null) {

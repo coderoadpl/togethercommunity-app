@@ -307,12 +307,18 @@ two problems start before any workspace inherits storage:
   commit rejects the value, so the workspace's configuration-source listing
   fails while the source exists.
 
-**Check for step 2.** Run both commands for every organization while the new
-release serves ([CLI](../cli.md#organization-storage-and-source)):
+**Check for step 2.** While the new release serves, verify the production API
+origin and use an owner or admin session for that origin. Run both commands for
+every production organization
+([CLI](../cli.md#organization-storage-and-source)). Replace
+`<production-api-url>` with the verified origin and `<organization>` with the
+production organization ID. Do not rely on the repository-local CLI default. A
+check that ends in an error, for example because there is no session for that
+origin, counts as not done, never as clean.
 
 ```bash
-pnpm --silent run cli org secret list --org <organization>
-pnpm --silent run cli --json org storage show --org <organization>
+pnpm --silent run cli --api-url <production-api-url> org secret list --org <organization>
+pnpm --silent run cli --api-url <production-api-url> --json org storage show --org <organization>
 ```
 
 The first must not list `s3.configuration`; the second must report

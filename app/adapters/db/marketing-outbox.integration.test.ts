@@ -1,6 +1,6 @@
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
 import { eq, sql } from 'drizzle-orm';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, err, memberTombstone } from '#core/domain/index.js';
 import { sendMarketingMessages } from '#core/server/usecases/marketing-email.js';
@@ -8,14 +8,17 @@ import { dispatchMarketingOutbox } from '#core/server/usecases/marketing-dispatc
 
 import type { Db } from './client.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createMarketingDirectoryEventRepository } from './marketing-contact-repositories.js';
 import { createMemberErasureRepository } from './repositories.js';
 import { createDeliveryFixture, deliveryCtx, deliveryWorkerCtx, DELIVERY_NOW } from './marketing-delivery-test-fixture.js';
+import { createMarketingOutboxRepository } from './marketing-outbox.js';
 import { marketingOutbox, campaignSends, campaigns, unsubscribeTokens, emailEvents, marketingContacts, marketingSnsInbox, members, organizations, tenantAdmins, tenantConfigSources, tenants, tenantSesSettings, user } from './schema.js';
 import { createWorkspaceEmailSourceRepository } from './workspace-email-source.js';
 
 let fixture: Awaited<ReturnType<typeof createDeliveryFixture>> | undefined;
 afterEach(async () => { await fixture?.close(); });
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const message = (to: string) => ({ to, memberId: null, campaignId: null, source: 'api' as const, consentDefinitionId: 'consent', subject: 'News', bodyHtml: '<p><a href="https://courses.example.org/course">Learn</a></p>', data: {} });
 
 describe('durable marketing outbox', () => {
@@ -227,8 +230,8 @@ describe('durable marketing outbox', () => {
     await db.insert(tenantConfigSources).values({ tenantId: 'delivery-a', configGroup: 'email_transport', source: 'organization', updatedAt: DELIVERY_NOW, updatedByUserId: 'owner' });
     const audit = { kind: 'config_source.changed' as const, actorUserId: 'owner', actorEmail: 'owner@example.test', at: RETRY_AT };
     return {
-      db, deps, consent: current.consent,
-      retry: () => deps.marketingOutbox.retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: RETRY_AT, quarantineBefore: '2026-09-09T11:00:00.000Z', expectedCount: 1, subscriptionConfirmed: true }),
+      db, deps, consent: current.consent, url: current.url,
+      retry: (session = db) => createMarketingOutboxRepository(session).retryUncertain('delivery-a', 'campaign-a', { actor: 'owner', now: RETRY_AT, quarantineBefore: '2026-09-09T11:00:00.000Z', expectedCount: 1, subscriptionConfirmed: true }),
       switchToWorkspace: () => createWorkspaceEmailSourceRepository(db).change('delivery-a', {
         organizationId: 'organization-a', source: 'workspace', expectedSource: 'organization', actor: { side: 'workspace', userId: 'owner' },
         expectedOrganizationSecrets: {}, expectedSender: null,
@@ -296,6 +299,20 @@ describe('durable marketing outbox', () => {
 
     expect(await Promise.all(operations)).toEqual([{ status: 'changed' }, err('sns_subscription_unconfirmed')]);
     expect(await h.state()).toEqual({ campaign: 'finished', message: 'failed', source: 'workspace' });
+  }, 60000);
+
+  it('refuses an operator retry whose feedback confirmation was cleared during the wait when the session default is repeatable read', async () => {
+    const h = await closedCampaign();
+    expect(await takeAfterHolderCommits({
+      databaseUrl: h.url,
+      sessionDefault: 'repeatable read',
+      hold: async (tx) => {
+        await lockEmailEventErasure(tx, 'delivery-a');
+        await tx.update(tenantSesSettings).set({ snsSubscriptionConfirmedAt: null }).where(eq(tenantSesSettings.tenantId, 'delivery-a'));
+      },
+      take: h.retry,
+    })).toEqual(err('sns_subscription_unconfirmed'));
+    expect(await h.state()).toMatchObject({ campaign: 'finished', message: 'failed' });
   }, 60000);
 
   it('refuses an e-mail source switch that waited for an operator retry', async () => {

@@ -758,6 +758,32 @@ describe('member course progress repository', () => {
 });
 
 describe('purchase repository', () => {
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
+
+  it('keeps the access another purchase created during the wait when the session default is repeatable read', async () => {
+    const userId = 'user-waited-purchase';
+    await db.insert(user).values({ id: userId, name: 'Buyer', email: 'waited-buyer@example.test' });
+    const purchase = (session: Db, attempt: string) => createPurchaseRepository(session).createMemberGrant({
+      tenantId: ACME, userId, email: 'waited-buyer@example.test', memberId: `member-${attempt}`, grantId: `grant-${attempt}`,
+      productId: 'prod-acme', createdAt: NOW,
+    });
+
+    expect(await takeAfterHolderCommits({
+      databaseUrl: testDatabaseUrl,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => purchase(tx, 'first-purchase'),
+      take: (session) => purchase(session, 'second-purchase'),
+    })).toMatchObject({ grantCreated: false });
+    expect(await db.select({ id: productGrants.id, memberId: productGrants.memberId }).from(productGrants)
+      .innerJoin(members, eq(members.id, productGrants.memberId)).where(eq(members.userId, userId)))
+      .toEqual([{ id: 'grant-first-purchase', memberId: 'member-first-purchase' }]);
+
+    await db.delete(memberEvents).where(eq(memberEvents.memberId, 'member-first-purchase'));
+    await db.delete(productGrants).where(eq(productGrants.memberId, 'member-first-purchase'));
+    await db.delete(members).where(eq(members.id, 'member-first-purchase'));
+    await db.delete(user).where(eq(user.id, userId));
+  });
+
   it('records the access change created by a simulated purchase', async () => {
     await db.insert(user).values({
       id: 'user-simulated-purchase',

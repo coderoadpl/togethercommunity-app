@@ -8,6 +8,7 @@ import type { Db } from './client.js';
 import { createEmailOutboxRepository, createEnrollmentTransactionPort, createPlatformAuthSendLog, createPlatformTransactionalPool } from './email-outbox.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { appendEmailSentMemberEvents, createMemberEventRepository } from './member-events.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import { emailEvents, emailOutbox, memberEvents, members, productGrants, products, schedulerRuns, tenantTransactionalEmailPools, tenants } from './schema.js';
@@ -17,7 +18,9 @@ const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:toge
 
 const NOW = '2026-07-21T12:00:00.000Z';
 let db: Db;
+let databaseUrl: string;
 let closeTestDatabase: () => Promise<void>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 afterAll(async () => {
   await closeTestDatabase();
@@ -26,6 +29,7 @@ afterAll(async () => {
 beforeAll(async () => {
   const testDatabase = await createTestDatabase('together_email_outbox_test', baseDatabaseUrl);
   db = testDatabase.db;
+  databaseUrl = testDatabase.url;
   closeTestDatabase = testDatabase.close;
   await db.insert(tenants).values({ id: 'tenant-outbox', slug: 'outbox', name: 'Outbox', createdAt: NOW });
   await db.insert(products).values({ id: 'product-outbox', tenantId: 'tenant-outbox', type: 'course', slug: 'course', title: 'Course', description: '', priceCents: 0, currency: 'PLN', published: true, accessItems: [], createdAt: NOW });
@@ -72,6 +76,13 @@ describe('email outbox database adapter', () => {
     expect(await db.select().from(emailOutbox).where(eq(emailOutbox.id, input.id))).toEqual([
       expect.objectContaining({ status: 'sent', to: input.to }),
     ]);
+    expect(await db.select().from(emailEvents).where(eq(emailEvents.id, `${input.id}:queued`))).toHaveLength(1);
+  });
+
+  it('keeps the message queued under the same id during the wait when the session default is repeatable read', async () => {
+    const input = { owner: { memberId: null, contactId: null }, id: 'notification:waited', tenantId: 'tenant-outbox', to: 'recipient@example.test', payload: payload(), now: NOW, onConflict: 'keep-existing' as const };
+    const enqueueOn = (session: Db) => createEmailOutboxRepository(session).enqueue(input);
+    expect(await takeAfterHolderCommits({ databaseUrl, sessionDefault: 'repeatable read', hold: enqueueOn, take: enqueueOn })).toEqual(ok({ id: input.id }));
     expect(await db.select().from(emailEvents).where(eq(emailEvents.id, `${input.id}:queued`))).toHaveLength(1);
   });
 

@@ -1343,7 +1343,7 @@ const importTenant = async (
           .set(update.patch)
           .where(and(eq(products.tenantId, tenantId), eq(products.id, update.id)));
       }
-    });
+    }, { isolationLevel: 'read committed' });
     await db.transaction(async (tx) => {
       for (const batch of chunk(memberCreates, 100)) await tx.insert(members).values(batch);
       for (const update of memberUpdates) {

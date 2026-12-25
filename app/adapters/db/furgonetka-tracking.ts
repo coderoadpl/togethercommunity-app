@@ -100,7 +100,7 @@ export const createFurgonetkaTrackingRepository = (
       await tx.insert(organizationAuditEvents).values({ ...audit, organizationId });
     }
     return true;
-  }),
+  }, { isolationLevel: 'read committed' }),
   findWebhook: async (hash) => {
     const [workspaceRow] = await db.select({ tenantId: slots.tenantId, ...bindingFields }).from(slots)
       .where(and(activeWebhook, eq(slots.webhookHash, hash), notInheritedSql(slots.tenantId)));

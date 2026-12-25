@@ -341,7 +341,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       occurredAt: input.now,
     });
     return ok(toLevel(row));
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   setThreshold: async (tenantId, input) => db.transaction(async (tx) => {
     const current = await lockStock(tx, tenantId, input.productId);
@@ -355,7 +355,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       .where(stockKey(tenantId, input.productId))
       .returning();
     return row === undefined ? err(notTracked()) : ok(toLevel(row));
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   reserve: async (tenantId, input) => {
     try {
@@ -392,7 +392,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
           ids.push(reservation.id);
         }
         return ids;
-      });
+      }, { isolationLevel: 'read committed' });
       return ok({ reservationIds });
     } catch (cause) {
       if (cause instanceof SoldOutRollback) return err({ soldOutProductId: cause.productId });
@@ -411,12 +411,12 @@ export const createStockRepository = (db: Db): StockRepository => ({
       released += await releaseReservation(tx, tenantId, reservationId, input.reason, input.now);
     }
     return released;
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   lockForCommit: async (tenantId, input) => db.transaction(async (tx) => {
     const { items, reservations, levels } = await lockCommitScope(tx, tenantId, input);
     return { trackedProductIds: [...levels.keys()], shortProductIds: shortLateCommitProductIds(items, reservations, [...levels.values()]) };
-  }),
+  }, { isolationLevel: 'read committed' }),
 
   commit: async (tenantId, input) => db.transaction(async (tx) => {
     const effects: StockCommitEffect[] = [];
@@ -503,7 +503,7 @@ export const createStockRepository = (db: Db): StockRepository => ({
       .limit(limit);
     let released = 0;
     for (const reservation of due) {
-      released += await db.transaction((tx) => releaseReservation(tx, reservation.tenantId, reservation.id, 'expired', now));
+      released += await db.transaction((tx) => releaseReservation(tx, reservation.tenantId, reservation.id, 'expired', now), { isolationLevel: 'read committed' });
     }
     return released;
   },

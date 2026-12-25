@@ -1030,8 +1030,8 @@ An installation that never enables the flag sees these changes:
   and saving a publishable key is refused;
 - checkout requests accept the optional fields `inline`, `expectedMode`,
   `inlinePublishableKey` and `inlineAttemptId`; a buyer or staff page that never
-  went inline sends none of them, and a request whose expected mode no longer
-  matches the workspace's mode is refused;
+  went inline sends only `expectedMode`, and a request whose expected mode no
+  longer matches the workspace's mode is refused;
 - the return page reads the confirmed mode and purchase kind from the status
   response and confirms free orders by their `free_` reference;
 - the status route clears the test-mode cookie once a test session is paid;

@@ -2,8 +2,9 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
-import { HOSTED_CART_PATH } from '#core/domain/index.js';
+import { CHECKOUT_MODE_CHANGED_MESSAGE, HOSTED_CART_PATH } from '#core/domain/index.js';
 
 import { en } from '../../i18n/en.js';
 import { renderWithProviders } from '../../test/render.js';
@@ -33,43 +34,80 @@ const pages = {
   cart: { path: `${HOSTED_CART_PATH}?lines=${ebook}.1`, component: CartCheckoutPage },
 };
 
-const openCheckout = async (kind: keyof typeof pages, session: { url: string } | { clientSecret: string; inlineGeneration: number }) => {
+const serveOffer = () => server.use(
+  http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
+    tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
+    products: [{
+      id: ebook, type: 'digital_download', deliveryMethod: 'pickup', slug: 'ebook', title: 'E-book', description: '', coverUrl: null,
+      priceCents: 2500, currency: 'PLN', marketingConsents: [],
+      prices: [{ id: 'price-ebook', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN' }],
+    }],
+  } })),
+);
+
+type Session = { url: string } | { clientSecret: string; inlineGeneration: number };
+const inlineSession: Session = { clientSecret: 'cs_live_example_secret', inlineGeneration: 1 };
+
+const openCheckout = async (kind: keyof typeof pages, ...sessions: [Session, ...Session[]]) => {
   const requests: unknown[] = [];
+  serveOffer();
   server.use(
-    http.get('/api/public/offer', () => HttpResponse.json({ ok: true, data: {
-      tenant: { slug: 'acme', name: 'Acme School' }, contentVersion: 1,
-      products: [{
-        id: ebook, type: 'digital_download', deliveryMethod: 'pickup', slug: 'ebook', title: 'E-book', description: '', coverUrl: null,
-        priceCents: 2500, currency: 'PLN', marketingConsents: [],
-        prices: [{ id: 'price-ebook', kind: 'one_time', interval: null, amountCents: 2500, currency: 'PLN' }],
-      }],
-    } })),
     http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
       stripeConfigured: true, simulatedPaymentsEnabled: false,
-      ...('clientSecret' in session ? { stripePublishableKey: 'pk_live_example' } : {}),
+      ...(sessions.some((session) => 'clientSecret' in session) ? { stripePublishableKey: 'pk_live_example' } : {}),
     } })),
     http.post('/api/public/checkout/session', async ({ request }) => {
       requests.push(await request.json());
-      return HttpResponse.json({ ok: true, data: session });
+      return HttpResponse.json({ ok: true, data: sessions[requests.length - 1] ?? sessions.at(-1) });
     }),
   );
+  return showCheckout(kind, requests);
+};
+
+const openTestModeCheckout = async (kind: keyof typeof pages) => {
+  const requests: unknown[] = [];
+  let serverMode: 'test' | 'live' = 'test';
+  serveOffer();
+  server.use(
+    http.get('/api/public/payment-config', () => HttpResponse.json({ ok: true, data: {
+      stripeConfigured: true, simulatedPaymentsEnabled: false, canTest: true, testConfigured: true, testEnabled: serverMode === 'test',
+    } })),
+    http.post('/api/public/checkout/session', async ({ request }) => {
+      const body = z.object({ expectedMode: z.enum(['test', 'live']).optional() }).parse(await request.json());
+      requests.push(body);
+      if (body.expectedMode !== undefined && body.expectedMode !== serverMode) {
+        return HttpResponse.json({ ok: false, error: { code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE } }, { status: 400 });
+      }
+      const url = `${hostedUrl}/${serverMode}`;
+      serverMode = 'live';
+      return HttpResponse.json({ ok: true, data: { url } });
+    }),
+  );
+  return showCheckout(kind, requests);
+};
+
+const showCheckout = async (kind: keyof typeof pages, requests: unknown[]) => {
   const { path, component } = pages[kind];
   window.history.replaceState(null, '', path);
   const router = createRouter({ routeTree: createRootRoute({ component }), history: createMemoryHistory({ initialEntries: [path] }) });
   renderWithProviders(<RouterProvider router={router} />);
-  fireEvent.change(await screen.findByLabelText(new RegExp(`^${en.checkout.emailLabel}`, 'u')), { target: { value: 'buyer@example.test' } });
+  const email = await screen.findByLabelText(new RegExp(`^${en.checkout.emailLabel}`, 'u'));
+  fireEvent.change(email, { target: { value: 'buyer@example.test' } });
   const assign = vi.fn();
   const location = window.location;
   vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
-  return { assign, pay: screen.getByTestId('checkout-pay-cta'), requests };
+  return { assign, email, pay: screen.getByTestId('checkout-pay-cta'), requests };
 };
 
-const restoreFromBackForwardCache = () => act(() => {
-  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-});
+const showPage = (persisted: boolean) => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }));
+const restoreFromBackForwardCache = () => act(() => { showPage(true); });
+const waitForLateRequests = () => act(() => new Promise((resolve) => { setTimeout(resolve, 50); }));
 
 describe.each(['single', 'cart'] as const)('%s checkout page shown again by the browser', (kind) => {
-  beforeEach(() => { server.use(anonymousMe()); });
+  beforeEach(() => {
+    confirm.mockClear();
+    server.use(anonymousMe());
+  });
   afterEach(() => { vi.restoreAllMocks(); });
 
   it('starts a new session when the buyer returns from the payment page and pays again', async () => {
@@ -92,7 +130,7 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     await waitFor(() => expect(assign).toHaveBeenCalledOnce());
     await waitFor(() => expect(pay).toBeEnabled());
     fireEvent.click(pay);
-    await act(() => new Promise((resolve) => { setTimeout(resolve, 50); }));
+    await waitForLateRequests();
 
     expect(requests).toHaveLength(1);
     expect(assign).toHaveBeenCalledOnce();
@@ -107,13 +145,80 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
     fireEvent.click(pay);
     fireEvent.click(pay);
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
-    await act(() => new Promise((resolve) => { setTimeout(resolve, 50); }));
+    await waitForLateRequests();
 
     expect(requests).toHaveLength(2);
   });
 
+  it('starts a new session when the page is shown again before the redirect answer is rendered', async () => {
+    const { assign, pay, requests } = await openCheckout(kind, { url: hostedUrl });
+    assign.mockImplementationOnce(() => { showPage(true); });
+    fireEvent.click(pay);
+    fireEvent.click(pay);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(requests).toHaveLength(1);
+    fireEvent.click(pay);
+
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    expect(requests).toHaveLength(2);
+  });
+
+  it('keeps one session when the page is shown without a restore, and a later restore still allows a new one', async () => {
+    const { assign, pay, requests } = await openCheckout(kind, { url: hostedUrl });
+    fireEvent.click(pay);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    await waitFor(() => expect(pay).toBeEnabled());
+    act(() => { showPage(false); });
+    fireEvent.click(pay);
+    await waitForLateRequests();
+    expect(requests).toHaveLength(1);
+
+    restoreFromBackForwardCache();
+    fireEvent.click(pay);
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    expect(requests).toHaveLength(2);
+  });
+
+  it('refuses a live session after the return from a test payment page and then shows the live mode', async () => {
+    const { assign, pay, requests } = await openTestModeCheckout(kind);
+    fireEvent.click(pay);
+    await waitFor(() => expect(assign.mock.calls).toEqual([[`${hostedUrl}/test`]]));
+
+    restoreFromBackForwardCache();
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(screen.getByTestId('checkout-test-mode-hint')).toBeVisible();
+    fireEvent.click(pay);
+
+    expect(await screen.findByText(en.checkout.modeChanged)).toBeVisible();
+    expect(requests).toEqual([{ expectedMode: 'test' }, { expectedMode: 'test' }]);
+    expect(assign).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByTestId('checkout-test-mode-hint')).toBeNull());
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+
+    await waitFor(() => expect(assign.mock.calls).toEqual([[`${hostedUrl}/test`], [`${hostedUrl}/live`]]));
+    expect(requests[2]).toEqual({ expectedMode: 'live' });
+  });
+
+  it('keeps an inline payment form opened after a redirect that never left the page', async () => {
+    const { assign, email, pay, requests } = await openCheckout(kind, { url: hostedUrl }, inlineSession);
+    fireEvent.click(pay);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    fireEvent.change(email, { target: { value: 'second-buyer@example.test' } });
+    fireEvent.click(pay);
+    const card = await screen.findByTestId('card-fields');
+
+    restoreFromBackForwardCache();
+    fireEvent.click(pay);
+
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('card-fields')).toBe(card);
+    expect(requests).toHaveLength(2);
+  });
+
   it('keeps the open inline payment form and its session', async () => {
-    const { pay, requests } = await openCheckout(kind, { clientSecret: 'cs_live_example_secret', inlineGeneration: 1 });
+    const { pay, requests } = await openCheckout(kind, inlineSession);
     fireEvent.click(pay);
     const card = await screen.findByTestId('card-fields');
 

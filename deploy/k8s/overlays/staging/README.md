@@ -168,7 +168,9 @@ route is public; an older release ignores the variable. With
 request that carries `X-Forwarded-For`, which Traefik adds to each request it
 forwards. A loopback
 port-forward to `svc/together-app` adds no such header and remains the way to
-reach the reseed and other operator routes.
+reach the reseed and other operator routes. The staging smoke reads its sign-in
+mail evidence from `GET /api/me/sign-in-mail/latest` with the smoke member's own
+session, so it needs no operator route.
 
 ## Publishing
 
@@ -376,10 +378,10 @@ repository secret and sends it as a header, a leftover from the retired
 serverless staging that this deployment does not read. The secret is not an
 access wall for these hosts.
 
-The smoke also calls two operator routes through the public host, which this
-overlay closes. Read
-[Operator routes and the smoke](../../../../app/docs/staging.md#operator-routes-and-the-smoke)
-before the first rollout of a release that has `INTERNAL_ROUTES`.
+With the operator secret configured, the smoke workflow also calls one operator
+route, the secret sanitize, through the public host, which this overlay closes.
+The refused call does not fail the run. See
+[Operator routes and the smoke](../../../../app/docs/staging.md#operator-routes-and-the-smoke).
 
 ## Local verification only
 

@@ -2,9 +2,9 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { DELETED_MEMBER_DISPLAY, memberTombstone, type EmailEvent, type EmailOutboxPayload } from '#core/domain/index.js';
-import { createCampaign, getEmailSend, listEmailSends } from '#core/server/index.js';
+import { createCampaign, getEmailSend, listEmailSends, readMyLatestSignInMail } from '#core/server/index.js';
 
-import { createEmailOutboxRepository } from './email-outbox.js';
+import { createEmailOutboxRepository, createPlatformAuthSendLog } from './email-outbox.js';
 import { backfillSendOwnership } from './send-ownership-backfill.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
@@ -249,6 +249,66 @@ describe('recorded contact ownership', () => {
     expect(welcome).toMatchObject({ ownerMemberId: 'welcome-member', ownerContactId: 'welcome-contact' });
     expect((await list({ contactId: 'welcome-contact', kind: 'marketing' })).sends).toMatchObject([{ id: 'only-member-send', subject: 'Member update' }]);
     expect((await list({ contactId: 'welcome-contact', kind: 'transactional' })).sends).toMatchObject([{ id: 'member-welcome', sourceKind: 'welcome-sign-in' }]);
+  });
+});
+
+describe('own sign-in mail evidence', () => {
+  const SENT_AT = '2026-09-09T10:00:02.000Z';
+  const evidence = { status: 'sent', queuedAt: DELIVERY_NOW, settledAt: SENT_AT };
+
+  const sendSignInMail = async (id: string, to: string, authUserId: string | null) => {
+    const log = createPlatformAuthSendLog(fixture.db);
+    directoryValue(await log.queue({ id, tenantId, to, kind: 'auth-magic-link', authUserId, now: DELIVERY_NOW }));
+    directoryValue(await log.settle({ id, tenantId, at: SENT_AT, outcome: { ok: true, value: { messageId: `message-${id}` } } }));
+  };
+
+  const moveAddress = async (memberId: string, email: string) => {
+    await fixture.db.update(user).set({ email }).where(eq(user.id, memberId));
+    await fixture.db.update(members).set({ email }).where(eq(members.id, memberId));
+  };
+
+  const readAs = async (memberId: string, email: string, tenant = tenantId) => {
+    const { identity } = deliveryCtx(tenant);
+    return directoryValue(await readMyLatestSignInMail(
+      { identity: { ...identity, userId: memberId, email, tenantAccess: 'member', staffRole: null, memberId } },
+      { since: DELIVERY_NOW },
+      { deploymentEnvironment: 'staging', emailSends: createEmailSendRepository(fixture.db, fixture.deps.hmac) },
+    ));
+  };
+
+  it('answers the member the mail was recorded for, in that workspace only', async () => {
+    const address = 'sign-in-owner@example.test';
+    await addMember('sign-in-owner', address);
+    await sendSignInMail('sign-in-owner-mail', address, 'sign-in-owner');
+
+    expect(await readAs('sign-in-owner', address)).toEqual(evidence);
+    expect(await readAs('sign-in-owner', address, 'delivery-b')).toBeNull();
+  });
+
+  it('answers neither member after the address moves to another one', async () => {
+    const address = 'sign-in-moved@example.test';
+    await addMember('sign-in-previous', address);
+    await addMember('sign-in-next', 'sign-in-next@example.test');
+    await sendSignInMail('sign-in-moved-mail', address, 'sign-in-previous');
+    expect(await readAs('sign-in-previous', address)).toEqual(evidence);
+
+    await moveAddress('sign-in-previous', 'sign-in-previous@example.test');
+    await moveAddress('sign-in-next', address);
+
+    expect(await readAs('sign-in-next', address)).toBeNull();
+    expect(await readAs('sign-in-previous', 'sign-in-previous@example.test')).toBeNull();
+  });
+
+  it('answers nobody for mail without a recorded owner', async () => {
+    const address = 'sign-in-unowned@example.test';
+    await sendSignInMail('sign-in-unowned-mail', address, null);
+    await sendSignInMail('sign-in-legacy-mail', address, null);
+    await fixture.db.update(emailOutbox).set({ ownerRecordedAt: null }).where(eq(emailOutbox.id, 'sign-in-legacy-mail'));
+    await addMember('sign-in-unowned', address);
+
+    expect(await createEmailSendRepository(fixture.db, fixture.deps.hmac).listForMember(tenantId, { memberId: 'sign-in-unowned', email: address }))
+      .toMatchObject([{ id: 'sign-in-legacy-mail', subjectRedacted: true }]);
+    expect(await readAs('sign-in-unowned', address)).toBeNull();
   });
 });
 

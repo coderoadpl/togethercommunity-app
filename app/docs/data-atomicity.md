@@ -815,6 +815,25 @@ such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
 
+Space event edits (`SpaceEventRepository.update`) are one `READ COMMITTED`
+transaction that locks the tenant-scoped `space_events` row with
+`FOR NO KEY UPDATE`, refuses a deleted event, applies the fields the edit was
+sent to that row and checks the event against it, including that it ends after
+it starts. An edit does not write the discussion link, so a discussion purged
+meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
+time of an event that is not deleted yet, so the first of two overlapping
+deletions keeps its time and the later one does not find the event. It states no
+isolation level: under a `REPEATABLE READ` session default, a deletion that
+waited for another writer fails with a serialization error instead. Two edits
+that send the same field end with the one that locked the row last, and the
+event form of the Studio sends every field, so a form opened before another
+person saved overwrites their text. Refusing that needs an expected-version
+check, which does not exist. The edit time is taken before the lock, so an edit
+that waited can store an earlier time than the one it replaces. An RSVP reads
+the event without locking it, so it can be stored for an event deleted or moved
+meanwhile. Creating an event commits its discussion post before the event, so a
+failure between the two leaves the post without an event.
+
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent
 submissions while excluding edits, deactivation and deletion. Member erasure

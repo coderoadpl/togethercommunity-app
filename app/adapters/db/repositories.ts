@@ -27,6 +27,7 @@ import {
   type CrossBorderVatSettings,
   SMOKE_TENANT_ID,
   SUBSCRIPTION_GRACE_DAYS,
+  applySpaceEventChange,
   computeCourseModuleName,
   effectiveStaffGrant,
   isDpdShipping,
@@ -2023,8 +2024,13 @@ export const createSpaceEventRepository = (db: Db): SpaceEventRepository => ({
     if (!row) throw new Error('space_events insert returned no row');
     return parseSpaceEvent(row);
   },
-  update: async (tenantId, event) => {
-    const rows = await db
+  update: async (tenantId, eventId, change, updatedAt) => db.transaction(async (tx) => {
+    const ownEvent = and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, eventId));
+    const [locked] = await tx.select().from(spaceEvents).where(ownEvent).for('no key update');
+    const changed = applySpaceEventChange(locked === undefined ? null : parseSpaceEvent(locked), change, updatedAt);
+    if (!changed.ok) return changed;
+    const event = changed.value;
+    await tx
       .update(spaceEvents)
       .set({
         title: event.title,
@@ -2035,19 +2041,16 @@ export const createSpaceEventRepository = (db: Db): SpaceEventRepository => ({
         url: event.url,
         liveEmbedUrl: event.liveEmbedUrl,
         replayUrl: event.replayUrl,
-        discussionRootPostId: event.discussionRootPostId,
         updatedAt: event.updatedAt,
       })
-      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, event.id)))
-      .returning();
-    const row = rows[0];
-    return row ? parseSpaceEvent(row) : null;
-  },
+      .where(ownEvent);
+    return changed;
+  }, { isolationLevel: 'read committed' }),
   softDelete: async (tenantId, input) => {
     const rows = await db
       .update(spaceEvents)
       .set({ deletedAt: input.deletedAt })
-      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, input.id)))
+      .where(and(eq(spaceEvents.tenantId, tenantId), eq(spaceEvents.id, input.id), isNull(spaceEvents.deletedAt)))
       .returning();
     const row = rows[0];
     return row ? parseSpaceEvent(row) : null;

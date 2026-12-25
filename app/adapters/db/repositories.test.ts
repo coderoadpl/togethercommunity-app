@@ -3462,15 +3462,15 @@ describe('space event repositories', () => {
     const stored = await repository.findById(ACME, 'event-soon');
     if (stored === null) throw new Error('Expected the stored event');
 
-    const updated = await repository.update(ACME, {
-      ...stored,
-      title: 'Event renamed',
-      location: 'Online',
-      updatedAt: FUTURE,
-    });
+    const updated = await repository.update(ACME, 'event-soon', { title: 'Event renamed', location: 'Online' }, FUTURE);
 
-    expect(updated).toMatchObject({ title: 'Event renamed', location: 'Online', updatedAt: FUTURE });
-    expect(await repository.update(GLOBEX, { ...stored, title: 'Nope' })).toBeNull();
+    const renamed = { ...stored, title: 'Event renamed', location: 'Online', updatedAt: FUTURE };
+    expect(updated).toEqual({ ok: true, value: renamed });
+    expect(await repository.update(GLOBEX, 'event-soon', { title: 'Nope' }, FUTURE)).toMatchObject({
+      ok: false,
+      error: { code: 'not_found' },
+    });
+    expect(await repository.findById(ACME, 'event-soon')).toEqual(renamed);
   });
 
   it('keeps one rsvp per viewer and counts both answers', async () => {

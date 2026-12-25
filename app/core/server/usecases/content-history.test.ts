@@ -26,7 +26,7 @@ import {
   type ContentHistoryDeps,
   type ContentRestoreDeps,
 } from './content-history.js';
-import { courseWriteFakeWithoutLocksOrRollback } from '../testing/course-write-fake.js';
+import { serialCourseWriteFakeWithoutRollback } from '../testing/course-write-fake.js';
 
 const identity = (tenantId: string | null, staffRole: StaffRole | null): Identity => ({
   userId: 'u1',
@@ -242,7 +242,7 @@ const restoreHarness = (records: (StoredEntityVersion & { tenantId: string })[])
 
   const deps: ContentRestoreDeps = {
     logger: { error: () => undefined },
-    courseWrites: courseWriteFakeWithoutLocksOrRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
+    courseWrites: serialCourseWriteFakeWithoutRollback({ courses: courseStore, modules: moduleStore, lessons: lessonStore }),
     entityVersions: versionsRepo([], records),
     courses: courseStore,
     modules: moduleStore,

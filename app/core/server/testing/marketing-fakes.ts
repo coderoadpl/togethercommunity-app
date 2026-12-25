@@ -508,22 +508,25 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
       .map((row) => structuredClone(row));
   }
 
-  async saveDraft(tenantId: string, document: TenantDocument, draft: TenantDocumentVersion): Promise<TenantDocumentVersion | null> {
-    const documentIndex = this.documents.findIndex((row) => sameTenant(tenantId, row) && row.id === document.id);
-    if (documentIndex < 0 || !sameTenant(tenantId, document) || !sameTenant(tenantId, draft)) return null;
-    this.documents[documentIndex] = structuredClone(document);
-    const draftIndex = this.versions.findIndex((row) =>
-      sameTenant(tenantId, row) && row.documentId === document.id && row.publishedAt === null
-    );
-    if (draftIndex >= 0) {
-      const current = this.versions[draftIndex];
-      if (current === undefined) return null;
-      const updated = { ...current, content: draft.content };
-      this.versions[draftIndex] = updated;
+  async saveDraft(
+    tenantId: string,
+    documentId: string,
+    change: Pick<TenantDocument, 'title' | 'updatedAt'>,
+    draft: Pick<TenantDocumentVersion, 'id' | 'content' | 'createdAt' | 'createdBy'>,
+  ): Promise<TenantDocumentVersion | null> {
+    const documentIndex = this.documents.findIndex((row) => sameTenant(tenantId, row) && row.id === documentId);
+    const document = this.documents[documentIndex];
+    if (document === undefined) return null;
+    this.documents[documentIndex] = { ...document, title: change.title, updatedAt: change.updatedAt };
+    const latest = (await this.listVersions(tenantId, documentId)).at(-1);
+    if (latest?.publishedAt === null) {
+      const updated = { ...latest, content: draft.content };
+      this.versions[this.versions.findIndex((row) => row.id === latest.id)] = updated;
       return structuredClone(updated);
     }
-    this.versions.push(structuredClone(draft));
-    return structuredClone(draft);
+    const inserted = { ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null };
+    this.versions.push(inserted);
+    return structuredClone(inserted);
   }
 
   async publishDraft(tenantId: string, documentId: string, publishedAt: string): Promise<{ document: TenantDocument; version: TenantDocumentVersion } | null> {

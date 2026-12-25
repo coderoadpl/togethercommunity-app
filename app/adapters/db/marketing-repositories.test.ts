@@ -1,14 +1,15 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { emailEventSchema, type Campaign, type CampaignSend, type ConsentDefinition, type ConsentDefinitionVersion, type EmailLayout, type MarketingConsent, type Suppression, type TenantDocument, type TenantDocumentVersion } from '#core/domain/index.js';
-import { consentEvidenceRetentionCutoff } from '#core/server/index.js';
+import { consentEvidenceRetentionCutoff, publishTenantDocument, saveTenantDocumentDraft } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { createEmailEventRepository } from './email-events.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import {
@@ -24,7 +25,8 @@ import {
   createSuppressionRepository,
   createTenantDocumentRepository,
 } from './marketing-repositories.js';
-import { campaignSends, consents, emailEvents, emailOutbox, marketingConsents, marketingOutbox, members, schedulerRuns, schedulerRunTenants, tenantSesSettings, tenants } from './schema.js';
+import { deliveryCtx } from './marketing-delivery-test-fixture.js';
+import { campaignSends, consents, emailEvents, emailOutbox, marketingConsents, marketingOutbox, members, schedulerRuns, schedulerRunTenants, tenantDocumentVersions, tenantSesSettings, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -33,6 +35,7 @@ const STALE_CONSENT_AT = '1992-07-21T10:00:00.000Z';
 let db: Db;
 let testUrl: string;
 let closeTestDatabase: () => Promise<void>;
+const { untilBlockedBy } = createLockWaitWatch(beforeEach);
 
 afterAll(async () => {
   await closeTestDatabase();
@@ -1028,11 +1031,11 @@ describe('marketing database repositories', () => {
       version: { id: first.id, version: 1 },
     });
     expect(await repository.findPublishedVersionById('tenant-b', first.id)).toBeNull();
-    const second: TenantDocumentVersion = {
-      ...first, id: 'document-version-a-2', version: 2, content: '# Second', createdAt: '1998-07-22T01:00:00.000Z',
-    };
-    await repository.saveDraft('tenant-a', { ...document, status: 'published' }, second);
-    await repository.saveDraft('tenant-a', { ...document, status: 'published' }, { ...second, content: '# Revised second' });
+    const second = { id: 'document-version-a-2', content: '# Second', createdAt: '1998-07-22T01:00:00.000Z', createdBy: 'staff' };
+    const change = { title: 'Privacy', updatedAt: second.createdAt };
+    expect(await repository.saveDraft('tenant-b', document.id, change, second)).toBeNull();
+    await repository.saveDraft('tenant-a', document.id, change, second);
+    await repository.saveDraft('tenant-a', document.id, change, { ...second, content: '# Revised second' });
     expect((await repository.listVersions('tenant-a', document.id)).map(({ version, content, publishedAt }) => ({ version, content, publishedAt }))).toEqual([
       { version: 1, content: '# First', publishedAt: NOW },
       { version: 2, content: '# Revised second', publishedAt: null },
@@ -1111,5 +1114,127 @@ describe('marketing database repositories', () => {
         transport: 'tenant-ses',
       },
     }));
+  });
+});
+
+describe('hosted document drafts saved during another change of the same document', () => {
+  const TENANT = 'tenant-a';
+  const PUBLISHED_AT = '1998-07-22T02:00:00.000Z';
+  const SAVED_AT = '1998-07-22T03:00:00.000Z';
+  type DocumentRepository = ReturnType<typeof createTenantDocumentRepository>;
+
+  const createDraft = async (documentId: string) => {
+    await createTenantDocumentRepository(db).create(TENANT, {
+      id: documentId, tenantId: TENANT, slug: documentId, title: 'Terms', status: 'draft', createdAt: NOW, updatedAt: NOW,
+    }, {
+      id: `${documentId}-v1`, tenantId: TENANT, documentId, version: 1,
+      content: '# First', publishedAt: null, createdAt: NOW, createdBy: 'staff',
+    });
+  };
+
+  const save = (documents: DocumentRepository, documentId: string, content: string) => saveTenantDocumentDraft(
+    deliveryCtx(TENANT), { documentId, title: `Terms ${content}`, content },
+    { documents, ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => SAVED_AT } },
+  );
+  const publish = (documents: DocumentRepository, documentId: string) => publishTenantDocument(
+    deliveryCtx(TENANT), { documentId }, { documents, clock: { nowIso: () => PUBLISHED_AT } },
+  );
+
+  const withObserver = async (operation: (observer: pg.Client) => Promise<void>) => {
+    const observer = new pg.Client({ connectionString: testUrl });
+    await observer.connect();
+    try {
+      await operation(observer);
+    } finally {
+      await observer.end();
+    }
+  };
+
+  const whileUncommitted = async <Outcome>(
+    change: (tx: Db) => Promise<unknown>,
+    overlap: (blockerPid: number) => Promise<Outcome>,
+  ): Promise<Outcome> => db.transaction(async (tx) => {
+    await change(tx);
+    const [backend] = await tx.select({ pid: sql<number>`pid` }).from(sql`pg_backend_pid() as pid`);
+    if (backend === undefined) throw new Error('The session has no backend id');
+    return overlap(backend.pid);
+  });
+
+  const saveWaitingFor = async (documentId: string, change: (documents: DocumentRepository) => Promise<unknown>) => {
+    let saving: Promise<PromiseSettledResult<Awaited<ReturnType<typeof save>>>[]> = Promise.resolve([]);
+    await withObserver(async (observer) => {
+      await whileUncommitted((tx) => change(createTenantDocumentRepository(tx)), async (blockerPid) => {
+        saving = Promise.allSettled([save(createTenantDocumentRepository(db), documentId, '# Next')]);
+        await untilBlockedBy(observer, blockerPid);
+      });
+    });
+    return saving;
+  };
+
+  const storedVersions = async (documentId: string) =>
+    (await createTenantDocumentRepository(db).listVersions(TENANT, documentId))
+      .map(({ version, content, publishedAt }) => ({ version, content, publishedAt }));
+
+  it('keeps the first publication that commits while the save waits', async () => {
+    const documentId = 'document-first-publication';
+    await createDraft(documentId);
+
+    const saved = await saveWaitingFor(documentId, (documents) => publish(documents, documentId));
+
+    expect(await createTenantDocumentRepository(db).findLatestPublished(TENANT, documentId)).toMatchObject({
+      document: { status: 'published', title: 'Terms # Next', updatedAt: SAVED_AT },
+      version: { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+    });
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Next', publishedAt: null },
+    ]);
+    expect(saved).toMatchObject([{ status: 'fulfilled', value: { ok: true, value: { document: { status: 'published' } } } }]);
+  });
+
+  it('numbers the draft after a version that was published while the save waited', async () => {
+    const documentId = 'document-next-publication';
+    await createDraft(documentId);
+    await publish(createTenantDocumentRepository(db), documentId);
+
+    const saved = await saveWaitingFor(documentId, async (documents) => {
+      await save(documents, documentId, '# Second');
+      await publish(documents, documentId);
+    });
+
+    expect(saved).toMatchObject([{ status: 'fulfilled', value: { ok: true } }]);
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Second', publishedAt: PUBLISHED_AT },
+      { version: 3, content: '# Next', publishedAt: null },
+    ]);
+  });
+
+  it('completes a save that overlaps a publication waiting for the same version', async () => {
+    const documentId = 'document-lock-order';
+    await createDraft(documentId);
+    const documents = createTenantDocumentRepository(db);
+    let overlapping: Promise<PromiseSettledResult<{ ok: boolean }>[]> = Promise.resolve([]);
+
+    await withObserver(async (observer) => {
+      await whileUncommitted(
+        (tx) => tx.select().from(tenantDocumentVersions).where(eq(tenantDocumentVersions.documentId, documentId)).for('update'),
+        async (blockerPid) => {
+          const publishing = publish(documents, documentId);
+          const [publisherPid] = await untilBlockedBy(observer, blockerPid);
+          if (publisherPid === undefined) throw new Error('The publication did not wait');
+          overlapping = Promise.allSettled([publishing, save(documents, documentId, '# Next')]);
+          await untilBlockedBy(observer, publisherPid);
+        },
+      );
+    });
+
+    expect(await overlapping).toMatchObject([
+      { status: 'fulfilled', value: { ok: true } }, { status: 'fulfilled', value: { ok: true } },
+    ]);
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Next', publishedAt: null },
+    ]);
   });
 });

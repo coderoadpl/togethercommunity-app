@@ -175,20 +175,15 @@ export const saveTenantDocumentDraft = async (
 ): Promise<Result<{ document: TenantDocument; versions: TenantDocumentVersion[] }, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:document:write');
   if (!tenantId.ok) return tenantId;
-  const document = await deps.documents.findById(tenantId.value, input.documentId);
-  if (document === null) return err(notFound('Hosted document was not found'));
-  const versions = await deps.documents.listVersions(tenantId.value, document.id);
   const now = deps.clock.nowIso();
-  const saved = await deps.documents.saveDraft(tenantId.value, { ...document, title: input.title, updatedAt: now }, {
-    id: deps.ids.nextId(), tenantId: tenantId.value, documentId: document.id,
-    version: (versions.at(-1)?.version ?? 0) + 1, content: input.content, publishedAt: null,
-    createdAt: now, createdBy: ctx.identity.userId,
+  const saved = await deps.documents.saveDraft(tenantId.value, input.documentId, { title: input.title, updatedAt: now }, {
+    id: deps.ids.nextId(), content: input.content, createdAt: now, createdBy: ctx.identity.userId,
   });
   if (saved === null) return err(notFound('Hosted document was not found'));
-  const updated = await deps.documents.findById(tenantId.value, document.id);
+  const updated = await deps.documents.findById(tenantId.value, input.documentId);
   return updated === null
     ? err(notFound('Hosted document was not found'))
-    : ok({ document: updated, versions: await deps.documents.listVersions(tenantId.value, document.id) });
+    : ok({ document: updated, versions: await deps.documents.listVersions(tenantId.value, input.documentId) });
 };
 
 export const publishTenantDocument = async (

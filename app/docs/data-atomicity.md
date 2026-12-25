@@ -682,11 +682,13 @@ These transactions set `READ COMMITTED` themselves:
   `acquire` methods of `FurgonetkaShipmentRepository` and
   `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
   apply and restore runs of the order billing repair;
-- catalogue and content: `CourseArchiveRepository.setArchived`, the `markReady`
-  and `delete` methods of `ProductDownloadAssetRepository`,
-  `ProductDraftRepository.deleteDraft`, `LessonEditionTransaction.run`,
-  `ImportContentRepository.commit`, `SurveyRepository.save`, and the `save` and
-  `delete` methods of `SalesLinkRepository`;
+- catalogue and content: `CourseArchiveRepository.setArchived`,
+  `CourseWriteTransaction.run`, the `markReady` and `delete` methods of
+  `ProductDownloadAssetRepository`, `ProductDraftRepository.deleteDraft`,
+  `LessonEditionTransaction.run`, `ImportContentRepository.commit`,
+  `SurveyRepository.save`, and the `save` and `delete` methods of
+  `SalesLinkRepository`;
+- space events: `SpaceEventRepository.update`;
 - change proposals: `ChangeProposalTransaction` for approvals and dry runs, the
   `create`, `transition`, `decide` and `recordExpiry` methods of
   `ChangeProposalRepository`, the `create`, `addItem`, `decide`, `transition`,
@@ -823,16 +825,29 @@ it starts. An edit does not write the discussion link, so a discussion purged
 meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
 time of an event that is not deleted yet, so the first of two overlapping
 deletions keeps its time and the later one does not find the event. It states no
-isolation level: under a `REPEATABLE READ` session default, a deletion that
-waited for another writer fails with a serialization error instead. Two edits
-that send the same field end with the one that locked the row last, and the
-event form of the Studio sends every field, so a form opened before another
-person saved overwrites their text. Refusing that needs an expected-version
-check, which does not exist. The edit time is taken before the lock, so an edit
-that waited can store an earlier time than the one it replaces. An RSVP reads
-the event without locking it, so it can be stored for an event deleted or moved
-meanwhile. Creating an event commits its discussion post before the event, so a
-failure between the two leaves the post without an event.
+isolation level, and neither do a discussion purge (`PostRepository.purge`) and
+a space deletion (`SpaceRepository.delete`), which also write to the event row:
+the purge clears its discussion link and the space deletion removes it by
+cascade. Under a `REPEATABLE READ` session default, an event deletion, a
+discussion purge or a space deletion that waited for an edit fails with a
+serialization error once that edit commits a change to the event, and so does an
+event deletion that waited for another deletion.
+
+Two edits of a space event that send the same field end with the one that locked
+the row last, and the event form of the Studio sends every field, so a form
+opened before another person saved overwrites their text. Refusing that needs an
+expected-version check, which does not exist. The edit time is taken before the
+lock, so an edit that waited can store an earlier time than the one it replaces.
+An RSVP reads the event without locking it, so it can be stored for an event
+deleted or moved meanwhile.
+
+Creating a space event checks without a lock that its space exists and is not
+archived, so an event can be stored in a space archived after that check. It
+commits the discussion post before the event, so a failure between the two
+leaves the post without an event. A space deleted between the check and the
+event insert is such a failure: the insert is refused by the foreign key and the
+post stays. A discussion deleted and purged between the two writes leaves the
+event with a link to a post that no longer exists.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

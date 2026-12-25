@@ -2544,11 +2544,15 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
   });
 
   app.post(API_PATHS.memberEmailChange, async (c) => {
-    return respond(await changeMemberEmail(ctxOf(c), await readJson(c.req.raw), deps));
+    const ctx = ctxOf(c);
+    const result = await changeMemberEmail(ctx, await readJson(c.req.raw), deps);
+    return respond(result.ok ? result : err(plainInternalError(result.error, deps.logger, `[member-email-change] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   app.post(API_PATHS.memberAccessTransfer, async (c) => {
-    return respond(await transferMemberAccess(ctxOf(c), await readJson(c.req.raw), deps));
+    const ctx = ctxOf(c);
+    const result = await transferMemberAccess(ctx, await readJson(c.req.raw), deps);
+    return respond(result.ok ? result : err(plainInternalError(result.error, deps.logger, `[member-access-transfer] tenant=${ctx.identity.tenantId ?? 'none'}`)));
   });
 
   app.get(API_PATHS.memberGrants, async (c) => {

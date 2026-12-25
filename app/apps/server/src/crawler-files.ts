@@ -50,6 +50,8 @@ export const registerCrawlerFiles = (app: Hono<AppVars>, deps: AppDeps): void =>
       'Disallow: /notifications',
       'Disallow: /messages',
       'Disallow: /panel',
+      'Allow: /api/public/assets/',
+      'Disallow: /api/public/assets/avatar/',
       'Disallow: /api',
       'Disallow: /login',
       `Sitemap: ${sitemapOrigin}/sitemap.xml`,

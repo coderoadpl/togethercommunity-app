@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
 
+import { OFFER_WEB_APP_QUERIES } from '../apps/server/src/forwarded-paths.js';
+
 const pathPattern = /^\/[a-zA-Z0-9._/-]*$/u;
 const wildcardPath = /^(?<prefix>\/[a-zA-Z0-9_/-]*)\(\.\*\)$/u;
 const excludedPrefixes = /^\/\(\(\?!(?<prefixes>[a-zA-Z0-9_/-]+(?:\|[a-zA-Z0-9_/-]+)*)\)\.\*\)$/u;
@@ -66,9 +68,11 @@ const isCrawlerRewrite = (rule: Rewrite): boolean =>
   rule.destination === '/api/index' && rule.source === '/(.*)' && rule.missing.length === 0
   && rule.has.length === 1 && rule.has[0]?.type === 'header';
 
+const isOfferWebAppQuery = ({ type, key, value }: z.output<typeof condition>): boolean =>
+  type === 'query' && OFFER_WEB_APP_QUERIES.some((query) => query.key === key && query.values.join('|') === value);
 const isOfferDocumentRewrite = (rule: Rewrite): boolean =>
   rule.destination === '/index.html' && rule.source === '/offer/(.*)' && rule.missing.length === 0
-  && rule.has.length > 0 && rule.has.every(({ type }) => type === 'query');
+  && rule.has.length === 1 && rule.has.every(isOfferWebAppQuery);
 
 const isNodeRewrite = (rule: Rewrite): boolean => {
   if (isCrawlerRewrite(rule) || isOfferDocumentRewrite(rule)) return true;

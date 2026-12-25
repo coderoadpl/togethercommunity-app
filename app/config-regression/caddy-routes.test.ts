@@ -138,29 +138,47 @@ const minimalDeployment = {
   rewrites: [fallback],
 };
 
+const togetherCheckout = { type: 'query', key: 'checkout', value: 'together' };
+const checkoutReturn = { type: 'query', key: 'status', value: 'success|cancelled' };
+const unknownQuery = { type: 'query', key: 'foo', value: 'bar' };
+const refusedOfferConditions = [
+  { name: 'an unknown offer status', has: [{ ...checkoutReturn, value: 'pending' }] },
+  { name: 'an unknown offer query key', has: [unknownQuery] },
+  { name: 'both supported offer queries in one rule', has: [togetherCheckout, checkoutReturn] },
+  { name: 'a supported and an unknown offer query', has: [togetherCheckout, unknownQuery] },
+  { name: 'an offer header condition', has: [{ type: 'header', key: 'user-agent', value: '.*(Googlebot).*' }] },
+  { name: 'an offer rule with a missing condition', has: [togetherCheckout], missing: [checkoutReturn] },
+];
+
 describe('Caddy generator validation', () => {
   it.each([
     {
+      name: 'a redirect',
       input: { redirects: [{ source: '/old', destination: '/new' }] },
       message: 'Production edge redirects must be implemented before adding Vercel redirects',
     },
     {
+      name: 'a fallback that is not last',
       input: { rewrites: [fallback, { source: '/api/(.*)', destination: '/api/index' }] },
       message: 'The Node static fallback must be the last Vercel rewrite',
     },
     {
+      name: 'another path to the web app',
       input: { rewrites: [{ source: '/custom', destination: '/index.html' }, fallback] },
       message: 'Unsupported Vercel rewrite: /custom -> /index.html',
     },
     {
+      name: 'another conditional path to the web app',
       input: { rewrites: [{ source: '/checkout/(.*)', has: [{ type: 'query', key: 'status', value: 'success' }], destination: '/index.html' }, fallback] },
       message: 'Unsupported Vercel rewrite: /checkout/(.*) -> /index.html',
     },
     {
+      name: 'an unconditional offer rewrite',
       input: { rewrites: [{ source: '/offer/(.*)', destination: '/index.html' }, fallback] },
       message: 'Unsupported Vercel rewrite: /offer/(.*) -> /index.html',
     },
     {
+      name: 'overlapping rules with other headers',
       input: { headers: [
         { source: '/offer/(.*)', headers: [{ key: 'X-Content-Type-Options', value: 'nosniff' }] },
         { source: '/offer/workbook', headers: [{ key: 'X-Content-Type-Options', value: 'nosniff' }, { key: 'Referrer-Policy', value: 'no-referrer' }] },
@@ -168,10 +186,16 @@ describe('Caddy generator validation', () => {
       message: 'Overlapping Vercel header rules must set the same headers',
     },
     {
+      name: 'an unsupported route source',
       input: { headers: [{ source: '/offer/:slug', headers: [{ key: 'X-Content-Type-Options', value: 'nosniff' }] }] },
       message: 'Unsupported Vercel route source: /offer/:slug',
     },
-  ])('rejects an invalid deployment: $message', ({ input, message }) => {
+    ...refusedOfferConditions.map(({ name, ...conditions }) => ({
+      name,
+      input: { rewrites: [{ source: '/offer/(.*)', ...conditions, destination: '/index.html' }, fallback] },
+      message: 'Unsupported Vercel rewrite: /offer/(.*) -> /index.html',
+    })),
+  ])('rejects $name', ({ input, message }) => {
     expect(() => generateCaddyRoutes({ ...minimalDeployment, ...input })).toThrow(new Error(message));
   });
 });

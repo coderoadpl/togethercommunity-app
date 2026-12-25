@@ -494,8 +494,8 @@ transaction's level.
   many send rows without the erasure lock. It can meet the action's update of
   the sends in the opposite order when at least two of the sends being closed
   are older than the retention cutoff. In either case PostgreSQL can end the
-  action as the victim of a deadlock; it then writes nothing and answers with an
-  internal error.
+  action as the victim of a deadlock; it then writes nothing and answers `503
+  unavailable` (see [Answers to lock errors](#answers-to-lock-errors)).
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in
@@ -614,6 +614,18 @@ The report counts the row as updated, or as skipped when nothing else differs,
 under the bundle's legacy id, and does not mention the change. The verification
 after the import then finds one record of that kind too few and fails, unless
 another row carries the legacy id.
+
+A row the import creates takes its legacy id as its row id. When a row of the
+same workspace already holds that id, or the same run has already planned it for
+that workspace, the new row takes the legacy id prefixed with the workspace
+slug. When that is taken as well, the import fails before it writes any row of
+that bundle; accounts it created for the users and earlier bundles of the same
+run stay. This holds for courses, modules, lessons, products, members, grants
+and progress, whose primary keys all consist of the workspace id and the row id.
+Ids that other workspaces hold, or get in the same run, are neither read nor
+counted, so several workspaces can hold rows with the same legacy id and the
+same row id. A row that is already stored keeps its id, also when that id
+carries the prefix.
 
 None of these transactions locks rows of a second table, so none can cross the
 course, module, lesson order of the other writers. Those that lock several
@@ -870,6 +882,46 @@ link stays consumed. The comparison after the session also deletes that
 session. A second-factor challenge is stored after both comparisons, so an
 address change that commits just before it leaves the challenge in place; it
 still needs the account's second factor.
+
+### Answers to lock errors
+
+PostgreSQL ends a statement with `40P01` (deadlock victim), `40001`
+(serialization failure) or `55P03` (lock timeout) because of what another
+session does at the same time, and the transaction rolls back. When such an
+error leaves a use case, the server error handler
+(`apps/server/src/lock-error-answer.ts`) finds the code anywhere in the cause
+chain and answers `503 unavailable` with the message `The service is busy; retry
+the request`, `retry-after: 5` and `details.retryAfterSeconds: 5`. The answer
+holds no database text, and the exception is still recorded on the trace span of
+the request. This applies to two groups of routes:
+
+- `GET` and `HEAD` requests under `/api/`, except the paths named below;
+- the writes in `ALL_OR_NOTHING_WRITES`, whose business change is one
+  transaction or statement. Some of them read again after the commit to build
+  the answer. If that read fails, the change is stored and the answer is the
+  same `503`, and repeating the request does not add the change twice.
+
+Every other route keeps `500 internal` for these errors:
+
+- webhook, payment, carrier, sign-in and internal routes, so that no provider,
+  worker or monitor meets a new answer;
+- `GET /api/my/products/:productId/downloads/:assetId`, which can record a
+  download before it fails, and documents outside `/api/`;
+- every write not in the list. Many of them commit in more than one step or call
+  a provider between two commits, for example product, course and lesson changes
+  with a content version, posts and messages, imports, member enrollment and
+  refunds. There a repeated request could repeat a stored step. The others have
+  not been reviewed.
+
+A new write route therefore answers `500` until it is reviewed and added to the
+list. Rate-limit counters, the last-used time of a key or a session and key
+history rows are stored separately and are not part of the business change.
+
+A use case that translates these errors itself keeps its own answer. Change
+proposals, staged download files and the product access list answer `503
+unavailable` with their own message and wait time, a buyer conversation answers
+a lock timeout with `conflict`, and scheduling a contact campaign answers a
+serialization failure with `conflict`.
 
 ## Data conventions
 

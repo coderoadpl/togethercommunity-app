@@ -14,6 +14,8 @@ export const PATIENT_BOUNDS: Readonly<ChangeProposalBounds> = {
   notificationMs: 120_000,
 };
 
+export const SESSION_DEFAULTS = ['read committed', 'repeatable read'] as const;
+
 const WAITING_SESSIONS = `select pid from pg_stat_activity
   where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0`;
 
@@ -40,39 +42,42 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
   const untilBlockedBy = (observer: pg.Client, blockerPid: number, count = 1): Promise<number[]> =>
     untilSessions(observer, count, SESSIONS_BLOCKED_BY, [blockerPid]);
 
-  const repeatableReadWaiter = async <T>(
-    connectionString: string,
-    uncommitted: (tx: Db) => Promise<unknown>,
-    waiting: (db: Db) => Promise<T>,
-  ): Promise<T> => {
-    const holder = new pg.Client({ connectionString });
-    const observer = new pg.Client({ connectionString });
-    const pool = new pg.Pool({ connectionString, options: '-c default_transaction_isolation=repeatable\\ read' });
+  const takeAfterHolderCommits = async <T>({ databaseUrl, sessionDefault, hold, take }: {
+    databaseUrl: string;
+    sessionDefault: (typeof SESSION_DEFAULTS)[number];
+    hold: (tx: Db) => Promise<unknown>;
+    take: (db: Db) => Promise<T>;
+  }): Promise<T> => {
+    const holder = new pg.Client({ connectionString: databaseUrl });
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    const takers = new pg.Pool({
+      connectionString: databaseUrl,
+      options: `-c default_transaction_isolation=${sessionDefault.replace(' ', '\\ ')}`,
+    });
     try {
       await Promise.all([holder.connect(), observer.connect()]);
-      const holderPid = (await holder.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid;
-      if (holderPid === undefined) throw new Error('The holding session has no process id');
-      const settled = await drizzle(holder, { schema }).transaction(async (tx) => {
-        await uncommitted(tx);
-        const outcome = Promise.allSettled([waiting(drizzle(pool, { schema }))]);
+      const { rows: [backend] } = await holder.query<{ pid: number }>('select pg_backend_pid() as pid');
+      if (backend === undefined) throw new Error('The holder reported no backend');
+      const { taking } = await drizzle(holder, { schema }).transaction(async (tx) => {
+        await hold(tx);
+        const started = take(drizzle(takers, { schema }));
         await Promise.race([
-          untilBlockedBy(observer, holderPid),
-          outcome.then(([result]) => { throw new Error('The operation ended without waiting', { cause: result }); }),
+          untilBlockedBy(observer, backend.pid),
+          started.then(() => { throw new Error('The taker finished without waiting for the holder'); }),
         ]);
-        return { outcome };
+        return { taking: started };
       }, { isolationLevel: 'read committed' });
-      const [result] = await settled.outcome;
-      if (result.status === 'rejected') throw result.reason;
-      return result.value;
+      return await taking;
     } finally {
-      await Promise.all([holder.end(), observer.end(), pool.end()]);
+      await holder.end();
+      await Promise.all([observer.end(), takers.end()]);
     }
   };
 
   return {
     until,
-    repeatableReadWaiter,
     untilLockWaiters: async (observer: pg.Client, count: number): Promise<void> => { await untilSessions(observer, count, WAITING_SESSIONS, []); },
     untilBlockedBy,
+    takeAfterHolderCommits,
   };
 };

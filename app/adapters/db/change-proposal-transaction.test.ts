@@ -54,7 +54,7 @@ const transactionOf = (log = logger(), db: Db = database.db, limits: ChangePropo
 
 const QUICK: ChangeProposalBoundOptions = { lockWaitMs: 100 };
 
-const { repeatableReadWaiter, untilLockWaiters } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits, untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const connectedClient = async (): Promise<pg.Client> => {
   const client = new pg.Client({ connectionString: database.url });
@@ -422,18 +422,19 @@ describe('change proposal transaction connections and locks', () => {
   it('decides on what committed while it waited for the workspace lock when the session default is repeatable read', async () => {
     await insertProduct('draft');
     try {
-      const result = await repeatableReadWaiter(
-        database.url,
-        async (tx) => {
+      const result = await takeAfterHolderCommits({
+        databaseUrl: database.url,
+        sessionDefault: 'repeatable read',
+        hold: async (tx) => {
           await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`change-proposal-transaction:${TENANT}`}, 0))`);
           await tx.insert(salesLinks).values({
             id: 'draft-offer', tenantId: TENANT, slug: 'draft-offer', title: 'Draft offer', heading: 'Draft offer', description: '',
             productIds: ['draft'], active: false, listed: false, revision: 1, createdAt: NOW, updatedAt: NOW,
           });
         },
-        (db) => transactionOf(logger(), db).run(TENANT, async ({ repositories }) =>
+        take: (db) => transactionOf(logger(), db).run(TENANT, async ({ repositories }) =>
           ok(await repositories.productDrafts.deleteDraft(TENANT, 'draft'))),
-      );
+      });
 
       expect(result).toEqual({ ok: true, value: { kind: 'refused', reason: 'sales_links' } });
       expect(await productIds()).toEqual(['draft', 'published']);

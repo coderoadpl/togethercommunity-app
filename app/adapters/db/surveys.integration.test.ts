@@ -16,7 +16,7 @@ describe('survey persistence', () => {
   let db: Db;
   let url: string;
   let close: () => Promise<void>;
-  const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
   beforeAll(async () => {
     ({ db, url, close } = await createTestDatabase('together_surveys', baseDatabaseUrl));
     await db.insert(tenants).values([{ id: 'tenant', slug: 'workspace', name: 'Workspace', createdAt: now }, { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now }]);
@@ -63,8 +63,12 @@ describe('survey persistence', () => {
   it('refuses a slug another survey took while the save waited when the session default is repeatable read', async () => {
     const saveOver = (session: Db, id: string) =>
       createSurveyRepository(session).save('other', { ...survey, id, tenantId: 'other', slug: 'taken-meanwhile' }, null);
-    expect(await repeatableReadWaiter(url, (tx) => saveOver(tx, 'first-taker'), (session) => saveOver(session, 'second-taker')))
-      .toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Survey slug already exists' }) });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => saveOver(tx, 'first-taker'),
+      take: (session) => saveOver(session, 'second-taker'),
+    })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Survey slug already exists' }) });
   });
   it('serializes member erasure with submits and never recreates erased responses', async () => {
     const repo = createSurveyRepository(db);

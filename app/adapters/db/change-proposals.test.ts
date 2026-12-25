@@ -118,7 +118,7 @@ const bulkInsert = async (count: number, overrides: Partial<ChangeProposal> = {}
 
 const repo = () => createChangeProposalRepository(database.db, PATIENT_BOUNDS);
 
-const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 
 const eventsOf = async (proposalId: string) =>
   createChangeProposalEventRepository(database.db).listByProposal(TENANT, proposalId);
@@ -313,7 +313,12 @@ describe('change proposal caps under a repeatable read session default', () => {
     await bulkInsert(CHANGE_PROPOSAL_LIMITS.pendingPerKey - 1);
     const createOver = (db: Db) =>
       createChangeProposalRepository(db, PATIENT_BOUNDS).create(TENANT, proposal(), keyEvent(), NOW);
-    expect(await repeatableReadWaiter(database.url, createOver, createOver)).toEqual({ kind: 'cap_exceeded', cap: 'key_pending' });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: createOver,
+      take: createOver,
+    })).toEqual({ kind: 'cap_exceeded', cap: 'key_pending' });
     expect(await database.db.select().from(changeProposals)).toHaveLength(CHANGE_PROPOSAL_LIMITS.pendingPerKey);
   });
 });

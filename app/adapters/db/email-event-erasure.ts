@@ -174,4 +174,4 @@ export const repairErasedEmailEvents = async (
     || (event.campaignSendId !== undefined && receiptSendIds.has(event.campaignSendId))
     || event.recipients.some(erasedReceiptAddress), apply, hmac);
   return { matched, changed, unlinked, inbox };
-});
+}, { isolationLevel: 'read committed' });

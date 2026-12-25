@@ -3,6 +3,7 @@ import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
 import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 
 import {
   automationIdempotencyKeySchema,
@@ -14,13 +15,17 @@ import {
   consentDefinitionVersionSchema,
   emailLayoutSchema,
   emailEventSchema,
+  err,
   isSesCredentialKey,
   isValidSenderFromName,
   marketingConsentSchema,
   marketingMessageDto,
   marketingSendSubjectKind,
   normalizeEmail,
+  notFound,
+  ok,
   REDACTED_MARKETING_SEND_SUBJECT,
+  requiresConsentVersionBump,
   SES_CREDENTIAL_KEYS,
   sesSenderClaimedBySibling,
   sesSenderCoveredByIdentity,
@@ -32,15 +37,20 @@ import {
   tenantDocumentVersionSchema,
   tenantSesSettingsSchema,
   unsubscribeTokenSchema,
+  validation,
   type Campaign,
   type CampaignEngagementStats,
   type CampaignResults,
+  type ConsentDefinitionVersion,
+  type ConsentDocumentRef,
+  type ConsentDocumentVersionRef,
   type EmailTransportSource,
   type MarketingMessageDto,
 } from '#core/domain/index.js';
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import type {
   AutomationIdempotencyRepository,
+  CampaignReadState,
   CampaignRepository,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
@@ -255,6 +265,26 @@ export const createConsentConfirmationTokenRepository = (db: Db): ConsentConfirm
   },
 });
 
+const consentDefinitionChangeSchema = consentDefinitionSchema.pick({
+  doubleOptIn: true, footerLabel: true, documentRef: true, status: true, updatedAt: true,
+});
+
+const listConsentDefinitionVersions = async (db: Db, tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> =>
+  (await db.select().from(consentDefinitionVersions).where(and(
+    eq(consentDefinitionVersions.tenantId, tenantId), eq(consentDefinitionVersions.definitionId, definitionId),
+  )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion);
+
+const publishedDocumentVersionRef = async (
+  db: Db, tenantId: string, documentRef: ConsentDocumentRef,
+): Promise<ConsentDocumentVersionRef | null> => {
+  if (documentRef.mode === 'url') return documentRef;
+  const [published] = await db.select({ id: tenantDocumentVersions.id }).from(tenantDocumentVersions).where(and(
+    eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentRef.documentId),
+    isNotNull(tenantDocumentVersions.publishedAt),
+  )).orderBy(desc(tenantDocumentVersions.version)).limit(1);
+  return published === undefined ? null : { mode: 'hosted', documentVersionId: published.id };
+};
+
 export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepository => ({
   create: async (tenantId, definition, version) => {
     await db.transaction(async (tx) => {
@@ -273,20 +303,29 @@ export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepo
     return (await db.select().from(consentDefinitions).where(condition).orderBy(asc(consentDefinitions.key)))
       .map(parseDefinition);
   },
-  update: async (tenantId, definition) => {
-    const parsed = consentDefinitionSchema.parse({ ...definition, tenantId });
-    const [row] = await db.update(consentDefinitions).set(parsed).where(and(
-      eq(consentDefinitions.tenantId, tenantId), eq(consentDefinitions.id, parsed.id),
-    )).returning();
-    return row === undefined ? null : parseDefinition(row);
-  },
-  appendVersion: async (tenantId, version) => {
-    await db.insert(consentDefinitionVersions).values(consentDefinitionVersionSchema.parse({ ...version, tenantId }));
-  },
-  listVersions: async (tenantId, definitionId) => (await db.select().from(consentDefinitionVersions).where(and(
-    eq(consentDefinitionVersions.tenantId, tenantId), eq(consentDefinitionVersions.definitionId, definitionId),
-  )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion),
+  update: async (tenantId, definitionId, change, wording) => db.transaction(async (tx) => {
+    const ownDefinition = and(eq(consentDefinitions.tenantId, tenantId), eq(consentDefinitions.id, definitionId));
+    const [locked] = await tx.select({ id: consentDefinitions.id }).from(consentDefinitions).where(ownDefinition).for('no key update');
+    if (locked === undefined) return err(notFound('Consent definition was not found'));
+    const documentVersionRef = await publishedDocumentVersionRef(tx, tenantId, change.documentRef);
+    if (documentVersionRef === null) return err(validation('Hosted consent document must be published'));
+    const versions = await listConsentDefinitionVersions(tx, tenantId, definitionId);
+    const latest = versions.at(-1);
+    if (latest === undefined) return err(validation('Consent definition has no wording version'));
+    const [updated] = await tx.update(consentDefinitions).set(consentDefinitionChangeSchema.parse(change)).where(ownDefinition).returning();
+    if (updated === undefined) return err(notFound('Consent definition was not found'));
+    const definition = parseDefinition(updated);
+    if (!requiresConsentVersionBump(latest, { label: wording.label, documentVersionRef })) return ok({ definition, versions });
+    const next = consentDefinitionVersionSchema.parse({
+      ...wording, tenantId, definitionId, version: latest.version + 1, documentVersionRef,
+    });
+    await tx.insert(consentDefinitionVersions).values(next);
+    return ok({ definition, versions: [...versions, next] });
+  }),
+  listVersions: (tenantId, definitionId) => listConsentDefinitionVersions(db, tenantId, definitionId),
 });
+
+const documentDraftChangeSchema = tenantDocumentSchema.pick({ title: true, updatedAt: true });
 
 export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository => {
   const find = async (tenantId: string, slug: string, version?: number) => {
@@ -323,28 +362,30 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
     listVersions: async (tenantId, documentId) => (await db.select().from(tenantDocumentVersions).where(and(
       eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
     )).orderBy(asc(tenantDocumentVersions.version))).map(parseDocumentVersion),
-    saveDraft: async (tenantId, document, draft) => db.transaction(async (tx) => {
-      const parsedDocument = tenantDocumentSchema.parse({ ...document, tenantId });
-      const [storedDocument] = await tx.update(tenantDocuments).set(parsedDocument).where(and(
-        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, parsedDocument.id),
-      )).returning();
+    saveDraft: async (tenantId, documentId, change, draft) => db.transaction(async (tx) => {
+      const [storedDocument] = await tx.update(tenantDocuments).set(documentDraftChangeSchema.parse(change)).where(and(
+        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
+      )).returning({ id: tenantDocuments.id });
       if (storedDocument === undefined) return null;
-      const [unpublished] = await tx.select().from(tenantDocumentVersions).where(and(
-        eq(tenantDocumentVersions.tenantId, tenantId),
-        eq(tenantDocumentVersions.documentId, parsedDocument.id),
-        isNull(tenantDocumentVersions.publishedAt),
+      const [latest] = await tx.select().from(tenantDocumentVersions).where(and(
+        eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
       )).orderBy(desc(tenantDocumentVersions.version)).limit(1);
-      if (unpublished !== undefined) {
+      if (latest?.publishedAt === null) {
         const [updated] = await tx.update(tenantDocumentVersions).set({ content: draft.content }).where(and(
-          eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.id, unpublished.id),
+          eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.id, latest.id),
         )).returning();
         return updated === undefined ? null : parseDocumentVersion(updated);
       }
-      const parsedDraft = tenantDocumentVersionSchema.parse({ ...draft, tenantId, documentId: parsedDocument.id });
+      const parsedDraft = tenantDocumentVersionSchema.parse({
+        ...draft, tenantId, documentId, version: (latest?.version ?? 0) + 1, publishedAt: null,
+      });
       const [inserted] = await tx.insert(tenantDocumentVersions).values(parsedDraft).returning();
       return inserted === undefined ? null : parseDocumentVersion(inserted);
     }),
     publishDraft: async (tenantId, documentId, publishedAt) => db.transaction(async (tx) => {
+      await tx.select({ id: tenantDocuments.id }).from(tenantDocuments).where(and(
+        eq(tenantDocuments.tenantId, tenantId), eq(tenantDocuments.id, documentId),
+      )).for('no key update');
       const [version] = await tx.update(tenantDocumentVersions).set({ publishedAt }).where(and(
         eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentId),
         isNull(tenantDocumentVersions.publishedAt),
@@ -378,6 +419,7 @@ export const createTenantDocumentRepository = (db: Db): TenantDocumentRepository
 };
 
 const campaignValues = (tenantId: string, campaign: Campaign): Campaign => campaignSchema.parse({ ...campaign, tenantId });
+const campaignChangesSchema = campaignSchema.partial();
 
 export const createEmailLayoutRepository = (db: Db): EmailLayoutRepository => ({
   create: async (tenantId, layout) => {
@@ -409,6 +451,11 @@ export const nextRunNumber = sql`${runNumber} + 1`;
 
 const runNumberOnceRunning = sql`case when ${campaigns.status} = 'running' then ${campaigns.runNumber} else ${nextRunNumber} end`;
 
+const sameAudienceSource = (read: CampaignReadState) => and(
+  eq(campaigns.consentDefinitionId, read.consentDefinitionId),
+  read.audienceFilter === null ? isNull(campaigns.audienceFilter) : eq(campaigns.audienceFilter, read.audienceFilter),
+);
+
 const leasedTo = (tenantId: string, campaignId: string, workerId: string) => and(
   eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.lockedBy, workerId),
 );
@@ -437,17 +484,33 @@ export const createCampaignRepository = (db: Db): CampaignRepository => ({
     return row === undefined ? null : parseCampaign(row);
   },
   list: async (tenantId) => (await db.select().from(campaigns).where(eq(campaigns.tenantId, tenantId)).orderBy(desc(campaigns.createdAt), desc(campaigns.id))).map(parseCampaign),
-  delete: async (tenantId, campaignId) => (await db.delete(campaigns).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId))).returning({ id: campaigns.id })).length > 0,
-  update: async (tenantId, campaign) => {
-    const values = campaignValues(tenantId, campaign);
-    if (values.status === 'running') {
-      return db.transaction(async (tx) => {
-        await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
-        const [row] = await tx.update(campaigns).set({ ...values, runNumber: runNumberOnceRunning }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
-        return row === undefined ? null : parseCampaign(row);
-      });
-    }
-    const [row] = await db.update(campaigns).set(values).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaign.id))).returning();
+  deleteDraft: async (tenantId, campaignId) => (await db.delete(campaigns).where(and(
+    eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), eq(campaigns.status, 'draft'),
+  )).returning({ id: campaigns.id })).length > 0,
+  transition: async (tenantId, campaignId, read, changes) => {
+    const values = campaignChangesSchema.parse(changes);
+    const write = async (executor: Pick<Db, 'update'>, written: PgUpdateSetSource<typeof campaigns>) => {
+      const [row] = await executor.update(campaigns).set(written).where(and(
+        eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId),
+        eq(campaigns.status, read.status), eq(campaigns.audienceVersion, read.audienceVersion),
+        read.sendAt === null ? isNull(campaigns.sendAt) : eq(campaigns.sendAt, read.sendAt),
+        eq(runNumber, read.runNumber),
+        values.status === 'scheduled' ? sameAudienceSource(read) : undefined,
+      )).returning();
+      return row === undefined ? null : parseCampaign(row);
+    };
+    if (values.status !== 'running') return write(db, values);
+    return db.transaction(async (tx) => {
+      await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for('no key update');
+      return write(tx, { ...values, runNumber: runNumberOnceRunning });
+    });
+  },
+  updateContent: async (tenantId, campaignId, changes) => {
+    const editable = changes.audience === undefined
+      ? or(eq(campaigns.status, 'draft'), and(eq(campaigns.status, 'scheduled'), eq(campaigns.audienceVersion, 1)))
+      : eq(campaigns.status, 'draft');
+    const [row] = await db.update(campaigns).set(campaignChangesSchema.parse(changes))
+      .where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId), editable)).returning();
     return row === undefined ? null : parseCampaign(row);
   },
   findRunNumber: async (tenantId, campaignId) => {

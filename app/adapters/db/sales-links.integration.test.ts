@@ -15,7 +15,7 @@ describe('sales-link persistence', () => {
   let db: Db;
   let url: string;
   let close: () => Promise<void>;
-  const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
   beforeAll(async () => {
     ({ db, url, close } = await createTestDatabase('together_sales_links', baseDatabaseUrl));
     await db.insert(tenants).values([{ id: 'workspace', slug: 'workspace', name: 'Workspace', createdAt: now }, { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now }]);
@@ -90,18 +90,23 @@ describe('sales-link persistence', () => {
       amountCents: 1050, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0,
       salesLinkId: purchased.id, createdAt: now, paidAt: now,
     });
-    expect(await repeatableReadWaiter(
-      url,
-      (tx) => createOrderRepository(tx).create('workspace', order),
-      (session) => createSalesLinkRepository(session).delete('workspace', purchased.id, now),
-    )).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'This sales link has paid orders; deactivate it instead' }) });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createOrderRepository(tx).create('workspace', order),
+      take: (session) => createSalesLinkRepository(session).delete('workspace', purchased.id, now),
+    })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'This sales link has paid orders; deactivate it instead' }) });
     expect(await createSalesLinkRepository(db).findById('workspace', purchased.id)).toMatchObject({ revision: 1 });
   });
   it('refuses a slug another link took while the save waited when the session default is repeatable read', async () => {
     const saveOver = (session: Db, id: string) =>
       createSalesLinkRepository(session).save('workspace', { ...link, id, slug: 'taken-meanwhile' }, null);
-    expect(await repeatableReadWaiter(url, (tx) => saveOver(tx, 'first-taker'), (session) => saveOver(session, 'second-taker')))
-      .toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Sales-link slug already exists' }) });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => saveOver(tx, 'first-taker'),
+      take: (session) => saveOver(session, 'second-taker'),
+    })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Sales-link slug already exists' }) });
   });
   it('requires deactivation once any completed payment references the link', async () => {
     const repo = createSalesLinkRepository(db);

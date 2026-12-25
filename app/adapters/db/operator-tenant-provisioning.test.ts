@@ -9,7 +9,7 @@ import { tenantAdmins, tenantAuditEvents, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
-const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const at = '2026-10-01T12:00:00.000Z';
 const input = (id: string, slug: string, owner = 'owner-1', auditId = id) => ({
   tenant: { id, slug, name: 'Acme', createdAt: at, defaultLanguage: 'en' as const },
@@ -33,11 +33,12 @@ afterAll(async () => { await database?.close(); });
 describe('atomic operator provisioning', () => {
   it('creates one first workspace when the second creation waited and the session default is repeatable read', async () => {
     const requireEmpty = { requireEmpty: true };
-    expect(await repeatableReadWaiter(
-      database.url,
-      (tx) => createTenantRepository(tx).createTenantWithOwnerGrant(input('initial', 'initial'), requireEmpty),
-      (db) => createTenantRepository(db).createTenantWithOwnerGrant(input('initial-late', 'initial-late', 'owner-2'), requireEmpty),
-    )).toBeNull();
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createTenantRepository(tx).createTenantWithOwnerGrant(input('initial', 'initial'), requireEmpty),
+      take: (db) => createTenantRepository(db).createTenantWithOwnerGrant(input('initial-late', 'initial-late', 'owner-2'), requireEmpty),
+    })).toBeNull();
     expect(await database.db.select({ id: tenants.id }).from(tenants)).toEqual([{ id: 'initial' }]);
     await database.db.delete(tenants).where(eq(tenants.id, 'initial'));
   });

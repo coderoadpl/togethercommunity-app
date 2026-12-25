@@ -10,7 +10,7 @@ import { tenantAdmins, tenantAdminInvitations, tenantAuditEvents, tenants, user 
 import { createTestDatabase } from './test-database-name.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
-const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const at = '2026-10-13T12:00:00.000Z';
 const audit = (
   id: string,
@@ -151,12 +151,13 @@ describe('tenant team invitations', () => {
     const inviteOver = (db: Db, id: string) => createTenantTeamRepository(db)
       .inviteAdmin('acme', 'meanwhile', 'meanwhile@example.test', id, audit(id, 'meanwhile'));
     expect(await inviteOver(database.db, 'meanwhile-first')).toBe(true);
-    expect(await repeatableReadWaiter(
-      database.url,
-      (tx) => createTenantTeamRepository(tx)
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createTenantTeamRepository(tx)
         .activateInvitation('acme', 'meanwhile', 'meanwhile-grant', audit('meanwhile-activated', 'meanwhile', 'team.admin_activated')),
-      (db) => inviteOver(db, 'meanwhile-second'),
-    )).toBe(false);
+      take: (db) => inviteOver(db, 'meanwhile-second'),
+    })).toBe(false);
     expect(await database.db.select().from(tenantAdminInvitations).where(eq(tenantAdminInvitations.userId, 'meanwhile'))).toEqual([]);
   });
 });

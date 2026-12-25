@@ -89,7 +89,7 @@ const secretCrypto = createSecretCrypto(Buffer.alloc(32, 9).toString('base64'));
 const PDF = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 42]);
 const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 42, 42]);
 
-const { repeatableReadWaiter, untilLockWaiters } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits, untilLockWaiters } = createLockWaitWatch(beforeEach);
 
 const connected = async (): Promise<pg.Client> => {
   const client = new pg.Client({ connectionString: database.url });
@@ -549,11 +549,12 @@ describe('the files of one product under a repeatable read session default', () 
     const [first, second] = [await h.stage(), await h.stage()];
     const attachOver = (db: Db, stagedFileId: string) => createKeyDownloadAttachRepository(db)
       .attach(TENANT, { productId: PRODUCT, stagedFileId, apiKeyId: KEY_ID, replacesAssetId: undefined, versionNote: null, now: NOW });
-    expect(await repeatableReadWaiter(
-      database.url,
-      (tx) => attachOver(tx, first.id),
-      (db) => attachOver(db, second.id),
-    )).toEqual({ kind: 'cap_exceeded', cap: 'product_files' });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => attachOver(tx, first.id),
+      take: (db) => attachOver(db, second.id),
+    })).toEqual({ kind: 'cap_exceeded', cap: 'product_files' });
     expect(await stagedRows()).toEqual([second.id]);
   });
 });
@@ -604,8 +605,12 @@ describe('the staging budget', () => {
       beginKeyDownloadUpload(keyCtx(apiKeyId), { fileName: 'a.pdf', contentType: 'application/pdf', sizeBytes: 100 * MIB }, {
         ...h.deps, keyDownloadFiles: createKeyDownloadFileRepository(db, PATIENT_BOUNDS),
       });
-    expect(await repeatableReadWaiter(database.url, (tx) => beginOver(tx, KEY_ID), (db) => beginOver(db, OTHER_KEY_ID)))
-      .toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalCap: 'workspace_staged_bytes' } } });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => beginOver(tx, KEY_ID),
+      take: (db) => beginOver(db, OTHER_KEY_ID),
+    })).toMatchObject({ ok: false, error: { code: 'conflict', details: { changeProposalCap: 'workspace_staged_bytes' } } });
     expect(await recordStates()).toEqual(['started']);
   });
 

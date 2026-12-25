@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '../apps/web/src/i18n/en.js';
 import { componentScreenNames, componentScreens, releaseOfferDetailsToggle, retapDisclosureOnPhone, type FocusProbe } from './storybook-component-screens.js';
@@ -339,5 +339,138 @@ describe('sales link offer capture', () => {
     const offerCaptures = componentScreens.filter((spec) => spec.name.startsWith('sales-link-offer-'));
     expect(offerCaptures.map((spec) => spec.name)).toEqual(['sales-link-offer-light-desktop', 'sales-link-offer-light-mobile', 'sales-link-offer-dark-desktop', 'sales-link-offer-dark-mobile']);
     for (const spec of offerCaptures) expect(spec.settled).toBe(releaseOfferDetailsToggle);
+  });
+});
+
+describe('storefront capture', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const storefrontCaptures = componentScreens.filter((spec) => spec.name.startsWith('storefront-'));
+  const settleStorefront = async (spec: ScreenSpec) => {
+    const page = { ...recordingPage().page, frameLocator: () => ({ locator: () => ({ evaluate: (run: () => Promise<void>) => run() }) }) };
+    if (spec.settled === undefined || !isCapturePage(page)) throw new Error(`${spec.name} has no settled hook the recording page can run`);
+    await spec.settled(page);
+  };
+
+  it('covers every capture that shows the stored cover', () => {
+    expect(storefrontCaptures.map((spec) => spec.name)).toEqual(expect.arrayContaining([
+      'storefront-product-light-desktop', 'storefront-product-dark-mobile',
+      'storefront-product-sold-out-light-mobile', 'storefront-product-sold-out-polish-dark-desktop',
+      'storefront-catalogue-products-light-desktop', 'storefront-catalogue-products-dark-mobile',
+    ]));
+  });
+
+  const pictureBytes = Uint8Array.from({ length: 256 }, (_, index) => index);
+  const pictureContent = Buffer.from(pictureBytes).toString('base64');
+  const chosenCandidate = (candidates: string): string => candidates.split(', ').at(-1)?.split(' ')[0] ?? '';
+  const naturalWidth = (candidates: string): number => 200 / Number(/ ([\d.]+)x$/u.exec(candidates)?.[1] ?? 1);
+  const picture = (src: string, srcset = '', sources: { srcset: string; applies?: boolean }[] = [], firstChoice: 'src' | 'srcset' = 'srcset') => {
+    let loaded = '';
+    let width = 0;
+    const shown: string[] = [];
+    return {
+      src, srcset, sources, baseURI: 'http://studio.localhost/shop', loading: 'lazy', shown,
+      closest: () => ({ querySelectorAll: () => sources }),
+      get currentSrc() { return loaded; },
+      get naturalWidth() { return width; },
+      get naturalHeight() { return width / 2; },
+      async decode() {
+        const candidates = firstChoice === 'src' && shown.length === 0 ? '' : sources.find((source) => source.applies !== false)?.srcset ?? this.srcset;
+        width = naturalWidth(candidates);
+        loaded = new URL(candidates === '' ? this.src : chosenCandidate(candidates), this.baseURI).href;
+        if (loaded.includes('missing') || loaded.startsWith('data:text/')) throw new Error('The source image cannot be decoded.');
+        shown.push(loaded);
+      },
+    };
+  };
+  const servePictures = (images: ReturnType<typeof picture>[], svgType = 'image/svg+xml') => {
+    const fetched: string[] = [];
+    vi.stubGlobal('document', { fonts: { ready: Promise.resolve() }, images });
+    vi.stubGlobal('fetch', async (address: string) => {
+      fetched.push(address);
+      return new Response(pictureBytes, { headers: { 'content-type': address.endsWith('.svg') ? svgType : 'image/webp' } });
+    });
+    return fetched;
+  };
+  const firstStorefrontCapture = (): ScreenSpec => {
+    const [spec] = storefrontCaptures;
+    if (spec === undefined) throw new Error('There is no storefront capture');
+    return spec;
+  };
+
+  it.each(storefrontCaptures.map((spec) => [spec.name, spec] as const))('decodes every picture of %s from a copy that arrived whole', async (_name, spec) => {
+    const images = [picture('http://studio.localhost/cover.webp'), picture('http://studio.localhost/front.svg')];
+    servePictures(images);
+    await settleStorefront(spec);
+    expect(images.map((image) => image.shown)).toEqual([[`data:image/webp;base64,${pictureContent}`], [`data:image/svg+xml;base64,${pictureContent}`]]);
+  });
+
+  it('keeps a picture that is already shown from a data URL', async () => {
+    const address = `data:image/webp;base64,${pictureContent}`;
+    const image = picture(address);
+    vi.stubGlobal('document', { fonts: { ready: Promise.resolve() }, images: [image] });
+    await settleStorefront(firstStorefrontCapture());
+    expect(image.shown).toEqual([address]);
+  });
+
+  it.each([
+    ['srcset', () => picture('http://studio.localhost/small.webp', 'http://studio.localhost/small.webp 400w, http://studio.localhost/chosen.webp 800w')],
+    ['a picture source', () => picture('http://studio.localhost/small.webp', '', [{ srcset: 'http://studio.localhost/chosen.webp' }])],
+    ['a picture source that wins over srcset', () => picture('http://studio.localhost/small.webp', 'http://studio.localhost/small.webp 2x', [{ srcset: 'http://studio.localhost/chosen.webp 2x' }])],
+    ['src beside a picture source that does not apply', () => picture('http://studio.localhost/chosen.webp', '', [{ srcset: 'http://studio.localhost/dark.webp', applies: false }])],
+    ['src that a picture source which does not apply also names', () => picture('http://studio.localhost/chosen.webp', '', [{ srcset: '/chosen.webp 2x', applies: false }])],
+    ['a relative address', () => picture('http://studio.localhost/small.webp', '/small.webp 1x, chosen.webp 2x')],
+  ])('shows the whole copy of the file the browser chose through %s', async (_form, create) => {
+    const image = create();
+    const fetched = servePictures([image]);
+    await settleStorefront(firstStorefrontCapture());
+    expect(image.shown.at(-1)).toBe(`data:image/webp;base64,${pictureContent}`);
+    expect(fetched).toEqual(['http://studio.localhost/chosen.webp']);
+  });
+
+  it('shows the copy through srcset when its content type contains a space', async () => {
+    const image = picture('http://studio.localhost/small.svg', 'http://studio.localhost/chosen.svg 2x');
+    servePictures([image], 'image/svg+xml; charset=utf-8');
+    await settleStorefront(firstStorefrontCapture());
+    expect(image.shown.at(-1)).toBe(`data:image/svg+xml;charset=utf-8;base64,${pictureContent}`);
+  });
+
+  it.each([
+    ['small.webp, chosen,cover.webp 1.5x', ' 1.5x'],
+    ['small.webp 400w,large.webp 600w, chosen,cover.webp 800w', ' 800w'],
+    ['small.webp 2x, chosen,cover.webp', ''],
+  ])('keeps only the chosen candidate of %s, with its descriptor', async (srcset, descriptor) => {
+    const image = picture('http://studio.localhost/small.webp', srcset);
+    servePictures([image]);
+    await settleStorefront(firstStorefrontCapture());
+    expect(image.srcset).toBe(`data:image/webp;base64,${pictureContent}${descriptor}`);
+  });
+
+  it('shows the copy of src when a denser candidate has loaded since the browser chose', async () => {
+    const image = picture('http://studio.localhost/chosen.webp', 'http://studio.localhost/background.webp 2x', [], 'src');
+    servePictures([image]);
+    await settleStorefront(firstStorefrontCapture());
+    expect(image.shown).toEqual(['http://studio.localhost/chosen.webp', `data:image/webp;base64,${pictureContent}`]);
+  });
+
+  it('fails the capture when the copy changes the natural size of the picture', async () => {
+    const address = 'http://studio.localhost/cover.webp';
+    servePictures([picture(address, `${address} 2x`, [], 'src')]);
+    await expect(settleStorefront(firstStorefrontCapture())).rejects.toThrow(`The whole copy of ${address} changed the picture from 200x100 to 100x50`);
+  });
+
+  it('fails the capture when the browser still shows a network address after the step', async () => {
+    const image = { ...picture('http://studio.localhost/cover.webp'), decode: async () => undefined, currentSrc: 'http://studio.localhost/late.webp' };
+    servePictures([image]);
+    await expect(settleStorefront(firstStorefrontCapture())).rejects.toThrow('still shows http://studio.localhost/late.webp');
+  });
+
+  it.each([
+    ['src', () => picture('http://studio.localhost/missing.webp')],
+    ['srcset', () => picture('http://studio.localhost/small.webp', 'http://studio.localhost/missing.webp 2x')],
+  ])('fails the capture when the file named by %s is missing', async (_form, create) => {
+    vi.stubGlobal('document', { fonts: { ready: Promise.resolve() }, images: [create()] });
+    vi.stubGlobal('fetch', async () => new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } }));
+    await expect(settleStorefront(firstStorefrontCapture())).rejects.toThrow('cannot be decoded');
   });
 });

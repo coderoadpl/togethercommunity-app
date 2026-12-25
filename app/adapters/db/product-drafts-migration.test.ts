@@ -15,7 +15,7 @@ import { createTestDatabase } from './test-database-name.js';
 const now = '2026-10-11T12:00:00.000Z';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
-const { repeatableReadWaiter } = createLockWaitWatch(beforeEach);
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 const product = (id: string, tenantId = 'workspace') => ({ id, tenantId, slug: id, title: 'Draft product', description: '', priceCents: 100, currency: 'PLN', published: false, createdAt: now });
 const line = (productId: string) => orderLineSchema.parse({ productId, name: 'Draft product', productType: 'physical', grossCents: 100, netCents: 100, vatCents: 0, vatRate: null, vatExemptionBasis: null, issuedCount: 0 });
 
@@ -63,11 +63,12 @@ describe('product draft deletion persistence', () => {
       id: 'offer-meanwhile', tenantId: 'workspace', slug: 'offer-meanwhile', title: 'Offer', heading: 'Offer',
       productIds: ['offered-meanwhile'], active: false, revision: 1, createdAt: now, updatedAt: now,
     });
-    expect(await repeatableReadWaiter(
-      database.url,
-      (tx) => createSalesLinkRepository(tx).save('workspace', offer, null),
-      (db) => createProductDraftRepository(db).deleteDraft('workspace', 'offered-meanwhile'),
-    )).toEqual({ kind: 'refused', reason: 'sales_links' });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createSalesLinkRepository(tx).save('workspace', offer, null),
+      take: (db) => createProductDraftRepository(db).deleteDraft('workspace', 'offered-meanwhile'),
+    })).toEqual({ kind: 'refused', reason: 'sales_links' });
     expect(await database.db.select({ id: products.id }).from(products).where(eq(products.id, 'offered-meanwhile'))).toHaveLength(1);
   });
 

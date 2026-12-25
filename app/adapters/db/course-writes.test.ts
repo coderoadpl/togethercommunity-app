@@ -2,17 +2,20 @@ import pg from 'pg';
 import { and, eq, sql, TransactionRollbackError } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { buildSnapshot, type Identity } from '#core/domain/index.js';
+import { buildSnapshot, type AccessItem, type Chapter, type Identity } from '#core/domain/index.js';
 import type { CourseWriteTransaction } from '#core/server/index.js';
 import { restoreContentVersion, type ContentRestoreDeps } from '#core/server/usecases/content-history.js';
 import {
   archiveCourse,
   attachModuleToCourse,
+  deleteLesson,
   detachModuleFromCourse,
   restoreCourse,
   updateCourse,
   updateModule,
+  updateProductAccessItems,
 } from '#core/server/usecases/course-management.js';
+import { updateProduct } from '#core/server/usecases/products.js';
 
 import type { Db } from './client.js';
 import { createCourseWriteTransaction } from './course-writes.js';
@@ -26,7 +29,7 @@ import {
   createMemberCourseProgressRepository,
   createProductRepository,
 } from './repositories.js';
-import { courseLessons, courseModules, courses, entityVersions, tenants } from './schema.js';
+import { courseLessons, courseModules, courses, entityVersions, products, tenants } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -93,15 +96,31 @@ const seedCourse = async (
 const seedModule = async (
   tenantId: string,
   id: string,
-  fields: { courseIds?: string[]; title?: string; prefix?: string } = {},
+  fields: { courseIds?: string[]; title?: string; prefix?: string; chapters?: Chapter[] } = {},
 ): Promise<void> => {
   await database.db.insert(courseModules).values({
-    id, tenantId, courseIds: fields.courseIds ?? [], title: fields.title ?? `Module ${id}`, prefix: fields.prefix ?? null, chapters: [], createdAt: now,
+    id, tenantId, courseIds: fields.courseIds ?? [], title: fields.title ?? `Module ${id}`, prefix: fields.prefix ?? null, chapters: fields.chapters ?? [], createdAt: now,
   });
 };
 
 const seedLesson = async (tenantId: string, id: string): Promise<void> => {
   await database.db.insert(courseLessons).values({ id, tenantId, name: `Lesson ${id}`, contents: [], createdAt: now });
+};
+
+const chapterNaming = (id: string, ...lessonIds: string[]): Chapter =>
+  ({ id, name: `Chapter ${id}`, contents: lessonIds.map((lessonId) => ({ id: `${id}-${lessonId}`, name: `Entry ${lessonId}`, lessonId })) });
+
+const seedProduct = async (tenantId: string, id: string, accessItems: AccessItem[] = []): Promise<void> => {
+  await database.db.insert(products).values({
+    id, tenantId, type: 'course', slug: id, title: `Product ${id}`, description: '', priceCents: 1000, currency: 'PLN',
+    vatRate: 23, published: false, accessItems, createdAt: now,
+  });
+};
+
+const productRow = async (tenantId: string, id: string) => {
+  const [row] = await database.db.select().from(products).where(and(eq(products.tenantId, tenantId), eq(products.id, id)));
+  if (row === undefined) throw new Error(`Missing product ${id}`);
+  return row;
 };
 
 const courseRow = async (tenantId: string, id: string) => {
@@ -122,13 +141,13 @@ const contentVersion = async (tenantId: string): Promise<number> => {
   return row.contentVersion;
 };
 
-const versionsOf = (tenantId: string, entityKind: 'course' | 'course_module', entityId: string) =>
+const versionsOf = (tenantId: string, entityKind: 'course' | 'course_module' | 'product', entityId: string) =>
   database.db.select().from(entityVersions).where(and(
     eq(entityVersions.tenantId, tenantId), eq(entityVersions.entityKind, entityKind), eq(entityVersions.entityId, entityId),
   ));
 
 const holdingRowLock = async <T>(
-  lock: { table: 'courses' | 'course_modules'; tenantId: string; id: string },
+  lock: { table: 'courses' | 'course_modules' | 'products'; tenantId: string; id: string },
   whileHeld: (holder: pg.Client) => Promise<T>,
 ): Promise<T> => {
   const holder = new pg.Client({ connectionString: database.url });
@@ -166,7 +185,7 @@ const lockModuleWithoutWaiting = async (holder: pg.Client, tenantId: string, id:
 };
 
 const whileRowLocked = async <T>(
-  lock: { table: 'courses' | 'course_modules'; tenantId: string; id: string },
+  lock: { table: 'courses' | 'course_modules' | 'products'; tenantId: string; id: string },
   start: () => Promise<T>,
   concurrentChange: (holder: pg.Client) => Promise<void>,
 ): Promise<T> => {
@@ -367,6 +386,127 @@ describe('course writes wait for the row lock and keep concurrent changes', () =
     );
     expect(result).toMatchObject({ ok: true });
     expect(await courseRow(ACME, 'restore-course')).toMatchObject({ name: 'Restored name', moduleOrder: ['restore-second', 'restore-first'] });
+  });
+});
+
+describe('lesson deletion and product edits decide on the row they lock', () => {
+  it('a lesson deletion keeps a chapter edit committed while it waited for the module', async () => {
+    await seedLesson(ACME, 'module-lesson');
+    await seedLesson(ACME, 'module-kept-lesson');
+    await seedModule(ACME, 'cleaned-module', { chapters: [chapterNaming('first', 'module-lesson')] });
+    const editedMeanwhile = [chapterNaming('first', 'module-lesson'), chapterNaming('second', 'module-kept-lesson')];
+    const result = await whileRowLocked(
+      { table: 'course_modules', tenantId: ACME, id: 'cleaned-module' },
+      () => deleteLesson(staff(ACME), { id: 'module-lesson' }, deps()),
+      async (holder) => {
+        await holder.query("UPDATE course_modules SET title = 'Renamed meanwhile', chapters = $1::jsonb WHERE tenant_id = $2 AND id = $3",
+          [JSON.stringify(editedMeanwhile), ACME, 'cleaned-module']);
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(await moduleRow(ACME, 'cleaned-module')).toMatchObject({
+      title: 'Renamed meanwhile', chapters: [chapterNaming('first'), chapterNaming('second', 'module-kept-lesson')],
+    });
+    expect((await versionsOf(ACME, 'course_module', 'cleaned-module')).map((row) => row.payload))
+      .toMatchObject([{ title: 'Renamed meanwhile', chapters: editedMeanwhile }]);
+  });
+
+  it('a lesson deletion records no module version when an edit committed while it waited already removed the lesson', async () => {
+    await seedLesson(ACME, 'module-removed-lesson');
+    await seedModule(ACME, 'already-cleaned-module', { chapters: [chapterNaming('first', 'module-removed-lesson')] });
+    const result = await whileRowLocked(
+      { table: 'course_modules', tenantId: ACME, id: 'already-cleaned-module' },
+      () => deleteLesson(staff(ACME), { id: 'module-removed-lesson' }, deps()),
+      async (holder) => {
+        await holder.query("UPDATE course_modules SET chapters = '[]'::jsonb WHERE tenant_id = $1 AND id = $2", [ACME, 'already-cleaned-module']);
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(await moduleRow(ACME, 'already-cleaned-module')).toMatchObject({ chapters: [] });
+    expect(await versionsOf(ACME, 'course_module', 'already-cleaned-module')).toEqual([]);
+  });
+
+  it('a lesson deletion never returns a course that staff removed from the product while it waited', async () => {
+    await seedCourse(ACME, 'granted-course');
+    await seedCourse(ACME, 'removed-course');
+    await seedLesson(ACME, 'granted-lesson');
+    const narrowed: AccessItem[] = [{ level: 'lessons', courseId: 'granted-course', lessonIds: ['granted-lesson', 'other-lesson'] }];
+    await seedProduct(ACME, 'cleaned-product', [...narrowed, { level: 'course', courseId: 'removed-course' }]);
+    const result = await whileRowLocked(
+      { table: 'products', tenantId: ACME, id: 'cleaned-product' },
+      () => deleteLesson(staff(ACME), { id: 'granted-lesson' }, deps()),
+      async (holder) => {
+        await holder.query('UPDATE products SET access_items = $1::jsonb WHERE tenant_id = $2 AND id = $3', [JSON.stringify(narrowed), ACME, 'cleaned-product']);
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(await productRow(ACME, 'cleaned-product'))
+      .toMatchObject({ accessItems: [{ level: 'lessons', courseId: 'granted-course', lessonIds: ['other-lesson'] }] });
+    expect((await versionsOf(ACME, 'product', 'cleaned-product')).map((row) => row.payload)).toMatchObject([{ accessItems: narrowed }]);
+  });
+
+  it('a lesson deletion records no product version when staff removed the lesson while it waited', async () => {
+    await seedCourse(ACME, 'emptied-course');
+    await seedLesson(ACME, 'emptied-lesson');
+    await seedProduct(ACME, 'emptied-product', [{ level: 'lessons', courseId: 'emptied-course', lessonIds: ['emptied-lesson'] }]);
+    const result = await whileRowLocked(
+      { table: 'products', tenantId: ACME, id: 'emptied-product' },
+      () => deleteLesson(staff(ACME), { id: 'emptied-lesson' }, deps()),
+      async (holder) => {
+        await holder.query("UPDATE products SET access_items = '[]'::jsonb WHERE tenant_id = $1 AND id = $2", [ACME, 'emptied-product']);
+      },
+    );
+    expect(result).toMatchObject({ ok: true });
+    expect(await productRow(ACME, 'emptied-product')).toMatchObject({ accessItems: [] });
+    expect(await versionsOf(ACME, 'product', 'emptied-product')).toEqual([]);
+  });
+
+  it('a lesson deletion removes the lesson from a product that also grants an archived course', async () => {
+    await seedCourse(ACME, 'active-grant');
+    await seedCourse(ACME, 'archived-grant', { archivedAt: now });
+    await seedLesson(ACME, 'archived-list-lesson');
+    await seedProduct(ACME, 'archived-list-product', [
+      { level: 'lessons', courseId: 'active-grant', lessonIds: ['archived-list-lesson'] },
+      { level: 'course', courseId: 'archived-grant' },
+    ]);
+    expect(await deleteLesson(staff(ACME), { id: 'archived-list-lesson' }, deps())).toMatchObject({ ok: true });
+    expect(await productRow(ACME, 'archived-list-product')).toMatchObject({ accessItems: [{ level: 'course', courseId: 'archived-grant' }] });
+  });
+
+  it('an access list save records the list it replaced, not the list it read before waiting', async () => {
+    await seedCourse(ACME, 'first-grant');
+    await seedCourse(ACME, 'second-grant');
+    await seedProduct(ACME, 'replaced-product');
+    const committedMeanwhile: AccessItem[] = [{ level: 'course', courseId: 'first-grant' }];
+    const result = await whileRowLocked(
+      { table: 'products', tenantId: ACME, id: 'replaced-product' },
+      () => updateProductAccessItems(staff(ACME), { id: 'replaced-product', accessItems: [{ level: 'course', courseId: 'second-grant' }] }, { ...deps(), lessons: createCourseLessonRepository(database.db) }),
+      async (holder) => {
+        await holder.query('UPDATE products SET access_items = $1::jsonb WHERE tenant_id = $2 AND id = $3', [JSON.stringify(committedMeanwhile), ACME, 'replaced-product']);
+      },
+    );
+    expect(result).toMatchObject({ ok: true, value: { accessItems: [{ level: 'course', courseId: 'second-grant' }] } });
+    expect((await versionsOf(ACME, 'product', 'replaced-product')).map((row) => row.payload)).toMatchObject([{ accessItems: committedMeanwhile }]);
+  });
+
+  it('a title edit keeps the VAT rate, price, access list and publication committed while it waited', async () => {
+    await seedCourse(ACME, 'titled-course');
+    await seedProduct(ACME, 'titled-product');
+    const result = await whileRowLocked(
+      { table: 'products', tenantId: ACME, id: 'titled-product' },
+      () => updateProduct(staff(ACME), { id: 'titled-product', title: 'Renamed product' }, deps()),
+      async (holder) => {
+        await holder.query(`UPDATE products SET vat_rate = '8'::jsonb, description = 'Written meanwhile', price_cents = 2500, published = true,
+          access_items = '[{"level":"course","courseId":"titled-course"}]'::jsonb WHERE tenant_id = $1 AND id = $2`, [ACME, 'titled-product']);
+      },
+    );
+    const committedMeanwhile = {
+      vatRate: 8, description: 'Written meanwhile', priceCents: 2500, published: true, accessItems: [{ level: 'course', courseId: 'titled-course' }],
+    };
+    expect(result).toMatchObject({ ok: true, value: { title: 'Renamed product', ...committedMeanwhile } });
+    expect(await productRow(ACME, 'titled-product')).toMatchObject({ title: 'Renamed product', ...committedMeanwhile });
+    expect((await versionsOf(ACME, 'product', 'titled-product')).map((row) => row.payload))
+      .toMatchObject([{ title: 'Product titled-product', vatRate: 8, description: 'Written meanwhile' }]);
   });
 });
 

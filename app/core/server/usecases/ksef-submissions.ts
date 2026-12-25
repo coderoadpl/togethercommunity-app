@@ -1,4 +1,5 @@
 import {
+  appError,
   integrationUnavailable,
   type AppError,
   type Invoice,
@@ -35,6 +36,15 @@ export interface KsefSubmissionDeps {
 
 const correlationMissLimit = 3;
 
+const KSEF_CHECKPOINT_REFUSED_REASON = 'ksef_checkpoint_refused';
+
+const ksefCheckpointRefusedError = (): AppError =>
+  appError('conflict', 'The stored KSeF invoice is missing or no longer has the version this checkpoint was based on', { reason: KSEF_CHECKPOINT_REFUSED_REASON });
+
+export const isKsefCheckpointRefusedError = (error: AppError): boolean =>
+  error.code === 'conflict' && typeof error.details === 'object' && error.details !== null
+  && Reflect.get(error.details, 'reason') === KSEF_CHECKPOINT_REFUSED_REASON;
+
 const isRetryableBusinessStatus = (code: number): boolean =>
   code === 550 || code >= 500;
 
@@ -60,7 +70,8 @@ const checkpoint = async (
   invoice: Invoice,
   ksef: KsefInvoiceData,
   deps: KsefSubmissionDeps,
-): Promise<Invoice> => {
+  eventAfterSubmitting: 'submitted' | 'correlated' = 'submitted',
+): Promise<Result<Invoice, AppError>> => {
   const next = { ...invoice, ksef: { ...ksef, version: ksef.version + 1 } };
   const eventType = ksef.state === 'session_opened'
     ? 'session_opened'
@@ -72,11 +83,9 @@ const checkpoint = async (
           ? 'numbering_conflict'
           : ksef.state === 'rejected'
             ? 'failed'
-            : invoice.ksef?.state === 'submitting' && ksef.correlationChecks > invoice.ksef.correlationChecks
-              ? 'correlated'
-              : invoice.ksef?.state === 'submitting'
-                ? 'submitted'
-                : 'processing';
+            : invoice.ksef?.state === 'submitting'
+              ? eventAfterSubmitting
+              : 'processing';
   const persisted = await deps.invoices.checkpointKsef(tenantId, next, {
     id: deps.ids.nextId(),
     tenantId,
@@ -91,8 +100,9 @@ const checkpoint = async (
     },
     occurredAt: deps.clock.nowIso(),
   });
-  if (persisted !== null) return persisted;
-  return (await deps.invoices.findById(tenantId, invoice.id)) ?? invoice;
+  return persisted === null
+    ? { ok: false, error: ksefCheckpointRefusedError() }
+    : { ok: true, value: persisted };
 };
 
 const retryTransport = async (
@@ -101,7 +111,7 @@ const retryTransport = async (
   ksef: KsefInvoiceData,
   error: AppError,
   deps: KsefSubmissionDeps,
-): Promise<Invoice> =>
+): Promise<Result<Invoice, AppError>> =>
   checkpoint(tenantId, invoice, {
     ...ksef,
     lastTransportError: error.message,
@@ -127,7 +137,7 @@ const storeUpo = async (
   invoiceReference: string | null,
   ksefNumber: string,
   deps: KsefSubmissionDeps,
-): Promise<Invoice> => {
+): Promise<Result<Invoice, AppError>> => {
   const downloaded = await deps.ksef.downloadUpo({
     environment: ksef.environment,
     credentials,
@@ -187,7 +197,7 @@ const handleDuplicate = async (
   credentials: KsefCredentials,
   status: KsefStatusResult,
   deps: KsefSubmissionDeps,
-): Promise<Invoice> => {
+): Promise<Result<Invoice, AppError>> => {
   const original = originalReferences(status);
   if (original === null) {
     return checkpoint(tenantId, { ...invoice, status: 'conflict', error: 'ksef_numbering_conflict' }, {
@@ -226,11 +236,11 @@ const handleDuplicate = async (
     retryAt: null,
     lastTransportError: null,
   }, deps);
-  if (accepted.ksef?.state !== 'awaiting_upo') return accepted;
+  if (!accepted.ok || accepted.value.ksef?.state !== 'awaiting_upo') return accepted;
   return storeUpo(
     tenantId,
-    accepted,
-    accepted.ksef,
+    accepted.value,
+    accepted.value.ksef,
     credentials,
     original.sessionReference,
     null,
@@ -245,8 +255,8 @@ const poll = async (
   ksef: KsefInvoiceData,
   credentials: KsefCredentials,
   deps: KsefSubmissionDeps,
-): Promise<Invoice> => {
-  if (ksef.sessionReference === null || ksef.invoiceReference === null) return invoice;
+): Promise<Result<Invoice, AppError>> => {
+  if (ksef.sessionReference === null || ksef.invoiceReference === null) return { ok: true, value: invoice };
   const polled = await deps.ksef.getInvoiceStatus({
     environment: ksef.environment,
     credentials,
@@ -274,11 +284,11 @@ const poll = async (
       retryAt: null,
       lastTransportError: null,
     }, deps);
-    if (accepted.ksef?.state !== 'awaiting_upo') return accepted;
+    if (!accepted.ok || accepted.value.ksef?.state !== 'awaiting_upo') return accepted;
     return storeUpo(
       tenantId,
-      accepted,
-      accepted.ksef,
+      accepted.value,
+      accepted.value.ksef,
       credentials,
       ksef.sessionReference,
       ksef.invoiceReference,
@@ -323,8 +333,8 @@ const correlate = async (
   ksef: KsefInvoiceData,
   credentials: KsefCredentials,
   deps: KsefSubmissionDeps,
-): Promise<Invoice> => {
-  if (ksef.sessionReference === null) return invoice;
+): Promise<Result<Invoice, AppError>> => {
+  if (ksef.sessionReference === null) return { ok: true, value: invoice };
   const listed = await deps.ksef.listSessionInvoices({
     environment: ksef.environment,
     credentials,
@@ -338,10 +348,12 @@ const correlate = async (
       ...ksef,
       correlationChecks: ksef.correlationChecks + 1,
     };
+    const earlierSubmissions = ksef.attempt - 1;
+    const backoffStep = earlierSubmissions + ksef.correlationChecks;
     if (ambiguous.correlationChecks < correlationMissLimit) {
       return checkpoint(tenantId, invoice, {
         ...ambiguous,
-        retryAt: nextRetryAt(deps.clock.nowIso(), ksef.correlationChecks, deps),
+        retryAt: nextRetryAt(deps.clock.nowIso(), backoffStep, deps),
       }, deps);
     }
     const closed = await deps.ksef.closeSession({
@@ -358,8 +370,8 @@ const correlate = async (
       ...ambiguous,
       state: 'queued',
       sessionReference: null,
-      retryAt: nextRetryAt(deps.clock.nowIso(), ksef.correlationChecks, deps),
-    }, deps);
+      retryAt: nextRetryAt(deps.clock.nowIso(), backoffStep, deps),
+    }, deps, 'correlated');
   }
   if (isRetryableBusinessStatus(correlated.status.code)) {
     const closed = await deps.ksef.closeSession({
@@ -386,9 +398,8 @@ const correlate = async (
     ...ksef,
     state: 'processing',
     invoiceReference: correlated.invoiceReference,
-    correlationChecks: ksef.correlationChecks + 1,
     retryAt: null,
-  }, deps);
+  }, deps, 'correlated');
 };
 
 export const runKsefSubmission = async (
@@ -423,17 +434,18 @@ export const runKsefSubmission = async (
   let ksef = invoice.ksef;
   if (ksef.state === 'queued') {
     const opened = await deps.ksef.openSession({ environment: ksef.environment, credentials });
-    if (!opened.ok) {
-      invoice = await retryTransport(tenantId, invoice, ksef, opened.error, deps);
-      return { ok: true, value: invoice };
-    }
+    if (!opened.ok) return retryTransport(tenantId, invoice, ksef, opened.error, deps);
     ksef = { ...ksef, state: 'session_opened', sessionReference: opened.value.sessionReference };
-    invoice = await checkpoint(tenantId, invoice, ksef, deps);
+    const recorded = await checkpoint(tenantId, invoice, ksef, deps);
+    if (!recorded.ok) return recorded;
+    invoice = recorded.value;
     if (invoice.ksef?.state === 'held') return { ok: true, value: invoice };
     ksef = invoice.ksef ?? ksef;
   }
   if (ksef.state === 'submitting') {
-    invoice = await correlate(tenantId, invoice, ksef, credentials, deps);
+    const correlated = await correlate(tenantId, invoice, ksef, credentials, deps);
+    if (!correlated.ok) return correlated;
+    invoice = correlated.value;
     if (invoice.ksef?.state === 'held') return { ok: true, value: invoice };
     ksef = invoice.ksef ?? ksef;
     if (ksef.invoiceReference === null) return { ok: true, value: invoice };
@@ -447,10 +459,13 @@ export const runKsefSubmission = async (
       ...ksef,
       state: 'submitting',
       attempt: ksef.attempt + 1,
+      correlationChecks: 0,
       retryAt: null,
       lastTransportError: null,
     };
-    invoice = await checkpoint(tenantId, { ...invoice, status: 'submitting' }, ksef, deps);
+    const started = await checkpoint(tenantId, { ...invoice, status: 'submitting' }, ksef, deps);
+    if (!started.ok) return started;
+    invoice = started.value;
     if (invoice.ksef?.state !== 'submitting' || invoice.ksef.version !== ksef.version + 1) {
       return { ok: true, value: invoice };
     }
@@ -462,27 +477,27 @@ export const runKsefSubmission = async (
       xml: artifact.content,
       invoiceHashHex: ksef.xmlSha256,
     });
-    if (!submitted.ok) {
-      invoice = await retryTransport(tenantId, invoice, ksef, submitted.error, deps);
-      return { ok: true, value: invoice };
-    }
+    if (!submitted.ok) return retryTransport(tenantId, invoice, ksef, submitted.error, deps);
     ksef = {
       ...ksef,
       state: 'processing',
       invoiceReference: submitted.value.invoiceReference,
       retryAt: null,
     };
-    invoice = await checkpoint(tenantId, {
+    const recorded = await checkpoint(tenantId, {
       ...invoice,
       status: 'processing',
       providerInvoiceId: submitted.value.invoiceReference,
     }, ksef, deps);
+    if (!recorded.ok) return recorded;
+    invoice = recorded.value;
   }
   if (invoice.ksef?.state === 'processing') {
-    invoice = await poll(tenantId, invoice, invoice.ksef, credentials, deps);
-  } else if (invoice.ksef?.state === 'awaiting_upo' && invoice.ksef.sessionReference !== null
+    return poll(tenantId, invoice, invoice.ksef, credentials, deps);
+  }
+  if (invoice.ksef?.state === 'awaiting_upo' && invoice.ksef.sessionReference !== null
     && invoice.ksef.ksefNumber !== null) {
-    invoice = await storeUpo(
+    return storeUpo(
       tenantId,
       invoice,
       invoice.ksef,

@@ -41,7 +41,7 @@ const webExternal =
   'node_modules/(@fontsource/(fraunces|inter|jetbrains-mono|manrope|poppins|space-grotesk)|@mui/(material|x-data-grid|x-tree-view)|@opentelemetry/api|@sentry/react|@stripe/(react-stripe-js|stripe-js)|@tanstack/react-query|@tanstack/react-query-devtools|@tanstack/react-router|@testing-library/(jest-dom|react|user-event)|@tiptap/(extension-code-block|extension-image|extension-italic|extension-link|extension-placeholder|markdown|react|starter-kit)|@vitejs/plugin-react|dompurify|marked|msw|qrcode|react|react-dom|vite|vitest|zod)(/|$)';
 const cliExternal = 'node_modules/(commander|zod)(/|$)';
 const scriptsExternal =
-  'node_modules/(drizzle-orm|otplib|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';
+  'node_modules/(@xmldom/xmldom|drizzle-orm|otplib|parse5|pg|pixelmatch|playwright-core|pngjs|sharp|typescript|yaml|zod)(/|$)';
 const scriptsTestExternal =
   'node_modules/(vitest|zod)(/|$)';
 
@@ -67,6 +67,12 @@ module.exports = {
       severity: 'error',
       from: { path: '^scripts/(story-clock|visual-request-policy)\\.ts$' },
       to: { pathNot: '^(core/(client|contract)/|scripts/(story-clock|visual-request-policy)\\.ts$)' },
+    },
+    {
+      name: 'story-play-outcome-only-zod',
+      severity: 'error',
+      from: { path: '^scripts/story-play-outcome\\.ts$' },
+      to: { pathNot: 'node_modules/zod(/|$)' },
     },
     { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
     {
@@ -451,7 +457,7 @@ module.exports = {
     {
       name: 'scripts-external-allowlist',
       severity: 'error',
-      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$)' },
+      from: { path: '^scripts', pathNot: '(\\.test\\.tsx?$|^scripts/backup/cloud\\.ts$|^scripts/generate-storefront-cart-script\\.ts$)' },
       to: { path: external, pathNot: scriptsExternal },
     },
     {
@@ -459,6 +465,12 @@ module.exports = {
       severity: 'error',
       from: { path: '^scripts/backup/cloud\\.ts$' },
       to: { path: external, pathNot: 'node_modules/@aws-sdk/(client-s3|client-sns)(/|$)' },
+    },
+    {
+      name: 'storefront-cart-script-generator-external-allowlist',
+      severity: 'error',
+      from: { path: '^scripts/generate-storefront-cart-script\\.ts$' },
+      to: { path: external, pathNot: 'node_modules/esbuild(/|$)' },
     },
     {
       name: 'scripts-test-external-allowlist',

@@ -1650,7 +1650,7 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
     const parsed = marketingConsentDefinitionUpdateInputSchema.safeParse(body);
     if (!parsed.success) return respond(err(validation('Invalid consent definition payload', parsed.error.flatten())));
     return respond(await updateMarketingConsentDefinition(ctxOf(c), parsed.data, {
-      definitions: deps.marketing.definitions, documents: deps.marketing.documents, ids: deps.ids, clock: deps.clock,
+      definitions: deps.marketing.definitions, ids: deps.ids, clock: deps.clock,
     }));
   });
 

@@ -19,13 +19,13 @@ const isHttpAddress = (address: string): boolean =>
 const isRefusedByOriginCheck = (address: string): boolean =>
   !isHttpAddress(address) && (!address.startsWith('/') || CONTROL_CHARACTER.test(address));
 
+export const encodedForLocation = (address: string): string =>
+  address.replace(LONE_SURROGATE, '\ufffd').replace(UNSAFE_IN_LOCATION, encodeURIComponent);
+
 export const locationSafeAddress = (address: string): string =>
   isRefusedByOriginCheck(address)
     ? address
-    : address
-      .replace(IGNORED_BY_URL_PARSER, '')
-      .replace(LONE_SURROGATE, '\ufffd')
-      .replace(UNSAFE_IN_LOCATION, encodeURIComponent);
+    : encodedForLocation(address.replace(IGNORED_BY_URL_PARSER, ''));
 
 const reencodedAddresses = (input: unknown): Record<string, string> | null => {
   const parsed = callbackAddressesSchema.safeParse(input);

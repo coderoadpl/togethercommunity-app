@@ -1371,7 +1371,7 @@ metaCapi.command('events').description('List the latest 100 conversion outcomes 
 const crossBorderVatLine = (settings: TenantSettings): string => {
   const value = settings.crossBorderVat;
   if (value == null || !value.enabled) return 'cross-border VAT: off';
-  return `cross-border VAT: on (taxation at destination chosen ${String(value.destinationTaxationChosen)}, Union OSS registered ${String(value.ossRegistered)}, courses ${value.courseSupplyClassification}, VAT-UE registered ${String(value.vatUeRegistered)})`;
+  return `cross-border VAT: on (explicit destination choice ${String(value.destinationTaxationChosen)}, Union OSS registered ${String(value.ossRegistered)}, courses ${value.courseSupplyClassification}, VAT-UE registered ${String(value.vatUeRegistered)})`;
 };
 const shippingSettingsLines = (settings: TenantSettings): string[] => [
   `shipping rates: ${(settings.shippingRates ?? []).length === 0 ? '(none)' : (settings.shippingRates ?? [])

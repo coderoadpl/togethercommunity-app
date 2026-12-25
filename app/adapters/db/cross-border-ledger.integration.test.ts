@@ -17,19 +17,25 @@ const registrationWorkspaces = {
   'registration-renewed': [['service', '2027-01-05', true], ['service', '2030-01-10', true], ['service', '2030-04-15', false]],
   'registration-long-ended': [['service', '2027-01-05', true], ['service', '2029-01-05', false], ['service', '2029-03-10', false]],
   'registration-never-recorded': [['service', '2027-01-05', false], ['goods', '2029-03-01', false]],
+  'registration-unsupported-currency': [['koruna', '2027-01-05', true], ['service', '2027-02-10', false]],
+  'registration-unsupported-currency-outside-eu': [['korunaOutsideEu', '2027-01-05', true], ['service', '2027-02-10', false]],
+  'registration-crossing': [['crossing', '2027-01-05', true], ['service', '2027-02-10', false]],
 } as const;
 const registrationCases = [
   ['goods after the registration covered goods later than services', 'registration-goods-after-services', ['E2', 'E4', 'oss_registration_ended']],
   ['a service after a second registration ended', 'registration-renewed', ['E2', 'E2', 'oss_registration_ended']],
   ['services two years and more after the first covered sale', 'registration-long-ended', ['E2', 'oss_registration_ended', 'oss_registration_ended']],
   ['no sale of a workspace that never recorded a registration', 'registration-never-recorded', ['E1', 'E3']],
+  ['a sale after the registration covered one in a currency without a PLN amount', 'registration-unsupported-currency', ['currency_unsupported', 'oss_registration_ended']],
+  ['no sale after one outside the EU in a currency without a PLN amount', 'registration-unsupported-currency-outside-eu', ['currency_unsupported', 'E1']],
+  ['a sale after the registered sale that crossed the threshold at its destination net', 'registration-crossing', ['E2', 'oss_registration_missing']],
 ] as const;
 const registrationTenants = registrationCases.map(([, tenantId]) => tenantId);
 const allWorkspaces = [...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
-const sale = (tenantId: string, id: string, currency: 'EUR' | 'PLN', grossCents: number, at = paidAt, country = 'DE'): Order => orderSchema.parse({
+const sale = (tenantId: string, id: string, currency: 'EUR' | 'PLN' | 'CZK', grossCents: number, at = paidAt, country = 'DE'): Order => orderSchema.parse({
   id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: grossCents, currency,
   provider: 'simulated', providerObjectIds: { paymentIntent: `${country}_${id}` }, couponId: null, discountCents: 0, createdAt: at, paidAt: at, mode: 'live',
   billing: { nip: null, companyName: '', address: 'Beispielstrasse 1', postalCode: '10115', city: 'Berlin', country },
@@ -70,8 +76,16 @@ const goodsSale = (tenantId: string, id: string, at: string): Order => {
   });
 };
 
+const registrationSaleKinds = {
+  service: small,
+  goods: goodsSale,
+  koruna: (tenantId: string, id: string, at: string) => sale(tenantId, `${tenantId}-${id}`, 'CZK', 10_000, at),
+  korunaOutsideEu: (tenantId: string, id: string, at: string) => sale(tenantId, `${tenantId}-${id}`, 'CZK', 10_000, at, 'US'),
+  crossing: (tenantId: string, id: string, at: string) => sale(tenantId, `${tenantId}-${id}`, 'PLN', 5_000_000, at),
+} as const;
+
 const registrationSales = (tenantId: (typeof registrationTenants)[number]) => registrationWorkspaces[tenantId].map(([kind, date, ossRegistered], index) => ({
-  order: (kind === 'goods' ? goodsSale : small)(tenantId, String(index), `${date}T10:00:00.000Z`),
+  order: registrationSaleKinds[kind](tenantId, String(index), `${date}T10:00:00.000Z`),
   election: { ...settings, ossRegistered },
 }));
 

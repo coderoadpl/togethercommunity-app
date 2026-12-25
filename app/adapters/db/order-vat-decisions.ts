@@ -31,7 +31,8 @@ const yearScope = (tenantId: string, mode: 'live' | 'test', taxYear: number) => 
   eq(orderVatDecisions.taxYear, taxYear),
 );
 
-const pendingTowardThreshold = sql`(${orderVatDecisions.status} = 'pending' and ${orderVatDecisions.decision}->>'thresholdNetPlnCents' is distinct from '0')`;
+const countedOrAmountUnknown = sql`${orderVatDecisions.decision}->>'thresholdNetPlnCents' is distinct from '0'`;
+const pendingTowardThreshold = sql`(${orderVatDecisions.status} = 'pending' and ${countedOrAmountUnknown})`;
 
 const yearTotals = async (
   db: Db,
@@ -98,7 +99,7 @@ const soldUnderOssRegistration = async (db: Db, tenantId: string, mode: 'live' |
     .where(and(
       eq(orderVatDecisions.tenantId, tenantId),
       eq(orderVatDecisions.mode, mode),
-      countsTowardThreshold,
+      countedOrAmountUnknown,
       sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
       sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
     ))

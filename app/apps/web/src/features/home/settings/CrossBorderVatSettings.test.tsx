@@ -47,7 +47,7 @@ describe('cross-border VAT settings', () => {
     const stored = { ...CROSS_BORDER_VAT_DISABLED, enabled: true };
     renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={stored} />);
     const view = within(await screen.findByTestId('oss-threshold-counter'));
-    expect(view.getByText(copy.exceeded)).toBeVisible();
+    expect(view.getByText(copy.registrationMissing)).toBeVisible();
     expect(view.getByText(copy.pending(2))).toBeVisible();
     expect(view.getByText(copy.manual(3))).toBeVisible();
     expect(view.getByText(copy.currentYear(2027), { exact: false })).toBeVisible();
@@ -74,12 +74,16 @@ describe('cross-border VAT settings', () => {
     ['destination VAT below the threshold for a registered seller from 2027', { ...below, ossRegistered: true }, copy.chosenByRegistration],
     ['manual handling once a registration covered a sale and none is recorded', { ...below, soldUnderOssRegistration: true }, copy.registrationEnded],
     ['destination VAT below the threshold once a registration is recorded again', { ...below, ossRegistered: true, soldUnderOssRegistration: true }, copy.chosenByRegistration],
+    ['manual handling above the threshold without the registration', {}, copy.registrationMissing],
+    ['manual handling above the threshold once a registration ended', { soldUnderOssRegistration: true }, copy.registrationMissing],
+    ['manual handling below the threshold for an explicit choice without the registration', { ...below, destinationTaxationChosen: true }, copy.registrationMissing],
+    ['manual handling for an explicit choice once a registration ended', { ...below, destinationTaxationChosen: true, soldUnderOssRegistration: true }, copy.registrationMissing],
     ['destination VAT above the threshold for a registered seller', { ossRegistered: true, soldUnderOssRegistration: true }, copy.exceeded],
   ] as const)('announces %s', async (_label, overrides, message) => {
     recordUpdates(overrides);
     renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true }} />);
     const view = within(await screen.findByTestId('oss-threshold-counter'));
-    const messages = [copy.exceeded, copy.notExceeded, copy.chosenByRegistration, copy.registrationEnded];
+    const messages = [copy.exceeded, copy.notExceeded, copy.chosenByRegistration, copy.registrationEnded, copy.registrationMissing];
     expect(messages.filter((text) => view.queryByText(text) !== null)).toEqual([message]);
   });
 

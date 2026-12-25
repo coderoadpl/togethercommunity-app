@@ -194,7 +194,7 @@ const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string
   delivery_country_mismatch: 'the goods for a VAT-registered business are delivered to another country',
   destination_rate_missing: 'no destination VAT rate is maintained for this product',
   oss_registration_missing: 'destination taxation applies but the workspace is not registered for the Union OSS scheme',
-  oss_registration_ended: 'no Union OSS registration is recorded for the sale, but one covered another sale dated from 1 January 2027, and the choice of taxation at destination it implied may still bind: Together does not know whether the tax office was notified of leaving that choice, so the seller or their accountant decides',
+  oss_registration_ended: 'no Union OSS registration is recorded for the sale, but one covered another sale dated from 1 January 2027, and the choice of taxation at destination it implied may still bind: Together cannot establish that deregistration satisfies the withdrawal-notification requirement, so the seller or their accountant decides',
   seller_vat_exempt: 'the seller is VAT-exempt',
   location_evidence_incomplete: 'the buyer location is not confirmed by the payment card',
   location_evidence_conflict: 'the payment card country contradicts the billing country',
@@ -311,8 +311,16 @@ const pendingDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: 
 const pendingOutsideThreshold = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision =>
   ({ ...pendingDecision(input, facts, now, 'exchange_rate_unavailable'), thresholdNetPlnCents: 0 });
 
-const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision =>
-  undecided(input, facts, now, { status: 'manual', manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }], vies: facts.vies });
+const mayCountTowardThreshold = (facts: DecisionFacts): boolean =>
+  orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false });
+
+const placeUnknown = (facts: DecisionFacts): boolean =>
+  facts.buyerCountry === null && facts.deliveryCountry === null && facts.card === null;
+
+const unsupportedCurrencyDecision = (input: DecideOrderVatInput, facts: DecisionFacts, now: string): OrderVatDecision => ({
+  ...undecided(input, facts, now, { status: 'manual', manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }], vies: facts.vies }),
+  thresholdNetPlnCents: placeUnknown(facts) || mayCountTowardThreshold(facts) ? null : 0,
+});
 
 const computeDecision = (
   input: DecideOrderVatInput,
@@ -323,7 +331,7 @@ const computeDecision = (
   const { order, settings } = input;
   if (!facts.currencySupported) return ok(unsupportedCurrencyDecision(input, facts, now));
   const rateMissing = !facts.rate.ok;
-  if (rateMissing && orderCountsTowardThreshold({ buyerCountry: facts.buyerCountry, deliveryCountry: facts.deliveryCountry, cardCountry: facts.card, lines: facts.lines, business: false })) {
+  if (rateMissing && mayCountTowardThreshold(facts)) {
     return ok(pendingDecision(input, facts, now, 'exchange_rate_unavailable'));
   }
   const result = decideOrderVat({

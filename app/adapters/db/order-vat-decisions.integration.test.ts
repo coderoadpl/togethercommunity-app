@@ -11,12 +11,13 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
 const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
-const registeredOrderIds = ['registered-2026', 'registered-business', 'registered-pending-business', 'unregistered'];
+const registeredOrderIds = ['registered-2026', 'registered-business', 'registered-unsupported-currency-outside', 'registered-pending-business', 'unregistered'];
 const registered = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true };
 const coveredSales: [string, Partial<OrderVatDecision>][] = [
   ['covered-decided', {}],
   ['covered-manual', { status: 'manual' }],
   ['covered-pending', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null }],
+  ['covered-unsupported-currency', { status: 'manual', currency: 'CZK', thresholdNetPlnCents: null, manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }] }],
   ['covered-explicitly-chosen', { settings: { ...registered, destinationTaxationChosen: true } }],
 ];
 const tenantIds = ['workspace', 'other', ...coveredSales.map(([tenantId]) => tenantId)];
@@ -168,6 +169,7 @@ describe('order VAT decision repository', () => {
 
     expect(await covered('live', 2027)).toBe(true);
     expect(await covered('live', 2040)).toBe(true);
+    expect(await repository.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ currentYearNetPlnCents: overrides.thresholdNetPlnCents === null ? 0 : 500 });
     expect(await covered('test', 2027)).toBe(false);
     expect((await repository.thresholdTotals('other', 'live', 2027, null)).soldUnderOssRegistration).toBe(false);
   });
@@ -180,6 +182,7 @@ describe('order VAT decision repository', () => {
     };
     await store('registered-2026', { taxYear: 2026, taxPointDate: '2026-12-31' });
     await store('registered-business', { thresholdNetPlnCents: 0 });
+    await store('registered-unsupported-currency-outside', { status: 'manual', currency: 'CZK', thresholdNetPlnCents: 0 });
     await store('registered-pending-business', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: 0 });
     await store('unregistered', { settings: { ...registered, ossRegistered: false } });
 

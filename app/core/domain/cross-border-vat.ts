@@ -120,21 +120,26 @@ const domestic = (vat: InvoiceVatTreatment, procedure: 'WSTO_EE' | null = null):
 const taxedAtDestination = (supplyKind: SupplyKind, destinationTaxation: boolean): boolean =>
   supplyKind === 'virtual_education' || destinationTaxation;
 
+const destinationTreatment = (placeCountry: string, productVat: InvoiceVatTreatment): LineVatTreatment | null => {
+  const rate = destinationStandardRate(placeCountry);
+  return rate === null || productVat.kind !== 'rate' || productVat.percent !== 23
+    ? null
+    : { kind: 'oss', country: rate.country, basisPoints: rate.basisPoints };
+};
+
 const consumerInEu = (input: LineDecisionInput): LineDecision => {
   const destination = taxedAtDestination(input.supplyKind, input.destinationTaxation);
   const belowRow: DecisionRow = input.invalidVatNumber ? 'B4' : input.supplyKind === 'goods' ? 'E3' : 'E1';
   if (!destination && input.earlierRegistrationMayBind) return { ok: false, reason: 'oss_registration_ended', country: input.placeCountry };
   if (!destination) return { ok: true, row: belowRow, treatment: domestic(input.productVat, 'WSTO_EE'), flags: [] };
   if (!input.ossRegistered) return { ok: false, reason: 'oss_registration_missing', country: input.placeCountry };
-  const rate = destinationStandardRate(input.placeCountry);
-  if (rate === null || input.productVat.kind !== 'rate' || input.productVat.percent !== 23) {
-    return { ok: false, reason: 'destination_rate_missing', country: input.placeCountry };
-  }
+  const treatment = destinationTreatment(input.placeCountry, input.productVat);
+  if (treatment === null) return { ok: false, reason: 'destination_rate_missing', country: input.placeCountry };
   const destinationRow: DecisionRow = input.supplyKind === 'virtual_education' ? 'E5' : input.supplyKind === 'goods' ? 'E4' : 'E2';
   return {
     ok: true,
     row: input.invalidVatNumber ? 'B4' : destinationRow,
-    treatment: { kind: 'oss', country: rate.country, basisPoints: rate.basisPoints },
+    treatment,
     flags: [],
   };
 };
@@ -372,10 +377,16 @@ const countsTowardThreshold = (line: OrderDecisionLineInput, facts: ThresholdFac
 const thresholdNetCents = (line: OrderDecisionLineInput): number =>
   line.productVat === null ? line.grossCents : splitGrossByTreatment(line.grossCents, domestic(line.productVat)).netCents;
 
-const orderThresholdBaseCents = (facts: ThresholdFacts): number =>
+const destinationNetCents = (line: OrderDecisionLineInput, facts: ThresholdFacts): number | null => {
+  const place = likelyPlaceOfSupply(line, facts);
+  const treatment = place === null || line.productVat === null ? null : destinationTreatment(place, line.productVat);
+  return treatment === null ? null : splitGrossByTreatment(line.grossCents, treatment).netCents;
+};
+
+const orderThresholdBaseCents = (facts: ThresholdFacts, taxedByRegistrationAlone: boolean): number =>
   facts.lines
     .filter((line) => countsTowardThreshold(line, facts))
-    .reduce((sum, line) => sum + thresholdNetCents(line), 0);
+    .reduce((sum, line) => sum + ((taxedByRegistrationAlone ? destinationNetCents(line, facts) : null) ?? thresholdNetCents(line)), 0);
 
 const unknownBuyerEvidence = (input: Pick<OrderDecisionInput, 'cardCountry' | 'deliveryCountry'>): LocationEvidence[] => [
   ...(input.cardCountry === null ? [] : [{ kind: 'payment_card' as const, country: input.cardCountry }]),
@@ -404,12 +415,13 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const vies = viesOutcome(input.vies, input.buyerName);
   const facts: ThresholdFacts = { ...input, business: vies.business };
   if (orderCountsTowardThreshold(facts) && input.threshold.pendingOrders > 0) return { status: 'blocked' };
-  const baseCents = orderThresholdBaseCents(facts);
+  const settled = thresholdSettled(input.settings, input.threshold);
+  const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
+  const baseCents = orderThresholdBaseCents(facts, impliedByRegistration && !settled);
   const thresholdNetPlnCents = input.plnRateScaled === null ? baseCents : toPlnCents(baseCents, input.plnRateScaled);
   const thresholdExceeded = input.threshold.currentYearExceeded
     || input.threshold.currentYearNetPlnCents + thresholdNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
-  const chosenOrExceeded = thresholdSettled(input.settings, input.threshold) || thresholdExceeded;
-  const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
+  const chosenOrExceeded = settled || thresholdExceeded;
   const destinationTaxation = chosenOrExceeded || impliedByRegistration;
   const earlierRegistrationMayBind = input.threshold.soldUnderOssRegistration
     && !input.settings.ossRegistered

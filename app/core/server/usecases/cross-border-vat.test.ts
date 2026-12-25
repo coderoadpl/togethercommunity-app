@@ -411,6 +411,22 @@ describe('decideStoredOrderVat', () => {
     }
   });
 
+  it.each([
+    ['a German consumer', 'DE', {}, null, true],
+    ['a German business whose VAT number was not checked', 'DE', { billing: businessBilling }, null, true],
+    ['a buyer known only by a German card', 'DE', { billing: null }, null, true],
+    ['a buyer in an unknown country', null, { billing: null }, null, true],
+    ['a buyer outside the EU', 'US', { billing: { ...consumerBilling, country: 'US' } }, 0, false],
+    ['a Polish buyer', 'PL', { billing: { ...consumerBilling, country: 'PL' } }, 0, false],
+  ] as const)('remembers a registered sale without a PLN amount to %s only when it may count toward the threshold', async (_label, cardCountry, facts, net, soldUnderOssRegistration) => {
+    const h = harness({ cardCountry });
+    const covered = await h.run({ ...paidAt('covered', '2027-02-10T10:00:00.000Z'), currency: 'CZK', ...facts }, enabled);
+    const totals = await h.fake.repository.thresholdTotals('tenant-1', 'live', 2027, null);
+
+    expect(covered).toMatchObject({ ok: true, value: { status: 'manual', thresholdNetPlnCents: net, manualReasons: [{ reason: 'currency_unsupported' }] } });
+    expect(totals).toMatchObject({ currentYearNetPlnCents: 0, soldUnderOssRegistration });
+  });
+
   it('explains to staff whether the registration ended or was never recorded', async () => {
     const h = harness();
     const unregistered = { ...enabled, ossRegistered: false };

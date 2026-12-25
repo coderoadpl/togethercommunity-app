@@ -3270,7 +3270,7 @@ describe('shipping CLI', () => {
     const crossBorderVat = { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true };
     h.updateTenantSettings.mockResolvedValue(ok({ settings: { crossBorderVat } }));
     await run('tenant', 'settings-set', '--cross-border-vat', JSON.stringify(crossBorderVat));
-    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Union OSS registered true'));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('explicit destination choice false, Union OSS registered true'));
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     await run('tenant', 'settings-set', '--help');
     const help = stdout.mock.calls.map(([chunk]) => String(chunk)).join('').replaceAll(/\s+/g, ' ');

@@ -12,6 +12,7 @@ import { formatPrice } from '../../../lib/format.js';
 const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
 
 const destinationTaxationNotice = (value: OssThresholdCounter, copy: CrossBorderMessages): { severity: 'info' | 'warning'; text: string } => {
+  if (!value.ossRegistered && (value.exceeded || value.destinationTaxationChosen)) return { severity: 'warning', text: copy.registrationMissing };
   if (value.exceeded) return { severity: 'warning', text: copy.exceeded };
   if (registrationImpliesDestinationChoice(value, `${String(value.taxYear)}-01-01`)) return { severity: 'info', text: copy.chosenByRegistration };
   if (!value.ossRegistered && value.soldUnderOssRegistration) return { severity: 'warning', text: copy.registrationEnded };

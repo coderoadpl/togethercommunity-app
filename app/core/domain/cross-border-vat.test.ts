@@ -375,9 +375,48 @@ describe('Union OSS registration as the destination choice from 2027', () => {
       status: 'decided', destinationTaxation: false, lines: [{ row: rowBefore, treatment: { kind: 'domestic' } }], legalBasis: [`${rowBefore}: ${LEGAL_BASIS_BY_ROW[rowBefore]}`],
     });
     expect(order({ ...facts, taxPointDate: '2027-01-01' })).toMatchObject({
-      status: 'decided', destinationTaxation: true, thresholdExceeded: false, thresholdNetPlnCents: 10_000,
-      lines: [{ row: rowAfter, treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 } }], legalBasis: [basisAfter],
+      status: 'decided', destinationTaxation: true, thresholdExceeded: false, thresholdNetPlnCents: 10_336,
+      lines: [{ row: rowAfter, netCents: 10_336, treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 } }], legalBasis: [basisAfter],
     });
+  });
+
+  const registered2027 = (facts: Partial<OrderDecisionInput>) => order({ ...facts, taxPointDate: '2027-01-15' });
+  const counted = (facts: Partial<OrderDecisionInput>) => {
+    const result = registered2027(facts);
+    return result.status === 'blocked' ? null : { net: result.thresholdNetPlnCents, exceeded: result.thresholdExceeded };
+  };
+
+  it.each([
+    ['above the threshold only at the lower German rate', { lines: [{ ...service, grossCents: 5_000_000 }] }, { net: 4_201_681, exceeded: true }],
+    ['below the threshold only at the higher Hungarian rate', { buyerCountry: 'HU', cardCountry: 'HU', lines: [{ ...service, grossCents: 5_200_000 }] }, { net: 4_094_488, exceeded: false }],
+    ['of goods at the rate of the country where transport ends', { deliveryCountry: 'FR', lines: [goods] }, { net: 10_250, exceeded: false }],
+    ['after conversion to PLN', { plnRateScaled: 40_000, lines: [service] }, { net: 41_344, exceeded: false }],
+    ['of each counting line only', { deliveryCountry: 'PL', lines: [service, goods] }, { net: 10_336, exceeded: false }],
+  ] as const)('counts the destination net of a sale taxed there by the registration alone, %s', (_label, facts, expected) => {
+    expect(counted(facts)).toEqual(expected);
+  });
+
+  it('keeps the net at the Polish product rate where no destination rate is maintained', () => {
+    expect(registered2027({ lines: [{ ...service, productVat: reduced, grossCents: 10_800 }] })).toMatchObject({
+      status: 'manual', thresholdNetPlnCents: 10_000, manualReasons: [{ reason: 'destination_rate_missing' }],
+    });
+  });
+
+  it('keeps the net at the Polish product rate when destination taxation has another cause', () => {
+    for (const facts of [
+      { settings: { ...settings, destinationTaxationChosen: true } },
+      { threshold: threshold({ previousYearExceeded: true }) },
+    ]) expect(registered2027(facts)).toMatchObject({ destinationTaxation: true, thresholdNetPlnCents: 10_000 });
+  });
+
+  it('holds a registered sale while an earlier counting sale is pending', () => {
+    expect(registered2027({ threshold: threshold({ pendingOrders: 1 }) })).toEqual({ status: 'blocked' });
+  });
+
+  it('sends a registered sale to manual handling when counting it would change a later final decision', () => {
+    const decidedFirst = (reach: number) => registered2027({ threshold: threshold({ laterFinalSalesReachPlnCents: reach }) });
+    expect(decidedFirst(4_189_664)).toMatchObject({ status: 'decided', manualReasons: [] });
+    expect(decidedFirst(4_189_665)).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'later_sale_decided_first' }] });
   });
 
   it('names each provision once for an invalid VAT number with goods and services', () => {

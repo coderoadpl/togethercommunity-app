@@ -43,7 +43,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `delivery_country_mismatch` | goods for an EU business shipped to a country other than the buyer's |
 | `destination_rate_missing` | destination taxation applies but no destination rate is maintained for the country and product rate |
 | `oss_registration_missing` | destination taxation applies but the workspace has not recorded a Union OSS registration |
-| `oss_registration_ended` | no Union OSS registration is recorded for the sale, one covered another counting sale dated 2027-01-01 or later, and nothing else causes destination taxation: the choice the registration implied may still bind, with no end date ([OSS threshold](#oss-threshold)) |
+| `oss_registration_ended` | no Union OSS registration is recorded for the sale, one covered another sale dated 2027-01-01 or later that counts or may count toward the threshold, and nothing else causes destination taxation: the choice the registration implied may still bind, with no end date ([OSS threshold](#oss-threshold)) |
 | `seller_vat_exempt` | the workspace issues VAT-exempt invoices |
 | `location_evidence_incomplete` | a consumer service with only one item of location evidence |
 | `location_evidence_conflict` | the two items of location evidence name different countries |
@@ -56,7 +56,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
 | `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
 | `later_sale_decided_first` | a sale positioned later in the same year already has a final decision, and counting this sale at its position would change that decision ([OSS threshold](#oss-threshold)) |
-| `currency_unsupported` | the order currency is not one invoices are issued in (PLN, EUR, USD, GBP); no PLN amount is stored, so the sale adds nothing to the threshold counter |
+| `currency_unsupported` | the order currency is not one invoices are issued in (PLN, EUR, USD, GBP); no PLN amount is stored, so the sale adds nothing to the threshold counter; stored with a Union OSS registration, it can still count as [covered by it](#oss-threshold) |
 
 ## Sources
 
@@ -75,8 +75,8 @@ on **2026-12-22**, except the 2027 amendment, retrieved on **2026-12-25**.
 | VIES | European Commission VIES REST API (`POST /check-vat-number`) | <https://ec.europa.eu/taxation_customs/vies/rest-api> and <https://ec.europa.eu/assets/taxud/vow-information/swagger_publicVAT.yaml> |
 
 The VAT Act amendments published after the consolidated text (Dz.U. 2026
-poz. 1446 and poz. 1556) were not reviewed. Of the 2027 amendment, this document
-applies only art. 1 pkt 6 lit. c (new art. 22a ust. 3a) and pkt 7 lit. c (new
+poz. 1270, poz. 1446 and poz. 1556) were not reviewed. Of the 2027
+amendment, this document applies only art. 1 pkt 6 lit. c (new art. 22a ust. 3a) and pkt 7 lit. c (new
 art. 28k ust. 4a), together with the matching changes to art. 22a ust. 5 and
 art. 28k ust. 5. They are in force from 1 January 2027 (art. 8), and the act has
 no transitional rule for them. Its other changes, among them those to the tax
@@ -148,9 +148,9 @@ Domestic issuing without a decision is unchanged.
 | Row | Buyer kind | Buyer country | Product kind | VAT treatment | Rate source | FA(3) fields and annotations | Place of supply | Legal basis |
 |---|---|---|---|---|---|---|---|---|
 | D1 | any | PL | any | Domestic Polish VAT | Product rate | `P_13_1..P_14_3` or `P_13_7`, row `P_12` = 23/8/5/`zw`; unchanged output | Poland | VAT Act art. 5 ust. 1 pkt 1, art. 28b ust. 1, art. 28c ust. 1, art. 22 ust. 1 pkt 3 |
-| E1 | consumer | EU | electronic service | Polish VAT while the EU-wide threshold is not exceeded and the workspace has neither opted in nor, from 2027, a Union OSS registration | Product rate | as D1, plus row `Procedura` = `WSTO_EE` | Poland | VAT Act art. 28k ust. 2 and 3; Directive art. 58, art. 59c(1) |
+| E1 | consumer | EU | electronic service | Polish VAT while the EU-wide threshold is not exceeded and the workspace has neither opted in nor, from 2027, a Union OSS registration (below the threshold, a sale from 2027 goes to manual handling instead when an ended registration may still bind: `oss_registration_ended`) | Product rate | as D1, plus row `Procedura` = `WSTO_EE` | Poland | VAT Act art. 28k ust. 2 and 3; Directive art. 58, art. 59c(1) |
 | E2 | consumer | EU | electronic service | Destination VAT under OSS once the threshold is exceeded (including the crossing sale), or from the first sale after opting in, or from 2027 with a Union OSS registration | Destination standard rate table (below); product must have the 23% Polish standard rate | `P_13_5`, `P_14_5`; row `P_12_XII` = destination rate; buyer `KodKraju` | Buyer's country | VAT Act art. 28k ust. 1, 3 and 4 (ust. 1 and 4a when only the registration causes it), chapter 6a (art. 130a–130d); Directive art. 58, art. 59c, art. 369a–369k |
-| E3 | consumer | EU | goods | Polish VAT while the threshold is not exceeded and the workspace has neither opted in nor, from 2027, a Union OSS registration (intra-Community distance sale taxed in Poland) | Product rate | as D1, plus row `Procedura` = `WSTO_EE` | Poland | VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 1–3; Directive art. 33(a), art. 59c |
+| E3 | consumer | EU | goods | Polish VAT while the threshold is not exceeded and the workspace has neither opted in nor, from 2027, a Union OSS registration (intra-Community distance sale taxed in Poland; below the threshold, a sale from 2027 goes to manual handling instead when an ended registration may still bind: `oss_registration_ended`) | Product rate | as D1, plus row `Procedura` = `WSTO_EE` | Poland | VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 1–3; Directive art. 33(a), art. 59c |
 | E4 | consumer | EU | goods | Destination VAT under OSS once the threshold is exceeded (including the crossing sale), after opting in, or from 2027 with a Union OSS registration | Destination standard rate table; product must have the 23% Polish standard rate | `P_13_5`, `P_14_5`; row `P_12_XII` | Where transport ends | VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 2 and 3 (ust. 3a when only the registration causes it); Directive art. 33(a), art. 59c |
 | E5 | consumer | EU | virtual education (course, when selected) | Destination VAT under OSS from the first sale; no threshold. **Needs accountant confirmation** | Destination standard rate table; product must have the 23% Polish standard rate | as E2 | Buyer's residence | VAT Act art. 28g ust. 3; Directive art. 54(1) |
 | B1 | business with VIES-valid EU VAT id | EU | electronic service or virtual education | Not taxed in Poland; buyer accounts for VAT (reverse charge) | none | row `P_12` = `np II`; `P_13_9`; `Adnotacje/P_18` = 1; buyer `KodUE` + `NrVatUE`; seller `PrefiksPodatnika` = `PL` | Buyer's seat | VAT Act art. 28b ust. 1, art. 106e ust. 1 pkt 18 and pkt 24, art. 100 ust. 1 pkt 4; Directive art. 44, art. 196 |
@@ -233,6 +233,16 @@ not in the table because sales to Polish buyers are domestic.
   the shipping country. A line counts at its net amount at the Polish product
   rate. A line whose product rate cannot be resolved counts at its gross amount
   (an upper bound of its net value).
+- **Net value of a sale taxed at destination by the registration alone.** When
+  only the registration causes destination taxation (from 2027, see below), a
+  line counts at its net amount at the destination rate, the amount the invoice
+  shows, and the sale is compared with the threshold at that value (art. 22a
+  ust. 1 pkt 3, art. 28k ust. 2 pkt 3; Directive art. 59c(1)(c): the value
+  without VAT). A line without a maintained destination rate keeps the Polish
+  product rate. Known gap: a sale taxed at destination because of the switch or
+  an already exceeded threshold still counts at the Polish product rate, so its
+  counted value can differ from the net value on its invoice. That is older
+  than the 2027 rule and is a follow-up.
 - **When it applies.** When the amount was exceeded in the previous calendar year,
   or is exceeded in the current calendar year. "Exceeded" means strictly greater
   than 42 000 PLN. The sale that makes the current-year total exceed the amount
@@ -277,13 +287,19 @@ not in the table because sales to Polish buyers are domestic.
   two-year minimum of art. 28k ust. 5 and art. 22a ust. 5 also covers that
   choice, and the law ties leaving a choice to a notification to the tax office
   filed before the month in which the seller leaves it (art. 28k ust. 6 for
-  services, art. 22a ust. 6 for goods, both under art. 28p). The end of a
-  registration is not such a notification, and Together does not know whether
-  one was filed. So once a sale of the same mode, dated 2027-01-01 or later,
-  that counts toward the threshold was stored with the registration recorded,
-  and no registration is recorded now, a sale to a consumer in another member
-  state dated 2027-01-01 or later that would otherwise get Polish VAT below the
-  threshold goes to manual handling (`oss_registration_ended`).
+  services, art. 22a ust. 6 for goods, both under art. 28p). Together cannot
+  establish that deregistration satisfies the withdrawal-notification
+  requirement. So once a covered sale is stored and no registration is recorded
+  for the sale being decided, a sale to a consumer in another member state dated
+  2027-01-01 or later that would otherwise get Polish VAT below the threshold
+  goes to manual handling (`oss_registration_ended`).
+  - A covered sale is a sale of the same mode, dated 2027-01-01 or later, that
+    was stored with the registration recorded and counts toward the threshold
+    or may count toward it. A sale in a currency invoices are not issued in has
+    no PLN amount, but art. 28k ust. 4a and 5 and art. 22a ust. 3a and 5 do not
+    exclude it. It is covered unless its likely place of supply is known to be
+    Poland or outside the EU or it holds only virtual education. It adds
+    nothing to the counter.
   - There is no end date. The seller or their accountant decides how each such
     sale is taxed; no sale returns to Polish VAT by itself, however much time
     passes.
@@ -291,9 +307,9 @@ not in the table because sales to Polish buyers are domestic.
     covered, and so are a first and any later registration. The switch
     recorded together with the registration changes nothing here. A sale dated
     before the covered one but decided after it goes to manual handling too.
-  - Recording the registration again brings back destination VAT for the sales
-    decided from then on.
-  - One counted sale under a registration recorded by mistake has the same
+  - Recording the registration again brings back destination VAT for sales
+    first stored from then on; a sale already pending keeps its stored setting.
+  - One covered sale under a registration recorded by mistake has the same
     effect: later EU consumer sales go to manual handling. Together has no way
     to record a correction or a withdrawal notification yet.
   - When destination taxation has another cause (the threshold, the switch or
@@ -310,7 +326,7 @@ not in the table because sales to Polish buyers are domestic.
 - **Counter.** The counter is derived from the decision rows stored on each
   live order, grouped by Warsaw calendar year of the payment. Test-mode orders
   have their own bucket and never reach the live counter. Each sale counts its
-  net amount at the Polish product rate (see the counting rule above), computed
+  net amount at the rate given by the counting rules above, computed
   in the order currency and converted at the order's exchange rate. Refunds do
   not reduce the counter (**needs accountant confirmation**), which is the
   conservative direction. A paid order counts only once a decision row is
@@ -569,7 +585,7 @@ Check each point with the accountant before turning the switch on:
    OSS registration, each recorded in the setting. From 1 January 2027 the
    registration alone means destination taxation from the first sale. A
    non-Union OSS or IOSS registration must not be recorded there. Record the
-   registration only when it exists: after one counted sale under a
+   registration only when it exists: after one covered sale under a
    registration recorded by mistake, removing it sends later EU consumer sales
    to manual handling with no end date.
 4. Turnover of the whole year across all channels counts toward the threshold.
@@ -587,7 +603,7 @@ Check each point with the accountant before turning the switch on:
 7. Once destination taxation is chosen and a counting sale is recorded under
    it, whether `decided`, `manual` or `pending`, the setting cannot withdraw the
    choice, switch the handling off or be removed for two years. A choice implied
-   only by the registration does not lock the setting, but after a counted sale
+   only by the registration does not lock the setting, but after a covered sale
    from 2027 removing the registration sends later EU consumer sales to manual
    handling with no end date; do not remove the registration or switch the
    handling off without the accountant.
@@ -694,7 +710,9 @@ Check each point with the accountant before turning the switch on:
 28. An order in a currency invoices are not issued in (other than PLN, EUR, USD
     and GBP) goes to manual handling (`currency_unsupported`) with no PLN
     amount, so it adds nothing to the threshold counter; staff must add such a
-    sale to the threshold total outside Together.
+    sale to the threshold total outside Together. Under a Union OSS registration
+    such a sale from 2027 still counts as covered by it; it does not start the
+    binding period of the switch, which is a follow-up.
 29. A non-EU buyer (rows N1 and N2) is identified on the invoice by `BrakID` and
     the address country only; Together records no non-EU tax identification
     number, also for a business buyer.

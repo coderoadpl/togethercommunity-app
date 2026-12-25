@@ -355,12 +355,16 @@ when none was taken; the session needs `order:read`.
 `orders oss-threshold` prints the workspace's live EU distance-sales totals for
 the current and previous year against the 42 000 PLN threshold, the number of
 pending and manual orders, the end of the destination-choice binding period
-and whether a counting sale dated 1 January 2027 or later was stored with the
-Union OSS registration recorded (`soldUnderOssRegistration`), and needs
-`tenant:settings:read`. When that is `true` and no registration is recorded
-now, EU consumer sales that would get Polish VAT below the threshold go to
-manual handling with no end date; see
-[OSS threshold](cross-border-vat.md#oss-threshold).
+and whether a sale dated 2027-01-01 or later that counts or may count toward the
+threshold was stored with the Union OSS registration recorded
+(`soldUnderOssRegistration`), and needs `tenant:settings:read`. When that is
+`true` and no registration is recorded for the sale, EU consumer sales dated
+2027-01-01 or later that would get Polish VAT below the threshold go to manual
+handling with no end date; see
+[OSS threshold](cross-border-vat.md#oss-threshold). `destinationTaxationChosen`,
+here and in `tenant settings`, is the explicit destination choice, not the
+effective one: it stays `false` when only the registration or an exceeded
+threshold causes taxation at destination.
 `tenant settings-set --cross-border-vat '<json>'` stores the cross-border VAT
 setting and an empty value removes it. `ossRegistered` means the Union OSS
 scheme only, not non-Union OSS or IOSS; for sales dated 1 January 2027 or later

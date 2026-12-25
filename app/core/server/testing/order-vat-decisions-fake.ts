@@ -26,7 +26,9 @@ const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null 
   shippingCountry: order.shipping?.address.country.toUpperCase() ?? null,
 };
 
-const pendingTowardThreshold = (row: OrderVatDecision): boolean => row.status === 'pending' && row.thresholdNetPlnCents !== 0;
+const countedOrAmountUnknown = (row: OrderVatDecision): boolean => row.thresholdNetPlnCents !== 0;
+
+const pendingTowardThreshold = (row: OrderVatDecision): boolean => row.status === 'pending' && countedOrAmountUnknown(row);
 
 const ledgerTotals = (rows: readonly OrderVatDecision[]) => ({
   net: rows.reduce((sum, row) => sum + (row.status === 'pending' ? 0 : row.thresholdNetPlnCents ?? 0), 0),
@@ -65,7 +67,7 @@ const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string |
   .toSorted(compareText)[0] ?? null;
 
 const soldUnderOssRegistration = (rows: readonly OrderVatDecision[]): boolean =>
-  rows.some((row) => countsTowardThreshold(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate));
+  rows.some((row) => countedOrAmountUnknown(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate));
 
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;

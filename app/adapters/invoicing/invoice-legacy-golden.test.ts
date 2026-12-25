@@ -252,10 +252,14 @@ describe('iFirma retry after a create answer', () => {
     { name: 'HTTP 408', first: answer(408, '') },
     { name: 'code 100 with HTTP 200', first: code(200, 100) },
     { name: 'code 100 with HTTP 500', first: code(500, 100) },
+    { name: 'code 100 with HTTP 401', first: code(401, 100) },
+    { name: 'code 100 with HTTP 403', first: code(403, 100) },
     { name: 'code 0 with HTTP 502', first: code(502, 0) },
+    { name: 'code 0 with HTTP 400', first: code(400, 0) },
     { name: 'an undocumented code with HTTP 200', first: code(200, 999) },
     { name: 'an undocumented code with HTTP 500', first: code(500, 999) },
     { name: 'an unreadable HTTP 200 body', first: answer(200, 'accepted') },
+    { name: 'a timeout', first: () => { throw new DOMException('The operation timed out', 'TimeoutError'); } },
   ])('sends no second create request after $name', async ({ first }) => {
     const h = invoiceHarness('ifirma', courseOrder, (attempt) => attempt === 1 ? first() : created());
     const issued = await requestInvoice(ctx, courseOrder.id, h.deps);

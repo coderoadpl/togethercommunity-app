@@ -780,7 +780,15 @@ at which Stripe's answer arrived, or the stored update time if that is later. A
 webhook ignores a `customer.subscription.updated` event created before the stored
 update time. Taking the time of the answer instead of the time of the write lets
 the event of a change made while the adoption waited for its locks apply when it
-arrives after the commit, apart from the windows that remain:
+arrives after the commit, apart from the windows that remain (listed below).
+
+Every such write also adds its own `subscription-change` entry to the member
+history, even when the stored update time is kept and only the cancellation flag
+changes: the adoption passes a new change ID that becomes part of the entry ID.
+Other writers pass none, so for them a repeated write with the same update time,
+status and period end still adds no second entry.
+
+The windows that remain:
 
 - Event times are whole seconds and come from Stripe's clock. The event of a
   change made after Stripe read the state, but before its answer arrived or later

@@ -4213,7 +4213,8 @@ export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRe
         occurredAt: row.updatedAt,
       }));
     }),
-    update: async (tenantId, subscription) => db.transaction(async (tx) => {
+    update: async (tenantId, subscription, changeId) => db.transaction(async (tx) => {
+      const changeSuffix = changeId === undefined ? '' : `:${changeId}`;
       const rows = await tx
         .update(memberSubscriptions)
         .set({
@@ -4229,7 +4230,7 @@ export const createMemberSubscriptionRepository = (db: Db): MemberSubscriptionRe
       const row = rows[0];
       if (row === undefined) return null;
       await appendMemberEvent(tx, memberEventSchema.parse({
-        id: `subscription-change:${row.id}:${row.updatedAt}:${row.status}:${row.currentPeriodEnd}`,
+        id: `subscription-change:${row.id}:${row.updatedAt}:${row.status}:${row.currentPeriodEnd}${changeSuffix}`,
         tenantId,
         memberId: row.memberId,
         type: 'subscription-change',

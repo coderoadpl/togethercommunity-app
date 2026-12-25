@@ -164,7 +164,7 @@ const reconcileAdoption = async (
   const drifted = refreshed.priceId !== existing.priceId || refreshed.status !== existing.status
     || refreshed.currentPeriodEnd !== existing.currentPeriodEnd
     || refreshed.cancelAtPeriodEnd !== existing.cancelAtPeriodEnd;
-  if (drifted) await deps.subscriptions.update(tenantId, refreshed);
+  if (drifted) await deps.subscriptions.update(tenantId, refreshed, deps.ids.nextId());
   const subscription = drifted ? refreshed : existing;
   const grant = await reconcileGrant(tenantId, subscription, now, deps);
   return ok({ subscription, price: resolved.value.price, subscriptionCreated: false,

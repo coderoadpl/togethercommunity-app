@@ -2397,7 +2397,7 @@ export interface MemberSubscriptionRepository {
   ): Promise<string[]>;
   listForMember(tenantId: string, memberId: string): Promise<MemberSubscription[]>;
   create(tenantId: string, subscription: MemberSubscription): Promise<void>;
-  update(tenantId: string, subscription: MemberSubscription): Promise<MemberSubscription | null>;
+  update(tenantId: string, subscription: MemberSubscription, changeId?: string): Promise<MemberSubscription | null>;
   countActive(tenantId: string, now: string): Promise<number>;
 }
 

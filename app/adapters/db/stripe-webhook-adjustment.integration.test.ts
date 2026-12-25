@@ -13,6 +13,7 @@ import type { Db } from './client.js';
 import { createCouponRedemptionRepository } from './coupon-repositories.js';
 import { createConsumerSalesRepository } from './consumer-sales.js';
 import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import { createMemberEventRepository } from './member-events.js';
 import { createPaymentTransactionPort } from './payment-transaction.js';
 import {
   createMemberSubscriptionRepository,
@@ -608,7 +609,7 @@ const adoptionFixture = async (name: string, options: { stored: boolean; answere
   if (!options.stored) await database.db.delete(memberSubscriptions).where(ofProvider);
   let clockNow = legacyNow;
   const transaction = createSubscriptionAdoptionTransaction(database.db);
-  const adopt = () => m2mAdoptStripeSubscription(tenantId, {
+  const adopt = (cancelAtPeriodEnd = false) => m2mAdoptStripeSubscription(tenantId, {
     subscriptionId: f.providerSubscriptionId, memberId: owner.memberId, productId: owner.productId, allowEmailMismatch: true,
   }, {
     subscriptions: createMemberSubscriptionRepository(database.db),
@@ -618,7 +619,7 @@ const adoptionFixture = async (name: string, options: { stored: boolean; answere
     payment: { retrieveStripeSubscription: async () => {
       clockNow = options.answeredAt;
       return ok({
-        id: f.providerSubscriptionId, status: 'past_due', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd: false, customerId: `cus_${name}`,
+        id: f.providerSubscriptionId, status: 'past_due', currentPeriodEnd: PERIOD_END, cancelAtPeriodEnd, customerId: `cus_${name}`,
         customerEmail: null, metadataTenantId: null, price: { id: `price_${name}`, amountCents: 2900, currency: 'PLN', interval: 'month', intervalCount: 1 },
       });
     } },
@@ -630,7 +631,10 @@ const adoptionFixture = async (name: string, options: { stored: boolean; answere
   });
   const storeUpdatedAt = (updatedAt: string) => database.db.update(memberSubscriptions).set({ updatedAt }).where(ofProvider);
   const stored = () => createMemberSubscriptionRepository(database.db).findByProviderSubscriptionId(tenantId, f.providerSubscriptionId);
-  return { adopt, deliverCancelAtPeriodEnd, storeUpdatedAt, stored };
+  const historyAt = async (occurredAt: string) =>
+    (await createMemberEventRepository(database.db).listForMember(tenantId, owner.memberId))
+      .flatMap((event) => event.type === 'subscription-change' && event.occurredAt === occurredAt ? [event.payload] : []);
+  return { adopt, deliverCancelAtPeriodEnd, storeUpdatedAt, stored, historyAt };
 };
 
 const adoptionTimes = { answeredAt: '2026-11-15T10:00:02.500Z', savedAt: '2026-11-15T10:00:09.000Z' };
@@ -655,15 +659,32 @@ it.each([{ stored: true }, { stored: false }])('keeps the state an adoption fetc
   expect(adopted).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: false });
 });
 
+const aheadOfSave = '2026-11-15T10:00:12.000Z';
+
 it('never moves the stored update time back when the provider clock runs ahead of an adoption', async () => {
   const f = await adoptionFixture('adoptedaheadclock', { stored: true, ...adoptionTimes });
-  const aheadOfAnswer = '2026-11-15T10:00:05.000Z';
-  await f.storeUpdatedAt(aheadOfAnswer);
+  await f.storeUpdatedAt(aheadOfSave);
 
-  expect(await f.adopt()).toMatchObject({ ok: true, value: { subscription: { status: 'past_due', updatedAt: aheadOfAnswer } } });
+  expect(await f.adopt()).toMatchObject({ ok: true, value: { subscription: { status: 'past_due', updatedAt: aheadOfSave } } });
 
-  expect(await f.deliverCancelAtPeriodEnd('2026-11-15T10:00:04.000Z')).toEqual(ok({ processed: false }));
-  expect(await f.stored()).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: false, updatedAt: aheadOfAnswer });
+  expect(await f.deliverCancelAtPeriodEnd('2026-11-15T10:00:10.000Z')).toEqual(ok({ processed: false }));
+  expect(await f.stored()).toMatchObject({ status: 'past_due', cancelAtPeriodEnd: false, updatedAt: aheadOfSave });
+});
+
+it('records an adoption that changes only the cancellation flag and keeps the stored update time', async () => {
+  const f = await adoptionFixture('adoptedhistory', { stored: true, ...adoptionTimes });
+  await f.storeUpdatedAt(aheadOfSave);
+  expect(await f.adopt()).toMatchObject({ ok: true });
+  expect(await f.historyAt(aheadOfSave)).toHaveLength(1);
+
+  expect(await f.adopt(true)).toMatchObject({ ok: true, value: { subscription: { cancelAtPeriodEnd: true, updatedAt: aheadOfSave } } });
+
+  expect(await f.stored()).toMatchObject({ cancelAtPeriodEnd: true, updatedAt: aheadOfSave });
+  const recorded = await f.historyAt(aheadOfSave);
+  expect(recorded.map((entry) => entry.cancelAtPeriodEnd)).toEqual([true, false]);
+
+  expect(await f.adopt(true)).toMatchObject({ ok: true });
+  expect(await f.historyAt(aheadOfSave)).toEqual(recorded);
 });
 
 const staffOwner = {

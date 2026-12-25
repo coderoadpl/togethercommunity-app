@@ -278,7 +278,7 @@ describe('KSeF durable submission state machine', () => {
     expect(h.calls).toEqual(['list', 'status']);
     expect(h.current()).toMatchObject({
       status: 'processing',
-      ksef: { invoiceReference: 'recovered-ref', correlationChecks: 1 },
+      ksef: { invoiceReference: 'recovered-ref', correlationChecks: 0 },
     });
   });
 
@@ -310,6 +310,84 @@ describe('KSeF durable submission state machine', () => {
       status: 'issued',
       ksef: { state: 'succeeded' },
     });
+  });
+
+  const run = async (h: ReturnType<typeof harness>, times: number): Promise<void> => {
+    for (let index = 0; index < times; index += 1) await runKsefSubmission('tenant-1', 'invoice-1', h.deps);
+  };
+  const lostAnswer = { ok: false as const, error: appError('integration_unavailable', 'Synthetic lost answer') };
+
+  it('requeues the first and every later submission only after three checks without a match', async () => {
+    const h = harness();
+    h.setSubmitOutcome(lostAnswer);
+    const submission = ['open', 'submit', 'list', 'list', 'list', 'close'];
+
+    await run(h, 12);
+
+    expect(h.calls).toEqual([...submission, ...submission, ...submission]);
+    expect(h.current()).toMatchObject({ status: 'queued', ksef: { state: 'queued', attempt: 3 } });
+    expect(h.events.filter((event) => event === 'correlated')).toHaveLength(3);
+  });
+
+  it('starts a submission without checks from an earlier one, also when its session was already open', async () => {
+    const h = harness(invoice(ksefData({
+      state: 'session_opened',
+      sessionReference: 'session-ref-1',
+      attempt: 1,
+      correlationChecks: 3,
+    })));
+    h.setSubmitOutcome(lostAnswer);
+
+    await run(h, 1);
+
+    expect(h.current().ksef).toMatchObject({ state: 'submitting', attempt: 2, correlationChecks: 0 });
+  });
+
+  it('keeps lengthening the wait between checks across submissions', async () => {
+    const h = harness();
+    h.setSubmitOutcome(lostAnswer);
+    const waits: number[][] = [];
+
+    for (let submission = 0; submission < 3; submission += 1) {
+      await run(h, 1);
+      const submissionWaits: number[] = [];
+      for (let check = 0; check < 3; check += 1) {
+        await run(h, 1);
+        submissionWaits.push(Date.parse(h.current().ksef?.retryAt ?? '') - Date.parse(now));
+      }
+      waits.push(submissionWaits);
+    }
+
+    expect(waits).toEqual([[1000, 2000, 4000], [2000, 4000, 8000], [4000, 8000, 16_000]]);
+  });
+
+  it('does not count a check that finds the invoice towards the checks without a match', async () => {
+    const h = harness(invoice(ksefData({ state: 'submitting', sessionReference: 'session-ref-1', attempt: 1 })));
+    h.setListed([{
+      invoiceReference: 'recovered-ref',
+      invoiceHash: Buffer.from(hash, 'hex').toString('base64'),
+      status: { code: 150, description: 'processing', details: [], extensions: {} },
+    }]);
+    h.setStatuses([{
+      code: 550,
+      description: 'Retryable KSeF failure',
+      details: [],
+      extensions: {},
+      ksefNumber: null,
+      acquisitionAt: null,
+      invoicingAt: null,
+      permanentStorageAt: null,
+    }]);
+    await run(h, 1);
+    expect(h.events).toEqual(['correlated', 'send_started']);
+    h.setListed([]);
+
+    await run(h, 2);
+    expect(h.current().ksef).toMatchObject({ state: 'submitting', correlationChecks: 2 });
+    await run(h, 1);
+
+    expect(h.calls).toEqual(['list', 'status', 'list', 'list', 'list', 'close']);
+    expect(h.current().ksef).toMatchObject({ state: 'queued', sessionReference: null });
   });
 
   it('honors Retry-After when a send is rate limited', async () => {

@@ -1,13 +1,16 @@
 import { members, products, productGrants } from './schema.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { appError, capabilitiesForApiKey, err } from '#core/domain/index.js';
-import { upsertMarketingContact, listMarketingContacts, createMarketingList, addMarketingListContacts, removeMarketingListContacts, previewMarketingList, archiveMarketingContact, updateMarketingList, syncMarketingMemberContacts } from '#core/server/index.js';
+import { upsertMarketingContact, listMarketingContacts, createMarketingList, addMarketingListContacts, removeMarketingListContacts, previewMarketingList, archiveMarketingContact, restoreMarketingContact, updateMarketingContact, updateMarketingList, syncMarketingMemberContacts } from '#core/server/index.js';
 
 import { createDirectoryFixture, directoryCtx, directoryValue, directoryWorkerCtx, DIRECTORY_NOW } from './marketing-contact-test-fixture.js';
-import { createMarketingContactRepository } from './marketing-contact-repositories.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
+import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
+import { createMarketingContactRepository, createMarketingListRepository } from './marketing-contact-repositories.js';
 
 let fixture: Awaited<ReturnType<typeof createDirectoryFixture>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 beforeAll(async () => { fixture = await createDirectoryFixture(); }, 60_000);
 afterAll(async () => { await fixture?.close(); });
 describe('contact and list repositories', () => {
@@ -55,6 +58,19 @@ describe('contact and list repositories', () => {
     expect(directoryValue(await previewMarketingList(directoryCtx(), { listId: list.id }, fixture.deps)).counts.contactCount).toBe(0);
     directoryValue(await updateMarketingList(directoryCtx(), { listId: list.id, expectedRevision: 1, name: 'Renamed' }, fixture.deps));
     expect(await updateMarketingList(directoryCtx(), { listId: list.id, expectedRevision: 1, name: 'Lost update' }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+  it.each(SESSION_DEFAULTS)('removes a list member added while the removal waited, with %s as the session default', async (sessionDefault) => {
+    const slug = sessionDefault.replace(' ', '-');
+    const { contact } = directoryValue(await upsertMarketingContact(directoryCtx(), { email: `${slug}@example.test` }, fixture.deps));
+    const { list } = directoryValue(await createMarketingList(directoryCtx(), { key: slug, name: 'Waiting removal' }, fixture.deps));
+    const membership = { listId: list.id, contactIds: [contact.id] };
+    expect(await takeAfterHolderCommits({
+      databaseUrl: fixture.url,
+      sessionDefault,
+      hold: (tx) => createMarketingListRepository(tx, fixture.deps).addMembers('directory-a', membership),
+      take: (db) => createMarketingListRepository(db, fixture.deps).removeMembers('directory-a', membership),
+    })).toEqual({ changed: 1 });
+    expect(directoryValue(await previewMarketingList(directoryCtx(), { listId: list.id }, fixture.deps)).counts.contactCount).toBe(0);
   });
   it('evaluates product grant windows at the supplied time and active consent independently', async () => {
     await fixture.db.insert(members).values({ tenantId: 'directory-a', id: 'grant-member', userId: 'grant-user', email: 'grant@example.test', createdAt: '2026-09-08T10:00:00.000Z' });
@@ -120,6 +136,22 @@ describe('contact and list repositories', () => {
       await holding;
     }
     await expect(update).resolves.toMatchObject({ tags: ['staff'] });
+  });
+  it.each(SESSION_DEFAULTS.flatMap((sessionDefault) => [
+    ['edit', sessionDefault, updateMarketingContact, 'Erased contacts cannot be edited'] as const,
+    ['restore', sessionDefault, restoreMarketingContact, 'Erased contacts cannot be restored'] as const,
+  ]))('refuses to %s a contact erased during the wait, with %s as the session default', async (action, sessionDefault, change, refusal) => {
+    const slug = `${action}-${sessionDefault.replace(' ', '-')}`;
+    const email = `${slug}@example.test`;
+    const { contact } = directoryValue(await upsertMarketingContact(directoryCtx(), { email }, fixture.deps));
+    const input = { contactId: contact.id, ...(action === 'edit' ? { displayName: 'Edited name' } : {}) };
+    expect(await takeAfterHolderCommits({
+      databaseUrl: fixture.url,
+      sessionDefault,
+      hold: (tx) => eraseMarketingMemberContact(tx, 'directory-a', { memberId: slug, email, tombstoneEmail: `erased-${slug}@example.test`, deletedAt: DIRECTORY_NOW }, fixture.deps.hmac),
+      take: (db) => change(directoryCtx(), input, fixture.depsOn(db)),
+    })).toMatchObject({ ok: false, error: { code: 'validation', message: refusal } });
+    expect(await fixture.deps.contacts.findById('directory-a', contact.id)).toMatchObject({ displayName: null, source: 'erasure', archivedAt: DIRECTORY_NOW });
   });
   it('binds keyset cursors to filters and omits HMAC from public data', async () => {
     await upsertMarketingContact(directoryCtx(), { email: 'page@example.test' }, fixture.deps);

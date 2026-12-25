@@ -472,7 +472,9 @@ The seed creates `creator@together.dev` and
 `kontakt+smoke-creator@togethercommunity.app` with `demo-password-15` (`adapters/db/seed.ts:62`; applied on creation at
 `adapters/db/seed.ts:127` and converged for existing local fixtures at
 `adapters/db/seed.ts:129`; `CLAUDE.md`). Kubernetes staging is
-[seeded by an operator](staging.md#seeding) and accepts no demo password. On a
+[seeded by an operator](staging.md#seeding); from the first release that reads
+`DEPLOYMENT_EXPOSURE`, each reseed removes the credentials that accept the demo
+password. On a
 serverless deployment of the `staging` branch built through `vercel-build`, the
 build runs migrations, checks for seed markers, and
 applies `db:seed` only when those markers are absent. Existing seeded staging

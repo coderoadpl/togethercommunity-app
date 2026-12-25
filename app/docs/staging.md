@@ -27,9 +27,12 @@ context explicitly.
    the image digest and commit in the `staging-release.json` artifact. It
    deploys nothing.
 3. An operator with cluster access puts that digest into the `app` and
-   `migrate` overlays (the same digest in both), runs the
-   [migration](#migrations), then applies the workload overlay. The committed
-   digests are placeholders that cannot be pulled.
+   `migrate` overlays (the same digest in both) and sets the PostgreSQL digest
+   in `database.yaml` to the one the cluster already runs, or for a first
+   rollout to a [verified one](../../deploy/k8s/overlays/staging/README.md).
+   They then run the [migration](#migrations) and apply the workload overlay; a
+   first rollout reverses these two steps. All three committed digests are
+   placeholders that cannot be pulled.
 4. A first publication, or a change to the public edge, goes through
    `app/scripts/publish-staging-edge.ts`. See
    [Publishing](../../deploy/k8s/overlays/staging/README.md#publishing).
@@ -50,10 +53,10 @@ curl -s https://acme.<staging-domain>/api/health | jq '.data | {sha, version, en
 ## Sign In to Studio
 
 The seeded Studio account is `kontakt+smoke-creator@togethercommunity.app`, the
-owner of the `acme` workspace. The public demo password does not work here, by
-design: the reseed removes every credential that accepts it, and publication is
-refused while one exists. Do not restore it and do not share the configured
-seed password.
+owner of the `acme` workspace. Do not use the public demo password here. From
+the first release that reads `DEPLOYMENT_EXPOSURE`, the reseed removes every
+credential that accepts it, and publication is refused while one exists. Do not
+restore it and do not share the configured seed password.
 
 Staging sends no mail to the outside. Every message stays in the mail sink,
 which is reachable only through a port-forward. The person who will use the
@@ -80,8 +83,9 @@ A session lasts seven days and is extended while it is in use, so a device that
 opens staging at least once a week stays signed in. Setting a password through
 the reset link ends every earlier session of that account.
 
-A [reseed](#seeding) replaces the password and ends the sessions, so repeat the
-steps after one. To avoid that, add a passkey on the phone at
+A [reseed](#seeding) replaces the password and, from the first release that reads
+`DEPLOYMENT_EXPOSURE`, ends the sessions, so repeat the steps after one. To
+avoid that, add a passkey on the phone at
 `/panel/settings#security`; adding it asks for the current password. A reseed
 does not delete passkeys.
 
@@ -99,23 +103,42 @@ applying the workload; it does not retry and stops after 15 minutes. The app's
 `schema-gate` init container keeps a new pod from starting while the database
 is behind the image. An empty database is migrated from `0000`.
 
+Delete the finished Job of the previous release first. It stays in the
+namespace, and its image cannot be changed, so applying a new digest over it is
+refused:
+
+```bash
+kubectl --context <staging-context> --namespace together delete job together-migrate --ignore-not-found
+```
+
+On a first rollout the workload overlay creates the database, so apply it
+first, create the database roles, then run the Job. The app waits in
+`schema-gate` until the migration is done.
+
 Do not run a migration while the publication command runs. The namespace has no
 room for both.
 
 ## Seeding
 
-Nothing seeds staging automatically. The only seed path is
+Nothing seeds staging automatically. The only seed path to use is
 `POST /api/internal/reseed-acme`, called by an operator with `OPERATOR_SECRET`
-through a loopback port-forward to `svc/together-app`; the public hosts answer
-404 on every `/api/internal/*` path. It rebuilds only the synthetic `acme`
-workspace, sets the passwords of the two smoke accounts from
-`SMOKE_MEMBER_PASSWORD` and `SMOKE_CREATOR_PASSWORD`, removes credentials that
-accept the demo password and ends the sessions of all seeded accounts. It
-refuses when either password is missing or equals the demo password. Anything
-created in `acme` by hand is lost.
+through a loopback port-forward to `svc/together-app`. It rebuilds only the
+synthetic `acme` workspace and sets the passwords of the two smoke accounts from
+`SMOKE_MEMBER_PASSWORD` and `SMOKE_CREATOR_PASSWORD`. Anything created in `acme`
+by hand is lost.
 
-The full demo seed, the demo reseed and `POST /api/platform/data-reset` are not
-available while the deployment is public. See
+The overlay sets `INTERNAL_ROUTES` and `DEPLOYMENT_EXPOSURE`, but only a release
+that contains them acts on them; an older release ignores both. From the first
+release that contains them:
+
+- the public hosts answer 404 on every `/api/internal/*` path;
+- the reseed removes credentials that accept the demo password, ends the
+  sessions of all seeded accounts, and refuses when either password is missing
+  or equals the demo password;
+- the full demo seed, the demo reseed and `POST /api/platform/data-reset` are
+  not available while the deployment is public.
+
+See
 [Sign-in on a public deployment](../../deploy/k8s/overlays/staging/README.md#sign-in-on-a-public-deployment).
 
 ## What the Smoke Checks

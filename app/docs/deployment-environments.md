@@ -114,8 +114,9 @@ from production. On Kubernetes staging an operator runs the migration Job and th
 `acme` [reseed](staging.md#seeding) by hand. A serverless build of the `staging`
 branch, which no longer serves staging, migrates its database, checks for the
 smoke seed markers, and runs `pnpm run db:seed` only when those markers are
-absent. The data reset described next is not available on Kubernetes staging,
-because it runs with `DEPLOYMENT_EXPOSURE=public`. A platform owner listed in
+absent. The data reset described next is not available on Kubernetes staging
+from the first release that reads `DEPLOYMENT_EXPOSURE`, because the overlay
+sets it to `public`. A platform owner listed in
 `PLATFORM_OWNER_EMAILS` gets a "Reset data" action on the platform host that
 wipes the demo tenants and re-seeds them inside the request;
 `POST /api/platform/data-reset` is registered only when `APP_ENV` is `staging` or

@@ -51,8 +51,9 @@ applies it only after its checks pass.
   production release signing or runtime acceptance.
 
 Both app-image pins and the PostgreSQL 17 pin intentionally use an all-zero digest.
-They cannot pull. Before a rollout, resolve the database image digest,
-verify its architecture/non-root UID and storage behavior, and replace both app
+They cannot pull. Before a rollout, set the PostgreSQL pin to the digest the
+cluster already runs. Only for a first rollout, resolve one and verify its
+architecture/non-root UID and storage behavior. Replace both app
 pins with the **same** image digest from the build artifact. Verify the artifact
 SHA against the intended staging commit. Do not override `APP_COMMIT_SHA` at
 runtime: `/api/health` must attest the image build, not a manifest-supplied claim.
@@ -113,7 +114,9 @@ command and the steps for the seeded Studio account.
 
 ## Sign-in on a public deployment
 
-The app runs with `DEPLOYMENT_EXPOSURE=public`. Each precondition for public
+The app runs with `DEPLOYMENT_EXPOSURE=public`. A release from before that
+variable ignores it and has none of the seed, reseed and data reset protections
+below. Each precondition for public
 sign-in below names what enforces it and when; what the code does not enforce
 is listed under [operator preconditions](#first-run-operator-preconditions):
 
@@ -159,9 +162,11 @@ covers and what it does not.
 
 ## Operator routes
 
-No `/api/internal/*` route is public. With `INTERNAL_ROUTES=unproxied-only` the
-app answers 404 on those paths to every request that carries
-`X-Forwarded-For`, which Traefik adds to each request it forwards. A loopback
+From the first release that contains `INTERNAL_ROUTES`, no `/api/internal/*`
+route is public; an older release ignores the variable. With
+`INTERNAL_ROUTES=unproxied-only` the app answers 404 on those paths to every
+request that carries `X-Forwarded-For`, which Traefik adds to each request it
+forwards. A loopback
 port-forward to `svc/together-app` adds no such header and remains the way to
 reach the reseed and other operator routes.
 
@@ -364,8 +369,9 @@ after the rollout as described in
 workflow is not a substitute for either required staging push check or promotion
 acceptance.
 
-The smoke pins this database with `STAGING_DATABASE_FINGERPRINT`; a new database
-needs a new pin. It still requires the `VERCEL_AUTOMATION_BYPASS_SECRET`
+The smoke pins this database with `STAGING_DATABASE_FINGERPRINT`, a fingerprint
+of the host in `DATABASE_URL`; a different host needs a new pin. It still
+requires the `VERCEL_AUTOMATION_BYPASS_SECRET`
 repository secret and sends it as a header, a leftover from the retired
 serverless staging that this deployment does not read. The secret is not an
 access wall for these hosts.

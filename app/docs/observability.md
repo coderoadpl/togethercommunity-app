@@ -701,12 +701,12 @@ notice and the smoke runs against staging as it stands; a failing call does not
 fail the job, so a sanitize problem never masquerades as a staging outage. On a
 database that was never copied the route has nothing to delete.
 
-To give staging its own working integrations, sign in to Studio on the staging
-host and re-enter them there — Studio → Integrations for e-mail, storage,
-payments and invoicing. Use staging-only credentials (Stripe test keys, a
-separate bucket, an SES sandbox identity); anything entered on staging is
-encrypted with staging's key. It survives until the next
-[reseed](staging.md#seeding), which wipes every secret of the `acme` workspace.
+Kubernetes staging cannot use external integrations: its network policies let
+the app reach only cluster DNS, its database and the mail sink, so calls to the
+providers fail. A save that checks the provider first, such as object storage,
+is refused. Other credentials entered in Studio are stored with staging's key
+but do not work. A [reseed](staging.md#seeding) wipes every secret of the `acme`
+workspace.
 
 ### The scheduler check on a non-production deployment
 

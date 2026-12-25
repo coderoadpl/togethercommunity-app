@@ -819,13 +819,14 @@ as part of `pnpm run test`, reads the `.ts` files of `adapters`,
 `.fixture.ts` or `.d.ts`. It fails when it finds a transaction there that takes
 a row, table or advisory lock without stating `READ COMMITTED`. It finds
 `.for(…)` and locks written as SQL, within the limits below, and follows helpers
-and repository methods by name through the imports between those files. It asks for the level as well when the transaction runs work that
-is not written in place, or calls a function of the caller with the transaction
-or a savepoint of it. It accepts a level that is a literal `isolationLevel`
-after every spread, computed or repeated member, written in place or in a
-`const` declared `as const` without a type annotation. Exceptions are named in
-the script with their reason, and one that is no longer needed fails the test.
-An exception covers every transaction of the method it names.
+and repository methods by name through the imports between those files. It asks
+for the level as well when the transaction runs work that is not written in
+place, or calls a function of the caller with the transaction or a savepoint of
+it. It accepts a level that is a literal `isolationLevel` after every spread,
+computed or repeated member, written in place or in a `const` declared
+`as const` without a type annotation. Exceptions are named in the script with
+their reason, and one that is no longer needed fails the test. An exception
+covers every transaction of the method it names.
 
 The check reads names in the source and proves nothing about a run. Among the
 locks it does not see are:

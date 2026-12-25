@@ -5,6 +5,8 @@ import type {
   CourseStructureWithAccess,
 } from '#core/domain/index.js';
 
+import { previewLessonCounts } from '#core/domain/index.js';
+
 import { resolveCourseResume } from './course-resume.js';
 
 const lesson = (
@@ -30,12 +32,14 @@ const structureOf = (lessons: CourseStructureLesson[]): CourseStructureWithAcces
       name: 'Module',
       accessStatus: 'fully-accessible',
       completionStatus: 'partially-completed',
+      ...previewLessonCounts(lessons),
       chapters: [
         {
           id: 'ch1',
           name: 'Chapter',
           accessStatus: 'fully-accessible',
           completionStatus: 'partially-completed',
+          ...previewLessonCounts(lessons),
           lessons,
         },
       ],

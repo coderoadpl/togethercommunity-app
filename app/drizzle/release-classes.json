@@ -731,5 +731,8 @@
   },
   "0202_marketing_outbox_uncertain_resolution.sql": {
     "class": "window"
+  },
+  "0206_surface_assignments.sql": {
+    "class": "unknown-needs-review"
   }
 }

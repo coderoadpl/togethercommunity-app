@@ -432,6 +432,20 @@ transaction's level.
   unpublished version or, when the latest version is published, adds the next
   number. A save that waited for a publication therefore becomes the next
   draft and leaves the published version as it is.
+- Consent definition updates: `ConsentDefinitionRepository.update` locks the
+  definition row before it reads the wording versions, so updates of one
+  definition take turns. Under the lock it compares the submitted wording and
+  the document version it refers to with the latest wording version and, when
+  either differs, adds the next number in the same transaction as the
+  definition change. An update that waited for another one therefore compares
+  with the wording that one stored. The submitted definition fields replace
+  the stored ones, so the later update decides them. The method states no
+  isolation level: with `REPEATABLE READ` as the session default, an update
+  that waited for another update of the definition fails with a serialization
+  error once that one commits, and writes nothing. The published version of
+  a hosted document is read under the definition lock but without a lock on
+  the document: a publication that commits after that read is picked up by
+  the next update of the definition.
 - Operator retry of uncertain campaign messages:
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
@@ -627,6 +641,9 @@ rank the entries:
 - opening an impersonation session;
 - the versions of a hosted document, read under its row lock when a draft is
   saved or published;
+- the wording versions of a consent definition and the versions of the hosted
+  document it refers to, read under the definition row lock when the
+  definition is updated;
 - the change-proposal image and upload caps;
 - the creation date of a subscription order and the marketing contact event
   sequence, both in the caller's transaction;

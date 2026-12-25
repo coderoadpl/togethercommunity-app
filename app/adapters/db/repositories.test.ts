@@ -3050,8 +3050,6 @@ describe('course/module/lesson repositories', () => {
 
     expect(await courses.findById(ACME, course.id)).toMatchObject({ salesUrl: 'https://courses.example.org/offer' });
     expect(await courses.findById(GLOBEX, course.id)).toBeNull();
-    expect(await courses.update(ACME, { ...course, salesUrl: null })).toMatchObject({ salesUrl: null });
-    expect(await courses.findById(ACME, course.id)).toMatchObject({ salesUrl: null });
     expect((await courses.list(ACME)).map((c) => c.id)).toEqual(['course-acme']);
     expect(await courses.list(GLOBEX)).toEqual([]);
     expect(await modules.findById(ACME, 'module-acme')).toMatchObject({ courseIds: ['course-acme'] });
@@ -3542,15 +3540,15 @@ describe('space event repositories', () => {
     const stored = await repository.findById(ACME, 'event-soon');
     if (stored === null) throw new Error('Expected the stored event');
 
-    const updated = await repository.update(ACME, {
-      ...stored,
-      title: 'Event renamed',
-      location: 'Online',
-      updatedAt: FUTURE,
-    });
+    const updated = await repository.update(ACME, 'event-soon', { title: 'Event renamed', location: 'Online' }, FUTURE);
 
-    expect(updated).toMatchObject({ title: 'Event renamed', location: 'Online', updatedAt: FUTURE });
-    expect(await repository.update(GLOBEX, { ...stored, title: 'Nope' })).toBeNull();
+    const renamed = { ...stored, title: 'Event renamed', location: 'Online', updatedAt: FUTURE };
+    expect(updated).toEqual({ ok: true, value: renamed });
+    expect(await repository.update(GLOBEX, 'event-soon', { title: 'Nope' }, FUTURE)).toMatchObject({
+      ok: false,
+      error: { code: 'not_found' },
+    });
+    expect(await repository.findById(ACME, 'event-soon')).toEqual(renamed);
   });
 
   it('keeps one rsvp per viewer and counts both answers', async () => {

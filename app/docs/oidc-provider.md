@@ -81,7 +81,9 @@ Related documents are the reviews of
 [`0207`](checkout-inline-attempts-migration-review.md) and
 [`0209`](surface-main-first-verified-migration-review.md), and the
 [release preparation](release-preparation-0212-0216.md) for `0212`, `0213`, `0214`
-and `0216`, which explains the effect of several migrations in one run.
+and `0216`, which explains the effect of several migrations in one run. The
+[promotion preparation](promotion-preparation-staging-next.md) names the release
+in which `0210` can run alone.
 
 1. Record the dated decision for the target environment. It must cover the
    exact host pairs and permanent host reservations, proof method, who will

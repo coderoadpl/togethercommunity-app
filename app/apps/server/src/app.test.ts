@@ -989,7 +989,6 @@ const deps = (input: {
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     modules: {
@@ -997,7 +996,6 @@ const deps = (input: {
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     lessons: {
@@ -1159,7 +1157,7 @@ const deps = (input: {
     events: {
       findById: async () => null,
       insert: async (_tenantId, spaceEvent) => spaceEvent,
-      update: async () => null,
+      update: async () => err(notFound('Event not found')),
       softDelete: async () => null,
       listForSpace: async () => ({ events: [], nextCursor: null }),
       listUpcomingForSpaces: async () => [],
@@ -1650,6 +1648,7 @@ describe('buyer physical order fulfilment', () => {
 });
 
 const marketingDeps = (): MarketingAppDeps => {
+ const confirmations = new InMemoryConsentConfirmationTokenRepository();
  const base: Omit<MarketingAppDeps, 'delivery' | 'marketingOutbox' | 'snsInbox'> = {
   emailTransport: workspaceEmailTransport({ settings: { findByTenant: (tenantId) => base.sesSettings.findByTenant(tenantId) }, credentials: { resolve: (tenantId) => base.marketingCredentials.resolve(tenantId) } }),
   confirmationTransaction: { run: async (_, operation) => operation({ ...marketingContactDeps(), forms: new InMemoryMarketingSignupFormRepository(), confirmations: base.confirmations, consents: base.marketingConsents, outbox: new InMemoryEmailOutboxRepository() }) },
@@ -1663,8 +1662,8 @@ const marketingDeps = (): MarketingAppDeps => {
     listForMember: async () => [],
   },
   definitions: new InMemoryConsentDefinitionRepository(),
-  marketingConsents: new InMemoryMarketingConsentRepository(),
-  confirmations: new InMemoryConsentConfirmationTokenRepository(),
+  marketingConsents: new InMemoryMarketingConsentRepository(confirmations),
+  confirmations,
   campaigns: new InMemoryCampaignRepository(),
   layouts: new InMemoryEmailLayoutRepository(),
   campaignSends: new InMemoryCampaignSendRepository(),
@@ -12759,15 +12758,19 @@ describe('content history HTTP surface', () => {
     const courses: AppDeps['courses'] = {
       ...base.courses,
       findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
-      update: async (_tenantId, course) => {
-        saved.push(course);
-        return course;
-      },
     };
     const app = scopedApp('owner', {
       overrides: {
         courses,
-        courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
+        courseWrites: serialCourseWriteFakeWithoutRollback({
+          courses,
+          modules: base.modules,
+          lessons: base.lessons,
+          replaceCourse: async (_tenantId, course) => {
+            saved.push(course);
+            return course;
+          },
+        }),
         entityVersions: {
           list: async () => [
             {

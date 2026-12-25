@@ -298,7 +298,7 @@ authentication or `MARKETING_TICK_SECRET` for operator dispatch.
 | `MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS` | unset | unset: engagement events are kept indefinitely — operator decision; set N: purged after N days |
 | Open and click provider payloads | — | Not stored on engagement events; the retention job removes payloads from existing rows while keeping the rows |
 | `MARKETING_RETENTION_RENDERED_BODIES_DAYS` | 14 | Rendered campaign body and marketing outbox payload retention |
-| `MARKETING_RETENTION_PENDING_CONSENTS_DAYS` | 30 | Unconfirmed double opt-in consent retention |
+| `MARKETING_RETENTION_PENDING_CONSENTS_DAYS` | 30 | Unconfirmed double opt-in consent retention, counted from when the server issued the confirmation link, not from the caller's `collectedAt`; a clean-up running at the same time keeps a consent whose link is stored before the clean-up locks that consent; a later link waits for the row lock and is refused if the clean-up deletes the consent; a pending consent that has no link, such as one recorded before its definition required confirmation, counts from its `occurredAt` |
 | `MARKETING_RETENTION_SCHEDULER_RUNS_DAYS` | 14 | Non-idle scheduler run retention |
 | `MARKETING_RETENTION_SCHEDULER_IDLE_RUNS_DAYS` | 2 | Idle scheduler run retention |
 

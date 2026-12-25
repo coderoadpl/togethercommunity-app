@@ -5,6 +5,7 @@ import { tenantSesSettingsSchema, type Campaign, type CampaignSend, type Marketi
 import {
   InMemoryCampaignRepository,
   InMemoryCampaignSendRepository,
+  InMemoryConsentConfirmationTokenRepository,
   InMemoryMarketingConsentRepository,
   InMemoryTenantSesSettingsRepository,
   InMemoryUnsubscribeTokenRepository,
@@ -53,6 +54,25 @@ describe('marketing in-memory fakes', () => {
       .resolves.toMatchObject({ id: 'consent-2', status: 'confirmed' });
     await expect(repository.record('tenant-1', consent('consent-1', 'withdrawn', '2026-07-03T00:00:00.000Z')))
       .rejects.toThrow('append-only');
+  });
+
+  it('stores a consent with its confirmation link in one step or not at all', async () => {
+    const confirmations = new InMemoryConsentConfirmationTokenRepository();
+    const repository = new InMemoryMarketingConsentRepository(confirmations);
+    const old = consent('consent-1', 'granted', '2026-01-01T00:00:00.000Z');
+    const link = {
+      id: 'link-1', tenantId: 'tenant-1', token: '0123456789abcdef0123456789abcdef', marketingConsentRowId: old.id,
+      createdAt: '2026-07-01T00:00:00.000Z', expiresAt: '2026-07-02T00:00:00.000Z', usedAt: null,
+    };
+
+    const storing = repository.record('tenant-1', old, link);
+    const purging = repository.purgeStalePending('tenant-1', '2026-06-01T00:00:00.000Z', [old.definitionId]);
+
+    await storing;
+    await expect(purging).resolves.toBe(0);
+    await expect(confirmations.findByToken('tenant-1', link.token)).resolves.toMatchObject({ marketingConsentRowId: old.id });
+    await expect(repository.record('tenant-1', { ...old, id: 'consent-2' }, { ...link, id: 'link-2' })).rejects.toThrow('Token already exists');
+    await expect(repository.findById('tenant-1', 'consent-2')).resolves.toBeNull();
   });
 
   it('consumes unsubscribe tokens once while repeated use stays successful', async () => {

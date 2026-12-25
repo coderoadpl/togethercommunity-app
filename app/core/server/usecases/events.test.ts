@@ -3,14 +3,18 @@ import { describe, expect, it } from 'vitest';
 
 import {
   NO_DM_BLOCKS,
+  applySpaceEventChange,
+  type AppError,
   type Identity,
   type Member,
   type Notification,
   type Post,
   type Product,
   type ProductGrant,
+  type Result,
   type Space,
   type SpaceEvent,
+  type SpaceEventChange,
   type SpaceEventRsvp,
   type SpaceEventRsvpStatus,
 } from '#core/domain/index.js';
@@ -180,11 +184,16 @@ class FakeEvents implements SpaceEventRepository {
     return spaceEvent;
   }
 
-  async update(tenantId: string, spaceEvent: SpaceEvent): Promise<SpaceEvent | null> {
-    const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === spaceEvent.id);
-    if (index < 0) return null;
-    this.rows[index] = spaceEvent;
-    return spaceEvent;
+  async update(
+    tenantId: string,
+    eventId: string,
+    change: SpaceEventChange,
+    updatedAt: string,
+  ): Promise<Result<SpaceEvent, AppError>> {
+    const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === eventId);
+    const changed = applySpaceEventChange(this.rows[index] ?? null, change, updatedAt);
+    if (changed.ok) this.rows[index] = changed.value;
+    return changed;
   }
 
   async softDelete(
@@ -193,7 +202,7 @@ class FakeEvents implements SpaceEventRepository {
   ): Promise<SpaceEvent | null> {
     const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === input.id);
     const row = this.rows[index];
-    if (!row) return null;
+    if (!row || row.deletedAt !== null) return null;
     const next: SpaceEvent = { ...row, deletedAt: input.deletedAt };
     this.rows[index] = next;
     return next;
@@ -782,6 +791,17 @@ describe('updateEvent and deleteEvent', () => {
     if (!updated.ok) return;
     expect(updated.value).toMatchObject({ title: 'Workshop II', location: 'Online', updatedAt: NOW });
     expect(f.notifications.rows).toEqual([]);
+  });
+
+  it('keeps the fields of both edits when two overlap', async () => {
+    const f = fixture({ events: [event({ id: 'e-soon' })] });
+
+    await Promise.all([
+      updateEvent(staffCtx(), { eventId: 'e-soon', title: 'Workshop II' }, f.deps),
+      updateEvent(staffCtx(), { eventId: 'e-soon', location: 'Online' }, f.deps),
+    ]);
+
+    expect(f.events.rows).toMatchObject([{ title: 'Workshop II', location: 'Online' }]);
   });
 
   it('stores a normalized live embed and rejects a host outside the allowlist', async () => {

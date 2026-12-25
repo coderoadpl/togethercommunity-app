@@ -846,11 +846,14 @@ parcel locker map used by shipped products (owner decision 2026-11-05), in both
 the server middleware and the static hosting headers. `connect-src` is not part
 of that change: each document keeps its base value, `'self' https:` on
 `/checkout/*` documents and in the static hosting headers, and
-`'self' https://*.sentry.io` on `/offer/*` server responses, which on Kubernetes
-include these form documents. Neither
-value limits the map: its requests to InPost come from InPost's own iframe, which
-`frame-src https:` allows. The typed locker code input stays available in the
-delivery step. The page injects the map script and stylesheet only
+`'self' https://*.sentry.io` on `/offer/*` server responses. On a
+server-rendered `/offer/*` form document the map may therefore fail to reach
+InPost's API; the buyer then enters the locker code in the typed input, which
+the delivery step always offers. On Kubernetes the same possibility covers the
+form documents that the Checkout host serves for `checkout=together` and
+`status=cancelled`: Node answers them, so they carry the server's `connect-src`
+and not the static hosting value. Whether that value stops the map has not been
+verified. The page injects the map script and stylesheet only
 when the workspace has a Geowidget token, the buyer has chosen a parcel locker
 option and opened the parcel locker picker, the checkout runs in live mode and the viewer holds no staff session
 (owner or admin) for the workspace (owner decision 2026-11-05), so the map code

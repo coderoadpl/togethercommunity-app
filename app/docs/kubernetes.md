@@ -630,10 +630,11 @@ Run `pnpm run caddy-routes:generate` from `app/` after changing `vercel.json`.
 The generated Caddy rules supply static response headers and rewrite no path:
 the server judges which host may show a document from its path, so it must
 receive the path the browser asked for. The generator accepts two kinds of
-conditional rewrite in `vercel.json` as routes Node answers itself: the crawler
-rewrite to the function, and an `/offer/` rewrite to the web app whose only
-condition is one of the two queries named below. It refuses any other
-conditional rewrite. The Node upstream
+conditional rewrite in `vercel.json` as routes Node answers itself: a catch-all
+rewrite to the function with exactly one `user-agent` condition in the supported
+form (`.*(Name|Name).*`), currently used for crawlers, and an `/offer/` rewrite
+to the web app whose only condition is one of the two queries named below. It
+refuses any other conditional rewrite. The Node upstream
 serves static files, handles application routes, and supplies the general SPA
 fallback. There are no Vercel edge redirects; a new one needs an explicit
 translation before the generator will accept it.

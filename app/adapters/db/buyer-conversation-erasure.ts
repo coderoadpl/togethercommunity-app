@@ -76,4 +76,4 @@ export const scrubErasedBuyerConversations = (db: Db, tenantId: string, options:
   const [entries] = await tx.select({ count: count() }).from(e).where(and(eq(e.tenantId, tenantId), inArray(e.conversationId, conversationIds)));
   const [attachments] = await tx.select({ count: count() }).from(a).where(and(eq(a.tenantId, tenantId), inArray(a.entryId, entryIds)));
   return { conversations: conversations?.count ?? 0, entries: entries?.count ?? 0, attachments: attachments?.count ?? 0 };
-});
+}, { isolationLevel: 'read committed' });

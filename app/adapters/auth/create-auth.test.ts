@@ -1,11 +1,16 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BASE_ERROR_CODES } from 'better-auth';
 import { signJWT } from 'better-auth/crypto';
 import { asc, eq, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import pg from 'pg';
 import { z } from 'zod';
 
 import { err, MAGIC_LINK_TOKEN_EXPIRES_IN_SECONDS, normalizeEmail, ok, PASSWORD_MIN_LENGTH, unavailable, validation } from '#core/domain/index.js';
-import { emailEvents, emailOutbox as emailOutboxTable, members, passkey, session, tenants, twoFactor, user, verification } from '#adapters/db/schema.js';
+import type { Db } from '#adapters/db/client.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from '#adapters/db/lock-wait-test-helpers.js';
+import * as schema from '#adapters/db/schema.js';
+import { account, emailEvents, emailOutbox as emailOutboxTable, members, passkey, session, tenants, twoFactor, user, verification } from '#adapters/db/schema.js';
 import { createTestDatabase } from '#adapters/db/test-database-name.js';
 import { createDevEmailPort } from '#adapters/email/dev.js';
 import { createDevEmailReader, createDevMagicLinkReader, createTenantTeamRepository } from '#adapters/db/repositories.js';
@@ -44,6 +49,7 @@ import { totpCode } from './totp-test-helper.js';
 import { readSessionAuthentication } from './session-authentication.js';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
+const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
 beforeAll(async () => {
   database = await createTestDatabase(
     'together_create_auth_test',
@@ -557,6 +563,133 @@ describe('real-provider sign-in and passkey proofs', () => {
     expect(reused.headers.get('location')).toContain('error=INVALID_TOKEN');
     expect(reused.headers.get('set-auth-token')).toBeNull();
     expect(await sessionCount()).toBe(1);
+  });
+
+  it.each(SESSION_DEFAULTS)('rejects a password sign-in whose credential is removed while the session check waits, with %s as the session default', async (sessionDefault) => {
+    const email = `credential-removed-${crypto.randomUUID()}@example.test`;
+    expect((await signUp(buildAuth().auth, email)).status).toBe(200);
+    const [signedUp] = await database.db.select({ id: user.id }).from(user).where(eq(user.email, email));
+    if (signedUp === undefined) throw new Error('Expected the signed-up user');
+    const response = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: async (tx) => {
+        await tx.select({ id: user.id }).from(user).where(eq(user.id, signedUp.id)).for('no key update');
+        await tx.delete(account).where(eq(account.userId, signedUp.id));
+      },
+      take: (db) => buildAuth({ db }).auth.handler(new Request('http://studio.localhost:48730/api/auth/sign-in/email', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'http://studio.localhost:48730',
+          'x-forwarded-for': `198.51.100.${signUpIpSuffix++}`,
+        },
+        body: JSON.stringify({ email, password: SIGN_UP_PASSWORD }),
+      })),
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-auth-token')).toBeNull();
+  });
+
+  it.each(SESSION_DEFAULTS.flatMap((sessionDefault) => [
+    { accountChange: 'moves to another address', sessionDefault },
+    { accountChange: 'is deleted', sessionDefault },
+  ]))('refuses and consumes a magic link whose account $accountChange while the mailbox proof waits, with $sessionDefault as the session default', async ({ accountChange, sessionDefault }) => {
+    const email = `magic-moved-${crypto.randomUUID()}@example.test`;
+    const { authPort, magicLinks } = buildAuth();
+    const { userId } = await authPort.ensureUser(email);
+    await database.db.update(user).set({ emailVerified: true }).where(eq(user.id, userId));
+    await authPort.requestMagicLink({
+      email, callbackURL: 'http://studio.localhost:48730/', tenantName: 'Studio',
+      language: 'en', baseUrl: 'http://studio.localhost:48730',
+    });
+    const link = await magicLinks.findByEmail(normalizeEmail(email));
+    const response = await takeAfterHolderCommits({
+      databaseUrl: database.url,
+      sessionDefault,
+      hold: async (tx) => {
+        await tx.delete(session).where(eq(session.userId, userId));
+        if (accountChange === 'is deleted') await tx.delete(user).where(eq(user.id, userId));
+        else await tx.update(user).set({ email: `new-${email}` }).where(eq(user.id, userId));
+      },
+      take: (db) => buildAuth({ db }).auth.handler(new Request(link?.url ?? '', {
+        headers: { 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` },
+      })),
+    });
+    const token = new URL(link?.url ?? '').searchParams.get('token') ?? '';
+    expect(await database.db.select().from(verification).where(eq(verification.identifier, `magic-link:${token}`))).toEqual([]);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('http://studio.localhost:48730/?error=INVALID_TOKEN');
+    expect(response.headers.get('set-auth-token')).toBeNull();
+    expect(await database.db.select().from(session).where(eq(session.userId, userId))).toEqual([]);
+  });
+
+  it.each(SESSION_DEFAULTS)('keeps a magic link usable when the mailbox proof cannot lock the account, with %s as the session default', async (sessionDefault) => {
+    const email = `magic-lock-timeout-${crypto.randomUUID()}@example.test`;
+    const { authPort, magicLinks } = buildAuth();
+    const { userId } = await authPort.ensureUser(email);
+    await authPort.requestMagicLink({
+      email, callbackURL: 'http://studio.localhost:48730/', tenantName: 'Studio',
+      language: 'en', baseUrl: 'http://studio.localhost:48730',
+    });
+    const link = await magicLinks.findByEmail(normalizeEmail(email));
+    const impatient = new pg.Pool({
+      connectionString: database.url,
+      options: `-c default_transaction_isolation=${sessionDefault.replace(' ', '\\ ')} -c lock_timeout=100`,
+    });
+    try {
+      const { auth } = buildAuth({ db: drizzle(impatient, { schema }) });
+      const verifyLink = () => auth.handler(new Request(link?.url ?? '', {
+        headers: { 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` },
+      }));
+      const failed = await database.db.transaction(async (tx) => {
+        await tx.select({ id: user.id }).from(user).where(eq(user.id, userId)).for('update');
+        return verifyLink();
+      });
+      expect(failed.status).toBe(500);
+      expect(await database.db.select().from(session).where(eq(session.userId, userId))).toEqual([]);
+
+      const signedIn = await verifyLink();
+      expect(signedIn.status).toBe(302);
+      expect(signedIn.headers.get('location')).toBe('http://studio.localhost:48730/');
+      expect(await database.db.select().from(session).where(eq(session.userId, userId))).toHaveLength(1);
+    } finally {
+      await impatient.end();
+    }
+  });
+
+  it('rejects a magic-link session whose account moves to another address after the mailbox proof', async () => {
+    const email = `magic-session-moved-${crypto.randomUUID()}@example.test`;
+    const { auth, authPort, magicLinks } = buildAuth();
+    const { userId } = await authPort.ensureUser(email);
+    await database.db.update(user).set({ emailVerified: true }).where(eq(user.id, userId));
+    await authPort.requestMagicLink({
+      email, callbackURL: 'http://studio.localhost:48730/', tenantName: 'Studio',
+      language: 'en', baseUrl: 'http://studio.localhost:48730',
+    });
+    const link = await magicLinks.findByEmail(normalizeEmail(email));
+    const { internalAdapter } = await auth.$context;
+    const createSession = internalAdapter.createSession;
+    const sessionSpy = vi.spyOn(internalAdapter, 'createSession').mockImplementationOnce(async (...input) => {
+      await database.db.transaction(async (tx) => {
+        await tx.update(user).set({ email: `new-${email}` }).where(eq(user.id, userId));
+        await tx.delete(session).where(eq(session.userId, userId));
+      });
+      return createSession(...input);
+    });
+    try {
+      const response = await auth.handler(new Request(link?.url ?? '', {
+        headers: { 'x-forwarded-for': `198.51.100.${signUpIpSuffix++}` },
+      }));
+      expect(sessionSpy).toHaveBeenCalledTimes(1);
+      expect(await database.db.select().from(session).where(eq(session.userId, userId))).toEqual([]);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('http://studio.localhost:48730/?error=INVALID_TOKEN');
+      expect(response.headers.get('set-auth-token')).toBeNull();
+      expect(response.headers.getSetCookie().findLast((cookie) => cookie.includes('session_token='))).toContain('Max-Age=0');
+    } finally {
+      sessionSpy.mockRestore();
+    }
   });
 
   it('rejects a password sign-in that finishes after magic-link sign-in revokes its credential', async () => {
@@ -1129,6 +1262,7 @@ const accountDomainLookup = (options: {
 };
 
 const buildAuth = (options: {
+  db?: Db;
   consentRequired?: boolean;
   recordedEmails?: string[];
   secureCookies?: boolean;
@@ -1150,7 +1284,7 @@ const buildAuth = (options: {
   importGoogleAvatar?(input: { userId: string; sourceUrl: string }): Promise<void>;
   logger?: { warn(message: string): void };
 } = {}) => {
-  const db = database.db;
+  const db = options.db ?? database.db;
   const emailOutbox = createEmailOutboxRepository(db);
   const clock = { nowIso: () => new Date().toISOString() };
   const flushEmails = () =>

@@ -493,7 +493,7 @@ describe('KSeF submission job claims after a lost lease', () => {
     submittedBy.length = 0;
     warnings.length = 0;
     await db.delete(ksefSubmissionJobs);
-    await db.insert(orders).values([1, 2, 3, 4, 5].map((sequence) => ({
+    await db.insert(orders).values([1, 2, 3, 4, 5, 6].map((sequence) => ({
       id: `order-lease-${String(sequence)}`, tenantId: 'tenant-ksef', memberId: 'member-ksef', productId: 'product-ksef',
       kind: 'one_time' as const, status: 'paid' as const, amountCents: 7900, currency: 'PLN',
       provider: 'simulated' as const, createdAt: now,
@@ -734,5 +734,55 @@ describe('KSeF submission job claims after a lost lease', () => {
     expect(warnings).toEqual([
       `[ksef] skipped job ${job.id} (tenant tenant-ksef, claim 1): The stored KSeF invoice is missing or no longer has the version this checkpoint was based on`,
     ]);
+  });
+
+  it('counts checks without a match for the current submission only, also when a check of the previous one ends late', async () => {
+    const invoiceId = await queueFrozenInvoice('order-lease-6');
+    const storedKsef = async () => (await createInvoiceRepository(db).findById('tenant-ksef', invoiceId))?.ksef;
+    const losingAnswer = (name: string) => worker(name, {
+      submitInvoice: async () => {
+        submittedBy.push(name);
+        return err(integrationUnavailable('Synthetic lost answer'));
+      },
+    });
+    const dispatchAt = async (minute: number, name: string): Promise<void> => {
+      minutes = minute;
+      expect(await dispatchKsefJob(losingAnswer(name))).toMatchObject({ ok: true, value: { processedCount: 1 } });
+    };
+    await dispatchAt(0, 'first');
+    await dispatchAt(1, 'first');
+    await dispatchAt(2, 'first');
+    expect(await storedKsef()).toMatchObject({ state: 'submitting', attempt: 1, correlationChecks: 2 });
+
+    minutes = 3;
+    const lateListing = signal();
+    const lateMayFinish = signal();
+    const late = dispatchKsefJob(worker('late', {
+      listSessionInvoices: async () => {
+        lateListing.resolve();
+        await lateMayFinish.promise;
+        return ok([]);
+      },
+    }));
+    await lateListing.promise;
+    const [job] = await db.select().from(ksefSubmissionJobs).where(eq(ksefSubmissionJobs.invoiceId, invoiceId));
+    if (job === undefined) throw new Error('Expected a KSeF job');
+    await expireLease(job.id);
+    await dispatchAt(3, 'second');
+    expect(await storedKsef()).toMatchObject({ state: 'queued', attempt: 1 });
+    await dispatchAt(4, 'second');
+    const secondSubmission = await storedKsef();
+    expect(secondSubmission).toMatchObject({ state: 'submitting', attempt: 2, correlationChecks: 0 });
+
+    lateMayFinish.resolve();
+    expect(await late).toEqual(ok({ processed: false, invoiceId: null, processedCount: 0 }));
+    expect(await storedKsef()).toEqual(secondSubmission);
+
+    await dispatchAt(5, 'second');
+    await dispatchAt(6, 'second');
+    expect(await storedKsef()).toMatchObject({ state: 'submitting', attempt: 2, correlationChecks: 2 });
+    await dispatchAt(7, 'second');
+    expect(await storedKsef()).toMatchObject({ state: 'queued', attempt: 2, sessionReference: null });
+    expect(submittedBy).toEqual(['first', 'second']);
   });
 });

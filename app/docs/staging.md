@@ -121,9 +121,11 @@ available while the deployment is public. See
 ## What the Smoke Checks
 
 `.github/workflows/staging-smoke.yml` runs on every push to `staging`, daily,
-and on demand. It targets the host in the `STAGING_HOST` repository variable
-(default `acme.staging.togethercommunity.app`). A push run first waits for
-that host to serve the pushed commit, then checks:
+and on demand. It targets the host in the `STAGING_HOST` repository variable.
+The built-in default, `acme.staging.togethercommunity.app`, belonged to the
+retired serverless staging and answers 404, so the smoke measures staging only
+while the variable is set. A push run first waits about 15 minutes for the host
+to serve the pushed commit, then checks:
 
 - the deployment: health, staging identity, current schema, a database
   fingerprint that is pinned and differs from production, the KSeF validator
@@ -137,6 +139,24 @@ It signs in as the seeded member, not as the Studio account, and does not open
 Studio. [Staging smoke](observability.md#staging-smoke) lists every check, secret
 and variable.
 
+The smoke still refuses to run without the `VERCEL_AUTOMATION_BYPASS_SECRET`
+repository secret and sends it with every request. This is a leftover: the
+secret opened the retired serverless staging, and nothing in the Kubernetes
+deployment reads it. Keep the secret set until the workflow stops requiring it.
+
+### Operator Routes and the Smoke
+
+With the operator secret configured, the smoke calls two operator routes through
+the public host: `POST /api/internal/sanitize-staging-secrets` before the checks,
+and `GET /api/internal/auth-send-log/latest` for the sign-in message check
+(`auth-mail-serverless`). The staging overlay sets
+`INTERNAL_ROUTES=unproxied-only`, and a release that reads that variable answers
+404 on both. The failed sanitize call does not fail the run, but
+`auth-mail-serverless` does, and `promotion-guard` then rejects the commit.
+
+The passing push runs so far measured releases from before that variable. Decide
+how the smoke gets this evidence before rolling out a release that has it.
+
 ## Troubleshooting
 
 If a migration refuses to run because the database has tables but no migration
@@ -146,13 +166,14 @@ schema-only copy, so the migrator sees no baseline and would run every migration
 again from `0000`. Recreate staging as an empty database. See
 [migration journal](deployment-environments.md#migration-journal).
 
-If the host still serves the previous commit after a push to `staging`, the
-`staging-smoke` push run fails its `deployment-alias` check. Compare the
+If the host still serves the previous commit about 15 minutes after a push to
+`staging`, the `staging-smoke` push run fails its `deployment-alias` check. A
+rollout that finishes within the wait needs no re-run. Otherwise compare the
 [served commit](#which-commit-is-served) with the pushed one, then check that the
 image build succeeded and that an operator rolled its digest out. After the
 rollout, re-run the newest `staging-smoke` push run for that commit with
-`gh run rerun <run-id>` so it checks again that the host serves that commit. To
-probe by hand, use
+`gh run rerun <run-id>` so it checks again that the host serves that commit.
+`promotion-guard` reads only push runs. To probe by hand, use
 `gh workflow run staging-smoke.yml --ref staging -f expected_sha=<commit>`.
 
 A scheduled or manual run waits behind a smoke run in progress without

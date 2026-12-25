@@ -285,16 +285,17 @@ Once, before cut 1:
 For each cut:
 
 1. Open the promotion pull request and wait for `dispatch-ci`, `ai-review` and
-   `staging-freeze`. Do not merge yet: **a merge starts the migration on hosted
-   staging.** The build of a push to `staging` runs the migrations and then seeds an
-   empty database (`scripts/vercel-build.ts`).
+   `staging-freeze`. Do not merge yet. A merge builds the staging image but neither
+   migrates nor deploys it ([how a commit gets there](staging.md#how-a-commit-gets-there)),
+   and the `staging-smoke` push run that it starts waits only about 15 minutes for the
+   rollout.
 2. Set the configuration for the cut, including the `MIGRATION_*` values in the
-   environment of the process that migrates. For hosted staging that is the build.
+   environment of the process that migrates. On staging that is the `together-migrate` Job.
 3. Record a restore point, run the pre-checks and store their results.
 4. Quiet or drain the traffic that the review of the file names. The repository
-   contains no switch that stops traffic on hosted staging.
-5. Migrate, then serve the new code. Hosted staging does both after the merge. On
-   Kubernetes run the [migration Job](kubernetes.md#commands) once and let it finish
+   contains no switch that stops traffic on staging.
+5. Merge and wait for the image. Then run the staging
+   [migration Job](staging.md#migrations) once with the new digest and let it finish
    before the Deployment rolls out. Expect `Migrations applied (<n> new)` with the
    number of files in the cut. On a refusal or failure, stop, check the journal and
    remove the cause; the runner does not retry.
@@ -303,10 +304,12 @@ For each cut:
    and again after cut 3, once every process of cut 2 has stopped. After cut 5, run
    `builtin_with_origins` from the
    [release preparation](release-preparation-0212-0216.md#0212-storefront-mode).
-7. Remove `MIGRATION_EXPECT_PENDING`. With the old value the next build refuses,
+7. Remove `MIGRATION_EXPECT_PENDING`. With the old value the next migration refuses,
    because nothing is pending any more.
 8. Confirm that `/api/health` reports the merged commit and `schemaCurrent`, and that
-   the `ci` and `staging-smoke` push runs are green.
+   the `ci` and `staging-smoke` push runs are green. Re-run a smoke push run that ended
+   before the rollout. From cut 9 the smoke's mail check meets a closed route; settle
+   [Operator routes and the smoke](staging.md#operator-routes-and-the-smoke) first.
 9. To keep the split in production, follow the [production promotion](promotion.md)
    now, with the same pre-checks on the production database, before the next cut.
 

@@ -471,8 +471,10 @@ Both results must be zero.
 The seed creates `creator@together.dev` and
 `kontakt+smoke-creator@togethercommunity.app` with `demo-password-15` (`adapters/db/seed.ts:62`; applied on creation at
 `adapters/db/seed.ts:127` and converged for existing local fixtures at
-`adapters/db/seed.ts:129`; `CLAUDE.md`). On serverless staging deployments built
-through `vercel-build`, the build runs migrations, checks for seed markers, and
+`adapters/db/seed.ts:129`; `CLAUDE.md`). Kubernetes staging is
+[seeded by an operator](staging.md#seeding) and accepts no demo password. On a
+serverless deployment of the `staging` branch built through `vercel-build`, the
+build runs migrations, checks for seed markers, and
 applies `db:seed` only when those markers are absent. Existing seeded staging
 data is left in place; Kubernetes production releases follow the
 [signed release workflow](promotion.md#runbook) with migrations separate from
@@ -634,21 +636,22 @@ production hosting, database, or credential boundary.
 The following hosting integration checks apply when running serverless
 deployments on Vercel (including verifying any Production Branch setting
 above). Staging itself runs on Kubernetes, as described in
-[staging.md](staging.md). Verify that a `staging` merge creates staging only. A
-`staging`-branch Vercel Preview deployment must carry `APP_ENV=staging` scoped
-to Preview with branch `staging`, and its pooled and unpooled database URLs must
-point at an empty database on a protected Neon branch. Migrations must run from `0000` at build time, the
-deployed seed must populate that database, and the build must refuse a
-schema-only copy. A fourth verified trap is member-role mapping on the
-hosting team: when a git identity that pushes or merges (including a machine account
-merging pull requests) maps to a hosting-team member whose role cannot create
-deployments (a read-only viewer seat), the platform silently drops every
-deployment that identity triggers — no record, no error. An UNMAPPED git
-identity deploys fine, so adding a viewer seat for an active git account is
-strictly worse than no seat. Keep deploy-triggering git identities either
-unmapped or mapped to a role that may create deployments, and re-test a push
-after any team-membership change. A third verified trap sits on the GitHub
-side: when the
+[staging.md](staging.md): a `staging` merge builds an image and deploys nothing.
+Verify that no linked project deploys a `staging` merge to production. If a
+linked project still builds the `staging` branch, that Preview deployment must
+carry `APP_ENV=staging` scoped to Preview with branch `staging`, and its pooled
+and unpooled database URLs must point at an empty database on a protected Neon
+branch. Migrations must run from `0000` at build time, the deployed seed must
+populate that database, and the build must refuse a schema-only copy. A fourth
+verified trap is member-role mapping on the hosting team: when a git identity
+that pushes or merges (including a machine account merging pull requests) maps
+to a hosting-team member whose role cannot create deployments (a read-only
+viewer seat), the platform silently drops every deployment that identity
+triggers — no record, no error. An UNMAPPED git identity deploys fine, so adding
+a viewer seat for an active git account is strictly worse than no seat. Keep
+deploy-triggering git identities either unmapped or mapped to a role that may
+create deployments, and re-test a push after any team-membership change. A third
+verified trap sits on the GitHub side: when the
 hosting provider's GitHub App requests updated permissions, the pending
 request can silently stop ALL deployment creation for the installation —
 pushes produce no deployment records and deploy-hook jobs die without a
@@ -659,8 +662,8 @@ requested" badge before any deeper debugging, and re-approve deliberately
 traps: the integration only participates in
 push-triggered deployments, so a manual redeploy silently falls back to
 whatever static database variable is in scope, and a static Preview-scoped
-production database URL therefore must not exist at all. Staging may carry its
-own branch-scoped static database URLs, but they must be scoped only to the
+production database URL therefore must not exist at all. Such a `staging`-branch
+Preview may carry its own static database URLs, but they must be scoped only to the
 staging branch Preview environment. Review the
 live hosting-team membership, Git integration, Production Branch setting, and
 environment scopes; repository files cannot prove any of them. Record

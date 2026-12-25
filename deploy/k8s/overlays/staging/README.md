@@ -1,9 +1,12 @@
 # Staging cluster overlay
 
 This overlay runs Together on the dedicated staging cluster, in namespace
-`together`. It is not a staging cutover: the production overlay, Flux source,
-existing staging links and existing staging smoke remain unchanged. Do not point
-`STAGING_HOST` at these hosts yet. First deployment remains owner-only.
+`together`. Staging runs from it: the `STAGING_HOST` repository variable names
+its `acme` host, which the staging smoke measures and the staging links publish.
+The production overlay and the Flux source are separate. No workflow applies
+this overlay; every rollout is a manual step of an operator with cluster access.
+See [Staging](../../../../app/docs/staging.md#how-a-commit-gets-there) for the
+path of a commit.
 
 A plain apply of this overlay publishes nothing. The sibling overlay
 [`../staging-public`](../staging-public) adds only the TLS certificate and its
@@ -48,14 +51,13 @@ applies it only after its checks pass.
   production release signing or runtime acceptance.
 
 Both app-image pins and the PostgreSQL 17 pin intentionally use an all-zero digest.
-They cannot pull. Before any owner deployment, resolve the database image digest,
+They cannot pull. Before a rollout, resolve the database image digest,
 verify its architecture/non-root UID and storage behavior, and replace both app
 pins with the **same** image digest from the build artifact. Verify the artifact
 SHA against the intended staging commit. Do not override `APP_COMMIT_SHA` at
 runtime: `/api/health` must attest the image build, not a manifest-supplied claim.
 Confirm anonymous GHCR pull availability or an approved staging-only read-only
-image pull path; no registry credentials are supplied here. No actual image was
-built or pulled as part of this local preparation.
+image pull path; no registry credentials are supplied here.
 
 ## Budget, including the HTTP-01 solver
 
@@ -354,14 +356,24 @@ after the run ends.
 
 ## Smoke is a separate step
 
-Before opting in a new CI route, isolate it from the Vercel bypass secret, reject
-arbitrary dispatch origins and credential-bearing redirects, provide dedicated
-non-demo smoke credentials, and retain SHA, staging identity and production/
-staging database fingerprint gates. Measure and pin the new database fingerprint;
-do not reuse the existing staging pin. Preserve alert-gate/observe-only policy.
-The existing `staging-smoke.yml` and `staging-links.yml` must keep serving their
-current environment until that explicit cutover. This build workflow is not a
-substitute for either required staging push check or promotion acceptance.
+Applying this overlay starts no smoke. `staging-smoke.yml` starts on the push to
+`staging` and waits about 15 minutes for the `STAGING_HOST` host to serve the
+pushed commit. Roll the new digest out within that time, or re-run the push run
+after the rollout as described in
+[Troubleshooting](../../../../app/docs/staging.md#troubleshooting). The build
+workflow is not a substitute for either required staging push check or promotion
+acceptance.
+
+The smoke pins this database with `STAGING_DATABASE_FINGERPRINT`; a new database
+needs a new pin. It still requires the `VERCEL_AUTOMATION_BYPASS_SECRET`
+repository secret and sends it as a header, a leftover from the retired
+serverless staging that this deployment does not read. The secret is not an
+access wall for these hosts.
+
+The smoke also calls two operator routes through the public host, which this
+overlay closes. Read
+[Operator routes and the smoke](../../../../app/docs/staging.md#operator-routes-and-the-smoke)
+before the first rollout of a release that has `INTERNAL_ROUTES`.
 
 ## Local verification only
 

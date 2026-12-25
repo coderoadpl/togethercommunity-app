@@ -159,9 +159,12 @@ export const createCouponRedemptionRepository = (db: Db): CouponRedemptionReposi
     db.transaction(async (tx) => {
       if (input.order.mode === 'test') return false;
       if (input.order.salesLinkId != null) await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-links:${tenantId}`}, 0))`);
-      await tx.execute(
-        sql`select id from ${coupons} where ${coupons.tenantId} = ${tenantId} and ${coupons.id} = ${input.redemption.couponId} for update`,
-      );
+      const [lockedCoupon] = await tx
+        .select({ id: coupons.id })
+        .from(coupons)
+        .where(and(eq(coupons.tenantId, tenantId), eq(coupons.id, input.redemption.couponId)))
+        .for('update');
+      if (lockedCoupon === undefined) return false;
       const counts = await tx
         .select({
           total: sql<number>`count(*)::int`,

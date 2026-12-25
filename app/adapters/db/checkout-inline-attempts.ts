@@ -54,7 +54,7 @@ export const createCheckoutInlineAttemptRepository = (db: Db): CheckoutInlineAtt
       .set({ generation: current.generation + 1, updatedAt: now })
       .where(attemptRow(tenantId, attemptId));
     return advancedFrom(current);
-  }),
+  }, { isolationLevel: 'read committed' }),
   retire: (tenantId, attemptId, expectedGeneration, now) => db.transaction(async (tx) => {
     const [current] = await tx.select(stateColumns).from(checkoutInlineAttempts).where(attemptRow(tenantId, attemptId)).for('update');
     if (current?.generation !== expectedGeneration) return null;
@@ -62,7 +62,7 @@ export const createCheckoutInlineAttemptRepository = (db: Db): CheckoutInlineAtt
       .set({ generation: current.generation + 1, updatedAt: now })
       .where(attemptRow(tenantId, attemptId));
     return advancedFrom(current);
-  }),
+  }, { isolationLevel: 'read committed' }),
   settle: async (tenantId, attemptId, generation, session, now) => {
     const rows = await db.update(checkoutInlineAttempts)
       .set({ ...sessionColumns(session), updatedAt: now })

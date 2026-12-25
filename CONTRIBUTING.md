@@ -18,10 +18,10 @@ Thank you for helping improve Together.
 6. Run the static gate `pnpm run check` and the runtime gate `pnpm run smoke`
    from `app/`; both must be green.
 7. Open a pull request into `staging` that explains the problem, the solution,
-   and how it was verified. Every pull request gets its own preview deployment;
-   merged changes deploy to the staging environment whose links the
-   `staging-links` workflow pins on the promotion pull request. Production
-   promotion is a separate owner-approved pull request from `staging` to the
+   and how it was verified. A merge into `staging` builds an image that an
+   operator rolls out to the [staging environment](app/docs/staging.md) by hand;
+   the `staging-links` workflow pins its links on the promotion pull request.
+   Production promotion is a separate owner-approved pull request from `staging` to the
    default branch, `main`.
 8. Address review feedback and keep the branch current until all required
    checks pass.

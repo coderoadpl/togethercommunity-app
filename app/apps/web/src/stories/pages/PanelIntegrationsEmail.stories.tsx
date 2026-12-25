@@ -7,3 +7,5 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 export const ShadcnDesktop: Story = { parameters: { __id: 'panel-integrations-email--shadcn--desktop', viewport: { defaultViewport: 'desktop' } }, globals: { viewport: { value: 'desktop' } } };
 export const ShadcnMobile: Story = { parameters: { __id: 'panel-integrations-email--shadcn--mobile', viewport: { defaultViewport: 'mobile' } }, globals: { viewport: { value: 'mobile' } } };
+
+export const PolishPhone: Story = { parameters: { locale: 'pl' }, globals: { viewport: { value: 'mobile' } } };

@@ -1584,6 +1584,23 @@ describe('hosted document drafts saved during another change of the same documen
     expect(saved).toMatchObject([{ status: 'fulfilled', value: { ok: true, value: { document: { status: 'published' } } } }]);
   });
 
+  it('numbers the draft after a publication it waited for when the session default is repeatable read', async () => {
+    const documentId = 'document-waited-publication';
+    await createDraft(documentId);
+
+    expect(await takeAfterHolderCommits({
+      databaseUrl: testUrl,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => publish(createTenantDocumentRepository(tx), documentId),
+      take: (session) => save(createTenantDocumentRepository(session), documentId, '# Next'),
+    })).toMatchObject({ ok: true });
+
+    expect(await storedVersions(documentId)).toEqual([
+      { version: 1, content: '# First', publishedAt: PUBLISHED_AT },
+      { version: 2, content: '# Next', publishedAt: null },
+    ]);
+  });
+
   it('numbers the draft after a version that was published while the save waited', async () => {
     const documentId = 'document-next-publication';
     await createDraft(documentId);
@@ -1729,6 +1746,22 @@ describe('consent definition updates during another update of the same definitio
     if (!offer.ok) throw new Error(offer.error.message);
     return offer.value.products.flatMap(({ marketingConsents: offered }) => offered.map(({ label }) => label));
   };
+
+  it('numbers the wording after the version it waited for when the session default is repeatable read', async () => {
+    const definitionId = 'consent-waited-wording';
+    await createDefinition(definitionId);
+
+    expect(await takeAfterHolderCommits({
+      databaseUrl: testUrl,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => update(tx, definitionId, relabelled('Second')),
+      take: (session) => update(session, definitionId, relabelled('Third')),
+    })).toMatchObject({ ok: true });
+
+    expect(await storedWordings(definitionId)).toEqual([
+      { version: 1, label: 'Newsletter' }, { version: 2, label: 'Second' }, { version: 3, label: 'Third' },
+    ]);
+  });
 
   it('numbers the wording after the version that committed while the update waited', async () => {
     const definitionId = 'consent-next-wording';

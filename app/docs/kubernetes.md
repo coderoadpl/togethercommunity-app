@@ -345,7 +345,9 @@ Kubernetes overrides `command` so that the two steps run separately.
 | Migration Job | `["node", "adapters/db/migrate.js"]` | Applies pending migrations from `/app/drizzle` and exits 0. Run it once per release before the Deployment rolls out, with `parallelism: 1` and `backoffLimit: 0`. A second run started while one is in progress waits up to five minutes for the migration lock, then exits non-zero without applying anything. Every refusal prints one line without a stack trace and exits non-zero with nothing applied; the [migration journal](deployment-environments.md#migration-journal) section lists each message and its recovery. |
 
 The migration Job reads `DATABASE_URL`, which points at the migration role, and
-optionally `APP_ENV` for its log line. It reads no other configuration. The
+optionally `APP_ENV` for its log line and the `MIGRATION_*` settings of the
+[migration preflight](deployment-environments.md#optional-migration-preflight).
+It needs no other configuration. The
 migration role owns schema `public` and needs no `CREATE` privilege on the
 database: the journal is `public.__drizzle_migrations` and the runner never
 creates a schema. The server pods use a separate runtime role, which needs

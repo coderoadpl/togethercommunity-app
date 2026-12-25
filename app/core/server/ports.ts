@@ -96,6 +96,7 @@ import type {
   ReactionSummary,
   Space,
   SpaceEvent,
+  SpaceEventChange,
   SpaceEventRsvp,
   SpaceEventRsvpStatus,
   SpaceStats,
@@ -743,7 +744,12 @@ export interface ThreadSubscriptionRepository {
 export interface SpaceEventRepository {
   findById(tenantId: string, id: string): Promise<SpaceEvent | null>;
   insert(tenantId: string, event: SpaceEvent, fanoutJob?: NotificationFanoutJob): Promise<SpaceEvent>;
-  update(tenantId: string, event: SpaceEvent): Promise<SpaceEvent | null>;
+  update(
+    tenantId: string,
+    eventId: string,
+    change: SpaceEventChange,
+    updatedAt: string,
+  ): Promise<Result<SpaceEvent, AppError>>;
   softDelete(tenantId: string, input: { id: string; deletedAt: string }): Promise<SpaceEvent | null>;
   /** 'upcoming' returns events ending at or after `now` ascending, 'past' the rest descending. */
   listForSpace(

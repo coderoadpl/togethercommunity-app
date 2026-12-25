@@ -485,15 +485,15 @@ const outOfStockFields = (shipping: OrderShipping | null): CheckoutOrderFulfilme
 
 type CheckoutCompletionDeps = StripeWebhookDeps & Pick<PaymentTransactionDeps, 'orderRefundJobs' | 'orderStaffRefunds' | 'externalRefundReviewReaders'>;
 
-const outOfStockProductIds = async (
+const lockStockAndFindShortProductIds = async (
   tenant: Tenant,
   event: PaymentWebhookEvent,
-  input: { checkoutSession: string; checkoutSnapshotId: string | null; items: readonly StockQuantity[] },
+  input: { checkoutSession: string; checkoutSnapshotId: string | null; items: readonly StockQuantity[]; recurring: boolean },
   deps: CheckoutCompletionDeps,
 ): Promise<string[] | 'already_cancelled'> => {
   if (event.mode === 'test' || deps.stock === undefined) return [];
   const checked = await deps.stock.lockForCommit(tenant.id, { checkoutSnapshotId: input.checkoutSnapshotId, items: input.items });
-  if (checked.trackedProductIds.length === 0) return [];
+  if (input.recurring || checked.trackedProductIds.length === 0) return [];
   const existing = await deps.paymentRefunds.findOrderByProviderObjectIds(tenant.id, { checkoutSession: input.checkoutSession });
   if (existing?.cancelReason != null) return 'already_cancelled';
   return existing === null ? checked.shortProductIds : [];
@@ -654,8 +654,8 @@ const applyCheckoutCompleted = async (
   });
   if (event.mode === 'test' && completedTestOrder === null) return ignorePaymentMode(tenant, event, deps, 'no pending test checkout');
   const stockItems = snapshot === null ? [{ productId: metadata.productId, quantity: 1 }] : stockQuantitiesFromLines(snapshot.lines);
-  const shortProductIds = price?.kind === 'recurring' ? [] : await outOfStockProductIds(tenant, event, {
-    checkoutSession: event.objectId, checkoutSnapshotId: snapshot?.id ?? null, items: stockItems,
+  const shortProductIds = await lockStockAndFindShortProductIds(tenant, event, {
+    checkoutSession: event.objectId, checkoutSnapshotId: snapshot?.id ?? null, items: stockItems, recurring: price?.kind === 'recurring',
   }, deps);
   if (shortProductIds === 'already_cancelled') return ok({ processed: false, consumed: true });
   const outOfStock = shortProductIds.length > 0;

@@ -1049,9 +1049,11 @@ payment transaction, recording an order of a subscription
 `orders.create` and `createOrderAndClaim`) takes the per-subscription lock
 `pg_advisory_xact_lock(hashtextextended('subscription-orders:' || tenantId || ':' || subscriptionId, 0))`,
 after the `sales-links:` workspace lock of an order from a sales link and the
-coupon row lock of a coupon order. The order is therefore settlement lock,
-tenant lock, sales-link lock, coupon row, subscription lock, each taken only
-when it applies. `SubscriptionAdoptionTransaction.run` also takes the settlement
+coupon row lock of a coupon order. A live checkout payment locks the stock
+reservations and `product_stock` rows of its purchase before any of these three
+([Stock reservations](#stock-reservations)). The order is therefore settlement
+lock, tenant lock, stock rows, sales-link lock, coupon row, subscription lock,
+each taken only when it applies. `SubscriptionAdoptionTransaction.run` also takes the settlement
 lock, before its own workspace, subscription and customer locks, and never takes
 the tenant lock. Nothing else takes the settlement lock, and no transaction takes
 it after the tenant lock. At runtime,
@@ -1210,7 +1212,12 @@ reservation row first (`UPDATE ... WHERE status = 'active'` or
 and a late payment webhook never deadlock and end in exactly one terminal state:
 whichever runs second sees the other's status. Commit locks every
 `product_stock` row it touches, reserved or not, in one pass in product-id order
-before any update, the same order `reserve` uses. A committed reservation makes
+before any update, the same order `reserve` uses. A release, the return of a
+staff refund and shipping a refunded order anyway take their rows in that order
+too. Product-id order here compares the characters of the ids by code
+(`COLLATE "C"` in the queries, a plain string sort in the code) and does not
+depend on the collation of the database. The two can differ only for ids with
+characters above U+FFFF. A committed reservation makes
 a retried commit a no-op; a released one is committed late. A commit for a
 tracked product without a reservation row inserts a committed row under the
 unique `(tenant_id, checkout_snapshot_id, product_id)` index with `ON CONFLICT
@@ -1229,9 +1236,16 @@ sales-link lock second and never deadlock on each other. `on_hand` and
 `reserved` carry `CHECK (>= 0)`; the commit clamps `on_hand` at zero and records
 the shortfall as an `oversold` event. The payment webhook first calls
 `lockForCommit` in the payment transaction, which takes the same locks in the
-same order and keeps them until that transaction ends; a late line that no
-longer fits cancels the whole order instead of committing, and the
-`order_refund_jobs` row of that order is inserted in the same transaction. Its
+same order and keeps them until that transaction ends. It does so for one-time
+and recurring prices alike, before the grant and the order take their foreign-key
+locks on the product, so a payment that waits here for the stock row held by a
+file change of the same product does not yet hold a lock that the file change
+needs. A product whose tracking is enabled after
+`lockForCommit` has run is not covered: the payment locks that row only in its
+commit. For a one-time price, a late line that no longer fits cancels the whole
+order instead of committing; a payment for a recurring price is never cancelled
+for a shortage and commits as described above. The `order_refund_jobs` row of a
+cancelled order is inserted in the same transaction. Its
 unique `(tenant_id, order_id)` and `idempotency_key` indexes keep one refund job
 per order. The refund dispatcher saves a job's new state and the staff alert
 rows for that state in the e-mail outbox in one transaction, so a failed alert

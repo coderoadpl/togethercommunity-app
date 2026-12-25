@@ -1,11 +1,14 @@
 import { and, asc, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { lowStockAlertFor, type StockCommitEffect } from '#core/domain/index.js';
 
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import * as schema from './schema.js';
 import { products, productStock, stockEvents, stockReservations, tenants } from './schema.js';
-import { createStockRepository, orderCommitLookup } from './stock.js';
+import { createStockRepository, orderCommitLookup, returnableOrderStock, returnCommittedOrderStock, takeBackReturnedOrderStock } from './stock.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -14,9 +17,9 @@ const later = '2026-11-05T10:35:00.000Z';
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
 
-const productFor = async (tenantId: string, onHand: number | null, lowStockThreshold: number | null = null): Promise<string> => {
+const productFor = async (tenantId: string, onHand: number | null, lowStockThreshold: number | null = null, namedId?: string): Promise<string> => {
   sequence += 1;
-  const id = `product-${String(sequence)}`;
+  const id = namedId ?? `product-${String(sequence)}`;
   await database.db.insert(products).values({ id, tenantId, type: 'physical', description: '', slug: id, title: `Printed item ${String(sequence)}`, priceCents: 1000, currency: 'PLN', published: true, vatRate: 5, createdAt: now });
   if (onHand !== null) {
     const enabled = await createStockRepository(database.db).enableTracking(tenantId, { productId: id, onHand, lowStockThreshold, actorUserId: 'staff', now });
@@ -62,6 +65,14 @@ const withLockedRows = async <T>(lockSql: string, parameters: unknown[], waiters
   } finally {
     await blocker.end();
     await observer.end();
+  }
+};
+
+const { queueBehindRowLock } = createLockWaitWatch(beforeEach);
+
+const finishQueued = async (statement: string, values: string[], operations: (() => Promise<unknown>)[]) => {
+  for (const outcome of await queueBehindRowLock(database.url, { statement, values }, operations)) {
+    if (outcome.status === 'rejected') throw outcome.reason;
   }
 };
 
@@ -539,5 +550,104 @@ describe('stock quantities on Postgres', () => {
     } finally {
       await observer.end();
     }
+  });
+});
+
+describe('one lock order for stock rows on every path', () => {
+  const commitOrder = (orderId: string, productIds: readonly string[]) =>
+    createStockRepository(database.db).commit('workspace', { checkoutSnapshotId: null, orderId, items: productIds.map((productId) => ({ productId, quantity: 1 })), now });
+  const refund = (tenantId: string, orderId: string) => database.db.transaction(async (tx) =>
+    returnCommittedOrderStock(tx, tenantId, { orderId, stock: await returnableOrderStock(tx, tenantId, orderId), actorUserId: 'staff', now }));
+  const shipAnyway = (tenantId: string, orderId: string) => database.db.transaction((tx) =>
+    takeBackReturnedOrderStock(tx, tenantId, { orderId, actorUserId: 'staff', now }));
+  const reserve = async (checkoutSnapshotId: string, productIds: readonly string[]) => {
+    const reserved = await createStockRepository(database.db).reserve('workspace', { checkoutSnapshotId, items: productIds.map((productId) => ({ productId, quantity: 1 })), expiresAt: later, now });
+    if (!reserved.ok) throw new Error(`${reserved.error.soldOutProductId} is sold out`);
+    return reserved.value.reservationIds;
+  };
+  const productPair = async (ids: readonly [string, string]): Promise<[string, string]> => {
+    const prefix = `pair-${String(sequence)}-`;
+    return [await productFor('workspace', 5, null, prefix + ids[0]), await productFor('workspace', 5, null, prefix + ids[1])];
+  };
+
+  const paths: Record<string, (first: string, second: string) => Promise<{ run: () => Promise<unknown>; onHand: number }>> = {
+    'a staff refund': async (first, second) => {
+      await commitOrder(`order-${first}`, [first, second]);
+      return { run: () => refund('workspace', `order-${first}`), onHand: 5 };
+    },
+    'shipping a refunded order anyway': async (first, second) => {
+      await commitOrder(`order-${first}`, [first, second]);
+      await refund('workspace', `order-${first}`);
+      return { run: () => shipAnyway('workspace', `order-${first}`), onHand: 4 };
+    },
+    'a release by checkout': async (first, second) => {
+      await reserve(`release-${first}`, [first, second]);
+      return { run: () => createStockRepository(database.db).release('workspace', { checkoutSnapshotId: `release-${first}`, reason: 'cancelled', now }), onHand: 5 };
+    },
+    'a release by reservation id': async (first, second) => {
+      await reserve(`release-${first}`, [first, second]);
+      const reservationIds = [`2-${first}`, `1-${first}`];
+      for (const [index, productId] of [first, second].entries()) {
+        await database.db.update(stockReservations).set({ id: reservationIds[index] }).where(eq(stockReservations.productId, productId));
+      }
+      return { run: () => createStockRepository(database.db).release('workspace', { reservationIds, reason: 'cancelled', now }), onHand: 5 };
+    },
+  };
+
+  describe.each([
+    { ids: ['Book-b', 'book-a'] as const, difference: 'letter case' },
+    { ids: ['course-10', 'course1'] as const, difference: 'a numeric suffix' },
+  ])('for product ids that differ by $difference', ({ ids }) => {
+    it.each(Object.keys(paths))('lets %s and a payment for the same two products both finish', async (name) => {
+      const [first, second] = await productPair(ids);
+      const path = await paths[name]?.(first, second);
+      if (path === undefined) throw new Error(`Unknown path ${name}`);
+      await finishQueued('SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', ['workspace', first], [
+        () => commitOrder(`rival-${first}`, [second, first]),
+        path.run,
+      ]);
+      expect(await level(first)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
+      expect(await level(second)).toMatchObject({ onHand: path.onHand - 1, reserved: 0 });
+    });
+
+    it('lets a release and the payment of the same checkout both finish', async () => {
+      const [first, second] = await productPair(ids);
+      const checkoutSnapshotId = `own-${first}`;
+      await reserve(checkoutSnapshotId, [first, second]);
+      const repo = createStockRepository(database.db);
+      await finishQueued('SELECT 1 FROM stock_reservations WHERE checkout_snapshot_id = $1 AND product_id = $2 FOR UPDATE', [checkoutSnapshotId, first], [
+        () => repo.release('workspace', { checkoutSnapshotId, reason: 'cancelled', now }),
+        () => repo.commit('workspace', { checkoutSnapshotId, orderId: `order-${first}`, items: [first, second].map((productId) => ({ productId, quantity: 1 })), now }),
+      ]);
+      expect(await level(first)).toMatchObject({ onHand: 4, reserved: 0 });
+      expect(await level(second)).toMatchObject({ onHand: 4, reserved: 0 });
+    });
+  });
+
+  it('never reaches the stock of another workspace with the same product, order and checkout ids', async () => {
+    const productId = await productFor('workspace', 5);
+    await productFor('other', 5, null, productId);
+    const checkoutSnapshotId = `shared-${productId}`;
+    const orderId = `order-${productId}`;
+    const [reservationId = ''] = await reserve(checkoutSnapshotId, [productId]);
+    const statements: string[] = [];
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      const logged = createStockRepository(drizzle(client, { schema, logger: { logQuery: (query) => { statements.push(query); } } }));
+      expect(await logged.lockForCommit('other', { checkoutSnapshotId, items: [] })).toEqual({ trackedProductIds: [], shortProductIds: [] });
+      expect(await logged.release('other', { checkoutSnapshotId, reason: 'cancelled', now })).toBe(0);
+      expect(await logged.release('other', { reservationIds: [reservationId], reason: 'cancelled', now })).toBe(0);
+    } finally {
+      await client.end();
+    }
+    expect(statements.filter((statement) => statement.startsWith('update'))).toEqual([]);
+    expect(await reservationStatuses(productId)).toEqual(['active']);
+
+    await commitOrder(orderId, [productId]);
+    expect(await refund('other', orderId)).toEqual([]);
+    expect(await refund('workspace', orderId)).toEqual([{ productId, quantity: 1 }]);
+    expect(await shipAnyway('other', orderId)).toEqual({ ok: true, value: [] });
+    expect((await createStockRepository(database.db).find('other', productId))?.onHand).toBe(5);
   });
 });

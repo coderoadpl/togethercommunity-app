@@ -1059,7 +1059,7 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
     const { second, results } = await runWhilePaused(fixture.db, gate, blockedDispatch, async () => {
       const operator = createCampaignRepository(fixture.db);
       const running = await operator.findById(tenantId, campaignId);
-      return running === null ? null : operator.update(tenantId, { ...running, status: 'cancelled' });
+      return running === null ? null : operator.transition(tenantId, campaignId, { ...running, runNumber: 0 }, { status: 'cancelled' });
     });
 
     expect(second).toBe('settled');
@@ -1168,7 +1168,7 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
       .toMatchObject({ ...staffDecisions[decision].outcome, lockedBy: null, lockedUntil: null });
   });
 
-  it.each(['cancellation', 'staff pause'] as const)('keeps a %s that read the campaign before the reputation pause of a campaign tick', async (decision) => {
+  it.each(['cancellation', 'staff pause'] as const)('refuses a %s that read the campaign before the reputation pause of a campaign tick and keeps that pause', async (decision) => {
     const gate = createGate();
     const deciding = decideAsStaff(db, decision, (repository) => ({
       ...repository,
@@ -1179,18 +1179,12 @@ describe.each(['read committed', 'repeatable read'])('marketing delivery overlap
       },
     }));
 
-    const { second, results } = await runWhilePaused(fixture.db, gate, deciding, async () => {
-      const ticked = await tickWithCriticalReputation();
-      return { ticked, stored: await createCampaignRepository(fixture.db).findById(tenantId, campaignId) };
-    });
+    const { second, results } = await runWhilePaused(fixture.db, gate, deciding, () => tickWithCriticalReputation());
 
     expect(second).toBe('settled');
-    expect(results).toMatchObject([{ ok: true }, {
-      ticked: { ok: true, value: { leased: true, sent: 0 } },
-      stored: { status: 'paused', pausedReason: expect.stringContaining('critical email reputation'), lockedBy: null, lockedUntil: null },
-    }]);
+    expect(results).toMatchObject([{ ok: false, error: { code: 'conflict' } }, { ok: true, value: { leased: true, sent: 0 } }]);
     expect(await createCampaignRepository(fixture.db).findById(tenantId, campaignId))
-      .toMatchObject({ ...staffDecisions[decision].outcome, lockedBy: null, lockedUntil: null });
+      .toMatchObject({ status: 'paused', pausedReason: expect.stringContaining('critical email reputation'), lockedBy: null, lockedUntil: null });
   });
 
   const OTHER_LEASE = { lockedBy: 'worker-b', lockedUntil: '2026-09-09T10:05:00.000Z' };

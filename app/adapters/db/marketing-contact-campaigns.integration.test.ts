@@ -1,7 +1,7 @@
 import { withWorkspaceEmailTransport } from '#core/server/testing/email-transport-fake.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
-import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign } from '#core/server/index.js';
+import { addMarketingListContacts, createMarketingList, createCampaign, scheduleCampaign, campaignTick, dispatchMarketingOutbox, updateMarketingCampaign, pauseCampaign, cancelCampaign, returnMarketingCampaignToDraft } from '#core/server/index.js';
 import type { ContactCampaignAudience } from '#core/domain/index.js';
 import { eraseMarketingMemberContact } from './marketing-contact-erasure.js';
 import { createContactCampaignFixture } from './marketing-contact-campaign-test-fixture.js';
@@ -126,6 +126,22 @@ describe('contact campaign materialization and delivery', () => {
     const snapshot = (await fixture.db.select().from(marketingCampaignAudienceSnapshots).where(eq(marketingCampaignAudienceSnapshots.id, scheduled.audienceSnapshotId)))[0];
     expect(snapshot?.audienceJson).toEqual(normalizedLockedAudience);
     expect((await fixture.db.select().from(marketingCampaignAudienceContacts)).map((row) => row.contactId)).toEqual([lockedContact.contact.id]);
+  });
+  it('keeps no snapshot or recipient copy of a refused schedule', async () => {
+    const { campaign } = await setup();
+    const draft = directoryValue(await returnMarketingCampaignToDraft(deliveryCtx(), { campaignId: campaign.id }, fixture.deps));
+    await fixture.db.update(campaigns).set({ audienceFilter: sql`'null'::jsonb` }).where(eq(campaigns.id, campaign.id));
+    const storedSnapshots = async () => ({
+      snapshots: await fixture.db.select().from(marketingCampaignAudienceSnapshots),
+      recipients: await fixture.db.select().from(marketingCampaignAudienceContacts),
+    });
+    const before = await storedSnapshots();
+    expect(before).toMatchObject({ snapshots: [{ campaignId: campaign.id }], recipients: [{ snapshotId: campaign.audienceSnapshotId }] });
+
+    expect(await scheduleCampaign(deliveryCtx(), { campaignId: campaign.id, sendAt: DELIVERY_NOW }, fixture.deps)).toMatchObject({ ok: false, error: { code: 'conflict' } });
+
+    expect(await storedSnapshots()).toEqual(before);
+    expect(await fixture.deps.campaigns.findById('delivery-a', campaign.id)).toEqual(draft);
   });
   it('pseudonymizes snapshot identity on erasure and prevents subsequent delivery', async () => {
     const { campaign, contact } = await setup();

@@ -122,9 +122,8 @@ of 0199, 0200 and 0203 therefore stay, and the table above is the resolution.
 
 The migration runner applies all pending migrations in one `READ COMMITTED`
 transaction ([migration journal](../deployment-environments.md#migration-journal)).
-If exactly these seven migrations are pending, they apply atomically; pin their
-ordered tags and hashes with `MIGRATION_EXPECT_PENDING`
-([migration preflight](../deployment-environments.md#optional-migration-preflight)).
+If exactly these seven migrations are pending, they apply atomically; confirm
+that list before the release with a read-only query of the migration journal.
 Every lock is kept until the final commit, so each wait below lasts from the
 named migration to the end of 0205, not for one statement.
 
@@ -152,9 +151,9 @@ journal `public.__drizzle_migrations` under `ROW EXCLUSIVE`.
 Each lock request also waits for transactions that already hold a conflicting
 lock on the table. While it waits, new requests that conflict with it queue
 behind it; requests that do not conflict continue. The release therefore needs a
-planned quiet window and a `MIGRATION_LOCK_TIMEOUT_MS` budget
-([migration preflight](../deployment-environments.md#optional-migration-preflight)),
-so that a blocked request ends in a full rollback instead of an unbounded wait.
+planned quiet window and `lock_timeout` set as the default of the migration
+role, so that a blocked request ends in a full rollback instead of an unbounded
+wait.
 
 ## Organization storage stays unconfigured after the release
 
@@ -176,7 +175,11 @@ connection is not affected ([storage](#organization-storage-0201)).
 ## Rolling the application back
 
 The previous production commit is `f075b25d29f6066d8f3ffd039eaaba27e7809411`.
-The migrations stay in place after an application rollback. This section
+The migrations stay in place after an application rollback. Any `MIGRATION_*`
+option that is set must be removed before the old release is started, because it
+turns on the
+[migration preflight](../deployment-environments.md#optional-migration-preflight),
+which refuses journal rows that the old release does not know. This section
 describes the incompatibilities found by reading that commit's code against the
 new schema and the new release's code. No rollback was rehearsed, and the list
 is not a guarantee that no other incompatibility exists.

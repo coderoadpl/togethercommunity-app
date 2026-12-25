@@ -244,7 +244,7 @@ checkout do not use this answer.
   open, and no new notice appears unless the script lowered the field.
 - "Buy now" also does not continue when another variant started to load after the click,
   because the buyer chose it or stepped through the browser history, whichever answer
-  arrives first. The next click buys the variant shown then.
+  arrives first. The next click the script takes applies to the variant shown then.
 - A click on "Buy now" while the read of an earlier click is still running is not
   taken, also when the buyer changed the quantity between the two clicks. The buyer goes
   on with the next click after that read has ended; it reads the offer again and
@@ -270,7 +270,8 @@ checkout do not use this answer.
   section, for example the description, is what the copy says. While a form has no
   quantity field, "Buy now" buys one piece and "Add to cart" adds one per click.
 - When the read fails or takes longer than four seconds, the page stays as it is
-  and does not stop "Buy now"; the rule about a changed quantity still applies. The
+  and does not stop "Buy now"; the rules about a changed quantity and about another variant
+  still apply. The
   server reads the offer again in every case, and the checkout has the last word on
   stock.
 

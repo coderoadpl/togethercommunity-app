@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { err, internal, memberSubscriptionSchema, ok, orderSchema, type Identity } from '#core/domain/index.js';
 import {
-  createOrRenewGrant, fulfillStripeWebhook, m2mAdoptStripeSubscription, previewStaffRefund, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent, type StripeWebhookDeps,
+  createOrRenewGrant, fulfillStripeWebhook, m2mAdoptStripeSubscription, previewStaffRefund, type PaymentProvider, type PaymentTransactionPort, type PaymentWebhookEvent, type ProductGrantRepository, type StripeWebhookDeps,
 } from '#core/server/index.js';
 import { createLegacyCheckoutHarness, legacyNow, legacyTenant } from '#core/server/testing/legacy-checkout-harness.js';
 import { workspaceOnlyPaymentSource } from '#core/server/testing/payment-source-fake.js';
@@ -573,6 +573,37 @@ it.each([
   expect(await commitWhileBlocking(database, (tx) => grantUntil(tx, staffExpiry), () => f.deliver(renewal))).toEqual(ok({ processed: true }));
 
   expect(await grants()).toMatchObject([{ startsAt: legacyNow, expiresAt: staffExpiry }]);
+  expect((await f.state(`in_${name}`)).subscription).toMatchObject({ status: 'active', currentPeriodEnd: NEXT_PERIOD_END });
+});
+
+it.each([
+  { name: 'staff-extends-after-read', moment: 'after a renewal read it' },
+  { name: 'staff-extends-during-wait', moment: 'while a renewal waited to write it' },
+])('keeps lifetime access staff gave $moment, when the renewal had lost its first grant to a shorter one', async ({ name, moment }) => {
+  const { owner, grantUntil, grants } = await accessOwner(name, undefined);
+  const f = await invoiceFixture(name, {}, owner);
+  const overlapped = (stored: ProductGrantRepository): ProductGrantRepository => {
+    const findGrant = vi.fn(stored.findGrant);
+    const setGrantWindow = vi.fn(stored.setGrantWindow);
+    if (moment === 'after a renewal read it') findGrant.mockImplementationOnce(stored.findGrant).mockImplementationOnce(async (...args) => {
+      const shorter = await stored.findGrant(...args);
+      await grantUntil(database.db, null);
+      return shorter;
+    });
+    else setGrantWindow.mockImplementationOnce((...args) =>
+      commitWhileBlocking(database, (tx) => grantUntil(tx, null), () => stored.setGrantWindow(...args)));
+    return { ...stored, findGrant, setGrantWindow, createGrant: async (...args) => {
+      await grantUntil(database.db, PERIOD_END);
+      return stored.createGrant(...args);
+    } };
+  };
+  const paymentTransaction: PaymentTransactionPort = {
+    run: (operation, lockedTenantId) => f.deps.paymentTransaction.run((tx) => operation({ ...tx, grants: overlapped(tx.grants) }), lockedTenantId),
+  };
+
+  expect(await f.deliver(f.event(`evt_${name}`, 'invoice.paid', `in_${name}`, { periodEnd: NEXT_PERIOD_END }), paymentTransaction)).toEqual(ok({ processed: true }));
+
+  expect(await grants()).toMatchObject([{ startsAt: legacyNow, expiresAt: null }]);
   expect((await f.state(`in_${name}`)).subscription).toMatchObject({ status: 'active', currentPeriodEnd: NEXT_PERIOD_END });
 });
 

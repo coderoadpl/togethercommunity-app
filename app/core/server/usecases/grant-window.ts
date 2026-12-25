@@ -19,23 +19,33 @@ const isActive = (grant: ProductGrant, now: string): boolean =>
 const lastsAtLeastUntil = (grant: ProductGrant, expiresAt: string | null): boolean =>
   grant.expiresAt === null || (expiresAt !== null && grant.expiresAt >= expiresAt);
 
-export const createOrRenewGrant = async (
+interface GrantWindowInput {
+  mode?: 'live' | 'test';
+  memberId: string;
+  productId: string;
+  expiresAt: string | null;
+  source?: GrantSource;
+}
+
+const writeGrantWindow = async (
   tenantId: string,
-  input: { mode?: 'live' | 'test'; memberId: string; productId: string; expiresAt: string | null; source?: GrantSource },
+  input: GrantWindowInput,
   deps: GrantWindowDeps,
+  lostFirstGrant: boolean,
 ): Promise<GrantWindowResult> => {
   const now = deps.clock.nowIso();
   const existing = await deps.grants.findGrant(tenantId, input.memberId, input.productId, input.mode);
 
   if (existing) {
     const renewed = isActive(existing, now);
+    if (lostFirstGrant && lastsAtLeastUntil(existing, input.expiresAt)) return { grantId: existing.id, renewed };
     const written = await deps.grants.setGrantWindow(tenantId, existing.id, {
       startsAt: renewed ? existing.startsAt : now,
       expiresAt: input.expiresAt,
       occurredAt: now,
       expected: existing,
     });
-    return written === 'changed' ? createOrRenewGrant(tenantId, input, deps) : { grantId: existing.id, renewed };
+    return written === 'changed' ? writeGrantWindow(tenantId, input, deps, lostFirstGrant) : { grantId: existing.id, renewed };
   }
 
   const grant: ProductGrant = {
@@ -52,8 +62,13 @@ export const createOrRenewGrant = async (
   };
   if (await deps.grants.createGrant(tenantId, grant)) return { grantId: grant.id, renewed: false };
   const grantedMeanwhile = await deps.grants.findGrant(tenantId, input.memberId, input.productId, input.mode);
-  if (grantedMeanwhile === null) return { grantId: grant.id, renewed: false };
-  return lastsAtLeastUntil(grantedMeanwhile, input.expiresAt)
-    ? { grantId: grantedMeanwhile.id, renewed: isActive(grantedMeanwhile, deps.clock.nowIso()) }
-    : createOrRenewGrant(tenantId, input, deps);
+  return grantedMeanwhile === null
+    ? { grantId: grant.id, renewed: false }
+    : writeGrantWindow(tenantId, input, deps, true);
 };
+
+export const createOrRenewGrant = (
+  tenantId: string,
+  input: GrantWindowInput,
+  deps: GrantWindowDeps,
+): Promise<GrantWindowResult> => writeGrantWindow(tenantId, input, deps, false);

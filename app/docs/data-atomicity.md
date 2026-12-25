@@ -943,14 +943,32 @@ Purchases, paid renewals and manual grants write an access window through
 create the first grant of a member and product at the same time, one insert wins
 and the other call then finds that grant. It leaves the grant as it is when the
 grant has no end date or ends no earlier than the window the call would write;
-otherwise it writes its own window. A paid renewal that overlaps with the creation
-of a lifetime grant therefore leaves it lifetime.
+otherwise it writes its own window. A paid renewal that loses its insert to a
+lifetime grant therefore leaves it lifetime.
 
-A grant that the call finds on its first read is treated differently: the call
-writes its own end date, even over lifetime access or a later end. A paid renewal
-therefore still puts an end date on a lifetime grant committed before the renewal
-read it, and on a stored grant that was changed to lifetime while the renewal
-waited for its row.
+The write compares the grant's member, start and end with the decision's read
+under the row lock. If another call changed one of them in between, the call that
+lost its insert reads the grant again and applies the same rule. A shorter grant
+that a third call makes lifetime before that write therefore stays lifetime.
+
+A grant that the call finds on its first read, before any insert, is treated
+differently: the call writes its own end date, even over lifetime access or a
+later end. A paid renewal therefore still puts an end date on a lifetime grant
+committed before the renewal read it, and on a stored grant that was changed to
+lifetime while the renewal waited for its row.
+
+Known grant windows that remain:
+
+- If a call loses its insert and the grant that won is revoked before the call
+  decides to keep it or writes, the call can write its own window over the
+  revocation, as a renewal handled after a revocation does. Before this rule the
+  revocation stayed.
+- A staff grant that loses its insert to a longer grant gets a success answer
+  while the longer grant stays, and the answer does not show the kept end date;
+  the answer had no end date before this rule either.
+- When an insert stores nothing and no grant is found afterwards, for example
+  because a live grant blocks a test-mode insert, `createOrRenewGrant` returns the
+  ID of a grant that was never stored, as it did before this rule.
 
 The key is per tenant, so it does not order transactions of different tenants.
 They can still wait on the same row lock: the account e-mail change

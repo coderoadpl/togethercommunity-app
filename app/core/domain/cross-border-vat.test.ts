@@ -17,7 +17,7 @@ import {
   type OrderDecisionInput,
   type ViesConsultation,
 } from './cross-border-vat.js';
-import { destinationChoiceBindingEnds, destinationChoiceBinds, registrationImpliesDestinationChoice } from './cross-border-settings.js';
+import { destinationChoiceBindingEnds, registrationImpliesDestinationChoice } from './cross-border-settings.js';
 import { basisPointsPercent, destinationStandardRate, DESTINATION_STANDARD_RATES } from './destination-vat-rates.js';
 
 const standard = { kind: 'rate', percent: 23 } as const;
@@ -30,7 +30,7 @@ const base: LineDecisionInput = {
   supplyKind: 'electronic_service',
   productVat: standard,
   destinationTaxation: false,
-  boundOnlyByEarlierRegistration: false,
+  earlierRegistrationMayBind: false,
   vatUeRegistered: true,
   ossRegistered: true,
 };
@@ -121,7 +121,7 @@ const vies = (over: Partial<ViesConsultation>): ViesConsultation => ({
 });
 
 const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
-  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, firstRegistrationChoiceSaleDate: null, ...over,
+  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, ...over,
 });
 
 const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
@@ -347,11 +347,6 @@ describe('destination taxation choice', () => {
   it('binds for two years from the first covered sale', () => {
     expect(destinationChoiceBindingEnds('2026-03-15')).toBe('2028-03-15');
     expect(destinationChoiceBindingEnds('2028-02-29')).toBe('2030-03-01');
-    expect(destinationChoiceBinds('2027-01-01', '2026-12-31')).toBe(false);
-    expect(destinationChoiceBinds('2027-01-01', '2027-01-01')).toBe(true);
-    expect(destinationChoiceBinds('2027-01-01', '2028-12-31')).toBe(true);
-    expect(destinationChoiceBinds('2027-01-01', '2029-01-01')).toBe(false);
-    expect(destinationChoiceBinds(null, '2027-01-01')).toBe(false);
   });
 });
 
@@ -426,24 +421,39 @@ describe('Union OSS registration as the destination choice from 2027', () => {
     }
   });
 
-  it('sends a sale to manual handling when the registration ended within two years of the first sale it covered', () => {
-    const ended = (taxPointDate: string) => order({
-      settings: { ...settings, ossRegistered: false }, taxPointDate, threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01' }),
-    });
-    expect(ended('2026-12-31')).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
-    expect(ended('2027-01-01')).toMatchObject({ status: 'manual', destinationTaxation: true, manualReasons: [{ reason: 'oss_registration_ended', lineIndex: 0, country: 'DE' }], legalBasis: [] });
-    expect(ended('2028-12-31')).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_ended' }] });
-    expect(ended('2029-01-01')).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
+  const endedRegistration = { settings: { ...settings, ossRegistered: false }, threshold: threshold({ soldUnderOssRegistration: true }) } as const;
+
+  it.each([
+    ['electronic services', { lines: [service] }, 'E1'],
+    ['goods', { lines: [goods], deliveryCountry: 'DE' }, 'E3'],
+    ['services for a buyer with an invalid VAT number', { lines: [service], vies: invalidVatNumber }, 'B4'],
+  ] as const)('sends %s to manual handling with no end date once a registration covered a sale and none is recorded', (_label, facts, rowIn2026) => {
+    expect(order({ ...facts, ...endedRegistration, taxPointDate: '2026-12-31' })).toMatchObject({ status: 'decided', lines: [{ row: rowIn2026, treatment: { kind: 'domestic' } }] });
+    for (const taxPointDate of ['2027-01-01', '2028-12-31', '2029-01-01', '2040-06-01']) {
+      expect(order({ ...facts, ...endedRegistration, taxPointDate })).toMatchObject({
+        status: 'manual', destinationTaxation: false, lines: null, manualReasons: [{ reason: 'oss_registration_ended', lineIndex: 0, country: 'DE' }], legalBasis: [],
+      });
+    }
+  });
+
+  it.each([
+    ['a domestic buyer', { buyerCountry: 'PL', cardCountry: 'PL' }],
+    ['a buyer outside the EU', { buyerCountry: 'US', cardCountry: 'US' }],
+    ['a confirmed business buyer', { vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) }],
+  ] as const)('keeps the decision for %s after the registration ended', (_label, facts) => {
+    const unregistered = order({ settings: endedRegistration.settings, taxPointDate: '2029-06-01', ...facts });
+    expect(unregistered).toMatchObject({ status: 'decided' });
+    expect(order({ ...endedRegistration, taxPointDate: '2029-06-01', ...facts })).toEqual(unregistered);
   });
 
   it.each([
     ['the choice is explicit', { settings: { ...settings, ossRegistered: false, destinationTaxationChosen: true } }],
-    ['this sale crosses the threshold', { threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01', currentYearNetPlnCents: 4_190_001 }) }],
-    ['the previous year exceeded the threshold', { threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01', previousYearExceeded: true }) }],
+    ['this sale crosses the threshold', { threshold: threshold({ soldUnderOssRegistration: true, currentYearNetPlnCents: 4_190_001 }) }],
+    ['the previous year exceeded the threshold', { threshold: threshold({ soldUnderOssRegistration: true, previousYearExceeded: true }) }],
     ['the sale is virtual education', { lines: [{ ...service, supplyKind: 'virtual_education' }] }],
   ] as const)('reports a missing rather than an ended registration when %s', (_label, facts) => {
     const result = order({
-      settings: { ...settings, ossRegistered: false }, taxPointDate: '2027-06-01', threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01' }), ...facts,
+      ...endedRegistration, taxPointDate: '2027-06-01', ...facts,
     });
     expect(result).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' }] });
   });

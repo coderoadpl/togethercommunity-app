@@ -91,18 +91,19 @@ const countsTowardThreshold = or(
   and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
 );
 
-const firstRegistrationChoiceSaleDate = async (db: Db, tenantId: string, mode: 'live' | 'test'): Promise<string | null> => {
-  const [row] = await db
-    .select({ first: sql<string | null>`min(${taxPointDate} collate "C")` })
+const soldUnderOssRegistration = async (db: Db, tenantId: string, mode: 'live' | 'test'): Promise<boolean> => {
+  const covered = await db
+    .select({ orderId: orderVatDecisions.orderId })
     .from(orderVatDecisions)
     .where(and(
       eq(orderVatDecisions.tenantId, tenantId),
       eq(orderVatDecisions.mode, mode),
       countsTowardThreshold,
-      sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true, "destinationTaxationChosen": false}}'::jsonb`,
+      sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
       sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
-    ));
-  return row?.first ?? null;
+    ))
+    .limit(1);
+  return covered.length > 0;
 };
 
 const thresholdTotals = async (
@@ -122,7 +123,7 @@ const thresholdTotals = async (
     pendingOrders: current.pending + previous.pending,
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
-    firstRegistrationChoiceSaleDate: await firstRegistrationChoiceSaleDate(db, tenantId, mode),
+    soldUnderOssRegistration: await soldUnderOssRegistration(db, tenantId, mode),
   };
 };
 

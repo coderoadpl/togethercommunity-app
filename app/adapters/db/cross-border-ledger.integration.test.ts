@@ -12,7 +12,20 @@ const paidAt = '2026-12-21T10:00:00.000Z';
 const workspaces = ['forward', 'backward'] as const;
 const orderedWorkspaces = ['dated-position', 'dated-reverse', 'dated-stored-out-of-time', 'tied-position', 'tied-reverse', 'mixed-position', 'mixed-shuffled', 'tied-mixed-position', 'tied-mixed-shuffled', 'pending-later'] as const;
 const notCountingWorkspaces = [['buyer-outside-eu', 'US'], ['buyer-domestic', 'PL']] as const;
-const allWorkspaces = [...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id)];
+const registrationWorkspaces = {
+  'registration-goods-after-services': [['service', '2027-01-05', true], ['goods', '2028-12-01', true], ['goods', '2029-03-01', false]],
+  'registration-renewed': [['service', '2027-01-05', true], ['service', '2030-01-10', true], ['service', '2030-04-15', false]],
+  'registration-long-ended': [['service', '2027-01-05', true], ['service', '2029-01-05', false], ['service', '2029-03-10', false]],
+  'registration-never-recorded': [['service', '2027-01-05', false], ['goods', '2029-03-01', false]],
+} as const;
+const registrationCases = [
+  ['goods after the registration covered goods later than services', 'registration-goods-after-services', ['E2', 'E4', 'oss_registration_ended']],
+  ['a service after a second registration ended', 'registration-renewed', ['E2', 'E2', 'oss_registration_ended']],
+  ['services two years and more after the first covered sale', 'registration-long-ended', ['E2', 'oss_registration_ended', 'oss_registration_ended']],
+  ['no sale of a workspace that never recorded a registration', 'registration-never-recorded', ['E1', 'E3']],
+] as const;
+const registrationTenants = registrationCases.map(([, tenantId]) => tenantId);
+const allWorkspaces = [...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id), ...registrationTenants];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
@@ -45,6 +58,23 @@ const notCountingSales = (tenantId: string, country: string) => ({
   countingWithoutRate: big(tenantId, 'c', december(3)),
 });
 
+const goodsSale = (tenantId: string, id: string, at: string): Order => {
+  const course = small(tenantId, id, at);
+  return orderSchema.parse({
+    ...course,
+    lines: course.lines?.map((line) => ({ ...line, productType: 'physical' })),
+    shipping: {
+      rateId: 'courier', label: 'Courier', amountCents: 0, vatRatePercent: 23, carrier: 'other', pickupPoint: null, phone: null,
+      address: { name: 'Buyer', line1: 'Beispielstrasse 1', line2: null, postalCode: '10115', city: 'Berlin', country: 'DE' },
+    },
+  });
+};
+
+const registrationSales = (tenantId: (typeof registrationTenants)[number]) => registrationWorkspaces[tenantId].map(([kind, date, ossRegistered], index) => ({
+  order: (kind === 'goods' ? goodsSale : small)(tenantId, String(index), `${date}T10:00:00.000Z`),
+  election: { ...settings, ossRegistered },
+}));
+
 const salesFor = (tenantId: (typeof orderedWorkspaces)[number]): Order[] => {
   if (tenantId.startsWith('dated')) return datedSales(tenantId);
   if (tenantId.startsWith('tied-mixed')) return tiedMixedSales(tenantId);
@@ -76,7 +106,7 @@ beforeAll(async () => {
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
   await database.db.insert(members).values(allWorkspaces.map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: paidAt })));
   await database.db.insert(products).values(allWorkspaces.map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: paidAt })));
-  await database.db.insert(orders).values([...workspaces.flatMap((tenantId) => Object.values(salesOf(tenantId))), ...orderedWorkspaces.flatMap(salesFor), ...notCountingWorkspaces.flatMap(([tenantId, country]) => Object.values(notCountingSales(tenantId, country)))]);
+  await database.db.insert(orders).values([...workspaces.flatMap((tenantId) => Object.values(salesOf(tenantId))), ...orderedWorkspaces.flatMap(salesFor), ...notCountingWorkspaces.flatMap(([tenantId, country]) => Object.values(notCountingSales(tenantId, country))), ...registrationTenants.flatMap((tenantId) => registrationSales(tenantId).map((sold) => sold.order))]);
 });
 
 afterAll(async () => { await database?.close(); });
@@ -194,5 +224,16 @@ describe('OSS threshold ledger through the decision code and the local database'
 
     h.restoreRate();
     expect(await h.run(tenantId, notCounting)).toMatchObject({ ok: true, value: { status: 'decided', thresholdNetPlnCents: 0 } });
+  });
+
+  it.each(registrationCases)('sends to manual handling, once no registration is recorded, %s', async (_, tenantId, expected) => {
+    const h = ledger();
+    h.restoreRate();
+    const results: (string | undefined)[] = [];
+    for (const sold of registrationSales(tenantId)) {
+      const decision = await h.run(tenantId, sold.order, sold.election);
+      results.push(decision.ok ? decision.value.lines[0]?.row ?? decision.value.manualReasons[0]?.reason : decision.error.code);
+    }
+    expect(results).toEqual(expected);
   });
 });

@@ -14,7 +14,7 @@ export const EMPTY_THRESHOLD_TOTALS: OssThresholdTotals = {
   pendingOrders: 0,
   manualOrders: 0,
   laterFinalSalesReachPlnCents: null,
-  firstRegistrationChoiceSaleDate: null,
+  soldUnderOssRegistration: false,
 };
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
@@ -57,16 +57,15 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
   return reaches.length === 0 ? null : Math.max(...reaches);
 };
 
-const firstCountingSale = (rows: readonly OrderVatDecision[]): string | null => rows
-  .filter((row) => pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0)
+const countsTowardThreshold = (row: OrderVatDecision): boolean => pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0;
+
+const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
+  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && countsTowardThreshold(row))
   .map((row) => row.taxPointDate)
   .toSorted(compareText)[0] ?? null;
 
-const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null =>
-  firstCountingSale(rows.filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen));
-
-const firstRegistrationChoiceSale = (rows: readonly OrderVatDecision[]): string | null =>
-  firstCountingSale(rows.filter((row) => !row.settings.destinationTaxationChosen && registrationImpliesDestinationChoice(row.settings, row.taxPointDate)));
+const soldUnderOssRegistration = (rows: readonly OrderVatDecision[]): boolean =>
+  rows.some((row) => countsTowardThreshold(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate));
 
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
@@ -89,7 +88,7 @@ export const createOrderVatDecisionsFake = (options: {
       pendingOrders: base.pendingOrders + current.pending + previous.pending,
       manualOrders: base.manualOrders + current.manual + previous.manual,
       laterFinalSalesReachPlnCents: position === null ? null : laterFinalSalesReach(year, position),
-      firstRegistrationChoiceSaleDate: base.firstRegistrationChoiceSaleDate ?? firstRegistrationChoiceSale(ledger),
+      soldUnderOssRegistration: base.soldUnderOssRegistration || soldUnderOssRegistration(ledger),
     };
   };
   const repository: OrderVatDecisionRepository = {

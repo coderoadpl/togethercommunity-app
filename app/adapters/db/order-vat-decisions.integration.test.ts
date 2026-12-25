@@ -11,7 +11,15 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
 const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
-const registeredOrderIds = ['registered-2026', 'registered-business', 'registered-chosen', 'registered-manual', 'registered-pending', 'registered-test'];
+const registeredOrderIds = ['registered-2026', 'registered-business', 'registered-pending-business', 'unregistered'];
+const registered = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true };
+const coveredSales: [string, Partial<OrderVatDecision>][] = [
+  ['covered-decided', {}],
+  ['covered-manual', { status: 'manual' }],
+  ['covered-pending', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null }],
+  ['covered-explicitly-chosen', { settings: { ...registered, destinationTaxationChosen: true } }],
+];
+const tenantIds = ['workspace', 'other', ...coveredSales.map(([tenantId]) => tenantId)];
 const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...registeredOrderIds, ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
@@ -46,14 +54,14 @@ const input = (orderId: string, overrides: { mode?: 'live' | 'test'; taxYear?: n
 
 beforeAll(async () => {
   database = await createTestDatabase('together_order_vat_decisions', baseDatabaseUrl);
-  await database.db.insert(tenants).values(['workspace', 'other'].map((id) => ({ id, slug: id, name: id, createdAt: now })));
+  await database.db.insert(tenants).values(tenantIds.map((id) => ({ id, slug: id, name: id, createdAt: now })));
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
-  await database.db.insert(members).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: now })));
-  await database.db.insert(products).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: now })));
-  const rows = [...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }];
+  await database.db.insert(members).values(tenantIds.map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: now })));
+  await database.db.insert(products).values(tenantIds.map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: now })));
+  const rows = [...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }, ...coveredSales.map(([tenantId]) => ({ id: tenantId, tenantId }))];
   await database.db.insert(orders).values(rows.map(({ id, tenantId }) => orderSchema.parse({
     id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
-    provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, paidAt: now, mode: id === 'test-mode' || id === 'registered-test' ? 'test' : 'live',
+    provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, paidAt: now, mode: id === 'test-mode' ? 'test' : 'live',
   })));
 });
 
@@ -120,7 +128,7 @@ describe('order VAT decision repository', () => {
     await repository.decide('workspace', input('manual'), () => ok(decision('manual', { status: 'manual', thresholdNetPlnCents: 7 })));
 
     const live: OssThresholdTotals = await repository.thresholdTotals('workspace', 'live', 2028, null);
-    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1, laterFinalSalesReachPlnCents: null, firstRegistrationChoiceSaleDate: null });
+    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1, laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false });
     expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ previousYearNetPlnCents: 5, previousYearExceeded: true, manualOrders: 1 });
     expect(await repository.thresholdTotals('workspace', 'test', 2027, null)).toMatchObject({ currentYearNetPlnCents: 9_000_000, manualOrders: 0 });
   });
@@ -151,30 +159,31 @@ describe('order VAT decision repository', () => {
     expect(await repository.firstDestinationChoiceSaleDate('workspace')).toBe('2027-01-01');
   });
 
-  it('finds the first counting sale from 2027 that only the OSS registration put under taxation at destination', async () => {
+  it.each(coveredSales)('takes the %s sale from 2027 as recorded under the OSS registration in its own mode and workspace only', async (tenantId, overrides) => {
     const repository = createOrderVatDecisionRepository(database.db);
-    const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true };
+    const covered = async (mode: 'live' | 'test', taxYear: number) => (await repository.thresholdTotals(tenantId, mode, taxYear, null)).soldUnderOssRegistration;
+    expect(await covered('live', 2027)).toBe(false);
+
+    await repository.decide(tenantId, input(tenantId), () => ok(decision(tenantId, { settings: registered, thresholdNetPlnCents: 500, ...overrides })));
+
+    expect(await covered('live', 2027)).toBe(true);
+    expect(await covered('live', 2040)).toBe(true);
+    expect(await covered('test', 2027)).toBe(false);
+    expect((await repository.thresholdTotals('other', 'live', 2027, null)).soldUnderOssRegistration).toBe(false);
+  });
+
+  it('takes no sale dated 2026, outside the threshold or without the registration as covered by it', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
     const store = async (orderId: string, overrides: Partial<OrderVatDecision>) => {
-      const stored = decision(orderId, { settings, thresholdNetPlnCents: 500, ...overrides });
+      const stored = decision(orderId, { settings: registered, thresholdNetPlnCents: 500, ...overrides });
       await repository.decide('workspace', { orderId, mode: stored.mode, taxYear: stored.taxYear, taxPointDate: stored.taxPointDate }, () => ok(stored));
     };
-    const first = async (mode: 'live' | 'test' = 'live', taxYear = 2027) =>
-      (await repository.thresholdTotals('workspace', mode, taxYear, null)).firstRegistrationChoiceSaleDate;
-
     await store('registered-2026', { taxYear: 2026, taxPointDate: '2026-12-31' });
     await store('registered-business', { thresholdNetPlnCents: 0 });
-    await store('registered-chosen', { settings: { ...settings, destinationTaxationChosen: true } });
-    expect(await first()).toBeNull();
+    await store('registered-pending-business', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: 0 });
+    await store('unregistered', { settings: { ...registered, ossRegistered: false } });
 
-    await store('registered-manual', { status: 'manual', taxPointDate: '2027-01-03' });
-    expect(await first()).toBe('2027-01-03');
-    await store('registered-pending', { status: 'pending', pendingReason: 'exchange_rate_unavailable', taxPointDate: '2027-01-01', thresholdNetPlnCents: null });
-    expect(await first()).toBe('2027-01-01');
-    expect(await first('live', 2029)).toBe('2027-01-01');
-    expect(await first('test')).toBeNull();
-    await store('registered-test', { mode: 'test', taxPointDate: '2027-01-05' });
-    expect(await first('test')).toBe('2027-01-05');
-    expect((await repository.thresholdTotals('other', 'live', 2027, null)).firstRegistrationChoiceSaleDate).toBeNull();
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
   });
 
   it('ties every stored decision to an order of the same workspace', async () => {

@@ -43,7 +43,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `delivery_country_mismatch` | goods for an EU business shipped to a country other than the buyer's |
 | `destination_rate_missing` | destination taxation applies but no destination rate is maintained for the country and product rate |
 | `oss_registration_missing` | destination taxation applies but the workspace has not recorded a Union OSS registration |
-| `oss_registration_ended` | the Union OSS registration is no longer recorded, the choice it implied may still bind, and nothing else causes destination taxation ([OSS threshold](#oss-threshold)) |
+| `oss_registration_ended` | no Union OSS registration is recorded for the sale, one covered another counting sale dated 2027-01-01 or later, and nothing else causes destination taxation: the choice the registration implied may still bind, with no end date ([OSS threshold](#oss-threshold)) |
 | `seller_vat_exempt` | the workspace issues VAT-exempt invoices |
 | `location_evidence_incomplete` | a consumer service with only one item of location evidence |
 | `location_evidence_conflict` | the two items of location evidence name different countries |
@@ -272,18 +272,38 @@ not in the table because sales to Polish buyers are domestic.
   through the decision path even if the switch is off and the order has no
   stored decision. A registration without the switch does not start this
   period, so the setting can still be changed.
-- **After a registration ends.** From 2027 the two years of art. 28k ust. 5 and
-  art. 22a ust. 5 also cover the choice implied by the registration. Together
-  counts them from the first sale of the same mode, dated 2027-01-01 or later,
-  that counts toward the threshold and was stored with the registration and
-  without the switch. When the registration is no longer recorded, a sale
-  to a consumer in another member state dated within those two years goes to
-  manual handling (`oss_registration_ended`) instead of getting Polish VAT
-  below the threshold. When destination taxation also has another cause (the
-  threshold, the switch or virtual education), the reason stays
-  `oss_registration_missing`. This applies only while cross-border handling is
-  on. Whether the choice survives the end of the registration, and from when,
-  **needs accountant confirmation**.
+- **After a registration ends.** The choice implied by the registration may
+  still bind after the registration is no longer recorded. From 2027 the
+  two-year minimum of art. 28k ust. 5 and art. 22a ust. 5 also covers that
+  choice, and the law ties leaving a choice to a notification to the tax office
+  filed before the month in which the seller leaves it (art. 28k ust. 6 for
+  services, art. 22a ust. 6 for goods, both under art. 28p). The end of a
+  registration is not such a notification, and Together does not know whether
+  one was filed. So once a sale of the same mode, dated 2027-01-01 or later,
+  that counts toward the threshold was stored with the registration recorded,
+  and no registration is recorded now, a sale to a consumer in another member
+  state dated 2027-01-01 or later that would otherwise get Polish VAT below the
+  threshold goes to manual handling (`oss_registration_ended`).
+  - There is no end date. The seller or their accountant decides how each such
+    sale is taxed; no sale returns to Polish VAT by itself, however much time
+    passes.
+  - Goods and services are treated alike, whichever of them the registration
+    covered, and so are a first and any later registration. The switch
+    recorded together with the registration changes nothing here. A sale dated
+    before the covered one but decided after it goes to manual handling too.
+  - Recording the registration again brings back destination VAT for the sales
+    decided from then on.
+  - One counted sale under a registration recorded by mistake has the same
+    effect: later EU consumer sales go to manual handling. Together has no way
+    to record a correction or a withdrawal notification yet.
+  - When destination taxation has another cause (the threshold, the switch or
+    virtual education), the reason stays `oss_registration_missing`. Domestic,
+    non-EU and business sales, and a workspace with no such covered sale, are
+    not affected.
+  - The rule works only while cross-border handling is on and does not lock the
+    setting.
+
+  How long the choice binds and what ends it **needs accountant confirmation**.
 - **Place of dispatch.** Together stores no country of dispatch and assumes that
   all goods leave from Poland, the only case in which goods count toward the
   threshold from 2027 (art. 22a ust. 1 pkt 2 as amended).
@@ -525,9 +545,9 @@ foreign-currency lines (`P_14_2W`, `P_14_3W`), a Greek business (`KodUE` = `EL`,
   page in Studio shows its rows, VIES result, evidence and flags.
   `GET /api/sales/oss-threshold` (`tenant:settings:read`, CLI
   `orders oss-threshold`) returns the current and previous year totals against
-  the threshold, also shown under the setting. `registrationChoiceBindingEnds`
-  is the end of the two years after a registration-implied choice, or `null`
-  when no such sale is stored.
+  the threshold, also shown under the setting. `soldUnderOssRegistration` is
+  `true` once a counting live sale dated 2027-01-01 or later was stored with
+  the Union OSS registration recorded.
 - **Card country.** The second item of location evidence is read from the
   order's Stripe payment when the decision is taken. A restricted Stripe key
   needs read access to PaymentIntents and Charges for it; without that access
@@ -548,7 +568,10 @@ Check each point with the accountant before turning the switch on:
 3. The chosen scheme: destination taxation chosen early or not, and the Union
    OSS registration, each recorded in the setting. From 1 January 2027 the
    registration alone means destination taxation from the first sale. A
-   non-Union OSS or IOSS registration must not be recorded there.
+   non-Union OSS or IOSS registration must not be recorded there. Record the
+   registration only when it exists: after one counted sale under a
+   registration recorded by mistake, removing it sends later EU consumer sales
+   to manual handling with no end date.
 4. Turnover of the whole year across all channels counts toward the threshold.
    Together sees only its own sales and has no opening balance setting: sales
    made elsewhere earlier in the year, or in the previous year, must be added
@@ -564,8 +587,10 @@ Check each point with the accountant before turning the switch on:
 7. Once destination taxation is chosen and a counting sale is recorded under
    it, whether `decided`, `manual` or `pending`, the setting cannot withdraw the
    choice, switch the handling off or be removed for two years. A choice implied
-   only by the registration does not lock the setting; do not remove the
-   registration or switch the handling off without the accountant.
+   only by the registration does not lock the setting, but after a counted sale
+   from 2027 removing the registration sends later EU consumer sales to manual
+   handling with no end date; do not remove the registration or switch the
+   handling off without the accountant.
 8. An EU VAT number whose prefix names a country other than the billing
    country, Poland and non-EU countries included, sends the order to manual
    handling.
@@ -677,11 +702,21 @@ Check each point with the accountant before turning the switch on:
     destination taxation (art. 28k ust. 4a, art. 22a ust. 3a), also for a
     workspace registered before that date. Sales dated earlier follow the
     switch alone.
-31. Open question: whether the choice implied by the registration still binds
-    after the registration ends, for how long, and whether the two years run
-    from the first sale of 2027 or from an earlier sale taxed at destination.
-    Together sends consumer sales dated within two years of the first counting
-    sale from 2027 to manual handling and does not lock the setting.
+31. Open questions about the choice implied by the registration. Until they are
+    answered, Together sends EU consumer sales to manual handling after the
+    registration is no longer recorded, with no end date, and does not lock the
+    setting.
+    - Does the choice still bind after the registration ends?
+    - What ends it: how does the withdrawal notification of art. 28k ust. 6 and
+      art. 22a ust. 6 apply to a choice the law only deems made, and does
+      ending the registration ever count as one?
+    - Do the two years run separately for services and goods, do they start
+      anew with a later registration, and do they run from the first sale of
+      2027 or from an earlier sale taxed at destination?
+    - Which treatment applies to a sale made under a registration recorded by
+      mistake and to the sales after it?
+    - Should cross-border handling stay on while the choice may bind? With it
+      off, new orders follow the domestic path.
 32. The setting holds no start or end date of the registration. A sale paid
     in 2027 before the registration took effect but first decided after it was
     recorded follows the registration, and a sale stored before it was recorded

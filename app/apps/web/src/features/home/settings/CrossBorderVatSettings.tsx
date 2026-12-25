@@ -14,8 +14,7 @@ const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
 const destinationTaxationNotice = (value: OssThresholdCounter, copy: CrossBorderMessages): { severity: 'info' | 'warning'; text: string } => {
   if (value.exceeded) return { severity: 'warning', text: copy.exceeded };
   if (registrationImpliesDestinationChoice(value, `${String(value.taxYear)}-01-01`)) return { severity: 'info', text: copy.chosenByRegistration };
-  const bindingEnds = value.registrationChoiceBindingEnds;
-  if (!value.ossRegistered && bindingEnds !== null && todayIsoDate() < bindingEnds) return { severity: 'warning', text: copy.registrationEnded(bindingEnds) };
+  if (!value.ossRegistered && value.soldUnderOssRegistration) return { severity: 'warning', text: copy.registrationEnded };
   return { severity: 'info', text: copy.notExceeded };
 };
 
@@ -47,7 +46,10 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: bo
   const update = useMutation({
     ...actions.updateTenantSettings,
     onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+      await Promise.all([
+        queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
+        queryClient.invalidateQueries(actions.ossThresholdCounter),
+      ]);
     },
   });
   const disabled = !canEdit || update.isPending;

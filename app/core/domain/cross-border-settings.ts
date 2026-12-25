@@ -28,9 +28,6 @@ export const destinationChoiceBindingEnds = (firstCoveredSaleDate: string): stri
   return new Date(Date.UTC(year + DESTINATION_CHOICE_BINDING_YEARS, month - 1, day)).toISOString().slice(0, 10);
 };
 
-export const destinationChoiceBinds = (firstCoveredSaleDate: string | null, taxPointDate: string): boolean =>
-  firstCoveredSaleDate !== null && firstCoveredSaleDate <= taxPointDate && taxPointDate < destinationChoiceBindingEnds(firstCoveredSaleDate);
-
 export const OSS_REGISTRATION_IMPLIES_CHOICE_FROM = '2027-01-01';
 
 export const registrationImpliesDestinationChoice = (settings: Pick<CrossBorderVatSettings, 'ossRegistered'>, taxPointDate: string): boolean =>

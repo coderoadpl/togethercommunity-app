@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import {
   crossBorderVatSettingsSchema,
-  destinationChoiceBinds,
+  OSS_REGISTRATION_IMPLIES_CHOICE_FROM,
   registrationImpliesDestinationChoice,
   type CourseSupplyClassification,
   type CrossBorderVatSettings,
@@ -105,7 +105,7 @@ export interface LineDecisionInput {
   supplyKind: SupplyKind;
   productVat: InvoiceVatTreatment;
   destinationTaxation: boolean;
-  boundOnlyByEarlierRegistration: boolean;
+  earlierRegistrationMayBind: boolean;
   vatUeRegistered: boolean;
   ossRegistered: boolean;
 }
@@ -120,14 +120,12 @@ const domestic = (vat: InvoiceVatTreatment, procedure: 'WSTO_EE' | null = null):
 const taxedAtDestination = (supplyKind: SupplyKind, destinationTaxation: boolean): boolean =>
   supplyKind === 'virtual_education' || destinationTaxation;
 
-const missingRegistrationReason = (input: LineDecisionInput): ManualHandlingReasonCode =>
-  input.boundOnlyByEarlierRegistration && input.supplyKind !== 'virtual_education' ? 'oss_registration_ended' : 'oss_registration_missing';
-
 const consumerInEu = (input: LineDecisionInput): LineDecision => {
   const destination = taxedAtDestination(input.supplyKind, input.destinationTaxation);
   const belowRow: DecisionRow = input.invalidVatNumber ? 'B4' : input.supplyKind === 'goods' ? 'E3' : 'E1';
+  if (!destination && input.earlierRegistrationMayBind) return { ok: false, reason: 'oss_registration_ended', country: input.placeCountry };
   if (!destination) return { ok: true, row: belowRow, treatment: domestic(input.productVat, 'WSTO_EE'), flags: [] };
-  if (!input.ossRegistered) return { ok: false, reason: missingRegistrationReason(input), country: input.placeCountry };
+  if (!input.ossRegistered) return { ok: false, reason: 'oss_registration_missing', country: input.placeCountry };
   const rate = destinationStandardRate(input.placeCountry);
   if (rate === null || input.productVat.kind !== 'rate' || input.productVat.percent !== 23) {
     return { ok: false, reason: 'destination_rate_missing', country: input.placeCountry };
@@ -321,7 +319,7 @@ export interface OssThresholdState {
   previousYearExceeded: boolean;
   pendingOrders: number;
   laterFinalSalesReachPlnCents: number | null;
-  firstRegistrationChoiceSaleDate: string | null;
+  soldUnderOssRegistration: boolean;
 }
 
 export interface OrderDecisionInput {
@@ -412,8 +410,10 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
     || input.threshold.currentYearNetPlnCents + thresholdNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
   const chosenOrExceeded = thresholdSettled(input.settings, input.threshold) || thresholdExceeded;
   const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
-  const boundByEarlierRegistration = destinationChoiceBinds(input.threshold.firstRegistrationChoiceSaleDate, input.taxPointDate);
-  const destinationTaxation = chosenOrExceeded || impliedByRegistration || boundByEarlierRegistration;
+  const destinationTaxation = chosenOrExceeded || impliedByRegistration;
+  const earlierRegistrationMayBind = input.threshold.soldUnderOssRegistration
+    && !input.settings.ossRegistered
+    && input.taxPointDate >= OSS_REGISTRATION_IMPLIES_CHOICE_FROM;
   const manualReasons: ManualHandlingReason[] = [];
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
@@ -453,7 +453,7 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
       supplyKind: line.supplyKind,
       productVat: line.productVat,
       destinationTaxation,
-      boundOnlyByEarlierRegistration: boundByEarlierRegistration && !chosenOrExceeded,
+      earlierRegistrationMayBind,
       vatUeRegistered: input.settings.vatUeRegistered,
       ossRegistered: input.settings.ossRegistered,
     });
@@ -495,7 +495,7 @@ export const ossThresholdCounterSchema = z.object({
   pendingOrders: z.number().int().nonnegative(),
   manualOrders: z.number().int().nonnegative(),
   destinationChoiceBindingEnds: z.string().nullable(),
-  registrationChoiceBindingEnds: z.string().nullable(),
+  soldUnderOssRegistration: z.boolean(),
 });
 export type OssThresholdCounter = z.infer<typeof ossThresholdCounterSchema>;
 

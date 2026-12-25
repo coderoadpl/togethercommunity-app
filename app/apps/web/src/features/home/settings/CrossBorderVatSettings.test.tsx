@@ -16,7 +16,7 @@ const copy = crossBorderEn;
 const counter: OssThresholdCounter = {
   enabled: true, destinationTaxationChosen: false, ossRegistered: false, taxYear: 2027, currentYearNetPlnCents: 4_200_100,
   previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true, pendingOrders: 2, manualOrders: 3,
-  destinationChoiceBindingEnds: null, registrationChoiceBindingEnds: null,
+  destinationChoiceBindingEnds: null, soldUnderOssRegistration: false,
 };
 
 const recordUpdates = (overrides: Partial<OssThresholdCounter> = {}) => {
@@ -72,15 +72,34 @@ describe('cross-border VAT settings', () => {
     ['Polish VAT below the threshold without the registration', below, copy.notExceeded],
     ['Polish VAT below the threshold for a registered seller in 2026', { ...below, ossRegistered: true, taxYear: 2026 }, copy.notExceeded],
     ['destination VAT below the threshold for a registered seller from 2027', { ...below, ossRegistered: true }, copy.chosenByRegistration],
-    ['manual handling while the choice of an ended registration may still bind', { ...below, registrationChoiceBindingEnds: '2999-01-04' }, copy.registrationEnded('2999-01-04')],
-    ['Polish VAT once the choice of an ended registration no longer binds', { ...below, registrationChoiceBindingEnds: '2020-01-04' }, copy.notExceeded],
-    ['destination VAT above the threshold for a registered seller', { ossRegistered: true, registrationChoiceBindingEnds: '2999-01-04' }, copy.exceeded],
+    ['manual handling once a registration covered a sale and none is recorded', { ...below, soldUnderOssRegistration: true }, copy.registrationEnded],
+    ['destination VAT below the threshold once a registration is recorded again', { ...below, ossRegistered: true, soldUnderOssRegistration: true }, copy.chosenByRegistration],
+    ['destination VAT above the threshold for a registered seller', { ossRegistered: true, soldUnderOssRegistration: true }, copy.exceeded],
   ] as const)('announces %s', async (_label, overrides, message) => {
     recordUpdates(overrides);
     renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true }} />);
     const view = within(await screen.findByTestId('oss-threshold-counter'));
-    const messages = [copy.exceeded, copy.notExceeded, copy.chosenByRegistration, copy.registrationEnded('2999-01-04')];
+    const messages = [copy.exceeded, copy.notExceeded, copy.chosenByRegistration, copy.registrationEnded];
     expect(messages.filter((text) => view.queryByText(text) !== null)).toEqual([message]);
+  });
+
+  it('announces destination VAT as soon as the registration is saved below the threshold', async () => {
+    let ossRegistered = false;
+    server.use(
+      http.get('/api/sales/oss-threshold', () => HttpResponse.json({ ok: true, data: { ...counter, ...below, ossRegistered } })),
+      http.post('/api/tenant/settings', () => {
+        ossRegistered = true;
+        return HttpResponse.json({ ok: true, data: { settings: { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null } } });
+      }),
+    );
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true }} />);
+    const view = within(await screen.findByTestId('oss-threshold-counter'));
+    expect(view.getByText(copy.notExceeded)).toBeVisible();
+
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+
+    expect(await view.findByText(copy.chosenByRegistration)).toBeVisible();
+    expect(view.queryByText(copy.notExceeded)).not.toBeInTheDocument();
   });
 
   it('names the Union scheme next to the registration checkbox', () => {

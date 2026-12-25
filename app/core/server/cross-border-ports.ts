@@ -20,7 +20,7 @@ export interface OssThresholdTotals {
   pendingOrders: number;
   manualOrders: number;
   laterFinalSalesReachPlnCents: number | null;
-  firstRegistrationChoiceSaleDate: string | null;
+  soldUnderOssRegistration: boolean;
 }
 
 export interface LedgerPosition {

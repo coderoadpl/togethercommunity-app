@@ -989,7 +989,6 @@ const deps = (input: {
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     modules: {
@@ -997,7 +996,6 @@ const deps = (input: {
       findById: async () => null,
       findByIds: async () => [],
       create: async () => undefined,
-      update: async () => null,
       delete: async () => false,
     },
     lessons: {
@@ -12759,15 +12757,19 @@ describe('content history HTTP surface', () => {
     const courses: AppDeps['courses'] = {
       ...base.courses,
       findById: async (_tenantId, id) => (id === historyCourse.id ? historyCourse : null),
-      update: async (_tenantId, course) => {
-        saved.push(course);
-        return course;
-      },
     };
     const app = scopedApp('owner', {
       overrides: {
         courses,
-        courseWrites: serialCourseWriteFakeWithoutRollback({ courses, modules: base.modules, lessons: base.lessons }),
+        courseWrites: serialCourseWriteFakeWithoutRollback({
+          courses,
+          modules: base.modules,
+          lessons: base.lessons,
+          replaceCourse: async (_tenantId, course) => {
+            saved.push(course);
+            return course;
+          },
+        }),
         entityVersions: {
           list: async () => [
             {

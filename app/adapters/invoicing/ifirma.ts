@@ -11,6 +11,7 @@ import {
   ok,
   orderSoldAt,
   validation,
+  warsawCalendarDate,
   type AppError,
 } from '#core/domain/index.js';
 import type { InvoicingPort } from '#core/server/index.js';
@@ -118,7 +119,7 @@ export const ifirmaInvoicePayload = (
     LiczOd: 'BRT',
     NumerKontaBankowego: null,
     DataWystawienia: issueDate,
-    DataSprzedazy: orderSoldAt(input.order).slice(0, 10),
+    DataSprzedazy: warsawCalendarDate(orderSoldAt(input.order)),
     FormatDatySprzedazy: 'DZN',
     TerminPlatnosci: null,
     SposobZaplaty: 'ELE',
@@ -249,7 +250,7 @@ const wasDelivered = (input: z.infer<typeof invoiceDocumentSchema>): boolean => 
 
 export const createIfirmaInvoicing = (
   fetcher: typeof fetch = fetch,
-  today: () => string = () => new Date().toISOString().slice(0, 10),
+  today: () => string = () => warsawCalendarDate(new Date().toISOString()),
 ): InvoicingPort => ({
   issueInvoice: async (input) => {
     const configError = invalidConfig(input.config);

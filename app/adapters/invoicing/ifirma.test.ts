@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { lineInvoicePositions, type InvoiceVatTreatment } from '#core/domain/index.js';
 import type { InvoicingPort } from '#core/server/index.js';
@@ -97,6 +97,21 @@ describe('ifirmaInvoicePayload', () => {
       .toMatchObject({ DataSprzedazy: '2026-08-03' });
   });
 
+  it.each([
+    { paidAt: '2026-07-31T21:59:59.999Z', saleDate: '2026-07-31' },
+    { paidAt: '2026-07-31T22:30:00.000Z', saleDate: '2026-08-01' },
+    { paidAt: '2026-11-30T22:30:00.000Z', saleDate: '2026-11-30' },
+    { paidAt: '2026-11-30T23:30:00.000Z', saleDate: '2026-12-01' },
+    { paidAt: '2026-12-31T23:30:00.000Z', saleDate: '2027-01-01' },
+  ])('dates a sale paid at $paidAt by the Warsaw calendar as $saleDate', ({ paidAt, saleDate }) => {
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt } }, saleDate)).toMatchObject({ DataSprzedazy: saleDate });
+  });
+
+  it('dates the sale of an order without a payment time by the Warsaw day it was created', () => {
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, createdAt: '2026-07-31T22:30:00.000Z' } }, '2026-08-01'))
+      .toMatchObject({ DataSprzedazy: '2026-08-01' });
+  });
+
   it('maps the fiscal buyer and coupon-discounted ledger amount', () => {
     expect(ifirmaInvoicePayload(input, '2026-07-27')).toMatchObject({
       Zaplacono: 79,
@@ -175,6 +190,25 @@ describe('ifirmaInvoicePayload', () => {
 });
 
 describe('createIfirmaInvoicing', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    { now: '2026-07-31T21:30:00.000Z', issueDate: '2026-07-31' },
+    { now: '2026-07-31T22:31:00.000Z', issueDate: '2026-08-01' },
+    { now: '2026-11-30T23:31:00.000Z', issueDate: '2026-12-01' },
+  ])('issues an invoice requested at $now with the Warsaw issue date $issueDate', async ({ now, issueDate }) => {
+    vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
+    const bodies: unknown[] = [];
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === 'POST') bodies.push(JSON.parse(String(init.body)));
+      return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
+    };
+
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({ ...input, order: { ...input.order, paidAt: now } })).toMatchObject({ ok: true });
+
+    expect(bodies).toEqual([expect.objectContaining({ DataWystawienia: issueDate, DataSprzedazy: issueDate })]);
+  });
+
   it('checkpoints a created invoice and resolves its number through the direct document endpoint', async () => {
     const calls: { url: string; init: RequestInit | undefined }[] = [];
     const checkpoints: string[] = [];

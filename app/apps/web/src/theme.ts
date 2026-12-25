@@ -5730,11 +5730,13 @@ export const MembersTableFrame = styled(Box)(({ theme }) => ({
     '& .MembersTable-actions': { width: 52 },
   },
   [theme.breakpoints.down('sm')]: {
-    '& .MuiTableCell-root': { paddingLeft: 8, paddingRight: 8 },
-    '& .MuiTableCell-root.MembersTable-select': { width: 44, paddingLeft: 12, paddingRight: 8 },
-    '& .MembersTable-actions': { width: 48 },
-    '& .MembersTable-narrow': { flexWrap: 'wrap', gap: 6 },
-    '& .MemberIdentity-text > .MuiTypography-root': { whiteSpace: 'normal', overflowWrap: 'anywhere' },
+    '&.MembersTable-stacked': {
+      '& .MuiTableCell-root': { paddingLeft: 8, paddingRight: 8 },
+      '& .MuiTableCell-root.MembersTable-select': { width: 44, paddingLeft: 12, paddingRight: 8 },
+      '& .MembersTable-actions': { width: 48 },
+      '& .MembersTable-narrow': { flexWrap: 'wrap', gap: 6 },
+      '& .MemberIdentity-text > .MuiTypography-root': { whiteSpace: 'normal', overflowWrap: 'anywhere' },
+    },
   },
   '& .MuiTableCell-head': { color: theme.palette.text.secondary, fontSize: '0.75rem', fontWeight: 500 },
 }));

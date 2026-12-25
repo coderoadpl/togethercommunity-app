@@ -244,7 +244,7 @@ export const MembersPanel = () => {
         )}
         noMatches={members.isSuccess && members.data.members.length > 0 && visibleMembers.length === 0 ? <Typography variant="body1">{t.members.noMatches}</Typography> : undefined}
       >
-        <MembersTableFrame>
+        <MembersTableFrame className="MembersTable-stacked">
         <ResponsiveTable>
             <TableContainer>
               <Table size="small" aria-label={t.members.heading}>

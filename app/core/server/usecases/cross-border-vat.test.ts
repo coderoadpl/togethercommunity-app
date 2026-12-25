@@ -343,6 +343,84 @@ describe('decideStoredOrderVat', () => {
     });
   });
 
+  const lastSecondOf2026InWarsaw = '2026-12-31T22:59:59.000Z';
+  const firstSecondOf2027InWarsaw = '2026-12-31T23:00:00.000Z';
+  const paidAt = (id: string, instant: string) => order({ id, paidAt: instant, createdAt: instant });
+
+  it('treats the OSS registration as the destination choice from the first second of 2027 in Warsaw', async () => {
+    const h = harness();
+    const before = paidAt('before', lastSecondOf2026InWarsaw);
+    const after = paidAt('after', firstSecondOf2027InWarsaw);
+    const below = { status: 'decided', taxPointDate: '2026-12-31', taxYear: 2026, destinationTaxation: false, lines: [{ row: 'E1', treatment: { kind: 'domestic' } }] };
+    const chosen = {
+      status: 'decided', taxPointDate: '2027-01-01', taxYear: 2027, destinationTaxation: true, thresholdExceeded: false,
+      lines: [{ row: 'E2', treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 } }], legalBasis: [expect.stringContaining('art. 28k ust. 1 and 4a')],
+    };
+
+    expect(await h.preview(before)).toMatchObject({ ok: true, value: below });
+    expect(await h.preview(after)).toMatchObject({ ok: true, value: chosen });
+    expect(await h.run(before)).toMatchObject({ ok: true, value: below });
+    expect(await h.run(after)).toMatchObject({ ok: true, value: chosen });
+    expect(await h.fake.repository.firstDestinationChoiceSaleDate('tenant-1')).toBeNull();
+  });
+
+  it('applies the registration rule to a pending sale by its own date and its recorded settings, not by the time of the retry', async () => {
+    const h = harness({ rate: 'down' });
+    const unregistered = { ...enabled, ossRegistered: false };
+    const before = paidAt('before', lastSecondOf2026InWarsaw);
+    const after = paidAt('after', firstSecondOf2027InWarsaw);
+    const afterUnregistered = paidAt('after-unregistered', '2027-01-02T10:00:00.000Z');
+    await h.run(before, enabled);
+    await h.run(after, enabled);
+    await h.run(afterUnregistered, unregistered);
+    h.setRate('ok');
+
+    expect(await h.run(before, enabled)).toMatchObject({ ok: true, value: { status: 'decided', destinationTaxation: false, lines: [{ row: 'E1' }] } });
+    expect(await h.run(after, unregistered)).toMatchObject({ ok: true, value: { status: 'decided', settings: enabled, destinationTaxation: true, lines: [{ row: 'E2' }] } });
+    expect(await h.run(afterUnregistered, enabled)).toMatchObject({ ok: true, value: { status: 'manual', settings: unregistered, manualReasons: [{ reason: 'oss_registration_missing' }] } });
+  });
+
+  it('keeps a pending 2027 sale recorded without the registration under Polish VAT when no sale was covered before it', async () => {
+    const h = harness({ rate: 'down' });
+    const sale = paidAt('sale', '2027-01-02T10:00:00.000Z');
+    await h.run(sale, { ...enabled, ossRegistered: false });
+    h.setRate('ok');
+
+    expect(await h.run(sale, enabled)).toMatchObject({ ok: true, value: { status: 'decided', destinationTaxation: false, lines: [{ row: 'E1' }] } });
+  });
+
+  it('returns a stored 2027 decision as it was taken before the registration was recorded', async () => {
+    const h = harness();
+    const sale = paidAt('sale', '2027-03-01T10:00:00.000Z');
+    const stored = await h.run(sale, { ...enabled, ossRegistered: false });
+
+    expect(stored).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
+    expect(await h.run(sale, enabled)).toEqual(stored);
+    expect(h.fake.writes).toHaveLength(1);
+  });
+
+  it('sends sales to manual handling for two years from the first covered sale once the registration ended', async () => {
+    const h = harness();
+    const ended = { ...enabled, ossRegistered: false };
+    await h.run(paidAt('covered', '2027-02-10T10:00:00.000Z'), enabled);
+
+    expect(await h.run(paidAt('earlier', '2027-02-09T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
+    expect(await h.run(paidAt('bound', '2029-02-09T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'manual', manualReasons: [{ reason: 'oss_registration_missing', country: 'DE' }] } });
+    expect(await h.run(paidAt('free', '2029-02-10T10:00:00.000Z'), ended)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
+  });
+
+  it('counts neither 2026 sales, sales outside the threshold nor explicitly chosen sales as covered by the registration', async () => {
+    const h = harness();
+    await h.run(paidAt('in-2026', lastSecondOf2026InWarsaw), enabled);
+    await h.run({ ...paidAt('business', '2027-01-05T10:00:00.000Z'), billing: businessBilling }, enabled);
+    await h.run(paidAt('explicit', '2027-01-06T10:00:00.000Z'), { ...enabled, destinationTaxationChosen: true });
+    expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2027, null)).toMatchObject({ firstRegistrationChoiceSaleDate: null });
+
+    await h.run(paidAt('covered', '2027-01-07T10:00:00.000Z'), enabled);
+    expect(await h.fake.repository.thresholdTotals('tenant-1', 'live', 2029, null)).toMatchObject({ firstRegistrationChoiceSaleDate: '2027-01-07' });
+    expect(await h.fake.repository.thresholdTotals('tenant-1', 'test', 2027, null)).toMatchObject({ firstRegistrationChoiceSaleDate: null });
+  });
+
   it('sends a VAT number from an EU country to manual handling when the billing address is outside the EU', async () => {
     const h = harness({ cardCountry: 'US' });
 
@@ -582,7 +660,7 @@ describe('OSS threshold counter', () => {
       decisions: {
         thresholdTotals: async (...args) => {
           calls.push(args);
-          return { ...EMPTY_THRESHOLD_TOTALS, currentYearNetPlnCents: 4_200_001, previousYearNetPlnCents: 10, pendingOrders: 1, manualOrders: 2 };
+          return { ...EMPTY_THRESHOLD_TOTALS, currentYearNetPlnCents: 4_200_001, previousYearNetPlnCents: 10, pendingOrders: 1, manualOrders: 2, firstRegistrationChoiceSaleDate: '2027-01-04' };
         },
         firstDestinationChoiceSaleDate: async () => '2026-03-02',
       },
@@ -602,6 +680,7 @@ describe('OSS threshold counter', () => {
       pendingOrders: 1,
       manualOrders: 2,
       destinationChoiceBindingEnds: '2028-03-02',
+      registrationChoiceBindingEnds: '2029-01-04',
     }));
     expect(calls).toEqual([['tenant-1', 'live', 2027, null]]);
   });
@@ -613,7 +692,7 @@ describe('OSS threshold counter', () => {
       clock: { nowIso: () => '2026-06-01T10:00:00.000Z' },
     });
 
-    expect(counter).toMatchObject({ ok: true, value: { enabled: CROSS_BORDER_VAT_DISABLED.enabled, exceeded: false, taxYear: 2026, destinationChoiceBindingEnds: null } });
+    expect(counter).toMatchObject({ ok: true, value: { enabled: CROSS_BORDER_VAT_DISABLED.enabled, exceeded: false, taxYear: 2026, destinationChoiceBindingEnds: null, registrationChoiceBindingEnds: null } });
   });
 
   it('refuses members', async () => {

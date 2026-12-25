@@ -17,7 +17,7 @@ import {
   type OrderDecisionInput,
   type ViesConsultation,
 } from './cross-border-vat.js';
-import { destinationChoiceBindingEnds } from './cross-border-settings.js';
+import { destinationChoiceBindingEnds, destinationChoiceBinds, registrationImpliesDestinationChoice } from './cross-border-settings.js';
 import { basisPointsPercent, destinationStandardRate, DESTINATION_STANDARD_RATES } from './destination-vat-rates.js';
 
 const standard = { kind: 'rate', percent: 23 } as const;
@@ -119,6 +119,10 @@ const vies = (over: Partial<ViesConsultation>): ViesConsultation => ({
   ...noVies, countryCode: 'DE', vatNumber: '123456789', requestIdentifier: 'WAPIAAAA', requestDate: '2026-03-01+01:00', checkedAt: '2026-03-01T10:00:00.000Z', ...over,
 });
 
+const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
+  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, firstRegistrationChoiceSaleDate: null, ...over,
+});
+
 const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
   buyerCountry: 'DE',
   deliveryCountry: null,
@@ -126,17 +130,14 @@ const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
   vies: noVies,
   cardCountry: 'DE',
   linesKnown: true,
+  taxPointDate: '2026-03-01',
   taxPointClear: true,
   sellerVatExempt: false,
   settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
   lines: [{ supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 }],
-  threshold: { currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null },
+  threshold: threshold({}),
   plnRateScaled: null,
   ...over,
-});
-
-const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
-  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, ...over,
 });
 
 describe('OSS threshold', () => {
@@ -345,5 +346,96 @@ describe('destination taxation choice', () => {
   it('binds for two years from the first covered sale', () => {
     expect(destinationChoiceBindingEnds('2026-03-15')).toBe('2028-03-15');
     expect(destinationChoiceBindingEnds('2028-02-29')).toBe('2030-03-01');
+    expect(destinationChoiceBinds('2027-01-01', '2026-12-31')).toBe(false);
+    expect(destinationChoiceBinds('2027-01-01', '2027-01-01')).toBe(true);
+    expect(destinationChoiceBinds('2027-01-01', '2028-12-31')).toBe(true);
+    expect(destinationChoiceBinds('2027-01-01', '2029-01-01')).toBe(false);
+    expect(destinationChoiceBinds(null, '2027-01-01')).toBe(false);
+  });
+});
+
+describe('Union OSS registration as the destination choice from 2027', () => {
+  const settings = { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true } as const;
+  const service = { supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 } as const;
+  const goods = { ...service, supplyKind: 'goods' } as const;
+  const invalidVatNumber = vies({ status: 'invalid' });
+  const explicitServiceBasis = 'E2: VAT Act art. 28k ust. 1, 3 and 4; Directive 2006/112/EC art. 58, art. 59c';
+  const registrationServiceBasis = 'VAT Act art. 28k ust. 1 and 4a; Directive 2006/112/EC art. 58, art. 59c';
+  const registrationGoodsBasis = 'VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 3a; Directive 2006/112/EC art. 33(a), art. 59c';
+
+  it('needs both the registration and a tax point date from 1 January 2027', () => {
+    expect(registrationImpliesDestinationChoice({ ossRegistered: true }, '2026-12-31')).toBe(false);
+    expect(registrationImpliesDestinationChoice({ ossRegistered: true }, '2027-01-01')).toBe(true);
+    expect(registrationImpliesDestinationChoice({ ossRegistered: false }, '2027-01-01')).toBe(false);
+  });
+
+  it.each([
+    ['electronic services', { lines: [service] }, 'E1', 'E2', `E2: ${registrationServiceBasis}`],
+    ['goods', { lines: [goods], deliveryCountry: 'DE' }, 'E3', 'E4', `E4: ${registrationGoodsBasis}`],
+    ['services for a buyer with an invalid VAT number', { lines: [service], vies: invalidVatNumber }, 'B4', 'B4', `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationServiceBasis}`],
+    ['goods for a buyer with an invalid VAT number', { lines: [goods], deliveryCountry: 'DE', vies: invalidVatNumber }, 'B4', 'B4', `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationGoodsBasis}`],
+  ] as const)('taxes %s at destination below the threshold only from 1 January 2027', (_label, facts, rowBefore, rowAfter, basisAfter) => {
+    expect(order({ ...facts, taxPointDate: '2026-12-31' })).toMatchObject({
+      status: 'decided', destinationTaxation: false, lines: [{ row: rowBefore, treatment: { kind: 'domestic' } }], legalBasis: [`${rowBefore}: ${LEGAL_BASIS_BY_ROW[rowBefore]}`],
+    });
+    expect(order({ ...facts, taxPointDate: '2027-01-01' })).toMatchObject({
+      status: 'decided', destinationTaxation: true, thresholdExceeded: false, thresholdNetPlnCents: 10_000,
+      lines: [{ row: rowAfter, treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 } }], legalBasis: [basisAfter],
+    });
+  });
+
+  it('names each provision once for an invalid VAT number with goods and services', () => {
+    expect(order({ lines: [service, goods, service], deliveryCountry: 'DE', vies: invalidVatNumber, taxPointDate: '2027-01-01' })).toMatchObject({
+      legalBasis: [
+        `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationServiceBasis}`,
+        `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationGoodsBasis}`,
+      ],
+    });
+  });
+
+  it.each([
+    ['chosen explicitly', { settings: { ...settings, destinationTaxationChosen: true } }],
+    ['caused by the crossing sale', { threshold: threshold({ currentYearNetPlnCents: 4_190_001 }) }],
+    ['caused by the previous year', { threshold: threshold({ previousYearExceeded: true }) }],
+  ] as const)('keeps the legal basis of destination taxation %s', (_label, facts) => {
+    for (const taxPointDate of ['2026-12-31', '2027-01-01']) {
+      expect(order({ ...facts, taxPointDate })).toMatchObject({ destinationTaxation: true, legalBasis: [explicitServiceBasis] });
+    }
+  });
+
+  it('keeps Polish VAT below the threshold without the registration', () => {
+    expect(order({ settings: { ...settings, ossRegistered: false }, taxPointDate: '2027-01-01' })).toMatchObject({ status: 'decided', destinationTaxation: false, lines: [{ row: 'E1' }] });
+  });
+
+  it('leaves domestic, business, non-EU and virtual-education sales as they were', () => {
+    const at = (facts: Partial<OrderDecisionInput>) => (['2026-12-31', '2027-01-01'] as const).map((taxPointDate) => {
+      const result = order({ ...facts, taxPointDate });
+      return result.status === 'blocked' ? result : { status: result.status, lines: result.lines, legalBasis: result.legalBasis };
+    });
+    for (const facts of [
+      { buyerCountry: 'PL', cardCountry: 'PL' },
+      { buyerCountry: 'US', cardCountry: 'US' },
+      { vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) },
+      { lines: [{ ...service, supplyKind: 'virtual_education' }] },
+      { lines: [{ ...service, supplyKind: 'virtual_education' }], vies: invalidVatNumber },
+    ] as const) {
+      const [before, after] = at(facts);
+      expect(before).toMatchObject({ status: 'decided' });
+      expect(after).toEqual(before);
+    }
+  });
+
+  it('sends a sale to manual handling when the registration ended within two years of the first sale it covered', () => {
+    const ended = (taxPointDate: string) => order({
+      settings: { ...settings, ossRegistered: false }, taxPointDate, threshold: threshold({ firstRegistrationChoiceSaleDate: '2027-01-01' }),
+    });
+    expect(ended('2026-12-31')).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
+    expect(ended('2027-01-01')).toMatchObject({ status: 'manual', destinationTaxation: true, manualReasons: [{ reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' }], legalBasis: [] });
+    expect(ended('2028-12-31')).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_missing' }] });
+    expect(ended('2029-01-01')).toMatchObject({ status: 'decided', lines: [{ row: 'E1' }] });
+  });
+
+  it('cites the provision that holds the choice for goods', () => {
+    expect(LEGAL_BASIS_BY_ROW.E4).toContain('art. 22a ust. 2 and 3;');
   });
 });

@@ -3266,6 +3266,18 @@ describe('shipping CLI', () => {
     expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.validation);
   });
 
+  it('names the Union OSS scheme in the cross-border VAT line and in the option help', async () => {
+    const crossBorderVat = { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true };
+    h.updateTenantSettings.mockResolvedValue(ok({ settings: { crossBorderVat } }));
+    await run('tenant', 'settings-set', '--cross-border-vat', JSON.stringify(crossBorderVat));
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Union OSS registered true'));
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    await run('tenant', 'settings-set', '--help');
+    const help = stdout.mock.calls.map(([chunk]) => String(chunk)).join('').replaceAll(/\s+/g, ' ');
+    stdout.mockRestore();
+    expect(help).toContain('ossRegistered means the Union OSS scheme only, not non-Union OSS or IOSS');
+  });
+
   it('sets the external storefront with its address and switches back to built-in', async () => {
     h.updateTenantSettings.mockResolvedValue(ok({ settings: { storefront: { mode: 'external', externalOrigin: 'https://shop.example.test' } } }));
     await run('tenant', 'settings-set', '--storefront-mode', 'external', '--storefront-external-origin', ' https://shop.example.test ');

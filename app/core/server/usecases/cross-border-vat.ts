@@ -193,7 +193,7 @@ const MANUAL_REASON_TEXT: Readonly<Record<ManualHandlingReason['reason'], string
   delivery_country_missing: 'the goods have no delivery country',
   delivery_country_mismatch: 'the goods for a VAT-registered business are delivered to another country',
   destination_rate_missing: 'no destination VAT rate is maintained for this product',
-  oss_registration_missing: 'destination taxation applies but the workspace is not registered for OSS',
+  oss_registration_missing: 'destination taxation applies but the workspace is not registered for the Union OSS scheme',
   seller_vat_exempt: 'the seller is VAT-exempt',
   location_evidence_incomplete: 'the buyer location is not confirmed by the payment card',
   location_evidence_conflict: 'the payment card country contradicts the billing country',
@@ -331,6 +331,7 @@ const computeDecision = (
     buyerName: effectiveInvoiceBilling(order)?.companyName.trim() || null,
     vies: facts.vies,
     cardCountry: facts.card,
+    taxPointDate: facts.taxPointDate,
     linesKnown: (order.lines ?? []).length > 0,
     taxPointClear: taxPointClear(order),
     sellerVatExempt: input.sellerVatExempt,
@@ -443,6 +444,7 @@ export const getOssThresholdCounter = async (
     pendingOrders: totals.pendingOrders,
     manualOrders: totals.manualOrders,
     destinationChoiceBindingEnds: firstSale === null ? null : destinationChoiceBindingEnds(firstSale),
+    registrationChoiceBindingEnds: totals.firstRegistrationChoiceSaleDate === null ? null : destinationChoiceBindingEnds(totals.firstRegistrationChoiceSaleDate),
   });
 };
 

@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
-import { crossBorderVatSettingsSchema, type CourseSupplyClassification, type CrossBorderVatSettings } from './cross-border-settings.js';
+import {
+  crossBorderVatSettingsSchema,
+  destinationChoiceBinds,
+  registrationImpliesDestinationChoice,
+  type CourseSupplyClassification,
+  type CrossBorderVatSettings,
+} from './cross-border-settings.js';
 import { destinationStandardRate } from './destination-vat-rates.js';
 import { exchangeRateSnapshotSchema, toPlnCents, warsawCalendarDate } from './exchange-rate.js';
 import { invoiceVatTreatmentSchema, type InvoiceVatTreatment } from './tenant.js';
@@ -276,7 +282,7 @@ export const LEGAL_BASIS_BY_ROW: Readonly<Record<DecisionRow, string>> = {
   E1: 'VAT Act art. 28k ust. 2 and 3; Directive 2006/112/EC art. 58, art. 59c(1)',
   E2: 'VAT Act art. 28k ust. 1, 3 and 4; Directive 2006/112/EC art. 58, art. 59c',
   E3: 'VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 1-3; Directive 2006/112/EC art. 33(a), art. 59c',
-  E4: 'VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 2 and 4; Directive 2006/112/EC art. 33(a), art. 59c',
+  E4: 'VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 2 and 3; Directive 2006/112/EC art. 33(a), art. 59c',
   E5: 'VAT Act art. 28g ust. 3; Directive 2006/112/EC art. 54(1)',
   B1: 'VAT Act art. 28b ust. 1, art. 106e ust. 1 pkt 18; Directive 2006/112/EC art. 44, art. 196',
   B2: 'VAT Act art. 13 ust. 1-2, art. 41 ust. 3, art. 42 ust. 1; Directive 2006/112/EC art. 138(1)',
@@ -284,6 +290,17 @@ export const LEGAL_BASIS_BY_ROW: Readonly<Record<DecisionRow, string>> = {
   B4: 'Regulation (EU) 282/2011 art. 18(2)',
   N1: 'VAT Act art. 28k ust. 1, art. 28g ust. 3, art. 28b ust. 1; Directive 2006/112/EC art. 44, art. 54(1), art. 58',
   N2: 'VAT Act art. 2 pkt 8 lit. a, art. 41 ust. 4, 6 and 6a; Directive 2006/112/EC art. 146(1)(a)',
+};
+
+const REGISTRATION_CHOICE_LEGAL_BASIS: Readonly<Record<Exclude<SupplyKind, 'virtual_education'>, string>> = {
+  electronic_service: 'VAT Act art. 28k ust. 1 and 4a; Directive 2006/112/EC art. 58, art. 59c',
+  goods: 'VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 3a; Directive 2006/112/EC art. 33(a), art. 59c',
+};
+
+const lineLegalBasis = (line: Pick<OrderVatDecisionLine, 'row' | 'supplyKind' | 'treatment'>, chosenByRegistration: boolean): string => {
+  if (!chosenByRegistration || line.treatment.kind !== 'oss' || line.supplyKind === 'virtual_education') return `${line.row}: ${LEGAL_BASIS_BY_ROW[line.row]}`;
+  const basis = REGISTRATION_CHOICE_LEGAL_BASIS[line.supplyKind];
+  return line.row === 'B4' ? `B4: ${LEGAL_BASIS_BY_ROW.B4}; ${basis}` : `${line.row}: ${basis}`;
 };
 
 export interface OrderDecisionLineInput {
@@ -299,6 +316,7 @@ export interface OssThresholdState {
   previousYearExceeded: boolean;
   pendingOrders: number;
   laterFinalSalesReachPlnCents: number | null;
+  firstRegistrationChoiceSaleDate: string | null;
 }
 
 export interface OrderDecisionInput {
@@ -308,6 +326,7 @@ export interface OrderDecisionInput {
   vies: ViesConsultation;
   cardCountry: string | null;
   linesKnown: boolean;
+  taxPointDate: string;
   taxPointClear: boolean;
   sellerVatExempt: boolean;
   settings: CrossBorderVatSettings;
@@ -386,7 +405,11 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
   const thresholdNetPlnCents = input.plnRateScaled === null ? baseCents : toPlnCents(baseCents, input.plnRateScaled);
   const thresholdExceeded = input.threshold.currentYearExceeded
     || input.threshold.currentYearNetPlnCents + thresholdNetPlnCents > OSS_THRESHOLD_PLN_CENTS;
-  const destinationTaxation = thresholdSettled(input.settings, input.threshold) || thresholdExceeded;
+  const chosenOrExceeded = thresholdSettled(input.settings, input.threshold) || thresholdExceeded;
+  const impliedByRegistration = registrationImpliesDestinationChoice(input.settings, input.taxPointDate);
+  const destinationTaxation = chosenOrExceeded
+    || impliedByRegistration
+    || destinationChoiceBinds(input.threshold.firstRegistrationChoiceSaleDate, input.taxPointDate);
   const manualReasons: ManualHandlingReason[] = [];
   const manual = (reason: ManualHandlingReasonCode, lineIndex: number | null = null, country: string | null = null) => {
     manualReasons.push({ reason, lineIndex, country });
@@ -451,7 +474,7 @@ export const decideOrderVat = (input: OrderDecisionInput): OrderDecisionResult =
     evidence: location.evidence,
     flags: status === 'decided' ? unique(flags) : [],
     manualReasons,
-    legalBasis: status === 'decided' ? unique(lines.map((line) => line.row)).map((row) => `${row}: ${LEGAL_BASIS_BY_ROW[row]}`) : [],
+    legalBasis: status === 'decided' ? unique(lines.map((line) => lineLegalBasis(line, !chosenOrExceeded && impliedByRegistration))) : [],
   };
 };
 
@@ -467,10 +490,11 @@ export const ossThresholdCounterSchema = z.object({
   pendingOrders: z.number().int().nonnegative(),
   manualOrders: z.number().int().nonnegative(),
   destinationChoiceBindingEnds: z.string().nullable(),
+  registrationChoiceBindingEnds: z.string().nullable(),
 });
 export type OssThresholdCounter = z.infer<typeof ossThresholdCounterSchema>;
 
-export const ossThresholdExceeded = (threshold: Omit<OssThresholdState, 'pendingOrders' | 'laterFinalSalesReachPlnCents'>): boolean =>
+export const ossThresholdExceeded = (threshold: Pick<OssThresholdState, 'currentYearNetPlnCents' | 'previousYearNetPlnCents' | 'currentYearExceeded' | 'previousYearExceeded'>): boolean =>
   threshold.previousYearExceeded
   || threshold.currentYearExceeded
   || threshold.previousYearNetPlnCents > OSS_THRESHOLD_PLN_CENTS

@@ -1,4 +1,5 @@
 import type { OrderListItem } from '#core/domain/index.js';
+import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
 import { OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
 import type { DecisionLockedOrder, LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '../cross-border-ports.js';
@@ -13,6 +14,7 @@ export const EMPTY_THRESHOLD_TOTALS: OssThresholdTotals = {
   pendingOrders: 0,
   manualOrders: 0,
   laterFinalSalesReachPlnCents: null,
+  firstRegistrationChoiceSaleDate: null,
 };
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
@@ -55,10 +57,16 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
   return reaches.length === 0 ? null : Math.max(...reaches);
 };
 
-const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
-  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && (pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0))
+const firstCountingSale = (rows: readonly OrderVatDecision[]): string | null => rows
+  .filter((row) => pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0)
   .map((row) => row.taxPointDate)
   .toSorted(compareText)[0] ?? null;
+
+const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null =>
+  firstCountingSale(rows.filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen));
+
+const firstRegistrationChoiceSale = (rows: readonly OrderVatDecision[]): string | null =>
+  firstCountingSale(rows.filter((row) => !row.settings.destinationTaxationChosen && registrationImpliesDestinationChoice(row.settings, row.taxPointDate)));
 
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
@@ -81,6 +89,7 @@ export const createOrderVatDecisionsFake = (options: {
       pendingOrders: base.pendingOrders + current.pending + previous.pending,
       manualOrders: base.manualOrders + current.manual + previous.manual,
       laterFinalSalesReachPlnCents: position === null ? null : laterFinalSalesReach(year, position),
+      firstRegistrationChoiceSaleDate: base.firstRegistrationChoiceSaleDate ?? firstRegistrationChoiceSale(ledger),
     };
   };
   const repository: OrderVatDecisionRepository = {

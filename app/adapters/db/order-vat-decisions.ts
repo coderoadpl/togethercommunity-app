@@ -5,6 +5,7 @@ import {
   orderBillingDataSchema,
   orderShippingSchema,
 } from '#core/domain/index.js';
+import { OSS_REGISTRATION_IMPLIES_CHOICE_FROM } from '#core/domain/cross-border-settings.js';
 import {
   OSS_THRESHOLD_PLN_CENTS,
   orderVatDecisionIsDomestic,
@@ -85,6 +86,25 @@ const laterFinalSalesReach = async (
   return row?.reach == null ? null : Number(row.reach);
 };
 
+const countsTowardThreshold = or(
+  pendingTowardThreshold,
+  and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
+);
+
+const firstRegistrationChoiceSaleDate = async (db: Db, tenantId: string, mode: 'live' | 'test'): Promise<string | null> => {
+  const [row] = await db
+    .select({ first: sql<string | null>`min(${taxPointDate} collate "C")` })
+    .from(orderVatDecisions)
+    .where(and(
+      eq(orderVatDecisions.tenantId, tenantId),
+      eq(orderVatDecisions.mode, mode),
+      countsTowardThreshold,
+      sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true, "destinationTaxationChosen": false}}'::jsonb`,
+      sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
+    ));
+  return row?.first ?? null;
+};
+
 const thresholdTotals = async (
   db: Db,
   tenantId: string,
@@ -102,6 +122,7 @@ const thresholdTotals = async (
     pendingOrders: current.pending + previous.pending,
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
+    firstRegistrationChoiceSaleDate: await firstRegistrationChoiceSaleDate(db, tenantId, mode),
   };
 };
 
@@ -131,10 +152,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .where(and(
         eq(orderVatDecisions.tenantId, tenantId),
         eq(orderVatDecisions.mode, 'live'),
-        or(
-          pendingTowardThreshold,
-          and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
-        ),
+        countsTowardThreshold,
         sql`${orderVatDecisions.decision} @> '{"settings": {"destinationTaxationChosen": true}}'::jsonb`,
       ));
     return row?.first ?? null;

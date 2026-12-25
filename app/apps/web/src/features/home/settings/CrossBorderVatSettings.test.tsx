@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CROSS_BORDER_VAT_DISABLED } from '#core/domain/index.js';
+import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
 
 import { crossBorderEn } from '../../../i18n/cross-border.en.js';
 import { en } from '../../../i18n/en.js';
@@ -12,13 +13,13 @@ import { server } from '../../../test/server.js';
 import { CrossBorderVatSettingsSection } from './CrossBorderVatSettings.js';
 
 const copy = crossBorderEn;
-const counter = {
+const counter: OssThresholdCounter = {
   enabled: true, destinationTaxationChosen: false, ossRegistered: false, taxYear: 2027, currentYearNetPlnCents: 4_200_100,
   previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true, pendingOrders: 2, manualOrders: 3,
-  destinationChoiceBindingEnds: null,
+  destinationChoiceBindingEnds: null, registrationChoiceBindingEnds: null,
 };
 
-const recordUpdates = (overrides: { destinationChoiceBindingEnds?: string } = {}) => {
+const recordUpdates = (overrides: Partial<OssThresholdCounter> = {}) => {
   const updates = vi.fn();
   server.use(
     http.get('/api/sales/oss-threshold', () => HttpResponse.json({ ok: true, data: { ...counter, ...overrides } })),
@@ -64,6 +65,26 @@ describe('cross-border VAT settings', () => {
     expect(screen.getByLabelText(copy.destinationTaxationChosen)).toBeDisabled();
     expect(screen.getByLabelText(copy.enabled)).toBeDisabled();
     expect(screen.getByLabelText(copy.ossRegistered)).toBeEnabled();
+  });
+
+  const below = { exceeded: false, currentYearNetPlnCents: 10_000 };
+  it.each([
+    ['Polish VAT below the threshold without the registration', below, copy.notExceeded],
+    ['Polish VAT below the threshold for a registered seller in 2026', { ...below, ossRegistered: true, taxYear: 2026 }, copy.notExceeded],
+    ['destination VAT below the threshold for a registered seller from 2027', { ...below, ossRegistered: true }, copy.chosenByRegistration],
+    ['manual handling while the choice of an ended registration may still bind', { ...below, registrationChoiceBindingEnds: '2999-01-04' }, copy.registrationEnded('2999-01-04')],
+    ['Polish VAT once the choice of an ended registration no longer binds', { ...below, registrationChoiceBindingEnds: '2020-01-04' }, copy.notExceeded],
+    ['destination VAT above the threshold for a registered seller', { ossRegistered: true, registrationChoiceBindingEnds: '2999-01-04' }, copy.exceeded],
+  ] as const)('announces %s', async (_label, overrides, message) => {
+    recordUpdates(overrides);
+    renderWithProviders(<CrossBorderVatSettingsSection canEdit stored={{ ...CROSS_BORDER_VAT_DISABLED, enabled: true }} />);
+    const view = within(await screen.findByTestId('oss-threshold-counter'));
+    const messages = [copy.exceeded, copy.notExceeded, copy.chosenByRegistration, copy.registrationEnded('2999-01-04')];
+    expect(messages.filter((text) => view.queryByText(text) !== null)).toEqual([message]);
+  });
+
+  it('names the Union scheme next to the registration checkbox', () => {
+    expect(copy.ossRegistered).toContain('Union scheme');
   });
 
   it('shows a visible error when the settings change is refused', async () => {

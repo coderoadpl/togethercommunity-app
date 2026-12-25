@@ -354,11 +354,15 @@ manual-handling reasons, VIES result, location evidence and flags), or `null`
 when none was taken; the session needs `order:read`.
 `orders oss-threshold` prints the workspace's live EU distance-sales totals for
 the current and previous year against the 42 000 PLN threshold, the number of
-pending and manual orders and the end of the destination-choice binding
-period, and needs `tenant:settings:read`.
+pending and manual orders, the end of the destination-choice binding period
+and the end of the two years after a choice implied by the Union OSS
+registration (`registrationChoiceBindingEnds`), and needs
+`tenant:settings:read`.
 `tenant settings-set --cross-border-vat '<json>'` stores the cross-border VAT
-setting and an empty value removes it. It is refused with `validation` for a
-VAT-exempt workspace, and with `conflict` when, within the binding period of
+setting and an empty value removes it. `ossRegistered` means the Union OSS
+scheme only, not non-Union OSS or IOSS; for sales dated 1 January 2027 or later
+it also counts as the choice of taxation at destination. The command is refused
+with `validation` for a VAT-exempt workspace, and with `conflict` when, within the binding period of
 the destination choice, it would withdraw the choice, switch the handling off
 or remove the setting; see
 [Cross-border VAT rules](cross-border-vat.md#how-together-applies-the-rules).

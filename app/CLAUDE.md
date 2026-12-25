@@ -498,7 +498,9 @@ patterns across every tracked file. An exception needs a line in
 - No `any`. No `as` (except `as const`). Parse with zod at every boundary.
 - Expected domain and application failures return `Result<T, AppError>`. Infrastructure
   promise rejections propagate to the server error seam, which normalizes them to
-  `internal`; do not catch them separately in each use-case.
+  `internal`, or to `unavailable` for a PostgreSQL lock error on a route that is
+  safe to repeat ([Answers to lock errors](docs/data-atomicity.md#answers-to-lock-errors));
+  do not catch them separately in each use-case.
   New error kinds go into `ERROR_CODES` in `core/domain/errors.ts` and get an
   HTTP status + exit code mapping in `core/contract/http-status.ts` (exhaustive).
 - Authenticated application entry points use `ctx: Ctx` and the capability

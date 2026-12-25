@@ -379,7 +379,8 @@ request reads again. How the refusal reaches the client differs by path:
 
 - The request origin check rejects when either the domain list or the surface
   assignments cannot be read, and the request ends in `500` through the server
-  error seam.
+  error seam, or in a retryable `503` for a lock error on a request that is safe
+  to repeat ([Answers to lock errors](data-atomicity.md#answers-to-lock-errors)).
 - When the trusted-origin list cannot be computed as the sign-in handler
   starts, the handler rejects and the request also ends in `500` through the
   server error seam.
@@ -541,6 +542,7 @@ marker is removed, from the request's `Cookie` header and, as its own
 directions.
 
 When the surface lookup fails, an `account` or `checkout` route answers `500`
+(or the retryable `503` of [Answers to lock errors](data-atomicity.md#answers-to-lock-errors))
 and never reaches its handler. An `any` or `platform` route that needs the
 lookup is then handled as on a public host, so health checks and webhooks keep
 answering.

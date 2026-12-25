@@ -1,5 +1,5 @@
 import { lockActiveCourses } from './course-reference-lock.js';
-import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 
 import type { AccessItem, Chapter, LessonBlock } from '#core/domain/index.js';
 import { normalizeEmail, productSlugFromTitle } from '#core/domain/index.js';
@@ -11,6 +11,7 @@ import type {
   ImportedUserState,
 } from '#adapters/auth/import-credential.js';
 
+import { changeProposalTransactionLock } from './change-proposal-bounds.js';
 import type { Db } from './client.js';
 import { appendGrantMemberEvent } from './member-events.js';
 import {
@@ -680,6 +681,11 @@ const planSimpleKind = <
   return { report, creates, updates };
 };
 
+// An approval locks modules and lessons one by one in its own order, which the id-ordered locks of an import could deadlock with, so the two never overlap.
+const excludeProposalTransactions = async (tx: Db, tenantId: string): Promise<void> => {
+  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${changeProposalTransactionLock(tenantId)}, 0))`);
+};
+
 const legacyRowsById = <TRow extends { legacyId: string | null }>(rows: TRow[]): Map<string, TRow> => {
   const byLegacy = new Map<string, TRow>();
   for (const row of rows) {
@@ -856,10 +862,10 @@ const importTenant = async (
     tenantSlug,
   });
 
-  const coursePlan = planSimpleKind({
+  const planCourses = (rows: typeof courseRows) => planSimpleKind({
     kind: 'courses',
     entries: bundle.courses,
-    existingByLegacy: legacyRowsById(courseRows),
+    existingByLegacy: legacyRowsById(rows),
     rowFields: (row) => ({
       name: row.name,
       description: row.description,
@@ -884,10 +890,10 @@ const importTenant = async (
   });
 
   const courseOrderIndex = moduleOrderByCourse(bundle);
-  const modulePlan = planSimpleKind({
+  const planModules = (rows: typeof moduleRows) => planSimpleKind({
     kind: 'modules',
     entries: bundle.modules,
-    existingByLegacy: legacyRowsById(moduleRows),
+    existingByLegacy: legacyRowsById(rows),
     rowFields: (row) => ({
       courseIds: row.courseIds,
       title: row.title,
@@ -934,10 +940,10 @@ const importTenant = async (
     }),
   });
 
-  const lessonPlan = planSimpleKind({
+  const planLessons = (rows: typeof lessonRows) => planSimpleKind({
     kind: 'lessons',
     entries: bundle.lessons,
-    existingByLegacy: legacyRowsById(lessonRows),
+    existingByLegacy: legacyRowsById(rows),
     rowFields: (row) => ({ name: row.name, contents: row.contents }),
     desired: (entry) => ({ name: entry.name, contents: entry.contents }),
     insert: (entry, patch) => ({
@@ -1302,34 +1308,57 @@ const importTenant = async (
     progressUpdates.push({ id: existing.id, patch, updatedAt: now });
   }
 
+  const contentReports = options.apply
+    ? [
+        await db.transaction(async (tx) => {
+          await excludeProposalTransactions(tx, tenantId);
+          const lockedRows = await tx.select().from(courses)
+            .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, [...maps.courseIds.values()])))
+            .orderBy(asc(courses.id)).for('update');
+          const { report, creates, updates } = planCourses(lockedRows);
+          for (const batch of chunk(creates, 100)) await tx.insert(courses).values(batch);
+          for (const update of updates) {
+            await tx
+              .update(courses)
+              .set(update.patch)
+              .where(and(eq(courses.tenantId, tenantId), eq(courses.id, update.id)));
+          }
+          return report;
+        }, { isolationLevel: 'read committed' }),
+        await db.transaction(async (tx) => {
+          await excludeProposalTransactions(tx, tenantId);
+          const lockedRows = await tx.select().from(courseModules)
+            .where(and(eq(courseModules.tenantId, tenantId), inArray(courseModules.id, [...maps.moduleIds.values()])))
+            .orderBy(asc(courseModules.id)).for('update');
+          const { report, creates, updates } = planModules(lockedRows);
+          for (const batch of chunk(creates, 100)) await tx.insert(courseModules).values(batch);
+          for (const update of updates) {
+            await tx
+              .update(courseModules)
+              .set(update.patch)
+              .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, update.id)));
+          }
+          return report;
+        }, { isolationLevel: 'read committed' }),
+        await db.transaction(async (tx) => {
+          await excludeProposalTransactions(tx, tenantId);
+          const lockedRows = await tx.select().from(courseLessons)
+            .where(and(eq(courseLessons.tenantId, tenantId), inArray(courseLessons.id, [...maps.lessonIds.values()])))
+            .orderBy(asc(courseLessons.id)).for('update');
+          const { report, creates, updates } = planLessons(lockedRows);
+          for (const batch of chunk(creates, 100)) await tx.insert(courseLessons).values(batch);
+          for (const update of updates) {
+            await tx
+              .update(courseLessons)
+              .set(update.patch)
+              .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, update.id)));
+          }
+          return report;
+        }, { isolationLevel: 'read committed' }),
+      ]
+    : [planCourses(courseRows).report, planModules(moduleRows).report, planLessons(lessonRows).report];
+
   if (options.apply) {
-    await db.transaction(async (tx) => {
-      for (const batch of chunk(coursePlan.creates, 100)) await tx.insert(courses).values(batch);
-      for (const update of coursePlan.updates) {
-        await tx
-          .update(courses)
-          .set(update.patch)
-          .where(and(eq(courses.tenantId, tenantId), eq(courses.id, update.id)));
-      }
-    });
-    await db.transaction(async (tx) => {
-      for (const batch of chunk(modulePlan.creates, 100)) await tx.insert(courseModules).values(batch);
-      for (const update of modulePlan.updates) {
-        await tx
-          .update(courseModules)
-          .set(update.patch)
-          .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, update.id)));
-      }
-    });
-    await db.transaction(async (tx) => {
-      for (const batch of chunk(lessonPlan.creates, 100)) await tx.insert(courseLessons).values(batch);
-      for (const update of lessonPlan.updates) {
-        await tx
-          .update(courseLessons)
-          .set(update.patch)
-          .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, update.id)));
-      }
-    });
     await db.transaction(async (tx) => {
       const courseIds = [...productPlan.creates, ...productPlan.updates.map((update) => update.patch)]
         .flatMap((product) => product.accessItems.map((item) => item.courseId));
@@ -1401,9 +1430,7 @@ const importTenant = async (
     bundleSlug: target.tenant.bundleSlug,
     tenantId,
     kinds: [
-      coursePlan.report,
-      modulePlan.report,
-      lessonPlan.report,
+      ...contentReports,
       productPlan.report,
       memberReport,
       grantReport,

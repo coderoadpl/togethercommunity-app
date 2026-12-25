@@ -591,6 +591,47 @@ The legacy importer also uses interactive transactions for each import unit and
 for each repair batch. It is a maintenance boundary rather than a core port, but
 it is subject to the same `node-postgres` constraint.
 
+The importer (`adapters/db/importer.ts`) writes courses, modules and lessons in
+three separate transactions, in that order, each at an explicit
+`READ COMMITTED`. Each one takes the workspace's change proposal transaction
+lock in shared mode, then locks the workspace's existing rows of that one table
+that the bundle names, with `FOR UPDATE` ordered by id, and only then compares
+the rows it locked with the bundle and writes. An edit that commits while the
+import waits for its row is therefore part of the comparison: the report names
+the value the import replaced, a row that matched the bundle only before the
+edit is updated instead of skipped, and a row that was deleted is created again
+under the id the import had planned for it. Another workspace's rows are neither
+read nor locked, also when they carry the same ids.
+
+None of these transactions locks rows of a second table, so none can cross the
+course, module, lesson order of the other writers. Those that lock several
+courses at once do so ordered by id as well. A proposal approval or dry run
+locks modules and lessons one at a time in an order of its own; the change
+proposal transaction lock, which both sides take before any row, keeps the two
+apart.
+
+These limits remain:
+
+- The bundle still decides every column it carries. The import replaces an edit
+  to such a column whether it was committed before the import or while it waited;
+  the lock makes the report and the decision current, it does not keep the edit.
+- The waits have no bound of their own. An approval or dry run that waits longer
+  than its bound for an import answers busy.
+- The three transactions are separate, and so are the later ones for products,
+  members, grants and progress. A failure leaves the earlier ones committed, and
+  an edit can commit between two of them.
+- The ids that references between records use are planned before the first
+  transaction. A row that another writer creates with the same legacy id after
+  that makes the insert fail on the unique index and rolls back that
+  transaction. Two imports that create the same records in one workspace can
+  also deadlock on that index, and PostgreSQL then aborts one of them.
+- A dry run reads without locks and reports what it saw.
+- Products, members, grants and progress are still compared with rows read
+  before the first transaction and without locks.
+- The demo reseed (`adapters/db/reseed-run.ts`) deletes the content of the demo
+  workspaces without the shared lock and in no stated order, so it can deadlock
+  with an import into one of them.
+
 Automatic invoice requests use a dedicated `auto_invoice_jobs` table. Extending
 `ksef_submission_jobs` would require nullable invoice references and a second
 job lifecycle before an invoice or its frozen KSeF artifact exists. The separate
@@ -762,6 +803,8 @@ These transactions set `READ COMMITTED` themselves:
   `OrganizationRepository.createWithOwner`, and
   `EffectiveTenantConfigReader.findStorageInEffect`, which tries the storage lock
   without waiting and answers `switching` when a switch holds it;
+- legacy bundle import: the course, module and lesson transactions of
+  `adapters/db/importer.ts`;
 - Furgonetka connections: `FurgonetkaSettingsStore.read` and `readEffective`,
   `OrganizationFurgonetkaSettingsStore.read` and
   `sanitizeFurgonetkaConnections`;
@@ -907,12 +950,12 @@ import holds them, nor a change to a module's courses or chapters, or to a
 course's modules, that makes the target reachable through an already published
 product after the import read the modules. Some writers neither take the shared
 lock nor lock product rows in id order, so they can deadlock with an import into
-the same workspace, and PostgreSQL then aborts one of the two: the operator
-script `scripts/import.ts`, which can update several products in one transaction,
-and the demo reseed (`adapters/db/reseed-run.ts`), which deletes all products of
-the demo workspaces in one statement. A record that needs no content write
-(`unchanged`) and a product record take none of these locks, except that a lesson
-record marking an edition locks its lesson row.
+the same workspace, and PostgreSQL then aborts one of the two: the product step
+of the operator script `scripts/import.ts`, which can update several products in
+one transaction, and the demo reseed (`adapters/db/reseed-run.ts`), which deletes
+all products of the demo workspaces in one statement. A record that needs no
+content write (`unchanged`) and a product record take none of these locks, except
+that a lesson record marking an edition locks its lesson row.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

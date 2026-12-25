@@ -73,11 +73,16 @@ colours and links; it never shows the support e-mail address.
   `prefers-color-scheme: dark`. It is cached for 30 seconds and varies by
   `Host` and `x-tenant`.
 
-The catalogue and the product page are cached the same way:
-`Cache-Control: public, max-age=30`, `Vary: Host, x-tenant` and an entity tag.
+The browser may keep its own copy of the catalogue and the product page for 30
+seconds: `Cache-Control: private, max-age=30`, `Vary: Host, x-tenant` and an entity
+tag. A shared cache must not store these pages, because every answer carries its own
+[nonce](security.md#account-and-delivery-boundaries). A copy shared between visitors
+waits for the owner's decision on D9.
+
 The tag is built from the workspace, its content version, the request host, the
-Checkout origin and the rendered page, because a stock change alone does not
-move the content version. A request whose `If-None-Match` names a copy of the
+Checkout origin, the rendered page and the nonce of the copy; the rendered page is part
+of it because a stock change alone does not move the content version. The nonce does not
+take part in the comparison. A request whose `If-None-Match` names a copy of the
 current page answers `304` with the same caching headers and no content security
 policy, so the browser keeps the policy its copy came with. The cart, the
 sales-link page, the not-found page, the redirects, the answer to a submitted
@@ -209,20 +214,20 @@ cached.
 
 #### Live stock
 
-A cached page can be up to 30 seconds old, so the product page script reads
-`GET /api/public/offer?productRef=<product id>` again when the page opens, when
-the browser brings it back from its history, after a variant link has loaded the product
+The copy a browser keeps can be up to 30 seconds old, so the product page script reads
+`GET /api/public/offer?productRef=<product id>` again when the page opens, when the
+browser brings it back from its history, after a variant link has loaded the product
 section again, after a step in the browser history that keeps the page open, and before
 "Buy now" leaves the page. A plain click on any variant link loads the section, also on
 the link of the variant already shown. A step in the history loads it only when the path
-or the query differs from the one shown; the read follows that load.
-Caches ask the server on every such read, and the entity tag of the answer covers stock,
-so the answer normally states the stock at the moment of the read. There is one exception: when the stock changes while the server puts an
-answer together, the answer can carry the stock of one moment and the entity tag of
-another. A cache that holds that answer then gets it confirmed with `304` for as long
-as the tag matches, so the page can show an outdated limit until the stock or the
-workspace's content changes again. The checks at "Buy now" on the server and at the
-checkout do not use this answer.
+or the query differs from the one shown; the read follows that load. Caches ask the
+server on every such read, and the entity tag of the answer covers stock, so the answer
+normally states the stock at the moment of the read. There is one exception: when the
+stock changes while the server puts an answer together, the answer can carry the stock
+of one moment and the entity tag of another. A cache that holds that answer then gets it
+confirmed with `304` for as long as the tag matches, so the page can show an outdated
+limit until the stock or the workspace's content changes again. The checks at "Buy now"
+on the server and at the checkout do not use this answer.
 
 - The script corrects the prices, the stock label, the highest quantity, the
   sold-out mark of each listed variant and whether "Add to cart" is offered. Apart from
@@ -270,14 +275,15 @@ checkout do not use this answer.
   section. A page without a form takes any such copy that has one, also one without the
   other controls; a page with a form takes only a copy that has every control the read
   calls for.
-- A shared cache can hand back an older copy for up to 30 seconds after the stock
-  changed. When the script does not use the copy, or cannot load it, the product section
-  is not replaced, but the corrections from the offer that was read stay in place. A page
-  without a form then shows the current price and stock label and still no "Buy now". The
-  script tries again at the next read that finds a control missing. When it uses the copy,
-  it corrects the copy with the same offer, as described above; everything else in the
-  section, for example the description, is what the copy says. While a form has no
-  quantity field, "Buy now" buys one piece and "Add to cart" adds one per click.
+- The copy comes from the server, not from the browser's cache. It can still differ from
+  the offer that was read when the stock changes between the two. When the script does
+  not use the copy, or cannot load it, the product section is not replaced, but the
+  corrections from the offer that was read stay in place. A page without a form then
+  shows the current price and stock label and still no "Buy now". The script tries again
+  at the next read that finds a control missing. When it uses the copy, it corrects the
+  copy with the same offer, as described above; everything else in the section, for
+  example the description, is what the copy says. While a form has no quantity field,
+  "Buy now" buys one piece and "Add to cart" adds one per click.
 - When the read fails or takes longer than four seconds, the page stays as it is
   and does not stop "Buy now"; the rules about a changed quantity and about a variant link,
   a step in the browser history or a return from it still apply. The server reads the

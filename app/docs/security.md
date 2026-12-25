@@ -939,19 +939,16 @@ The checkout builds the new address from that origin and the refused product, an
 copies nothing but the value of `host`, URL-encoded; the cart then applies the
 rule for `host` described above.
 
-The catalogue and the product page are cacheable for 30 seconds, so the nonce is
-not unique per request there: everyone who receives the same cached copy receives
-the same nonce, and it can be read by requesting the page. The 30 seconds are the time
-until a cache has to ask the server again, not the lifetime of the nonce: when the page
-is the same at that moment, a `304` makes the same stored copy fresh for another 30
-seconds, so its nonce can be shared for as long as the cache keeps the copy and every such
-request finds the page the same. During that time the nonce does not stop an attacker who can already inject markup
-into that same copy; the protection against injection on these pages is the escaping and the
-HTML sanitizer described below. The nonce comes from the server for every copy it
-renders and the policy itself is not loosened. The entity tag names the copy, and a
-`304` for these pages carries no policy, so a cache never joins the body of one copy
-with the nonce of another. The answer to a submitted "Buy now" form, the cart, the
-sales-link page, the not-found page and the redirects stay `no-store`.
+The server renders the catalogue and the product page for every request, and every
+answer with a page carries a new nonce. Only the browser that asked may keep the answer, for 30 seconds
+(`Cache-Control: private, max-age=30`); a shared cache must not store it, so no copy
+with its nonce reaches a second browser that way. The browser reuses its own copy with
+the nonce of that copy. The 30 seconds are the time until it has to ask the server
+again: when the page is the same at that moment, a `304` makes the same copy fresh for
+another 30 seconds. The entity tag names the copy, and a `304` for these pages carries no
+policy, so the browser keeps the policy its copy came with. The answer to a submitted
+"Buy now" form, the cart, the sales-link page, the not-found page and the redirects stay
+`no-store`.
 
 The "Buy now" form targets the page itself, and the server builds the address of
 the redirect to the Checkout origin from the product and the workspace's own

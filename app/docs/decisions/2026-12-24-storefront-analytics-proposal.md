@@ -70,15 +70,15 @@ The server renders the catalogue, the product page, the cart and the sales-link 
   third-party source (`storefrontDocumentPolicy` in `apps/server/src/app.ts`;
   FR-23, D9). A request from the page to its own origin fits that policy; a
   vendor script does not.
-- **Caching.** The catalogue and the product page may be kept in a shared cache for
-  30 seconds and carry an entity tag that covers the workspace's `contentVersion`
+- **Caching.** The browser may keep its own copy of the catalogue and the product page
+  for 30 seconds; a shared cache must not store them, because every answer carries its
+  own nonce. Both carry an entity tag that covers the workspace's `contentVersion`
   and the rendered page (US-016); `/brand.css` may be cached for 30 seconds. The
   cart, the sales-link page, the not-found page, the redirects and the answer to a
   submitted form are `no-store` (`apps/server/src/storefront-documents.ts`). Public
   API responses send `Vary: Host` plus the tenant header (`publicHeaders` in
-  `apps/server/src/public-app.ts`). A page in a shared cache is the same for
-  every visitor, so the server cannot decide anything per visitor in it,
-  including consent.
+  `apps/server/src/public-app.ts`). Apart from the nonce, the server renders the same
+  page for every visitor and decides nothing per visitor in it, including consent.
 - **Sessions.** On a workspace's platform subdomain the session cookie is set for
   the base domain; on a verified custom domain it is bound to that host
   (`adapters/auth/create-auth.ts`). A host that serves only Storefront or
@@ -140,7 +140,7 @@ server adds one to a counter for that workspace, product and day.
 | --- | --- |
 | Code | A counter table, a public recording route with its own rate limit, a call in the storefront script, a read route, a Studio view and a CLI command |
 | Content security policy | No change: the request goes to the page's own origin |
-| Caching | No change: the page stays the same for everyone, and views of a cached page still count |
+| Caching | No change: the page stays the same for everyone apart from the nonce, and views of the copy a browser keeps still count |
 | Consent and privacy | Stores workspace, product, day and a number. No cookie or browser storage, and no IP address, user agent, referrer or visitor identifier in the counter. The request itself still reaches the server, and a per-address limit would use the address briefly, as other public limits do |
 | Workspace owner sees | Views per product and day in Studio, next to paid orders |
 | Work | 3 tasks: storage and recording; storefront call; Studio, CLI and docs |
@@ -154,8 +154,9 @@ blocker are missing, automated browsers may be included, and anyone can send
 false views up to the limit. It must not be used for billing or payouts.
 
 **Variant not recommended.** Counting while the server renders the page needs no
-script, but misses every view answered from a cache and counts crawlers. Making
-the page uncacheable to fix that would give up the shared cache of US-016.
+script, but misses every view answered from the browser's own copy and counts crawlers.
+Making the page uncacheable to fix that would give up that copy and rule out the shared
+cache US-016 asks for.
 
 ## Option C: the workspace's own analytics tag under consent
 
@@ -167,7 +168,7 @@ workspace-authored scripts stay excluded.
 | --- | --- |
 | Code | A loader for storefront pages, product-view events, changed wording in the analytics settings, browser tests |
 | Content security policy | `script-src` gains the two vendor sources, and `connect-src` and `img-src` must allow the vendors' endpoints. This could apply only where a workspace has configured analytics |
-| Caching | The page can stay cacheable only if the browser evaluates consent and the page is identical for every visitor. Vendor downloads come on top of the 100 kB page target in the PRD |
+| Caching | A copy shared between visitors stays possible only if the browser evaluates consent and the page is identical for every visitor. Vendor downloads come on top of the 100 kB page target in the PRD |
 | Consent and privacy | The vendors receive data about people who only browse, and their libraries can set cookies. The consent cookie must be readable on the shop's host, so the workspace needs a consent banner there; the platform does not provide one |
 | Workspace owner sees | Product views in their own vendor accounts; nothing new in Studio |
 | Work | 3–4 tasks (policy, loader and events, settings and docs, browser tests) and an independent security review |

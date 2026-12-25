@@ -47,12 +47,12 @@ const heldCopy = (ifNoneMatch: string | null, version: string): string | null =>
     .map((tag) => tag.trim().replace(/^W\//u, ''))
     .find((tag) => tag.startsWith(version) && /^\.[0-9a-f]{32}"$/u.test(tag.slice(version.length))) ?? null;
 
-const sharedPageResponse = (request: StorefrontDocumentRequest, page: StorefrontPage): Response => {
+const browserCopyResponse = (request: StorefrontDocumentRequest, page: StorefrontPage): Response => {
   const version = pageVersion(request, page);
   const held = heldCopy(request.ifNoneMatch, version);
-  // Every copy carries its own nonce, so the tag names the copy: a shared cache must not confirm a browser's copy with the policy of another one.
+  // Every copy carries its own nonce, so only the browser that asked may keep it, and the tag names the copy: a 304, which sends no policy, confirms that copy alone.
   const headers = {
-    'cache-control': 'public, max-age=30',
+    'cache-control': 'private, max-age=30',
     vary: 'Host, x-tenant',
     etag: `W/${held ?? `${version}.${digest(request.nonce)}"`}`,
   };
@@ -105,7 +105,7 @@ const checkoutRedirect = (location: string): Response => new Response(null, {
 const catalogueResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {
   const products = await getStorefrontCatalogue(request.tenant, deps);
   if (!products.ok) return respond(products);
-  return sharedPageResponse(request, {
+  return browserCopyResponse(request, {
     kind: 'catalogue', products: products.value, host: request.host, memberAreaUrl: `${request.memberOrigin}/`,
   });
 };
@@ -160,7 +160,7 @@ const productResponse = async (request: StorefrontDocumentRequest, deps: Storefr
   const quantityRefusal = buying ? storefrontQuantityRefusal(requested, product.maxQuantity) : null;
   if (buying && quantityRefusal === null) return checkoutRedirect(storefrontCheckoutAddress({ checkoutOrigin, storefrontOrigin: storefront.origin, product, quantity }));
   const page: StorefrontPage = { kind: 'product', product, host, cartOrigin, quantity, quantityRefusal };
-  return url.searchParams.has('buy') ? pageResponse(request, page) : sharedPageResponse(request, page);
+  return url.searchParams.has('buy') ? pageResponse(request, page) : browserCopyResponse(request, page);
 };
 
 const cartResponse = async (request: StorefrontDocumentRequest, deps: StorefrontCatalogueDeps): Promise<Response> => {

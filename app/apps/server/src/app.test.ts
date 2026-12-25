@@ -17498,7 +17498,7 @@ describe('surface document guard', () => {
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
       expect(response.headers.get('set-cookie')).toBeNull();
-      expect(response.headers.get('cache-control')).toBe('public, max-age=30');
+      expect(response.headers.get('cache-control')).toBe('private, max-age=30');
       expect(response.headers.get('vary')).toBe('Host, x-tenant');
       expect(response.headers.get('content-security-policy')).toBe([
         "default-src 'self'",
@@ -17612,7 +17612,7 @@ describe('surface document guard', () => {
       const html = await response.text();
 
       expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('public, max-age=30');
+      expect(response.headers.get('cache-control')).toBe('private, max-age=30');
       expect(response.headers.get('vary')).toBe('Host, x-tenant');
       expect(cardsOf(html)).toEqual([
         ['Title poster-small', 'from PLN\u00a049', 'Low stock'],
@@ -18191,7 +18191,7 @@ describe('surface document guard', () => {
       const withoutNonce = (answer: Response) => policyOf(answer)?.replaceAll(/'nonce-[^']+'/gu, "'nonce'");
 
       expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('public, max-age=30');
+      expect(response.headers.get('cache-control')).toBe('private, max-age=30');
       expect(response.headers.get('vary')).toBe('Host, x-tenant');
       expect(response.headers.get('set-cookie')).toBeNull();
       expect(withoutNonce(response)).toBe(withoutNonce(await get(app, hosts.shop, '/')));
@@ -18201,6 +18201,25 @@ describe('surface document guard', () => {
       for (const { tag, name, value } of referencedAddresses(html)) {
         const { origin } = new URL(value, storefrontOrigin);
         if (tag !== 'a') expect(origin, `${tag} ${name} ${value}`).toBe(storefrontOrigin);
+      }
+    });
+
+    it.each(['/', '/p/poster'])('gives every request for the unchanged page %s its own nonce and lets no shared cache store the answer', async (path) => {
+      const { app } = storefrontApp(storefrontModes[2][1], productInput());
+      const answers = [await get(app, hosts.shop, path), await get(app, hosts.shop, path)];
+      const nonces = answers.map((answer) => scriptNonce(parseCsp(answer)).slice("'nonce-".length, -1));
+      const pages = await Promise.all(answers.map((answer) => answer.text()));
+
+      expect(new Set(nonces).size).toBe(2);
+      expect(new Set(pages.map((html, index) => html.replaceAll(nonces[index] ?? '', ''))).size).toBe(1);
+      for (const [index, answer] of answers.entries()) {
+        const cacheDirectives = (answer.headers.get('cache-control') ?? '').split(',').map((directive) => directive.trim());
+
+        expect(answer.status).toBe(200);
+        expect(pages[index]).toContain(`nonce="${nonces[index] ?? ''}"`);
+        expect(cacheDirectives).toContain('private');
+        expect(cacheDirectives.filter((directive) => /^(?:public|s-maxage)\b/u.test(directive))).toEqual([]);
+        for (const name of ['surrogate-control', 'cdn-cache-control', 'vercel-cdn-cache-control']) expect(answer.headers.get(name), name).toBeNull();
       }
     });
 
@@ -18217,7 +18236,7 @@ describe('surface document guard', () => {
       expect(etag).toContain(acme.id);
       expect(confirmed.status).toBe(304);
       expect(confirmed.headers.get('etag')).toBe(etag);
-      expect(confirmed.headers.get('cache-control')).toBe('public, max-age=30');
+      expect(confirmed.headers.get('cache-control')).toBe('private, max-age=30');
       expect(confirmed.headers.get('vary')).toBe('Host, x-tenant');
       expect(confirmed.headers.get('content-security-policy')).toBeNull();
       expect((await conditional(app, hosts.main, etag)).status).toBe(200);

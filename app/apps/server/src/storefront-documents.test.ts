@@ -140,7 +140,7 @@ describe('storefront documents', () => {
     for (const response of [catalogue, notFound]) {
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
     }
-    expect(catalogue.headers.get('cache-control')).toBe('public, max-age=30');
+    expect(catalogue.headers.get('cache-control')).toBe('private, max-age=30');
     expect(notFound.headers.get('cache-control')).toBe('no-store');
     expect(notFound.headers.get('etag')).toBeNull();
     expect(await catalogue.text()).toContain('Poster');
@@ -288,7 +288,7 @@ describe('storefront documents', () => {
     for (const response of [found, unknown]) {
       expect(response.headers.get('content-type')).toBe('text/html; charset=UTF-8');
     }
-    expect(found.headers.get('cache-control')).toBe('public, max-age=30');
+    expect(found.headers.get('cache-control')).toBe('private, max-age=30');
     expect(unknown.headers.get('cache-control')).toBe('no-store');
     expect(unknown.headers.get('etag')).toBeNull();
     expect(await found.text()).toContain('<h1>Poster</h1>');
@@ -413,18 +413,18 @@ describe('storefront documents', () => {
 
   const tagOf = async (renderer: ReturnType<typeof storefrontDocumentRenderer>, asked: StorefrontDocumentRequest): Promise<string> =>
     (await renderer(asked)).headers.get('etag') ?? '';
-  const sharedPages: [string, () => StorefrontDocumentRequest][] = [
+  const browserCopies: [string, () => StorefrontDocumentRequest][] = [
     ['catalogue', () => request()],
     ['product page', () => productRequest('/p/poster?quantity=2')],
   ];
 
-  describe.each(sharedPages)('shared copy of the %s', (_name, asked) => {
-    it('may be kept for 30 seconds per host and workspace header and carries an entity tag', async () => {
+  describe.each(browserCopies)('browser copy of the %s', (_name, asked) => {
+    it('may be kept for 30 seconds by the browser alone, per host and workspace header, and carries an entity tag', async () => {
       const response = await stocked(3)(asked());
 
       expect(Object.fromEntries(response.headers)).toEqual({
         'content-type': 'text/html; charset=UTF-8',
-        'cache-control': 'public, max-age=30',
+        'cache-control': 'private, max-age=30',
         vary: 'Host, x-tenant',
         etag: expect.stringMatching(/^W\/"storefront-t-acme-1-[0-9a-f]{32}\.[0-9a-f]{32}"$/u),
       });
@@ -440,7 +440,7 @@ describe('storefront documents', () => {
 
         expect(response.status).toBe(304);
         expect(await response.text()).toBe('');
-        expect(Object.fromEntries(response.headers)).toEqual({ 'cache-control': 'public, max-age=30', vary: 'Host, x-tenant', etag: held });
+        expect(Object.fromEntries(response.headers)).toEqual({ 'cache-control': 'private, max-age=30', vary: 'Host, x-tenant', etag: held });
       }
     });
 
@@ -473,7 +473,7 @@ describe('storefront documents', () => {
     });
   });
 
-  it.each(sharedPages)('stops confirming the held copy of the %s once Studio changes the stock', async (_name, asked) => {
+  it.each(browserCopies)('stops confirming the held copy of the %s once Studio changes the stock', async (_name, asked) => {
     const staff: Ctx = { identity: {
       userId: 'staff-user', email: 'staff@example.com', name: 'Staff', emailVerified: true, image: null,
       tenantAccess: 'staff', tenantId: tenant.id, tenantSlug: tenant.slug, tenantName: tenant.name, staffRole: 'admin',

@@ -898,7 +898,8 @@ transaction at an explicit `READ COMMITTED`. It locks the product with
 product-only spaces that name it, both ordered by id with `FOR SHARE`, reads
 its ready files, and decides from those rows whether the product has a delivery
 mechanism and the price it needs. A refusal writes nothing. These changes meet
-the same locks, so a publication that finds one of them uncommitted waits for it
+the same locks, so a publication that finds one of them uncommitted waits for it,
+inside an approval within the bounds of [Lock waits](change-proposals.md#lock-waits),
 and decides on its result, and one that starts while a publication is open waits
 for that publication:
 
@@ -913,8 +914,8 @@ A change proposal that deactivates a price locks the price's product and then
 the price. The other proposals that change a product, its prices, stock or
 files lock that product before those rows, and a group approval locks every
 product its items name, in id order, before any item runs, so once it holds any of
-them a publication of that product waits at the product row, holding no price or
-space, whichever item of the group comes next.
+them a direct publication of that product waits at the product row, holding no
+price or space, whichever item of the group comes next.
 
 Inside a change proposal approval the publication is a savepoint and runs at the
 level of the outer transaction. That level is `READ COMMITTED`, whatever the
@@ -925,11 +926,11 @@ These windows stay open:
 - each of those changes is accepted once the publication has committed, and an
   import can replace the access list of a published product, so a published
   product can end up without an active price or a delivery mechanism;
-- a price or space added or activated in a transaction that is still open is
-  not waited for, so a publication that needs it is refused;
+- a price or space added or activated in another transaction that is still open
+  is not waited for, so a publication that needs it is refused;
 - the check counts access list entries and does not lock or read the courses
-  they name, so a course can be archived meanwhile;
-- the content version bump runs after the commit;
+  they name;
+- the content version bump of a direct publication runs after the commit;
 - `ProductRepository.setPublished` writes the flag without this check. The only
   use case that calls it unpublishes;
 - seeds write published products directly.

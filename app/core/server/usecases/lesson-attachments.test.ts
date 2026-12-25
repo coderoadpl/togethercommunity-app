@@ -7,6 +7,8 @@ import {
   integrationUnavailable,
   notFound,
   ok,
+  storageDefiniteFailure,
+  validation,
   type Course,
   type CourseLesson,
   type CourseModule,
@@ -294,6 +296,14 @@ const testDeps = (actualSizeBytes = 2048) => {
   return { attachments, deps, removed, signed, errors };
 };
 
+const startedAttachment = async (owner: Ctx, deps: MemberLessonAttachmentDeps): Promise<string> => {
+  const started = await beginLessonAttachmentUpload(owner, lesson.id, {
+    fileName: 'file.pdf', contentType: 'application/pdf', sizeBytes: 10,
+  }, deps);
+  if (!started.ok) throw new Error(started.error.message);
+  return started.value.attachment.id;
+};
+
 describe('lesson attachments', () => {
   it('shows pending uploads to staff but exposes them to members only after completion', async () => {
     const { attachments, deps, signed } = testDeps();
@@ -491,34 +501,67 @@ describe('lesson attachments', () => {
     expect(attachments.rows).toEqual([]);
   });
 
-  it('detaches an attachment even when storage deletion fails', async () => {
+  it('deletes the row before the stored file', async () => {
+    const { attachments, deps } = testDeps();
+    const owner = ctx({ staffRole: 'owner', memberId: null });
+    const id = await startedAttachment(owner, deps);
+    const rowsAtFileDeletion: number[] = [];
+    vi.spyOn(deps.storage, 'delete').mockImplementation(async () => {
+      rowsAtFileDeletion.push(attachments.rows.length);
+      return ok({ deleted: true });
+    });
+
+    expect(await deleteLessonAttachment(owner, lesson.id, id, deps)).toEqual({ ok: true, value: { deleted: true } });
+    expect(rowsAtFileDeletion).toEqual([0]);
+  });
+
+  it('keeps the stored file when the row deletion fails', async () => {
+    const { attachments, deps, removed } = testDeps();
+    const owner = ctx({ staffRole: 'owner', memberId: null });
+    const id = await startedAttachment(owner, deps);
+    vi.spyOn(attachments, 'delete').mockRejectedValue(new Error('Row deletion failed'));
+
+    await expect(deleteLessonAttachment(owner, lesson.id, id, deps)).rejects.toThrow('Row deletion failed');
+    expect(removed).toEqual([]);
+  });
+
+  it('keeps the row and the stored file when the storage configuration is missing', async () => {
+    const { attachments, deps, removed } = testDeps();
+    const owner = ctx({ staffRole: 'owner', memberId: null });
+    const id = await startedAttachment(owner, deps);
+    deps.secretResolver = { resolve: async () => err(notFound('missing')) };
+
+    expect(await deleteLessonAttachment(owner, lesson.id, id, deps)).toMatchObject({ ok: false, error: { code: 'integration_not_configured' } });
+    expect(attachments.rows).toHaveLength(1);
+    expect(removed).toEqual([]);
+  });
+
+  it('answers success and logs only ids when the storage does not confirm the file deletion', async () => {
     const { attachments, deps, errors } = testDeps();
     const owner = ctx({ staffRole: 'owner', memberId: null });
-    const started = await beginLessonAttachmentUpload(owner, lesson.id, {
-      fileName: 'orphan.pdf',
-      contentType: 'application/pdf',
-      sizeBytes: 1024,
-    }, deps);
-    if (!started.ok) throw new Error(started.error.message);
-    const unavailableDeps: MemberLessonAttachmentDeps = {
-      ...deps,
-      storage: {
-        ...deps.storage,
-        delete: async () => err(integrationUnavailable('Storage unavailable')),
-      },
-    };
+    const id = await startedAttachment(owner, deps);
+    vi.spyOn(deps.storage, 'delete').mockResolvedValue(err(integrationUnavailable('Storage unavailable')));
 
-    await expect(
-      deleteLessonAttachment(owner, lesson.id, started.value.attachment.id, unavailableDeps),
-    ).resolves.toMatchObject({
+    expect(await deleteLessonAttachment(owner, lesson.id, id, deps)).toEqual({ ok: true, value: { deleted: true } });
+    expect(attachments.rows).toEqual([]);
+    expect(errors).toEqual(['[lesson-attachment] tenant "tenant-1" deleted attachment "attachment-1" of lesson "lesson-1" but its stored file may remain: the storage did not confirm the deletion']);
+  });
+
+  it.each([
+    ['a definite refusal', storageDefiniteFailure('Refused')],
+    ['an error of another kind', validation('Invalid storage address')],
+  ])('returns %s of the storage although the row is deleted', async (_case, failure) => {
+    const { attachments, deps, errors } = testDeps();
+    const owner = ctx({ staffRole: 'owner', memberId: null });
+    const id = await startedAttachment(owner, deps);
+    vi.spyOn(deps.storage, 'delete').mockResolvedValue(err(failure));
+
+    expect(await deleteLessonAttachment(owner, lesson.id, id, deps)).toMatchObject({
       ok: false,
-      error: {
-        code: 'integration_unavailable',
-        message: expect.stringContaining('lesson-attachments/lesson-1/attachment-1/orphan.pdf'),
-      },
+      error: { code: failure.code, message: expect.stringContaining('lesson-attachments/lesson-1/attachment-1/file.pdf') },
     });
     expect(attachments.rows).toEqual([]);
-    expect(errors).toEqual([expect.stringContaining('tenant "tenant-1" could not delete storage object "tenant-1/lesson-attachments/lesson-1/attachment-1/orphan.pdf"')]);
+    expect(errors).toEqual([expect.stringContaining('could not delete storage object')]);
   });
 });
 
@@ -557,16 +600,13 @@ describe('attachment key compatibility', () => {
     expect(removed).toEqual([`https://storage.example.test/creator-files/${key}`]);
   });
 
-  it('propagates storage rejections without detaching the row', async () => {
+  it('propagates a storage rejection after the row is deleted', async () => {
     const { deps, attachments, errors } = testDeps();
     const owner = ctx({ staffRole: 'owner' });
-    const started = await beginLessonAttachmentUpload(owner, lesson.id, {
-      fileName: 'file.pdf', contentType: 'application/pdf', sizeBytes: 10,
-    }, deps);
-    if (!started.ok) throw new Error(started.error.message);
+    const id = await startedAttachment(owner, deps);
     vi.spyOn(deps.storage, 'delete').mockRejectedValue(new Error('Unexpected storage failure'));
-    await expect(deleteLessonAttachment(owner, lesson.id, started.value.attachment.id, deps)).rejects.toThrow('Unexpected storage failure');
-    expect(attachments.rows).toHaveLength(1);
+    await expect(deleteLessonAttachment(owner, lesson.id, id, deps)).rejects.toThrow('Unexpected storage failure');
+    expect(attachments.rows).toEqual([]);
     expect(errors).toEqual([]);
   });
 });

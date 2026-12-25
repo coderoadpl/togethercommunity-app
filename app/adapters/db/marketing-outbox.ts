@@ -184,14 +184,14 @@ export const createMarketingOutboxRepository = (db: Db): MarketingOutboxReposito
   uncertainSummary: async (tenantId, campaignId, input) => summarize(db, tenantId, campaignId, input),
   markNotSent: async (tenantId, campaignId, input) => db.transaction(async (tx) => {
     await lockEmailEventErasure(tx, tenantId);
-    const open = await countOpen(tx, tenantId, campaignId);
-    if (open === 0) return err('none_eligible');
-    if (open !== input.expectedCount) return err('count_mismatch');
-    const picked = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).innerJoin(campaignSends, sendJoin)
+    const open = await tx.select({ id: marketingOutbox.id }).from(marketingOutbox).innerJoin(campaignSends, sendJoin)
       .where(and(campaignRows(tenantId, campaignId), eq(marketingOutbox.status, 'uncertain')))
-      .orderBy(asc(marketingOutbox.uncertainAt), asc(marketingOutbox.id)).limit(OPERATOR_BATCH)
-      .for('update', { of: marketingOutbox, skipLocked: true });
-    const closed = picked.length === 0 ? [] : await tx.update(marketingOutbox).set({
+      .orderBy(asc(marketingOutbox.uncertainAt), asc(marketingOutbox.id))
+      .for('update', { of: marketingOutbox });
+    if (open.length === 0) return err('none_eligible');
+    if (open.length !== input.expectedCount) return err('count_mismatch');
+    const picked = open.slice(0, OPERATOR_BATCH);
+    const closed = await tx.update(marketingOutbox).set({
       status: 'failed', resolution: 'operator_not_sent', resolvedAt: input.now, resolvedBy: input.actor, lastError: 'operator_not_sent',
       claimVersion: sql`${marketingOutbox.claimVersion} + 1`, lockedBy: null, lockedUntil: null, updatedAt: input.now,
     }).where(and(eq(marketingOutbox.tenantId, tenantId), inArray(marketingOutbox.id, picked.map((row) => row.id)), eq(marketingOutbox.status, 'uncertain')))

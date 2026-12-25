@@ -438,6 +438,27 @@ transaction's level.
   `READ COMMITTED`, where the re-read sees what a switch it waited for has
   committed. At `REPEATABLE READ` the re-read would keep the snapshot from before
   the wait and could still see the old confirmation.
+- Operator close of uncertain campaign messages:
+  `MarketingOutboxRepository.markNotSent` takes the tenant erasure lock and
+  then, in one statement, selects and locks every `uncertain` outbox row of the
+  campaign with `FOR UPDATE`. The number of rows that statement locked is the
+  number compared with the count the operator confirmed, and only those rows
+  are closed, in the same transaction as their sends, the campaign counter and
+  the events. A different number closes nothing. The statement does not skip
+  locked rows, because a skipped row would be missing from the compared number;
+  every other application path that locks an `uncertain` row already holds the
+  erasure lock at that point. The worker's lease recovery (`recoverExpired`)
+  does not take that lock and can still make a row `uncertain` while the action
+  runs. A row it commits before the locking statement starts is part of the
+  compared number; a row it commits later stays open and is counted in
+  `remaining` when it commits before that final count. Three limits remain. The comparison is by
+  number, not by message: if one message left the set and another joined it
+  after the operator read the count, the action closes the current set. Above
+  10,000 open messages the full number is compared, the 10,000 with the oldest
+  uncertain time are closed and the rest is reported in `remaining`. The method
+  sets no isolation level and relies on the default `READ COMMITTED`, where the
+  locking statement sees what was committed while the action waited for the
+  erasure lock.
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in

@@ -681,6 +681,15 @@ Compare the paths that visitors asked for instead:
    [step 3](#step-3-compare) leaves out, and `/api/…`. Keep `/` in the file: without a
    path that answers on both addresses the exit status is `2`. If the log was not on,
    [turn it on](#the-installation) now and count the 14 days from there.
+
+   A public log also holds lines that stop the whole run with exit status `2` before any
+   path is compared. Clean the file first:
+
+   - delete every line that does not start with exactly one `/`, such as `//xmlrpc.php`
+     or a full address. If it is an old address, write its path with one `/` instead;
+   - split a list of more than 5000 paths into several files, each with `/` in it, and
+     run point 2 on each.
+
 2. Owner: run the comparison of step 3 on that file. The external storefront no longer
    answers on the shop address, so the main address is the first origin:
 
@@ -692,14 +701,29 @@ Compare the paths that visitors asked for instead:
    that the shop does not know: an old address, a typing error or a robot's guess. Add a
    temporary row for each old address, as in point 3 of step 3, and repeat point 2 until
    no old address is left. `404` in the `SECOND` column is an address under a path of the
-   server. Under `/shop`, `/p` and `/cart` no row can be stored, so the owner decides
-   whether to accept the loss. A `not on first` row that ends with `200` in the `SECOND`
-   column is in order: the main address sends that path on to the shop address. The product and price columns say nothing in
-   this run.
+   server. Under `/courses/…` a row helps, so add one for an old address there as well.
+   Under `/shop`, `/p`, `/cart` and `/offer` no row can be stored. For `/legal/<name>` and
+   `/u/<name>` a row is stored but never used, because the server's own page answers
+   first; it works only for a deeper path, such as `/legal/<name>/<more>`. Where no row
+   helps, the owner decides whether to accept the loss. A `not on first` row that ends
+   with `200` in the `SECOND` column is in order: the main address sends that path on to
+   the shop address. The product and price columns say nothing in this run.
+
+   Two kinds of old address look different:
+
+   - `/search`, if the external storefront had a page there, now belongs to the Member
+     area. The shop address sends it to the main address, so the row says `NO ANSWER`
+     with `left origin`. No row can be stored for it; the owner decides here too;
+   - a lost `/link/…` address shows as `ok`, because Together sends an unknown one to
+     `/`. Look for the `/link/…` paths in `seen.txt` yourself and compare them with
+     `redirect list --search /link --limit 100`. A row can be stored for each.
 
 If the external storefront also answers on an `https` address of its own and does not
 redirect from there to the shop address, give that address as `--first`. `NO ANSWER` then
-names only addresses that the external storefront answers, without the robots' guesses.
+names only addresses that the external storefront answers. If it answers an unknown address
+with `404`, a robot's guess becomes `not on first`. If it answers with a page of its own and
+`200`, the script cannot tell the difference on the first origin: the guesses stay among
+the `NO ANSWER` rows, and you sort them out by eye as in point 3.
 
 ### Shut down the external storefront
 

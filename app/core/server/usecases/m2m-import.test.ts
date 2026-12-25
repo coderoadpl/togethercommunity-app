@@ -148,13 +148,14 @@ const harness = () => {
   const lockedTarget = ({ kind, resourceId }: ImportContentPlan): ImportLockedTarget | null => {
     if (kind === 'course') {
       const course = courses.get(resourceId);
-      return course === undefined ? null : { kind, archivedAt: course.archivedAt ?? null };
+      return course === undefined ? null : { kind, createdAt: course.createdAt, archivedAt: course.archivedAt ?? null };
     }
     if (kind === 'product') {
       const product = products.get(resourceId);
-      return product === undefined ? null : { kind, product };
+      return product === undefined ? null : { kind, createdAt: product.createdAt, product };
     }
-    return (kind === 'module' ? modules : lessons).has(resourceId) ? { kind } : null;
+    const target = (kind === 'module' ? modules : lessons).get(resourceId);
+    return target === undefined ? null : { kind, createdAt: target.createdAt };
   };
   const deps: M2mImportContentDeps & M2mImportValidationDeps = {
     courses: { findById: async (_tenantId, id) => courses.get(id) ?? null },

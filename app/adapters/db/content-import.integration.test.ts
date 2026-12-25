@@ -35,6 +35,7 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const NOW = '1998-08-14T10:00:00.000Z';
 const LATER = '1998-08-14T10:05:00.000Z';
+const EARLIER = '1998-08-01T10:00:00.000Z';
 const DATASET_VERSION = 'together-import/v1';
 const KINDS = ['course', 'module', 'lesson', 'product'] as const;
 const TABLES = { course: courses, module: courseModules, lesson: courseLessons, product: products };
@@ -120,6 +121,11 @@ const storedName = async (tenant: Tenant, kind: ImportContentKind): Promise<stri
   if (kind === 'module') return (await db.select({ name: courseModules.title }).from(courseModules).where(eq(courseModules.tenantId, tenant.id)))[0]?.name;
   if (kind === 'lesson') return (await db.select({ name: courseLessons.name }).from(courseLessons).where(eq(courseLessons.tenantId, tenant.id)))[0]?.name;
   return (await db.select({ name: products.title }).from(products).where(eq(products.tenantId, tenant.id)))[0]?.name;
+};
+
+const storedCreatedAt = async (tenant: Tenant, kind: ImportContentKind): Promise<string | undefined> => {
+  const [row] = await db.select({ createdAt: TABLES[kind].createdAt }).from(TABLES[kind]).where(eq(TABLES[kind].tenantId, tenant.id));
+  return row === undefined ? undefined : new Date(row.createdAt).toISOString();
 };
 
 const renameInStudio = async (tenant: Tenant, kind: ImportContentKind, name: string): Promise<void> => {
@@ -337,6 +343,22 @@ describe.each(KINDS)('two imports of the same %s key', (kind) => {
 
     expect(await storedName(tenant, kind)).toBe('Second');
     expect(repeated).toEqual({ importKey: kind, action: 'updated', id: kind });
+  });
+
+  it('keeps the creation time the other import stored when the record omits it', async () => {
+    const tenant = await catalogue(`omitted-created-at-${kind}`);
+
+    const result = await commitWhileBlocking(
+      { db, url: databaseUrl },
+      (tx) => importRecord(tenant, kind, { ...recordOf(kind, 'Second'), createdAt: EARLIER }, {
+        ...deps, importContent: createImportContentRepository(tx),
+      }),
+      () => importRecord(tenant, kind, recordOf(kind, 'Third')),
+    );
+
+    expect(result).toEqual({ importKey: kind, action: 'updated', id: kind });
+    expect(await storedName(tenant, kind)).toBe('Third');
+    expect(await storedCreatedAt(tenant, kind)).toBe(EARLIER);
   });
 
   it('is decided from the rows of its own workspace only', async () => {

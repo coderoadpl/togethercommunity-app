@@ -69,6 +69,7 @@ import type {
   ApiKeyRateLimitRepository,
   Clock,
   ContentHash,
+  CourseContentWriteReachability,
   CourseLessonRepository,
   CourseModuleRepository,
   CourseRepository,
@@ -80,7 +81,6 @@ import type {
   ImportContentRepository,
   ImportLockedState,
   ImportLockedTarget,
-  ImportReachabilityState,
   ProductRepository,
   TenantRepository,
   TenantDomainRepository,
@@ -135,14 +135,14 @@ export type M2mImportRateLimitDeps = {
 type PredictedAction = {
   action: 'created' | 'updated' | 'unchanged';
   id: string;
-  createdAt: string | null;
 };
 
-type PreparedContent =
+type PreparedContent = { omitsCreatedAt: boolean } & (
   | { kind: 'course'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: Course }
   | { kind: 'module'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: CourseModule }
   | { kind: 'lesson'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: CourseLesson; edition?: LessonEditionInput }
-  | { kind: 'product'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: Product; resourceFrom: (stored: Product | null) => Result<Product, AppError> };
+  | { kind: 'product'; importKey: string; payloadHash: string; action: PredictedAction['action']; resource: Product; resourceFrom: (stored: Product | null) => Result<Product, AppError> }
+);
 
 type PublishedReachability = {
   courseIds: Set<string>;
@@ -271,7 +271,7 @@ const normalizeImportRecordAssetUrls = async (
   return { record, infos: [] };
 };
 
-const reachabilityOf = ({ publishedProducts, modules: allModules }: ImportReachabilityState): PublishedReachability => {
+const reachabilityOf = ({ publishedProducts, modules: allModules }: CourseContentWriteReachability): PublishedReachability => {
   const accessItems = aggregateAccessItems(publishedProducts);
   const lookup = buildAccessLookup(accessItems);
   const courseIds = new Set(accessItems.map((item) => item.courseId));
@@ -351,7 +351,7 @@ const findTarget = async (
   kind: ImportContentKind,
   id: string,
   deps: ImportReaders,
-): Promise<{ id: string; createdAt: string; published?: boolean; archivedAt?: string | null | undefined } | null> => {
+): Promise<{ id: string; published?: boolean; archivedAt?: string | null | undefined } | null> => {
   if (kind === 'course') return deps.courses.findById(tenantId, id);
   if (kind === 'module') return deps.modules.findById(tenantId, id);
   if (kind === 'lesson') return deps.lessons.findById(tenantId, id);
@@ -407,14 +407,14 @@ const predictAction = async (
       const refusal = reachableTargetRefusal(kind, importKey, { action: 'created', id: importKey }, await reachable());
       if (refusal !== null) return err(refusal);
     }
-    return ok({ action: 'created', id: importKey, createdAt: null });
+    return ok({ action: 'created', id: importKey });
   }
   const target = await findTarget(tenantId, kind, audit.resourceId, deps);
   if (target === null) {
     return err(appError('conflict', `Imported ${kind} "${importKey}" no longer exists`));
   }
   if (audit.payloadHash === payloadHash) {
-    return ok({ action: 'unchanged', id: target.id, createdAt: target.createdAt });
+    return ok({ action: 'unchanged', id: target.id });
   }
   if (kind === 'product' && target.published === true) {
     return err(appError('conflict', `Imported product "${importKey}" is published and cannot be updated`));
@@ -423,7 +423,7 @@ const predictAction = async (
     const refusal = reachableTargetRefusal(kind, importKey, { action: 'updated', id: target.id }, await reachable());
     if (refusal !== null) return err(refusal);
   }
-  return ok({ action: 'updated', id: target.id, createdAt: target.createdAt });
+  return ok({ action: 'updated', id: target.id });
 };
 
 const prepareCourse = async (
@@ -445,6 +445,7 @@ const prepareCourse = async (
     importKey: record.importKey,
     payloadHash,
     action: predicted.value.action,
+    omitsCreatedAt: record.createdAt === undefined,
     resource: {
       id: predicted.value.id,
       tenantId,
@@ -455,7 +456,7 @@ const prepareCourse = async (
       publiclyVisible: false,
       archivedAt: existing?.archivedAt ?? null,
       legacyId: record.legacyId ?? null,
-      createdAt: record.createdAt ?? predicted.value.createdAt ?? now,
+      createdAt: record.createdAt ?? now,
     },
   });
 };
@@ -490,6 +491,7 @@ const prepareModule = async (
     importKey: record.importKey,
     payloadHash,
     action: predicted.value.action,
+    omitsCreatedAt: record.createdAt === undefined,
     resource: {
       id: predicted.value.id,
       tenantId,
@@ -499,7 +501,7 @@ const prepareModule = async (
       name: computeCourseModuleName(record.prefix, record.title),
       chapters,
       legacyId: record.legacyId ?? null,
-      createdAt: record.createdAt ?? predicted.value.createdAt ?? now,
+      createdAt: record.createdAt ?? now,
     },
   });
 };
@@ -520,6 +522,7 @@ const prepareLesson = async (
     importKey: record.importKey,
     payloadHash,
     action: predicted.value.action,
+    omitsCreatedAt: record.createdAt === undefined,
     resource: {
       id: predicted.value.id,
       tenantId,
@@ -528,7 +531,7 @@ const prepareLesson = async (
       contents: record.contents,
       ...(record.durationMinutes === undefined ? {} : { durationMinutes: record.durationMinutes }),
       legacyId: record.legacyId ?? null,
-      createdAt: record.createdAt ?? predicted.value.createdAt ?? now,
+      createdAt: record.createdAt ?? now,
     },
   });
 };
@@ -636,7 +639,7 @@ const prepareProduct = async (
       accessItems: accessItems.value,
       checkoutConsentDefinitionIds: [],
       legacyId: record.legacyId ?? null,
-      createdAt: record.createdAt ?? predicted.value.createdAt ?? now,
+      createdAt: record.createdAt ?? stored?.createdAt ?? now,
     });
   };
   const resource = resourceFrom(tenantProducts.find((product) => product.id === predicted.value.id) ?? null);
@@ -646,6 +649,7 @@ const prepareProduct = async (
     importKey: record.importKey,
     payloadHash,
     action: predicted.value.action,
+    omitsCreatedAt: record.createdAt === undefined,
     resource: resource.value,
     resourceFrom,
   });
@@ -762,10 +766,14 @@ const completedFromLockedTarget = (
   prepared: PreparedContent,
   target: ImportLockedTarget | null,
 ): Result<PreparedContent, AppError> => {
-  if (prepared.kind === 'course' && target?.kind === 'course') {
-    return ok({ ...prepared, resource: { ...prepared.resource, archivedAt: target.archivedAt } });
+  if (target === null) return ok(prepared);
+  const createdAt = prepared.omitsCreatedAt ? target.createdAt : prepared.resource.createdAt;
+  if (prepared.kind === 'course' && target.kind === 'course') {
+    return ok({ ...prepared, resource: { ...prepared.resource, archivedAt: target.archivedAt, createdAt } });
   }
-  if (prepared.kind !== 'product' || target?.kind !== 'product') return ok(prepared);
+  if (prepared.kind === 'module') return ok({ ...prepared, resource: { ...prepared.resource, createdAt } });
+  if (prepared.kind === 'lesson') return ok({ ...prepared, resource: { ...prepared.resource, createdAt } });
+  if (prepared.kind !== 'product' || target.kind !== 'product') return ok(prepared);
   const resource = prepared.resourceFrom(target.product);
   return resource.ok ? ok({ ...prepared, resource: resource.value }) : resource;
 };

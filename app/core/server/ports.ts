@@ -1307,7 +1307,7 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
-export interface ImportReachabilityState {
+export interface CourseContentWriteReachability {
   publishedProducts: Product[];
   modules: CourseModule[];
 }
@@ -1320,27 +1320,23 @@ export interface ImportContentPlan {
   accessCourseIds: string[];
 }
 
-export type ImportLockedTarget =
+export type ImportLockedTarget = { createdAt: string } & (
   | { kind: 'course'; archivedAt: string | null }
   | { kind: 'module' }
   | { kind: 'lesson' }
-  | { kind: 'product'; product: Product };
+  | { kind: 'product'; product: Product }
+);
 
-/**
- * Read after the import holds its locks. `publishedProducts` and `modules` are
- * read, and filled, only when the plan writes a course, module or lesson.
- */
-export interface ImportLockedState extends ImportReachabilityState {
+export interface ImportLockedState extends CourseContentWriteReachability {
   latestEvent: ImportAuditEvent | null;
   target: ImportLockedTarget | null;
 }
 
 export interface ImportContentRepository {
-  /** Locks what `plan` names and writes only the mutation `decide` returns for the locked rows. */
   commit(
     tenantId: string,
     plan: ImportContentPlan,
-    decide: (state: ImportLockedState) => Result<ImportContentMutation, AppError>,
+    decideOnLockedRows: (state: ImportLockedState) => Result<ImportContentMutation, AppError>,
   ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 

@@ -9,12 +9,12 @@ import {
   storedProductCompliance,
 } from '#core/domain/index.js';
 import type {
+  CourseContentWriteReachability,
   ImportContentMutation,
   ImportContentPlan,
   ImportContentRepository,
   ImportLockedState,
   ImportLockedTarget,
-  ImportReachabilityState,
 } from '#core/server/index.js';
 
 import { changeProposalTransactionLock } from './change-proposal-bounds.js';
@@ -150,23 +150,23 @@ const lockTarget = async (
 ): Promise<ImportLockedTarget | null> => {
   if (kind === 'course') {
     const [course] = await lockCourseRows(tx, tenantId, [resourceId]);
-    return course === undefined ? null : { kind, archivedAt: course.archivedAt === null ? null : new Date(course.archivedAt).toISOString() };
+    return course === undefined ? null : { kind, createdAt: course.createdAt, archivedAt: course.archivedAt === null ? null : new Date(course.archivedAt).toISOString() };
   }
   if (kind === 'module') {
-    const [module] = await tx.select({ id: courseModules.id }).from(courseModules)
+    const [module] = await tx.select({ createdAt: courseModules.createdAt }).from(courseModules)
       .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, resourceId))).for('update');
-    return module === undefined ? null : { kind };
+    return module === undefined ? null : { kind, ...module };
   }
   if (kind === 'lesson') {
-    const [lesson] = await tx.select({ id: courseLessons.id }).from(courseLessons)
+    const [lesson] = await tx.select({ createdAt: courseLessons.createdAt }).from(courseLessons)
       .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, resourceId))).for('update');
-    return lesson === undefined ? null : { kind };
+    return lesson === undefined ? null : { kind, ...lesson };
   }
   const product = await lockProduct(tx, tenantId, resourceId);
-  return product === null ? null : { kind, product };
+  return product === null ? null : { kind, createdAt: product.createdAt, product };
 };
 
-const lockReachability = async (tx: Db, tenantId: string, plan: ImportContentPlan): Promise<ImportReachabilityState> => {
+const lockReachability = async (tx: Db, tenantId: string, plan: ImportContentPlan): Promise<CourseContentWriteReachability> => {
   if (plan.kind === 'product' || plan.action === 'unchanged') return { publishedProducts: [], modules: [] };
   await tx.select({ id: products.id }).from(products)
     .where(eq(products.tenantId, tenantId)).orderBy(asc(products.id)).for('share');

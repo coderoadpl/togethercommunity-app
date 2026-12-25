@@ -349,8 +349,16 @@ Request-level failures use HTTP status codes:
 Record-level failures appear inside `results[]` (or `errors[]` for validate) and never change the HTTP status:
 
 - `validation` — the record does not match its schema, or a field exceeds its limit.
-- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, a course, module or lesson is reachable through a published product (also when the product was published while the batch was running), a module would attach to a course reachable through one, an e-mail belongs to a pre-existing identity, a second grant/progress row exists for the same logical pair, or another request imported the same course, module, lesson or product key, or deleted its target, while the batch was running (`changed concurrently`; send the record again).
+- `conflict` — a reference lacks import lineage, a course reference resolves to an archived course (including product access items), a `module-as-course` redirect references a module whose first course is archived, a divergent payload targets a record that cannot be updated, a course, module or lesson is reachable through a published product (also when the product was published while the batch was running), a module would attach to a course reachable through one, an e-mail belongs to a pre-existing identity, a second grant/progress row exists for the same logical pair, or another request imported the same course, module, lesson or product key, or its target was deleted or published, while the batch was running, or the `legacyId` already belongs to another row of the same kind (both `changed concurrently`; see below).
 - `slug_reserved` — another product already uses the submitted slug.
+
+After `changed concurrently`, send the record again once. What the second answer means depends on what changed:
+
+- Another request imported the same key: the second send succeeds, as `unchanged` when that request stored the same payload and as `updated` when it stored a different one, which your payload then replaces.
+- The target was deleted: every further send answers `Imported <kind> "<key>" no longer exists`. The import key stays bound to the deleted row; to import the content again, send it under a new `importKey`.
+- The `legacyId` already belongs to another row of the same kind: every send answers `changed concurrently`. Send the record with another `legacyId`, or without one.
+- A course that the product gives access to was archived: the second send answers `Referenced course "<key>" is archived`. Unarchive the course and send the record again.
+- The product was published: the second send answers `Imported product "<key>" is published and cannot be updated`. Unpublish it and send the record again, or edit it in Studio.
 
 ## Drafts only
 

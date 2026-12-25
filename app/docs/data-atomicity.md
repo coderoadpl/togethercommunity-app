@@ -947,16 +947,20 @@ goes on. A refusal writes nothing. The event of a write is dated after the lates
 event of its key, so the next import compares its payload with the import that
 committed last, not with the one that started last.
 
-For a product, the fields the record omits come from the locked row, so a sales
-channel, gallery or personalization saved in Studio after the planning read
-stays, and the two rules for a `membership` are checked against that row. A
-course version records the `archivedAt` of the locked course. For a course,
-module or lesson that it writes, the import reads the published products and,
-when there is one, the modules again, and refuses the record with `conflict` when
-the target is reachable through a published product or the module would attach to
-a course that is. Publishing a product updates its row, so it waits for an import
-that holds these locks, and an import that waited for a publication decides on
-the published product. The waits of the import have no bound of their own; an
+When a record omits `createdAt`, the import keeps the one of the locked row, for
+all four kinds. For a product, an omitted `salesChannel`, `images` or
+`personalization` also keeps the value of the locked row, so one saved in Studio
+after the planning read stays, and the two rules for a `membership` are checked
+against that row. The other optional product fields are not kept: an omitted
+`vatRate`, `compliance`, `variantGroup`, `variantLabel`, `variantPosition` or
+`legacyId` is stored as null, also over a stored value. A course version records
+the `archivedAt` of the locked course. For a course, module or lesson that it
+writes, the import reads the published products and, when there is one, the
+modules again, and refuses the record with `conflict` when the target is
+reachable through a published product or the module would attach to a course
+that is. Publishing a product updates its row, so it waits for an import that
+holds these locks, and an import that waited for a publication decides on the
+published product. The waits of the import have no bound of their own; an
 approval or dry run that waits longer than its bound for an import answers busy.
 The import's own dry run (`validateM2mImport`) only reads, takes none of these
 locks and writes nothing, so its plan can differ from a later import.
@@ -965,6 +969,12 @@ What stays open:
 
 - A field that the record carries replaces a Studio save made after the planning
   read, as it replaces one made before the import. The import does not report it.
+- A version stored by an import can differ from the row it describes. A course
+  version always says `publiclyVisible: false`. A product version always says
+  visibility `listed`, delivery method `pickup` and no checkout consents, and it
+  carries no personalization, which no product version stores. The import leaves
+  those values of an existing row as they are, apart from a personalization that
+  the record carries.
 - The courses, modules and lessons a record refers to are resolved, and the
   workspace's VAT settings read, before the locks. Only the courses of a product
   are locked and checked again, and only for being archived.
@@ -975,9 +985,11 @@ What stays open:
 - Some writers neither take the shared lock nor lock product rows in id order, so
   they can deadlock with an import into the same workspace, and PostgreSQL then
   aborts one of the two: the operator script `scripts/import.ts`, which can update
-  several products in one transaction, and the demo reseed
+  several products in one transaction, the demo reseed
   (`adapters/db/reseed-run.ts`), which deletes all products of the demo workspaces
-  in one statement.
+  in one statement, and the smoke workspace reseed
+  (`adapters/db/smoke-tenant-reseed.ts`), which deletes all products of the smoke
+  workspace in one statement.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent

@@ -333,7 +333,7 @@ transaction's level.
   completion is conditional, as described in the next entry.
 - Campaign runs and leases: `campaigns.run_number`, where null counts as zero,
   grows by one when an existing campaign that is not running becomes `running`:
-  in `CampaignRepository.update`, and in
+  in `CampaignRepository.transition`, and in
   `MarketingOutboxRepository.retryUncertain` when it reopens a finished
   campaign. A campaign created as running keeps null. A dispatch reads the
   number before it calls the provider, and `CampaignRepository.pauseRunning`
@@ -346,12 +346,50 @@ transaction's level.
   which end a tick, write only the status, the end time and the lease, and only
   while the campaign is running and leased to that worker. After every tick,
   `CampaignRepository.releaseStoppedLease` clears the lease the worker still
-  holds on a campaign that is no longer running. These methods state
-  `READ COMMITTED`; inside a delivery transaction the pause keeps the level of
-  that transaction, which is the same. A tick that stops early while the
-  campaign keeps running, for example because the daily quota is used up, keeps
-  its lease until it expires. The start of a campaign and a staff cancellation,
-  pause or resume still write the whole record they read.
+  holds on a campaign that is no longer running. `pauseRunning`, `finish`,
+  `releaseLease` and `releaseStoppedLease` state `READ COMMITTED`; inside a
+  delivery transaction the pause keeps the level of that transaction, which is
+  the same. `transition` and `retryUncertain` state no isolation level and run
+  at the session default or at the level of the transaction that calls them.
+  A tick that stops early while the campaign keeps running, for example because
+  the daily quota is used up, keeps its lease until it expires.
+- Campaign start and staff changes: `CampaignRepository.transition`, which
+  starts, schedules, pauses, resumes and cancels a campaign and returns it to
+  draft, writes only the columns it changes, and only while the status, the
+  send time, the audience version and the run number are the ones that the
+  server read while handling the same request or tick. A resume whose request
+  read a pause of an earlier run therefore does not lift the automatic pause of
+  the next one. What a page showed before the request is not compared: a
+  request from a page that is out of date acts on the run that is current when
+  the server reads it. Scheduling also needs the product filter
+  and the consent definition that were read, because the recipient snapshot was
+  taken for them; other changes ignore an edit of these two.
+  `updateContent` needs a status that allows the edit, and `deleteDraft` a
+  draft. No method of `CampaignRepository` stores a whole campaign record after
+  its creation. A staff change that loses such a race answers `conflict`, except
+  for the contact campaign schedule described below, and a tick that loses the
+  start sends nothing. These three methods state no isolation level: with
+  `REPEATABLE READ` as the session default, one that waited for another change
+  of the campaign fails with a serialization error instead and writes nothing.
+  Scheduling a contact campaign locks the campaign row and reads the campaign
+  again in its own `REPEATABLE READ` transaction, then takes the recipient
+  snapshot and calls `transition`. An edit committed before the lock is
+  therefore scheduled with its new audience and consent definition, a
+  cancellation committed before it answers `validation`, and a deletion
+  `not_found`. A change still uncommitted when the schedule waits for the lock
+  gives that serialization error once it commits, answered with `conflict`. A
+  refused `transition` also answers `conflict` and rolls back the snapshot with
+  its recipient copies.
+  Two limits remain. A scheduled campaign that does not use a contact audience
+  can still be edited, and `updateContent` then stores a new product filter or
+  consent definition without taking a new snapshot: the tick reads recipients
+  with the new values, but only up to the last member of the old snapshot, and
+  a campaign whose old snapshot was empty finishes without sending.
+  `CampaignRepository.acquireLease` checks only that no lease is in force, not
+  the status, so a campaign cancelled or paused just after the tick read it as
+  running can be leased for a moment; `advanceCursor` then refuses the first
+  recipient, whose delivery transaction rolls back, and the lease is cleared at
+  the end of the tick.
 - Marketing outbox expiry: `MarketingOutboxRepository.expireUncertain` takes
   the tenant erasure lock first, at an explicit `READ COMMITTED`, and then
   closes the outbox rows, their sends and the campaign counters. Feedback takes

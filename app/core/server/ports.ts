@@ -2935,13 +2935,22 @@ export interface ConsentDefinitionRepository {
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;
 }
 
+export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion' | 'consentDefinitionId' | 'audienceFilter'> & { runNumber: number };
+export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Omit<Campaign, 'id' | 'tenantId'>>;
+export type CampaignContentChanges = Partial<Pick<Campaign,
+  | 'name' | 'subject' | 'bodyHtml' | 'bodySource' | 'bodyText' | 'replyTo' | 'layoutId' | 'consentDefinitionId'
+  | 'audienceFilter' | 'audienceVersion' | 'audience' | 'audienceSnapshotId' | 'snapshotMaxContactId' | 'cursorContactId'
+  | 'candidateCount' | 'toSend' | 'skipped'
+>>;
+
 export interface CampaignRepository {
   addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void>;
   create(tenantId: string, campaign: Campaign): Promise<void>;
   findById(tenantId: string, campaignId: string): Promise<Campaign | null>;
   list(tenantId: string): Promise<Campaign[]>;
-  delete(tenantId: string, campaignId: string): Promise<boolean>;
-  update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
+  deleteDraft(tenantId: string, campaignId: string): Promise<boolean>;
+  transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null>;
+  updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null>;
   findRunNumber(tenantId: string, campaignId: string): Promise<number | null>;
   pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void>;
   releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;

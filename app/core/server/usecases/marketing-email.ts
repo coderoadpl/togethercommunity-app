@@ -1,7 +1,7 @@
 import { scrubErasedEmailEvent } from '#core/domain/email-event-erasure.js';
 import type { ContactCampaignAudience } from '#core/domain/marketing-audience.js';
 import type { MarketingContactAudienceDeps, MarketingContactAudienceRepository } from '../marketing-audience-ports.js';
-import { scheduleMarketingContactCampaign } from './marketing-contact-campaigns.js';
+import { campaignChanged, findCampaignWithRun, scheduleMarketingContactCampaign, type CampaignWithRun } from './marketing-contact-campaigns.js';
 import { prepareMarketingContactAudience } from './marketing-contact-audience.js';
 import type { MarketingSignupRepos } from '../marketing-signup-ports.js';
 import type { MarketingContactRepository } from '../marketing-contact-ports.js';
@@ -777,25 +777,24 @@ export const deleteCampaign = async (
   const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (campaign.status !== 'draft') return err(validation('Only draft campaigns can be deleted'));
-  return await deps.campaigns.delete(tenantId.value, campaign.id)
+  return await deps.campaigns.deleteDraft(tenantId.value, campaign.id)
     ? ok({ deleted: true })
-    : err(notFound('Campaign was not found'));
+    : err(campaignChanged());
 };
 
 const transitionCampaign = async (
   ctx: Ctx,
-  campaignId: string,
+  campaign: CampaignWithRun | null,
   status: Campaign['status'],
   deps: CampaignDeps,
   changes: Partial<Campaign> = {},
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  const campaign = await deps.campaigns.findById(tenantId.value, campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (!campaignCanTransition(campaign.status, status)) return err(validation(`Campaign cannot transition from ${campaign.status} to ${status}`));
-  const updated = await deps.campaigns.update(tenantId.value, { ...campaign, ...changes, status });
-  return updated === null ? err(notFound('Campaign was not found')) : ok(updated);
+  const updated = await deps.campaigns.transition(tenantId.value, campaign.id, campaign, { ...changes, status });
+  return updated === null ? err(campaignChanged()) : ok(updated);
 };
 
 export const scheduleCampaign = async (
@@ -809,7 +808,7 @@ export const scheduleCampaign = async (
   if (!Number.isFinite(sendAt) || new Date(sendAt).toISOString() !== input.sendAt) {
     return err(validation('Campaign schedule requires an ISO timestamp'));
   }
-  const campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
+  const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
   if (campaign === null) return err(notFound('Campaign was not found'));
   if (campaign.audienceVersion === 2) {
     if (deps.contactAudienceDeps === undefined) return err(validation('Contact audiences are not configured'));
@@ -828,7 +827,7 @@ export const scheduleCampaign = async (
   if (version === undefined) return err(validation('Consent definition has no wording version'));
   const productIds = campaign.audienceFilter?.productIds ?? [];
   const snapshot = await deps.audience.snapshot(tenantId.value, { definitionId: definition.id, productIds });
-  const scheduled = await transitionCampaign(ctx, input.campaignId, 'scheduled', deps, {
+  const scheduled = await transitionCampaign(ctx, campaign, 'scheduled', deps, {
     sendAt: input.sendAt,
     snapshotMaxMemberId: snapshot.maxMemberId,
     cursorMemberId: null,
@@ -852,7 +851,8 @@ export const pauseCampaign = async (
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  return transitionCampaign(ctx, input.campaignId, input.resume === true ? 'running' : 'paused', deps, {
+  const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  return transitionCampaign(ctx, campaign, input.resume === true ? 'running' : 'paused', deps, {
     pausedReason: input.resume === true ? null : 'Paused by staff', lockedUntil: null, lockedBy: null,
   });
 };
@@ -864,7 +864,8 @@ export const cancelCampaign = async (
 ): Promise<Result<Campaign, AppError>> => {
   const tenantId = staffTenantIdFrom(ctx, 'marketing:campaign:write');
   if (!tenantId.ok) return tenantId;
-  return transitionCampaign(ctx, input.campaignId, 'cancelled', deps);
+  const campaign = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  return transitionCampaign(ctx, campaign, 'cancelled', deps);
 };
 
 export interface SendDeps extends EligibilityDeps {
@@ -1233,15 +1234,15 @@ const campaignTickExecution = async (
 ): Promise<Result<{ leased: boolean; yieldedToTransactional: boolean; sent: number; failed: number; skipped: number }, AppError>> => {
   const tenantId = tenantIdFrom(ctx, 'marketing:campaign:dispatch');
   if (!tenantId.ok) return tenantId;
-  let campaign = await deps.campaigns.findById(tenantId.value, input.campaignId);
-  if (campaign === null) return err(notFound('Campaign was not found'));
+  const read = await findCampaignWithRun(deps.campaigns, tenantId.value, input.campaignId);
+  if (read === null) return err(notFound('Campaign was not found'));
   metrics.campaignsTouched = 1;
   const now = deps.clock.nowIso();
-  if (campaign.status === 'scheduled' && campaign.sendAt !== null && campaign.sendAt <= now) {
-    campaign = await deps.campaigns.update(tenantId.value, { ...campaign, status: 'running', startedAt: now });
-    if (campaign === null) return err(notFound('Campaign was not found'));
+  let campaign: Campaign | null = read;
+  if (read.status === 'scheduled' && read.sendAt !== null && read.sendAt <= now) {
+    campaign = await deps.campaigns.transition(tenantId.value, read.id, read, { status: 'running', startedAt: now });
   }
-  if (campaign.status !== 'running') return ok({ leased: false, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
+  if (campaign?.status !== 'running') return ok({ leased: false, yieldedToTransactional: false, sent: 0, failed: 0, skipped: 0 });
   const leased = await deps.campaigns.acquireLease(tenantId.value, campaign.id, {
     workerId: input.workerId, now, lockedUntil: new Date(Date.parse(now) + input.tickSeconds * 1000).toISOString(),
   });

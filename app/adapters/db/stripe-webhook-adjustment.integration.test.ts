@@ -607,6 +607,66 @@ it.each([
   expect((await f.state(`in_${name}`)).subscription).toMatchObject({ status: 'active', currentPeriodEnd: NEXT_PERIOD_END });
 });
 
+const PERIOD_END_WITH_SECONDS = '2027-01-15T10:00:59.000Z';
+const RENEWED_ACCESS_END = '2027-01-18T10:00:59.000Z';
+const SAME_MINUTE_WITHOUT_SECONDS = '2027-01-18T10:00Z';
+
+it('keeps the later end of a renewal when a grant that lost its insert ends earlier in the same minute without seconds', async () => {
+  const { owner, grantUntil, grants } = await accessOwner('minute-loses', undefined);
+  const f = await invoiceFixture('minute-loses', {}, owner);
+  const renewal = f.event('evt_minute-loses', 'invoice.paid', 'in_minute-loses', { periodEnd: PERIOD_END_WITH_SECONDS });
+
+  await commitWhileBlocking(database, async (tx) => {
+    expect(await f.deliver(renewal, createPaymentTransactionPort(tx))).toEqual(ok({ processed: true }));
+  }, () => grantUntil(database.db, SAME_MINUTE_WITHOUT_SECONDS));
+
+  expect(await grants()).toMatchObject([{ startsAt: legacyNow, expiresAt: RENEWED_ACCESS_END }]);
+});
+
+it('gives the whole paid period when the grant a renewal lost its insert to was shortened to the same minute without seconds', async () => {
+  const { owner, grantUntil, grants } = await accessOwner('minute-shortened', undefined);
+  const f = await invoiceFixture('minute-shortened', {}, owner);
+  const lostToShortenedGrant = (stored: ProductGrantRepository): ProductGrantRepository => ({ ...stored, createGrant: async (...args) => {
+    await grantUntil(database.db, null);
+    const created = await stored.createGrant(...args);
+    await grantUntil(database.db, SAME_MINUTE_WITHOUT_SECONDS);
+    return created;
+  } });
+  const paymentTransaction: PaymentTransactionPort = {
+    run: (operation, lockedTenantId) => f.deps.paymentTransaction.run((tx) => operation({ ...tx, grants: lostToShortenedGrant(tx.grants) }), lockedTenantId),
+  };
+
+  expect(await f.deliver(f.event('evt_minute-shortened', 'invoice.paid', 'in_minute-shortened', { periodEnd: PERIOD_END_WITH_SECONDS }), paymentTransaction))
+    .toEqual(ok({ processed: true }));
+
+  expect(await grants()).toMatchObject([{ startsAt: legacyNow, expiresAt: RENEWED_ACCESS_END }]);
+});
+
+it.each([
+  { name: 'minute-extended', outcome: 'extends a grant that ends before the paid access', now: legacyNow, storedExpiry: '2026-12-18T09:59Z', expected: '2026-12-18T09:59:59.000Z' },
+  { name: 'minute-ended', outcome: 'does not reopen a grant that has ended', now: '2026-11-15T10:00:30.000Z', storedExpiry: '2026-11-15T10:00Z', expected: '2026-11-15T10:00Z' },
+])('$outcome in the same minute, stored without seconds, on a subscription update', async ({ name, now, storedExpiry, expected }) => {
+  const { owner, grants } = await accessOwner(name, storedExpiry);
+  const f = await invoiceFixture(name, {}, owner);
+  f.h.setNow(now);
+
+  expect(await f.deliver({
+    id: `evt_${name}`, type: 'customer.subscription.updated', objectId: f.providerSubscriptionId, mode: 'live', livemode: true, checkoutSession: null,
+    subscription: { id: f.providerSubscriptionId, status: 'active', cancelAtPeriodEnd: false, currentPeriodEnd: '2026-12-15T09:59:59.000Z', endedAt: null },
+  })).toEqual(ok({ processed: true }));
+
+  expect(await grants()).toEqual([{ id: `grant-${name}`, startsAt: STORED_START, expiresAt: expected }]);
+});
+
+it('starts access anew when the stored grant ended earlier in the same minute without seconds', async () => {
+  const { grantUntil, grants } = await accessOwner('minute-restarted', '2026-11-15T10:00Z');
+  const restartedAt = '2026-11-15T10:00:30.000Z';
+
+  expect(await grantUntil(database.db, PERIOD_END, restartedAt)).toEqual({ grantId: 'grant-minute-restarted', renewed: false });
+
+  expect(await grants()).toEqual([{ id: 'grant-minute-restarted', startsAt: restartedAt, expiresAt: PERIOD_END }]);
+});
+
 it('keeps the start of access that another renewal restored while this one waited for the grant', async () => {
   const restoredAt = '2026-11-01T00:00:00.000Z';
   const { grantUntil, grants } = await accessOwner('restored', '2026-02-01T00:00:00.000Z');

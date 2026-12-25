@@ -1,4 +1,4 @@
-import type { GrantSource, ProductGrant } from '#core/domain/index.js';
+import { isEarlierMoment, type GrantSource, type ProductGrant } from '#core/domain/index.js';
 
 import type { Clock, IdGenerator, ProductGrantRepository } from '../ports.js';
 
@@ -14,10 +14,10 @@ export interface GrantWindowResult {
 }
 
 const isActive = (grant: ProductGrant, now: string): boolean =>
-  grant.startsAt <= now && (grant.expiresAt === null || grant.expiresAt >= now);
+  !isEarlierMoment(now, grant.startsAt) && (grant.expiresAt === null || !isEarlierMoment(grant.expiresAt, now));
 
 const lastsAtLeastUntil = (grant: ProductGrant, expiresAt: string | null): boolean =>
-  grant.expiresAt === null || (expiresAt !== null && grant.expiresAt >= expiresAt);
+  grant.expiresAt === null || (expiresAt !== null && !isEarlierMoment(grant.expiresAt, expiresAt));
 
 interface GrantWindowInput {
   mode?: 'live' | 'test';

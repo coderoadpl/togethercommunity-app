@@ -222,6 +222,14 @@ describe('Stripe subscription adoption', () => {
     expect(h.grants[0]?.expiresAt).toBe(extendsGrant ? periodEnd : expiry);
   });
 
+  it('extends access that ends before the paid period in the same minute and is stored without seconds', async () => {
+    const h = harness();
+    h.remote.currentPeriodEnd = '1998-08-01T00:00:59.000Z';
+    h.grants.push(existingGrant('1998-08-01T00:00Z'));
+    expect(await m2mAdoptStripeSubscription('t1', input, h.deps)).toMatchObject({ ok: true, value: { grantCreated: false, grantExtended: true } });
+    expect(h.grants).toMatchObject([{ expiresAt: '1998-08-01T00:00:59.000Z' }]);
+  });
+
   it('refuses another member ownership, wrong product or mismatched explicit price', async () => {
     const h = harness(); await m2mAdoptStripeSubscription('t1', input, h.deps);
     h.member.id = 'another-member';

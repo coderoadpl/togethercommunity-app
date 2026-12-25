@@ -975,12 +975,25 @@ Known windows that remain:
   between Stripe's answer and that save leaves the subscription stored as
   `active` or `past_due`, and repeating the adoption does not correct it, because
   Stripe then reports a state the adoption does not copy.
-- Other handlers write the update time too, and invoice handling takes it from the
-  server clock at the time of its write. If a paid or failed invoice is handled
-  after the adoption commits and before the event of an earlier change arrives, the
-  stored update time is later than that change and its event is ignored. This can
-  happen without an adoption as well. A later event can correct the row; a repeated
-  adoption copies the current state while Stripe reports `active` or `past_due`.
+- Other handlers do not always store the time of the change they handle, so with or
+  without an adoption the event of a change that arrives late can be ignored, or
+  applied after something newer:
+  - A subscription event stores its own time only when that is later than the stored
+    update time. Otherwise it stores the server time of the write, for example for
+    a second `customer.subscription.updated` event with the same time as the first.
+    The event of a change made between those two times is then ignored when it
+    arrives later. No invoice or clock difference is needed.
+  - A paid invoice that renews the subscription, a failed invoice that marks it
+    `past_due`, and a paid invoice that makes it `active` again after its last
+    failed invoice store the server time of the write. The event of a change made
+    before that write is ignored when it arrives after it.
+  - A paid invoice that does neither, for example for a proration, leaves the update
+    time as it is. The event of a change made before that invoice is therefore still
+    applied when it arrives after it, unless the stored update time is later than
+    the event for another reason.
+
+  A later event can correct the row; a repeated adoption copies the current state
+  while Stripe reports `active` or `past_due`.
 
 Purchases, paid renewals and manual grants write an access window through
 `createOrRenewGrant` in `core/server/usecases/grant-window.ts`. When two of them

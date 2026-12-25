@@ -9,7 +9,7 @@ import { normalizeOrderDates, orderSoldAtSql, subscriptionOrderCreatedAt } from 
 import { createOrderVatDecisionRepository } from './order-vat-decisions.js';
 import { surveyResponses } from './survey-schema.js';
 import { erasedPersonalizationLines, erasedPurchasePersonalizations, linesHavePersonalization, purchaseHasPersonalizations } from './personalization-erasure.js';
-import { DEFAULT_PARCEL_TEMPLATE, SES_CREDENTIAL_KEYS, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
+import { DEFAULT_PARCEL_TEMPLATE, SES_CREDENTIAL_KEYS, isSameMoment, lessonEditionSchema, orderProviderIdentifiers, storedProductCompliance, type StoredProductCompliance } from '#core/domain/index.js';
 import { assignmentsAfterRemoval, assignmentsAfterVerification } from '#core/domain/surface-domain.js';
 import { certificateAdmissionNameSchema } from '#core/domain/custom-domain.js';
 import { eraseMarketingDeliveryPayloads } from './marketing-delivery-erasure.js';
@@ -3424,7 +3424,7 @@ export const createProductGrantRepository = (db: Db): ProductGrantRepository => 
     if (current === undefined) return null;
     const { expected } = window;
     if (expected !== undefined && (current.memberId !== expected.memberId
-      || current.startsAt !== expected.startsAt || current.expiresAt !== expected.expiresAt)) return 'changed';
+      || !isSameMoment(current.startsAt, expected.startsAt) || !isSameMoment(current.expiresAt, expected.expiresAt))) return 'changed';
     if (current.startsAt === window.startsAt && current.expiresAt === window.expiresAt) {
       if (current.transferredFromMemberId !== null) {
         await tx.update(productGrants)

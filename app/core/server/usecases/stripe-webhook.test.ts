@@ -10,6 +10,7 @@ import {
   checkoutShippingFromStripe,
   err,
   internal,
+  isSameMoment,
   newOrderStaffRefund,
   ok,
   refundCoverage,
@@ -446,7 +447,7 @@ const harness = (
         const existing = grants.get(`${tenantId}:${grantId}`);
         if (!existing) return null;
         if (expected !== undefined && (existing.memberId !== expected.memberId
-          || existing.startsAt !== expected.startsAt || existing.expiresAt !== expected.expiresAt)) return 'changed';
+          || !isSameMoment(existing.startsAt, expected.startsAt) || !isSameMoment(existing.expiresAt, expected.expiresAt))) return 'changed';
         const updated = { ...existing, startsAt, expiresAt };
         grants.set(`${tenantId}:${grantId}`, updated);
         return updated;

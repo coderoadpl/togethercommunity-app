@@ -1,5 +1,5 @@
 import {
-  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, listStripeSubscriptionsInputSchema,
+  adoptStripeSubscriptionInputSchema, adoptionRefusal, appError, err, isEarlierMoment, listStripeSubscriptionsInputSchema,
   normalizeEmail, notFound, ok, productPriceSchema, validation,
   type AdoptStripeSubscriptionInput, type AdoptStripeSubscriptionResult,
   type AppError, type ListStripeSubscriptionsInput, type Member, type MemberSubscription,
@@ -115,9 +115,9 @@ const reconcileGrant = async (
       : reconcileGrant(tenantId, subscription, now, deps);
   }
   if (!backsAccess(subscription, now)) return { grantId: grant.id, grantCreated: false, grantExtended: false };
-  const grantExtended = grant.expiresAt !== null && grant.expiresAt < periodEnd;
+  const grantExtended = grant.expiresAt !== null && isEarlierMoment(grant.expiresAt, periodEnd);
   const written = await deps.grants.setGrantWindow(tenantId, grant.id, {
-    startsAt: grant.startsAt > now ? now : grant.startsAt,
+    startsAt: isEarlierMoment(now, grant.startsAt) ? now : grant.startsAt,
     expiresAt: grantExtended ? periodEnd : grant.expiresAt,
     occurredAt: now,
     expected: grant,

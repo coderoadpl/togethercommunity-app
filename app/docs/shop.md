@@ -2300,7 +2300,11 @@ PDF A6 (default) or ZPL. Saving these defaults does not buy a shipment.
    `{"status":"OK"}` for an accepted request, including a sample package that
    does not belong to the workspace. This confirms receipt, not shipment
    status. If the URL is exposed, replace it in Studio and update the
-   provider configuration; the old URL stops working immediately.
+   provider configuration; the old URL stops working immediately. If
+   someone else's new URL is saved after your request read the current one and
+   before it saves its own, yours is not saved: you get a conflict message
+   (`409 conflict`) and Studio reloads the saved URL. A request that reads the
+   current URL after that replaces the other person's new URL.
 
 The webhook records sanitized status metadata for a matched package and
 schedules a refresh. Notifications alone never authorize dispatch. Without a usable package
@@ -2342,6 +2346,15 @@ bindings per slot (`sandbox` and `production`).
   linked company are refused with `409 conflict` (`config_inherited`).
   Reconnecting the same company remains permitted to recover from
   `reconnect_required`.
+- At the `READ COMMITTED` isolation level, generating or replacing the
+  organization's tracking webhook URL is refused with `409 conflict` when
+  another new URL is saved after the request read the current one and before it
+  saves its own. The rotation sets no isolation level itself: with
+  `REPEATABLE READ` as the session default, a request that starts to save before
+  the other save is committed fails with a serialization error instead. In both
+  cases nothing is saved for the losing request; read the URL again to get the
+  saved one. A request that reads the current URL after another one was saved
+  replaces that URL.
 - Suspended organizations fail closed everywhere: checkout, fulfilment,
   webhooks, and workspace settings return unconfigured/unavailable without
   falling back to dormant workspace credentials or slots.

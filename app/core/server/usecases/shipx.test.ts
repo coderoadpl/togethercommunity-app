@@ -2009,13 +2009,9 @@ const trackingHarness = (status: string, order = baseOrder) => {
   const real = createScriptedShipxClient({ polls: [(id) => ok(remoteShipment(id, { trackingNumber: TRACKING, status, updatedAt: NOW }))] });
   const h = harness({ real, order });
   h.seed({ shipxShipmentId: '1001', status: 'confirmed', trackingNumber: TRACKING, boughtAt: NOW });
-  const readings: ShipmentTrackingEventInput[] = [];
+  const readings = h.shipments.observations;
   const tracking: ShipmentTrackingRepository = {
-    record: vi.fn(async (event) => {
-      if (readings.some((reading) => reading.providerEventId === event.providerEventId)) return false;
-      readings.push(event);
-      return true;
-    }),
+    record: vi.fn(async () => true),
     list: async () => readings.map((reading) => shipmentTrackingEventSchema.parse({ ...reading, id: reading.providerEventId, shipped: false, emailQueued: false })),
     listDueShipx: async () => [],
     scheduleShipx: vi.fn(), settleShipx: vi.fn(), findShipxWebhook: async () => null,
@@ -2030,7 +2026,7 @@ const trackingHarness = (status: string, order = baseOrder) => {
     providerEventId: `stored-${String(readings.length)}`, source: 'poll', trackingNumber: TRACKING, rawStatus,
     status: mapShipmentTrackingStatus('inpost_shipx', rawStatus), occurredAt: NOW, receivedAt: NOW, details: {}, ...change,
   });
-  return { ...h, deps: { ...h.deps, tracking, dispatchCarrier }, tracking, dispatchCarrier, storeReading };
+  return { ...h, deps: { ...h.deps, tracking, dispatchCarrier }, tracking, readings, dispatchCarrier, storeReading };
 };
 
 describe('ShipX carrier dispatch', () => {
@@ -2039,7 +2035,7 @@ describe('ShipX carrier dispatch', () => {
     const h = trackingHarness(status);
     expect(await refreshQueuedShipxShipment(pollJob, h.deps)).toBe(true);
     expect(h.row()).toMatchObject({ status, trackingNumber: TRACKING });
-    expect(h.tracking.record).toHaveBeenCalledWith(expect.objectContaining({ source: 'poll', rawStatus: status, occurredAt: NOW }));
+    expect(h.readings).toEqual([expect.objectContaining({ source: 'poll', rawStatus: status, occurredAt: NOW })]);
     expect(h.ship).toHaveBeenCalledWith('workspace', expect.objectContaining({
       trackingEventId: expect.any(String), shipment: expect.objectContaining({ shippedBy: 'shipment-tracking', trackingNumber: TRACKING }),
       email: expect.objectContaining({ to: 'buyer@example.org', payload: expect.objectContaining({ kind: 'order-shipped' }) }),
@@ -2050,7 +2046,7 @@ describe('ShipX carrier dispatch', () => {
   it.each(['confirmed', 'returned_to_sender', 'undelivered', 'delay_in_delivery', 'canceled', 'not_delivered'])('only logs %s', async (status) => {
     const h = trackingHarness(status);
     await refreshInpostShipment(write, { orderId: 'order-1' }, h.deps);
-    expect(h.tracking.record).toHaveBeenCalledWith(expect.objectContaining({ source: 'manual_refresh', rawStatus: status }));
+    expect(h.readings).toEqual([expect.objectContaining({ source: 'manual_refresh', rawStatus: status })]);
     expect(h.dispatchCarrier).not.toHaveBeenCalled();
   });
 
@@ -2080,6 +2076,7 @@ describe('ShipX carrier dispatch', () => {
     ['an earlier delivered reading', [['delivered']]],
     ['movement named only by a notification', [['collected_from_sender', { source: 'webhook' }]]],
     ['movement of another shipment of the order', [['collected_from_sender', { providerShipmentId: '1000' }]]],
+    ['movement of the same shipment id under the other provider', [['collected_from_sender', { provider: 'furgonetka' }]]],
   ])('ships without an e-mail when a parcel is delivered with %s', async (_history, stored) => {
     const h = trackingHarness('delivered');
     for (const [rawStatus, change] of stored) h.storeReading(rawStatus, change);
@@ -2126,7 +2123,7 @@ describe('ShipX carrier dispatch', () => {
     }] }).client;
     await refreshQueuedShipxShipment(pollJob, h.deps);
     expect(h.row()?.status).toBe('canceled');
-    expect(h.tracking.record).not.toHaveBeenCalled();
+    expect(h.readings).toEqual([]);
     expect(h.dispatchCarrier).not.toHaveBeenCalled();
   });
 });

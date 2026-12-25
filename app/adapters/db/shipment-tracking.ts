@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, lte, sql } from 'drizzle-orm';
 
 import { shipmentTrackingEventSchema, shipxEnvironmentSchema, type ShipmentTrackingEvent } from '#core/domain/index.js';
-import type { ShipmentTrackingRepository } from '#core/server/index.js';
+import type { ShipmentTrackingEventInput, ShipmentTrackingRepository } from '#core/server/index.js';
 
 import type { Db } from './client.js';
 import { orderFulfilmentEvents } from './order-fulfilment-schema.js';
@@ -24,29 +24,31 @@ const toEvent = (row: EventRow, dispatch: typeof orderFulfilmentEvents.$inferSel
   details: row.details,
 });
 
+export const recordShipmentTrackingEvent = async (db: Db, event: ShipmentTrackingEventInput): Promise<boolean> => {
+  const inserted = await db.insert(orderShipmentTrackingEvents).values({
+    ...(event.id === undefined ? {} : { id: event.id }),
+    tenantId: event.tenantId,
+    orderId: event.orderId,
+    environment: event.environment,
+    provider: event.provider,
+    providerShipmentId: event.providerShipmentId,
+    providerEventId: event.providerEventId,
+    rawStatus: event.rawStatus,
+    status: event.status,
+    occurredAt: event.occurredAt,
+    receivedAt: event.receivedAt,
+    details: { ...event.details, source: event.source, trackingNumber: event.trackingNumber },
+  }).onConflictDoNothing({ target: [
+    orderShipmentTrackingEvents.tenantId,
+    orderShipmentTrackingEvents.environment,
+    orderShipmentTrackingEvents.provider,
+    orderShipmentTrackingEvents.providerEventId,
+  ] }).returning({ id: orderShipmentTrackingEvents.id });
+  return inserted.length > 0;
+};
+
 export const createShipmentTrackingRepository = (db: Db): ShipmentTrackingRepository => ({
-  record: async (event) => {
-    const inserted = await db.insert(orderShipmentTrackingEvents).values({
-      ...(event.id === undefined ? {} : { id: event.id }),
-      tenantId: event.tenantId,
-      orderId: event.orderId,
-      environment: event.environment,
-      provider: event.provider,
-      providerShipmentId: event.providerShipmentId,
-      providerEventId: event.providerEventId,
-      rawStatus: event.rawStatus,
-      status: event.status,
-      occurredAt: event.occurredAt,
-      receivedAt: event.receivedAt,
-      details: { ...event.details, source: event.source, trackingNumber: event.trackingNumber },
-    }).onConflictDoNothing({ target: [
-      orderShipmentTrackingEvents.tenantId,
-      orderShipmentTrackingEvents.environment,
-      orderShipmentTrackingEvents.provider,
-      orderShipmentTrackingEvents.providerEventId,
-    ] }).returning({ id: orderShipmentTrackingEvents.id });
-    return inserted.length > 0;
-  },
+  record: (event) => recordShipmentTrackingEvent(db, event),
   list: async (tenantId, orderId) => {
     const rows = await db.select().from(orderShipmentTrackingEvents)
       .where(and(eq(orderShipmentTrackingEvents.tenantId, tenantId), eq(orderShipmentTrackingEvents.orderId, orderId)))

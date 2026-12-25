@@ -145,7 +145,7 @@ at all.
   where applicable) commit in one transaction: `acquire`, `update`, `finishOperation`,
   `release`, `refreshUnclaimed`, `markLabelFetched` and `discardUnconfirmed`
   each write the projection change and its events together, and `update` and
-  `refreshUnclaimed` skip the write entirely when ShipX reports nothing new.
+  `refreshUnclaimed` skip that write when ShipX reports nothing new.
   `acquire`, `update` and `refreshUnclaimed` lock the existing row with
   `FOR UPDATE` before changing it, so a lease takeover, a status change and the
   first purchase time are recorded exactly once. `refreshUnclaimed` writes
@@ -156,8 +156,12 @@ at all.
   shipment `FOR UPDATE`, checks the version read before the carrier call and
   rejects older observations or a cleared tracking number. A status or tracking
   number change commits with its `status_refreshed` event. Advancing only the
-  observation timestamp creates no purchase lifecycle event. Carrier history
-  in `order_shipment_tracking_events` and fulfilment are separate writes.
+  observation timestamp creates no purchase lifecycle event. `refreshTracked`
+  and `refreshUnclaimed` append the observation they accept to
+  `order_shipment_tracking_events` in the same transaction, also when the row
+  itself does not change, and append nothing for a refused one. A later
+  reading of the same shipment therefore always finds it. Fulfilment is a
+  separate write.
   `ShipmentTrackingRepository.scheduleShipx` and
   `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
   one statement without a purchase event. Settlement requires the original

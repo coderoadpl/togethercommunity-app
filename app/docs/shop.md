@@ -1069,9 +1069,9 @@ refresh. Active bought shipments, including those bought before setup, are
 polled every 15 minutes until delivered, returned or canceled. Transient
 failures are retried after five minutes. The first refresh after rollout can
 mark an older `to_pack` order as shipped if ShipX already reports dispatch or
-delivery. It queues the one shipment e-mail only for a parcel still on its way,
-and leaves a refunded order unchanged; see
-[Automatic dispatch](#automatic-dispatch). Test-mode orders use the sandbox
+delivery. It queues the one shipment e-mail only for a parcel
+[seen moving](#automatic-dispatch), now or in an earlier reading, and leaves a
+refunded order unchanged. Test-mode orders use the sandbox
 and never queue a shipment e-mail. Orders already marked shipped do not
 generate another e-mail.
 
@@ -1665,9 +1665,12 @@ Furgonetka REST and ignores stale observations. **Refresh tracking** in
 Studio reads the same endpoint on demand. When REST confirms physical
 dispatch, Together marks an eligible `to_pack` order as shipped and queues
 the shipment email at most once, under the
-[automatic dispatch](#automatic-dispatch) rules. Staff can still use
-**Mark shipped** manually, which sends the email also for a parcel first seen
-`delivered`.
+[automatic dispatch](#automatic-dispatch) rules. While the order is still
+`to_pack`, staff can use **Mark shipped** manually, which sends the email also
+for a parcel first seen `delivered`. Once a poll or **Refresh tracking** has
+shipped the order without an email, staff can no longer send it: **Mark
+shipped** leaves the order unchanged, and `order ship` answers
+`fulfilment_conflict`.
 Tracking never cancels or refunds an order. The endpoint rejects requests over 16 KiB and rate-limits ingress.
 Before live rollout, verify that hosting and proxy access logs redact the
 capability segment as Together's application telemetry does.

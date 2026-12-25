@@ -1,13 +1,16 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { DELETED_MEMBER_DISPLAY, mapShipmentTrackingStatus, memberTombstone, orderSchema } from '#core/domain/index.js';
+import { DELETED_MEMBER_DISPLAY, mapShipmentTrackingStatus, memberTombstone, ok, orderSchema } from '#core/domain/index.js';
 import type { Ctx, OrderShipmentEmail } from '#core/server/index.js';
+import { createScriptedShipxClient, remoteShipment } from '#core/server/testing/shipx-fakes.js';
 import { shipOrder, shipOrderFromCarrier } from '#core/server/usecases/order-fulfilment.js';
+import { refreshQueuedShipxShipment, type ShipxTrackingRefreshDeps } from '#core/server/usecases/shipx.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
 import { createMemberErasureRepository, createMemberRepository, createOrderRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
 import { emailOutbox, members, orderFulfilmentEvents, orderShipments, orders, products, tenantAdmins, tenants, user } from './schema.js';
+import { createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';
 
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
@@ -328,5 +331,91 @@ describe('automatic carrier dispatch', () => {
     expect(await h.observe('collected_from_sender')).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(await h.stored()).toMatchObject({ status: 'refunded', fulfilmentStatus: 'to_pack', shipment: null });
     expect(await h.queued()).toEqual([]);
+  });
+
+  describe('with overlapping ShipX polls', () => {
+    const movingAt = '2026-11-05T09:15:00.000Z';
+    const deliveredAt = '2026-11-05T09:30:00.000Z';
+
+    const pollScenario = async (orderId: string) => {
+      const h = await scenario(orderId, 'paid');
+      const shipxShipments = createShipxShipmentRepository(database.db);
+      const secret = (ciphertext: string) => ({ ciphertext, iv: 'iv', authTag: 'tag', maskedPreview: '••••', updatedAt: now });
+      const poll = (rawStatus: string, at: string, change: { shipxShipments?: typeof shipxShipments; tracking?: typeof h.tracking; beforeAnswer?: () => Promise<unknown> } = {}) => {
+        const { client } = createScriptedShipxClient({ polls: [(id) => ok(remoteShipment(id, { status: rawStatus, trackingNumber, updatedAt: at }))] });
+        const tracking = change.tracking ?? h.tracking;
+        const deps: ShipxTrackingRefreshDeps = {
+          orderDetails: h.deps.orderDetails,
+          shipxShipments: change.shipxShipments ?? shipxShipments,
+          shipxConfig: { readShipx: async () => ({
+            source: 'workspace', organizationStatus: null, legacyEnvironment: null, sender: null,
+            lockerSendingMethod: 'parcel_locker', courierSendingMethod: 'dispatch_order',
+            secrets: { 'shipx.production.organizationId': secret('1234'), 'shipx.production.token': secret('token') },
+          }) },
+          secretCrypto: { decrypt: (input) => ok(input.ciphertext) },
+          shipx: { real: { ...client, getShipment: async (...input) => {
+            await change.beforeAnswer?.();
+            return client.getShipment(...input);
+          } }, fake: client },
+          clock: { nowIso: () => at },
+          tracking,
+          dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, { ...h.deps, tracking }),
+        };
+        return refreshQueuedShipxShipment({ tenantId: 'workspace', orderId, environment: 'production', shipmentId: orderId, trackingRefreshDueAt: at }, deps);
+      };
+      const history = async () => (await h.tracking.list('workspace', orderId)).map(({ rawStatus, shipped, emailQueued }) => ({ rawStatus, shipped, emailQueued }));
+      return { ...h, shipxShipments, poll, history };
+    };
+
+    it('queues the e-mail when a delivered poll overtakes the poll that saw the parcel moving', async () => {
+      const orderId = 'overtaken-moving';
+      const h = await pollScenario(orderId);
+      const movingProjected = gate();
+      const releaseMoving = gate();
+      const historyRead = gate();
+      const releaseDelivered = gate();
+      const moving = h.poll('collected_from_sender', movingAt, { shipxShipments: { ...h.shipxShipments, refreshTracked: async (...input) => {
+        const projected = await h.shipxShipments.refreshTracked(...input);
+        movingProjected.open();
+        await releaseMoving.opened;
+        return projected;
+      } } });
+      await Promise.race([movingProjected.opened, moving]);
+      const delivered = h.poll('delivered', deliveredAt, { tracking: { ...h.tracking, list: async (...input) => {
+        const readings = await h.tracking.list(...input);
+        historyRead.open();
+        await releaseDelivered.opened;
+        return readings;
+      } } });
+      try {
+        await Promise.race([historyRead.opened, delivered]);
+        releaseMoving.open();
+        expect(await moving).toBe(true);
+        expect(await h.stored()).toMatchObject({ fulfilmentStatus: 'to_pack' });
+      } finally {
+        releaseMoving.open();
+        releaseDelivered.open();
+        await Promise.allSettled([moving, delivered]);
+      }
+      expect(await delivered).toBe(true);
+      expect(await h.stored()).toMatchObject({ fulfilmentStatus: 'shipped' });
+      expect(await eventsFor(orderId)).toHaveLength(1);
+      expect(await h.queued()).toHaveLength(1);
+      expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
+      expect(await h.history()).toEqual([
+        { rawStatus: 'collected_from_sender', shipped: false, emailQueued: false },
+        { rawStatus: 'delivered', shipped: true, emailQueued: true },
+      ]);
+    });
+
+    it('stores no observation for a poll whose projection is refused', async () => {
+      const orderId = 'refused-moving';
+      const h = await pollScenario(orderId);
+      expect(await h.poll('collected_from_sender', movingAt, { beforeAnswer: () => h.poll('delivered', deliveredAt) })).toBe(false);
+      expect(await h.shipxShipments.findByOrder('workspace', orderId)).toMatchObject({ status: 'delivered' });
+      expect(await h.history()).toEqual([{ rawStatus: 'delivered', shipped: true, emailQueued: false }]);
+      expect(await eventsFor(orderId)).toHaveLength(1);
+      expect(await h.queued()).toEqual([]);
+    });
   });
 });

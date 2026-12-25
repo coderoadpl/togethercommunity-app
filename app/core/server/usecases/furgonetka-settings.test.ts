@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { err, ok, orderListItemSchema, shipmentTrackingEventSchema, type Identity, type OrderListItem, type TenantSecret } from '#core/domain/index.js';
+import { err, internal, ok, orderListItemSchema, shipmentTrackingEventSchema, type Identity, type OrderListItem, type TenantSecret } from '#core/domain/index.js';
 import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaConnection, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
 import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, finishFurgonetkaOAuth, getFurgonetkaSettings, listFurgonetkaServices, startFurgonetkaOAuth, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
@@ -10,6 +10,7 @@ import type { ShipmentTrackingEventInput } from '../shipment-tracking-ports.js';
 import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
 import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, getFurgonetkaSendingCode, getFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
+import { shipOrder } from './order-fulfilment.js';
 import { dispatchFurgonetkaTracking, readFurgonetkaWebhook, receiveFurgonetkaWebhook, rotateFurgonetkaWebhook } from './furgonetka-webhook.js';
 import type { FurgonetkaTrackingBinding, FurgonetkaTrackingRepository } from '../furgonetka-tracking-ports.js';
 
@@ -353,7 +354,7 @@ const setupPurchase = async (orderChange: Partial<OrderListItem> = {}) => {
     orderResult: vi.fn(defaults.orderResult), regulations: vi.fn(defaults.regulations), acceptRegulations: vi.fn(defaults.acceptRegulations),
     tracking: vi.fn(defaults.tracking), packageDetails: vi.fn(defaults.packageDetails), label: vi.fn(defaults.label) };
   const orderDetails = { findById: async () => currentOrder };
-  const fulfilment: OrderFulfilmentRepository = { ship: vi.fn(async (_tenant, command) => {
+  const fulfilment = { ship: vi.fn<OrderFulfilmentRepository['ship']>(async (_tenant, command) => {
     currentOrder = { ...currentOrder, fulfilmentStatus: 'shipped', shipment: command.shipment };
     return ok(currentOrder);
   }) };
@@ -476,7 +477,25 @@ describe('Furgonetka carrier dispatch', () => {
     expect(h.fulfilment.ship).toHaveBeenCalledExactlyOnceWith('tenant-one', expect.objectContaining({
       email: null, trackingEventId: expect.any(String), shipment: expect.objectContaining({ shippedBy: 'shipment-tracking' }),
     }));
+    expect(value(await refreshFurgonetkaShipment(ctx, { ...h.input, markShipped: true }, h.purchase)).state).toBe('bought');
+    expect(await shipOrder(ctx, { orderId: h.input.orderId, carrier: 'furgonetka', trackingNumber: 'TRACK001' }, h.purchase.ship))
+      .toMatchObject({ ok: false, error: { code: 'fulfilment_conflict' } });
+    expect(h.fulfilment.ship).toHaveBeenCalledTimes(1);
     expect(h.dispatchEmail).not.toHaveBeenCalled();
+  });
+
+  it('ships a delivered parcel with an e-mail when an earlier moving reading failed to ship it', async () => {
+    const h = await setupDelivered({ mode });
+    h.provider.tracking.mockResolvedValueOnce(ok({ trackingState: 'transit', trackingObservedAt: '2025-12-01T08:00:00.000Z' }));
+    h.fulfilment.ship.mockResolvedValueOnce(err(internal('Temporary email outbox failure')));
+    expect(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(h.dispatchEmail).not.toHaveBeenCalled();
+    expect(value(await refreshFurgonetkaShipment(ctx, h.input, h.purchase)).trackingState).toBe('delivered');
+    expect(h.fulfilment.ship).toHaveBeenCalledTimes(2);
+    expect(h.fulfilment.ship).toHaveBeenLastCalledWith('tenant-one', expect.objectContaining({
+      email: expect.objectContaining({ to: 'buyer@example.test' }),
+    }));
+    expect(h.dispatchEmail).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the e-mail of the staff Mark shipped action when the first reading is delivered', async () => {

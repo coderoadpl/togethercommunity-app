@@ -1089,6 +1089,7 @@ const buildAuth = (options: {
   singleTenantMode?: boolean;
   verifiedCustomHosts?: string[];
   customAccountHosts?: string[];
+  isCustomAccountHost?(host: string): Promise<boolean>;
   trustedOrigins?: Parameters<typeof createAuth>[1]['trustedOrigins'];
   captureSignInBinding?: Parameters<typeof createAuth>[1]['captureSignInBinding'];
   recordSignIn?: Parameters<typeof createAuth>[1]['recordSignIn'];
@@ -1136,9 +1137,10 @@ const buildAuth = (options: {
     trackRecentAuthentication: options.trackRecentAuthentication ?? false,
     isVerifiedCustomHost: async (host) =>
       (options.verifiedCustomHosts ?? []).includes(host),
-    ...(customAccountHosts === undefined ? {} : {
-      isCustomAccountHost: async (host: string) => customAccountHosts.includes(host),
-    }),
+    ...(options.isCustomAccountHost !== undefined ? { isCustomAccountHost: options.isCustomAccountHost }
+      : customAccountHosts === undefined ? {} : {
+        isCustomAccountHost: async (host: string) => customAccountHosts.includes(host),
+      }),
     exposeMagicLinks: true,
     emailOutbox,
     emailSender: {
@@ -2092,6 +2094,42 @@ describe('host-scoped credentials', () => {
       expect(response.status, await response.clone().text()).toBe(403);
       expect(await response.json()).toMatchObject({ code: 'PASSKEY_UNAVAILABLE_ON_HOST' });
       expect(await passkeysOf(email)).toEqual([]);
+    });
+
+    it('answers 500 and grants nothing when the account-host lookup fails during a ceremony on the custom host', async () => {
+      let lookupFails = false;
+      const { auth } = buildCeremonyAuth({
+        isCustomAccountHost: async (host) => {
+          if (lookupFails) throw new Error('account host lookup failed');
+          return host === customHost;
+        },
+      });
+      const { email, authenticated, credential } = await registerPasskey(auth, customHost, customHost);
+      const registerOptions = await call(auth, customHost, '/passkey/generate-register-options', { cookie: authenticated });
+      await expectOk(registerOptions);
+      const { challenge } = z.object({ challenge: z.string() }).parse(await registerOptions.json());
+      const assertion = await passkeyAssertion(auth, customHost, customHost, credential, browserOrigin(customHost));
+      lookupFails = true;
+
+      const refusals = [
+        await call(auth, customHost, '/passkey/generate-register-options', { cookie: authenticated }),
+        await call(auth, customHost, '/passkey/generate-authenticate-options'),
+        await call(auth, customHost, '/passkey/verify-registration', {
+          body: { response: createTestPasskey(customHost).register({ challenge, origin: browserOrigin(customHost) }) },
+          cookie: `${authenticated}; ${requireCookie(registerOptions, 'better-auth-passkey')}`,
+        }),
+        await call(auth, customHost, '/passkey/verify-authentication', assertion),
+      ];
+
+      for (const response of refusals) {
+        expect(response.status, await response.clone().text()).toBe(500);
+        expect(await response.text()).not.toContain('challenge');
+        expect(response.headers.getSetCookie()).toEqual([]);
+        expect(response.headers.get('set-auth-token')).toBeNull();
+      }
+      expect(await passkeysOf(email)).toHaveLength(1);
+      lookupFails = false;
+      await expectOk(await call(auth, customHost, '/passkey/verify-authentication', assertion));
     });
 
     it.each([

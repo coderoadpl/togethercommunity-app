@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { checkoutCartInputSchema, checkoutSessionInputSchema, type CheckoutCartInput, type CheckoutSessionInput, type Product, type ProductPrice } from '#core/domain/index.js';
+import { checkoutCartInputSchema, checkoutSessionInputSchema, type CheckoutCartInput, type CheckoutSessionInput, type Product, type ProductPrice, type TenantSettings } from '#core/domain/index.js';
 
+import { tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
 import { createLegacyCheckoutHarness, legacyBaseUrl, legacyProducts, legacyTenant } from '../testing/legacy-checkout-harness.js';
 import { validateCartSelection } from './checkout-cart.js';
 import { startCheckoutSession, validateCheckoutSelection } from './checkout.js';
@@ -18,7 +19,7 @@ const cartPosterPrice: ProductPrice = {
   currency: 'PLN', active: true, createdAt: '2026-11-01T09:00:00.000Z',
 };
 
-const harness = (origins?: string[]) => {
+const harness = (origins?: string[], storefront?: TenantSettings['storefront']) => {
   const h = createLegacyCheckoutHarness();
   const { products, prices } = h.checkoutDeps;
   h.checkoutDeps.products = { ...products, findById: async (tenantId, id) => id === CART_POSTER ? cartPoster : products.findById(tenantId, id) };
@@ -28,12 +29,12 @@ const harness = (origins?: string[]) => {
   };
   const tenants = h.checkoutDeps.tenants;
   if (tenants === undefined) throw new Error('The legacy harness has no tenant repository');
-  if (origins !== undefined) {
+  if (origins !== undefined || storefront !== undefined) {
     h.checkoutDeps.tenants = {
       ...tenants,
       findSettings: async (tenantId) => {
         const settings = await tenants.findSettings(tenantId);
-        return settings === null ? null : { ...settings, checkoutReturnOrigins: origins };
+        return settings === null ? null : { ...settings, checkoutReturnOrigins: origins ?? settings.checkoutReturnOrigins, ...storefront === undefined ? {} : { storefront } };
       },
     };
   }
@@ -41,6 +42,13 @@ const harness = (origins?: string[]) => {
 };
 
 type Harness = ReturnType<typeof harness>;
+
+const withDomainOwner = (h: Harness, ownerTenantId: string): Harness => {
+  h.checkoutDeps.tenantDomains = {
+    findAnyByDomain: async (host) => host === 'site.example.test' ? tenantDomainFixture({ id: 'domain-site', tenantId: ownerTenantId, domain: host }) : null,
+  };
+  return h;
+};
 
 const legacyCheckout = async (h: Harness, input: CheckoutSessionInput) => {
   const parsed = checkoutSessionInputSchema.parse(input);
@@ -171,5 +179,48 @@ describe('checkout return and cancel addresses', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(JSON.stringify(result)).not.toContain('elsewhere.example.test');
     expect(h.paymentInputs).toStrictEqual([]);
+  });
+
+  it('accepts both addresses on the external storefront without listing its origin', async () => {
+    const addresses = { returnUrl: 'https://site.example.test/thanks', cancelUrl: 'https://site.example.test/basket' };
+    const external = () => withDomainOwner(harness([], { mode: 'external', externalOrigin: 'https://site.example.test' }), legacyTenant.id);
+    const single = external();
+    const cart = external();
+    expect((await legacyCheckout(single, { ...posterRequest, ...addresses })).ok).toBe(true);
+    expect((await cartCheckout(cart, { ...posterCart, ...addresses })).ok).toBe(true);
+    for (const h of [single, cart]) {
+      expect(h.paymentInputs[0]?.cancelUrl).toBe('https://site.example.test/basket');
+      expect(h.snapshotRows[0]?.returnUrl).toBe('https://site.example.test/thanks');
+    }
+  });
+
+  it('refuses the external address while another workspace has registered its host', async () => {
+    const h = withDomainOwner(harness([], { mode: 'external', externalOrigin: 'https://site.example.test' }), 'tenant-other');
+    expect(await legacyCheckout(h, { ...posterRequest, returnUrl: 'https://site.example.test/thanks' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(await cartCheckout(h, { ...posterCart, cancelUrl: 'https://site.example.test/basket' })).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.paymentInputs).toStrictEqual([]);
+  });
+
+  it('refuses the external address once the workspace returns to the built-in storefront', async () => {
+    const h = harness([], { mode: 'builtin', externalOrigin: null });
+    const result = await legacyCheckout(h, { ...posterRequest, returnUrl: 'https://site.example.test/thanks' });
+    expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(h.paymentInputs).toStrictEqual([]);
+  });
+
+  it('accepts its own Storefront origin and refuses the Storefront origin of another workspace', async () => {
+    const surfaceOrigins = {
+      appBaseUrl: 'https://togethercommunity.app', baseDomain: 'togethercommunity.app', singleTenantMode: false,
+      tenantDomains: { listByTenant: async () => [] }, surfaceAssignments: { listByTenant: async () => [] },
+    };
+    const own = harness([]);
+    own.checkoutDeps.surfaceOrigins = surfaceOrigins;
+    expect((await legacyCheckout(own, { ...posterRequest, returnUrl: 'https://acme.togethercommunity.app/shop' })).ok).toBe(true);
+    expect(own.snapshotRows[0]?.returnUrl).toBe('https://acme.togethercommunity.app/shop');
+    const other = harness([]);
+    other.checkoutDeps.surfaceOrigins = surfaceOrigins;
+    const result = await legacyCheckout(other, { ...posterRequest, returnUrl: 'https://studio.togethercommunity.app/shop' });
+    expect(result).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(other.paymentInputs).toStrictEqual([]);
   });
 });

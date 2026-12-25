@@ -54,7 +54,7 @@ The direct-mode row of `POST /api/m2m/shop/products/access` lists no principal. 
 
 `proposal:submit:coupons` is listed for `owner` only so that the intersection of a propose-mode shop management key with its issuing owner keeps it; no owner-session route uses it. The direct-mode rows of `POST /api/m2m/shop/coupons` and `POST /api/m2m/shop/coupons/:id/archive` list no capability, their capability cell reading `none (refused in this mode)`, and no principal: `shop:coupons:write` cannot be granted to a direct-mode key, which key creation and a database check refuse, and both routes refuse a direct-mode key before any handler runs. A propose-mode key reaches them only as a `coupon.create` or `coupon.archive` proposal, neither of which can be part of a group. Each operation runs in the rolled-back dry run of its submission with the identity of the owner who issued the proposing key, and at its approval with the session of the approving owner, and needs `coupon:write`, which the owner holds: `coupon.create` inserts the coupon and `coupon.archive` changes only the status of an active coupon to archived.
 
-Closed capability count: 162. Route rows: 721. Exported `Ctx` use-case rows: 537.
+Closed capability count: 163. Route rows: 723. Exported `Ctx` use-case rows: 539.
 
 ## Human-readable diff
 
@@ -600,6 +600,8 @@ no changes
 | `POST /api/members` | member:create | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/members/export` | member:export | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `POST /api/members/ban` | member:ban | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/members/email-change` | member:email:reassign | owner, admin | owner, admin | yes | identity middleware + use-case guard |
+| `POST /api/members/access-transfer` | member:email:reassign | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/members/:memberId/grants` | member:grant:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/members/:memberId/commerce` | member:commerce:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
 | `GET /api/members/:memberId/timeline` | member:timeline:read | owner, admin | owner, admin | yes | identity middleware + use-case guard |
@@ -1105,6 +1107,8 @@ no changes
 | `member-billing-orders.ts#listMemberBillingOrders` | member:billing:read | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-billing-orders.ts authorization call |
 | `member-commerce.ts#getMemberCommerceOverview` | member:commerce:read | owner, admin | owner, admin | yes | core/server/usecases/member-commerce.ts authorization call |
 | `member-data-export.ts#exportMyData` | member:data-export:self-read | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-data-export.ts authorization call |
+| `member-email-reassignment.ts#changeMemberEmail` | member:email:reassign | owner, admin | owner, admin | yes | core/server/usecases/member-email-reassignment.ts authorization call |
+| `member-email-reassignment.ts#transferMemberAccess` | member:email:reassign | owner, admin | owner, admin | yes | core/server/usecases/member-email-reassignment.ts authorization call |
 | `member-erasure-requests.ts#requestMyErasure` | member:erasure:self-request | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-erasure-requests.ts authorization call |
 | `member-erasure-requests.ts#getMyErasureRequest` | member:erasure:self-request | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-erasure-requests.ts authorization call |
 | `member-erasure-requests.ts#cancelMyErasureRequest` | member:erasure:self-request | owner, admin, member | owner, admin, member | yes | core/server/usecases/member-erasure-requests.ts authorization call |
@@ -1340,12 +1344,12 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/furgonetka-routes.ts:19` | `if (sessionId === undefined \|\| c.req.header('cookie') === undefined \|\| c.req.header('authorization') !== undefined \|\| c.req.header(API_KEY_HEADER) !== undefined) return null;` |
 | api-key | `apps/server/src/internal-app.ts:54` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/internal-app.ts:246` | `authenticateApiKey,` |
-| api-key | `apps/server/src/internal-app.ts:1456` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
-| api-key | `apps/server/src/internal-app.ts:1458` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
-| api-key | `apps/server/src/internal-app.ts:1480` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| api-key | `apps/server/src/internal-app.ts:1494` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
-| staff-role | `apps/server/src/internal-app.ts:2080` | `(identity.staffRole \|\| identity.memberId)` |
-| member-scope | `apps/server/src/internal-app.ts:2080` | `(identity.staffRole \|\| identity.memberId)` |
+| api-key | `apps/server/src/internal-app.ts:1458` | `const presentedKey = c.req.header(API_KEY_HEADER);` |
+| api-key | `apps/server/src/internal-app.ts:1460` | `const authed = await authenticateApiKey(tenant.value.tenant.id, presentedKey, deps);` |
+| api-key | `apps/server/src/internal-app.ts:1482` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| api-key | `apps/server/src/internal-app.ts:1496` | `const authed = await authenticateApiKey(tenant.value.tenant.id, c.req.header(API_KEY_HEADER) ?? '', deps);` |
+| staff-role | `apps/server/src/internal-app.ts:2082` | `(identity.staffRole \|\| identity.memberId)` |
+| member-scope | `apps/server/src/internal-app.ts:2082` | `(identity.staffRole \|\| identity.memberId)` |
 | api-key | `apps/server/src/marketing-routes.ts:8` | `API_KEY_HEADER,` |
 | api-key | `apps/server/src/marketing-routes.ts:46` | `authenticateApiKey,` |
 | api-key | `apps/server/src/marketing-routes.ts:94` | `const apiIdentity = (tenant: Tenant): Identity => ({` |
@@ -1354,7 +1358,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | api-key | `apps/server/src/marketing-routes.ts:119` | `const authenticated = await authenticateApiKey(resolved.value.tenant.id, key, deps);` |
 | api-key | `apps/server/src/marketing-routes.ts:125` | `identity: apiIdentity(resolved.value.tenant),` |
 | api-key | `apps/server/src/marketing-routes.ts:608` | `identity: apiIdentity({ id: settings.tenantId, slug: '', name: '', status: 'active', plan: 'self_hosted', contentVersion: 1 }),` |
-| staff-role | `apps/server/src/public-app.ts:739` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
+| staff-role | `apps/server/src/public-app.ts:740` | `const canTest = identity?.tenantId === tenant.value.tenant.id && identity.staffRole !== null;` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:4` | `import { API_KEY_HEADER, SHIPX_ROUTES } from '#core/contract/index.js';` |
 | api-key | `apps/server/src/shipx-webhook-routes.ts:21` | `\|\| c.req.header(API_KEY_HEADER) !== undefined` |
 | api-key | `apps/server/src/shop-machine-auth.ts:4` | `import { API_KEY_HEADER, PURCHASE_SMOKE_ROUTES, changeProposalGroupIdSchema, PROPOSAL_GROUP_HEADER, TENANT_HEADER } from '#core/contract/index.js';` |
@@ -1413,7 +1417,7 @@ This mechanical scan keeps every current staff-role predicate, API-key path, and
 | staff-role | `core/server/usecases/shop-machine-auth.ts:125` | `if (grant?.staffRole !== 'owner' \|\| grant.tenant.id !== tenant.id) return err(invalidKey());` |
 | staff-role | `core/server/usecases/stripe-test-session.ts:13` | `if (ctx.identity.staffRole === null \|\| ctx.impersonation !== undefined) return err(forbidden());` |
 | staff-role | `core/server/usecases/stripe-test-session.ts:25` | `if (identity === null \|\| identity.staffRole === null \|\| cookie === undefined) return false;` |
-| staff-role | `core/server/usecases/tenant-settings.ts:50` | `if (ctx.identity.staffRole === null) return err(forbidden('Staff role is required'));` |
+| staff-role | `core/server/usecases/tenant-settings.ts:51` | `if (ctx.identity.staffRole === null) return err(forbidden('Staff role is required'));` |
 
 ## Suspicious but preserved
 

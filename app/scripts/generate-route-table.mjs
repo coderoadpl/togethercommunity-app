@@ -6,6 +6,7 @@ import { OAUTH2_ROUTES } from '#core/contract/oauth2.js';
 
 import { buildApp } from '../apps/server/src/app.js';
 import { publicRouteManifestEntry } from '../apps/server/src/public-route-manifest.js';
+import { routeHostClassEntry } from '../apps/server/src/route-host-class.js';
 import { selfAuthenticatingRouteManifestEntry } from '../apps/server/src/self-authenticating-route-manifest.js';
 
 const dependency = new Proxy(
@@ -68,7 +69,8 @@ const rows = () => [...new Set(collectRuntimeRoutes()
       !['GET', 'HEAD', 'OPTIONS'].includes(route.method)
       || mutatingAuthenticatedGets.some(({ method, path }) => route.method === method && route.path === path)
     );
-    return `| \`${route.method} ${route.path}\` | ${access} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;
+    const hostClass = routeHostClassEntry(route) ?? '—';
+    return `| \`${route.method} ${route.path}\` | ${access} | ${hostClass} | ${mutating ? 'mutating' : 'read'} | ${purposeFor(route)} |`;
   }))];
 
 const document = () => [
@@ -79,9 +81,10 @@ const document = () => [
   'Local-development-only routes are registered exclusively when the process runs locally (`NODE_ENV` other than `production` with `APP_ENV` unset or `development`); production, staging and preview never mount them.',
   'The [Buyer timeline reference](buyer-timeline.md#staff-api) documents the staff API and its response envelopes.',
   'Handlers that share a method, path, access and purpose — such as the two `GET /*` catch-alls — are listed once.',
+  'Host class says which hosts of a workspace answer an API route; [API host classes](security.md#api-host-classes) defines the classes. Routes outside `/api/` have no host class and show `—`.',
   '',
-  '| Route | Access | Operation | Purpose |',
-  '|---|---|---|---|',
+  '| Route | Access | Host class | Operation | Purpose |',
+  '|---|---|---|---|---|',
   ...rows(),
   '',
 ].join('\n');

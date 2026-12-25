@@ -1,6 +1,6 @@
 {
-  "hash": "7609de37f091eac2070e405a7c6f3be8b3c22d21962b9584888060c3a1356f1e",
-  "shortId": "7609de37f091",
+  "hash": "bd07485922f536b15fb7c42069863ea542d1fa76f866420cad8b0b8de2efbe6e",
+  "shortId": "bd07485922f5",
   "schema": {
     "constraints": [
       {
@@ -302,6 +302,11 @@
         "definition": "CHECK (((status = 'applied'::text) OR (applied_resource_id IS NULL)))",
         "name": "change_proposals_applied_shape_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK (((storefront_mode = 'external'::text) OR (storefront_external_origin IS NULL)))",
+        "name": "tenants_storefront_external_origin_check",
+        "table": "tenants"
       },
       {
         "definition": "CHECK (((subfolder IS NULL) OR ((config_group = 'storage'::text) AND (length(subfolder) <= 128) AND (subfolder ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'::text) AND (POSITION(('..'::text) IN (subfolder)) = 0) AND (subfolder !~* '(^|/)workspaces(/|$)'::text))))",
@@ -957,6 +962,11 @@
         "definition": "CHECK ((status = ANY (ARRAY['sent'::text, 'blocked'::text, 'expired'::text, 'failed'::text])))",
         "name": "meta_capi_events_status_check",
         "table": "meta_capi_events"
+      },
+      {
+        "definition": "CHECK ((storefront_mode = ANY (ARRAY['builtin'::text, 'external'::text])))",
+        "name": "tenants_storefront_mode_check",
+        "table": "tenants"
       },
       {
         "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text, 'coupon'::text])))",
@@ -5808,6 +5818,14 @@
             "type": "text"
           },
           {
+            "default": "'builtin'::text",
+            "generated": "",
+            "identity": "",
+            "name": "storefront_mode",
+            "notNull": true,
+            "type": "text"
+          },
+          {
             "default": "'en'::text",
             "generated": "",
             "identity": "",
@@ -6213,6 +6231,14 @@
             "identity": "",
             "name": "slug",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "storefront_external_origin",
+            "notNull": false,
             "type": "text"
           },
           {
@@ -8048,6 +8074,14 @@
             "identity": "",
             "name": "tenant_id",
             "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "transferred_from_member_id",
+            "notNull": false,
             "type": "text"
           }
         ],
@@ -13465,6 +13499,14 @@
             "generated": "",
             "identity": "",
             "name": "reason",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "related_member_id",
             "notNull": false,
             "type": "text"
           },

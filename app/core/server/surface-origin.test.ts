@@ -9,10 +9,13 @@ import {
 import type { TenantDomain } from '#core/domain/tenant.js';
 
 import {
+  accountCustomHostsOf,
+  accountHostsAmong,
   createSurfaceOriginResolver,
   invalidateSurfaceOrigins,
   resolveSurfaceOrigin,
   surfacesServedBy,
+  surfaceStateKnowsHost,
 } from './surface-origin.js';
 import { tenantDomainFixture } from './testing/tenant-domain-fakes.js';
 
@@ -186,6 +189,74 @@ describe('host surface sets', () => {
     const { resolver } = fixture([assignment('studio', 'account.example.net'), assignment('member', 'account.example.net')], [domain('account.example.net')]);
     expect(await resolver.surfacesServedBy(tenant, 'account.example.net')).toEqual(['studio', 'member']);
     expect(await resolver.surfacesServedBy(tenant, platform)).toEqual(['storefront', 'checkout']);
+  });
+
+  it('tells a known host that serves no surface apart from a host the state does not know', async () => {
+    const overridden = [
+      assignment('main', 'example.net'), assignment('studio', 'studio.example.net'), assignment('member', 'member.example.net'),
+      assignment('storefront', 'shop.example.net'), assignment('checkout', 'pay.example.net'),
+    ];
+    const { deps } = fixture(overridden, [...['example.net', 'alias.example.net', 'studio.example.net', 'member.example.net', 'shop.example.net', 'pay.example.net']
+      .map((host) => domain(host)), domain('pending.example.net', { verified: false })]);
+    for (const host of ['example.net', 'alias.example.net', platform]) {
+      expect(await surfacesServedBy(tenant, host, deps), host).toEqual([]);
+      expect(await surfaceStateKnowsHost(tenant, host, deps), host).toBe(true);
+    }
+    for (const host of ['unknown.example.net', 'pending.example.net', 'studio.togethercommunity.app', 'not a host']) {
+      expect(await surfaceStateKnowsHost(tenant, host, deps), host).toBe(false);
+    }
+  });
+});
+
+describe('account custom hosts', () => {
+  it.each<{ name: string; assignments: SurfaceAssignment[]; expected: string[] }>([
+    { name: 'no assignments', assignments: [], expected: ['example.net', 'studio.example.net', 'shop.example.net', 'alias.example.net'] },
+    {
+      name: 'sibling account and public overrides',
+      assignments: [assignment('main', 'example.net'), assignment('studio', 'studio.example.net'), assignment('storefront', 'shop.example.net'), assignment('checkout', 'shop.example.net')],
+      expected: ['example.net', 'studio.example.net', 'alias.example.net'],
+    },
+    {
+      name: 'both account surfaces overridden',
+      assignments: [assignment('main', 'example.net'), assignment('studio', 'studio.example.net'), assignment('member', 'studio.example.net')],
+      expected: ['studio.example.net'],
+    },
+  ])('lists the verified custom hosts that serve Studio or the Member area: $name', async ({ assignments, expected }) => {
+    const domains = [
+      ...['example.net', 'studio.example.net', 'shop.example.net', 'alias.example.net'].map((host) => domain(host)),
+      domain('pending.example.net', { verified: false }),
+      domain('foreign.example.net', { tenantId: 'other' }),
+    ];
+    const { deps } = fixture(assignments, domains);
+    expect(await accountCustomHostsOf(tenant, deps)).toEqual(expected);
+  });
+
+  it('rejects when the assignment lookup fails instead of listing every verified host', async () => {
+    const { deps } = fixture([], [domain('example.net')]);
+    deps.surfaceAssignments.listByTenant.mockRejectedValueOnce(new Error('assignment lookup failed'));
+    await expect(accountCustomHostsOf(tenant, deps)).rejects.toThrow('assignment lookup failed');
+    expect(await accountCustomHostsOf(tenant, deps)).toEqual(['example.net']);
+  });
+});
+
+describe('account hosts among freshly read domains', () => {
+  it('applies the cached assignments to the domain rows it is given', async () => {
+    const split = [assignment('main', 'example.net'), assignment('studio', 'studio.example.net'), assignment('member', 'studio.example.net')];
+    const { state, deps } = fixture(split, [domain('example.net'), domain('studio.example.net')]);
+    expect(await accountHostsAmong(tenant, state.domains, deps)).toEqual(['studio.example.net']);
+    state.assignments = [];
+    const added = [domain('example.net'), domain('studio.example.net'), domain('new.example.net'), domain('foreign.example.net', { tenantId: 'other' })];
+    expect(await accountHostsAmong(tenant, added, deps)).toEqual(['studio.example.net']);
+    const unverified = [domain('example.net'), domain('studio.example.net', { verified: false }), domain('new.example.net')];
+    expect(await accountHostsAmong(tenant, unverified, deps)).toEqual(['example.net', 'new.example.net']);
+    expect(deps.tenantDomains.listByTenant).toHaveBeenCalledOnce();
+    expect(deps.surfaceAssignments.listByTenant).toHaveBeenCalledOnce();
+  });
+
+  it('rejects when the assignment lookup fails', async () => {
+    const { deps } = fixture([], [domain('example.net')]);
+    deps.surfaceAssignments.listByTenant.mockRejectedValueOnce(new Error('assignment lookup failed'));
+    await expect(accountHostsAmong(tenant, [domain('example.net')], deps)).rejects.toThrow('assignment lookup failed');
   });
 });
 

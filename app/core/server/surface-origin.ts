@@ -1,5 +1,6 @@
 import type { TenantDomain } from '#core/domain/index.js';
 import {
+  surfaceHostClass,
   surfaceKeySchema,
   type SurfaceAssignment,
   type SurfaceKey,
@@ -20,6 +21,7 @@ type SurfaceTenant = { id: string; slug: string | null };
 type SurfaceState = {
   domains: Set<string>;
   roles: Map<SurfaceRole, string>;
+  assignments: readonly SurfaceAssignment[];
 };
 type CachedSurfaceState = { expiresAt: number; state: Promise<SurfaceState> };
 
@@ -41,6 +43,7 @@ const surfaceState = (
   return {
     domains: new Set(verified.map((domain) => domain.domain)),
     roles,
+    assignments,
   };
 };
 
@@ -115,6 +118,29 @@ const hostname = (host: string): string | null => {
   }
 };
 
+const platformHostName = (tenant: SurfaceTenant, deps: TenantUrlDeps): string => new URL(platformOrigin(tenant, deps)).hostname;
+
+const knowsHost = (state: SurfaceState, hostName: string, platformHost: string): boolean =>
+  hostName === platformHost || state.domains.has(hostName);
+
+export const surfaceStateKnowsHost = async (
+  tenant: SurfaceTenant,
+  host: string,
+  deps: SurfaceOriginDeps,
+): Promise<boolean> => {
+  const hostName = hostname(host);
+  return hostName !== null && knowsHost(await cachedSurfaceState(tenant.id, deps), hostName, platformHostName(tenant, deps));
+};
+
+const servedSurfaces = (state: SurfaceState, platformHost: string, hostName: string): SurfaceKey[] => {
+  if (!knowsHost(state, hostName, platformHost)) return [];
+  const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
+  const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
+  return inherits
+    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
+    : overrides;
+};
+
 export const surfacesServedBy = async (
   tenant: SurfaceTenant,
   host: string,
@@ -123,13 +149,24 @@ export const surfacesServedBy = async (
   const hostName = hostname(host);
   if (hostName === null) return [];
   const state = await cachedSurfaceState(tenant.id, deps);
-  const platformHost = new URL(platformOrigin(tenant, deps)).hostname;
-  if (hostName !== platformHost && !state.domains.has(hostName)) return [];
-  const overrides = surfaceKeySchema.options.filter((surface) => state.roles.get(surface) === hostName);
-  const inherits = hostName === platformHost || hostName === state.roles.get('main') || overrides.length === 0;
-  return inherits
-    ? surfaceKeySchema.options.filter((surface) => !state.roles.has(surface) || state.roles.get(surface) === hostName)
-    : overrides;
+  return servedSurfaces(state, platformHostName(tenant, deps), hostName);
+};
+
+const accountHostsIn = (state: SurfaceState, tenant: SurfaceTenant, deps: TenantUrlDeps): string[] => {
+  const platformHost = platformHostName(tenant, deps);
+  return [...state.domains].filter((domain) => surfaceHostClass(servedSurfaces(state, platformHost, domain)) === 'account');
+};
+
+export const accountCustomHostsOf = async (tenant: SurfaceTenant, deps: SurfaceOriginDeps): Promise<string[]> =>
+  accountHostsIn(await cachedSurfaceState(tenant.id, deps), tenant, deps);
+
+export const accountHostsAmong = async (
+  tenant: SurfaceTenant,
+  domains: readonly TenantDomain[],
+  deps: SurfaceOriginDeps,
+): Promise<string[]> => {
+  const { assignments } = await cachedSurfaceState(tenant.id, deps);
+  return accountHostsIn(surfaceState(tenant.id, domains, assignments), tenant, deps);
 };
 
 export const createSurfaceOriginResolver = (deps: SurfaceOriginDeps) => ({

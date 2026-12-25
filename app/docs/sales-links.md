@@ -243,8 +243,13 @@ to the platform offer page.
 A sales page can send `/offer/<slug>?return=<encoded-https-url>` to return to a
 specific section. The handoff forwards this value as `returnUrl` in the checkout
 POST body, including in the form used without JavaScript. It is accepted only
-when it is an absolute HTTPS URL of at most 2000 characters and its parsed
-origin matches `cancelReturnUrl`, including the scheme, host and port. An absent
+when it is an absolute HTTPS URL of at most 2000 characters with no user name
+or password and its parsed origin, including the scheme, host and port, matches
+`cancelReturnUrl` or one of the workspace's own storefront addresses: its
+Storefront or Checkout address and its external storefront address (see
+[Storefront](settings.md#storefront)). Origins listed only in
+`checkoutReturnOrigins` and addresses of another workspace are not accepted
+here. An absent
 or rejected request uses the configured address, or the platform offer page
 when none is configured. A `/link/<key>` redirect preserves this query parameter.
 The Together checkout page at `?checkout=together` keeps its existing cancellation

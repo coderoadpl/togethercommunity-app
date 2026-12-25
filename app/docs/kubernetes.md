@@ -354,7 +354,7 @@ The admission listener starts only when `INTERNAL_PORT` is set.
 
 | Probe | Endpoint | Meaning |
 |---|---|---|
-| Liveness | `GET /api/health/live` | The process answers. It never touches the database, so a database outage does not restart pods. |
+| Liveness | `GET /api/health/live` | The process answers. It never touches the database: it is an `any` route and the probe sends no credentials, so the host class guard resolves no host for it (see [API host classes](security.md#api-host-classes)), and a database outage does not restart pods. |
 | Readiness | `GET /api/health/ready` | 200 only when the database answers, holds at least as many applied migrations as this release ships, and its newest applied migration is not older than this release's last one (the check `/api/health` reports as `schemaCurrent`), so a duplicated journal row cannot stand in for a pending migration. A pod that starts before the migration Job finishes stays unready with `503` and a message naming both counts. A database ahead of the release stays ready, so old pods keep serving while a newer release migrates. |
 | Startup | `GET /api/health/live` | Boot reads the environment and builds the dependency graph before listening. |
 
@@ -593,13 +593,22 @@ fallback. There are no Vercel edge redirects; a new one needs an explicit
 translation before the generator will accept it.
 
 The server owns the paths the hosted platform forwards to its function:
-`/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/` and `/offer/`
+`/api/`, `/u/`, `/marketing/`, `/legal/`, `/courses/`, `/link/`, `/offer/`,
+`/shop/`, `/p/` and `/cart/`, plus exact `/shop`, `/p`, `/cart` and `/brand.css`
 ([`forwarded-paths.ts`](../apps/server/src/forwarded-paths.ts), checked
 against [`vercel.json`](../vercel.json)). A `GET` under one of them that no
 route answers gets the server's `404` instead of the web app document. The
 exceptions are `/offer/` requests with `checkout=together` or
 `status=success|cancelled`, which the web app renders, as on the hosted
-platform. Every other unmatched `GET` serves the web app document.
+platform. Every other unmatched `GET` serves the web app document on Node.
+
+On the static edge, `/` is still answered by the static web-app document: the
+[filesystem takes precedence over rewrites](https://vercel.com/docs/project-configuration/vercel-json#rewrites).
+A root rewrite alone cannot deliver the dedicated Storefront host's catalogue.
+Its root mechanism remains open for T-22; redirecting `/` to `/shop` would loop
+with that host's required `/shop` to `/` redirect. Caddy already proxies every
+request, including `/`, to Node and needs no root or storefront rewrite.
+Regenerate its output rather than adding a second SPA fallback.
 
 On public HTTP, both production edge modes proxy only the exact, unencoded
 `/.well-known/together-domain-check` path, with or without a query, to port

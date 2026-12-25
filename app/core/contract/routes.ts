@@ -2,7 +2,7 @@ import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { publicSurfaceMapSchema } from '#core/domain/surface-domain.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
-import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, acceptedCheckoutReturnOriginsSchema } from '#core/domain/index.js';
 import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { surfaceAssignmentClearInputSchema, surfaceAssignmentSetInputSchema, surfaceAssignmentsViewSchema } from '#core/domain/surface-domain.js';
@@ -540,7 +540,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   stripeConfigured: z.boolean(),
   stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
-  checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
+  checkoutReturnOrigins: acceptedCheckoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
   inpostGeowidgetToken: z.string().nullable().default(null),
   inpostGeowidgetWithheld: z.boolean().default(false),
@@ -720,6 +720,12 @@ export const tenantAuditEventsOutputSchema = z.object({
 export const memberBanInputSchema = setMemberBannedInputSchema;
 export type MemberBanInput = z.input<typeof memberBanInputSchema>;
 export const memberBanOutputSchema = z.object({ member: memberSchema });
+
+export {
+  memberAccessTransferredSchema,
+  memberEmailChangedSchema,
+  type MemberEmailReassignmentInput,
+} from '#core/domain/member-email-reassignment.js';
 
 export const memberGrantsOutputSchema = z.object({
   grants: z.array(memberGrantSchema),
@@ -2376,6 +2382,8 @@ export const API_ROUTES = {
   memberProgressReset: { method: 'POST', path: '/api/members/:memberId/progress-reset' },
   memberRemove: { method: 'DELETE', path: '/api/members/:memberId' },
   memberBan: { method: 'POST', path: '/api/members/ban' },
+  memberEmailChange: { method: 'POST', path: '/api/members/email-change' },
+  memberAccessTransfer: { method: 'POST', path: '/api/members/access-transfer' },
   impersonationStart: { method: 'POST', path: '/api/impersonation/start' },
   impersonationStop: { method: 'POST', path: '/api/impersonation/stop' },
   tenantAuditEvents: { method: 'GET', path: '/api/tenant/audit-events' },
@@ -2837,6 +2845,8 @@ export const API_PATHS = {
   memberProgressReset: API_ROUTES.memberProgressReset.path,
   memberRemove: API_ROUTES.memberRemove.path,
   memberBan: API_ROUTES.memberBan.path,
+  memberEmailChange: API_ROUTES.memberEmailChange.path,
+  memberAccessTransfer: API_ROUTES.memberAccessTransfer.path,
   impersonationStart: API_ROUTES.impersonationStart.path,
   impersonationStop: API_ROUTES.impersonationStop.path,
   tenantAuditEvents: API_ROUTES.tenantAuditEvents.path,

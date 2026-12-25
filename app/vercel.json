@@ -50,6 +50,34 @@
       "destination": "/api/index"
     },
     {
+      "source": "/shop",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/shop/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/p",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/p/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/cart",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/cart/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/brand.css",
+      "destination": "/api/index"
+    },
+    {
       "source": "/(.*)",
       "has": [
         {

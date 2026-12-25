@@ -6,7 +6,7 @@ review of the pull request that promotes this record to `main` approves it; the
 review date is the decision date. Passing checks, an AI PASS or a merge into an
 integration branch are not approval.**
 
-This record collects decisions D1–D11 of the
+This record collects decisions D1–D11 and the proposed D12 of the
 [PRD: Built-in storefront and per-surface domains](../../tasks/prd-builtin-storefront-and-surface-domains.md)
 (section 15) and the owner decisions of 2026-12-22 about retiring separately deployed
 storefronts. It is task T-01 of
@@ -161,9 +161,11 @@ off and has no external address (PRD section 4.4).
 
 - No workspace loses its current home page.
 - A dedicated shop address shows the catalogue at its root.
-- Static-edge handling of the dedicated-host root is not decided here; it
-  belongs to T-20's forwarded-path and hosting decision and must preserve the
-  catalogue at `/` without a `/` ↔ `/shop` redirect loop.
+- T-20's [proposed forwarded-path decision](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+  does not change root routing. On the static edge, the web-app document answers
+  `/` before rewrites; Kubernetes already sends `/` to Node. T-22 must settle
+  a different static-edge mechanism for the dedicated-host catalogue at `/`,
+  without a `/` ↔ `/shop` redirect loop. Owner approval is reserved for promotion.
 
 **Alternatives rejected.** The catalogue replaces the anonymous home
 everywhere.
@@ -310,6 +312,36 @@ next to the PRD, and its tasks are not opened as GitHub issues.
 **Alternatives rejected.** One issue per task.
 
 Revert: "revert D11 → issues".
+
+## D12. `platform` routes answer on every host of the workspace
+
+**Status.** Proposed by the pull request of backlog task T-10 (API host-class
+enforcement, PRD section 7.2) and awaiting the owner's dated approval at the
+promotion to `main`. It replaces the rule of PRD section 7.2 that `platform`
+routes answer only on the platform host and the platform subdomain.
+
+**Context.** Provider webhooks, operator routes and scheduler routes answer
+today on every host that reaches the server. ShipX and Furgonetka webhook
+addresses are issued on the workspace's canonical origin, which can be a custom
+domain, and scheduler calls use the deployment or cluster host.
+
+**Decision.** The `platform` class covers provider webhooks, `/api/internal/*`
+operator and scheduler routes and local development routes, and these routes
+answer on every host of the workspace, public hosts included.
+
+**Consequences.**
+
+- Webhook and scheduler addresses that were already issued keep working.
+- These routes authenticate with a signature, a path token or a secret, never
+  with a session. On a public host they run without cookies and keep the
+  `Authorization` header that carries an operator or scheduler secret.
+
+**Alternatives rejected.** Platform routes only on the platform host and the
+platform subdomain. It breaks webhook addresses issued on a custom domain until
+they are reissued.
+
+Revert: "revert D12 → platform routes only on platform addresses", after
+reissuing those webhook addresses on the platform subdomain.
 
 ## Implementation decision of 2026-12-22: temporary canonical-domain bridge
 
@@ -462,12 +494,18 @@ These are not decided by this record.
      path ownership table (PRD section 4.4). Known constraint: both the
      application and a static landing host answer unknown paths with `200`, so
      a splitter cannot fall back on a `404` from one side to choose the other.
-2. **Forwarded paths for the storefront** (PRD section 15). The new forwarded
-   paths `/shop`, `/p/`, `/cart` and `/brand.css` (FR-16) need a dated owner
-   decision in `app/CLAUDE.md`, whose text ships with backlog T-20 and is
-   approved on that pull request. The same text states that FR-11 widens the
+2. **Forwarded paths for the storefront** (PRD section 15). T-20 supplies the
+   [dated proposal in `app/CLAUDE.md`](../../CLAUDE.md#storefront-forwarded-paths-2026-12-22-proposed-for-owner-approval-at-promotion)
+   for `/shop`, `/p/`, `/cart` and `/brand.css` (FR-16). The static-edge root
+   remains a static web-app response; T-22 must settle the dedicated-host root
+   mechanism before its catalogue can answer there. Implementation proceeds
+   on the integration branch under the owner's
+   2026-12-22 instruction. Approval requires the owner's personal approving
+   review on the later promotion pull request to `main`, not integration merge,
+   AI review or checks. The proposal also acknowledges FR-11's widening of
    accepted checkout return origins to the workspace's own Storefront and
-   Checkout origins and its stored external storefront address.
+   Checkout origins and its stored external storefront address; T-20 does not
+   implement FR-11.
 3. **Sign-in handoff between account hosts** (D3). Specified first in a PRD
    addition that needs a security review and owner approval (backlog T-33).
 4. **Analytics on storefront product pages** (D9). A dated decision proposal

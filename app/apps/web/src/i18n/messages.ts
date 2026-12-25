@@ -31,6 +31,7 @@ import type {
   StaffRefundReason,
   StripeAdoptionRefusal,
   TenantAuditEventKind,
+  MemberEmailReassignmentRefusal,
   VersionPreviewFieldName,
 } from '#core/domain/index.js';
 
@@ -3261,6 +3262,7 @@ export interface Messages {
     auditLogEmpty: string;
     auditLogKind: Record<TenantAuditEventKind, string>;
     auditLogEntry: (params: { actor: string; subject: string }) => string;
+    auditLogTransferEntry: (params: { actor: string; subject: string; related: string }) => string;
     erasureRequestsEmpty: string;
     erasureRequestStatus: Record<'open' | 'cancelled' | 'rejected' | 'completed', string>;
     erasureRejectNote: string;
@@ -3356,6 +3358,29 @@ export interface Messages {
     unbanConfirm: (params: { email: string }) => string;
     bannedSince: (params: { date: string }) => string;
     banVsRemoval: string;
+    reassignAction: string;
+    reassignModeLabel: string;
+    reassignModeChange: string;
+    reassignModeTransfer: string;
+    reassignEmailLabel: string;
+    reassignReasonLabel: string;
+    reassignReasonAddress: string;
+    reassignConsequencesHeading: string;
+    reassignChangeMoves: (params: { from: string; to: string }) => string;
+    reassignChangeLocksOut: string;
+    reassignChangeKeepsAccount: string;
+    reassignTransferMoves: (params: { from: string; to: string }) => string;
+    reassignTransferKeepsMember: string;
+    reassignTransferSubscriptions: string;
+    reassignNotices: string;
+    reassignAuditNote: string;
+    reassignConfirmChange: string;
+    reassignConfirmTransfer: string;
+    reassignEmailTaken: string;
+    reassignOfferTransfer: string;
+    reassignRefusal: Record<MemberEmailReassignmentRefusal, string>;
+    reassignChanged: (params: { email: string }) => string;
+    reassignTransferred: (params: { email: string }) => string;
   };
   shell: {
     navigationAria: string;
@@ -4106,6 +4131,16 @@ export interface Messages {
     actions: string;
     rowActions: (input: { email: string }) => string;
   };
+  storefrontSetting: {
+    heading: string;
+    intro: string;
+    builtin: string;
+    external: string;
+    addressLabel: string;
+    addressHint: string;
+    invalid: string;
+    save: string;
+  };
   tenantDomains: {
     dnsReasons: Record<keyof typeof DNS_DOMAIN_REASONS, string>;
     heading: string;
@@ -4172,6 +4207,8 @@ export interface Messages {
     originImport: string;
     originManual: string;
     locked: string;
+    sourceConflict: string;
+    sourceConflictHint: string;
     neverHit: string;
     lockedLabel: string;
     lockedHint: string;

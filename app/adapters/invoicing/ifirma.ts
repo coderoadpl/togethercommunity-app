@@ -19,6 +19,9 @@ import type { InvoicingPort } from '#core/server/index.js';
 const IFIRMA_BASE_URL = 'https://www.ifirma.pl/iapi';
 const IFIRMA_KEY_NAME = 'faktura';
 
+// https://api.ifirma.pl/faq/ describes code 100 only as a "problem techniczny", so it does not settle whether a document exists.
+const DOCUMENTED_REFUSAL_CODES = new Set([101, 102, 200, 201, 202, 400, 401, 402, 403, 499, 500]);
+
 const providerResponseSchema = z.object({
   response: z.object({
     Kod: z.number(),
@@ -208,6 +211,20 @@ const invoiceListUrl = (date: string): string =>
 const invoiceUrl = (providerInvoiceId: string, format: 'json' | 'pdf'): string =>
   `${IFIRMA_BASE_URL}/fakturakraj/${encodeURIComponent(providerInvoiceId)}.${format}`;
 
+const refusesCreation = (status: number, code: number | null): boolean => {
+  if (code !== null && DOCUMENTED_REFUSAL_CODES.has(code)) return true;
+  if (code === 0 || code === 100) return false;
+  return status >= 400 && status < 500 && status !== 408;
+};
+
+// A stored `integration_unavailable` without an identifier means an unknown creation, so a refusal must not map to it.
+const refusedCreationStatus = (status: number): number => status >= 500 ? 400 : status;
+
+const creationUncertain = (information?: string): AppError => integrationUnavailable(
+  `iFirma may have created this invoice, but its answer did not confirm it. Verify the document in iFirma before taking further action.${errorDetail(information)}`,
+  { invoiceRefusal: 'provider_create_uncertain' },
+);
+
 const unreachable = (action: string): AppError =>
   integrationUnavailable(`iFirma is unreachable. Retry ${action}.`);
 
@@ -262,9 +279,9 @@ export const createIfirmaInvoicing = (
       return err(validation('iFirma domestic VAT invoices require a Polish billing address.'));
     }
     let createAttempted = false;
+    let { providerInvoiceId } = input;
     try {
       const issueDate = today();
-      let providerInvoiceId = input.providerInvoiceId;
       if (providerInvoiceId === null) {
         createAttempted = true;
         const payload = JSON.stringify(ifirmaInvoicePayload(input, issueDate));
@@ -278,10 +295,16 @@ export const createIfirmaInvoicing = (
         const createPayload: unknown = await createResponse.json().catch(() => null);
         const providerResponse = providerResponseSchema.safeParse(createPayload);
         if (!createResponse.ok || (providerResponse.success && providerResponse.data.response.Kod !== 0)) {
+          const code = providerResponse.success ? providerResponse.data.response.Kod : null;
+          const information = providerResponse.success ? providerResponse.data.response.Informacja : undefined;
+          if (!refusesCreation(createResponse.status, code)) {
+            await input.onProviderInvoiceCreateUncertain();
+            return err(creationUncertain(information));
+          }
           return err(providerError(
-            createResponse.status,
-            providerResponse.success ? providerResponse.data.response.Kod : null,
-            providerResponse.success ? providerResponse.data.response.Informacja : undefined,
+            refusedCreationStatus(createResponse.status),
+            code,
+            information,
             input.vat.kind === 'exempt'
               ? 'issue the VAT-exempt invoice. Confirm in iFirma that this account is configured for exempt sales (nievatowiec) and that the legal basis is accepted'
               : 'issue the invoice',
@@ -290,7 +313,10 @@ export const createIfirmaInvoicing = (
         const created = invoiceCreatedSchema.safeParse(createPayload);
         if (!created.success) {
           await input.onProviderInvoiceCreateUncertain();
-          return err(validation('iFirma returned an invalid invoice-creation response. Verify the document in iFirma before taking further action.'));
+          return err(validation(
+            'iFirma returned an invalid invoice-creation response. Verify the document in iFirma before taking further action.',
+            { invoiceRefusal: 'provider_create_uncertain' },
+          ));
         }
         providerInvoiceId = created.data.response.Identyfikator;
         await input.onProviderInvoiceCreated(providerInvoiceId);
@@ -329,8 +355,9 @@ export const createIfirmaInvoicing = (
         status: document.success && wasDelivered(document.data) ? 'delivered' : 'issued',
       });
     } catch {
-      if (createAttempted && input.providerInvoiceId === null) {
+      if (createAttempted && providerInvoiceId === null) {
         await input.onProviderInvoiceCreateUncertain().catch(() => undefined);
+        return err(creationUncertain());
       }
       return err(unreachable('invoice issuance'));
     }

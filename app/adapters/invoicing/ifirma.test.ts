@@ -321,8 +321,31 @@ describe('createIfirmaInvoicing', () => {
     };
     expect(await createIfirmaInvoicing(fetcher, () => '2026-07-27').issueInvoice(input)).toMatchObject({
       ok: false,
-      error: { code: 'integration_unavailable' },
+      error: {
+        code: 'integration_unavailable',
+        message: 'iFirma may have created this invoice, but its answer did not confirm it. Verify the document in iFirma before taking further action.',
+        details: { invoiceRefusal: 'provider_create_uncertain' },
+      },
     });
+  });
+
+  it('keeps a lost document read retryable once iFirma returned the identifier', async () => {
+    let uncertain = 0;
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === 'POST') return Response.json({ response: { Kod: 0, Identyfikator: 77 } });
+      throw new Error('offline');
+    };
+    const issued = await createIfirmaInvoicing(fetcher, () => '2026-07-27').issueInvoice({
+      ...input,
+      onProviderInvoiceCreateUncertain: async () => {
+        uncertain += 1;
+      },
+    });
+    expect(issued).toEqual({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'iFirma is unreachable. Retry invoice issuance.' },
+    });
+    expect(uncertain).toBe(0);
   });
 
   it('rejects malformed API keys as credentials without making a request', async () => {

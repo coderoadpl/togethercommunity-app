@@ -3535,6 +3535,23 @@ describe('marketing HTTP surfaces', () => {
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('outcome=signature_failed'));
     });
 
+    it('keeps the cause of a failed SNS verification in the diagnostics and out of the answer', async () => {
+      const marketing = marketingDeps();
+      marketing.sesSettings = new InMemoryTenantSesSettingsRepository([snsSettings()]);
+      const errorMessage = 'SNS signature verification failed: TypeError: fetch failed';
+      marketing.sns = new FakeSnsVerifier(err(forbidden(errorMessage)));
+      const logger = { error: vi.fn(), warn: vi.fn() };
+
+      const response = await marketingApp(marketing, logger).request('/api/webhooks/ses/webhook-token', {
+        method: 'POST', body: '{}', headers: { 'x-amz-sns-message-type': 'Notification' },
+      });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ ok: false, error: { code: 'forbidden', message: 'SNS message refused' } });
+      expect(await marketing.snsDeliveries.findByTenant('t-acme')).toMatchObject({ outcome: 'signature_failed', errorMessage });
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(errorMessage));
+    });
+
     it('logs an unknown token without writing diagnostics into the host tenant', async () => {
       const marketing = marketingDeps();
       marketing.sesSettings = new InMemoryTenantSesSettingsRepository([snsSettings()]);

@@ -28,7 +28,8 @@ Three groups of documents belong together:
 Twelve files are pending, `0206`–`0217`. Each file has the same bytes at the commit
 where it landed and at the head of `staging-next`. A **proposed** class is a
 proposal by the author of the linked review or of this plan. The declared class in
-`drizzle/release-classes.json` is unchanged. [Open decisions](#open-decisions) says
+`drizzle/release-classes.json` is unchanged, except that `0211` was corrected from
+`additive-safe` to `window` after these commits. [Open decisions](#open-decisions) says
 who decides.
 
 | File | What it does | Existing rows | Declared | Proposed | Landed at |
@@ -38,7 +39,7 @@ who decides.
 | `0208_passkey_rp_id` | Nullable column on `passkey` | Untouched | `additive-safe` | `additive-safe` | `f0889f1b5` (#723) |
 | `0209_surface_main_first_verified` | Second backfill of `main` assignments, no schema change | Reads `tenant_domains`; changes none | `unknown-needs-review` | `additive-safe`, only after `0206` | `d5dafb5c3` (#744) |
 | `0210_oidc_provider` | Nullable columns and new checks on two registry tables, five tables | Four validation scans; changes none | `unknown-needs-review` | Keep; run alone in a quiet window | `db0e25718` (#736) |
-| `0211_tenant_audit_related_member` | Nullable columns on `tenant_audit_events` and `product_grants` | Untouched | `additive-safe` | `additive-safe` | `d2d95fb69` (#741) |
+| `0211_tenant_audit_related_member` | Nullable columns on `tenant_audit_events` and `product_grants` | Untouched | `window` | `window` | `d2d95fb69` (#741) |
 | `0212_tenant_storefront_mode` | Two columns and two checks on `tenants`, one `UPDATE` | **Updates** workspaces with a listed return origin; three scans | `window` | `window` | `1d5024a7d` (#747) |
 | `0213_checkout_test_tokens` | One table | Untouched | `alone` | `alone` | `7878d15f1` (#754) |
 | `0214_cross_border_vat` | Nullable column on `tenants`, one table | Untouched | `alone` | `alone` | `9454c65a4` (#734) |
@@ -78,10 +79,11 @@ folder ends at the named file, so it carries as many later fixes as possible.
 | 9 | `0216` | `aa5e75dce43dbab99876464b0e9a23fd1400bdea` | Alone |
 | 10 | `0217` | `45b34a0d51a981760dfaf23027b11887c755c143` | Additive |
 
-`0211` can share the window of `0212` because it is additive. Keeping it separate
-makes eleven releases. The whole change can also go out as one planned window. That
-departs from the `alone` classes and from the conditions of `0210`, needs a recorded
-decision, and has the effects described under
+`0211` can share the window of `0212` because both are declared `window`, but the
+[old pods must stop before the new code serves](migration-release-classes.md#declared-classes-and-reasons).
+Keeping it separate makes eleven releases. The whole change can also go out as one
+planned window. That departs from the `alone` classes and from the conditions of
+`0210`, needs a recorded decision, and has the effects described under
 [One run, one transaction](release-preparation-0212-0216.md#one-run-one-transaction).
 
 What the split costs:
@@ -334,7 +336,7 @@ the two commits was read. A rollback is one step back, to the cut before.
 | 1 → 2 | Works until a workspace stores a Stripe publishable key. Then listing that workspace's secrets fails, and with it the secret list, the setup and operator readiness checks and the deep health check. Reading one key by name still works. | `publishable_keys` must be 0. Cut 2 refuses to save such a key while `STRIPE_ELEMENTS_ENABLED` is `false`. Otherwise delete both secrets with the code of cut 2. For open inline sessions see [payments](#payments-and-vat-ids-across-a-rollback). | Run: the list with each of the two keys, and again after deletion; an inline payment. Read: the callers and the flag |
 | 2 → 3 | Works. A domain it verifies gets no `main`, also after `0209`. | Nothing. Before going forward again, see [domains without `main`](#domains-without-main). | Run |
 | 3 → 4 | Works until a sign-in client is active. One active client makes the client list of its workspace fail; rotating or retiring that client fails too. A pending client with a stored host proof causes no failure. | `active_clients` must be 0. Otherwise do not roll back; follow the [`0210` review](oidc-migration-review.md#compatibility-and-rollback). With the provider disabled no client can be activated. | Run: list, rotate and retire. Read: the flag |
-| 4 → 5 | Works until staff change a member's e-mail address or transfer access. Then every page of that workspace's audit list that contains such an event fails. Later events move it to an older page, but it stays. | Record `new_audit_events`. No setting prevents these events, and the audit history must not be deleted for a rollback. | Run: each of the two event kinds. Read: which actions store them |
+| 4 → 5 | Works until staff change a member's e-mail address or transfer access. Then every page of that workspace's audit list that contains such an event fails. Later events move it to an older page, but it stays. It also keeps the transfer origin on a grant when the holder buys the product, is granted it by staff or gets it from an import, so a later refund that cut 5 processes ends that access. | Stop the pods of cut 4 before cut 5 serves. Before a rollback, record `new_audit_events` and `transferred_grants`. No setting prevents these events, and the audit history must not be deleted for a rollback. Before cut 5 processes refunds again, repair the grants as described for [`0211`](migration-release-classes.md#declared-classes-and-reasons). | Run: each of the two event kinds; a purchase, a staff grant and an import with the code of `400f53c67`, each followed by the refund step of `0b8a8c91a`. Read: which actions store them |
 | 5 → 6 | Works. It never purges test-purchase tokens. | Count the [tokens past retention](release-preparation-0212-0216.md#0213-checkout-test-tokens). | Read |
 | 6 → 7 | Works until a VAT decision is stored for an order of a demo workspace. Then the demo reseed and the platform data reset fail on a foreign key. Other workspaces are not reseeded. A sales-link order that cut 6 processes is stored without the buyer's EU VAT id. | If a reseed is needed after the rollback, `demo_decisions` must be 0; the reseed of cut 7 deletes them. Pause sales-link checkouts for foreign companies; see [VAT ids](#payments-and-vat-ids-across-a-rollback). For the other effects see [`0214`](release-preparation-0212-0216.md#0214-cross-border-vat). | Run: the reseed with and without a decision; a sales-link order. Read: the data reset and the reseed of cut 7 |
 | 7 → 8 | Works with stale data. Moving Studio to another domain keeps the reachability result of the old one; see [`0215`](migration-release-classes.md#declared-classes-and-reasons). | Avoid moving Studio. If it was moved, clear the role and set it again with cut 8. | Run: the move. Read: the repair |
@@ -345,7 +347,7 @@ A rollback over several cuts meets the conditions of every pair it crosses. That
 was not run.
 
 The counts named above, with no personal data. Each query needs the table of its cut;
-all four ran on the schema of cut 7:
+`transferred_grants` ran on the schema of cut 10, the others on that of cut 7:
 
 ```sql
 SELECT count(*) AS publishable_keys FROM tenant_secrets
@@ -355,6 +357,9 @@ SELECT count(*) AS active_clients FROM sign_in_clients WHERE state = 'active';
 
 SELECT kind, count(*) AS new_audit_events FROM tenant_audit_events
 WHERE kind IN ('member.email_changed', 'member.access_transferred') GROUP BY kind;
+
+SELECT count(*) AS transferred_grants FROM product_grants
+WHERE transferred_from_member_id IS NOT NULL;
 
 SELECT count(*) AS demo_decisions FROM order_vat_decisions
 WHERE tenant_id IN ('tenant-studio', 'tenant-acme', 'tenant-akademia');

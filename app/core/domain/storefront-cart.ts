@@ -1,8 +1,9 @@
 import type { z } from 'zod';
 
 import { cartCurrencies, hostedCartAddress, resolveSellableOneTimePrice } from './checkout-cart.js';
-import { STOREFRONT_CART_HANDOFF_PARAM, STOREFRONT_CART_PATH, type StorefrontCartLine } from './storefront-cart-lines.js';
-import { cartHandoffTakes, storefrontProductSourceSchema } from './storefront-product.js';
+import { storefrontCartReturnAddress, type StorefrontCartLine } from './storefront-cart-lines.js';
+import { cartTakesOffer, storefrontOfferTerms } from './storefront-live-offer.js';
+import { storefrontProductSourceSchema } from './storefront-product.js';
 
 export const storefrontCartSourceSchema = storefrontProductSourceSchema.pick({
   id: true,
@@ -24,7 +25,7 @@ interface StorefrontCartMoney {
   currency: string;
 }
 
-export type StorefrontCartItem = StorefrontCartLine & (
+export type StorefrontCartItem = StorefrontCartLine & { offerTerms: string } & (
   | { state: 'missing' }
   | { state: 'unavailable' | 'sold_out'; slug: string; title: string }
   | { state: 'ready' | 'above_maximum'; slug: string; title: string; maxQuantity: number; unitPrice: StorefrontCartMoney }
@@ -38,27 +39,16 @@ export interface StorefrontCart {
     | null;
 }
 
-export const STOREFRONT_CART_HOST_PARAM = 'host';
-
-// An alias or platform host that serves the storefront is not by itself an accepted checkout return origin, while the cart is stored on the origin the buyer shopped on.
-const cartReturnAddress = (input: { storefrontOrigin: string; cartOrigin: string; handoffId: string }): string => {
-  const { storefrontOrigin, cartOrigin, handoffId } = input;
-  const params = new URLSearchParams({
-    ...(cartOrigin === storefrontOrigin ? {} : { [STOREFRONT_CART_HOST_PARAM]: new URL(cartOrigin).hostname }),
-    [STOREFRONT_CART_HANDOFF_PARAM]: handoffId,
-  });
-  return `${storefrontOrigin}${STOREFRONT_CART_PATH}?${params.toString()}`;
-};
-
 const cartItem = (line: StorefrontCartLine, product: SourceProduct | undefined): StorefrontCartItem => {
-  const { productId, quantity } = line;
-  if (product === undefined) return { productId, quantity, state: 'missing' };
+  if (product === undefined) return { ...line, offerTerms: '', state: 'missing' };
+  const { quantity } = line;
+  const offered = { ...line, offerTerms: storefrontOfferTerms(product) };
   const { slug, title, maxQuantity } = product;
   const price = resolveSellableOneTimePrice(product.prices, undefined, product.currency);
-  if (!cartHandoffTakes(product) || price.kind !== 'selected') return { productId, quantity, state: 'unavailable', slug, title };
-  if (product.stock.soldOut || maxQuantity < 1) return { productId, quantity, state: 'sold_out', slug, title };
+  if (!cartTakesOffer(product) || price.kind !== 'selected') return { ...offered, state: 'unavailable', slug, title };
+  if (product.stock.soldOut || maxQuantity < 1) return { ...offered, state: 'sold_out', slug, title };
   const { amountCents, currency } = price.price;
-  return { productId, quantity, state: quantity > maxQuantity ? 'above_maximum' : 'ready', slug, title, maxQuantity, unitPrice: { amountCents, currency } };
+  return { ...offered, state: quantity > maxQuantity ? 'above_maximum' : 'ready', slug, title, maxQuantity, unitPrice: { amountCents, currency } };
 };
 
 export const storefrontCart = (input: {
@@ -69,7 +59,7 @@ export const storefrontCart = (input: {
   cartOrigin: string;
   handoffId: string;
 }): StorefrontCart => {
-  const { lines, products, checkoutOrigin, handoffId } = input;
+  const { lines, products, checkoutOrigin, storefrontOrigin, cartOrigin, handoffId } = input;
   const items = lines.map((line) => cartItem(line, products.find((product) => product.id === line.productId)));
   if (items.length === 0) return { items, handoff: null };
   const payable = items.flatMap((item) => item.state === 'ready' ? [{ quantity: item.quantity, ...item.unitPrice }] : []);
@@ -81,7 +71,11 @@ export const storefrontCart = (input: {
     handoff: {
       kind: 'open',
       id: handoffId,
-      address: hostedCartAddress({ checkoutOrigin, lines, returnAddress: cartReturnAddress(input) }),
+      address: hostedCartAddress({
+        checkoutOrigin,
+        lines,
+        returnAddress: storefrontCartReturnAddress({ storefrontOrigin, otherCartHost: cartOrigin === storefrontOrigin ? null : new URL(cartOrigin).hostname, handoffId }),
+      }),
       total: { amountCents: payable.reduce((sum, item) => sum + item.amountCents * item.quantity, 0), currency },
     },
   };

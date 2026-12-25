@@ -1,7 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { salesLinkSchema } from '#core/domain/index.js';
+import { orderSchema, salesLinkSchema } from '#core/domain/index.js';
 import type { Db } from './client.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import { createOrderRepository } from './repositories.js';
 import { members, orders, products, salesLinkEvents, tenants, user } from './schema.js';
 import { createTestDatabase } from './test-database-name.js';
 import { createSalesLinkRepository } from './sales-links.js';
@@ -11,9 +13,11 @@ const now = '2026-10-08T12:00:00.000Z';
 const link = salesLinkSchema.parse({ id: 'link', tenantId: 'workspace', slug: 'collection', title: 'Collection offer', heading: 'Your collection', productIds: ['product'], active: true, revision: 1, createdAt: now, updatedAt: now });
 describe('sales-link persistence', () => {
   let db: Db;
+  let url: string;
   let close: () => Promise<void>;
+  const { takeAfterHolderCommits } = createLockWaitWatch(beforeEach);
   beforeAll(async () => {
-    ({ db, close } = await createTestDatabase('together_sales_links', baseDatabaseUrl));
+    ({ db, url, close } = await createTestDatabase('together_sales_links', baseDatabaseUrl));
     await db.insert(tenants).values([{ id: 'workspace', slug: 'workspace', name: 'Workspace', createdAt: now }, { id: 'other', slug: 'other', name: 'Other workspace', createdAt: now }]);
     await db.insert(products).values([{ id: 'product', tenantId: 'workspace', type: 'physical', description: '', slug: 'item', title: 'Printed item', priceCents: 1050, currency: 'PLN', published: true, accessItems: [], vatRate: 5, createdAt: now }, { id: 'foreign', tenantId: 'other', type: 'physical', description: '', slug: 'item', title: 'Other item', priceCents: 1050, currency: 'PLN', published: true, accessItems: [], vatRate: 5, createdAt: now }]);
     await db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
@@ -77,6 +81,32 @@ describe('sales-link persistence', () => {
     expect(await repo.findById('workspace', edited.id)).toMatchObject({ revision: 2 });
     expect(await repo.delete('workspace', edited.id, now, 2)).toEqual({ ok: true, value: undefined });
     expect(await repo.findById('workspace', edited.id)).toBeNull();
+  });
+  it('refuses to delete a link whose first order was paid while the deletion waited when the session default is repeatable read', async () => {
+    const purchased = { ...link, id: 'purchased-meanwhile', slug: 'purchased-meanwhile' };
+    expect(await createSalesLinkRepository(db).save('workspace', purchased, null)).toMatchObject({ ok: true });
+    const order = orderSchema.parse({
+      id: 'paid-meanwhile', tenantId: 'workspace', memberId: 'member', productId: 'product', priceId: null, kind: 'one_time', status: 'paid',
+      amountCents: 1050, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0,
+      salesLinkId: purchased.id, createdAt: now, paidAt: now,
+    });
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => createOrderRepository(tx).create('workspace', order),
+      take: (session) => createSalesLinkRepository(session).delete('workspace', purchased.id, now),
+    })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'This sales link has paid orders; deactivate it instead' }) });
+    expect(await createSalesLinkRepository(db).findById('workspace', purchased.id)).toMatchObject({ revision: 1 });
+  });
+  it('refuses a slug another link took while the save waited when the session default is repeatable read', async () => {
+    const saveOver = (session: Db, id: string) =>
+      createSalesLinkRepository(session).save('workspace', { ...link, id, slug: 'taken-meanwhile' }, null);
+    expect(await takeAfterHolderCommits({
+      databaseUrl: url,
+      sessionDefault: 'repeatable read',
+      hold: (tx) => saveOver(tx, 'first-taker'),
+      take: (session) => saveOver(session, 'second-taker'),
+    })).toEqual({ ok: false, error: expect.objectContaining({ code: 'conflict', message: 'Sales-link slug already exists' }) });
   });
   it('requires deactivation once any completed payment references the link', async () => {
     const repo = createSalesLinkRepository(db);

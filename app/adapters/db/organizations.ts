@@ -107,7 +107,7 @@ export const createOrganizationRepository = (db: Db): OrganizationRepository => 
     return ownerRows.length === 1
       ? { status: 'existing', organization: organizationSchema.parse(existing[0]) } as const
       : { status: 'conflict' } as const;
-  }),
+  }, { isolationLevel: 'read committed' }),
   findById: async (organizationId) => {
     const rows = await db.select().from(organizations).where(eq(organizations.id, organizationId)).limit(1);
     return rows[0] === undefined ? null : organizationSchema.parse(rows[0]);
@@ -478,7 +478,7 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
     // Keep the lock and the read in separate statements: one combined statement would read a snapshot taken before a switch that held the fence committed.
     if (!await passStorageFence(tx, tenantId)) return { source: 'switching' } as const;
     return readInheritedStorage(tx, tenantId);
-  }),
+  }, { isolationLevel: 'read committed' }),
 });
 
 const memberAccountColumns = {

@@ -202,6 +202,17 @@ transaction's level.
   `FurgonetkaTrackingRepository.rotateWebhook` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED`, so a switch of the
   Furgonetka configuration source they waited for is visible to them.
+  `FurgonetkaTrackingRepository.rotateWebhook` and
+  `FurgonetkaTrackingRepository.rotateOrganizationWebhook` store a new webhook
+  link only while the slot still holds the connection and the link, or the
+  absence of a link, that the caller read before. Of two overlapping rotations
+  that read the same link, at most one is stored. The other changes no row,
+  writes no organization audit event and, at `READ COMMITTED`, is answered with
+  a conflict. `rotateOrganizationWebhook` does not set that level itself: with
+  `REPEATABLE READ` as the session default, a rotation that starts to save
+  before the other one is committed fails with a serialization error instead and
+  writes nothing. The read and the write are separate transactions, so a
+  rotation that reads the link after another one has committed replaces it.
 - Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
   `FurgonetkaSettingsStore.changeMap` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the
@@ -283,6 +294,17 @@ transaction's level.
 - Moderation: `PostReportRepository.open`, `PostReportRepository.resolve`,
   `PostReportRepository.resolveAllForPost`, and `MemberRepository.setBanned`
   keep moderation projections and events consistent.
+  `PostReportRepository.resolveAllForPost` changes the open reports of a post
+  in one conditional `UPDATE` and writes a `post_removed` event only for the
+  reports that update changed, in the same transaction. When it waits for
+  another resolution of the same reports, it writes nothing for the reports
+  that resolution closed. Its caller, the use case that removes a reported
+  post, does not check how many reports were resolved, so the second of two
+  overlapping removals can answer success although it resolved nothing. The
+  post is deleted before, in a separate write: when the resolution then fails,
+  the post stays deleted and its reports stay open. A report opened while the
+  update runs, or later by a request that read the post before its deletion,
+  can stay open.
 - Marketing: `ConsentDefinitionRepository.create`,
   `TenantDocumentRepository.create`, `TenantDocumentRepository.saveDraft`,
   `TenantDocumentRepository.publishDraft`,
@@ -636,33 +658,35 @@ level themselves. They run at the session default or at the level of the
 transaction that calls them. The list comes from reading the code, is not
 complete, and does not rank the entries:
 
-- sales link and survey slugs, and key download limits;
 - the versions of a hosted document, read under its row lock when a draft is
   saved or published;
 - the wording versions of a consent definition and the versions of the hosted
   document it refers to, read under the definition row lock when the
   definition is updated;
-- the change-proposal image and upload caps;
-- the creation date of a subscription order, in the caller's transaction;
-- first-workspace creation;
-- `MemberErasurePort.pseudonymize`, including the contact events it appends;
 - the `claimDue` methods of `RefundJobQueue`, `OrderRefundJobRepository`,
   `FreeCheckoutFulfilmentRepository` and `KsefSubmissionJobRepository`;
 - `FreeCheckoutFulfilmentRepository.open`: it takes the tenant erasure lock and
   then only inserts the intent;
-- `OrganizationRepository.createWithOwner`: it creates a new organization with
-  its first owner and changes no existing organization;
-- `findStorageInEffect`: it never waits for a storage switch. It tries the
-  storage lock, answers `switching` when a switch holds it, and writes nothing;
-- `FurgonetkaSettingsStore.readEffective`: it writes nothing and reads the
-  configuration source before it takes a lock;
-- `FurgonetkaSettingsStore.read` and
-  `OrganizationFurgonetkaSettingsStore.read`: they write nothing, and the change
-  methods read the connection again under their own lock;
-- `sanitizeFurgonetkaConnections`: a repeatable cleanup of copied connections,
-  refused in production;
 - `rotateOrganizationWebhook`: it decides on the organization row it locked and
-  on the condition of its one update of the connection, and reads no other row.
+  on the condition of its one update of the connection, and reads no other row;
+- `SurveyRepository.submit`, under the member and survey row locks;
+- `ProductRepository.create` and `updateAccessItems`, and
+  `ProductMetadataRepository.update`, under course or product row locks;
+- the `addCompletedLesson`, `update` and `removeCompletedLesson` methods of
+  `MemberCourseProgressRepository`, and the `setGrantWindow` and `revokeGrant`
+  methods of `ProductGrantRepository`;
+- the `adjust`, `setThreshold`, `release`, `releaseExpired` and `lockForCommit`
+  methods of `StockRepository`;
+- `FurgonetkaShipmentRepository.discard` and the steps of that repository that
+  record an attempt or an intended charge, under the order row lock;
+- the `update`, `refreshUnclaimed` and `refreshTracked` methods of
+  `ShipxShipmentRepository`;
+- the transaction of `QuarantinedImageRepository.insert` that records the result
+  of the store, and both transactions of `finishRelease`;
+- `KeyDownloadFileRepository.discard`;
+- `PurchaseSmokeTransaction.run`, and the writes to the keys, key events and key
+  rate limits of the smoke workspace under its fixture lock, except `revoke` and
+  `purge` of `ShopManagementKeyRepository`.
 
 `ImpersonationSessionRepository.end` and `endLapsed`,
 `AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
@@ -675,27 +699,69 @@ These transactions set `READ COMMITTED` themselves:
   `FreeCheckoutFulfilmentRepository.close`, `OrderRefundJobRepository.release`,
   `RefundJobQueue.release`, and the `create`, `applyExternalRefundFulfilment` and
   `shipAnyway` methods of `OrderStaffRefundRepository`;
+- orders, stock and shipping: `OrderRepository.create`,
+  `OrderDeliveryRepository.correctDelivery`, `StockRepository.commit`, the
+  `acquire` methods of `FurgonetkaShipmentRepository` and
+  `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
+  apply and restore runs of the order billing repair;
+- catalogue and content: `CourseArchiveRepository.setArchived`, the `markReady`
+  and `delete` methods of `ProductDownloadAssetRepository`,
+  `ProductDraftRepository.deleteDraft`, `LessonEditionTransaction.run`,
+  `ImportContentRepository.commit`, `SurveyRepository.save`, and the `save` and
+  `delete` methods of `SalesLinkRepository`;
+- change proposals: `ChangeProposalTransaction` for approvals and dry runs, the
+  `create`, `transition`, `decide` and `recordExpiry` methods of
+  `ChangeProposalRepository`, the `create`, `addItem`, `decide`, `transition`,
+  `recordExpiry` and `deleteEmpty` methods of `ChangeProposalGroupRepository`,
+  and the `release` and `recordUpload` methods of `QuarantinedImageRepository`
+  with the transaction of its `insert` that checks the limits;
+- shop management keys: the `revoke` and `purge` methods of
+  `ShopManagementKeyRepository`, the `attach` and `remove` methods of
+  `KeyDownloadAttachRepository`, and the `reserve`, `claimCompletion`,
+  `finishCompletion`, `interruptAttempt`, `releaseRecord`, `finishDeletion`,
+  `sweepStaged`, `release` and `purgeSettled` methods of
+  `KeyDownloadFileRepository`;
+- workspaces and organizations: `TenantRepository.createTenantWithOwnerGrant`,
+  the `inviteAdmin` and `activateInvitation` methods of `TenantTeamRepository`,
+  `OrganizationRepository.createWithOwner`, and
+  `EffectiveTenantConfigReader.findStorageInEffect`, which tries the storage lock
+  without waiting and answers `switching` when a switch holds it;
+- Furgonetka connections: `FurgonetkaSettingsStore.read` and `readEffective`,
+  `OrganizationFurgonetkaSettingsStore.read` and
+  `sanitizeFurgonetkaConnections`;
 - invoices: `InvoiceRepository.withInvoiceOrderLock` and
   `KsefNumberRepository.allocate`;
 - catalogue: `ProductPublicationRepository.publish`;
 - accounts: `ImpersonationSessionRepository.open`,
   `AccountEmailChangeRepository.apply`, `MemberCreationTransaction.run`,
-  `MemberEmailReassignmentTransaction.run`, and the account checks of a
-  magic-link sign-in and of a password sign-in or sign-up in
+  `MemberEmailReassignmentTransaction.run`, `recordMemberSignIn`, and the
+  account checks of a magic-link sign-in and of a password sign-in or sign-up in
   `adapters/auth/create-auth.ts`;
 - contacts: the `upsertByEmail`, `update` and `archive` methods of
   `MarketingContactRepository`, the `save`, `addMembers` and `removeMembers`
   methods of `MarketingListRepository`,
   `MarketingContactImportRepository.purgeStaging`,
   `MarketingImportTransaction.run` and `MarketingSignupTransaction.run`;
-- privacy: `BuyerConversationRepository.addNote`,
+- privacy: `MemberErasurePort.pseudonymize`, including the contact events it
+  appends, `BuyerConversationRepository.addNote`,
   `scrubErasedBuyerConversations`, `repairErasedEmailEvents`, the
   marketing-consent batches of `ConsentEvidenceRetentionRepository.purgeExpired`,
   the write pages of `ErasedAddressBackfillRepository`, the send ownership
   backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
 
 When one of them is called inside another transaction, it runs as a savepoint
-and the level of the outer transaction applies.
+and the level of the outer transaction applies. Inside
+`PaymentTransactionPort.run` and an approval, that level is `READ COMMITTED`
+when they open the outermost transaction. `PurchaseSmokeTransaction.run` sets
+no level, so the order, sales link and key methods it calls run at the session
+default.
+
+`READ COMMITTED` gives each statement its own snapshot, not one snapshot for the
+whole transaction. `FurgonetkaSettingsStore.readEffective` reads the
+configuration source and the organization status without a lock, then the
+connection rows under share locks, then the credentials, in separate statements.
+A change of the source or of the organization status that commits in between is
+not seen, so the result can combine an earlier source with a later connection.
 
 A magic-link sign-in to an existing account compares the account address under
 the account lock twice: before the session is created and again after it. For an

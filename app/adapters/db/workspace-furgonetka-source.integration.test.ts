@@ -8,6 +8,7 @@ import {
   type Identity,
 } from '#core/domain/index.js';
 import type { Ctx, OrganizationCtx } from '#core/server/context.js';
+import type { FurgonetkaTrackingRepository } from '#core/server/furgonetka-tracking-ports.js';
 import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
 import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
@@ -805,5 +806,76 @@ describe('organization Furgonetka inheritance integration', () => {
     if (jobRow !== undefined) {
       await refreshQueuedFurgonetkaShipment(jobRow, h.purchaseDeps, h.trackingRepo);
     }
+  });
+
+  const readTogether = (repository: FurgonetkaTrackingRepository, callers: number): FurgonetkaTrackingRepository => {
+    let release = (): void => undefined;
+    const allArrived = new Promise<void>((resolve) => { release = resolve; });
+    let reads = 0;
+    const meet = async <Row>(row: Row): Promise<Row> => {
+      reads += 1;
+      if (reads === callers) release();
+      await allArrived;
+      return row;
+    };
+    return {
+      ...repository,
+      readWebhook: async (tenantId, slot) => meet(await repository.readWebhook(tenantId, slot)),
+      readOrganizationWebhook: async (organizationId, slot) => meet(await repository.readOrganizationWebhook?.(organizationId, slot) ?? null),
+    };
+  };
+
+  it.each(['workspace', 'organization'] as const)('keeps the link of one of two overlapping %s webhook rotations and answers a conflict to the other', async (scope) => {
+    const h = buildHarness();
+    const prefix = '/api/webhooks/furgonetka/';
+    const connection = { slot: 'sandbox' as const, companyId: 5201, generation: `overlap-${scope}`, grant: { ciphertext: 'test-envelope' } };
+    await h.db.insert(furgonetkaSlots).values({ tenantId: 'ws-solo', ...connection }).onConflictDoNothing();
+    await h.db.insert(organizationFurgonetkaSlots).values({ organizationId: 'org-2', ...connection }).onConflictDoNothing();
+    const soloBrowser = { host: 'ws-solo.example.test', origin: 'https://ws-solo.example.test', sessionId: 'solo-session' };
+    const orgBrowser = { host: 'app.example.test', origin: appBaseUrl, sessionId: 'org-session' };
+    const rotate = (deps: FurgonetkaWebhookDeps) => scope === 'workspace'
+      ? rotateFurgonetkaWebhook(workspaceCtx('ws-solo', 'ws-only-owner'), soloBrowser, 'sandbox', prefix, deps)
+      : rotateOrganizationFurgonetkaWebhook(orgOwnerCtx('org-2'), orgBrowser, 'org-2', 'sandbox', prefix, deps);
+    const current = () => scope === 'workspace'
+      ? readFurgonetkaWebhook(workspaceCtx('ws-solo', 'ws-only-owner'), soloBrowser, 'sandbox', prefix, h.webhookDeps)
+      : readOrganizationFurgonetkaWebhook(orgOwnerCtx('org-2'), orgBrowser, 'org-2', 'sandbox', prefix, h.webhookDeps);
+    const rotationAudits = async () => (await h.db.select().from(organizationAuditEvents).where(and(
+      eq(organizationAuditEvents.organizationId, 'org-2'),
+      eq(organizationAuditEvents.kind, 'furgonetka.webhook_rotated'),
+    ))).length;
+    const rotateTogether = async () => {
+      const deps = { ...h.webhookDeps, repository: readTogether(h.trackingRepo, 2) };
+      const answers = await Promise.all([rotate(deps), rotate(deps)]);
+      return { saved: answers.filter((answer) => answer.ok), refused: answers.filter((answer) => !answer.ok) };
+    };
+    const conflict = { ok: false, error: { code: 'conflict', message: 'The Furgonetka connection changed. Try again.' } };
+    const auditsPerRotation = scope === 'organization' ? 1 : 0;
+
+    expect(await current()).toEqual(ok({ url: null }));
+    const creation = await rotateTogether();
+    expect(creation.refused).toMatchObject([conflict]);
+    expect(creation.saved).toEqual([await current()]);
+    expect(await rotationAudits()).toBe(auditsPerRotation);
+
+    const replacement = await rotateTogether();
+    expect(replacement.refused).toMatchObject([conflict]);
+    expect(replacement.saved).toEqual([await current()]);
+    expect(replacement.saved).not.toEqual(creation.saved);
+    expect(await rotationAudits()).toBe(2 * auditsPerRotation);
+
+    const alone = await rotate(h.webhookDeps);
+    expect(alone).toMatchObject({ ok: true });
+    expect(alone).toEqual(await current());
+    expect(alone).not.toEqual(replacement.saved[0]);
+    expect(await rotationAudits()).toBe(3 * auditsPerRotation);
+
+    const reconnected = { generation: `reconnected-${scope}` };
+    await (scope === 'workspace'
+      ? h.db.update(furgonetkaSlots).set(reconnected).where(eq(furgonetkaSlots.tenantId, 'ws-solo'))
+      : h.db.update(organizationFurgonetkaSlots).set(reconnected).where(eq(organizationFurgonetkaSlots.organizationId, 'org-2')));
+    expect(await current()).toEqual(ok({ url: null }));
+    const afterReconnect = await rotate(h.webhookDeps);
+    expect(afterReconnect).toMatchObject({ ok: true });
+    expect(afterReconnect).toEqual(await current());
   });
 });

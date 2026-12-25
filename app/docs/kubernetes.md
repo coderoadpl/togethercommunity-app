@@ -657,6 +657,10 @@ On public HTTP, both production edge modes proxy only the exact, unencoded
 is reserved for Caddy, and the remaining HTTP paths redirect to HTTPS.
 The private certificate admission endpoint remains on `48732`.
 
+When the edge sends a workspace's shop address to an external storefront, the
+[switch runbook](storefront-switch-runbook.md) describes how to move that address
+to the built-in storefront, which route changes, and how to put it back.
+
 Both production edge modes send JSON access logs to stdout without the request
 object, response headers, or user ID. The default Caddy logger also removes the
 request object from runtime logs, including HTTP errors.

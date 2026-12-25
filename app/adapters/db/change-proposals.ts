@@ -94,7 +94,7 @@ export const boundedWrite = <T>(db: Db, bounds: ChangeProposalBounds, work: (tx:
   busyAfterRollback(() => db.transaction(async (tx): Promise<ChangeProposalWrite<T>> => {
     await boundLockWait(tx, bounds);
     return { kind: 'written', value: await work(tx) };
-  }), { kind: 'busy' } as const);
+  }, { isolationLevel: 'read committed' }), { kind: 'busy' } as const);
 
 const appendChangeProposalEvent = async (
   executor: Db,
@@ -367,7 +367,7 @@ const changeProposalRepositoryOver = (db: Db, bounds: ChangeProposalBounds): Cha
       const created = await insertProposal(tx, tenantId, parsed, event);
       await linkProposedFiles(tx, tenantId, parsed.proposedByKeyId, files, created.id);
       return { kind: 'created', proposal: created };
-    }), { kind: 'busy' } as const);
+    }, { isolationLevel: 'read committed' }), { kind: 'busy' } as const);
   },
   countCapReached: (tenantId, keyId, now, operation) => countCapReached(db, tenantId, keyId, now, operation),
   findById: async (tenantId, id) => {

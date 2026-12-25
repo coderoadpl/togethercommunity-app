@@ -6,6 +6,7 @@ import { buildSnapshot, type Product } from '#core/domain/index.js';
 import type { EntityVersionRecord } from '#core/server/index.js';
 import { deleteLesson } from '#core/server/usecases/course-management.js';
 
+import { createCourseWriteTransaction } from './course-writes.js';
 import {
   createCourseRepository,
   createCourseModuleRepository,
@@ -100,6 +101,7 @@ describe('course archive serialization', () => {
       memberId: null, image: null, memberDisplayName: null, memberBannedAt: null,
       memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false,
     } }, { id: lessonId }, {
+      courseWrites: createCourseWriteTransaction(db),
       courses: createCourseRepository(db),
       modules: createCourseModuleRepository(db),
       lessons,

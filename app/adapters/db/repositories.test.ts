@@ -39,7 +39,7 @@ import type {
   TenantSecret,
 } from '#core/domain/index.js';
 
-import type { AutoInvoiceJob, AutoInvoiceJobRepository } from '#core/server/index.js';
+import type { AutoInvoiceJob, AutoInvoiceJobRepository, EntityVersionRecord, ProductMetadataUpdate } from '#core/server/index.js';
 import { createAutoInvoiceJobFake } from '#core/server/testing/auto-invoice-job-fake.js';
 import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js';
 import type { Db } from './client.js';
@@ -338,6 +338,9 @@ describe('dev sink purge', () => {
 });
 
 describe('product repository', () => {
+  const save = (product: ProductMetadataUpdate, version: EntityVersionRecord) =>
+    createProductRepository(db).update(GLOBEX, product.id, () => ok({ product, version }));
+
   it('lists only the calling tenant products and honours the published filter', async () => {
     const repo = createProductRepository(db);
     const all = await repo.listByTenant(ACME);
@@ -384,13 +387,13 @@ describe('product repository', () => {
       payload: stored, createdAt: NOW, createdBy: null,
     };
     const reordered = [...gallery].reverse();
-    expect(await repo.update(GLOBEX, { ...stored, images: reordered }, version)).toMatchObject({ images: reordered });
+    expect(await save({ ...stored, images: reordered }, version)).toMatchObject({ ok: true, value: { images: reordered } });
     expect(await repo.findById(GLOBEX, 'prod-globex-gallery')).toMatchObject({ images: reordered });
     const withoutGallery = { ...stored, title: 'Renamed' };
     delete withoutGallery.images;
-    expect(await repo.update(GLOBEX, withoutGallery, { ...version, id: 'version-gallery-keep' }))
-      .toMatchObject({ title: 'Renamed', images: reordered });
-    expect(await repo.update(GLOBEX, { ...stored, images: [] }, { ...version, id: 'version-gallery-2' })).toMatchObject({ images: [] });
+    expect(await save(withoutGallery, { ...version, id: 'version-gallery-keep' }))
+      .toMatchObject({ ok: true, value: { title: 'Renamed', images: reordered } });
+    expect(await save({ ...stored, images: [] }, { ...version, id: 'version-gallery-2' })).toMatchObject({ ok: true, value: { images: [] } });
     expect(await repo.findById(ACME, 'prod-globex-gallery')).toBeNull();
   });
 
@@ -400,7 +403,7 @@ describe('product repository', () => {
     await db.update(products).set({ accessItems: [{ level: 'course', courseId: 'course-kept' }] })
       .where(and(eq(products.tenantId, GLOBEX), eq(products.id, 'prod-globex-consents')));
     expect(await repo.updateAccessItems(GLOBEX, 'prod-globex-consents', null, undefined, ['consent-kept']))
-      .toMatchObject({ accessItems: [{ level: 'course', courseId: 'course-kept' }], checkoutConsentDefinitionIds: ['consent-kept'] });
+      .toMatchObject({ ok: true, value: { accessItems: [{ level: 'course', courseId: 'course-kept' }], checkoutConsentDefinitionIds: ['consent-kept'] } });
   });
 
   it('stores the sales channel, defaults it to any, and returns it on every product read', async () => {
@@ -419,15 +422,15 @@ describe('product repository', () => {
       id: 'version-sales-channel', entityKind: 'product' as const, entityId: linkOnly.id, schemaVersion: 10,
       payload: linkOnly, createdAt: NOW, createdBy: null,
     };
-    const staleRead = await repo.update(GLOBEX, { ...linkOnly, salesChannel: 'any' }, version);
-    expect(staleRead).toMatchObject({ salesChannel: 'any' });
-    expect(await repo.update(GLOBEX, { ...linkOnly, salesChannel: 'sales_links_only' }, { ...version, id: 'version-sales-channel-2' }))
-      .toMatchObject({ salesChannel: 'sales_links_only' });
-    if (staleRead === null) throw new Error('Stale read missing');
-    const { salesChannel: staleChannel, ...staleWithoutChannel } = staleRead;
+    const staleRead = await save({ ...linkOnly, salesChannel: 'any' }, version);
+    expect(staleRead).toMatchObject({ ok: true, value: { salesChannel: 'any' } });
+    expect(await save({ ...linkOnly, salesChannel: 'sales_links_only' }, { ...version, id: 'version-sales-channel-2' }))
+      .toMatchObject({ ok: true, value: { salesChannel: 'sales_links_only' } });
+    if (!staleRead?.ok) throw new Error('Stale read missing');
+    const { salesChannel: staleChannel, ...staleWithoutChannel } = staleRead.value;
     expect(staleChannel).toBe('any');
-    expect(await repo.update(GLOBEX, { ...staleWithoutChannel, title: 'Renamed link-only' }, { ...version, id: 'version-sales-channel-3' }))
-      .toMatchObject({ title: 'Renamed link-only', salesChannel: 'sales_links_only' });
+    expect(await save({ ...staleWithoutChannel, title: 'Renamed link-only' }, { ...version, id: 'version-sales-channel-3' }))
+      .toMatchObject({ ok: true, value: { title: 'Renamed link-only', salesChannel: 'sales_links_only' } });
 
     await createMemberRepository(db).create(GLOBEX, member({ id: 'mem-globex-link', tenantId: GLOBEX, userId: 'user-globex-link', email: 'link-buyer@together.dev' }));
     await createProductGrantRepository(db).createGrant(GLOBEX, grant({ id: 'grant-globex-link', tenantId: GLOBEX, memberId: 'mem-globex-link', productId: 'prod-globex-link-only' }));

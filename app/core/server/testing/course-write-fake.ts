@@ -14,7 +14,7 @@ export interface CourseWriteFakeRepositories {
   lessons: Pick<CourseLessonRepository, 'findByIds'>;
 }
 
-export const courseWriteFakeWithoutLocksOrRollback = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
+const unserializedCourseWrites = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => ({
   run: async (tenantId, targets, operation) => {
     const course = targets.courseId === undefined ? null : await repositories.courses.findById(tenantId, targets.courseId);
     const courseMissing = targets.courseId !== undefined && course === null;
@@ -44,3 +44,15 @@ export const courseWriteFakeWithoutLocksOrRollback = (repositories: CourseWriteF
     });
   },
 });
+
+export const serialCourseWriteFakeWithoutRollback = (repositories: CourseWriteFakeRepositories): CourseWriteTransaction => {
+  const writes = unserializedCourseWrites(repositories);
+  let lastRun: Promise<unknown> = Promise.resolve();
+  return {
+    run: (tenantId, targets, operation) => {
+      const run = lastRun.then(() => writes.run(tenantId, targets, operation));
+      lastRun = run.catch(() => undefined);
+      return run;
+    },
+  };
+};

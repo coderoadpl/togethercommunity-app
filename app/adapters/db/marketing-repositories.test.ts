@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { emailEventSchema, type Campaign, type CampaignSend, type ConsentDefinition, type ConsentDefinitionVersion, type EmailLayout, type MarketingConsent, type Suppression, type TenantDocument, type TenantDocumentVersion } from '#core/domain/index.js';
 import {
+  confirmMarketingConsent,
   consentEvidenceRetentionCutoff,
   createMarketingSignupForm,
   getPublicOffer,
@@ -40,6 +41,7 @@ import {
   createTenantDocumentRepository,
 } from './marketing-repositories.js';
 import { deliveryCtx } from './marketing-delivery-test-fixture.js';
+import { createMarketingContactRepository, createMarketingListRepository } from './marketing-contact-repositories.js';
 import { createMarketingSignupFormRepository, createMarketingSignupTransaction } from './marketing-signup-forms.js';
 import {
   createCourseLessonRepository,
@@ -554,6 +556,72 @@ describe('marketing database repositories', () => {
     await expect(db.select({ consentRowId: campaignSends.consentRowId }).from(campaignSends)
       .where(eq(campaignSends.id, 'send-retention-pending')))
       .resolves.toEqual([{ consentRowId: null }]);
+  });
+
+  describe('unconfirmed consent posted with a caller-supplied collection time', () => {
+    const tenantId = 'pending-period';
+    const definitionId = `definition-${tenantId}`;
+    const confirmationBaseUrl = 'https://example.test/confirm';
+    const collectedAt = STALE_CONSENT_AT;
+    const storedAt = '1998-07-22T00:00:00.000Z';
+    let issuedIds = 0;
+    const ids = { nextId: () => `pending-period-${String(++issuedIds)}` };
+    const directoryDeps = {
+      clock: { nowIso: () => storedAt }, ids,
+      hmac: createEmailHmac(Buffer.alloc(32, 1).toString('base64')), contentHash: createContentHash(),
+    };
+    const depsAt = (now: string, token: string) => ({
+      definitions: createConsentDefinitionRepository(db), consents: createMarketingConsentRepository(db),
+      confirmations: createConsentConfirmationTokenRepository(db), members: createMemberRepository(db),
+      tenants: createTenantRepository(db), outbox: createEmailOutboxRepository(db),
+      forms: createMarketingSignupFormRepository(db, directoryDeps), contacts: createMarketingContactRepository(db, directoryDeps),
+      lists: createMarketingListRepository(db, directoryDeps),
+      ids, tokens: { nextToken: () => token }, clock: { nowIso: () => now },
+    });
+    const postConsent = async (email: string, evidenceTime: string, token: string) => recordMarketingConsent(deliveryCtx(tenantId), {
+      email, memberId: null, definitionId, evidence: { collectedAt: evidenceTime, proofRef: 'form-1' }, source: 'api', confirmationBaseUrl,
+    }, depsAt(storedAt, token));
+    const storedConsent = async (email: string) => createMarketingConsentRepository(db).listByEmail(tenantId, email, definitionId);
+    const purge = (olderThan: string) => createMarketingConsentRepository(db).purgeStalePending(tenantId, olderThan, [definitionId], NOW);
+
+    beforeAll(async () => {
+      await db.insert(tenants).values({ id: tenantId, slug: tenantId, name: 'Pending period', createdAt: NOW });
+      await createConsentDefinitionRepository(db).create(tenantId, definition(tenantId), version(tenantId));
+    });
+
+    it('keeps an old collection time as evidence and its confirmation link working through the clean-up', async () => {
+      const email = 'imported@example.test';
+      const token = 'pending_period_link_0123456789abcdef';
+      expect(await postConsent(email, collectedAt, token)).toMatchObject({ ok: true, value: { state: 'pending_confirmation' } });
+
+      expect(await purge(storedAt)).toBe(0);
+
+      expect(await storedConsent(email)).toMatchObject([
+        { status: 'granted', evidence: { collectedAt, proofRef: 'form-1' }, occurredAt: collectedAt },
+      ]);
+      const confirmedAt = '1998-07-22T23:59:59.000Z';
+      expect(await confirmMarketingConsent(deliveryCtx(tenantId), { token, evidence: { collectedAt: confirmedAt } }, depsAt(confirmedAt, token)))
+        .toMatchObject({ ok: true });
+      expect((await storedConsent(email)).map(({ status }) => status)).toEqual(['granted', 'confirmed']);
+    });
+
+    it('purges it with its link once the server stored it before the cutoff', async () => {
+      const email = 'unconfirmed@example.test';
+      const token = 'pending_period_stale_0123456789abcdef';
+      expect(await postConsent(email, collectedAt, token)).toMatchObject({ ok: true });
+
+      expect(await purge('1998-07-22T00:00:00.001Z')).toBe(1);
+
+      expect(await storedConsent(email)).toEqual([]);
+      expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, token)).toBeNull();
+    });
+
+    it('stores nothing for a future collection time', async () => {
+      const email = 'future@example.test';
+      expect(await postConsent(email, '1999-07-22T00:00:00.000Z', 'pending_period_future_0123456789abcdef'))
+        .toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(await storedConsent(email)).toEqual([]);
+    });
   });
 
   it('claims idempotency keys by unique insert and returns original metadata on reuse', async () => {

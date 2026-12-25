@@ -342,6 +342,8 @@ export class InMemoryEmailEventRepository implements EmailEventRepository {
 export class InMemoryMarketingConsentRepository implements MarketingConsentRepository {
   private readonly rows: MarketingConsent[] = [];
 
+  constructor(private readonly confirmations = new InMemoryConsentConfirmationTokenRepository()) {}
+
   snapshot(): MarketingConsent[] {
     return structuredClone(this.rows);
   }
@@ -379,17 +381,28 @@ export class InMemoryMarketingConsentRepository implements MarketingConsentRepos
   async purgeStalePending(tenantId: string, olderThan: string, doubleOptInDefinitionIds: string[]): Promise<number> {
     const pendingIds = new Set(this.rows
       .filter((row) => row.tenantId === tenantId && row.status === 'granted' && row.occurredAt < olderThan && doubleOptInDefinitionIds.includes(row.definitionId))
+      .filter((row) => !this.confirmations.issuedSince(tenantId, row.id, olderThan))
       .filter((row) => !this.rows.some((later) => later.tenantId === tenantId && later.previousId === row.id))
       .map((row) => row.id));
     const retained = this.rows.filter((row) => !pendingIds.has(row.id));
     const removed = this.rows.length - retained.length;
     this.rows.splice(0, this.rows.length, ...retained);
+    this.confirmations.removeForConsents(pendingIds);
     return removed;
   }
 }
 
 export class InMemoryConsentConfirmationTokenRepository implements ConsentConfirmationTokenRepository {
   readonly rows: ConsentConfirmationToken[] = [];
+
+  issuedSince(tenantId: string, consentId: string, since: string): boolean {
+    return this.rows.some((row) => row.tenantId === tenantId && row.marketingConsentRowId === consentId && row.createdAt >= since);
+  }
+
+  removeForConsents(consentIds: ReadonlySet<string>): void {
+    const retained = this.rows.filter((row) => !consentIds.has(row.marketingConsentRowId));
+    this.rows.splice(0, this.rows.length, ...retained);
+  }
 
   async create(tenantId: string, token: ConsentConfirmationToken): Promise<void> {
     if (!sameTenant(tenantId, token) || this.rows.some((row) => row.token === token.token)) throw new Error('Token already exists');

@@ -2,7 +2,7 @@ import { lockEmailEventErasure } from './email-event-erasure.js';
 import { persistErasedConsentSendRedactions } from './email-send-erasure.js';
 import { campaignSendErasedForDispatch, campaignSendMayUseIndirectErasure, contactForConsentingMember, contactForMember, finishSendRedaction, sendRedaction } from './email-send-ownership.js';
 import { appendEmailEvents } from './telemetry-events.js';
-import { and, asc, desc, eq, getTableColumns, gt, inArray, isNotNull, isNull, lt, lte, ne, not, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, not, notExists, or, sql, type SQL } from 'drizzle-orm';
 import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 
 import {
@@ -235,6 +235,11 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
         inArray(marketingConsents.definitionId, definitionIds),
         eq(marketingConsents.status, 'granted'),
         lt(marketingConsents.occurredAt, olderThan),
+        notExists(tx.select({ id: consentConfirmationTokens.id }).from(consentConfirmationTokens).where(and(
+          eq(consentConfirmationTokens.tenantId, tenantId),
+          eq(consentConfirmationTokens.marketingConsentRowId, marketingConsents.id),
+          gte(consentConfirmationTokens.createdAt, olderThan),
+        ))),
         sql`not exists (select 1 from ${marketingConsents} newer where newer.tenant_id = ${marketingConsents.tenantId} and newer.previous_id = ${marketingConsents.id})`,
       )).for('update');
       const ids = batch.map(({ id }) => id);

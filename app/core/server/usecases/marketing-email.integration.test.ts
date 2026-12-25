@@ -197,7 +197,8 @@ const languagePreferences = (tenantDefault?: Language): {
 const setup = async (emails = ['member@example.test'], tenantDefault?: Language) => {
   const definitions = new InMemoryConsentDefinitionRepository();
   await definitions.create('tenant-1', definition, version);
-  const consents = new InMemoryMarketingConsentRepository();
+  const confirmations = new InMemoryConsentConfirmationTokenRepository();
+  const consents = new InMemoryMarketingConsentRepository(confirmations);
   let quotaReader: SesMarketingQuotaReader | undefined;
   for (const email of emails) await consents.record('tenant-1', consent(email));
   const events = new InMemoryEmailEventRepository();
@@ -207,7 +208,7 @@ const setup = async (emails = ['member@example.test'], tenantDefault?: Language)
     htmlToText: { convert: (html: string) => html },
     batchCap: 10,
     waiter: { wait: async () => undefined },
-    definitions, consents, confirmations: new InMemoryConsentConfirmationTokenRepository(),
+    definitions, consents, confirmations,
     suppressions: new InMemorySuppressionRepository(events), unsubscribes: new InMemoryUnsubscribeTokenRepository(events),
     sends: new InMemoryCampaignSendRepository(events), campaigns: new InMemoryCampaignRepository([campaign()]),
     layouts: new InMemoryEmailLayoutRepository(),
@@ -1276,7 +1277,10 @@ describe('marketing e-mail use-case integration', () => {
     expect((await confirmMarketingConsent(ctx, { token: confirmationToken, evidence: { collectedAt: NOW, ip: '127.0.0.1' } }, deps)).ok).toBe(true);
     expect((await confirmMarketingConsent(ctx, { token: confirmationToken, evidence: { collectedAt: NOW } }, deps)).ok).toBe(true);
     expect(await getMarketingEligibility(ctx, { email: 'new@example.test', definitionId: definition.id }, deps)).toMatchObject({ ok: true, value: { eligible: true } });
-    await recordMarketingConsent(ctx, { email: 'stale@example.test', memberId: null, definitionId: definition.id, evidence: { collectedAt: '1998-06-01T00:00:00.000Z', proofRef: 'form-stale' }, source: 'api', confirmationBaseUrl: 'https://tenant.test/confirm' }, deps);
+    const oldEvidence = { collectedAt: '1998-06-01T00:00:00.000Z', proofRef: 'form-stale' };
+    for (const [email, storedAt] of [['stale@example.test', '1998-06-30T23:59:59.999Z'], ['imported@example.test', NOW]] as const) {
+      expect(await recordMarketingConsent(ctx, { email, memberId: null, definitionId: definition.id, evidence: oldEvidence, source: 'api', confirmationBaseUrl: 'https://tenant.test/confirm' }, { ...deps, clock: { nowIso: () => storedAt } })).toMatchObject({ ok: true });
+    }
     const directDefinition = { ...definition, id: 'definition-direct', key: 'direct', doubleOptIn: false };
     await deps.definitions.create('tenant-1', directDefinition, { ...version, id: 'version-direct', definitionId: directDefinition.id });
     await deps.consents.record('tenant-1', { ...consent('direct@example.test', 'granted', 'direct-grant'), definitionId: directDefinition.id, occurredAt: '1998-06-01T00:00:00.000Z' });
@@ -1292,6 +1296,8 @@ describe('marketing e-mail use-case integration', () => {
       value: { pendingConsentsPurged: 1 },
     });
     expect(await deps.consents.listByEmail('tenant-1', 'direct@example.test')).toHaveLength(1);
+    expect(await deps.consents.listByEmail('tenant-1', 'stale@example.test')).toEqual([]);
+    expect(await deps.consents.listByEmail('tenant-1', 'imported@example.test')).toMatchObject([{ evidence: oldEvidence, occurredAt: oldEvidence.collectedAt }]);
   });
 
   it.each([undefined, '1998-07-01T00:00:00.000Z'])('purges engagement only with an explicit cutoff (%s) and always scrubs payloads', async (engagementOlderThan) => {

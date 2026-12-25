@@ -3158,7 +3158,10 @@ export const registerInternalRoutes = (app: Hono<AppVars>, deps: AppDeps): void 
       return respond(err(validation('Invalid product access items payload', parsed.error.flatten())));
     }
     const result = await updateProductAccessItems(ctxOf(c), parsed.data, deps);
-    return respond(result.ok ? ok({ product: result.value }) : result);
+    return respond(
+      result.ok ? ok({ product: result.value }) : result,
+      result.ok ? {} : { headers: retryAfterHeaders(result.error) },
+    );
   });
 
   app.get(API_PATHS.productsAccessIssues, async (c) => {

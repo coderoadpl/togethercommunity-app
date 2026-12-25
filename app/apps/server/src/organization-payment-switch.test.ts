@@ -31,8 +31,8 @@ const sessions = new Map<string, Record<string, string>>();
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: AppDeps;
 
-const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd', 'retry-source': 'e', 'refused-unit-stock': 'f' };
-const productOf = (tenantId: string) => `00000000-0000-4000-8000-00000000000${PRODUCT_NUMBER[tenantId] ?? '9'}`;
+const PRODUCT_NUMBER: Readonly<Record<string, string>> = { fresh: '1', shared: '2', simulated: '3', restoring: '4', 'refused-checkout': '5', 'free-checkout': '6', 'direct-checkout': '7', 'refused-terms': '8', 'refused-stock': '9', 'single-connection-workspace': 'a', 'single-connection-organization': 'b', 'lease-lost': 'c', 'refused-coupon-stock': 'd', 'retry-source': 'e', 'refused-unit-stock': 'f', 'deadlock-workspace': '10', 'deadlock-organization': '11' };
+const productOf = (tenantId: string) => `00000000-0000-4000-8000-${(PRODUCT_NUMBER[tenantId] ?? '9').padStart(12, '0')}`;
 
 const environmentFor = (databaseUrl: string) => envSchema.parse({
   NODE_ENV: 'test', DATABASE_URL: databaseUrl, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: baseUrl, APP_BASE_DOMAIN: 'localhost',
@@ -334,6 +334,40 @@ describe('switching the payment source end to end', () => {
     } finally {
       await closeDb(single);
     }
+  });
+
+  it.each([
+    ['workspace', 'Internal error', ['event=', 'error=internal:']],
+    ['organization', 'Organization webhook refused: internal', ['event=']],
+  ] as const)('keeps database details of a deadlocked %s delivery out of the answer and applies the redelivery', async (route, message, detailedLogFields) => {
+    const tenantId = `deadlock-${route}`;
+    if (route === 'organization') {
+      expect(await switchSource(tenantId, 'organization')).toMatchObject({ status: 200 });
+    } else {
+      await configureWorkspaceWebhook(tenantId);
+    }
+    const event = await checkout(tenantId, 'deadlock-buyer@example.test');
+    const error = vi.fn<(line: string) => void>();
+    const loggedDeps = { ...deps, logger: { ...deps.logger, error } };
+    await database.db.execute(`CREATE FUNCTION raise_test_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'deadlock detected' USING ERRCODE = 'deadlock_detected'; END $$`);
+    try {
+      await database.db.execute(`CREATE TRIGGER raise_test_deadlock BEFORE INSERT ON orders
+        FOR EACH ROW WHEN (NEW.tenant_id = '${tenantId}') EXECUTE FUNCTION raise_test_deadlock()`);
+      expect(await deliver(route, tenantId, event, loggedDeps)).toEqual({
+        status: 500, body: { ok: false, error: { code: 'internal', message } },
+      });
+    } finally {
+      await database.db.execute('DROP FUNCTION raise_test_deadlock() CASCADE');
+    }
+    const detailedLogs = error.mock.calls.flat().filter((line) => /insert into .*deadlock detected.*40P01/.test(line));
+    expect(detailedLogs).toEqual(detailedLogFields.map((field) => expect.stringContaining(`[stripe-webhook] tenant=${tenantId} ${field}`)));
+    expect(await rejectionsOf(tenantId)).toEqual([expect.objectContaining({ reasonCode: 'internal', attempts: 1, resolvedAt: null })]);
+    expect(await ordersOf(tenantId)).toEqual([]);
+
+    expect(await deliver(route, tenantId, event, loggedDeps)).toEqual(processed(true));
+    expect(await rejectionsOf(tenantId)).toEqual([expect.objectContaining({ attempts: 1, resolvedAt: expect.any(String) })]);
+    expect(await ordersOf(tenantId)).toEqual([expect.objectContaining({ status: 'paid', amountCents: 4900 })]);
   });
 
   it('rolls back a checkout application and asks for another delivery if the claim is no longer held', async () => {

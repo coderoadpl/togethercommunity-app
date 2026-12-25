@@ -4,9 +4,9 @@
 
 The reviewed SQL is `0209_surface_main_first_verified.sql`, SHA-256
 `b93ff5285d5a6a7e6f97ce7aef117f999d7d009fbc40d73e13405ef14ad3d1db`.
-A renumber in the merge queue may change the filename and journal position,
-never the SQL bytes. "Previous release" means the code at `5d6d32b9c`, whose
-last migration is `0205`; compatibility with an older release is not determined.
+The file has landed on `staging-next` under this name. "Previous release" means the
+code at `5d6d32b9c`, whose last migration is `0205`; compatibility with an older
+release is not determined.
 
 The declared class stays `unknown-needs-review`. The detector cannot classify a
 top-level `WITH ... INSERT`.

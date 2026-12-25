@@ -402,6 +402,7 @@ exports[`enumerates the mounted application surface and authorizes exactly the t
   "GET | /api/me/sessions |  | session |  |  | deny",
   "POST | /api/me/sessions/revoke |  | session |  |  | deny",
   "POST | /api/me/sessions/revoke-others |  | session |  |  | deny",
+  "GET | /api/me/sign-in-mail/latest |  | session |  |  | deny",
   "GET | /api/member/home-feed |  | session |  |  | deny",
   "GET | /api/member/navigation |  | session |  |  | deny",
   "GET | /api/member/settings |  | session |  |  | deny",

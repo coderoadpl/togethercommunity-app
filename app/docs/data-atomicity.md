@@ -153,7 +153,8 @@ transaction's level.
   `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
   provider, environment, shipment id and status must match, and the label must
   still carry the requested tracking number. A notification alone cannot
-  authorize dispatch. The `shipped` status, shipment projection, append-only
+  authorize dispatch, and a refunded order is refused for automatic dispatch
+  only. The `shipped` status, shipment projection, append-only
   `order_fulfilment_events` row and any buyer e-mail outbox entry commit
   together. The automatic event includes `trackingEventId` and `emailQueued`;
   a failed enqueue rolls back the whole transition. The buyer e-mail of a member
@@ -177,7 +178,7 @@ transaction's level.
   where applicable) commit in one transaction: `acquire`, `update`, `finishOperation`,
   `release`, `refreshUnclaimed`, `markLabelFetched` and `discardUnconfirmed`
   each write the projection change and its events together, and `update` and
-  `refreshUnclaimed` skip the write entirely when ShipX reports nothing new.
+  `refreshUnclaimed` skip that write when ShipX reports nothing new.
   `acquire`, `update` and `refreshUnclaimed` lock the existing row with
   `FOR UPDATE` before changing it, so a lease takeover, a status change and the
   first purchase time are recorded exactly once. `refreshUnclaimed` writes
@@ -188,9 +189,22 @@ transaction's level.
   shipment `FOR UPDATE`, checks the version read before the carrier call and
   rejects older observations or a cleared tracking number. A status or tracking
   number change commits with its `status_refreshed` event. Advancing only the
-  observation timestamp creates no purchase lifecycle event. Carrier history
-  in `order_shipment_tracking_events` and fulfilment are separate writes.
-  `ShipmentTrackingRepository.scheduleShipx` and
+  observation timestamp creates no purchase lifecycle event. `refreshTracked`
+  and `refreshUnclaimed` append the observation they accept to
+  `order_shipment_tracking_events` in the same transaction, also when the row
+  itself does not change, and append nothing for a refused one. A later
+  reading of the same shipment therefore always finds it. Fulfilment is a
+  separate write.
+- Tracking observation order: the observations that can decide the shipment
+  e-mail are numbered and committed under the `order_shipments` row lock, by
+  the two ShipX methods above and by `ShipmentTrackingRepository.record`. For
+  one shipment the `sequence` order is therefore the commit order, also when a
+  Furgonetka refresh that lost its lease stores its observation late.
+  `listInStoredOrder` reads that order, and the first dispatch-relevant
+  observation it returns can no longer change, so the
+  [e-mail rule](shop.md#automatic-dispatch) gives the same answer whenever the
+  history is read.
+- InPost tracking schedule: `ShipmentTrackingRepository.scheduleShipx` and
   `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
   one statement without a purchase event. Settlement requires the original
   due time so it cannot overwrite a newer webhook reschedule.
@@ -208,12 +222,11 @@ transaction's level.
   link only while the slot still holds the connection and the link, or the
   absence of a link, that the caller read before. Of two overlapping rotations
   that read the same link, at most one is stored. The other changes no row,
-  writes no organization audit event and, at `READ COMMITTED`, is answered with
-  a conflict. `rotateOrganizationWebhook` does not set that level itself: with
-  `REPEATABLE READ` as the session default, a rotation that starts to save
-  before the other one is committed fails with a serialization error instead and
-  writes nothing. The read and the write are separate transactions, so a
-  rotation that reads the link after another one has committed replaces it.
+  writes no organization audit event and is answered with a conflict: both
+  methods set `READ COMMITTED` themselves, so this also holds when the session
+  default is `REPEATABLE READ`. The read and the write are separate
+  transactions, so a rotation that reads the link after another one has
+  committed replaces it.
 - Furgonetka connection settings: `FurgonetkaSettingsStore.change` and
   `FurgonetkaSettingsStore.changeMap` lock the workspace row with
   `FOR NO KEY UPDATE` at an explicit `READ COMMITTED` before they read the
@@ -282,10 +295,12 @@ transaction's level.
   own transaction becomes a savepoint of it. Either way the coupon write, its
   coupon event and the proposal decision commit together.
   `createOrderAndClaim` locks the coupon row with `FOR UPDATE` before it counts
-  the redemptions. Called outside another transaction, it runs at an explicit
-  `READ COMMITTED`, so the count includes the claim it waited for. The Stripe
-  webhook handler calls it inside the payment transaction, where it is a
-  savepoint and keeps the level of that transaction.
+  the redemptions. When the workspace has no coupon with that id, it stores
+  nothing and answers `false`, as it does for a reached limit. Called outside
+  another transaction, it runs at an explicit `READ COMMITTED`, so the count
+  includes the claim it waited for. The Stripe webhook handler calls it inside
+  the payment transaction, where it is a savepoint and keeps the level of that
+  transaction.
 - One-stop-shop threshold: `OrderVatDecisionRepository.decide` locks the order
   row with `FOR UPDATE`, takes the advisory lock of the workspace and payment
   mode (`oss-threshold:<tenantId>:<mode>`), and only then reads the stored
@@ -370,10 +385,11 @@ transaction's level.
   while the campaign is running and leased to that worker. After every tick,
   `CampaignRepository.releaseStoppedLease` clears the lease the worker still
   holds on a campaign that is no longer running. `pauseRunning`, `finish`,
-  `releaseLease` and `releaseStoppedLease` state `READ COMMITTED`; inside a
-  delivery transaction the pause keeps the level of that transaction, which is
-  the same. `transition` and `retryUncertain` state no isolation level and run
-  at the session default or at the level of the transaction that calls them.
+  `releaseLease`, `releaseStoppedLease` and `retryUncertain` state
+  `READ COMMITTED`, and so does `transition` when it starts or resumes a
+  campaign; inside another transaction each keeps the level of that transaction. For the pause inside a delivery transaction that level is the
+  same; `transition` called by the contact campaign schedule runs at
+  `REPEATABLE READ`.
   A tick that stops early while the campaign keeps running, for example because
   the daily quota is used up, keeps its lease until it expires.
 - Campaign start and staff changes: `CampaignRepository.transition`, which
@@ -391,16 +407,18 @@ transaction's level.
   draft. No method of `CampaignRepository` stores a whole campaign record after
   its creation. A staff change that loses such a race answers `conflict`, except
   for the contact campaign schedule described below, and a tick that loses the
-  start sends nothing. These three methods state no isolation level: with
-  `REPEATABLE READ` as the session default, one that waited for another change
-  of the campaign fails with a serialization error instead and writes nothing.
+  start sends nothing. A `transition` to `running` locks the workspace row first
+  and states `READ COMMITTED`. Every other `transition`, `updateContent` and
+  `deleteDraft` are single statements at the session default: with
+  `REPEATABLE READ` there, one that waited for another change of the campaign
+  fails with a serialization error instead and writes nothing.
   Scheduling a contact campaign locks the campaign row and reads the campaign
   again in its own `REPEATABLE READ` transaction, then takes the recipient
   snapshot and calls `transition`. An edit committed before the lock is
   therefore scheduled with its new audience and consent definition, a
   cancellation committed before it answers `validation`, and a deletion
   `not_found`. A change still uncommitted when the schedule waits for the lock
-  gives that serialization error once it commits, answered with `conflict`. A
+  gives a serialization error once it commits, answered with `conflict`. A
   refused `transition` also answers `conflict` and rolls back the snapshot with
   its recipient copies.
   Two limits remain. A scheduled campaign that does not use a contact audience
@@ -446,10 +464,9 @@ transaction's level.
   either differs, adds the next number in the same transaction as the
   definition change. An update that waited for another one therefore compares
   with the wording that one stored. The submitted definition fields replace
-  the stored ones, so the later update decides them. The method states no
-  isolation level: with `REPEATABLE READ` as the session default, an update
-  that waited for another update of the definition fails with a serialization
-  error once that one commits, and writes nothing. The published version of
+  the stored ones, so the later update decides them. The method states
+  `READ COMMITTED`, so what it reads under the lock includes what the update it
+  waited for has committed. The published version of
   a hosted document is read under the definition lock but without a lock on
   the document: a publication that commits after that read is picked up by
   the next update of the definition.
@@ -457,10 +474,9 @@ transaction's level.
   `MarketingOutboxRepository.retryUncertain` locks the workspace row with
   `FOR NO KEY UPDATE`, takes the tenant erasure lock and then re-reads the SNS
   confirmation, so it runs before or after an e-mail source switch, never
-  beside it. It sets no isolation level and relies on the default
-  `READ COMMITTED`, where the re-read sees what a switch it waited for has
-  committed. At `REPEATABLE READ` the re-read would keep the snapshot from before
-  the wait and could still see the old confirmation.
+  beside it. It states `READ COMMITTED`, where the re-read sees what a switch it
+  waited for has committed. At `REPEATABLE READ` the re-read would keep the
+  snapshot from before the wait and could still see the old confirmation.
 - Operator close of uncertain campaign messages:
   `MarketingOutboxRepository.markNotSent` takes the tenant erasure lock, at an
   explicit `READ COMMITTED`, and then, in one statement, selects and locks every
@@ -474,10 +490,10 @@ transaction's level.
   isolation level makes the statement see what was committed while the action
   waited for the erasure lock, whatever the session default is.
   The worker's lease recovery (`recoverExpired`) makes rows `uncertain` without
-  the erasure lock. It selects the expired rows with `FOR UPDATE SKIP LOCKED`,
-  so it never waits for an outbox row while it holds others, and the action can
-  wait for it but not the other way round. A locked row it skipped stays
-  `dispatching` until a later recovery.
+  the erasure lock. It states `READ COMMITTED` and selects the expired rows with
+  `FOR UPDATE SKIP LOCKED`, so it never waits for an outbox row while it holds
+  others, and the action can wait for it but not the other way round. A locked
+  row it skipped stays `dispatching` until a later recovery.
   These limits remain. A row that becomes `uncertain` after the locking
   statement has started stays open; it is counted in `remaining` when it commits
   before that final count. The comparison is by number, not by message: if one
@@ -494,8 +510,8 @@ transaction's level.
   many send rows without the erasure lock. It can meet the action's update of
   the sends in the opposite order when at least two of the sends being closed
   are older than the retention cutoff. In either case PostgreSQL can end the
-  action as the victim of a deadlock; it then writes nothing and answers with an
-  internal error.
+  action as the victim of a deadlock; it then writes nothing and answers `503
+  unavailable` (see [Answers to lock errors](#answers-to-lock-errors)).
 - Account e-mail change: `AccountEmailChangeRepository.apply` takes the
   tenant erasure lock of the confirming workspace first, then consumes the
   request, locks the account's member rows in every workspace in
@@ -510,9 +526,10 @@ transaction's level.
   the source and then the receiving member) and only after them share-locks
   an account it found by address. It commits the found or created account,
   the re-pointed or created membership, the moved and revoked grants with
-  their provenance and member events, and the team activity entry in one
-  transaction; a refused step rolls back every write. The notices to both
-  addresses are queued after the commit and are not part of it.
+  their provenance and member events, the team activity entry, and the queued
+  notices to the old and the new address in one transaction. A refused step or
+  a failed enqueue of either notice rolls back every write. Delivery starts
+  only after the commit and is not part of it.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only
@@ -590,6 +607,75 @@ transaction's level.
 The legacy importer also uses interactive transactions for each import unit and
 for each repair batch. It is a maintenance boundary rather than a core port, but
 it is subject to the same `node-postgres` constraint.
+
+The importer (`adapters/db/importer.ts`) writes courses, modules and lessons in
+three separate transactions, in that order, each at an explicit
+`READ COMMITTED`. Each one takes the workspace's change proposal transaction
+lock in shared mode, then locks the workspace's existing rows of that one table
+that the bundle names, with `FOR UPDATE` ordered by id, and only then compares
+the rows it locked with the bundle and writes. An edit that commits while the
+import waits for its row is therefore part of the comparison: a row that matched
+the bundle only before the edit is updated instead of skipped, and a row that was
+deleted is created again under the id the import had planned for it. The report
+counts every updated row, but shows replaced values only for the first five
+updated rows of each kind, in bundle order: each changed column with its old and
+new value, cut to 120 characters. Another workspace's rows are neither read nor
+locked, also when they carry the same ids.
+
+A bundle entry is matched to a locked row by the id planned for it, not by the
+legacy id the row carries by then. When another writer clears or changes the
+legacy id of an existing row while the import waits, as a machine content import
+can, the import still updates that row and leaves its legacy id as it found it.
+The report counts the row as updated, or as skipped when nothing else differs,
+under the bundle's legacy id, and does not mention the change. The verification
+after the import then finds one record of that kind too few and fails, unless
+another row carries the legacy id.
+
+A row the import creates takes its legacy id as its row id. When a row of the
+same workspace already holds that id, or the same run has already planned it for
+that workspace, the new row takes the legacy id prefixed with the workspace
+slug. When that is taken as well, the import fails before it writes any row of
+that bundle; accounts it created for the users and earlier bundles of the same
+run stay. This holds for courses, modules, lessons, products, members, grants
+and progress, whose primary keys all consist of the workspace id and the row id.
+Ids that other workspaces hold, or get in the same run, are neither read nor
+counted, so several workspaces can hold rows with the same legacy id and the
+same row id. A row that is already stored keeps its id, also when that id
+carries the prefix.
+
+None of these transactions locks rows of a second table, so none can cross the
+course, module, lesson order of the other writers. Those that lock several
+courses at once do so ordered by id as well. A proposal approval or dry run
+locks modules and lessons one at a time in an order of its own; the change
+proposal transaction lock, which both sides take before any row, keeps the two
+apart.
+
+These limits remain:
+
+- The bundle still decides every column it carries. The import replaces an edit
+  to such a column whether it was committed before the import or while it waited;
+  the lock makes the report and the decision current, it does not keep the edit.
+- The waits have no bound of their own. An approval or dry run that waits longer
+  than its bound for an import answers busy.
+- The three transactions are separate, and so are the later ones for products,
+  members, grants and progress. A failure leaves the earlier ones committed, and
+  an edit can commit between two of them.
+- The ids that references between records use are planned before the first
+  transaction. If another writer after that gives a different row the legacy id
+  of an entry the import is about to create, or creates a row under the id
+  planned for such an entry without its legacy id, the insert fails on a unique
+  constraint and that transaction rolls back. Two imports that create the same
+  records in one workspace can also deadlock on such a constraint, and
+  PostgreSQL then aborts one of them.
+- A dry run reads without locks and reports what it saw.
+- Products, members, grants and progress are still compared with rows read
+  before the first transaction and without locks.
+- Two reseeds delete the content of their workspaces without the shared lock and
+  in no stated row order, so each can deadlock with an import into one of them:
+  the demo reseed (`adapters/db/reseed-run.ts`) for the demo workspaces, and the
+  smoke workspace reseed (`adapters/db/smoke-tenant-reseed.ts`), which
+  `reseed:acme` and `POST /api/internal/reseed-acme` run. PostgreSQL then aborts
+  one of the two.
 
 Automatic invoice requests use a dedicated `auto_invoice_jobs` table. Extending
 `ksef_submission_jobs` would require nullable invoice references and a second
@@ -687,93 +773,95 @@ submissions and checks that found the invoice, so the invoice can be queued agai
 after fewer than three checks without a match, and the delays can be longer. The
 next submission that a current worker starts begins at zero.
 
-### Lock takers without their own isolation level
+### Isolation level of lock takers
 
-These places take a lock, read in the same transaction, and set no isolation
-level themselves. They run at the session default or at the level of the
-transaction that calls them. The list comes from reading the code, is not
-complete, and does not rank the entries:
+A transaction that takes a lock and then reads relies on seeing what others
+committed while it waited. `READ COMMITTED` gives it that. At
+`REPEATABLE READ` its snapshot can be older than the wait: it then decides on
+old rows, or fails with a serialization error when it reaches a row that has
+changed. Lock takers therefore state `READ COMMITTED` where they open their
+transaction and do not depend on the session default.
 
-- the versions of a hosted document, read under its row lock when a draft is
-  saved or published;
-- the wording versions of a consent definition and the versions of the hosted
-  document it refers to, read under the definition row lock when the
-  definition is updated;
-- the `claimDue` methods of `RefundJobQueue`, `OrderRefundJobRepository`,
-  `FreeCheckoutFulfilmentRepository` and `KsefSubmissionJobRepository`;
-- `FreeCheckoutFulfilmentRepository.open`: it takes the tenant erasure lock and
-  then only inserts the intent;
-- `rotateOrganizationWebhook`: it decides on the organization row it locked and
-  on the condition of its one update of the connection, and reads no other row;
-- `SurveyRepository.submit`, under the member and survey row locks;
-- `ProductRepository.create` and `updateAccessItems`, and
-  `ProductMetadataRepository.update`, under course or product row locks;
-- the `addCompletedLesson`, `update` and `removeCompletedLesson` methods of
-  `MemberCourseProgressRepository`, and the `setGrantWindow` and `revokeGrant`
-  methods of `ProductGrantRepository`;
-- the `adjust`, `setThreshold`, `release`, `releaseExpired` and `lockForCommit`
-  methods of `StockRepository`;
-- `FurgonetkaShipmentRepository.discard` and the steps of that repository that
-  record an attempt or an intended charge, under the order row lock;
-- the `update`, `refreshUnclaimed` and `refreshTracked` methods of
-  `ShipxShipmentRepository`;
-- the transaction of `QuarantinedImageRepository.insert` that records the result
-  of the store, and both transactions of `finishRelease`;
-- `KeyDownloadFileRepository.discard`;
-- `PurchaseSmokeTransaction.run`, and the writes to the keys, key events and key
-  rate limits of the smoke workspace under its fixture lock, except `revoke` and
-  `purge` of `ShopManagementKeyRepository`.
-
-`ImpersonationSessionRepository.end` and `endLapsed`,
-`AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
-`update`, `createFrozenKsef` and `checkpointKsef` methods of `InvoiceRepository`
-set no level either. They take no lock before their first write.
-
-These transactions set `READ COMMITTED` themselves:
+These transactions set `READ COMMITTED` themselves. The list comes from reading
+the code and is not complete:
 
 - payments and refunds: `PaymentTransactionPort.run`,
-  `FreeCheckoutFulfilmentRepository.close`, `OrderRefundJobRepository.release`,
-  `RefundJobQueue.release`, and the `create`, `applyExternalRefundFulfilment` and
-  `shipAnyway` methods of `OrderStaffRefundRepository`;
+  `ProcessedPaymentEventRepository.finalize`, the `claim` and `retire` methods
+  of `CheckoutInlineAttemptRepository`, the `open`, `claimDue` and `close`
+  methods of `FreeCheckoutFulfilmentRepository`, the `claimDue` and `release`
+  methods of `OrderRefundJobRepository` and `RefundJobQueue`, and the `create`,
+  `applyExternalRefundFulfilment` and `shipAnyway` methods of
+  `OrderStaffRefundRepository`;
 - orders, stock and shipping: `OrderRepository.create`,
-  `OrderDeliveryRepository.correctDelivery`, `StockRepository.commit`, the
-  `acquire` methods of `FurgonetkaShipmentRepository` and
+  `OrderDeliveryRepository.correctDelivery`, `OrderFulfilmentRepository.ship`,
+  `OrderPersonalizationRepository.correctPersonalization`,
+  `OrderVerificationRepository.issueLine`, the `adjust`, `setThreshold`,
+  `reserve`, `release`, `releaseExpired`, `lockForCommit` and `commit` methods
+  of `StockRepository`, `FurgonetkaShipmentRepository` in `acquire`, `discard`
+  and the steps that record an attempt or an intended charge, the `acquire`,
+  `update`, `refreshUnclaimed` and `refreshTracked` methods of
   `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
   apply and restore runs of the order billing repair;
-- catalogue and content: `CourseArchiveRepository.setArchived`,
+- catalogue and content: `ProductRepository.create` and `updateAccessItems`,
+  `ProductMetadataRepository.update`, `ProductPublicationRepository.publish`,
+  `CourseArchiveRepository.setArchived`,
   `CourseWriteTransaction.run`, the `markReady` and `delete` methods of
   `ProductDownloadAssetRepository`, `ProductDraftRepository.deleteDraft`,
-  `LessonEditionTransaction.run`, `ImportContentRepository.commit`,
-  `SurveyRepository.save`, and the `save` and `delete` methods of
-  `SalesLinkRepository`;
+  `LessonEditionTransaction.run`,
+  `ImportContentRepository.commit`, the product step of the legacy importer,
+  the `save` and `submit` methods of `SurveyRepository`, and the `save` and
+  `delete` methods of `SalesLinkRepository`;
+- members, access and community: the `addCompletedLesson`, `update` and
+  `removeCompletedLesson` methods of `MemberCourseProgressRepository`, the
+  `setGrantWindow` and `revokeGrant` methods of `ProductGrantRepository`,
+  `PurchaseRepository.createMemberGrant`, `DownloadCopyRepository.create`,
+  `PostRepository.purge`, `PushDeviceRepository.register` and
+  `NotificationFanoutJobRepository.claimDue`;
 - space events: `SpaceEventRepository.update`;
 - change proposals: `ChangeProposalTransaction` for approvals and dry runs, the
-  `create`, `transition`, `decide` and `recordExpiry` methods of
+  `create`, `lockPending`, `transition`, `decide` and `recordExpiry` methods of
   `ChangeProposalRepository`, the `create`, `addItem`, `decide`, `transition`,
   `recordExpiry` and `deleteEmpty` methods of `ChangeProposalGroupRepository`,
-  and the `release` and `recordUpload` methods of `QuarantinedImageRepository`
-  with the transaction of its `insert` that checks the limits;
-- shop management keys: the `revoke` and `purge` methods of
+  and the `insert`, `release`, `finishRelease` and `recordUpload` methods of
+  `QuarantinedImageRepository`;
+- shop management keys: the `create`, `revoke` and `purge` methods of
   `ShopManagementKeyRepository`, the `attach` and `remove` methods of
   `KeyDownloadAttachRepository`, and the `reserve`, `claimCompletion`,
   `finishCompletion`, `interruptAttempt`, `releaseRecord`, `finishDeletion`,
-  `sweepStaged`, `release` and `purgeSettled` methods of
+  `discard`, `sweepStaged`, `release` and `purgeSettled` methods of
   `KeyDownloadFileRepository`;
 - workspaces and organizations: `TenantRepository.createTenantWithOwnerGrant`,
   the `inviteAdmin` and `activateInvitation` methods of `TenantTeamRepository`,
   `OrganizationRepository.createWithOwner`, and
   `EffectiveTenantConfigReader.findStorageInEffect`, which tries the storage lock
   without waiting and answers `switching` when a switch holds it;
+- legacy bundle import: the course, module and lesson transactions of
+  `adapters/db/importer.ts`;
 - Furgonetka connections: `FurgonetkaSettingsStore.read` and `readEffective`,
-  `OrganizationFurgonetkaSettingsStore.read` and
+  `OrganizationFurgonetkaSettingsStore.read`, `rotateOrganizationWebhook` and
   `sanitizeFurgonetkaConnections`;
-- invoices: `InvoiceRepository.withInvoiceOrderLock` and
-  `KsefNumberRepository.allocate`;
+- invoices: `InvoiceRepository.withInvoiceOrderLock`,
+  `KsefNumberRepository.allocate`, and the `claimDue` methods of
+  `KsefSubmissionJobRepository` and `AutoInvoiceJobRepository`;
 - accounts: `ImpersonationSessionRepository.open`,
   `AccountEmailChangeRepository.apply`, `MemberCreationTransaction.run`,
   `MemberEmailReassignmentTransaction.run`, `recordMemberSignIn`, and the
   account checks of a magic-link sign-in and of a password sign-in or sign-up in
   `adapters/auth/create-auth.ts`;
+- transactional e-mail: `EnrollmentTransactionPort.run`,
+  `PlatformAuthSendLog.settle`, and the `enqueue`, `claimBatch`, `markSent` and
+  `markFailed` methods of `EmailOutboxRepository`;
+- marketing: the `enqueue`, `claim`, `recoverExpired`, `reconcile`,
+  `markNotSent`, `expireUncertain` and `retryUncertain` methods of
+  `MarketingOutboxRepository`, the `record` and `claim` methods of
+  `MarketingSnsInboxRepository`, the creation of a campaign that is already
+  running in `CampaignRepository.create`, the start or resumption of a campaign
+  in `CampaignRepository.transition`, the
+  `claimRecipient`, `recordPreparation` and `update` methods of
+  `CampaignSendRepository`, `SuppressionRepository.record`,
+  `MarketingConsentRepository.purgeStalePending`,
+  `ConsentDefinitionRepository.update`, and the `saveDraft` and `publishDraft`
+  methods of `TenantDocumentRepository`;
 - contacts: the `upsertByEmail`, `update` and `archive` methods of
   `MarketingContactRepository`, the `save`, `addMembers` and `removeMembers`
   methods of `MarketingListRepository`,
@@ -785,14 +873,95 @@ These transactions set `READ COMMITTED` themselves:
   `MarketingConsentRepository.purgeStalePending`, the marketing-consent batches
   of `ConsentEvidenceRetentionRepository.purgeExpired`,
   the write pages of `ErasedAddressBackfillRepository`, the send ownership
-  backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
+  backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`;
+- demo and smoke fixtures: `PurchaseSmokeTransaction.run`, the writes to the
+  keys, key events and key rate limits of the smoke workspace under its fixture
+  lock, and both reseed runs.
 
-When one of them is called inside another transaction, it runs as a savepoint
-and the level of the outer transaction applies. Inside
-`PaymentTransactionPort.run` and an approval, that level is `READ COMMITTED`
-when they open the outermost transaction. `PurchaseSmokeTransaction.run` sets
-no level, so the order, sales link and key methods it calls run at the session
-default.
+`TenantSecretRepository.upsertMany` states `READ COMMITTED` exactly when it
+takes the workspace row lock. Two lock takers use `REPEATABLE READ` on purpose,
+because all their reads must come from one snapshot: the audience snapshot of a
+campaign (`MarketingContactAudienceRepository.createSnapshot`) and the contact
+campaign schedule. A change of the campaign row that commits while they wait
+for it fails them with a serialization error.
+
+An option on a `transaction()` call has an effect only on the outermost one. A
+call inside another transaction opens a savepoint and runs at the level of the
+outer transaction. When a method above is called inside
+`PaymentTransactionPort.run`, an approval or `PurchaseSmokeTransaction.run`,
+that level is `READ COMMITTED` when they open the outermost transaction. These
+calls are always savepoints and state no level: the address write in
+`AccountEmailChangeRepository.apply`, `repointMember` and the account creation
+in `MemberEmailReassignmentTransaction.run`, the account creation in
+`MemberCreationTransaction.run`, the enrollment inside
+`PaymentTransactionPort.run`, and the event assembly in
+`MetaCapiRepository.processNext`. The transaction around each of them states
+`READ COMMITTED`.
+
+Other transactions that take no lock before their first write are left at the
+session default, for example `ImpersonationSessionRepository.end` and `endLapsed`,
+`AccountEmailChangeRepository.replacePending`, and the `create`, `claimRetry`,
+`update`, `createFrozenKsef` and `checkpointKsef` methods of
+`InvoiceRepository`. With `REPEATABLE READ` there, a write that waited for
+another change of its row fails with a serialization error.
+
+`scripts/lock-isolation.ts`, run by `config-regression/lock-isolation.test.ts`
+as part of `pnpm run test`, reads the `.ts` files of `adapters`,
+`apps/server/src` and `scripts`, except those ending in `.test.ts`,
+`.fixture.ts` or `.d.ts`. It fails when it finds a transaction there that takes
+a row, table or advisory lock without stating `READ COMMITTED`. It finds
+`.for(…)` and locks written as SQL, within the limits below, and follows helpers
+and repository methods by name through the imports between those files. It asks
+for the level as well when the transaction runs work that is not written in
+place, or calls a function of the caller with the transaction or a savepoint of
+it. It accepts a level that is a literal `isolationLevel` after every spread,
+computed or repeated member, written in place or in a `const` declared
+`as const` without a type annotation. Exceptions are named in the script with
+their reason, and one that is no longer needed fails the test. An exception
+covers every transaction of the method it names.
+
+The check reads names in the source and proves nothing about a run. Among the
+locks it does not see are:
+
+- a lock that only an `INSERT`, `UPDATE` or `DELETE` takes;
+- a lock inside a database function or trigger, and SQL whose lock words come
+  from an interpolated value or from joined strings, or have a comment between
+  them that is nested more than one level deep;
+- a `LOCK` with neither `TABLE` nor a lock mode, except in the form described
+  below;
+- a lock in a function or SQL text that is assigned to a variable after its
+  declaration and outside the transaction;
+- a lock taken by a caller's function that is passed on as an argument, called
+  by a helper that was given the transaction, or assigned to a variable after
+  its declaration;
+- a lock taken through a class, `this`, a default or dynamic import, or code
+  outside the files named above, such as `core`;
+- any lock in a transaction that is not opened by a direct `.transaction()`
+  call, for example with a raw `BEGIN`.
+
+A `LOCK` with neither `TABLE` nor a lock mode, such as `LOCK examples`, reads
+like an ordinary message. It counts only when it is a whole statement, at the
+start of a text or after a semicolon, and that text is written in one of these
+places, also in parentheses or with `as` or `satisfies`:
+
+- in a tagged template;
+- as the initial value of a variable;
+- as the `text` member of an object;
+- as an argument of a method named `execute`, `query` or `raw`.
+
+Anywhere else it is not seen, for example in a branch of a conditional
+expression, another member of an object, an element of an array, or a string
+that a function returns. A name with a `UESCAPE` clause is not seen either.
+
+The check also does not look for a later write to an options constant, for
+example through `Object.assign` or another name with a writable type. In the
+other direction, a message that contains words such as `for update` counts as a
+lock, and so does a message such as `Lock timeout` in one of the four places.
+
+`StockRepository.reserve`, `TenantDocumentRepository.saveDraft`,
+`MarketingSnsInboxRepository.record`, `PurchaseRepository.createMemberGrant` and
+`PushDeviceRepository.register` wait on a write and then read; tests that run
+them with `REPEATABLE READ` as the session default cover them instead.
 
 `READ COMMITTED` gives each statement its own snapshot, not one snapshot for the
 whole transaction. `FurgonetkaSettingsStore.readEffective` reads the
@@ -810,6 +979,46 @@ link stays consumed. The comparison after the session also deletes that
 session. A second-factor challenge is stored after both comparisons, so an
 address change that commits just before it leaves the challenge in place; it
 still needs the account's second factor.
+
+### Answers to lock errors
+
+PostgreSQL ends a statement with `40P01` (deadlock victim), `40001`
+(serialization failure) or `55P03` (lock timeout) because of what another
+session does at the same time, and the transaction rolls back. When such an
+error leaves a use case, the server error handler
+(`apps/server/src/lock-error-answer.ts`) finds the code anywhere in the cause
+chain and answers `503 unavailable` with the message `The service is busy; retry
+the request`, `retry-after: 5` and `details.retryAfterSeconds: 5`. The answer
+holds no database text, and the exception is still recorded on the trace span of
+the request. This applies to two groups of routes:
+
+- `GET` and `HEAD` requests under `/api/`, except the paths named below;
+- the writes in `ALL_OR_NOTHING_WRITES`, whose business change is one
+  transaction or statement. Some of them read again after the commit to build
+  the answer. If that read fails, the change is stored and the answer is the
+  same `503`, and repeating the request does not add the change twice.
+
+Every other route keeps `500 internal` for these errors:
+
+- webhook, payment, carrier, sign-in and internal routes, so that no provider,
+  worker or monitor meets a new answer;
+- `GET /api/my/products/:productId/downloads/:assetId`, which can record a
+  download before it fails, and documents outside `/api/`;
+- every write not in the list. Many of them commit in more than one step or call
+  a provider between two commits, for example product, course and lesson changes
+  with a content version, posts and messages, imports, member enrollment and
+  refunds. There a repeated request could repeat a stored step. The others have
+  not been reviewed.
+
+A new write route therefore answers `500` until it is reviewed and added to the
+list. Rate-limit counters, the last-used time of a key or a session and key
+history rows are stored separately and are not part of the business change.
+
+A use case that translates these errors itself keeps its own answer. Change
+proposals, staged download files and the product access list answer `503
+unavailable` with their own message and wait time, a buyer conversation answers
+a lock timeout with `conflict`, and scheduling a contact campaign answers a
+serialization failure with `conflict`.
 
 ## Data conventions
 
@@ -850,7 +1059,27 @@ detach the course's module order and the module's course list, and a module
 edit the title, prefix and chapters it was sent. Lesson deletion lists the
 modules after it deletes the lesson and runs one such transaction for each
 listed module that names it: it locks that module row and, when the locked
-chapters still name the lesson, writes them without it. Attach and detach
+chapters still name the lesson, writes them without it. The deletion is
+committed by then. A transaction that the database ends with a lock timeout, a
+deadlock or a cancelled query (`CourseWriteTransaction.runUnlessBusy`) is
+logged with the module's id, the other modules and the products are still
+cleaned, and the request answers success. A module that is gone, or no longer
+names the lesson, when its row is locked needs no cleanup: nothing is written or
+logged for it and the request goes on. Any other error, thrown by the database or
+returned because the previous version of the module cannot be recorded, stops the
+cleanup and answers `500`: the lesson is deleted, modules cleaned before the
+error stay cleaned, and the module that failed, the later modules and all
+products are left as they were. In every case deleting the lesson again
+answers `404`, and a module that was not cleaned keeps the entry of the deleted
+lesson, with no version recorded, until a chapter edit without it is saved.
+While the entry is there, a chapter save that still contains it is refused with
+`400`, and `/api/health/deep` can answer `500` because its `course-content`
+check fails when the lesson it loads for a course is missing.
+When the deleted lesson was a preview, the content version bump runs before
+the modules, in a transaction of its own under the same rule, so an error there
+leaves every module and product as it was. The application
+sets no lock timeout for these transactions, so on a database without one a
+held row makes the request wait instead. Attach and detach
 commit or roll back the list changes they need as a unit. A write that waited
 for a lock therefore keeps a change another writer committed meanwhile to a
 column it does not write. Two requests that both send a value for the same field end
@@ -875,6 +1104,34 @@ sender had loaded: an open lesson form that sends every field still overwrites
 newer text saved by someone else. Refusing that needs an expected-version
 check, which does not exist.
 
+Lesson attachment deletion (`deleteLessonAttachment`) has no transaction around
+its steps: it reads the row, resolves the storage configuration, deletes the
+row in one statement and then asks the storage to delete the file. An error
+before the row deletion, or a row deletion that the database refuses, a held
+row that runs into a lock timeout included, is the answer and leaves both the
+row and the file. When another request has already removed the row, the answer
+is `404` and this request does not call the storage. When the database
+connection breaks after the row deletion is applied but before it is confirmed,
+the answer is an error although the row is gone, and the storage is not called,
+so the file stays. After a confirmed row deletion there are three outcomes.
+When the storage does not confirm the file deletion (no answer in time, a
+connection error, an endpoint that cannot be resolved or is not allowed, a
+`404` that does not confirm the file is missing, or any other answer that is
+neither success nor a `4xx`), the request answers success and the server log
+names the workspace, the lesson and the attachment, not the file name. When the
+storage refuses with another `4xx`, or returns an error of another kind, that
+error is the answer although the row is deleted. An unexpected thrown error
+answers `500`, also with the row deleted. In every case where the row is gone,
+the same request again answers `404` and nothing retries the file deletion, so
+the file can stay in the bucket: members get no new link to it, and a download
+link signed before the deletion works until it expires, at most an hour. A
+process that stops between the two steps leaves the file too, with no log line.
+The storage orphan report lists a file under `<workspace>/lesson-attachments/`
+that has no row; a file under the older `lesson-attachments/<lesson>/` prefix
+is listed only while its lesson or a recorded version of it exists. The
+application sets no lock timeout for the row deletion, so on a database without
+one a held row makes the request wait.
+
 Product edits (`ProductMetadataRepository.update` and
 `ProductRepository.updateAccessItems`) lock the tenant-scoped product row with
 `FOR NO KEY UPDATE` and build any previous version they record from it. A
@@ -883,13 +1140,66 @@ clears the VAT exemption basis when the rate is not exempt, and checks the VAT,
 delivery, sales channel and personalization rules against that row; the
 workspace's default VAT exemption basis comes from the settings read before the
 lock. Lesson deletion removes the lesson from the access list stored in that row
-and locks no course; a product that stays busy keeps the lesson in its list. An
+and locks no course; a product that stays busy keeps the lesson in its list and
+the deletion still answers success, while any other error there answers `500`
+([Product access](change-proposals.md#product-access)). An
 access list save compares the submitted list with the one it read before the
 lock. When they differ, it locks the courses the submitted list names, ordered
 by id, with `FOR UPDATE`, then the product, and replaces the whole list: of two
 such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
+
+Publishing a product (`ProductPublicationRepository.publish`) is one
+transaction at an explicit `READ COMMITTED`. It locks the product with
+`FOR NO KEY UPDATE`, then its active prices and then the unarchived
+product-only spaces that name it, both ordered by id with `FOR SHARE`, reads
+its ready files without a lock, and decides from those rows whether the product
+has a delivery mechanism and the price it needs. A refusal writes nothing. These
+changes meet the same locks, so a publication that finds one of them uncommitted
+waits for it, inside an approval within the bounds of
+[Lock waits](change-proposals.md#lock-waits), and, when its transaction runs at
+`READ COMMITTED`, decides on its result. One that starts while a publication is
+open waits for that publication:
+
+- on the product row: an access list save, and the deletion of a file by staff
+  or by a key;
+- on the price row: a deactivation outside a change proposal, which does not
+  lock the product;
+- on the space row: archiving or deleting a space, opening it to all members or
+  taking the product off its list, none of which locks the product.
+
+A change proposal that deactivates a price locks the price's product and then
+the price. The other proposals that change a product, its prices, stock or
+files lock that product before those rows, and a group approval locks every
+product its items name, in id order, before any item runs, so once it holds any of
+them a direct publication of that product waits at the product row, holding no
+price or space, whichever item of the group comes next.
+
+Inside a change proposal approval the publication is a savepoint and runs at the
+level of the outer transaction. That level is `READ COMMITTED`, whatever the
+session default, when the approval opens the outermost transaction.
+
+These windows stay open:
+
+- each of those changes is accepted once the publication has committed, and an
+  import can replace the access list of a published product, so a published
+  product can end up without an active price or a delivery mechanism;
+- in one proposal group, an item that runs after the publication can deactivate
+  the product's last active price. The group is applied and answers `200`, and
+  the product is published without an active price;
+- when an approval runs inside an outer `REPEATABLE READ` transaction, the
+  publication reads the ready files from that transaction's snapshot, so a file
+  deleted after the snapshot still counts. No production caller runs an approval
+  inside another transaction;
+- a price or space added or activated in another transaction that is still open
+  is not waited for, so a publication that needs it is refused;
+- the check counts access list entries and does not lock or read the courses
+  they name;
+- the content version bump of a direct publication runs after the commit;
+- `ProductRepository.setPublished` writes the flag without this check. The only
+  use case that calls it unpublishes;
+- seeds write published products directly.
 
 Space event edits (`SpaceEventRepository.update`) are one `READ COMMITTED`
 transaction that locks the tenant-scoped `space_events` row with
@@ -899,13 +1209,14 @@ it starts. An edit does not write the discussion link, so a discussion purged
 meanwhile stays unlinked. Deletion is one `UPDATE` that sets only the deletion
 time of an event that is not deleted yet, so the first of two overlapping
 deletions keeps its time and the later one does not find the event. It states no
-isolation level, and neither do a discussion purge (`PostRepository.purge`) and
-a space deletion (`SpaceRepository.delete`), which also write to the event row:
-the purge clears its discussion link and the space deletion removes it by
-cascade. Under a `REPEATABLE READ` session default, an event deletion, a
-discussion purge or a space deletion that waited for an edit fails with a
-serialization error once that edit commits a change to the event, and so does an
-event deletion that waited for another deletion.
+isolation level, and neither does a space deletion (`SpaceRepository.delete`),
+which removes the event row by cascade. A discussion purge
+(`PostRepository.purge`), which clears the discussion link of the event row,
+states `READ COMMITTED`: one that waited for an edit clears the link and keeps
+what the edit stored, also when the session default is `REPEATABLE READ`. Under
+that session default, an event deletion or a space deletion that waited for an
+edit, for a deletion of the event or for a purge that clears its link fails with
+a serialization error once that change commits.
 
 Two edits of a space event that send the same field end with the one that locked
 the row last, and the event form of the Studio sends every field, so a form
@@ -924,30 +1235,72 @@ post stays. A discussion deleted and purged between the two writes leaves the
 event with a link to a post that no longer exists.
 
 A content import (`ImportContentRepository.commit`) writes each record in its own
-`READ COMMITTED` transaction. Before it creates or updates a course, module or
-lesson, that transaction takes, in this order, the workspace's change proposal
-transaction lock in shared mode, so it never overlaps a proposal dry run or
-approval; the target's row with `FOR UPDATE`, when it exists; and every product
-row of the workspace with `FOR SHARE`, ordered by id. It then reads the
-published products and, when there is one, the modules again, and refuses the
-record with the import's `conflict` when the target is reachable through a
-published product or the module would attach to a course that is. A refusal
-writes nothing. Publishing a product updates its row, so it waits for an import
-that holds these locks, and an import that waited for a publication decides on
-the published product. The waits of the import have no bound of their own; an
-approval or dry run that waits longer than its bound for an import answers busy.
+`READ COMMITTED` transaction. It plans the record on unlocked reads; the
+transaction then locks, reads again and decides, and it writes only what it
+decided on the locked rows. For every record, also one that needs no content write
+(`unchanged`), it takes, in this order:
 
-These locks do not cover a product that is both created and published while the
-import holds them, nor a change to a module's courses or chapters, or to a
-course's modules, that makes the target reachable through an already published
-product after the import read the modules. Some writers neither take the shared
-lock nor lock product rows in id order, so they can deadlock with an import into
-the same workspace, and PostgreSQL then aborts one of the two: the operator
-script `scripts/import.ts`, which can update several products in one transaction,
-and the demo reseed (`adapters/db/reseed-run.ts`), which deletes all products of
-the demo workspaces in one statement. A record that needs no content write
-(`unchanged`) and a product record take none of these locks, except that a lesson
-record marking an edition locks its lesson row.
+1. the workspace's change proposal transaction lock in shared mode, so it never
+   overlaps a proposal dry run or approval;
+2. for a product, the courses its access items name, with `FOR UPDATE`, ordered
+   by id;
+3. the target's row, when it exists: a course, module or lesson with
+   `FOR UPDATE`, a product with `FOR NO KEY UPDATE`;
+4. before it creates or updates a course, module or lesson, every product row of
+   the workspace with `FOR SHARE`, ordered by id.
+
+It then reads the latest import event of the record's key. When the key and the
+target no longer give the planned result (`created`, `updated` or `unchanged`),
+because another import wrote the key or the row was created or deleted, the
+record is refused with the import's `conflict`. Two imports that create the same
+key at once end the same way: the second one refuses its record and its batch
+goes on. A refusal writes nothing. The event of a write is dated after the latest
+event of its key, so the next import compares its payload with the import that
+committed last, not with the one that started last.
+
+When a record omits `createdAt`, the import keeps the one of the locked row, for
+all four kinds. For a product, an omitted `salesChannel`, `images` or
+`personalization` also keeps the value of the locked row, so one saved in Studio
+after the planning read stays, and the two rules for a `membership` are checked
+against that row. The other optional product fields are not kept: an omitted
+`vatRate`, `compliance`, `variantGroup`, `variantLabel`, `variantPosition` or
+`legacyId` is stored as null, also over a stored value. A course version records
+the `archivedAt` of the locked course. For a course, module or lesson that it
+writes, the import reads the published products and, when there is one, the
+modules again, and refuses the record with `conflict` when the target is
+reachable through a published product or the module would attach to a course
+that is. Publishing a product updates its row, so it waits for an import that
+holds these locks, and an import that waited for a publication decides on the
+published product. The waits of the import have no bound of their own; an
+approval or dry run that waits longer than its bound for an import answers busy.
+The import's own dry run (`validateM2mImport`) only reads, takes none of these
+locks and writes nothing, so its plan can differ from a later import.
+
+What stays open:
+
+- A field that the record carries replaces a Studio save made after the planning
+  read, as it replaces one made before the import. The import does not report it.
+- A version stored by an import can differ from the row it describes. A course
+  version always says `publiclyVisible: false`. A product version always says
+  visibility `listed`, delivery method `pickup` and no checkout consents, and it
+  carries no personalization, which no product version stores. The import leaves
+  those values of an existing row as they are, apart from a personalization that
+  the record carries.
+- The courses, modules and lessons a record refers to are resolved, and the
+  workspace's VAT settings read, before the locks. Only the courses of a product
+  are locked and checked again, and only for being archived.
+- The locks do not cover a product that is both created and published while the
+  import holds them, nor a change to a module's courses or chapters, or to a
+  course's modules, that makes the target reachable through an already published
+  product after the import read the modules.
+- The demo reseed (`adapters/db/reseed-run.ts`), which deletes all products of
+  the demo workspaces in one statement, and the smoke workspace reseed
+  (`adapters/db/smoke-tenant-reseed.ts`), which deletes all products of the smoke
+  workspace in one statement, neither take the shared lock nor lock product rows
+  in id order, so they can deadlock with an import into the same workspace, and
+  PostgreSQL then aborts one of the two. The product step of the operator script
+  `scripts/import.ts` does not take the shared lock either, but it locks the
+  courses its products name and then the products it updates, each in id order.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent
@@ -1228,11 +1581,12 @@ nothing when it finds one, so webhook retries of such an order decrement once;
 the partial index `stock_events_tenant_product_order_commit_idx` on
 `(tenant_id, product_id, reference->>'orderId')` for those two event types keeps
 that lookup off the product's full event history.
-The payment webhook locks the `product_stock` rows through `lockForCommit`
-before it records its order, which takes the sales-link lock. The simulated
-purchase therefore reserves stock before it records its order and commits the
-stock afterwards, so both purchase paths take the stock rows first and the
-sales-link lock second and never deadlock on each other. `on_hand` and
+The payment webhook locks the `product_stock` rows of a live checkout through
+`lockForCommit` before it records the order, which takes the sales-link lock
+when the order came from a sales link.
+The simulated purchase therefore reserves stock before it records its order and
+commits the stock afterwards, so both purchase paths take the stock rows first
+and the sales-link lock second and never deadlock on each other. `on_hand` and
 `reserved` carry `CHECK (>= 0)`; the commit clamps `on_hand` at zero and records
 the shortfall as an `oversold` event. The payment webhook first calls
 `lockForCommit` in the payment transaction, which takes the same locks in the
@@ -1245,12 +1599,13 @@ needs. A product whose tracking is enabled after
 commit. For a one-time price, a late line that no longer fits cancels the whole
 order instead of committing; a payment for a recurring price is never cancelled
 for a shortage and commits as described above. The `order_refund_jobs` row of a
-cancelled order is inserted in the same transaction. Its
-unique `(tenant_id, order_id)` and `idempotency_key` indexes keep one refund job
-per order. The refund dispatcher saves a job's new state and the staff alert
-rows for that state in the e-mail outbox in one transaction, so a failed alert
-write leaves the job unsettled and it is retried. Stock events are never updated or deleted
-except through the product foreign-key cascade when a draft product is deleted.
+cancelled order is inserted in the same transaction. Its unique
+`(tenant_id, order_id)` and `idempotency_key` indexes keep one refund job per
+order. The refund dispatcher saves a job's new state and the staff alert rows
+for that state in the e-mail outbox in one transaction, so a failed alert write
+leaves the job unsettled and it is retried. Stock events are never updated or
+deleted except through the product foreign-key cascade when a draft product is
+deleted.
 
 A zero-value checkout inserts its `free_checkout_fulfilments` row, already
 leased (`attempts = 1`, `locked_at` set), before it records the order. The
@@ -1279,8 +1634,21 @@ new purchase and is fulfilled normally.
 Sales links use a current projection with an ordered JSON product list and
 append-only revision events. Save and delete serialize per workspace with a
 transaction-scoped advisory lock; revision checks reject stale edits. Product
-rows are share-locked during activation to validate workspace ownership and
-publication. Deletion marks the projection deleted and preserves its events.
+rows are share-locked in id order, after that advisory lock, during activation to
+validate workspace ownership and publication. A
+[group of change proposals](change-proposals.md#approval-as-one-unit) follows the
+same order before any item runs: the workspace settings row when an item changes
+settings or can move the content version, the advisory lock when an item writes a
+sales link, the products in id order, the stock rows of the changed products in
+id order, and then, exclusively, the products of file changes and draft
+deletions. A payment can hold the shared settings row, stock rows and key-share
+locks on the products it newly grants when it takes the advisory lock, so a
+group that holds that lock never waits for a product or stock row in that step;
+when another transaction holds a conflicting lock on one of them, it answers busy
+instead. The remaining windows are listed in the same section.
+The operator script `scripts/import.ts` locks the products it updates in one
+id-ordered statement.
+Deletion marks the projection deleted and preserves its events.
 Paid-order creation takes the same workspace lock before insertion; deletion
 refuses a link referenced by a paid, partially refunded or refunded order.
 An already-started checkout may still finish after deactivation or deletion,

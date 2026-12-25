@@ -57,6 +57,7 @@ import type { KeyDownloadFileRepository } from '../key-download-ports.js';
 import type {
   ChangeProposalEventDraft,
   ChangeProposalEventRepository,
+  ChangeProposalGroupProducts,
   ChangeProposalGroupRepository,
   ChangeProposalGroupWithItems,
   ChangeProposalListQuery,
@@ -250,6 +251,10 @@ interface FakeLessonPlacementLock {
   targetLocksBefore: number;
 }
 
+interface FakeGroupProductLock extends ChangeProposalGroupProducts {
+  targetLocksBefore: number;
+}
+
 const lessonIdsOf = (module: CourseModule): string[] => module.chapters.flatMap((chapter) => chapter.contents.map((content) => content.lessonId));
 
 const fakeCoursePlacement = (
@@ -326,6 +331,7 @@ const catalogRepositoriesOver = (
   hooks: FakeChangeProposalTransactionHooks,
   structureCalls: FakeStructureCall[],
   lessonPlacementLocks: FakeLessonPlacementLock[],
+  groupProductLocks: FakeGroupProductLock[],
 ): ChangeProposalRepositories => {
   const product = (tenantId: string, id: string) => state.products.find((candidate) => candidate.tenantId === tenantId && candidate.id === id) ?? null;
   return {
@@ -376,6 +382,21 @@ const catalogRepositoriesOver = (
           state.entityVersionAuthors.push(previous.value.createdBy);
         }
         return ok({ ...found });
+      },
+      publish: async (tenantId, id, decide) => {
+        const found = product(tenantId, id);
+        if (found === null) return null;
+        const decided = decide({
+          product: { ...found },
+          activePrices: state.prices.filter((price) => price.tenantId === tenantId && price.productId === id && price.active && price.imported !== true),
+          readyDownloads: state.downloadAssets.filter((asset) => asset.tenantId === tenantId && asset.productId === id && asset.status === 'ready'),
+          spaces: [],
+        });
+        if (!decided.ok) return decided;
+        if (decided.value === 'keep') return ok({ product: { ...found }, changed: false });
+        found.published = true;
+        if (!state.everPublished.includes(id)) state.everPublished.push(id);
+        return ok({ product: { ...found }, changed: true });
       },
       setPublished: async (tenantId, id, published) => {
         const found = product(tenantId, id);
@@ -656,6 +677,9 @@ const catalogRepositoriesOver = (
           courseIds: state.courses.filter((course) => course.tenantId === tenantId && placement.courseIds.includes(course.id)).map((course) => course.id).sort(),
           moduleIds: state.modules.filter((module) => module.tenantId === tenantId && placement.moduleIds.includes(module.id)).map((module) => module.id).sort(),
         };
+      },
+      lockGroupProducts: async (_tenantId, group) => {
+        groupProductLocks.push({ ...structuredClone(group), targetLocksBefore: locks.length });
       },
     },
     keyDownloadAttach: { attach: unavailable('keyDownloadAttach.attach'), remove: unavailable('keyDownloadAttach.remove') },
@@ -1286,6 +1310,7 @@ export interface FakeChangeProposalTransaction extends ChangeProposalTransaction
   courseLocks: FakeCourseLock[];
   repositoryCourseLocks: FakeCourseLock[];
   lessonPlacementLocks: FakeLessonPlacementLock[];
+  groupProductLocks: FakeGroupProductLock[];
   structureCalls: FakeStructureCall[];
   deferredDropped: number;
 }
@@ -1306,9 +1331,10 @@ export const createChangeProposalTransactionFake = (
   const repositoryCourseLocks: FakeCourseLock[] = [];
   const structureCalls: FakeStructureCall[] = [];
   const lessonPlacementLocks: FakeLessonPlacementLock[] = [];
+  const groupProductLocks: FakeGroupProductLock[] = [];
   const dropped = (count: number) => { fake.deferredDropped += count; };
   const scopeOver = (target: FakeCatalogState, effects: Array<() => Promise<void>>): ChangeProposalTransactionScope => ({
-    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks, structureCalls, lessonPlacementLocks),
+    repositories: catalogRepositoriesOver(target, store, locks, placementLocks, courseLocks, repositoryCourseLocks, hooks, structureCalls, lessonPlacementLocks, groupProductLocks),
     secretResolver,
     afterCommit: { defer: (effect) => { effects.push(effect); } },
     savepoint: async (operation) => {
@@ -1332,6 +1358,7 @@ export const createChangeProposalTransactionFake = (
     courseLocks,
     repositoryCourseLocks,
     lessonPlacementLocks,
+    groupProductLocks,
     structureCalls,
     deferredDropped: 0,
     run: async (_tenantId, operation) => {

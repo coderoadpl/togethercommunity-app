@@ -7,10 +7,10 @@ export const lockCourseRows = async (
   tx: Db,
   tenantId: string,
   courseIds: readonly string[],
-): Promise<{ id: string; archivedAt: string | null }[]> => {
+): Promise<{ id: string; createdAt: string; archivedAt: string | null }[]> => {
   const ids = [...new Set(courseIds)];
   if (ids.length === 0) return [];
-  return tx.select({ id: courses.id, archivedAt: courses.archivedAt }).from(courses)
+  return tx.select({ id: courses.id, createdAt: courses.createdAt, archivedAt: courses.archivedAt }).from(courses)
     .where(and(eq(courses.tenantId, tenantId), inArray(courses.id, ids)))
     .orderBy(asc(courses.id)).for('update');
 };

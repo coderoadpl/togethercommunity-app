@@ -4,9 +4,9 @@
 
 The reviewed SQL is `0206_surface_assignments.sql`, SHA-256
 `01c4d3eee27d04b2347923e7f79c0e5d66a876f7488496fc5835b396d8023313`.
-A renumber in the merge queue may change the filename and journal position,
-never the SQL bytes. "Previous release" means the code at `5d6d32b9c`, whose
-last migration is `0205`; compatibility with an older release is not determined.
+The file has landed on `staging-next` under this name. "Previous release" means the
+code at `5d6d32b9c`, whose last migration is `0205`; compatibility with an older
+release is not determined.
 
 The declared class stays `unknown-needs-review`. The detector cannot classify
 `CREATE TABLE IF NOT EXISTS` or a top-level `WITH ... INSERT`.

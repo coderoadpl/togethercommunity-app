@@ -24,10 +24,12 @@ const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null 
   shippingCountry: order.shipping?.address.country.toUpperCase() ?? null,
 };
 
+const pendingTowardThreshold = (row: OrderVatDecision): boolean => row.status === 'pending' && row.thresholdNetPlnCents !== 0;
+
 const ledgerTotals = (rows: readonly OrderVatDecision[]) => ({
   net: rows.reduce((sum, row) => sum + (row.status === 'pending' ? 0 : row.thresholdNetPlnCents ?? 0), 0),
   exceeded: rows.some((row) => row.status !== 'pending' && (row.thresholdNetPlnCents ?? 0) > 0 && row.thresholdExceeded),
-  pending: rows.filter((row) => row.status === 'pending').length,
+  pending: rows.filter(pendingTowardThreshold).length,
   manual: rows.filter((row) => row.status === 'manual').length,
 });
 
@@ -54,7 +56,7 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
 };
 
 const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
-  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && (row.status === 'pending' || (row.thresholdNetPlnCents ?? 0) > 0))
+  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && (pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0))
   .map((row) => row.taxPointDate)
   .toSorted(compareText)[0] ?? null;
 

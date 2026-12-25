@@ -597,7 +597,7 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
       await recordDelivery({
         tenantId: settings.tenantId, outcome: 'signature_failed', errorMessage: verified.error.message,
       });
-      return response(verified);
+      return response(err(appError(verified.error.code, 'SNS message refused')));
     }
     if (verified.value.topicArn !== settings.snsTopicArn) {
       logSnsDelivery(deps, {

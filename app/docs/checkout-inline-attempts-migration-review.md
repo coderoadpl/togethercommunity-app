@@ -4,9 +4,9 @@
 
 The reviewed SQL is `0207_checkout_inline_attempts.sql`, SHA-256
 `7e70dc260e075129a06f499b19eaa47f063cbce4fc1722655e71bfa0506ae6b8`.
-A renumber in the merge queue may change the filename and journal position,
-never the SQL bytes. "Previous release" means the code at `5d6d32b9c`, whose
-last migration is `0205`; compatibility with an older release is not determined.
+The file has landed on `staging-next` under this name. "Previous release" means the
+code at `5d6d32b9c`, whose last migration is `0205`; compatibility with an older
+release is not determined.
 
 The declared class stays `unknown-needs-review`. The only cause is
 `IF NOT EXISTS`: the detector returns `alone` for the same statement without it.
@@ -68,7 +68,8 @@ None. There is no backfill and no existing row is touched.
 ## Compatibility and rollback
 
 **Previous release after the migration: works.** It has no inline checkout and
-neither reads nor writes the table.
+neither reads nor writes the table. This holds while no workspace has stored a Stripe
+publishable key, a secret that this release introduces and the migration does not.
 
 **New release before the migration: works in part.** The table is used only when a
 checkout request names an attempt id, or when an inline session is retired. Such
@@ -78,12 +79,23 @@ off, so the flag does not remove the dependency; see [payments](payments.md). Th
 new release also needs later migrations, so migrate before serving it.
 
 **Rollback to the previous release** leaves the table, its rows and the journal in
-place, and needs no SQL. The rows hold attempt ids, provider session ids and
-timestamps, no buyer name or address. The previous release cannot retire an open
-inline session; the session closes when the provider expires it, at most 60
-minutes after its claim. Whether the previous release fulfils a payment completed
-in such a session is not determined: no test in the repository covers it. The
-server refuses the inline flag in production.
+place, and needs no SQL for them. A stored publishable key is a condition: the
+previous release does not know the secrets `stripe.publishableKey` and
+`stripe.testPublishableKey`, and listing the secrets of a workspace that has one
+fails. This breaks its secret list, the setup and operator readiness checks and the
+deep health check. Before the rollback, delete both secrets with the new release. It
+refuses to save them while `STRIPE_ELEMENTS_ENABLED` is off. The failing list was run
+with the code of [cut 1](promotion-preparation-staging-next.md#neighbouring-cuts-rollout-overlap-and-rollback)
+on the migrated schema; the callers and the flag were read.
+
+The table rows hold attempt ids, provider session ids and timestamps, no buyer name
+or address. The previous release cannot retire an open inline session; the session
+closes when the provider expires it, at most 60 minutes after its claim. A payment
+completed in such a session is fulfilled by the previous release: the order is paid,
+access is granted and the attempt row stays unchanged. See
+[payments across a rollback](promotion-preparation-staging-next.md#payments-and-vat-ids-across-a-rollback)
+for the evidence and the operator steps. The server refuses the inline flag in
+production.
 
 This table has no scheduled purge in the reviewed code. A row goes away with its
 workspace or with a fixture reseed.
@@ -98,5 +110,7 @@ forecasts. A third run, with 20 synthetic workspaces and hand-written statements
 confirmed that a content version update waits and that row locks, including
 `FOR UPDATE`, continue.
 
-The behavior of the two releases was read from their code, not run side by side.
+The behavior of the two releases was read from their code, not run side by side. The
+exceptions are the secret list and the fulfilment of an inline payment, which ran with
+older code on the migrated schema.
 Traffic and open transactions of any deployment are not determined.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ok } from '#core/domain/index.js';
+import { exchangeRateSnapshotSchema, ok } from '#core/domain/index.js';
 
 import { createFakeNbpInvoiceRates, createNbpInvoiceRates, fakeNbpRatesFetch, type PublishedNbpRate } from './nbp-invoice-rate.js';
 
@@ -47,6 +47,26 @@ describe('NBP table A rate for an invoice', () => {
     const result = await rates.midRateBefore('EUR', '2026-12-22');
     expect(result.ok && result.value.effectiveDate).toBe('2026-12-21');
     expect(result.ok && result.value.rate).toBe('4.2500');
+  });
+
+  it.each([
+    ['a whole number', '4.0000', '4.0000', 40_000],
+    ['one decimal', '4.5000', '4.5000', 45_000],
+    ['two decimals', '4.2500', '4.2500', 42_500],
+    ['three decimals', '4.2510', '4.2510', 42_510],
+  ])('stores four decimals for a published rate of %s', async (_name, publishedMid, rate, rateScaled) => {
+    const rates = createNbpInvoiceRates(async () => ({
+      status: 200,
+      bytes: async () => new TextEncoder().encode(`{"table":"A","code":"EUR","rates":[{"no":"246/A/NBP/2026","effectiveDate":"2026-12-21","mid":${publishedMid}}]}`),
+    }), clock);
+
+    const result = await rates.midRateBefore('EUR', '2026-12-22');
+
+    expect(result).toStrictEqual(ok({
+      source: 'NBP_A', currency: 'EUR', tableNumber: '246/A/NBP/2026', effectiveDate: '2026-12-21', rate, rateScaled,
+      taxPointDate: '2026-12-22', fetchedAt: '2026-12-30T09:00:00.000Z',
+    }));
+    expect(result.ok && exchangeRateSnapshotSchema.safeParse(result.value).success).toBe(true);
   });
 
   it('asks for a bounded window ending the day before the tax point and caches the answer', async () => {

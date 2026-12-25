@@ -117,8 +117,53 @@ Written reviews exist for the unresolved migrations
 [`0209`](surface-main-first-verified-migration-review.md) and
 [`0210`](oidc-migration-review.md). The
 [release preparation](release-preparation-0212-0216.md) covers `0212`, `0213`,
-`0214` and `0216`, including their locks and pre-checks. These documents change no
-declared class.
+`0214` and `0216`, including their locks and pre-checks. The
+[promotion preparation](promotion-preparation-staging-next.md) lists every
+migration that `staging-next` has and `staging` lacks, `0206`–`0217`, with a
+proposed class and release cut for each. These documents change no declared
+class.
+
+- `0208_passkey_rp_id.sql` is declared `additive-safe`, the detected minimum: it
+  adds the nullable `rp_id` column without a default to `passkey`. The previous
+  release does not read it and its writes leave it empty. Earlier passkeys are
+  not backfilled; each records its relying party at its first successful sign-in
+  under the new release, as described in [security](security.md).
+- `0211_tenant_audit_related_member.sql` is declared `window`, stronger than the
+  detected minimum `additive-safe`. The SQL alone is additive: it adds the
+  nullable `related_member_id` column to `tenant_audit_events` and the nullable
+  `transferred_from_member_id` column to `product_grants`, both without a
+  default, and servers of the previous release keep working while it runs. The
+  window is for the application released with it. Once staff change a member's
+  e-mail address or transfer access, that release stores rows which the previous
+  release handles wrongly:
+  - The previous release refuses the audit event kinds `member.email_changed` and
+    `member.access_transferred`. Every page of the workspace audit list that
+    contains one answers `500`, during a rolling deploy and after a rollback.
+  - The previous release does not clear `transferred_from_member_id` when the
+    holder of transferred access buys the product, is granted it by staff or gets
+    it from an import. A later refund of the order the access came from,
+    processed by the new release, then ends the access the holder acquired. This
+    happens during a rolling deploy, and after a rollback once the new release
+    serves again. While only the previous release serves, such a refund leaves
+    the transferred access in place instead.
+
+  Stop every server of the previous release before the new one serves, or let no
+  staff member use the two actions until the last one has stopped. The production
+  manifest replaces servers gradually, so sharing the window of `0212` is not
+  enough by itself. Before a rollback past `0211`, record the audit events of the
+  two kinds and the grants whose `transferred_from_member_id` is set; do not
+  delete audit history. Without such a grant the second failure cannot occur.
+  When the new release serves again, review the recorded grants before it
+  processes refunds: where the holder acquired the product in between, grant it
+  again with the same end date, which clears the column. A staff grant that
+  changed no date left no record, so ask staff about those. The integration test
+  `adapters/db/member-transfer-previous-release.integration.test.ts` records both
+  failures and this repair.
+- `0212_tenant_storefront_mode.sql` is declared `window`, the detected minimum:
+  it replaces and validates two checks on `tenants` and updates every workspace
+  with a listed checkout return origin. The
+  [release preparation](release-preparation-0212-0216.md#0212-storefront-mode)
+  describes the block of `tenants` and the changed rows.
 
 - `0213_checkout_test_tokens.sql` is declared `alone`, the detected minimum: it
   creates the new `checkout_test_tokens` table with indexes on that table only

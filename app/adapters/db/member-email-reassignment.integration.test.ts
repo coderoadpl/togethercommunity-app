@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, like, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -52,7 +52,6 @@ const OWNER = 'user-reassign-owner';
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let sequence = 0;
-const sent: { to: string; memberId: string | null }[] = [];
 
 const ctxFor = (tenantId: string): Ctx => ({
   identity: {
@@ -76,12 +75,6 @@ const depsOf = (afterAccountLookup: () => Promise<void> = async () => undefined)
     },
   })),
   tenants: createTenantRepository(database.db),
-  emailOutbox: {
-    enqueue: async (input) => {
-      sent.push({ to: input.to, memberId: 'memberId' in input.owner ? input.owner.memberId : null });
-      return { ok: true, value: { id: input.id } };
-    },
-  },
   dispatchEmail: () => undefined,
   clock: { nowIso: () => NOW },
   ids: { nextId: () => `id-${++sequence}` },
@@ -148,6 +141,14 @@ const memberRow = async (memberId: string, tenantId = TENANT) => (await database
 
 const auditRows = async () => database.db.select().from(dbSchema.tenantAuditEvents).where(eq(dbSchema.tenantAuditEvents.tenantId, TENANT));
 
+const queuedNotices = async (addresses: readonly string[]) => {
+  const rows = await database.db
+    .select({ to: dbSchema.emailOutbox.to, memberId: dbSchema.emailOutbox.ownerMemberId, status: dbSchema.emailOutbox.status })
+    .from(dbSchema.emailOutbox)
+    .where(and(eq(dbSchema.emailOutbox.tenantId, TENANT), inArray(dbSchema.emailOutbox.to, [...addresses])));
+  return rows.sort((a, b) => addresses.indexOf(a.to) - addresses.indexOf(b.to));
+};
+
 const accountEmail = async (userId: string) =>
   (await database.db.select({ email: dbSchema.user.email }).from(dbSchema.user).where(eq(dbSchema.user.id, userId)))[0]?.email;
 
@@ -207,9 +208,9 @@ describe('changeMemberEmail', () => {
     expect(audit).toMatchObject([{ kind: 'member.email_changed', actorUserId: OWNER, reason: 'Typo at checkout', relatedMemberId: null }]);
     expect(JSON.stringify(audit)).not.toContain('ada@example.test');
     expect(JSON.stringify(audit)).not.toContain('ada.next@example.test');
-    expect(sent.slice(-2)).toEqual([
-      { to: ada.email, memberId: ada.memberId },
-      { to: 'ada.next@example.test', memberId: ada.memberId },
+    expect(await queuedNotices([ada.email, 'ada.next@example.test'])).toEqual([
+      { to: ada.email, memberId: ada.memberId, status: 'queued' },
+      { to: 'ada.next@example.test', memberId: ada.memberId, status: 'queued' },
     ]);
   });
 
@@ -422,6 +423,79 @@ describe('transferMemberAccess', () => {
     const neighbourGrants = await database.db.select({ expiresAt: dbSchema.productGrants.expiresAt }).from(dbSchema.productGrants)
       .where(and(eq(dbSchema.productGrants.tenantId, NEIGHBOUR), eq(dbSchema.productGrants.memberId, ned.memberId)));
     expect(neighbourGrants).toEqual([{ expiresAt: null }]);
+  });
+});
+
+describe('notices of a staff reassignment', () => {
+  const UNQUEUEABLE = 'unqueueable';
+
+  beforeAll(async () => {
+    await database.db.execute(sql`
+      alter table ${dbSchema.emailOutbox} add constraint "refuse_unqueueable" check ("to" not like ${sql.raw(`'%${UNQUEUEABLE}%'`)}) not valid
+    `);
+  });
+
+  afterAll(async () => {
+    await database.db.execute(sql`alter table ${dbSchema.emailOutbox} drop constraint "refuse_unqueueable"`);
+  });
+
+  const actions = [
+    ['an email change', 'change', changeMemberEmail],
+    ['an access transfer', 'transfer', transferMemberAccess],
+  ] as const;
+
+  const storedStateAround = async (memberId: string, key: string) => ({
+    member: await memberRow(memberId),
+    grants: await grantsOf(memberId),
+    accounts: await database.db.select({ email: dbSchema.user.email }).from(dbSchema.user).where(like(dbSchema.user.email, `${key}%`)),
+    memberships: await database.db.select({ email: dbSchema.members.email }).from(dbSchema.members).where(like(dbSchema.members.email, `${key}%`)),
+    memberEvents: await database.db.select({ type: dbSchema.memberEvents.type }).from(dbSchema.memberEvents).where(eq(dbSchema.memberEvents.memberId, memberId)),
+    audit: (await auditRows()).filter((row) => row.subjectMemberId === memberId),
+    outbox: await database.db.select({ to: dbSchema.emailOutbox.to }).from(dbSchema.emailOutbox).where(like(dbSchema.emailOutbox.to, `${key}%`)),
+  });
+
+  describe.each(actions)('%s', (_name, key, action) => {
+    it.each([
+      ['old', `${key}-old-${UNQUEUEABLE}`, `${key}-old-next@example.test`],
+      ['new', `${key}-new`, `${key}-new-${UNQUEUEABLE}@example.test`],
+    ])('stores nothing when the notice to the %s address cannot be queued', async (side, memberKey, email) => {
+      const source = await seedMember(memberKey);
+      await grant(source.memberId, 'course', { expiresAt: LATER });
+      const before = await storedStateAround(source.memberId, `${key}-${side}`);
+      const dispatchEmail = vi.fn();
+
+      const result = await action(ctxFor(TENANT), { memberId: source.memberId, email }, { ...depsOf(), dispatchEmail });
+
+      expect(await storedStateAround(source.memberId, `${key}-${side}`)).toEqual(before);
+      expect(result).toMatchObject({ ok: false, error: { code: 'internal' } });
+      expect(dispatchEmail).not.toHaveBeenCalled();
+    });
+
+    it('has both notices queued once the change is stored, even when the process stops right after the commit', async () => {
+      const source = await seedMember(`${key}-stopped`);
+      await grant(source.memberId, 'course', { expiresAt: LATER });
+      const email = `${key}-stopped-next@example.test`;
+      const deps = depsOf();
+      const stoppingAfterCommit: MemberEmailReassignmentDeps = {
+        ...deps,
+        memberEmailReassignment: {
+          run: async (tenantId, operation) => {
+            const committed = await deps.memberEmailReassignment.run(tenantId, operation);
+            throw new Error(`stopped after commit: ${committed.ok}`);
+          },
+        },
+      };
+
+      await expect(action(ctxFor(TENANT), { memberId: source.memberId, email }, stoppingAfterCommit)).rejects.toThrow('stopped after commit: true');
+
+      const [receiver] = await database.db.select({ id: dbSchema.members.id }).from(dbSchema.members)
+        .where(and(eq(dbSchema.members.tenantId, TENANT), eq(dbSchema.members.email, email)));
+      expect(receiver).toBeDefined();
+      expect(await queuedNotices([source.email, email])).toEqual([
+        { to: source.email, memberId: source.memberId, status: 'queued' },
+        { to: email, memberId: receiver?.id, status: 'queued' },
+      ]);
+    });
   });
 });
 

@@ -20,7 +20,8 @@ buyer account/cart, without per-store SaaS fees. The canonical boundary is in
 
 InPost ShipX and Furgonetka [tracking webhooks](#tracking-webhooks-and-history)
 feed each order's chronological history. When the carrier confirms dispatch,
-Together marks eligible orders `shipped` and queues one `order-shipped` e-mail.
+Together marks eligible orders `shipped` and queues one `order-shipped` e-mail
+if it saw the parcel moving ([exact rules](#automatic-dispatch)).
 Collecting the full buyer billing and residential address alongside parcel-locker
 delivery remains in scope. The shop deliberately does not become a large catalog,
 ERP, multi-warehouse or wholesale system, or a marketplace and multi-channel
@@ -1418,7 +1419,8 @@ transition is `to_pack` → `shipped`:
 
 | Situation | Result |
 |---|---|
-| paid, refunded or partially refunded order that is `to_pack`, with supported delivery | shipped; refunded orders can still be shipped because the goods may already be on the way |
+| paid or partially refunded order that is `to_pack`, with supported delivery | shipped |
+| refunded order that is `to_pack`, with supported delivery | shipped only by a manual action, because the goods may already be on the way; a carrier observation changes nothing |
 | otherwise eligible order with stored shipping carrier or pickup-point provider `dpd` | `validation` (HTTP 400, CLI exit 2); cannot be marked as shipped |
 | pending or failed order | `validation` |
 | order with nothing to ship (`null`) | `validation` |
@@ -1443,10 +1445,35 @@ A bought InPost label leaves the stored status `to_pack`; its derived
 capability-authenticated webhook notifications refresh the authoritative carrier
 state. A dispatch-confirming state (`dispatched`, `in_transit`,
 `out_for_delivery` or `delivered`) with a tracking number automatically reuses
-the fulfilment transaction. The first successful transition changes the order
-to `shipped` and queues its e-mail; repeated observations are idempotent, while
-a different tracking number remains a `fulfilment_conflict`. Manual dispatch
-with the label's stored tracking number remains available.
+the fulfilment transaction under the rules below. Repeated observations are
+idempotent, while a different tracking number remains a `fulfilment_conflict`.
+Manual dispatch with the label's stored tracking number remains available.
+
+#### Automatic dispatch
+
+A carrier observation moves a `to_pack` order to `shipped` and queues its
+e-mail by the payment status and by what the carrier reported so far:
+
+| Order | Parcel seen moving | First seen `delivered` |
+|---|---|---|
+| `paid`, `partially_refunded` | shipped, one e-mail | shipped, no e-mail |
+| `refunded` | unchanged, no e-mail | unchanged, no e-mail |
+
+- The first `poll` or `manual_refresh` observation of the same carrier shipment
+  that was stored with the status `dispatched`, `in_transit`,
+  `out_for_delivery` or `delivered` decides. The parcel is *first seen
+  `delivered`* when that observation is `delivered`, because telling the buyer
+  that it was shipped would come too late, and *seen moving* otherwise. The
+  order of storage counts, not the carrier's time, so a moving observation
+  stored later changes nothing. A webhook notification does not count, and a
+  replacement label starts its own history. Without any such observation no
+  e-mail is sent.
+- A partial refund is an amount without order lines. It changes no packing, so
+  the goods still ship and the e-mail is due.
+- A fully refunded order waits for staff, who can still use **Mark as
+  shipped**. The refund is checked again under the order lock.
+- Test-mode orders and simulated Furgonetka shipments send no e-mail in any
+  case.
 
 The tracking link is derived from the carrier and the number by
 `shipmentTrackingUrl` in `core/domain/fulfilment.ts`: InPost parcels link to
@@ -1459,7 +1486,8 @@ is URL-encoded. `other` and `furgonetka` have no generated link in this map.
 
 Buying a label alone sends no buyer e-mail. The message below is
 queued by the same exact-once fulfilment transaction for **Mark as shipped** and
-for a carrier-driven transition. A retry after a successful transition does not
+for a carrier-driven transition of a parcel that was
+[seen moving](#automatic-dispatch). A retry after a successful transition does not
 queue a second fulfilment event or e-mail.
 
 The buyer receives the `order-shipped` e-mail at the member e-mail address:
@@ -1709,8 +1737,10 @@ Each matched notification schedules an authoritative `GET /v1/shipments/{id}`
 refresh. Active bought shipments, including those bought before setup, are
 polled every 15 minutes until delivered, returned or canceled. Transient
 failures are retried after five minutes. The first refresh after rollout can
-mark an older `to_pack` order as shipped and queue its one shipment e-mail
-if ShipX already reports dispatch or delivery. Test-mode orders use the sandbox
+mark an older `to_pack` order as shipped if ShipX already reports dispatch or
+delivery. It queues the one shipment e-mail only for a parcel
+[seen moving](#automatic-dispatch) before it was seen `delivered`, and leaves a
+refunded order unchanged. Test-mode orders use the sandbox
 and never queue a shipment e-mail. Orders already marked shipped do not
 generate another e-mail.
 
@@ -2310,10 +2340,24 @@ The webhook records sanitized status metadata for a matched package and
 schedules a refresh. Notifications alone never authorize dispatch. Without a usable package
 ID, it schedules a bounded batch of recent active packages for that workspace,
 slot and company. The scheduled job reads current status from authenticated
-Furgonetka REST and ignores stale observations. **Refresh tracking** in
+Furgonetka REST and ignores stale observations: one older than the current
+status is kept in the tracking history, but it changes no status, dispatches no
+order and cannot add an e-mail for a parcel first seen `delivered`. A moving
+observation stored before any `delivered` one still counts as
+[seen moving](#automatic-dispatch). **Refresh tracking** in
 Studio reads the same endpoint on demand. When REST confirms physical
 dispatch, Together marks an eligible `to_pack` order as shipped and queues
-the shipment email once. Staff can still use **Mark shipped** manually.
+the shipment email at most once, under the
+[automatic dispatch](#automatic-dispatch) rules. While the order is still
+`to_pack`, staff can use **Mark shipped** manually. It records the current
+carrier status, and the staff action then ships the order and sends the email,
+whether that status is waiting, moving or `delivered` and also for a parcel
+first seen `delivered`. Once a poll or **Refresh tracking** has shipped the
+order without an email, even just before the staff request, staff can no longer
+send it. When the same dispatch is already complete, **Mark shipped** reports
+success and leaves the order unchanged. While a carrier operation on that order
+is still running, it answers `conflict`, and staff can repeat it, still without
+an email. `order ship` answers `fulfilment_conflict`.
 Tracking never cancels or refunds an order. The endpoint rejects requests over 16 KiB and rate-limits ingress.
 Before live rollout, verify that hosting and proxy access logs redact the
 capability segment as Together's application telemetry does.
@@ -2346,15 +2390,13 @@ bindings per slot (`sandbox` and `production`).
   linked company are refused with `409 conflict` (`config_inherited`).
   Reconnecting the same company remains permitted to recover from
   `reconnect_required`.
-- At the `READ COMMITTED` isolation level, generating or replacing the
-  organization's tracking webhook URL is refused with `409 conflict` when
-  another new URL is saved after the request read the current one and before it
-  saves its own. The rotation sets no isolation level itself: with
-  `REPEATABLE READ` as the session default, a request that starts to save before
-  the other save is committed fails with a serialization error instead. In both
-  cases nothing is saved for the losing request; read the URL again to get the
-  saved one. A request that reads the current URL after another one was saved
-  replaces that URL.
+- Generating or replacing the organization's tracking webhook URL is refused
+  with `409 conflict` when another new URL is saved after the request read the
+  current one and before it saves its own. The rotation sets `READ COMMITTED`
+  itself, so this also holds when the session default is `REPEATABLE READ`.
+  Nothing is saved for the losing request; read the URL again to get the saved
+  one. A request that reads the current URL after another one was saved replaces
+  that URL.
 - Suspended organizations fail closed everywhere: checkout, fulfilment,
   webhooks, and workspace settings return unconfigured/unavailable without
   falling back to dormant workspace credentials or slots.
@@ -2812,7 +2854,11 @@ document keeps its base value, `'self' https:` on `/checkout/*` documents and in
 the static hosting headers, and `'self' https://*.sentry.io` on `/offer/*`
 server responses. On a server-rendered `/offer/*` form document the map may
 therefore fail to reach InPost's API; the buyer then enters the locker code in
-the typed input, which the delivery step always offers. `img-src` already allows
+the typed input, which the delivery step always offers. On Kubernetes the same
+possibility covers the form documents that the Checkout host serves for
+`checkout=together` and `status=cancelled`: Node answers them, so they carry the
+server's `connect-src` and not the static hosting value. Whether that value
+stops the map has not been verified. `img-src` already allows
 `https:`. Success documents keep the
 analytics policy described in [Security](security.md) and never allow the map
 origin. No other document allows it; `vercel.json` (and the generated Kubernetes

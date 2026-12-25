@@ -197,6 +197,7 @@ import type {
   TenantAuditEventListQuery,
   TenantAuditEventPage,
   ImportAuditEvent,
+  ImportContentKind,
   ImportAuditResourceType,
   FiscalArtifact,
   KsefEnvironment,
@@ -364,6 +365,21 @@ export interface ProductMetadataRepository {
   ): Promise<Result<Product, AppError> | null>;
 }
 
+export interface ProductPublicationState {
+  product: Product;
+  activePrices: ProductPrice[];
+  readyDownloads: ProductDownloadAsset[];
+  spaces: Space[];
+}
+
+export interface ProductPublicationRepository {
+  publish(
+    tenantId: string,
+    id: string,
+    decide: (current: ProductPublicationState) => Result<'publish' | 'keep', AppError>,
+  ): Promise<Result<{ product: Product; changed: boolean }, AppError> | null>;
+}
+
 export interface CourseRepository {
   list(tenantId: string): Promise<Course[]>;
   findById(tenantId: string, id: string): Promise<Course | null>;
@@ -520,6 +536,7 @@ export interface CourseWriteRepositories {
   courses: CourseWriteCourses;
   modules: CourseWriteModules;
   lessons: CourseWriteLessons;
+  products: Pick<ProductRepository, 'bumpContentVersion'>;
 }
 
 interface CourseWriteLocks {
@@ -534,6 +551,11 @@ export interface CourseWriteTransaction {
     targets: { courseId?: string; moduleId?: string; lessonId?: string },
     operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
   ): Promise<Result<T, AppError>>;
+  runUnlessBusy<T>(
+    tenantId: string,
+    targets: { courseId?: string; moduleId?: string; lessonId?: string },
+    operation: (locked: CourseWriteLocks, repositories: CourseWriteRepositories) => Promise<Result<T, AppError>>,
+  ): Promise<Result<T, AppError> | 'busy'>;
 }
 
 export interface CourseModuleRepository {
@@ -1306,16 +1328,36 @@ export type ImportContentMutation = { version?: EntityVersionRecord } & (
   | { kind: 'product'; action: 'created' | 'updated' | 'unchanged'; resource: Product; event: ImportAuditEvent }
 );
 
-export interface ImportReachabilityState {
+export interface CourseContentWriteReachability {
   publishedProducts: Product[];
   modules: CourseModule[];
+}
+
+export interface ImportContentPlan {
+  kind: ImportContentKind;
+  action: ImportContentMutation['action'];
+  importKey: string;
+  resourceId: string;
+  accessCourseIds: string[];
+}
+
+export type ImportLockedTarget = { createdAt: string } & (
+  | { kind: 'course'; archivedAt: string | null }
+  | { kind: 'module' }
+  | { kind: 'lesson' }
+  | { kind: 'product'; product: Product }
+);
+
+export interface ImportLockedState extends CourseContentWriteReachability {
+  latestEvent: ImportAuditEvent | null;
+  target: ImportLockedTarget | null;
 }
 
 export interface ImportContentRepository {
   commit(
     tenantId: string,
-    mutation: ImportContentMutation,
-    refusalFor: (state: ImportReachabilityState) => AppError | null,
+    plan: ImportContentPlan,
+    decideOnLockedRows: (state: ImportLockedState) => Result<ImportContentMutation, AppError>,
   ): Promise<'saved' | 'conflict' | 'slug_taken' | { refused: AppError }>;
 }
 
@@ -4341,6 +4383,14 @@ export interface ChangeProposalOwnerNotifier {
 
 export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
+export interface ChangeProposalGroupProducts {
+  salesLinks: boolean;
+  changedProductIds: readonly string[];
+  exclusiveProductIds: readonly string[];
+  linkedProductIds: readonly string[];
+  priceIds: readonly string[];
+}
+
 export interface ChangeProposalTargetLocks {
   /**
    * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
@@ -4358,6 +4408,7 @@ export interface ChangeProposalTargetLocks {
    * can refuse a decision that rests on a row it did not lock.
    */
   lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
+  lockGroupProducts(tenantId: string, products: ChangeProposalGroupProducts): Promise<void>;
 }
 
 export interface SalesLinkRepository {
@@ -4516,7 +4567,7 @@ export interface CouponProposalRepository {
 }
 
 export interface ChangeProposalRepositories {
-  products: ProductRepository & ProductMetadataRepository & ProductBatchReader;
+  products: ProductRepository & ProductMetadataRepository & ProductPublicationRepository & ProductBatchReader;
   prices: ProductPriceRepository;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;

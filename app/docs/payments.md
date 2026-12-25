@@ -208,6 +208,9 @@ not depend on which matching entry takes precedence: the catch-all excludes
 entry below lists `status=success` under `missing`. All other header entries
 retain the baseline policy, except the checkout form entries below.
 
+On Kubernetes, Node answers these documents and its policy stands: the generated
+edge rules add a content security policy only to an answer that has none.
+
 Checkout form documents — `/checkout/<productRef>` and the hosted cart page
 `/checkout/cart/pay` without `status=success`, `/offer/<slug>?checkout=together`
 and `/offer/<slug>?status=cancelled` — add
@@ -219,7 +222,11 @@ of that change: each document keeps its base value, `'self' https:` on
 `'self' https://*.sentry.io` on `/offer/*` server responses. On a
 server-rendered `/offer/*` form document the map may therefore fail to reach
 InPost's API; the buyer then enters the locker code in the typed input, which
-the delivery step always offers. Success, sign-in, member and Studio documents never
+the delivery step always offers. On Kubernetes the same possibility covers the
+form documents that the Checkout host serves for `checkout=together` and
+`status=cancelled`: Node answers them, so they carry the server's `connect-src`
+and not the static hosting value. Whether that value stops the map has not been
+verified. Success, sign-in, member and Studio documents never
 list that origin, and leaving a form document after the map script was injected
 uses a full document navigation. See
 [Shop](shop.md#content-security-policy-for-the-parcel-locker-map).
@@ -303,8 +310,8 @@ The crawler user agents listed by the edge (facebookexternalhit, Twitterbot,
 LinkedInBot, Slackbot, Discordbot, WhatsApp, TelegramBot, Googlebot, redditbot and
 Applebot) receive metadata without a script or form. Checkout POSTs from those
 agents are refused as well. This also applies to `?checkout=together` and
-`status=success|cancelled` URLs: the edge forwards crawlers before the browser
-fallback rewrites.
+`status=success|cancelled` URLs: the hosted edge forwards crawlers before the
+browser fallback rewrites, and the Kubernetes edge forwards every request.
 
 The direct handoff requires configured live payments before it creates any
 checkout record or calls Stripe. Before its first provider operation it records a snapshot marked
@@ -876,12 +883,18 @@ create a custom-mode Checkout Session and the page load Stripe.js. Each page
 holds one purchase attempt. A request for the inline form names the attempt; a
 request for the hosted page names it only after the page has received an inline
 session for it (for example when the inline form then failed to start). Every
-single-product and sales-link request names the mode the page shows. A cart
-request names it only when it is inline or names an attempt, so a cart page that
-never went inline, for a buyer or a staff session, sends the hosted request a
-server running the release before this one accepts, although that server's cart
-request schema refuses unknown fields. The server touches no attempt storage
-for a request that names no attempt. The attempt id is chosen by the page: a caller in the same workspace who
+checkout request of the web app, for a single product, a sales link or a cart,
+names the mode the page shows (`expectedMode`). A server of a release before
+this one, whose request schemas do not have that field, refuses a cart request
+that names it, because its cart request schema refuses unknown fields. It
+refuses before it opens any payment session, and the buyer sees "Please check
+the details you entered and try again." in the page's language. Such a server
+accepts the single-product and sales-link request, as this release does, but
+ignores the field. While old and new servers overlap during a rollout, or after
+a rollback while a browser still holds the new page, cart buyers can be refused
+until a new server answers or the page is reloaded with the old version; nothing
+is charged. The server touches no attempt storage for a request that names no
+attempt. The attempt id is chosen by the page: a caller in the same workspace who
 knows it can replace or retire that attempt, which exposes no secret, no session
 URL and nothing in another workspace.
 
@@ -1030,8 +1043,8 @@ An installation that never enables the flag sees these changes:
   and saving a publishable key is refused;
 - checkout requests accept the optional fields `inline`, `expectedMode`,
   `inlinePublishableKey` and `inlineAttemptId`; a buyer or staff page that never
-  went inline sends none of them, and a request whose expected mode no longer
-  matches the workspace's mode is refused;
+  went inline sends only `expectedMode`, and a request whose expected mode no
+  longer matches the workspace's mode is refused;
 - the return page reads the confirmed mode and purchase kind from the status
   response and confirms free orders by their `free_` reference;
 - the status route clears the test-mode cookie once a test session is paid;

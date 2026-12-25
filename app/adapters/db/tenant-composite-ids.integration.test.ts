@@ -27,10 +27,7 @@ import {
   createCourseLessonRepository,
   createCourseModuleRepository,
   createCourseRepository,
-  createProductDownloadAssetRepository,
-  createProductPriceRepository,
   createProductRepository,
-  createSpaceRepository,
 } from './repositories.js';
 import {
   courseLessons,
@@ -605,12 +602,7 @@ describe('content import against a concurrent publication', () => {
   });
 
   const publish = async (tenant: Tenant, executor: Db = db): Promise<void> => {
-    const published = await publishProduct(ownerOf(tenant), { id: 'product' }, {
-      products: createProductRepository(executor),
-      prices: createProductPriceRepository(executor),
-      downloadAssets: createProductDownloadAssetRepository(executor),
-      spaces: createSpaceRepository(executor),
-    });
+    const published = await publishProduct(ownerOf(tenant), { id: 'product' }, { products: createProductRepository(executor) });
     if (!published.ok) throw new Error(published.error.message);
   };
 

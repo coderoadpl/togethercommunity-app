@@ -12,6 +12,8 @@ import {
   TableHead,
   TableRow,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
@@ -80,6 +82,7 @@ const ActiveProducts = ({ productIds, products }: { productIds: readonly string[
 };
 
 export const MembersPanel = () => {
+  const phone = useMediaQuery(useTheme().breakpoints.down('sm'), { noSsr: true });
   const t = useTranslations();
   const { language } = useLanguage();
   const navigate = useNavigate();
@@ -241,15 +244,15 @@ export const MembersPanel = () => {
         )}
         noMatches={members.isSuccess && members.data.members.length > 0 && visibleMembers.length === 0 ? <Typography variant="body1">{t.members.noMatches}</Typography> : undefined}
       >
-        <MembersTableFrame>
+        <MembersTableFrame className="MembersTable-stacked">
         <ResponsiveTable>
             <TableContainer>
               <Table size="small" aria-label={t.members.heading}>
               <TableHead>
                 <TableRow>
-                  <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectPage } }} checked={paged.pageItems.some((member) => member.deletedAt === null) && paged.pageItems.filter((member) => member.deletedAt === null).every((member) => selected.includes(member.id))} onChange={(_event, checked) => setSelected((ids) => checked ? [...new Set([...ids, ...paged.pageItems.filter((member) => member.deletedAt === null).map((member) => member.id)])] : ids.filter((id) => !paged.pageItems.some((member) => member.id === id)))} /></TableCell>
+                  <TableCell padding="checkbox" className="MembersTable-select"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectPage } }} checked={paged.pageItems.some((member) => member.deletedAt === null) && paged.pageItems.filter((member) => member.deletedAt === null).every((member) => selected.includes(member.id))} onChange={(_event, checked) => setSelected((ids) => checked ? [...new Set([...ids, ...paged.pageItems.filter((member) => member.deletedAt === null).map((member) => member.id)])] : ids.filter((id) => !paged.pageItems.some((member) => member.id === id)))} /></TableCell>
                   <TableCell>{t.members.colName}</TableCell>
-                  <TableCell className="MembersTable-status">{t.members.colStatus}</TableCell>
+                  {phone ? null : <TableCell className="MembersTable-status">{t.members.colStatus}</TableCell>}
                   <TableCell className="MembersTable-wide">{t.members.colProducts}</TableCell>
                   <TableCell className="MembersTable-wide">{t.members.colCreated}</TableCell>
                   <TableCell align="right" className="MembersTable-actions"><VisuallyHidden>{t.members.colActions}</VisuallyHidden></TableCell>
@@ -258,7 +261,7 @@ export const MembersPanel = () => {
               <TableBody>
                 {paged.pageItems.map((member) => (
                   <TableRow key={member.id} data-testid="member-row">
-                    <TableCell padding="checkbox"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectMember({ email: member.email }) } }} checked={selected.includes(member.id)} disabled={member.deletedAt !== null} onChange={(_event, checked) => setSelected((ids) => checked ? [...ids, member.id] : ids.filter((id) => id !== member.id))} /></TableCell>
+                    <TableCell padding="checkbox" className="MembersTable-select"><Checkbox slotProps={{ input: { 'aria-label': t.members.selectMember({ email: member.email }) } }} checked={selected.includes(member.id)} disabled={member.deletedAt !== null} onChange={(_event, checked) => setSelected((ids) => checked ? [...ids, member.id] : ids.filter((id) => id !== member.id))} /></TableCell>
                     <TableCell>
                       <MemberIdentity>
                         <MemberAvatar member={member} />
@@ -268,14 +271,17 @@ export const MembersPanel = () => {
                           </ListRowTitle>
                           {member.displayName !== null ? <ListRowSecondary component="span">{member.email}</ListRowSecondary> : null}
                           <span className="MembersTable-narrow">
+                            {phone ? <MemberStatusPill member={member} /> : null}
                             <ActiveProducts productIds={member.activeProductIds} products={productsById} />
                           </span>
                         </span>
                       </MemberIdentity>
                     </TableCell>
-                    <TableCell>
-                      <MemberStatusPill member={member} />
-                    </TableCell>
+                    {phone ? null : (
+                      <TableCell>
+                        <MemberStatusPill member={member} />
+                      </TableCell>
+                    )}
                     <TableCell className="MembersTable-wide"><ActiveProducts productIds={member.activeProductIds} products={productsById} /></TableCell>
                     <TableCell className="MembersTable-wide">
                       <EntryDate component="time" dateTime={member.createdAt}>

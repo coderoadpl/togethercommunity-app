@@ -8,15 +8,23 @@ import {
   productSchema,
   storedProductCompliance,
 } from '#core/domain/index.js';
-import type { ImportContentMutation, ImportContentRepository, ImportReachabilityState } from '#core/server/index.js';
+import type {
+  CourseContentWriteReachability,
+  ImportContentMutation,
+  ImportContentPlan,
+  ImportContentRepository,
+  ImportLockedState,
+  ImportLockedTarget,
+} from '#core/server/index.js';
 
 import { changeProposalTransactionLock } from './change-proposal-bounds.js';
 import type { Db } from './client.js';
 import { createLessonEditionRepository } from './lesson-editions.js';
 import { insertEntityVersion } from './entity-versions.js';
 import { insertImportAuditEvent } from './import-audit.js';
+import { createImportAuditEventRepository } from './import-audit-events.js';
 import { uniqueViolation, uniqueViolationIn } from './pg-errors.js';
-import { createCourseModuleRepository, createProductRepository } from './repositories.js';
+import { createCourseModuleRepository, createProductRepository, lockProduct } from './repositories.js';
 import {
   entityVersions,
   courseLessons,
@@ -135,27 +143,31 @@ const updateResource = async (
   return rows.length === 1;
 };
 
-const lockTarget = async (tx: Db, tenantId: string, mutation: ImportContentMutation): Promise<void> => {
-  const { id } = mutation.resource;
-  if (mutation.kind === 'course') await lockCourseRows(tx, tenantId, [id]);
-  if (mutation.kind === 'module') {
-    await tx.select({ id: courseModules.id }).from(courseModules)
-      .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, id))).for('update');
-  }
-  if (mutation.kind === 'lesson') {
-    await tx.select({ id: courseLessons.id }).from(courseLessons)
-      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, id))).for('update');
-  }
-};
-
-const lockReachability = async (
+const lockTarget = async (
   tx: Db,
   tenantId: string,
-  mutation: ImportContentMutation,
-): Promise<ImportReachabilityState> => {
-  // A group approval locks product rows in item order, which the ordered lock below would deadlock with, so the two never overlap.
-  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${changeProposalTransactionLock(tenantId)}, 0))`);
-  await lockTarget(tx, tenantId, mutation);
+  { kind, resourceId }: ImportContentPlan,
+): Promise<ImportLockedTarget | null> => {
+  if (kind === 'course') {
+    const [course] = await lockCourseRows(tx, tenantId, [resourceId]);
+    return course === undefined ? null : { kind, createdAt: course.createdAt, archivedAt: course.archivedAt === null ? null : new Date(course.archivedAt).toISOString() };
+  }
+  if (kind === 'module') {
+    const [module] = await tx.select({ createdAt: courseModules.createdAt }).from(courseModules)
+      .where(and(eq(courseModules.tenantId, tenantId), eq(courseModules.id, resourceId))).for('update');
+    return module === undefined ? null : { kind, ...module };
+  }
+  if (kind === 'lesson') {
+    const [lesson] = await tx.select({ createdAt: courseLessons.createdAt }).from(courseLessons)
+      .where(and(eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, resourceId))).for('update');
+    return lesson === undefined ? null : { kind, ...lesson };
+  }
+  const product = await lockProduct(tx, tenantId, resourceId);
+  return product === null ? null : { kind, createdAt: product.createdAt, product };
+};
+
+const lockReachability = async (tx: Db, tenantId: string, plan: ImportContentPlan): Promise<CourseContentWriteReachability> => {
+  if (plan.kind === 'product' || plan.action === 'unchanged') return { publishedProducts: [], modules: [] };
   await tx.select({ id: products.id }).from(products)
     .where(eq(products.tenantId, tenantId)).orderBy(asc(products.id)).for('share');
   const publishedProducts = await createProductRepository(tx).listPublishedByTenant(tenantId);
@@ -163,33 +175,40 @@ const lockReachability = async (
   return { publishedProducts, modules };
 };
 
+const lockState = async (tx: Db, tenantId: string, plan: ImportContentPlan): Promise<ImportLockedState | null> => {
+  // A group approval can lock a course after product rows, the opposite of the order below, so the two never overlap.
+  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(${changeProposalTransactionLock(tenantId)}, 0))`);
+  if (!await lockActiveCourses(tx, tenantId, plan.accessCourseIds)) return null;
+  const target = await lockTarget(tx, tenantId, plan);
+  const reachability = await lockReachability(tx, tenantId, plan);
+  const latestEvent = await createImportAuditEventRepository(tx).findLatestByImportKey(tenantId, plan.kind, plan.importKey);
+  return { ...reachability, target, latestEvent };
+};
+
 const intraTenantConflictConstraints = [
   'courses_tenant_legacy_uidx',
   'course_modules_tenant_legacy_uidx',
   'course_lessons_tenant_legacy_uidx',
   'products_tenant_legacy_uidx',
+  'courses_tenant_id_id_pk',
+  'course_modules_tenant_id_id_pk',
+  'course_lessons_tenant_id_id_pk',
+  'products_tenant_id_id_pk',
 ];
 
 class EditionConflictError extends Error {}
 
 export const createImportContentRepository = (db: Db): ImportContentRepository => ({
-  commit: async (tenantId, mutation, refusalFor) => {
+  commit: async (tenantId, plan, decide) => {
     try {
       return await db.transaction(async (tx) => {
-        if (mutation.kind === 'product' && !await lockActiveCourses(
-          tx, tenantId, productSchema.parse(mutation.resource).accessItems.map((item) => item.courseId),
-        )) return 'conflict';
-        if (mutation.kind !== 'product' && mutation.action !== 'unchanged') {
-          const refused = refusalFor(await lockReachability(tx, tenantId, mutation));
-          if (refused !== null) return { refused };
-        }
+        const state = await lockState(tx, tenantId, plan);
+        if (state === null) return 'conflict';
+        const decided = decide(state);
+        if (!decided.ok) return { refused: decided.error };
+        const mutation = decided.value;
         if (mutation.action === 'created') await createResource(tx, tenantId, mutation);
         if (mutation.action === 'updated' && !await updateResource(tx, tenantId, mutation)) return 'conflict';
-        if (mutation.kind === 'lesson' && mutation.edition !== undefined) {
-          await tx.select({ id: courseLessons.id }).from(courseLessons).where(and(
-            eq(courseLessons.tenantId, tenantId), eq(courseLessons.id, mutation.resource.id),
-          )).for('update');
-        }
         if (mutation.version !== undefined) await insertEntityVersion(tx, tenantId, mutation.version);
         if (mutation.kind === 'lesson' && mutation.edition !== undefined && mutation.version !== undefined) {
           const repository = createLessonEditionRepository(tx);
@@ -208,7 +227,7 @@ export const createImportContentRepository = (db: Db): ImportContentRepository =
       }, { isolationLevel: 'read committed' });
     } catch (cause) {
       if (cause instanceof EditionConflictError) return 'conflict';
-      if (mutation.kind === 'product' && uniqueViolation(cause, 'products_tenant_slug_uidx')) {
+      if (plan.kind === 'product' && uniqueViolation(cause, 'products_tenant_slug_uidx')) {
         return 'slug_taken';
       }
       if (uniqueViolationIn(cause, intraTenantConflictConstraints)) return 'conflict';

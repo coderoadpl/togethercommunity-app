@@ -20,6 +20,7 @@ import { applyOAuth2ResponseHeaders, checkOAuth2Boundary, isOAuth2Path } from '.
 import { impersonationGuard } from './impersonation-guard.js';
 import { registerInternalRoutes } from './internal-app.js';
 import { INTERNAL_ROUTE_PATTERN, unproxiedInternalRoutes } from './internal-route-source.js';
+import { lockErrorAnswer } from './lock-error-answer.js';
 import { secretFingerprintsGuard } from './secret-fingerprints.js';
 import {
   assertPublicRouteManifest,
@@ -31,7 +32,7 @@ import { registerPublicRoutes } from './public-app.js';
 import { storableRequestPath, withStorableQuery } from './public-request-text.js';
 import { signInTimingMiddleware } from './sign-in-timing.js';
 import { publicRateLimitMiddleware } from './public-rate-limit.js';
-import { respond } from './respond.js';
+import { respond, retryAfterHeaders } from './respond.js';
 import { requestOriginGuard } from './request-origin.js';
 import { assertRequestOriginCoverage } from './request-origin-policy.js';
 import { assertRouteHostClassCoverage } from './route-host-class.js';
@@ -223,7 +224,8 @@ export const buildApp = (deps: AppDeps) => {
     const carrier = sensitiveCarrier(c.req.path);
     recordException(isOAuth2Path(c.req.path) ? new Error('OAuth request failed')
       : carrier === null ? error : new Error(`${carrier} request failed`));
-    return respond(err(internal()));
+    const answer = lockErrorAnswer(error, c.req) ?? internal();
+    return respond(err(answer), { headers: retryAfterHeaders(answer) });
   });
 
   const publicRouteStart = app.routes.length;

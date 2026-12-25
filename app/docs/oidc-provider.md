@@ -81,7 +81,9 @@ Related documents are the reviews of
 [`0207`](checkout-inline-attempts-migration-review.md) and
 [`0209`](surface-main-first-verified-migration-review.md), and the
 [release preparation](release-preparation-0212-0216.md) for `0212`, `0213`, `0214`
-and `0216`, which explains the effect of several migrations in one run.
+and `0216`, which explains the effect of several migrations in one run. The
+[promotion preparation](promotion-preparation-staging-next.md) names the release
+in which `0210` can run alone.
 
 1. Record the dated decision for the target environment. It must cover the
    exact host pairs and permanent host reservations, proof method, who will
@@ -191,7 +193,9 @@ rotation.
 ## Staging sanitation and copied sign-in state
 
 The routine `POST /api/internal/sanitize-staging-secrets` call, which the
-staging smoke makes before every run, removes unreadable tenant secrets only.
+staging smoke attempts before its checks when the operator secret is configured
+(see [Operator routes and the smoke](staging.md#operator-routes-and-the-smoke)),
+removes unreadable tenant secrets only.
 It keeps the environment's own OAuth state: pending authorization requests,
 codes, access tokens and host challenges. A smoke run therefore never breaks a
 sign-in or an activation in progress on staging.

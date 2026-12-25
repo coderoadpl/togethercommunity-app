@@ -11,14 +11,15 @@ const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:toge
 const paidAt = '2026-12-21T10:00:00.000Z';
 const workspaces = ['forward', 'backward'] as const;
 const orderedWorkspaces = ['dated-position', 'dated-reverse', 'dated-stored-out-of-time', 'tied-position', 'tied-reverse', 'mixed-position', 'mixed-shuffled', 'tied-mixed-position', 'tied-mixed-shuffled', 'pending-later'] as const;
-const allWorkspaces = [...workspaces, ...orderedWorkspaces];
+const notCountingWorkspaces = [['buyer-outside-eu', 'US'], ['buyer-domestic', 'PL']] as const;
+const allWorkspaces = [...workspaces, ...orderedWorkspaces, ...notCountingWorkspaces.map(([id]) => id)];
 const settings = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true, vatUeRegistered: true };
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
-const sale = (tenantId: string, id: string, currency: 'EUR' | 'PLN', grossCents: number, at = paidAt): Order => orderSchema.parse({
+const sale = (tenantId: string, id: string, currency: 'EUR' | 'PLN', grossCents: number, at = paidAt, country = 'DE'): Order => orderSchema.parse({
   id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: grossCents, currency,
-  provider: 'simulated', providerObjectIds: { paymentIntent: `pi_${id}` }, couponId: null, discountCents: 0, createdAt: at, paidAt: at, mode: 'live',
-  billing: { nip: null, companyName: '', address: 'Beispielstrasse 1', postalCode: '10115', city: 'Berlin', country: 'DE' },
+  provider: 'simulated', providerObjectIds: { paymentIntent: `${country}_${id}` }, couponId: null, discountCents: 0, createdAt: at, paidAt: at, mode: 'live',
+  billing: { nip: null, companyName: '', address: 'Beispielstrasse 1', postalCode: '10115', city: 'Berlin', country },
   lines: [{ productId: `${tenantId}-product`, name: 'Course', productType: 'course', grossCents, netCents: 0, vatRate: 23, vatCents: 0, vatExemptionBasis: null, issuedCount: null }],
 });
 
@@ -38,6 +39,12 @@ const mixedSales = (tenantId: string) => [small(tenantId, 'a', december(1)), big
 const tiedMixedSales = (tenantId: string) => [small(tenantId, 'a', december(5)), big(tenantId, 'b', december(5)), big(tenantId, 'c', december(5))];
 const pendingLaterSales = (tenantId: string) => [big(tenantId, 'a', december(1)), big(tenantId, 'b', december(2))];
 
+const notCountingSales = (tenantId: string, country: string) => ({
+  notCounting: sale(tenantId, `${tenantId}-a`, 'EUR', 1_000_000, december(1), country),
+  counting: small(tenantId, 'b', december(2)),
+  countingWithoutRate: big(tenantId, 'c', december(3)),
+});
+
 const salesFor = (tenantId: (typeof orderedWorkspaces)[number]): Order[] => {
   if (tenantId.startsWith('dated')) return datedSales(tenantId);
   if (tenantId.startsWith('tied-mixed')) return tiedMixedSales(tenantId);
@@ -56,10 +63,10 @@ const ledger = () => {
         : err(exchangeRateUnavailable('NBP is unavailable')),
     },
     vies: { checkVatNumber: async () => { throw new Error('No VIES consultation expected'); } },
-    paymentCountry: { cardCountry: async () => 'DE' },
+    paymentCountry: { cardCountry: async (_tenantId, _mode, paymentIntentId) => paymentIntentId.slice(0, 2) },
     clock: { nowIso: () => paidAt },
   };
-  const run = (tenantId: string, order: Order) => decideStoredOrderVat({ tenantId, order, settings, workspaceVat: { kind: 'rate', percent: 23 }, sellerVatExempt: false, requesterNip: null }, deps);
+  const run = (tenantId: string, order: Order, election = settings) => decideStoredOrderVat({ tenantId, order, settings: election, workspaceVat: { kind: 'rate', percent: 23 }, sellerVatExempt: false, requesterNip: null }, deps);
   return { deps, run, restoreRate: () => { rateUp = true; } };
 };
 
@@ -69,7 +76,7 @@ beforeAll(async () => {
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
   await database.db.insert(members).values(allWorkspaces.map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: paidAt })));
   await database.db.insert(products).values(allWorkspaces.map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: paidAt })));
-  await database.db.insert(orders).values([...workspaces.flatMap((tenantId) => Object.values(salesOf(tenantId))), ...orderedWorkspaces.flatMap(salesFor)]);
+  await database.db.insert(orders).values([...workspaces.flatMap((tenantId) => Object.values(salesOf(tenantId))), ...orderedWorkspaces.flatMap(salesFor), ...notCountingWorkspaces.flatMap(([tenantId, country]) => Object.values(notCountingSales(tenantId, country)))]);
 });
 
 afterAll(async () => { await database?.close(); });
@@ -167,5 +174,25 @@ describe('OSS threshold ledger through the decision code and the local database'
     h.restoreRate();
     expect(await h.run('pending-later', a)).toMatchObject({ ok: true, value: { status: 'decided', thresholdExceeded: false } });
     expect(await h.run('pending-later', b)).toMatchObject({ ok: true, value: { status: 'decided', thresholdExceeded: true } });
+  });
+
+  it.each(notCountingWorkspaces)('neither holds a counting sale nor starts the binding period with a pending sale that does not count, %s', async (tenantId, country) => {
+    const { notCounting, counting, countingWithoutRate } = notCountingSales(tenantId, country);
+    const chosen = { ...settings, destinationTaxationChosen: true };
+    const h = ledger();
+
+    expect(await h.run(tenantId, notCounting, chosen)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(await h.deps.decisions.findByOrder(tenantId, notCounting.id)).toMatchObject({ status: 'pending' });
+    expect.soft(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBeNull();
+    expect.soft(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2026, null)).toMatchObject({ pendingOrders: 0 });
+    expect.soft(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ pendingOrders: 0 });
+    expect.soft(await h.run(tenantId, counting)).toMatchObject({ ok: true, value: { status: 'decided', lines: [{ row: 'E1' }] } });
+
+    expect(await h.run(tenantId, countingWithoutRate, chosen)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
+    expect(await h.deps.decisions.firstDestinationChoiceSaleDate(tenantId)).toBe('2026-12-03');
+    expect(await h.deps.decisions.thresholdTotals(tenantId, 'live', 2026, null)).toMatchObject({ pendingOrders: 1 });
+
+    h.restoreRate();
+    expect(await h.run(tenantId, notCounting)).toMatchObject({ ok: true, value: { status: 'decided', thresholdNetPlnCents: 0 } });
   });
 });

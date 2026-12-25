@@ -23,6 +23,12 @@ const WAITING_SESSIONS = `select pid from pg_stat_activity
 const SESSIONS_BLOCKED_BY = `select pid from pg_stat_activity
   where datname = current_database() and $1 = any(pg_blocking_pids(pid))`;
 
+export const openTestSession = async (databaseUrl: string): Promise<pg.Client> => {
+  const session = new pg.Client({ connectionString: databaseUrl });
+  await session.connect();
+  return session;
+};
+
 type BeforeEach = (hook: (context: { signal: AbortSignal }) => void) => void;
 
 export const createLockWaitWatch = (beforeEach: BeforeEach) => {
@@ -86,7 +92,7 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
           started.then((result) => { throw new Error(`Finished without waiting: ${JSON.stringify(result)}`); }),
         ]);
         return { waiting: started };
-      });
+      }, { isolationLevel: 'read committed' });
       return await waiting;
     } finally {
       await observer.end();

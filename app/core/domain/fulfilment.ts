@@ -44,17 +44,22 @@ export const orderShipmentSendsMail = (order: { mode: 'live' | 'test'; provider:
 
 const SHIPPABLE_ORDER_STATUSES: ReadonlySet<string> = new Set(['paid', 'refunded', 'partially_refunded']);
 
-export const orderShipmentAllowed = (order: {
+interface ShippableOrder {
   status: string;
   fulfilmentStatus?: FulfilmentStatus | null | undefined;
   shipping?: OrderShipping | null | undefined;
-}): Result<void, AppError> => {
+}
+
+export const orderShipmentAllowed = (order: ShippableOrder): Result<void, AppError> => {
   if (!SHIPPABLE_ORDER_STATUSES.has(order.status)) return err(validation('Only paid orders can be shipped'));
   if (order.fulfilmentStatus === 'shipped') return err(appError('fulfilment_conflict', 'Order has already been shipped'));
   if (order.fulfilmentStatus !== 'to_pack') return err(validation('Order has nothing to ship'));
   if (isDpdShipping(order.shipping)) return err(validation('DPD delivery is read-only'));
   return ok(undefined);
 };
+
+export const carrierShipmentAllowed = (order: ShippableOrder): Result<void, AppError> =>
+  order.status === 'refunded' ? err(validation('Only staff can ship a refunded order')) : orderShipmentAllowed(order);
 
 export const orderDeliveryDetails = (shipping: OrderShipping) => ({
   method: shipping.label,

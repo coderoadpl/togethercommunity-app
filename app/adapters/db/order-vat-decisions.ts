@@ -30,6 +30,8 @@ const yearScope = (tenantId: string, mode: 'live' | 'test', taxYear: number) => 
   eq(orderVatDecisions.taxYear, taxYear),
 );
 
+const pendingTowardThreshold = sql`(${orderVatDecisions.status} = 'pending' and ${orderVatDecisions.decision}->>'thresholdNetPlnCents' is distinct from '0')`;
+
 const yearTotals = async (
   db: Db,
   tenantId: string,
@@ -41,7 +43,7 @@ const yearTotals = async (
     .select({
       net: sql<string>`coalesce(sum(${orderVatDecisions.thresholdNetPlnCents}), 0)`,
       exceeded: sql<boolean>`coalesce(bool_or(${orderVatDecisions.thresholdExceeded}) filter (where ${orderVatDecisions.thresholdNetPlnCents} > 0), false)`,
-      pending: count(sql`case when ${orderVatDecisions.status} = 'pending' then 1 end`),
+      pending: count(sql`case when ${pendingTowardThreshold} then 1 end`),
       manual: count(sql`case when ${orderVatDecisions.status} = 'manual' then 1 end`),
     })
     .from(orderVatDecisions)
@@ -130,7 +132,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
         eq(orderVatDecisions.tenantId, tenantId),
         eq(orderVatDecisions.mode, 'live'),
         or(
-          eq(orderVatDecisions.status, 'pending'),
+          pendingTowardThreshold,
           and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
         ),
         sql`${orderVatDecisions.decision} @> '{"settings": {"destinationTaxationChosen": true}}'::jsonb`,

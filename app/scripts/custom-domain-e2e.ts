@@ -1188,8 +1188,14 @@ const failOlderVariantRequest = async (page: Page, input: { olderPath: string; c
   const isOlder = (url: URL) => url.pathname === input.olderPath;
   let fail: () => void = () => undefined;
   const newerShown = new Promise<void>((resolve) => { fail = resolve; });
+  let olderFailed = false;
   await page.route(isOlder, async (route) => {
+    if (olderFailed) {
+      await route.fallback();
+      return;
+    }
     await newerShown;
+    olderFailed = true;
     await route.abort('aborted');
   });
   const [older] = await Promise.all([page.waitForRequest((request) => isOlder(new URL(request.url()))), input.chooseOlder()]);
@@ -1197,13 +1203,13 @@ const failOlderVariantRequest = async (page: Page, input: { olderPath: string; c
   const failed = page.waitForEvent('requestfailed', (request) => request === older);
   fail();
   await failed;
-  await page.unroute(isOlder);
   await page.waitForLoadState('networkidle');
 };
 
 const STOREFRONT_ORIGIN = `https://${SURFACE_HOSTS.storefront}`;
 
 // The shop's pages belong to https on the default port, while this server listens over http on its own port.
+// Never call page.unroute() in such a context: Playwright then sends the page's requests in flight to the network and rejects the answer given here.
 const serveStorefrontOverHttps = async (context: BrowserContext, port: number): Promise<void> => {
   await context.route(`${STOREFRONT_ORIGIN}/**`, async (route) => {
     const { pathname, search } = new URL(route.request().url());
@@ -1355,7 +1361,6 @@ const runStorefrontCart = async (browser: Browser, port: number): Promise<void> 
   await quantityOf(large.title).fill('1');
   await quantityOf(large.title).press('Enter');
   await page.getByTestId('storefront-cart-total').filter({ hasText: /206/u }).waitFor({ state: 'visible', timeout: 20000 });
-  await page.unroute(isCartRefresh);
   assert(problems.length === 0 && elsewhere.length === 0, `the cart reported: ${[...problems, ...elsewhere].join('; ')}`);
 
   const opened = await goToCheckout();

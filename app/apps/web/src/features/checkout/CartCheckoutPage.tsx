@@ -66,6 +66,7 @@ import { ProductSafetyInfo } from './ProductSafetyInfo.js';
 import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
 import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { usePaymentRedirect } from './use-payment-redirect.js';
 const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type Translations = ReturnType<typeof useTranslations>;
@@ -350,12 +351,13 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
 
+  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; });
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
     onSuccess: (data) => {
       if (data.clientSecret !== undefined) inline.markSessionHeld();
       if (inlineSessionRequestKey.current === null) return;
-      if (data.url !== undefined) window.location.assign(data.url);
+      if (data.url !== undefined) paymentRedirect.leaveFor(data.url);
       else setInlineError(null);
     },
     onError: (error) => {
@@ -402,6 +404,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     lines: cartLines,
     ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
     ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+    expectedMode,
     ...inline.attemptFields(inlineAvailable, expectedMode),
     attribution: attributionFromSearchParams(search),
     ...(returnUrl === null ? {} : { returnUrl }),
@@ -415,6 +418,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   });
   const startCheckout = () => {
     const code = checkoutState.pickupPointCode;
+    paymentRedirect.forget();
     inlineSessionRequestKey.current = checkoutRequestKey;
     checkoutSession.mutate(checkoutRequest(), {
       onError: (error) => {

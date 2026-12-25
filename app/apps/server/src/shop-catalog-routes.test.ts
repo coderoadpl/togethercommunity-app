@@ -494,6 +494,25 @@ describe('shop catalog routes with a shop management key', () => {
     expect(response.status).toBe(200);
   });
 
+  it('tells the owner when to retry an access save that found the product busy', async () => {
+    const created = await ownerRequest(API_ROUTES.productsCreate.method, API_ROUTES.productsCreate.path, {
+      title: 'Busy course', type: 'course', priceCents: 300,
+    });
+    const { product } = envelope(shopCatalogContracts.createProduct.output).parse(await created.json()).data;
+    await database.db.insert(courses).values({ id: 'busy-course', tenantId: 'acme', name: 'Busy course', description: '', createdAt: now });
+    const productBusy = buildApp({ ...deps, products: { ...deps.products, updateAccessItems: async () => 'busy' } });
+
+    const refused = await productBusy.request(`${baseUrl}${API_PATHS.productsAccessItems}`, {
+      method: 'POST',
+      headers: { host: acmeHost, authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: product.id, accessItems: [{ level: 'course', courseId: 'busy-course' }] }),
+    });
+
+    expect(refused.status).toBe(503);
+    expect(await errorOf(refused)).toEqual({ code: 'unavailable', message: 'The product is busy; nothing was changed, retry the request' });
+    expect(refused.headers.get('retry-after')).toBe('1');
+  });
+
   it('blocks the very next call once the owner revokes the key', async () => {
     const { apiKey, secret } = await createShopKey(['shop:catalog:read']);
     expect((await keyed(secret, 'GET', SHOP_CATALOG_ROUTES.listProducts.path)).status).toBe(200);

@@ -1,10 +1,12 @@
 # Deployment environments
 
 Together serves the web app and Hono API on Kubernetes through the
-[signed release workflow](promotion.md#runbook), and also supports serverless
-deployments on Vercel (`entry.vercel.ts` and `app/vercel.json`) alongside the
-Kubernetes staging template ([Kubernetes staging README](../../deploy/k8s/overlays/staging/README.md)
-and `.github/workflows/build-staging-image.yml`). Runtime adapters require
+[signed release workflow](promotion.md#runbook). [Staging](staging.md) also runs
+on Kubernetes, from its own
+[overlay](../../deploy/k8s/overlays/staging/README.md) and the image built by
+`.github/workflows/build-staging-image.yml`. The repository still supports
+serverless deployments on Vercel (`entry.vercel.ts` and `app/vercel.json`).
+Runtime adapters require
 interactive transactions, so every environment uses
 `DB_DRIVER=node-postgres`; see [Data atomicity](data-atomicity.md).
 
@@ -13,8 +15,8 @@ interactive transactions, so every environment uses
 | Environment | Source | Runtime / delivery | Database |
 |---|---|---|---|
 | Development | local worktree | local Node entry | local Docker Postgres |
-| Preview | pull request to `staging` | serverless Preview deployment | disposable preview database branch |
-| Staging | `staging` | serverless Preview alias or opt-in Kubernetes staging image build | managed staging database branch or cluster PostgreSQL |
+| Preview | pull request to `staging` | serverless Preview deployment, only where a Vercel project is linked | disposable preview database branch |
+| Staging | `staging` | image built on each push, rolled out to Kubernetes by an operator | PostgreSQL in the staging cluster |
 | Production | `main` | signed container release for Kubernetes | operator-managed production PostgreSQL |
 
 
@@ -32,9 +34,9 @@ every full build), confirm and record under
 [go-live item 17](go-live-checklist.md#17-production-hosting-account-boundary)
 that any linked Vercel project's Production environment and Production Branch
 Tracking either cannot deploy or migrate `main`, or hold no production
-`DATABASE_URL` or production secrets. Merges to `staging` trigger serverless
-Preview deployments where configured and, when enabled, trigger
-`.github/workflows/build-staging-image.yml`.
+`DATABASE_URL` or production secrets. A merge to `staging` does not deploy
+staging either: it starts `.github/workflows/build-staging-image.yml`, and an
+operator [rolls the image out](staging.md#how-a-commit-gets-there).
 The legacy `production` branch is not a deployment target. Environment data and
 credentials remain isolated.
 
@@ -101,25 +103,30 @@ and either way the build log carries a warning line that the slot was unnamed.
 A non-production build with the fingerprint variable unset only prints a
 warning, so an environment that has not been configured yet still deploys; so
 does a build with no `DATABASE_URL`, which leaves the guard nothing to compare.
-Set `PRODUCTION_DATABASE_FINGERPRINT` in the Preview and Staging scopes to the
+Set `PRODUCTION_DATABASE_FINGERPRINT` in the Preview scope of a linked project to the
 `databaseFingerprint` that production's `/api/health` reports; production
 itself does not need it. `db:migrate` logs
 `Migrating database <fingerprint> (environment <VERCEL_ENV|APP_ENV>)`, so every
 build log names the database it touched.
 
 Staging and preview data is seeded from the deployed code rather than copied
-from production. The staging Vercel Preview deployment migrates its database,
-checks for the smoke seed markers, and runs `pnpm run db:seed` only when those
-markers are absent. A platform owner listed in `PLATFORM_OWNER_EMAILS` gets a
-"Reset data" action on the platform host that wipes the demo tenants and
-re-seeds them inside the request; `POST /api/platform/data-reset` is registered
-only when `APP_ENV` is `staging` or `preview`, so every other deployment answers
-404 for every caller and role. The route has its own Vercel function,
-`api/platform-reset.ts`, whose exported `maxDuration` of 300 s covers the
-reseed without raising the 60 s ceiling of the shared `api/index.ts` function.
-The action is offered and the capability granted only to a platform owner whose
-e-mail address is verified. Every attempt that reaches the reseed is recorded in
-`platform_audit_events`, a platform-scoped table the wipe never touches.
+from production. On Kubernetes staging an operator runs the migration Job and the
+`acme` [reseed](staging.md#seeding) by hand. A serverless build of the `staging`
+branch, which no longer serves staging, migrates its database, checks for the
+smoke seed markers, and runs `pnpm run db:seed` only when those markers are
+absent. The data reset described next is not available on Kubernetes staging
+from the first release that reads `DEPLOYMENT_EXPOSURE`, because the overlay
+sets it to `public`. A platform owner listed in
+`PLATFORM_OWNER_EMAILS` gets a "Reset data" action on the platform host that
+wipes the demo tenants and re-seeds them inside the request;
+`POST /api/platform/data-reset` is registered only when `APP_ENV` is `staging` or
+`preview`, so every other deployment answers 404 for every caller and role. The
+route has its own Vercel function, `api/platform-reset.ts`, whose exported
+`maxDuration` of 300 s covers the reseed without raising the 60 s ceiling of the
+shared `api/index.ts` function. The action is offered and the capability granted
+only to a platform owner whose e-mail address is verified. Every attempt that
+reaches the reseed is recorded in `platform_audit_events`, a platform-scoped
+table the wipe never touches.
 
 The reseed itself refuses to run when the deployment identity reports production
 or when the fingerprint of the `DATABASE_URL` host equals
@@ -619,9 +626,10 @@ checks pass, so the workflow as a whole is not read-only.
 
 The `staging-smoke` workflow runs `smoke:staging` on pushes to `staging`, on a
 daily schedule, and on manual dispatch. Push runs wait for the pushed SHA;
-scheduled runs and manual dispatch without an expected SHA probe the current
-alias. A missing deployment-protection bypass secret fails a run that targets
-the staging host without measuring it. These are automated post-deployment
+scheduled runs and manual dispatch without an expected SHA probe whatever the
+host serves. The bypass secret of the retired serverless staging is still
+required: without it a run that targets the staging host fails without measuring
+it. These are automated post-deployment
 monitors that do not block a deployment; they are not substitutes for the
 owner-approved promotion or its retained manual SHA attestation.
 
@@ -641,13 +649,16 @@ the live rules under
 [go-live item 16](go-live-checklist.md#16-production-branch-and-approval-wall).
 
 The staging smoke also requests a magic-link sign-in for the seeded tenant
-member without reading or following the link, then polls an operator-secret-gated
-internal projection for up to 90 seconds. The `auth-mail-serverless` check passes
-only when the redacted platform auth send log created after that request settles
-as `sent`, proving that the deployed serverless runtime completed its off-request
-mail delivery work before returning. The projection needs the staging operator
-secret: without it the check is skipped with the name of the repository secret to
-create, and every other staging check still runs.
+member without reading or following the link, then polls that member's own
+staging-only send evidence with the member's session for up to 90 seconds. The
+`auth-mail-serverless` check passes only when the member's latest redacted
+platform auth send log settles as `sent`. The log must have been created no
+earlier than 30 seconds before the request; that allowance covers clock
+differences, so a sign-in mail from just before the run can also satisfy the
+check. `sent` means that the mail transport accepted the message, not that it
+reached the mailbox; on staging the transport is the in-cluster mail sink. The
+read needs no operator secret. On a deployment whose `APP_ENV` is not `staging`,
+an authenticated and authorized request with a valid `since` gets 404.
 
 Before a serverless deployment on Vercel, confirm
 `NODEJS_HELPERS=0` is set for the target environment. Vercel project linkage,

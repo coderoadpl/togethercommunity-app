@@ -10,7 +10,7 @@ import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.j
 import { createOAuth2Crypto } from '#adapters/auth/oauth2-crypto.js';
 import { createInMemorySignInClientRepository } from '#core/server/testing/sign-in-client-fakes.js';
 import { createAvatarImageProcessor } from '#adapters/storage/avatar-images.js';
-import type { EmailOutboxEnqueueInput, EntityVersionRecord, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
+import type { EmailOutboxEnqueueInput, EntityVersionRecord, ImportContentMutation, SalesLinkRepository, SurveyRepository, VatRegister } from '#core/server/index.js';
 import { createPersonalisationSlots } from '#adapters/personalisation/slots.js';
 import { vercelPersonalisationMaxBytes } from './vercel-downloads.js';
 import { Hono } from 'hono';
@@ -95,6 +95,7 @@ import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '#core
 import { canonicalTenantDomain, type SurfaceKey } from '#core/domain/surface-domain.js';
 import { inMemoryChangeSettings } from '#core/server/testing/tenant-settings-fake.js';
 import { htmlElements, htmlScripts, htmlStructuredData } from '#core/server/testing/html-document.js';
+import { committedCaddyEdge } from '../../../config-regression/caddy-edge-emulator.js';
 import { collectRuntimeRoutes } from '../../../scripts/generate-route-table.mjs';
 import { readWebAuthPathConstants, readWebRouteSource } from '../../../scripts/web-route-source.mjs';
 import type { AppDeps, MarketingAppDeps } from './composition.js';
@@ -143,6 +144,7 @@ import {
   type ImportAuditEvent,
   type TenantAuditEventInput,
   type BillingData,
+  type EmailSendProjection,
   type Invoice,
   type Member,
   type Membership,
@@ -980,6 +982,7 @@ const deps = (input: {
       create: async () => 'created',
       update: async () => null,
       updateAccessItems: async () => null,
+      publish: async () => null,
       setPublished: async () => undefined,
       bumpContentVersion: async () => undefined,
     },
@@ -1788,7 +1791,7 @@ const importM2mApp = (options: {
   overrides?: Partial<AppDeps>;
 } = {}) => {
   const configured = { ...deps(), ...options.overrides };
-  const mutations: Parameters<AppDeps['importContent']['commit']>[1][] = [];
+  const mutations: ImportContentMutation[] = [];
   const userMutations: Parameters<AppDeps['importUsers']['commit']>[1][] = [];
   const redirectMutations: Parameters<AppDeps['redirects']['commit']>[1][] = [];
   configured.tenantApiKeys = {
@@ -1807,8 +1810,10 @@ const importM2mApp = (options: {
     revoke: async () => null,
   };
   configured.importContent = {
-    commit: async (_tenantId, mutation) => {
-      mutations.push(mutation);
+    commit: async (_tenantId, _plan, decide) => {
+      const decided = decide({ latestEvent: null, target: null, publishedProducts: [], modules: [] });
+      if (!decided.ok) return { refused: decided.error };
+      mutations.push(decided.value);
       return 'saved';
     },
   };
@@ -3533,6 +3538,25 @@ describe('marketing HTTP surfaces', () => {
         messageType: 'Notification', outcome: 'signature_failed', errorMessage: 'Invalid SNS signature',
       });
       expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('outcome=signature_failed'));
+    });
+
+    it.each([
+      [403, forbidden('SNS signature verification failed: TypeError: fetch failed')],
+      [400, validation('Malformed SNS envelope')],
+    ] as const)('keeps the cause of a failed SNS verification in the diagnostics and out of the %i answer', async (status, refusal) => {
+      const marketing = marketingDeps();
+      marketing.sesSettings = new InMemoryTenantSesSettingsRepository([snsSettings()]);
+      marketing.sns = new FakeSnsVerifier(err(refusal));
+      const logger = { error: vi.fn(), warn: vi.fn() };
+
+      const response = await marketingApp(marketing, logger).request('/api/webhooks/ses/webhook-token', {
+        method: 'POST', body: '{}', headers: { 'x-amz-sns-message-type': 'Notification' },
+      });
+
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ ok: false, error: { code: refusal.code, message: 'SNS message refused' } });
+      expect(await marketing.snsDeliveries.findByTenant('t-acme')).toMatchObject({ outcome: 'signature_failed', errorMessage: refusal.message });
+      expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(refusal.message));
     });
 
     it('logs an unknown token without writing diagnostics into the host tenant', async () => {
@@ -7327,6 +7351,61 @@ describe('new route authorization', () => {
       (await scopedApp('none', { overrides: { authPort } })
         .request(API_PATHS.accountSessions, { headers })).status,
     ).toBe(403);
+  });
+
+  it('serves the caller own sign-in mail evidence through the proxy that hides the operator routes', async () => {
+    const send: EmailSendProjection = {
+      id: 'auth-send-1', tenantId: acme.id, kind: 'transactional', recipient: 'user@acme.test',
+      subject: 'auth-magic-link', sourceKind: 'auth-magic-link', source: 'auth-magic-link', sourceApp: null,
+      status: 'sent', skipReason: null, failureCode: null, failureMessage: null,
+      deliveryStatus: null, deliveryOccurredAt: null, campaignId: null, campaignName: null,
+      sesMessageId: 'provider-message-1', transport: 'platform',
+      createdAt: '1998-07-12T00:00:01.000Z', sentAt: '1998-07-12T00:00:02.000Z',
+    };
+    const marketing = marketingDeps();
+    const listForMember = vi.fn(async () => [send]);
+    marketing.emailSends.listForMember = listForMember;
+    const appFor = (scope: 'none' | 'member', environment: string) => scopedApp(scope, {
+      marketing,
+      overrides: {
+        internalRoutesProxyHeader: 'x-forwarded-for',
+        deploymentIdentity: { ...deps().deploymentIdentity, environment },
+      },
+    });
+    const proxied = { headers: { ...headers, 'x-forwarded-for': '203.0.113.7' } };
+    const query = 'since=1998-07-12T00:00:00.000Z';
+
+    const own = await appFor('member', 'staging')
+      .request(`${API_PATHS.ownSignInMailLatest}?${query}`, proxied);
+    expect(own.status).toBe(200);
+    expect(await own.json()).toEqual({
+      ok: true,
+      data: {
+        status: 'sent',
+        kind: 'magic-link',
+        queuedAt: '1998-07-12T00:00:01.000Z',
+        settledAt: '1998-07-12T00:00:02.000Z',
+      },
+    });
+    expect(listForMember).toHaveBeenCalledExactlyOnceWith(acme.id, { memberId: 'member-1', email: 'user@acme.test' });
+
+    const statusOf = async (scope: 'none' | 'member', environment: string, path: string) =>
+      (await appFor(scope, environment).request(path, proxied)).status;
+    const ownPath = `${API_PATHS.ownSignInMailLatest}?${query}`;
+    expect(await statusOf('member', 'staging', `${API_PATHS.authSendLogLatest}?tenant=acme&kind=magic-link&${query}`)).toBe(404);
+    expect(await statusOf('member', 'production', ownPath)).toBe(404);
+    expect(await statusOf('member', 'preview', ownPath)).toBe(404);
+    expect(await statusOf('none', 'staging', ownPath)).toBe(403);
+    expect(await statusOf('member', 'staging', `${ownPath}&email=other@acme.test`)).toBe(400);
+    const anonymous = scopedApp('member', {
+      marketing,
+      overrides: {
+        authPort: { ...deps().authPort, getAuthenticatedUser: async () => null },
+        deploymentIdentity: { ...deps().deploymentIdentity, environment: 'staging' },
+      },
+    });
+    expect((await anonymous.request(ownPath, proxied)).status).toBe(401);
+    expect(listForMember).toHaveBeenCalledTimes(1);
   });
 
   it('sends the address change link to the canonical workspace origin whatever the request headers say', async () => {
@@ -16639,9 +16718,9 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
   };
   const staffGrant: Membership = { tenant: acme, staffRole: 'admin', source: 'direct' };
 
-  const setup = (input: { staffGrant?: boolean } = {}) => {
+  const setup = (input: { staffGrant?: boolean; products?: Product[]; cartPrices?: ProductPrice[] } = {}) => {
     const tokens = createCheckoutTestTokenFake();
-    const base = deps({ ...surface, checkoutTestTokens: tokens });
+    const base = deps({ ...surface, checkoutTestTokens: tokens, ...(input.products === undefined ? {} : { products: input.products }) });
     const createSession = vi.fn(base.payment.createCheckoutSession);
     const captureConsent = vi.fn(base.checkoutConsentCaptures.create);
     const createMember = vi.fn(base.members.create);
@@ -16651,6 +16730,13 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
       checkoutConsentCaptures: { ...base.checkoutConsentCaptures, create: captureConsent },
       members: { ...base.members, create: createMember },
       stock: { ...base.stock, reserve: reserveStock },
+      ...(input.cartPrices === undefined ? {} : {
+        prices: { ...base.prices, listActiveByProducts: async () => input.cartPrices ?? [] },
+        checkoutSnapshots: {
+          create: async () => undefined, attachProviderSession: async () => undefined, markProviderPending: async () => undefined,
+          findById: async () => null, findByProviderSession: async () => null,
+        },
+      }),
       tenantSecrets: { ...base.tenantSecrets, findByKey: async (_tenantId, key) => ({
         id: key, tenantId: acme.id, key, ciphertext: key.startsWith('stripe.test') ? 'rk_test_slot' : 'rk_live_slot', iv: 'iv', authTag: 'tag',
         maskedPreview: 'masked', updatedAt: '2026-09-12T12:00:00.000Z',
@@ -16814,6 +16900,32 @@ describe('test purchase started in Studio on a separate Checkout host', () => {
     expect(h.createMember).toHaveBeenCalledTimes(calledBefore);
     expect(h.reserveStock).not.toHaveBeenCalled();
     expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('opens no live cart session after a test payment page when the cart still names test mode', async () => {
+    const cartProductId = '00000000-0000-4000-8000-000000000001';
+    const h = setup({
+      products: [
+        product({ id: 'acme-published', tenantId: acme.id, title: 'Acme Published', published: true }),
+        { ...product({ id: cartProductId, tenantId: acme.id, title: 'Cart download', published: true }), type: 'digital_download', priceCents: 1080, vatRate: 8 },
+      ],
+      cartPrices: [{
+        id: 'cart-price', tenantId: acme.id, productId: cartProductId, kind: 'one_time', interval: null, active: true, amountCents: 1080, currency: 'PLN',
+        createdAt: '2026-09-12T12:00:00.000Z',
+      }],
+    });
+    const marker = h.markerOf(await h.redeem((await h.mint()).token));
+    if (marker === undefined) throw new Error('Missing test-mode marker');
+    const pay = (cookie: Record<string, string>) => h.checkout.request(API_PATHS.checkoutSession, { method: 'POST', headers: { ...payHeaders, ...cookie },
+      body: JSON.stringify({ lines: [{ productId: cartProductId, quantity: 1 }], email: 'buyer@example.test', termsAccepted: true, expectedMode: 'test' }) });
+    const testPayment = await pay({ cookie: marker });
+    expect(testPayment.status).toBe(200);
+    expect(testPayment.headers.getSetCookie()).toEqual([expect.stringMatching(/^together_checkout_test=; .*Max-Age=0/u)]);
+
+    const afterReturn = await pay({});
+    expect(afterReturn.status).toBe(400);
+    expect(await afterReturn.json()).toEqual({ ok: false, error: { code: 'validation', message: CHECKOUT_MODE_CHANGED_MESSAGE } });
+    expect(h.createSession.mock.calls).toEqual([[expect.objectContaining({ mode: 'test' })]]);
   });
 
   it('drops test mode once the minter loses the staff role', async () => {
@@ -17279,7 +17391,7 @@ describe('surface document guard', () => {
     expect(policyOf(await get(app, hosts.main, '/my/products'))).not.toContain('stripe');
   });
 
-  it('renders the sales-link checkout only on the Checkout host and redirects to it elsewhere', async () => {
+  const splitSurfaceSalesLinkApp = async () => {
     const h = await directSalesLinkApp();
     h.base.tenantDomains = tenantDomainRepositoryStub({
       findByDomain: async (domain) => surfaceDomains.find((candidate) => candidate.domain === domain) ?? null,
@@ -17291,6 +17403,11 @@ describe('surface document guard', () => {
       tenantDomains: { listByTenant: async () => surfaceDomains },
       surfaceAssignments: { listByTenant: async () => assigned.map(({ role, domainId }) => ({ role, domainId })) },
     };
+    return h;
+  };
+
+  it('renders the sales-link checkout only on the Checkout host and redirects to it elsewhere', async () => {
+    const h = await splitSurfaceSalesLinkApp();
 
     const page = await get(h.app, hosts.pay, '/offer/bundle?utm_source=mail');
     expect(page.status).toBe(200);
@@ -17300,6 +17417,47 @@ describe('surface document guard', () => {
       expect(response.status, host).toBe(302);
       expect(response.headers.get('location'), host).toBe(`${checkoutOrigin}/offer/bundle?utm_source=mail`);
     }
+  });
+
+  describe('behind the Kubernetes edge', () => {
+    const edge = committedCaddyEdge();
+    const appBehindEdge = async () => {
+      const { app } = await splitSurfaceSalesLinkApp();
+      app.get('*', forwardedPathNotFound);
+      app.get('*', (c) => c.html(`<main>Web app ${c.req.path}</main>`));
+      return async (host: string, path: string) => {
+        const { rewrite } = edge(path);
+        const response = await get(app, host, rewrite === undefined ? path : `${rewrite}${new URL(path, checkoutOrigin).search}`);
+        const { headers } = edge(path, response.headers, '', response.status);
+        return new Response(response.body, { status: response.status, headers });
+      };
+    };
+    const offerDocuments = [
+      '/offer/bundle?checkout=together', '/offer/bundle?status=success', '/offer/bundle?status=cancelled',
+      '/offer/bundle?checkout=together&status=success', '/offer/bundle?utm_source=mail&checkout=together',
+    ];
+
+    it.each(offerDocuments)('redirects %s to the Checkout host from every other host', async (path) => {
+      const request = await appBehindEdge();
+      for (const host of [hosts.main, hosts.alias, hosts.shop, hosts.studio, hosts.platform]) {
+        const response = await request(host, path);
+        expect(response.status, host).toBe(302);
+        expect(response.headers.get('location'), host).toBe(`${checkoutOrigin}${path}`);
+        expect(policyOf(response), host).not.toMatch(/stripe|inpost|googletagmanager|facebook/u);
+      }
+    });
+
+    it.each(offerDocuments)('serves the web app for %s on the Checkout host at its own path', async (path) => {
+      const request = await appBehindEdge();
+      const response = await request(hosts.pay, path);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('<main>Web app /offer/bundle</main>');
+    });
+
+    it.each(['/assets/app.js', '/favicon.ico'])('serves the shared file %s on every host', async (path) => {
+      const request = await appBehindEdge();
+      for (const host of Object.values(hosts)) expect((await request(host, path)).status, host).toBe(200);
+    });
   });
 
   it('hands built-in storefront documents to the storefront seam and answers 404 without one', async () => {

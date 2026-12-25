@@ -506,8 +506,11 @@ patterns across every tracked file. An exception needs a line in
   Public checkout, terms-consent helpers, and Stripe webhook processing accept
   explicit tenant inputs without `Ctx`. The permission inventory classifies
   exported `Ctx` functions, not every function under `core/server/usecases/`.
-  Tenant-scoped repository methods require `tenantId`; platform exceptions are
-  recorded in `scripts/tenant-scope-check.ts`.
+  Tenant-scoped repository methods require `tenantId`, and a query-builder
+  `select`, `update` or `delete` on a table with a `tenant_id` column needs a
+  condition on that column; exceptions, each with a reason, are recorded in
+  `scripts/tenant-scope-check.ts`. The check does not read raw `sql` statements
+  or inserts.
 
 ### Lifecycle data
 

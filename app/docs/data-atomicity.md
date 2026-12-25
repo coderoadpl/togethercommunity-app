@@ -851,12 +851,21 @@ edit the title, prefix and chapters it was sent. Lesson deletion lists the
 modules after it deletes the lesson and runs one such transaction for each
 listed module that names it: it locks that module row and, when the locked
 chapters still name the lesson, writes them without it. The deletion is
-committed by then, so the request answers success even when such a transaction
-fails: the failure is logged with the module's id, the other modules and the
-products are still cleaned, and that module keeps the entry of the deleted
+committed by then. A transaction that the database ends with a lock timeout, a
+deadlock or a cancelled query (`CourseWriteTransaction.runUnlessBusy`) is
+logged with the module's id, the other modules and the products are still
+cleaned, and the request answers success. Any other database error stops the
+cleanup and answers `500`: the lesson is deleted, and the modules and products
+not yet written are left as they were. Either way deleting the lesson again
+answers `404`, and a module that was not cleaned keeps the entry of the deleted
 lesson, with no version recorded, until a chapter edit without it is saved.
+While the entry is there, a chapter save that still contains it is refused with
+`400`, and `/api/health/deep` can answer `500` because its `course-content`
+check fails when the lesson it loads for a course is missing.
 When the deleted lesson was a preview, the content version bump runs before
-the modules, and its failure is logged the same way. Attach and detach
+the modules, in a transaction of its own under the same rule. The application
+sets no lock timeout for these transactions, so on a database without one a
+held row makes the request wait instead. Attach and detach
 commit or roll back the list changes they need as a unit. A write that waited
 for a lock therefore keeps a change another writer committed meanwhile to a
 column it does not write. Two requests that both send a value for the same field end

@@ -57,9 +57,11 @@ afterAll(async () => {
   await database?.close();
 });
 
-const ownerRequest = async (method: string, path: string) => {
+const ownerRequest = async (method: string, path: string, body?: unknown) => {
   const response = await app.request(`${baseUrl}${path}`, {
-    method, headers: { host: 'acme.localhost:48730', authorization: `Bearer ${ownerToken}` },
+    method,
+    headers: { host: 'acme.localhost:48730', authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { status: response.status, body: z.unknown().parse(await response.json()) };
 };
@@ -135,6 +137,10 @@ describe('the lesson deletion answer after the deletion is stored', () => {
       versioned: ['busy-module-module-second', 'busy-module-product', 'busy-module-product-second'],
     });
     expect(loggedError).toHaveBeenCalledWith(expect.stringContaining('module "busy-module-module"'));
+    const saveChapters = (chapters: Chapter[]) => ownerRequest('POST', API_PATHS.modulesUpdate, { id: 'busy-module-module', chapters });
+    expect(await saveChapters(chaptersNaming('busy-module'))).toMatchObject({ status: 400, body: { error: { code: 'validation' } } });
+    expect((await saveChapters(emptiedChapters)).status).toBe(200);
+    expect((await deleteLesson('busy-module')).status).toBe(404);
   });
 
   it('answers success and cleans modules and products, when the content version of a preview lesson cannot be moved', async () => {
@@ -144,5 +150,25 @@ describe('the lesson deletion answer after the deletion is stored', () => {
 
     expect(await stored('busy-version')).toMatchObject({ lessons: 0, modules: [emptiedChapters, emptiedChapters], products: [[], []] });
     expect(loggedError).toHaveBeenCalledWith(expect.stringContaining('content version'));
+    expect((await deleteLesson('busy-version')).status).toBe(404);
+  });
+
+  it('answers an internal error and stops the cleanup, when a module write fails for another reason than a lock', async () => {
+    await seedLesson('broken-module');
+    await database.db.execute(`
+      create function refuse_broken_module() returns trigger language plpgsql as $$ begin raise exception 'injected module failure'; end $$;
+      create trigger refuse_broken_module before update on course_modules
+        for each row when (old.id like 'broken-module-%') execute function refuse_broken_module();
+    `);
+
+    expect(await deleteLesson('broken-module')).toMatchObject({ status: 500, body: { error: { code: 'internal' } } });
+
+    expect(await stored('broken-module')).toEqual({
+      lessons: 0,
+      modules: [chaptersNaming('broken-module'), chaptersNaming('broken-module')],
+      products: [listNaming('broken-module'), listNaming('broken-module')],
+      versioned: [],
+    });
+    expect((await deleteLesson('broken-module')).status).toBe(404);
   });
 });

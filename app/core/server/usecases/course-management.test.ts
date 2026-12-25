@@ -282,6 +282,7 @@ const deps = (input: {
   const courses = courseRepo(courseStore, versions, input.products);
   const modules = moduleRepo(moduleStore);
   const lessons = lessonRepo(lessonStore);
+  const products = productRepo(input.products ?? [], versions, input.contentVersionBumps);
   return {
     logger: { error: (message) => input.errors?.push(message) },
     courses,
@@ -291,11 +292,12 @@ const deps = (input: {
       courses,
       modules,
       lessons,
+      products,
       replaceCourse: replaceIn(courseStore, versions),
       replaceModule: replaceIn(moduleStore, versions),
       replaceLesson: replaceIn(lessonStore, versions),
     }),
-    products: productRepo(input.products ?? [], versions, input.contentVersionBumps),
+    products,
     progress: progressRepo(input.progress ?? []),
     attachments: {
       create: async (_tenantId, attachment) => {
@@ -982,7 +984,7 @@ describe('course management use-cases', () => {
     const stuck = setup();
     stuck.d.products.updateAccessItems = async () => { stuck.count(); return 'busy'; };
     expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, stuck.d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
-    expect(stuck.errors).toEqual(['[lesson-delete] tenant "t-acme" deleted lesson "l1" but could not update product "p1": the product stayed busy']);
+    expect(stuck.errors).toEqual(['[lesson-delete] tenant "t-acme" deleted lesson "l1" but could not update product "p1": it stayed busy']);
     expect(stuck.calls()).toBe(3);
     expect(stuck.lessons).toHaveLength(0);
   });
@@ -1031,9 +1033,10 @@ describe('course management use-cases', () => {
     expect(products[1]?.accessItems).toEqual([]);
   });
 
-  it('answers success and still cleans the products when the modules cannot be read after the deletion', async () => {
+  it('lets a failed module read after the deletion escape and leaves the products as they were', async () => {
     const lessons = [lesson('l1', 't-acme')];
-    const products = [{ ...product('p1', 't-acme'), accessItems: [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }] }];
+    const grant = [{ level: 'lessons' as const, courseId: 'c1', lessonIds: ['l1'] }];
+    const products = [{ ...product('p1', 't-acme'), accessItems: grant }];
     const errors: string[] = [];
     const d = deps({ lessons, products, errors, ids: ['snap-p1'] });
     const list = d.modules.list;
@@ -1042,9 +1045,10 @@ describe('course management use-cases', () => {
       return list(tenantId);
     };
 
-    expect(await deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).toMatchObject({ ok: true, value: { lessonId: 'l1' } });
-    expect(products[0]?.accessItems).toEqual([]);
-    expect(errors).toEqual([expect.stringMatching(/could not update the modules that name it: .*connection lost/)]);
+    await expect(deleteLesson({ identity: identity('t-acme', 'owner') }, { id: 'l1' }, d)).rejects.toThrow('connection lost');
+    expect(lessons).toHaveLength(0);
+    expect(products[0]?.accessItems).toEqual(grant);
+    expect(errors).toEqual([]);
   });
 
   it('keeps a chapter added by an overlapping module edit when a deleted lesson is removed', async () => {
@@ -1058,7 +1062,8 @@ describe('course management use-cases', () => {
     const overlapped: CourseWriteDeps = {
       ...d,
       courseWrites: {
-        run: (tenantId, targets, operation) => d.courseWrites.run(tenantId, targets, async (locked, repositories) => {
+        ...d.courseWrites,
+        runUnlessBusy: (tenantId, targets, operation) => d.courseWrites.runUnlessBusy(tenantId, targets, async (locked, repositories) => {
           edit = updateModule(owner, { id: 'm1', chapters: [emptied, added] }, d);
           await pendingMicrotasks();
           return operation(locked, repositories);

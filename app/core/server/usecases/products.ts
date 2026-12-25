@@ -29,13 +29,12 @@ import type {
   Clock,
   EntityVersionRecord,
   IdGenerator,
-  ProductDownloadAssetRepository,
   ProductMetadataDecision,
   ProductMetadataRepository,
   ProductMetadataUpdate,
-  ProductPriceRepository,
+  ProductPublicationRepository,
+  ProductPublicationState,
   ProductRepository,
-  SpaceRepository,
   TenantRepository,
 } from '../ports.js';
 import { authorizeTenant } from '../authorize.js';
@@ -60,10 +59,7 @@ const accessRefusal = (ctx: Ctx, refusal: AppError): AppError =>
   ctx.machineActor === undefined ? refusal : validation(PRODUCT_ACCESS_KEY_REFUSAL);
 
 export interface ProductPublicationDeps {
-  products: ProductRepository;
-  prices: Pick<ProductPriceRepository, 'listActiveByProducts'>;
-  downloadAssets: Pick<ProductDownloadAssetRepository, 'listReadyByProduct'>;
-  spaces: Pick<SpaceRepository, 'list'>;
+  products: Pick<ProductRepository, 'bumpContentVersion'> & ProductPublicationRepository;
 }
 
 export interface ProductUpdateDeps extends ProductDeps {
@@ -242,6 +238,23 @@ const decideProductUpdate = (
   return ok({ product: updated, version: snapshot.value });
 };
 
+const decidePublication = (
+  { product, activePrices, readyDownloads, spaces }: ProductPublicationState,
+): Result<'publish' | 'keep', AppError> => {
+  if (product.published) return ok('keep');
+  const hasDelivery = product.accessItems.length > 0
+    || (product.type === 'digital_download' && readyDownloads.length > 0)
+    || spaces.some((space) => space.visibility === 'product' && space.productIds.includes(product.id));
+  if (!hasDelivery && product.type !== 'physical') {
+    return err(validation('Product requires at least one delivery mechanism before publishing'));
+  }
+  if (product.type === 'physical' && !activePrices.some((price) => price.kind === 'one_time')) return err(validation('Physical products require an active one-time price'));
+  if (activePrices.length === 0) {
+    return err(validation('Product requires an active price before publishing'));
+  }
+  return ok('publish');
+};
+
 export const publishProduct = async (
   ctx: Ctx,
   input: { id: string },
@@ -250,30 +263,11 @@ export const publishProduct = async (
   const tenant = authorizeTenant(ctx, 'product:publish');
   if (!tenant.ok) return tenant;
 
-  const existing = await deps.products.findById(tenant.value, input.id);
-  if (!existing) return err(notFound(`No product "${input.id}" in this tenant`));
-  if (existing.published) return ok(existing);
-  const [activePrices, readyDownloads, spaces] = await Promise.all([
-    deps.prices.listActiveByProducts(tenant.value, [existing.id]),
-    existing.type === 'digital_download'
-      ? deps.downloadAssets.listReadyByProduct(tenant.value, existing.id)
-      : Promise.resolve([]),
-    deps.spaces.list(tenant.value),
-  ]);
-  const hasDelivery = existing.accessItems.length > 0
-    || readyDownloads.length > 0
-    || spaces.some((space) => space.visibility === 'product' && space.productIds.includes(existing.id));
-  if (!hasDelivery && existing.type !== 'physical') {
-    return err(validation('Product requires at least one delivery mechanism before publishing'));
-  }
-  if (existing.type === 'physical' && !activePrices.some((price) => price.kind === 'one_time')) return err(validation('Physical products require an active one-time price'));
-  if (activePrices.length === 0) {
-    return err(validation('Product requires an active price before publishing'));
-  }
-
-  await deps.products.setPublished(tenant.value, input.id, true);
-  await deps.products.bumpContentVersion(tenant.value);
-  return ok({ ...existing, published: true });
+  const written = await deps.products.publish(tenant.value, input.id, decidePublication);
+  if (written === null) return err(notFound(`No product "${input.id}" in this tenant`));
+  if (!written.ok) return written;
+  if (written.value.changed) await deps.products.bumpContentVersion(tenant.value);
+  return ok(written.value.product);
 };
 
 export const unpublishProduct = async (

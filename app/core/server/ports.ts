@@ -365,6 +365,21 @@ export interface ProductMetadataRepository {
   ): Promise<Result<Product, AppError> | null>;
 }
 
+export interface ProductPublicationState {
+  product: Product;
+  activePrices: ProductPrice[];
+  readyDownloads: ProductDownloadAsset[];
+  spaces: Space[];
+}
+
+export interface ProductPublicationRepository {
+  publish(
+    tenantId: string,
+    id: string,
+    decide: (current: ProductPublicationState) => Result<'publish' | 'keep', AppError>,
+  ): Promise<Result<{ product: Product; changed: boolean }, AppError> | null>;
+}
+
 export interface CourseRepository {
   list(tenantId: string): Promise<Course[]>;
   findById(tenantId: string, id: string): Promise<Course | null>;
@@ -4379,6 +4394,14 @@ export interface ChangeProposalOwnerNotifier {
 
 export type ChangeProposalTargetLockPurpose = 'change' | 'delete' | 'files';
 
+export interface ChangeProposalGroupProducts {
+  salesLinks: boolean;
+  changedProductIds: readonly string[];
+  exclusiveProductIds: readonly string[];
+  linkedProductIds: readonly string[];
+  priceIds: readonly string[];
+}
+
 export interface ChangeProposalTargetLocks {
   /**
    * Locks the live row a proposal changes until the surrounding transaction ends; false when it does not exist or its kind is not one this release knows.
@@ -4396,6 +4419,7 @@ export interface ChangeProposalTargetLocks {
    * can refuse a decision that rests on a row it did not lock.
    */
   lockLessonPlacement(tenantId: string, placement: LessonPlacementIds): Promise<LessonPlacementIds>;
+  lockGroupProducts(tenantId: string, products: ChangeProposalGroupProducts): Promise<void>;
 }
 
 export interface SalesLinkRepository {
@@ -4554,7 +4578,7 @@ export interface CouponProposalRepository {
 }
 
 export interface ChangeProposalRepositories {
-  products: ProductRepository & ProductMetadataRepository & ProductBatchReader;
+  products: ProductRepository & ProductMetadataRepository & ProductPublicationRepository & ProductBatchReader;
   prices: ProductPriceRepository;
   tenants: Pick<TenantRepository, 'findSettings' | 'changeSettings'>;
   downloadAssets: Pick<ProductDownloadAssetRepository, 'listByProduct' | 'listReadyByProduct'>;

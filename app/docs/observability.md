@@ -632,17 +632,28 @@ Checks, in order:
 10. `student-courses` — the seeded smoke member sees `Acme Course` and has an accessible lesson.
 11. `lesson-playback` — the seeded lesson loads with HTTP 200 and a valid student lesson envelope, and resolves a playable Bunny Stream URL.
 12. `studio-tenant-settings` — skipped for the same API-key scope reason as production smoke.
-13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped, not failed, when the workflow carries no operator secret.
+13. `auth-mail-serverless` — requests a magic link for the seeded member and waits up to 90 seconds for its redacted platform send-log row to settle as `sent`. Skipped when `member-sign-in` failed, which already fails the run.
 
-The evidence behind `auth-mail-serverless` comes from `GET /api/internal/auth-send-log/latest`,
-an operator-secret-gated read that reports the latest send-log row of the
-**seeded smoke member** on the requested tenant — the recipient is fixed to that
-seed constant, so the route answers for no other address. It returns only
-`status`, `kind`, `queuedAt` and `settledAt`: never an address, a subject, a
-provider message id or a link. `settledAt` carries the delivery timestamp of a
-`sent` row and is null for every other status. The smoke reads it through the
-public host, which the staging overlay closes for releases that have
-`INTERNAL_ROUTES`; see
+The evidence behind `auth-mail-serverless` comes from `GET /api/me/sign-in-mail/latest`,
+which the smoke reads with the session of the member it has just signed in. The
+route takes only `since`. The server resolves the workspace from the request,
+checks the signed-in account's access there and uses that account's member ID and
+current address. A row counts only when its recorded owner is that member and it
+was sent to that address, so a person who takes over an address does not
+see the earlier holder's mail. A row without a recorded member counts for nobody:
+mail requested by an account that has no member row in the workspace yet, staff
+included, reads as nothing found. The route returns only `status`, `kind`,
+`queuedAt` and `settledAt`: never an address, a subject, a provider message id or
+a link. `settledAt` is the time the mail transport accepted a `sent` row, not
+proof of delivery to the mailbox, and is null for every other status. Unless
+`APP_ENV` is `staging`, an authenticated and authorized request with a valid
+`since` gets 404; other requests get their usual 401, 403 or 400.
+
+`GET /api/internal/auth-send-log/latest` reports the same fields for the seeded
+smoke member behind the operator secret. A deployment with
+`INTERNAL_ROUTES=unproxied-only` answers 404 on it, and on
+`POST /api/internal/sanitize-staging-secrets`, to every request that came through
+the proxy, so the staging smoke does not depend on it; see
 [Operator routes and the smoke](staging.md#operator-routes-and-the-smoke).
 
 A staging deployment wired to the production database therefore fails within a
@@ -753,7 +764,7 @@ deployment without deployment protection.
 | `PRODUCTION_DATABASE_FINGERPRINT` | variable | The fingerprint staging must **not** answer with. Required: unset → the smoke stops before any request, the run fails and alerts as `unreachable`. |
 | `STAGING_DATABASE_FINGERPRINT` | variable | The fingerprint staging must answer with. If the missing pin is the only failure, the run passes and prints the value to pin. It sends no failure SMS but can send a recovery SMS for an open incident if `STAGING_SMS_ALERTS` is `true`. |
 | `STAGING_HOST` | variable | Host the smoke targets, without a scheme. Required in practice: unset → `acme.staging.togethercommunity.app`, which answers 404. |
-| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets and read redacted auth-mail evidence. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize and the `auth-mail-serverless` check are skipped with a notice, the remaining checks still run. |
+| `OPERATOR_SECRET_STAGING` | secret | The staging deployment's `OPERATOR_SECRET`, used to sanitize secrets. Falls back to the deprecated `STAGING_OPERATOR_SECRET` repository secret. Unset → the sanitize is skipped with a notice and every check still runs. |
 | `STAGING_SMOKE_MEMBER_PASSWORD` | secret | Password of the seeded smoke member, passed to the smoke as `SMOKE_MEMBER_PASSWORD`. Unset → the smoke signs in with the public demo seed password, which a staging deployment that disables it rejects. |
 
 The workflow checks only that the bypass secret is not empty; its value no longer

@@ -803,7 +803,8 @@ the code and is not complete:
   `ShipxShipmentRepository`, `FurgonetkaTrackingRepository.enqueue`, and the
   apply and restore runs of the order billing repair;
 - catalogue and content: `ProductRepository.create` and `updateAccessItems`,
-  `ProductMetadataRepository.update`, `CourseArchiveRepository.setArchived`,
+  `ProductMetadataRepository.update`, `ProductPublicationRepository.publish`,
+  `CourseArchiveRepository.setArchived`,
   `CourseWriteTransaction.run`, the `markReady` and `delete` methods of
   `ProductDownloadAssetRepository`, `ProductDraftRepository.deleteDraft`,
   `LessonEditionTransaction.run`,
@@ -1149,6 +1150,57 @@ such saves that both commit, the list of the one that locked the product last
 stays. An equal list is not written, so a different list saved after that read
 stays.
 
+Publishing a product (`ProductPublicationRepository.publish`) is one
+transaction at an explicit `READ COMMITTED`. It locks the product with
+`FOR NO KEY UPDATE`, then its active prices and then the unarchived
+product-only spaces that name it, both ordered by id with `FOR SHARE`, reads
+its ready files without a lock, and decides from those rows whether the product
+has a delivery mechanism and the price it needs. A refusal writes nothing. These
+changes meet the same locks, so a publication that finds one of them uncommitted
+waits for it, inside an approval within the bounds of
+[Lock waits](change-proposals.md#lock-waits), and, when its transaction runs at
+`READ COMMITTED`, decides on its result. One that starts while a publication is
+open waits for that publication:
+
+- on the product row: an access list save, and the deletion of a file by staff
+  or by a key;
+- on the price row: a deactivation outside a change proposal, which does not
+  lock the product;
+- on the space row: archiving or deleting a space, opening it to all members or
+  taking the product off its list, none of which locks the product.
+
+A change proposal that deactivates a price locks the price's product and then
+the price. The other proposals that change a product, its prices, stock or
+files lock that product before those rows, and a group approval locks every
+product its items name, in id order, before any item runs, so once it holds any of
+them a direct publication of that product waits at the product row, holding no
+price or space, whichever item of the group comes next.
+
+Inside a change proposal approval the publication is a savepoint and runs at the
+level of the outer transaction. That level is `READ COMMITTED`, whatever the
+session default, when the approval opens the outermost transaction.
+
+These windows stay open:
+
+- each of those changes is accepted once the publication has committed, and an
+  import can replace the access list of a published product, so a published
+  product can end up without an active price or a delivery mechanism;
+- in one proposal group, an item that runs after the publication can deactivate
+  the product's last active price. The group is applied and answers `200`, and
+  the product is published without an active price;
+- when an approval runs inside an outer `REPEATABLE READ` transaction, the
+  publication reads the ready files from that transaction's snapshot, so a file
+  deleted after the snapshot still counts. No production caller runs an approval
+  inside another transaction;
+- a price or space added or activated in another transaction that is still open
+  is not waited for, so a publication that needs it is refused;
+- the check counts access list entries and does not lock or read the courses
+  they name;
+- the content version bump of a direct publication runs after the commit;
+- `ProductRepository.setPublished` writes the flag without this check. The only
+  use case that calls it unpublishes;
+- seeds write published products directly.
+
 Space event edits (`SpaceEventRepository.update`) are one `READ COMMITTED`
 transaction that locks the tenant-scoped `space_events` row with
 `FOR NO KEY UPDATE`, refuses a deleted event, applies the fields the edit was
@@ -1241,15 +1293,14 @@ What stays open:
   import holds them, nor a change to a module's courses or chapters, or to a
   course's modules, that makes the target reachable through an already published
   product after the import read the modules.
-- Some writers neither take the shared lock nor lock product rows in id order, so
-  they can deadlock with an import into the same workspace, and PostgreSQL then
-  aborts one of the two: the product step of the operator script
-  `scripts/import.ts`, which can update several products in one transaction, the
-  demo reseed
-  (`adapters/db/reseed-run.ts`), which deletes all products of the demo workspaces
-  in one statement, and the smoke workspace reseed
+- The demo reseed (`adapters/db/reseed-run.ts`), which deletes all products of
+  the demo workspaces in one statement, and the smoke workspace reseed
   (`adapters/db/smoke-tenant-reseed.ts`), which deletes all products of the smoke
-  workspace in one statement.
+  workspace in one statement, neither take the shared lock nor lock product rows
+  in id order, so they can deadlock with an import into the same workspace, and
+  PostgreSQL then aborts one of the two. The product step of the operator script
+  `scripts/import.ts` does not take the shared lock either, but it locks the
+  courses its products name and then the products it updates, each in id order.
 
 Survey submissions take a `FOR UPDATE` lock on the member row, when present,
 before a `FOR SHARE` lock on the survey row. The survey lock allows concurrent
@@ -1523,22 +1574,27 @@ nothing when it finds one, so webhook retries of such an order decrement once;
 the partial index `stock_events_tenant_product_order_commit_idx` on
 `(tenant_id, product_id, reference->>'orderId')` for those two event types keeps
 that lookup off the product's full event history.
-The payment webhook locks the `product_stock` rows through `lockForCommit`
-before it records its order, which takes the sales-link lock. The simulated
-purchase therefore reserves stock before it records its order and commits the
-stock afterwards, so both purchase paths take the stock rows first and the
-sales-link lock second and never deadlock on each other. `on_hand` and
+For a one-time order the payment webhook locks the `product_stock` rows through
+`lockForCommit` before it records its order, which takes the sales-link lock.
+The simulated purchase therefore reserves stock before it records its order and
+commits the stock afterwards, so both purchase paths take the stock rows first
+and the sales-link lock second and never deadlock on each other. `on_hand` and
 `reserved` carry `CHECK (>= 0)`; the commit clamps `on_hand` at zero and records
-the shortfall as an `oversold` event. The payment webhook first calls
-`lockForCommit` in the payment transaction, which takes the same locks in the
-same order and keeps them until that transaction ends; a late line that no
-longer fits cancels the whole order instead of committing, and the
+the shortfall as an `oversold` event. For a one-time order the payment webhook
+first calls `lockForCommit` in the payment transaction, which takes the same
+locks in the same order and keeps them until that transaction ends; a late line
+that no longer fits cancels the whole order instead of committing, and the
 `order_refund_jobs` row of that order is inserted in the same transaction. Its
 unique `(tenant_id, order_id)` and `idempotency_key` indexes keep one refund job
-per order. The refund dispatcher saves a job's new state and the staff alert
-rows for that state in the e-mail outbox in one transaction, so a failed alert
-write leaves the job unsettled and it is retried. Stock events are never updated or deleted
-except through the product foreign-key cascade when a draft product is deleted.
+per order. A subscription order skips `lockForCommit`: it locks its reservations
+and stock rows only in the commit, after its grant and its order row. It never
+takes the sales-link lock, but it can meet a file change of the same product in
+the opposite order ([Remaining
+windows](change-proposals.md#approval-as-one-unit)). The refund dispatcher saves
+a job's new state and the staff alert rows for that state in the e-mail outbox
+in one transaction, so a failed alert write leaves the job unsettled and it is
+retried. Stock events are never updated or deleted except through the product
+foreign-key cascade when a draft product is deleted.
 
 A zero-value checkout inserts its `free_checkout_fulfilments` row, already
 leased (`attempts = 1`, `locked_at` set), before it records the order. The
@@ -1567,8 +1623,21 @@ new purchase and is fulfilled normally.
 Sales links use a current projection with an ordered JSON product list and
 append-only revision events. Save and delete serialize per workspace with a
 transaction-scoped advisory lock; revision checks reject stale edits. Product
-rows are share-locked during activation to validate workspace ownership and
-publication. Deletion marks the projection deleted and preserves its events.
+rows are share-locked in id order, after that advisory lock, during activation to
+validate workspace ownership and publication. A
+[group of change proposals](change-proposals.md#approval-as-one-unit) follows the
+same order before any item runs: the workspace settings row when an item changes
+settings or can move the content version, the advisory lock when an item writes a
+sales link, the products in id order, the stock rows of the changed products in
+id order, and then, exclusively, the products of file changes and draft
+deletions. A payment can hold the shared settings row, stock rows and key-share
+locks on the products it newly grants when it takes the advisory lock, so a
+group that holds that lock never waits for a product or stock row in that step;
+when another transaction holds a conflicting lock on one of them, it answers busy
+instead. The remaining windows are listed in the same section.
+The operator script `scripts/import.ts` locks the products it updates in one
+id-ordered statement.
+Deletion marks the projection deleted and preserves its events.
 Paid-order creation takes the same workspace lock before insertion; deletion
 refuses a link referenced by a paid, partially refunded or refunded order.
 An already-started checkout may still finish after deactivation or deletion,

@@ -24,7 +24,7 @@ import { createEmailEventRepository } from './email-events.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEmailSendRepository } from './email-sends.js';
 import { createConsentEvidenceRetentionRepository } from './consent-evidence-retention.js';
-import { createLockWaitWatch } from './lock-wait-test-helpers.js';
+import { createLockWaitWatch, SESSION_DEFAULTS } from './lock-wait-test-helpers.js';
 import { createMemberEventRepository } from './member-events.js';
 import { createSchedulerRunRepository } from './scheduler-runs.js';
 import {
@@ -563,6 +563,7 @@ describe('marketing database repositories', () => {
     const tenantId = 'pending-period';
     const definitionId = `definition-${tenantId}`;
     const otherTenantId = 'pending-period-other';
+    const erasedMemberId = 'pending-period-erased';
     const otherDefinitionId = `definition-${otherTenantId}`;
     const confirmationBaseUrl = 'https://example.test/confirm';
     const collectedAt = STALE_CONSENT_AT;
@@ -596,14 +597,15 @@ describe('marketing database repositories', () => {
       id, tenantId, token: `${id}_0123456789abcdef0123456789`, marketingConsentRowId: id,
       createdAt, expiresAt: '1998-07-23T00:00:00.000Z', usedAt: null,
     });
-    const purgeAfterCommitOf = (heldTable: typeof marketingConsents | typeof consentConfirmationTokens, change: (tx: Db) => Promise<unknown>) =>
+    const purgeWaitingFor = (hold: (tx: Db) => Promise<unknown>, sessionDefault: (typeof SESSION_DEFAULTS)[number] = 'read committed') =>
       takeAfterHolderCommits({
-        databaseUrl: testUrl, sessionDefault: 'read committed',
-        hold: async (tx) => {
-          await tx.execute(sql`lock table ${heldTable} in access exclusive mode`);
-          await change(tx);
-        },
+        databaseUrl: testUrl, sessionDefault, hold,
         take: (taker) => createMarketingConsentRepository(taker).purgeStalePending(tenantId, storedAt, [definitionId], NOW),
+      });
+    const purgeAfterCommitOf = (heldTable: typeof marketingConsents | typeof consentConfirmationTokens, change: (tx: Db) => Promise<unknown>) =>
+      purgeWaitingFor(async (tx) => {
+        await tx.execute(sql`lock table ${heldTable} in access exclusive mode`);
+        await change(tx);
       });
 
     beforeAll(async () => {
@@ -611,6 +613,10 @@ describe('marketing database repositories', () => {
         await db.insert(tenants).values({ id, slug: id, name: 'Pending period', createdAt: NOW });
         await createConsentDefinitionRepository(db).create(id, definition(id), version(id));
       }
+      await createCampaignRepository(db).create(tenantId, campaign(tenantId));
+      await db.insert(members).values({
+        id: erasedMemberId, tenantId, userId: erasedMemberId, email: `${erasedMemberId}@example.test`, createdAt: NOW, deletedAt: NOW,
+      });
     });
 
     it('keeps an old collection time as evidence and its confirmation link working through the clean-up', async () => {
@@ -741,6 +747,73 @@ describe('marketing database repositories', () => {
       })).toBe(0);
 
       expect((await storedConsent(old.email)).map(({ status }) => status)).toEqual(['granted', 'withdrawn']);
+    });
+
+    describe.each(SESSION_DEFAULTS)('with %s as the session default', (sessionDefault) => {
+      const letReadsPassButNotRowLocks = (tx: Db) => tx.execute(sql`lock table ${marketingConsents} in exclusive mode`);
+
+      it.each([
+        { link: 'again, before the locking starts', slug: 'reissued-before-lock', earlierLink: true, gate: letReadsPassButNotRowLocks },
+        { link: 'again, holding only its key lock', slug: 'reissued-key-lock', earlierLink: true, gate: null },
+        { link: 'first, in its own transaction', slug: 'first-on-its-own', earlierLink: false, gate: null },
+      ])('keeps an old consent when a link is committed meanwhile: $link', async ({ slug, earlierLink, gate }) => {
+        const id = `${slug}-${sessionDefault.replace(' ', '-')}`;
+        const kept = { ...pendingConsent(id), memberId: erasedMemberId };
+        const stale = pendingConsent(`${id}-stale`);
+        const link = { ...confirmationLink(`${id}-fresh`, storedAt), marketingConsentRowId: id };
+        const sendId = `send-${id}`;
+        await createMarketingConsentRepository(db).record(tenantId, kept, earlierLink ? confirmationLink(id, collectedAt) : undefined);
+        await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+        await db.insert(campaignSends).values({
+          id: sendId, tenantId, campaignId: `campaign-${tenantId}`, source: 'broadcast', email: kept.email, subject: 'Subject',
+          consentRowId: id, status: 'skipped', skipReason: 'pending_confirmation', createdAt: NOW,
+        });
+
+        expect(await purgeWaitingFor(async (tx) => {
+          await gate?.(tx);
+          await createConsentConfirmationTokenRepository(tx).create(tenantId, link);
+        }, sessionDefault)).toBe(1);
+
+        expect(await storedConsent(stale.email)).toEqual([]);
+        expect(await storedConsent(kept.email)).toMatchObject([{ id }]);
+        expect(await createConsentConfirmationTokenRepository(db).findByToken(tenantId, link.token)).toMatchObject({ marketingConsentRowId: id });
+        expect(await db.select({ email: campaignSends.email, redactedAt: campaignSends.redactedAt }).from(campaignSends).where(eq(campaignSends.id, sendId)))
+          .toEqual([{ email: kept.email, redactedAt: null }]);
+      });
+    });
+
+    it('purges an old consent although another workspace links to it while the clean-up waits for its lock', async () => {
+      const stale = pendingConsent('linked-by-other-meanwhile');
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+
+      expect(await purgeWaitingFor((tx) => createConsentConfirmationTokenRepository(tx).create(otherTenantId, {
+        ...confirmationLink('other-link-meanwhile', storedAt), tenantId: otherTenantId, marketingConsentRowId: stale.id,
+      }))).toBe(1);
+
+      expect(await storedConsent(stale.email)).toEqual([]);
+    });
+
+    it('refuses a link for a consent the clean-up has already locked', async () => {
+      const stale = pendingConsent('linked-too-late');
+      await createMarketingConsentRepository(db).record(tenantId, stale, confirmationLink(stale.id, collectedAt));
+      const overlap: { purging?: Promise<number>; linking?: Promise<unknown> } = {};
+
+      await withObserver((observer) => whileUncommitted(
+        (tx) => tx.execute(sql`lock table ${campaignSends} in access exclusive mode`),
+        async (holderPid) => {
+          overlap.purging = purge(storedAt);
+          const [purgePid] = await untilBlockedBy(observer, holderPid);
+          if (purgePid === undefined) throw new Error('The clean-up did not wait');
+          overlap.linking = Promise.allSettled([createConsentConfirmationTokenRepository(db).create(tenantId, {
+            ...confirmationLink('too-late-link', storedAt), marketingConsentRowId: stale.id,
+          })]);
+          await untilBlockedBy(observer, purgePid);
+        },
+      ));
+
+      expect(await overlap.purging).toBe(1);
+      expect(await overlap.linking).toMatchObject([{ status: 'rejected', reason: { cause: { code: '23503' } } }]);
+      expect(await storedConsent(stale.email)).toEqual([]);
     });
 
     it('reads the links once however many old consents wait for confirmation', async () => {

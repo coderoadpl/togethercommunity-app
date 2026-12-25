@@ -257,7 +257,7 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
       const granted = (await tx.select({ id: marketingConsents.id }).from(marketingConsents).where(grantedBeforeCutoff)).map(({ id }) => id);
       if (granted.length === 0) return 0;
       // One pass per question: neither previous_id nor the link's consent id is indexed, so a join may rescan the whole
-      // table for every consent. Links come after consents, or one committed in between would look like it has no link.
+      // table for every consent.
       const followed = await consentIdsFollowedByNewerRow(tx, tenantId, granted);
       const unconfirmed = granted.filter((id) => !followed.has(id));
       if (unconfirmed.length === 0) return 0;
@@ -269,14 +269,18 @@ export const createMarketingConsentRepository = (db: Db): MarketingConsentReposi
         sql`${marketingConsents.id} = any(${sql.param(purgeable)}::text[])`,
         sql`not exists (select 1 from ${marketingConsents} newer where newer.tenant_id = ${marketingConsents.tenantId} and newer.previous_id = ${marketingConsents.id})`,
       )).for('update');
-      const ids = batch.map(({ id }) => id);
+      const locked = batch.map(({ id }) => id);
+      if (locked.length === 0) return 0;
+      // The foreign key of a new link waits for these row locks, so no link can commit between this read and the delete.
+      const linkedBeforeLock = await consentIdsLinkedSince(tx, tenantId, locked, olderThan);
+      const ids = locked.filter((id) => !linkedBeforeLock.has(id));
       if (ids.length === 0) return 0;
       await persistErasedConsentSendRedactions(tx, tenantId, ids, now);
       const deleted = await tx.delete(marketingConsents).where(and(
         eq(marketingConsents.tenantId, tenantId), sql`${marketingConsents.id} = any(${sql.param(ids)}::text[])`,
       )).returning({ id: marketingConsents.id });
       return deleted.length;
-    });
+    }, { isolationLevel: 'read committed' });
   },
 });
 

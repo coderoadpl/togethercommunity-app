@@ -745,8 +745,9 @@ These transactions set `READ COMMITTED` themselves:
   `MarketingImportTransaction.run` and `MarketingSignupTransaction.run`;
 - privacy: `MemberErasurePort.pseudonymize`, including the contact events it
   appends, `BuyerConversationRepository.addNote`,
-  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`, the
-  marketing-consent batches of `ConsentEvidenceRetentionRepository.purgeExpired`,
+  `scrubErasedBuyerConversations`, `repairErasedEmailEvents`,
+  `MarketingConsentRepository.purgeStalePending`, the marketing-consent batches
+  of `ConsentEvidenceRetentionRepository.purgeExpired`,
   the write pages of `ErasedAddressBackfillRepository`, the send ownership
   backfill, and the `decide` and `processNext` methods of `MetaCapiRepository`.
 

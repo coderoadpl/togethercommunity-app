@@ -15,13 +15,17 @@ import {
   consentDefinitionVersionSchema,
   emailLayoutSchema,
   emailEventSchema,
+  err,
   isSesCredentialKey,
   isValidSenderFromName,
   marketingConsentSchema,
   marketingMessageDto,
   marketingSendSubjectKind,
   normalizeEmail,
+  notFound,
+  ok,
   REDACTED_MARKETING_SEND_SUBJECT,
+  requiresConsentVersionBump,
   SES_CREDENTIAL_KEYS,
   sesSenderClaimedBySibling,
   sesSenderCoveredByIdentity,
@@ -33,9 +37,13 @@ import {
   tenantDocumentVersionSchema,
   tenantSesSettingsSchema,
   unsubscribeTokenSchema,
+  validation,
   type Campaign,
   type CampaignEngagementStats,
   type CampaignResults,
+  type ConsentDefinitionVersion,
+  type ConsentDocumentRef,
+  type ConsentDocumentVersionRef,
   type EmailTransportSource,
   type MarketingMessageDto,
 } from '#core/domain/index.js';
@@ -257,6 +265,26 @@ export const createConsentConfirmationTokenRepository = (db: Db): ConsentConfirm
   },
 });
 
+const consentDefinitionChangeSchema = consentDefinitionSchema.pick({
+  doubleOptIn: true, footerLabel: true, documentRef: true, status: true, updatedAt: true,
+});
+
+const listConsentDefinitionVersions = async (db: Db, tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]> =>
+  (await db.select().from(consentDefinitionVersions).where(and(
+    eq(consentDefinitionVersions.tenantId, tenantId), eq(consentDefinitionVersions.definitionId, definitionId),
+  )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion);
+
+const publishedDocumentVersionRef = async (
+  db: Db, tenantId: string, documentRef: ConsentDocumentRef,
+): Promise<ConsentDocumentVersionRef | null> => {
+  if (documentRef.mode === 'url') return documentRef;
+  const [published] = await db.select({ id: tenantDocumentVersions.id }).from(tenantDocumentVersions).where(and(
+    eq(tenantDocumentVersions.tenantId, tenantId), eq(tenantDocumentVersions.documentId, documentRef.documentId),
+    isNotNull(tenantDocumentVersions.publishedAt),
+  )).orderBy(desc(tenantDocumentVersions.version)).limit(1);
+  return published === undefined ? null : { mode: 'hosted', documentVersionId: published.id };
+};
+
 export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepository => ({
   create: async (tenantId, definition, version) => {
     await db.transaction(async (tx) => {
@@ -275,19 +303,26 @@ export const createConsentDefinitionRepository = (db: Db): ConsentDefinitionRepo
     return (await db.select().from(consentDefinitions).where(condition).orderBy(asc(consentDefinitions.key)))
       .map(parseDefinition);
   },
-  update: async (tenantId, definition) => {
-    const parsed = consentDefinitionSchema.parse({ ...definition, tenantId });
-    const [row] = await db.update(consentDefinitions).set(parsed).where(and(
-      eq(consentDefinitions.tenantId, tenantId), eq(consentDefinitions.id, parsed.id),
-    )).returning();
-    return row === undefined ? null : parseDefinition(row);
-  },
-  appendVersion: async (tenantId, version) => {
-    await db.insert(consentDefinitionVersions).values(consentDefinitionVersionSchema.parse({ ...version, tenantId }));
-  },
-  listVersions: async (tenantId, definitionId) => (await db.select().from(consentDefinitionVersions).where(and(
-    eq(consentDefinitionVersions.tenantId, tenantId), eq(consentDefinitionVersions.definitionId, definitionId),
-  )).orderBy(asc(consentDefinitionVersions.version))).map(parseDefinitionVersion),
+  update: async (tenantId, definitionId, change, wording) => db.transaction(async (tx) => {
+    const ownDefinition = and(eq(consentDefinitions.tenantId, tenantId), eq(consentDefinitions.id, definitionId));
+    const [locked] = await tx.select({ id: consentDefinitions.id }).from(consentDefinitions).where(ownDefinition).for('no key update');
+    if (locked === undefined) return err(notFound('Consent definition was not found'));
+    const documentVersionRef = await publishedDocumentVersionRef(tx, tenantId, change.documentRef);
+    if (documentVersionRef === null) return err(validation('Hosted consent document must be published'));
+    const versions = await listConsentDefinitionVersions(tx, tenantId, definitionId);
+    const latest = versions.at(-1);
+    if (latest === undefined) return err(validation('Consent definition has no wording version'));
+    const [updated] = await tx.update(consentDefinitions).set(consentDefinitionChangeSchema.parse(change)).where(ownDefinition).returning();
+    if (updated === undefined) return err(notFound('Consent definition was not found'));
+    const definition = parseDefinition(updated);
+    if (!requiresConsentVersionBump(latest, { label: wording.label, documentVersionRef })) return ok({ definition, versions });
+    const next = consentDefinitionVersionSchema.parse({
+      ...wording, tenantId, definitionId, version: latest.version + 1, documentVersionRef,
+    });
+    await tx.insert(consentDefinitionVersions).values(next);
+    return ok({ definition, versions: [...versions, next] });
+  }),
+  listVersions: (tenantId, definitionId) => listConsentDefinitionVersions(db, tenantId, definitionId),
 });
 
 const documentDraftChangeSchema = tenantDocumentSchema.pick({ title: true, updatedAt: true });

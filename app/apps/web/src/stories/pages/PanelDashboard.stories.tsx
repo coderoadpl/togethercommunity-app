@@ -16,3 +16,13 @@ export const StudentViewMenu: Story = {
     await within(canvasElement.ownerDocument.body).findByTestId('user-menu-member-view');
   },
 };
+
+export const SevenDigitRevenuePhone: Story = {
+  parameters: { fixture: { ...fixture, calls: { ...fixture.calls,
+    'salesSummary:[]': { ok: true, value: { summary: { ...fixture.calls['salesSummary:[]'].value.summary, revenueLast30Days: [
+      { amountCents: 123_456_789, currency: 'PLN' },
+      { amountCents: 987_654_321, currency: 'EUR' },
+    ] } } },
+  } } },
+  globals: { viewport: { value: 'mobile' } },
+};

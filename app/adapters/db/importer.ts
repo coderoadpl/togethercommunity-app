@@ -822,7 +822,7 @@ const importTenant = async (
       const rows = await db
         .select({ id: table.id })
         .from(table)
-        .where(inArray(table.id, candidates));
+        .where(and(eq(table.tenantId, tenantId), inArray(table.id, candidates)));
       return new Set(rows.map((row) => row.id));
     };
 
@@ -1389,7 +1389,7 @@ const importTenant = async (
           .set(update.patch)
           .where(and(eq(products.tenantId, tenantId), eq(products.id, update.id)));
       }
-    });
+    }, { isolationLevel: 'read committed' });
     await db.transaction(async (tx) => {
       for (const batch of chunk(memberCreates, 100)) await tx.insert(members).values(batch);
       for (const update of memberUpdates) {
@@ -1789,9 +1789,12 @@ export const runImport = async (
     erasedByTenant,
     options.emailHmac,
   );
-  const claimed = createClaimedIds();
+  const claimedByTenant = new Map<string, ClaimedIds>();
   const tenantResults: TenantImportResult[] = [];
   for (const target of targets) {
+    const { tenantId } = target.tenant;
+    const claimed = claimedByTenant.get(tenantId) ?? createClaimedIds();
+    claimedByTenant.set(tenantId, claimed);
     tenantResults.push(
       await importTenant(db, target, usersOutcome.userIdByEmail, claimed, options),
     );

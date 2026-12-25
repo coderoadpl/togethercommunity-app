@@ -12,6 +12,7 @@ import { tenantDomainFixture } from '#core/server/testing/tenant-domain-fakes.js
 import { buildApp } from './app.js';
 import { createDeps } from './composition.js';
 import { envSchema } from './env.js';
+import { createPendingWork } from './graceful-shutdown.js';
 
 const base = 'http://localhost:48730';
 const platformHost = 'acme.localhost:48730';
@@ -22,6 +23,7 @@ const outsiderEmail = 'outsider@example.net';
 const routingKey = 'synthetic-routing-key-'.repeat(2);
 const cronKey = 'synthetic-scheduler-key-'.repeat(2);
 const start = Date.parse('2026-12-24T00:00:00.000Z');
+const pendingWork = createPendingWork();
 
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let deps: ReturnType<typeof createDeps>;
@@ -52,6 +54,7 @@ const password = 'synthetic-account-password';
 const registerVerified = async (email: string) => {
   const signUp = await postToPlatform(BETTER_AUTH_SIGN_UP_PATH, { email, password, name: 'Person' });
   const { user } = z.object({ user: z.object({ id: z.string().regex(/^[A-Za-z0-9_-]+$/) }) }).parse(await signUp.json());
+  await pendingWork.settled();
   await database.db.execute(`update "user" set email_verified = true where id = '${user.id}'`);
   return user.id;
 };
@@ -63,6 +66,7 @@ const signInOnPlatform = async (email: string) => {
 };
 const magicLinkOriginFor = async (email: string) => {
   expect((await postToPlatform(BETTER_AUTH_MAGIC_LINK_PATH, { email, callbackURL: '/' })).status).toBe(200);
+  await pendingWork.settled();
   const link = /https?:\/\/\S+\/magic-link\/verify\S*/u.exec((await deps.devEmails.findByRecipient(email))?.text ?? '');
   if (link === null) throw new Error('Expected a magic link in the latest e-mail');
   return new URL(link[0]).origin;
@@ -82,7 +86,7 @@ beforeAll(async () => {
     NODE_ENV: 'test', DATABASE_URL: database.url, REALTIME_TRANSPORT: 'in-process', APP_BASE_URL: base,
     APP_BASE_DOMAIN: 'localhost', AUTH_TRUSTED_PROXY_HEADER: 'x-test-client-ip',
     DOMAIN_PROVISIONER: 'dns', DOMAIN_CHECK_SECRET: routingKey, APP_CUSTOM_DOMAIN_TARGET: 'edge.example.org', CRON_SECRET: cronKey,
-  }), { db: database.db, clock: { nowIso: () => new Date(now).toISOString() } });
+  }), { db: database.db, clock: { nowIso: () => new Date(now).toISOString() }, keepAlive: pendingWork.track });
   app = buildApp(deps);
   const fakeDns = createDnsDomainProvisioner({
     target: 'edge.example.org', secret: routingKey,

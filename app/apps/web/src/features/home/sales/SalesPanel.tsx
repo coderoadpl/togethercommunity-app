@@ -467,10 +467,10 @@ export const SalesPanel = () => {
   );
   const billingVisible = layout.columns.some((column) => column.field === 'billing' && column.visible);
   const invoiceRequestedVisible = layout.columns.some((column) => column.field === 'invoiceRequested' && column.visible);
-  const invoiceCell = (order: OrderListItem, captions?: { request: boolean; billing: boolean }, testChip = true) => (
+  const invoiceCell = (order: OrderListItem, captions?: { request: 'caption' | 'labelled' | null; billing: boolean }, testChip = true) => (
     <StudioGridCellStack>
       <OrderInvoiceState order={order} />
-      {captions?.request === true ? <OrderInvoiceRequestState order={order} variant="caption" /> : null}
+      {captions?.request == null ? null : <OrderInvoiceRequestState order={order} variant={captions.request} />}
       {captions?.billing === true ? <OrderBillingState order={order} caption /> : null}
       {testChip && order.invoice != null && order.mode === 'test' ? <Chip size="small" label={t.sales.testChip} /> : null}
       {canWriteInvoice && canSendHeldInvoice(order) ? (
@@ -529,7 +529,7 @@ export const SalesPanel = () => {
     column('invoice', {
       width: 136,
       filterKeys: [...(heldView ? [] : ['invoice']), ...(invoiceRequestedVisible ? [] : ['invoiceRequested']), ...(billingVisible ? [] : ['billing'])],
-      renderCell: ({ row }) => invoiceCell(row, { request: !invoiceRequestedVisible, billing: !billingVisible }),
+      renderCell: ({ row }) => invoiceCell(row, { request: invoiceRequestedVisible ? null : 'caption', billing: !billingVisible }),
     }),
     column('invoiceRequested', { width: 120, filterKeys: ['invoiceRequested'], renderCell: ({ row }) => <OrderInvoiceRequestState order={row} /> }),
     column('billing', { width: 108, filterKeys: ['billing'], renderCell: ({ row }) => <OrderBillingState order={row} /> }),
@@ -721,10 +721,9 @@ export const SalesPanel = () => {
                     </StudioGridChipRow>
                   ) : null}
                   {order.invoice != null || order.invoiceRequested === true ? (
-                    <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                    <Stack direction="row" useFlexGap spacing="0.5rem" sx={{ alignItems: 'center' }}>
                       {canWriteInvoice ? selectBox(order) : null}
-                      <SalesCardControl>{invoiceCell(order, undefined, false)}</SalesCardControl>
-                      <SalesCardControl><OrderInvoiceRequestState order={order} variant="labelled" /></SalesCardControl>
+                      <SalesCardControl>{invoiceCell(order, { request: 'labelled', billing: false }, false)}</SalesCardControl>
                     </Stack>
                   ) : null}
                 </SalesOrderCard>

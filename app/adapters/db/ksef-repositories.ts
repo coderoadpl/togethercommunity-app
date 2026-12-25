@@ -203,7 +203,7 @@ export const createKsefSubmissionJobRepository = (
           .returning()
       )[0];
       return claimed ?? null;
-    }).catch((cause: unknown) => {
+    }, { isolationLevel: 'read committed' }).catch((cause: unknown) => {
       if (uniqueViolation(cause, 'ksef_submission_jobs_one_running_per_tenant_uidx')) return null;
       throw cause;
     }),

@@ -201,7 +201,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
         ...event, providerShipmentId: row.providerShipmentId, actorUserId: step.actorUserId, operationToken: token, createdAt: patch.updatedAt,
       })));
       return { kind: 'updated', shipment: toShipment(row) };
-    }),
+    }, { isolationLevel: 'read committed' }),
     finishOperation: async (tenantId, orderId, token, end) => await db.transaction(async (tx): Promise<{ kind: 'finished' } | { kind: 'lost_lock' }> => {
       const [finished] = await tx.update(orderShipments)
         .set({ operationToken: null, operationStartedAt: null })
@@ -234,7 +234,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
         ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
       })));
       return toShipment(row);
-    }),
+    }, { isolationLevel: 'read committed' }),
     refreshTracked: async (tenantId, orderId, leaseExpiredBefore, readBefore, patch, actorUserId) => await db.transaction(async (tx) => {
       const unclaimed = and(byOrder(tenantId, orderId), operationFree(leaseExpiredBefore));
       const [before] = await tx.select().from(orderShipments).where(unclaimed).for('update');
@@ -249,7 +249,7 @@ export const createShipxShipmentRepository = (db: Db): ShipxShipmentRepository =
         ...event, providerShipmentId: row.providerShipmentId, actorUserId, operationToken: null, createdAt: patch.updatedAt,
       })));
       return toShipment(row);
-    }),
+    }, { isolationLevel: 'read committed' }),
     markLabelFetched: async (tenantId, orderId, audit) => {
       await db.transaction(async (tx) => {
         const [row] = await tx.update(orderShipments).set({ labelFetchedAt: audit.at, updatedAt: audit.at }).where(byOrder(tenantId, orderId)).returning();

@@ -1860,15 +1860,18 @@ export interface AutoInvoiceJob {
   createdAt: string;
 }
 
+export type AutoInvoiceJobClaim = Pick<AutoInvoiceJob, 'attempts'>;
+
 export interface AutoInvoiceJobRepository {
   enqueue(tenantId: string, job: AutoInvoiceJob): Promise<boolean>;
   claimDue(now: string): Promise<AutoInvoiceJob | null>;
   reschedule(
     tenantId: string,
     jobId: string,
+    claim: AutoInvoiceJobClaim,
     input: { nextAttemptAt: string; error: string },
-  ): Promise<void>;
-  complete(tenantId: string, jobId: string): Promise<void>;
+  ): Promise<boolean>;
+  complete(tenantId: string, jobId: string, claim: AutoInvoiceJobClaim): Promise<boolean>;
 }
 
 type OrderRefundJobUpdate = Partial<Pick<OrderRefundJob,
@@ -2918,13 +2921,27 @@ export interface ConsentDefinitionRepository {
   listVersions(tenantId: string, definitionId: string): Promise<ConsentDefinitionVersion[]>;
 }
 
+export type CampaignReadState = Pick<Campaign, 'status' | 'sendAt' | 'audienceVersion' | 'consentDefinitionId' | 'audienceFilter'> & { runNumber: number };
+export type CampaignTransitionChanges = Pick<Campaign, 'status'> & Partial<Omit<Campaign, 'id' | 'tenantId'>>;
+export type CampaignContentChanges = Partial<Pick<Campaign,
+  | 'name' | 'subject' | 'bodyHtml' | 'bodySource' | 'bodyText' | 'replyTo' | 'layoutId' | 'consentDefinitionId'
+  | 'audienceFilter' | 'audienceVersion' | 'audience' | 'audienceSnapshotId' | 'snapshotMaxContactId' | 'cursorContactId'
+  | 'candidateCount' | 'toSend' | 'skipped'
+>>;
+
 export interface CampaignRepository {
   addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void>;
   create(tenantId: string, campaign: Campaign): Promise<void>;
   findById(tenantId: string, campaignId: string): Promise<Campaign | null>;
   list(tenantId: string): Promise<Campaign[]>;
-  delete(tenantId: string, campaignId: string): Promise<boolean>;
-  update(tenantId: string, campaign: Campaign): Promise<Campaign | null>;
+  deleteDraft(tenantId: string, campaignId: string): Promise<boolean>;
+  transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null>;
+  updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null>;
+  findRunNumber(tenantId: string, campaignId: string): Promise<number | null>;
+  pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void>;
+  releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean>;
+  releaseStoppedLease(tenantId: string, campaignId: string, workerId: string): Promise<void>;
+  finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean>;
   acquireLease(
     tenantId: string,
     campaignId: string,
@@ -3021,6 +3038,13 @@ export interface TenantSesVerificationExpectation {
   requireOrganizationOwnerUserId?: string;
 }
 
+export type TenantSesQuota = Pick<TenantSesSettings,
+  'quotaRatePerSec' | 'quotaDaily' | 'quotaSentLast24Hours' | 'quotaRefreshedAt' | 'inSandbox'>;
+
+export type TenantSesQuotaExpectation = Omit<TenantSesVerificationExpectation, 'sesStateFingerprint' | 'requireOrganizationOwnerUserId'> & {
+  sesStateFingerprint: string | undefined;
+};
+
 export interface TenantSesSettingsRepository {
   findByTenant(tenantId: string): Promise<TenantSesSettings | null>;
   findByWebhookToken(webhookToken: string): Promise<TenantSesSettings | null>;
@@ -3030,6 +3054,7 @@ export interface TenantSesSettingsRepository {
     settings: TenantSesSettings,
     expected: TenantSesVerificationExpectation,
   ): Promise<TenantSesSettings | null>;
+  updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean>;
 }
 
 export interface SnsWebhookDeliveryRepository {

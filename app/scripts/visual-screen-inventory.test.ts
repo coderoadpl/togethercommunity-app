@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { en } from '../apps/web/src/i18n/en.js';
 import { componentScreenNames, componentScreens, releaseOfferDetailsToggle, retapDisclosureOnPhone, type FocusProbe } from './storybook-component-screens.js';
@@ -166,8 +166,8 @@ describe('antialias repaint', () => {
     expect(probe.trace).toEqual(['waitForTarget', 'hide', 'paint', 'show', 'paint']);
   });
 
-  it('keeps the repainted testids in sync with the components that render them', async () => {
-    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore, appShell] = await Promise.all([
+  it('keeps the repainted selectors in sync with the components that render them', async () => {
+    const [imageField, courseDetail, anonSidebar, lessonPlayer, notificationBell, telemetryStore, appShell, coursesPanel] = await Promise.all([
       readFile('apps/web/src/components/ui/ImageAssetField.tsx', 'utf8'),
       readFile('apps/web/src/features/home/courses/CourseDetail.tsx', 'utf8'),
       readFile('apps/web/src/features/member/shell/AnonSidebar.tsx', 'utf8'),
@@ -175,6 +175,7 @@ describe('antialias repaint', () => {
       readFile('apps/web/src/NotificationBell.tsx', 'utf8'),
       readFile('apps/web/src/stories/TelemetryStore.stories.tsx', 'utf8'),
       readFile('apps/web/src/components/layout/AppShell.tsx', 'utf8'),
+      readFile('apps/web/src/features/home/courses/CoursesPanel.tsx', 'utf8'),
     ]);
     expect(imageField).toContain('data-testid={`${testId}-upload`}');
     expect(courseDetail).toContain('testId="course-image"');
@@ -184,6 +185,7 @@ describe('antialias repaint', () => {
     expect(notificationBell).toMatch(/<NotificationCountBadge\b[^>]*\bdata-testid="notification-badge"/u);
     expect(telemetryStore).toContain('render: () => <Box data-testid="telemetry-overview">');
     expect(appShell).toMatch(/<SidebarColumn component="aside">\s*\{brand\}\s*<Box data-testid="navigation-scroll"/u);
+    expect(coursesPanel).toMatch(/<StudioNewCourseLink component=\{Link\}[^>]*>\s*<span className="NewCourseCard-icon"/u);
   });
 
   it.each(['course', 'course-long-curriculum'])('hides and shows the bell wrapper itself in the %s capture', async (name) => {
@@ -227,6 +229,20 @@ describe('antialias repaint', () => {
     if (settled === undefined || !isCapturePage(probe.page)) throw new Error('panel-settings-storefront has no settled hook the recording page can run');
     await settled(probe.page);
     expect(probe.repaints).toEqual([]);
+  });
+
+  it.each([
+    [1440, [
+      { target: 'css:a:has(> .NewCourseCard-icon)', visibility: 'hidden' },
+      { target: 'css:a:has(> .NewCourseCard-icon)', visibility: '' },
+    ]],
+    [390, []],
+  ])('re-rasters the new course tile in the Studio courses capture only on desktop, at %i px', async (width, repaints) => {
+    const probe = recordingPage(width);
+    const settled = SCREENS.find((entry) => entry.name === 'panel-courses')?.settled;
+    if (settled === undefined || !isCapturePage(probe.page)) throw new Error('panel-courses has no settled hook the recording page can run');
+    await settled(probe.page);
+    expect(probe.repaints).toEqual(repaints);
   });
 });
 
@@ -323,5 +339,35 @@ describe('sales link offer capture', () => {
     const offerCaptures = componentScreens.filter((spec) => spec.name.startsWith('sales-link-offer-'));
     expect(offerCaptures.map((spec) => spec.name)).toEqual(['sales-link-offer-light-desktop', 'sales-link-offer-light-mobile', 'sales-link-offer-dark-desktop', 'sales-link-offer-dark-mobile']);
     for (const spec of offerCaptures) expect(spec.settled).toBe(releaseOfferDetailsToggle);
+  });
+});
+
+describe('storefront capture', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const storefrontCaptures = componentScreens.filter((spec) => spec.name.startsWith('storefront-'));
+  const settleStorefront = async (spec: ScreenSpec) => {
+    const page = { ...recordingPage().page, frameLocator: () => ({ locator: () => ({ evaluate: (run: () => Promise<void>) => run() }) }) };
+    if (spec.settled === undefined || !isCapturePage(page)) throw new Error(`${spec.name} has no settled hook the recording page can run`);
+    await spec.settled(page);
+  };
+
+  it('covers every capture that shows the stored cover', () => {
+    expect(storefrontCaptures.map((spec) => spec.name)).toEqual(expect.arrayContaining([
+      'storefront-product-light-desktop', 'storefront-product-dark-mobile',
+      'storefront-product-sold-out-light-mobile', 'storefront-product-sold-out-polish-dark-desktop',
+      'storefront-catalogue-products-light-desktop', 'storefront-catalogue-products-dark-mobile',
+    ]));
+  });
+
+  it.each(storefrontCaptures.map((spec) => [spec.name, spec] as const))('decodes every picture of %s from a copy that arrived whole', async (_name, spec) => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, index) => index);
+    const decoded: string[] = [];
+    const picture = (src: string) => ({ src, loading: 'lazy', async decode() { decoded.push(this.src); } });
+    vi.stubGlobal('document', { fonts: { ready: Promise.resolve() }, images: [picture('http://studio.localhost/cover.webp'), picture('http://studio.localhost/front.svg')] });
+    vi.stubGlobal('fetch', async (address: string) => new Response(bytes, { headers: { 'content-type': address.endsWith('.svg') ? 'image/svg+xml' : 'image/webp' } }));
+    await settleStorefront(spec);
+    const content = Buffer.from(bytes).toString('base64');
+    expect(decoded.toSorted()).toEqual([`data:image/svg+xml;base64,${content}`, `data:image/webp;base64,${content}`]);
   });
 });

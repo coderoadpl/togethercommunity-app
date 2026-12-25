@@ -40,7 +40,10 @@ import {
 
 import type {
   AutomationIdempotencyRepository,
+  CampaignContentChanges,
+  CampaignReadState,
   CampaignRepository,
+  CampaignTransitionChanges,
   CampaignSendRepository,
   ConsentConfirmationTokenRepository,
   ConsentDefinitionRepository,
@@ -61,11 +64,14 @@ import type {
   SnsWebhookDeliveryRepository,
   SuppressionRepository,
   SesMaintenanceBackoffRepository,
+  TenantSesQuota,
+  TenantSesQuotaExpectation,
   TenantSesSettingsRepository,
   TenantDocumentRepository,
   UnsubscribeTokenRepository,
   VerifiedSnsEnvelope,
 } from '../ports.js';
+import { WORKSPACE_SES_STATE } from './email-transport-fake.js';
 
 const sameTenant = <T extends { tenantId: string }>(tenantId: string, value: T): boolean =>
   value.tenantId === tenantId;
@@ -565,12 +571,17 @@ export class InMemoryTenantDocumentRepository implements TenantDocumentRepositor
   }
 }
 
+const sameAudienceSource = (campaign: Campaign, read: CampaignReadState): boolean =>
+  campaign.consentDefinitionId === read.consentDefinitionId
+  && JSON.stringify(campaign.audienceFilter) === JSON.stringify(read.audienceFilter);
+
 export class InMemoryCampaignRepository implements CampaignRepository {
   async addDeliveryCounts(tenantId: string, campaignId: string, counts: { sent: number; failed: number; skipped?: number; errors?: number }): Promise<void> {
     const row = this.rows.find((item) => item.tenantId === tenantId && item.id === campaignId);
     if (row !== undefined) { row.skipped += counts.skipped ?? 0; row.sent += counts.sent; row.failed += counts.failed; row.errorCount = counts.sent > 0 ? 0 : row.errorCount + counts.failed + (counts.errors ?? 0); }
   }
   private readonly rows: Campaign[];
+  private readonly runNumbers = new Map<string, number>();
 
   constructor(rows: Campaign[] = []) {
     this.rows = structuredClone(rows);
@@ -591,18 +602,72 @@ export class InMemoryCampaignRepository implements CampaignRepository {
     return this.rows.filter((row) => row.tenantId === tenantId).map((row) => structuredClone(row));
   }
 
-  async delete(tenantId: string, campaignId: string): Promise<boolean> {
-    const index = this.rows.findIndex((row) => row.tenantId === tenantId && row.id === campaignId);
-    if (index < 0) return false;
-    this.rows.splice(index, 1);
+  replaceStored(campaign: Campaign): void {
+    const index = this.rows.findIndex((row) => sameTenant(campaign.tenantId, row) && row.id === campaign.id);
+    if (index < 0) throw new Error('Campaign is not stored');
+    this.rows[index] = structuredClone(campaign);
+  }
+
+  private stored(tenantId: string, campaignId: string, allows: (campaign: Campaign) => boolean): Campaign | undefined {
+    return this.rows.find((row) => sameTenant(tenantId, row) && row.id === campaignId && allows(row));
+  }
+
+  async deleteDraft(tenantId: string, campaignId: string): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'draft');
+    if (campaign === undefined) return false;
+    this.rows.splice(this.rows.indexOf(campaign), 1);
     return true;
   }
 
-  async update(tenantId: string, campaign: Campaign): Promise<Campaign | null> {
-    const index = this.rows.findIndex((row) => sameTenant(tenantId, row) && row.id === campaign.id);
-    if (index < 0 || !sameTenant(tenantId, campaign)) return null;
-    this.rows[index] = structuredClone(campaign);
-    return structuredClone(campaign);
+  async transition(tenantId: string, campaignId: string, read: CampaignReadState, changes: CampaignTransitionChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === read.status && row.audienceVersion === read.audienceVersion && row.sendAt === read.sendAt
+      && this.runNumberOf(row.id) === read.runNumber
+      && (changes.status !== 'scheduled' || sameAudienceSource(row, read)));
+    if (campaign === undefined) return null;
+    if (changes.status === 'running' && campaign.status !== 'running') this.runNumbers.set(campaign.id, this.runNumberOf(campaign.id) + 1);
+    return structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  async updateContent(tenantId: string, campaignId: string, changes: CampaignContentChanges): Promise<Campaign | null> {
+    const campaign = this.stored(tenantId, campaignId, (row) =>
+      row.status === 'draft' || (changes.audience === undefined && row.status === 'scheduled' && row.audienceVersion === 1));
+    return campaign === undefined ? null : structuredClone(Object.assign(campaign, structuredClone(changes)));
+  }
+
+  private runNumberOf(campaignId: string): number {
+    return this.runNumbers.get(campaignId) ?? 0;
+  }
+
+  async findRunNumber(tenantId: string, campaignId: string): Promise<number | null> {
+    return this.stored(tenantId, campaignId, () => true) === undefined ? null : this.runNumberOf(campaignId);
+  }
+
+  async pauseRunning(tenantId: string, campaignId: string, pausedReason: string, decidedFor: { workerId: string } | { runNumber: number }): Promise<void> {
+    const leased = 'workerId' in decidedFor;
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running'
+      && (leased ? row.lockedBy === decidedFor.workerId : this.runNumberOf(row.id) === decidedFor.runNumber));
+    if (campaign === undefined) return;
+    Object.assign(campaign, { status: 'paused', pausedReason, ...(leased ? { lockedBy: null, lockedUntil: null } : {}) });
+  }
+
+  async releaseLease(tenantId: string, campaignId: string, input: { workerId: string; lockedUntil: string }): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { lockedBy: null, lockedUntil: input.lockedUntil });
+    return true;
+  }
+
+  async releaseStoppedLease(tenantId: string, campaignId: string, workerId: string): Promise<void> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status !== 'running' && row.lockedBy === workerId);
+    if (campaign !== undefined) Object.assign(campaign, { lockedBy: null, lockedUntil: null });
+  }
+
+  async finish(tenantId: string, campaignId: string, input: { workerId: string; finishedAt: string }): Promise<boolean> {
+    const campaign = this.stored(tenantId, campaignId, (row) => row.status === 'running' && row.lockedBy === input.workerId);
+    if (campaign === undefined) return false;
+    Object.assign(campaign, { status: 'finished', finishedAt: input.finishedAt, lockedBy: null, lockedUntil: null });
+    return true;
   }
 
   async acquireLease(
@@ -730,8 +795,8 @@ export class InMemoryCampaignSendRepository implements CampaignSendRepository {
     )) throw new Error('SES message id must be unique');
     const current = this.rows[index];
     if (current === undefined) return null;
-    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt } = send;
-    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt, renderedBodyPurgedAt });
+    const { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt } = send;
+    Object.assign(current, { status, skipReason, sesMessageId, sentAt, deliveryStatus, deliveryOccurredAt });
     if (this.events !== undefined) {
       this.events.associateEmail(tenantId, 'marketing', current.id, current.email, current.sentAt);
       for (const event of events) await this.events.append(tenantId, event);
@@ -1113,7 +1178,10 @@ export class InMemorySnsWebhookDeliveryRepository implements SnsWebhookDeliveryR
 export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRepository {
   private readonly rows: TenantSesSettings[];
 
-  constructor(rows: TenantSesSettings[] = []) {
+  constructor(
+    rows: TenantSesSettings[] = [],
+    public sesState: Pick<TenantSesQuotaExpectation, 'source' | 'sesStateFingerprint'> = WORKSPACE_SES_STATE,
+  ) {
     this.rows = structuredClone(rows);
   }
 
@@ -1133,6 +1201,17 @@ export class InMemoryTenantSesSettingsRepository implements TenantSesSettingsRep
     if (index < 0) this.rows.push(structuredClone(settings));
     else this.rows[index] = structuredClone(settings);
     return structuredClone(settings);
+  }
+
+  async updateQuotaIfSesStateMatches(tenantId: string, quota: TenantSesQuota, expected: TenantSesQuotaExpectation): Promise<boolean> {
+    if (expected.sesStateFingerprint === undefined || expected.source !== this.sesState.source
+      || expected.sesStateFingerprint !== this.sesState.sesStateFingerprint) return false;
+    const stored = this.rows.find((row) => row.tenantId === tenantId);
+    if (stored === undefined || stored.identity !== expected.identity || stored.fromAddress !== expected.fromAddress
+      || (expected.configurationSet !== undefined && stored.configurationSet !== expected.configurationSet)
+      || (expected.snsTopicArn !== undefined && stored.snsTopicArn !== expected.snsTopicArn)) return false;
+    Object.assign(stored, quota);
+    return true;
   }
 }
 

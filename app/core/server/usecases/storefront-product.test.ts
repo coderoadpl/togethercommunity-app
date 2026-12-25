@@ -12,7 +12,7 @@ const smallId = '5b0f6a3e-2c41-4d8a-9f17-3e6d2b7c8a90';
 const largeId = '6c1f7b4f-3d52-4e9b-8a28-4f7e3c8d9ba1';
 const product = (id: string, overrides: Partial<Product> = {}): Product => ({
   id, tenantId: tenant.id, type: 'physical', slug: id, title: `Product ${id}`, description: '', coverUrl: `/covers/${id}.png`,
-  priceCents: 4900, currency: 'EUR', visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
+  priceCents: 4900, currency: 'EUR', vatRate: 23, visibility: 'listed', salesChannel: 'any', deliveryMethod: 'pickup',
   published: true, accessItems: [], legacyId: null, createdAt: '1998-07-12T00:00:00.000Z',
   ...overrides,
 });
@@ -94,11 +94,12 @@ describe('getStorefrontProduct', () => {
 describe('getStorefrontGallery', () => {
   it('reads the images of exactly the named product of the workspace', async () => {
     const images = [{ url: '/images/side.png', alt: 'Side' }];
-    const listPublishedByTenant = vi.fn(async () => [product('poster', { images }), product('mug')]);
-    const gallery = (id: string) => getStorefrontGallery(tenant, id, deps([], { products: { listPublishedByTenant } }));
+    const products = [product('poster', { images }), product('mug')];
+    const findById = vi.fn(async (_tenantId: string, id: string) => products.find((candidate) => candidate.id === id) ?? null);
+    const gallery = (id: string) => getStorefrontGallery(tenant, id, { products: { findById } });
 
-    expect(await gallery('poster')).toEqual({ ok: true, value: [{ url: '/covers/poster.png', alt: '' }, ...images] });
-    expect(listPublishedByTenant).toHaveBeenCalledWith('t-acme');
-    expect(await gallery('unknown')).not.toMatchObject({ ok: true, value: [expect.anything()] });
+    expect(await gallery('poster')).toEqual([{ url: '/covers/poster.png', alt: '' }, ...images]);
+    expect(findById).toHaveBeenCalledExactlyOnceWith('t-acme', 'poster');
+    expect(await gallery('unknown')).toEqual([]);
   });
 });

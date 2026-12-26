@@ -6,10 +6,10 @@ below; it is not evidence of approval, deployment or a restorable copy.
 ## Operator summary
 
 - **Before merge:** the owner records the restore point/go-live item 17 and approves [G1-R2](#decisions-this-release-asks-for), [G2](#decisions-this-release-asks-for) and the [reviewed classes of 0206, 0207 and 0209](#declared-and-reviewed-classes) on the exact promotion head; otherwise the operator does not merge.
-- **Choose the way:** the operator runs both [candidate queries](#choose-rolling-or-application-stopped); rolling requires no rows needing protection, otherwise stop the application.
+- **Choose the way:** the operator runs both [candidate queries](#choose-rolling-or-application-stopped); rolling requires no carrier rows and, where iFirma rows need protection, a maintained issuance hold; otherwise stop the application.
 - **Before automatic rollout:** the operator establishes holds or drains the stopped application, checks pending files/hashes/timeouts and future runtime access, then takes the immediate copy; a failed check blocks rollout ([preparation](#before-the-migration-job)).
 - **Confirm migration:** directly after automatic rollout, check rows/hashes and actual runtime privileges; with the application stopped, confirm before restoring replicas ([confirmation](#confirm-the-migration)).
-- **Overlap, rolling only:** owners/staff obey the domain/configuration/attempt/report rules until OLD requests drain ([rolling procedure](#rolling)).
+- **Overlap, rolling only:** owners/staff obey the domain/configuration/attempt/report rules until OLD requests drain, and any iFirma issuance hold through reconciliation ([rolling procedure](#rolling)).
 - **After NEW-only serving:** the operator reconciles domains, payments, open shipments and queued work before ending release controls ([completion](#after-new-alone-serves)).
 - **Before rollback:** the operator checks NEW-written keys, payable attempts, uncertain invoices and callback registrations; an unsafe case means repair forward ([rollback](#rolling-the-application-back)).
 
@@ -66,11 +66,18 @@ project can migrate production from a `main` build. Otherwise **do not merge**: 
 The operator runs both queries read-only on OLD's schema and retains identifiers,
 callbacks and invoice resolutions privately. A query error is failure, not emptiness.
 
-**Rolling is allowed only with no rows needing protection:** no `needs_protection`
-true in the iFirma result and no rows in the carrier result. A historical invoice
-failure with no current iFirma issuer needs provider/accounting reconciliation,
-not an application stop. Any protection row selects **application stopped**;
-there are no per-endpoint routing exceptions.
+**Rolling requires no carrier rows.** If any iFirma row has `needs_protection` true,
+first drain issuance and hold all manual, API and automatic issuance through NEW-only
+reconciliation. Verify the last dispatch finished and drain earlier requests. Start
+after the hourly dispatch. If the hold may reach another dispatch, disable and verify
+automatic issuance in every affected workspace **before migration**, including workspaces
+inheriting iFirma, or prevent that dispatch: the migration's lock on `tenants` can block
+a later switch while issuance proceeds. Retain the original flags, scopes and completed
+job IDs. Before restoring the flags, reconcile newly completed jobs against orders and
+invoices; arrange manual issuance where needed. Reconcile failed creations without IDs
+before and after. If any required hold cannot be established or maintained, use
+**application stopped**. Historical non-issuers need reconciliation, not a stop. There
+are no per-endpoint routing exceptions.
 
 ### iFirma candidates
 
@@ -250,7 +257,9 @@ Sequence `USAGE` **or** `UPDATE` suffices, as in the runner; table operations fo
 2. At commit, release migration-only holds. NEW starts automatically; confirm
    journal/hashes/runtime access directly after rollout and confirm OLD has drained.
 3. Complete [NEW-only reconciliation](#after-new-alone-serves), then release overlap
-   controls. No iFirma-issuance or carrier-operation hold exists in this eligible case.
+   controls. Release any iFirma hold only after OLD drains, reconciliation is complete
+   and no existing or uncertain creation can be retried. Ordinary carrier operations
+   need no hold.
 
 **Migration-only:** until commit, owners/editors/API callers do not directly save
 published products/prices, checkout consents, public courses/previews or spaces,
@@ -263,7 +272,8 @@ Sources: [prices](../core/server/usecases/product-prices.ts), [settings](../core
 **Overlap, until OLD drains:** owners and automation do not manually verify, move
 or remove custom domains or set/clear assignments; adding an unverified domain is
 harmless. They leave workspace carrier connections/sources/maps and iFirma
-availability/provider/source unchanged, and drain pending carrier OAuth flows.
+credentials, provider and source unchanged; only the automatic-issuance flag may
+change for the hold. They drain pending carrier OAuth flows.
 Organization-only carrier credentials and ordinary shipping are not held.
 Keep inline off; stop attempt-bearing callers, close/expire their provider sessions
 and reconcile payments before fresh hosted purchases, even if inline was never on:
@@ -272,7 +282,7 @@ Staff never use OLD totals/CSV for bookkeeping; version-2-enforcing clients need
 no reporting freeze, but still need the independent iFirma reconciliation above.
 
 Passkeys, ordinary hosted/free purchases without attempt IDs, payment webhooks,
-mail and other jobs need no hold. The previous release's ShipX/campaign holds do
+mail and jobs other than automatic invoice issuance need no hold. The previous release's ShipX/campaign holds do
 not apply. OLD jobs/webhooks build canonical-domain links rather than overrides;
 saved payloads keep their links. OLD's scheduled verification can miss `main`,
 so domain reconciliation remains mandatory. Sources: [domains](../adapters/db/repositories.ts), [checkout](../core/server/usecases/checkout.ts), [reports](../core/contract/consumer-sales.ts).

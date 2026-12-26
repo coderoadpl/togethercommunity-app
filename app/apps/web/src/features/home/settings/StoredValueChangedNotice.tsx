@@ -5,9 +5,9 @@ import type { useWholeValueDraft } from './use-whole-value-draft.js';
 import type { useWholeValueSave } from './use-whole-value-save.js';
 
 type DraftControls = Pick<ReturnType<typeof useWholeValueDraft>, 'refused' | 'changedElsewhere' | 'showingStored' | 'showStored' | 'useStored' | 'keepEdit'>;
-type SaveControls = Pick<ReturnType<typeof useWholeValueSave>, 'saving' | 'savedUnread' | 'readAgain' | 'forgetOutcome'>;
+type SaveControls = Pick<ReturnType<typeof useWholeValueSave>, 'saving' | 'locked' | 'savedUnread' | 'readAgain' | 'forgetOutcome'>;
 
-export const StoredValueChangedNotice = ({ draft, save }: { draft: DraftControls; save: SaveControls }) => {
+export const StoredValueChangedNotice = ({ draft, save, otherEditRefused = false }: { draft: DraftControls; save: SaveControls; otherEditRefused?: boolean }) => {
   const labels = useTranslations().common.changedElsewhere;
   const settle = (action: () => void) => () => {
     action();
@@ -23,13 +23,15 @@ export const StoredValueChangedNotice = ({ draft, save }: { draft: DraftControls
               <Button type="button" size="small" variant="outlined" onClick={() => draft.showStored(!draft.showingStored)}>
                 {draft.showingStored ? labels.backToEdit : labels.showStored}
               </Button>
-              <Button type="button" size="small" variant="outlined" disabled={save.saving} onClick={settle(draft.useStored)}>{labels.useStored}</Button>
-              <Button type="button" size="small" variant="outlined" disabled={save.saving} onClick={settle(draft.keepEdit)}>{labels.keepEdit}</Button>
+              <Button type="button" size="small" variant="outlined" disabled={save.locked} onClick={settle(draft.useStored)}>{labels.useStored}</Button>
+              <Button type="button" size="small" variant="outlined" disabled={save.locked} onClick={settle(draft.keepEdit)}>{labels.keepEdit}</Button>
             </Stack>
           </Stack>
         </Alert>
       ) : null}
-      {draft.refused ? <Alert severity="error" role="alert">{labels.refused}</Alert> : null}
+      {(draft.refused || otherEditRefused) && !save.saving ? (
+        <Alert severity="error" role="alert">{draft.refused && draft.changedElsewhere ? labels.refused : labels.refusedUnsaved}</Alert>
+      ) : null}
       {save.savedUnread ? (
         <Alert severity="warning" role="alert" data-testid="stored-value-unread">
           <Stack useFlexGap spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>

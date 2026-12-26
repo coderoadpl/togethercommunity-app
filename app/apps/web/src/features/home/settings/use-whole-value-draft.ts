@@ -3,8 +3,9 @@ import { useState } from 'react';
 interface Draft<Entered, Stored> {
   entered: Entered;
   baseline: Stored;
-  refusal: 'invalid' | 'outdated' | null;
-  difference: 'none' | 'noticed' | 'viewed';
+  invalid: boolean;
+  refused: boolean;
+  viewed: boolean;
 }
 
 interface WholeValueDraftOptions<Entered, Stored> {
@@ -15,10 +16,7 @@ interface WholeValueDraftOptions<Entered, Stored> {
 }
 
 const startDraft = <Entered, Stored>(entered: Entered, baseline: Stored): Draft<Entered, Stored> =>
-  ({ entered, baseline, refusal: null, difference: 'none' });
-
-const withoutRefusal = <Entered, Stored>(draft: Draft<Entered, Stored>, ended: Draft<Entered, Stored>['refusal']): Draft<Entered, Stored> =>
-  draft.refusal === ended ? { ...draft, refusal: null } : draft;
+  ({ entered, baseline, invalid: false, refused: false, viewed: false });
 
 const draftAgainstStored = <Entered, Stored>(
   draft: Draft<Entered, Stored> | null,
@@ -28,39 +26,38 @@ const draftAgainstStored = <Entered, Stored>(
   const takenBack = matches(draft.entered, draft.baseline);
   const storedMoved = !sameStored(draft.baseline, stored);
   if (matches(draft.entered, stored)) {
-    const untouched = takenBack && !storedMoved && draft.refusal === null && draft.difference === 'none';
+    const untouched = takenBack && !storedMoved && !draft.invalid && !draft.refused && !draft.viewed;
     return untouched ? draft : startDraft(draft.entered, stored);
   }
   if (takenBack) return null;
-  if (storedMoved) return draft.difference === 'none' ? { ...draft, difference: 'noticed' } : draft;
-  return draft.difference === 'none' ? draft : { ...withoutRefusal(draft, 'outdated'), difference: 'none' };
+  return draft.viewed && !storedMoved ? { ...draft, viewed: false } : draft;
 };
 
 export const useWholeValueDraft = <Entered, Stored>(value: WholeValueDraftOptions<Entered, Stored>) => {
-  const { stored, toEntered, matches } = value;
+  const { stored, toEntered, matches, sameStored } = value;
   const [previousDraft, setDraft] = useState<Draft<Entered, Stored> | null>(null);
   const draft = draftAgainstStored(previousDraft, value);
   if (draft !== previousDraft) setDraft(draft);
-  const showingStored = draft?.difference === 'viewed';
+  const changedElsewhere = draft !== null && !sameStored(draft.baseline, stored);
+  const showingStored = draft?.viewed ?? false;
   const changeSubmitted = (change: (submitted: Draft<Entered, Stored>) => Draft<Entered, Stored> | null) => () =>
     setDraft((current) => current !== null && current.entered === draft?.entered ? change(current) : current);
   return {
     shown: draft === null || showingStored ? toEntered(stored) : draft.entered,
     edit: draft === null || matches(draft.entered, draft.baseline) ? null : { entered: draft.entered, baseline: draft.baseline },
-    invalid: draft?.refusal === 'invalid',
-    refused: draft?.refusal === 'outdated',
-    changedElsewhere: draft !== null && draft.difference !== 'none',
+    invalid: draft?.invalid ?? false,
+    refused: draft?.refused ?? false,
+    changedElsewhere,
     showingStored,
-    enter: (entered: Entered) => setDraft(draft === null ? startDraft(entered, stored) : { ...withoutRefusal(draft, 'invalid'), entered }),
-    markInvalid: () => setDraft(draft === null ? null : { ...draft, refusal: 'invalid' }),
-    showStored: (requested: boolean) =>
-      setDraft(draft === null || draft.difference === 'none' ? draft : { ...draft, difference: requested ? 'viewed' : 'noticed' }),
+    enter: (entered: Entered) => setDraft(draft === null ? startDraft(entered, stored) : { ...draft, invalid: false, entered }),
+    markInvalid: () => setDraft(draft === null ? null : { ...draft, invalid: true }),
+    showStored: (requested: boolean) => setDraft(draft !== null && changedElsewhere ? { ...draft, viewed: requested } : draft),
     useStored: () => setDraft(null),
     keepEdit: () => setDraft(draft === null ? null : startDraft(draft.entered, stored)),
     submission: {
-      sent: changeSubmitted((submitted) => ({ ...submitted, refusal: null })),
+      sent: changeSubmitted((submitted) => ({ ...submitted, invalid: false, refused: false })),
       stored: changeSubmitted(() => null),
-      outdated: changeSubmitted((submitted) => ({ ...submitted, refusal: 'outdated' })),
+      outdated: changeSubmitted((submitted) => ({ ...submitted, refused: true })),
     },
   };
 };

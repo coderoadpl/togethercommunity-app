@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { OUTDATED_COPY_REASON } from '#core/domain/index.js';
 
@@ -25,39 +25,45 @@ export const useWholeValueSave = ({ submission, onStored }: {
 }) => {
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [readDuringSave, setReadDuringSave] = useState<number | null>(null);
-  const finishedReads = () => queryClient.getQueryState(actions.tenantSettings.queryKey)?.dataUpdateCount ?? 0;
-  const refetchSettings = () => queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+  const [readAfterAnswer, setReadAfterAnswer] = useState<'finished' | 'running' | 'missing'>('finished');
+  // The promise of a paused or cancelled read resolves too, and a cache write also counts as an update, so only the query events tell that a read finished.
+  useEffect(() => queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated' || event.query.queryHash !== hashKey(actions.tenantSettings.queryKey)) return;
+    if (event.action.type === 'success' && event.action.manual !== true) setReadAfterAnswer('finished');
+    else if (event.query.state.fetchStatus !== 'fetching') setReadAfterAnswer((read) => read === 'running' ? 'missing' : read);
+  }), [queryClient]);
+  const readSettings = () => {
+    void queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+    const started = queryClient.getQueryState(actions.tenantSettings.queryKey)?.fetchStatus === 'fetching';
+    setReadAfterAnswer(started ? 'running' : 'missing');
+  };
   const save = useMutation({
     ...actions.updateTenantSettings,
     onMutate: () => {
       submission.sent();
-      setReadDuringSave(null);
-      return { submission, readsWhenSent: finishedReads() };
+      setReadAfterAnswer('finished');
+      return { submission };
     },
-    onSuccess: async (saved, changes, sent) => {
-      const readsWhenAnswered = finishedReads();
-      // A read that finished during the save may have run before or after the write, so neither value is known to be the current one.
-      if (readsWhenAnswered !== sent.readsWhenSent) setReadDuringSave(readsWhenAnswered);
-      else {
-        queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
-          cached === undefined ? undefined : withSavedFields(cached, saved, changes));
-      }
+    onSuccess: (saved, changes, sent) => {
+      queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
+        cached === undefined ? undefined : withSavedFields(cached, saved, changes));
       sent.submission.stored();
-      await refetchSettings();
-      await onStored?.();
+      readSettings();
+      void onStored?.();
     },
-    onError: async (error, _changes, sent) => {
-      if (isConflict(error)) await refetchSettings();
+    onError: (error, _changes, sent) => {
+      if (isConflict(error)) readSettings();
       if (isOutdatedCopy(error)) sent?.submission.outdated();
     },
   });
-  const savedUnread = save.isSuccess && settings.isError && readDuringSave === finishedReads();
+  const saving = save.isPending || readAfterAnswer === 'running';
+  const savedUnread = save.isSuccess && readAfterAnswer === 'missing';
   return {
     submit: save.mutate,
     forgetOutcome: save.reset,
-    saving: save.isPending,
-    saved: save.isSuccess && !savedUnread,
+    saving,
+    locked: saving || savedUnread,
+    saved: save.isSuccess && readAfterAnswer === 'finished',
     savedUnread,
     readAgain: () => void settings.refetch(),
     error: isOutdatedCopy(save.error) ? null : save.error,

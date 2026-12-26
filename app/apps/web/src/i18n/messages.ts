@@ -474,6 +474,7 @@ export interface Messages {
     unsavedChanges: string;
     changedElsewhere: {
       refused: string;
+      refusedUnsaved: string;
       notice: string;
       showingStored: string;
       showStored: string;

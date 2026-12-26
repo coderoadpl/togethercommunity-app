@@ -191,15 +191,22 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const coupons = useQuery({ ...actions.couponOptions, enabled: rates.shown.length > 0 });
   const save = useWholeValueSave({
     submission: {
-      ...rates.submission,
+      sent: () => {
+        rates.submission.sent();
+        token.submission.sent();
+      },
       stored: () => {
         rates.submission.stored();
         token.submission.stored();
       },
+      outdated: () => {
+        rates.submission.outdated();
+        token.submission.outdated();
+      },
     },
     onStored: () => queryClient.invalidateQueries(actions.publicPaymentConfig),
   });
-  const unavailable = !settings.isSuccess || save.saving;
+  const unavailable = !settings.isSuccess || save.locked;
   const disabled = !canEdit || unavailable;
   const ratesDisabled = disabled || rates.showingStored;
   useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
@@ -366,7 +373,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           {rates.shown.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
         </Stack>
       ) : null}
-      <StoredValueChangedNotice draft={rates} save={save} />
+      <StoredValueChangedNotice draft={rates} save={save} otherEditRefused={token.refused} />
       {rates.invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="shipping-geowidget-token">{t.shipping.geowidgetToken}</FormLabel>

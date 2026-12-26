@@ -26,7 +26,7 @@ export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) =>
     sameStored: sameCheckoutReturnOrigins,
   });
   const save = useWholeValueSave({ submission: draft.submission });
-  const unavailable = !settings.isSuccess || save.saving;
+  const unavailable = !settings.isSuccess || save.locked;
   useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
 
   return (

@@ -9205,6 +9205,13 @@ describe('public checkout session-status route', () => {
     expect(await current.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: kind } });
   });
 
+  it.each(['3&statusVersion=2', '2&statusVersion=3', '2&statusVersion=2'])('rejects repeated checkout status versions %s before reading orders', async (versions) => {
+    const { app, findOrderByProviderObjectIds } = statusApp();
+    const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${versions}`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(findOrderByProviderObjectIds).not.toHaveBeenCalled();
+  });
   it.each(['2', '3', '1000'])('serves checkout metadata to a paired-version client requesting %s', async (version) => {
     const { app } = statusApp();
     const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${version}`, { headers: { [TENANT_HEADER]: 'acme' } });

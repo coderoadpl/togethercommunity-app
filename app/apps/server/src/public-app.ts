@@ -731,6 +731,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   });
 
   app.get(API_PATHS.publicCheckoutSessionStatus, async (c) => {
+    if ((c.req.queries('statusVersion')?.length ?? 0) > 1) return respondPublic(err(validation('Invalid checkout session id')));
     const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));

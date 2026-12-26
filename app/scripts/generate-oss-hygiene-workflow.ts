@@ -166,7 +166,7 @@ ${setup()}
     name: oss-hygiene-plan
     if: github.event.deleted != true
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:

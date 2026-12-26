@@ -121,7 +121,11 @@ request's merge base and its exact final head. All of these must hold:
   `staging-next`, and no other pull request ever used the same head branch name. A
   workflow run names its branch, not its pull request.
 - It was merged by a merge commit with exactly two parents, the second being that
-  head, and there is one merge base.
+  head, and that merge commit lies on the first-parent line of the base branch. A pull
+  request merged into another branch first gives no evidence.
+- There is one merge base, it lies on the same line, and so does the base revision
+  GitHub recorded for the pull request, between the merge base and the merge. Every
+  base on that stretch gives the same range, so the range is certain.
 - GitHub returns the complete list of runs of `.github/workflows/oss-hygiene.yml` for
   that head SHA and the `pull_request_target` event. A check name alone is never
   evidence, because any workflow can report one; `oss-hygiene-push-*` results are not
@@ -130,40 +134,67 @@ request's merge base and its exact final head. All of these must hold:
   later red run or a re-run that turns red withdraws the evidence.
 - The base of the pull request did not change after that run, nor in the five minutes
   before it.
-- The prompt in force on the release pull request's base is byte for byte the one that
-  pull request was evaluated under, and it did not change on its base while it was open.
+- The prompt is byte for byte the same in every revision of that stretch of the base
+  line and equals the prompt in force on the release pull request's base. Commit dates
+  play no part.
+- A pull request into `main` or `staging` must fit in six parts without its title and
+  body, which leaves two parts for that text. Otherwise its own run may have relied on
+  earlier evidence, so it gives none. Its commits count through their own pull requests
+  and the rest is evaluated again. Withdrawn evidence therefore never survives in a
+  later release pull request.
 
 Anything missing, expired, unexpected or unreadable (an API error, a rate limit, an
 incomplete page) means no evidence for that pull request; if the list of pull requests
-cannot be read, there is none at all. The change is then evaluated or refused as before.
+cannot be read, there is none at all. An evidence list longer than 100000 bytes is not
+used. The change is then evaluated or refused as before.
 
-What the model still receives: the title and body of the release pull request, the full
-path list, the full skipped inventory, the message of every commit without evidence,
-every net hunk with at least one added line from such a commit, and additions of such
-commits that a later commit removed. The content a merge commit adds beyond all its
-parents belongs to the merge commit, so a conflict resolution or a hand-made release
-branch is evaluated. The same commits arriving through another branch keep their
-evidence; a cherry-picked or squashed copy is a different commit and is evaluated.
+What the model still receives:
+
+- The title and body of the release pull request, the full path list, the full skipped
+  inventory and the message of every commit without evidence.
+- Every added line of the net change, unless Git attributes this occurrence of the line
+  to a commit inside an evaluated range **and** the diff of that range showed the same
+  text as added in the same file. A repeated line, such as a closing brace, is therefore
+  judged where it stands. Up to ten lines around each line sent are included when they
+  are at most 1000 characters long.
+- Every other text that a commit without evidence added, once per file, even when a
+  later commit removed it or an evaluated line repeats it.
+- A changed file that cannot be decoded as text, unless an evaluated range showed the
+  same bytes in full. Decodable text that Git reports as binary is always sent.
+
+The content a merge commit adds beyond all its parents belongs to the merge commit, so a
+conflict resolution or a hand-made release branch is evaluated. The same commits
+arriving through another branch keep their evidence; a cherry-picked or squashed copy is
+a different commit and is evaluated.
 
 Evidence follows commits, not text fragments. An evaluation leaves out text that was
 already in its base, so a fragment match could treat text as evaluated that nobody
-evaluated. A commit is either inside an evaluated range or not.
+evaluated.
 
 A prompt change withdraws all evidence given under the older prompt. A policy change
 does not: policy drives the deterministic check, which reads the whole change under the
 current policy. A change to the scripts or the model does not withdraw evidence by
 itself; change the prompt in the same contribution when older verdicts must not count.
 
-Limits to know: a meaning that appears only when separately evaluated lines are read
-together is not evaluated again; hunks that only delete lines are left out of the rest;
-and someone who may delete workflow runs could remove a later red run.
+Limits to know:
+
+- A meaning that appears only when separately evaluated lines are read together is not
+  evaluated again. Changes that only delete lines are left out of the rest.
+- Someone who may delete workflow runs could remove a later red run.
+- The rule trusts the base revision GitHub records and the first-parent line of the base
+  branch. A direct push that rewrites or replaces that line is outside this proof; a
+  force push recorded for an open pull request counts as a base change. When a base
+  branch is reset or deleted, pull requests merged into its old line lose their evidence.
+- The six-part rule uses the current scripts and policy, not those of the old run.
 
 The plan step reads pull requests, workflow runs and issue events with the workflow's
-own read-only token. The log shows only counts: evaluated pull requests and commits left
-to evaluate. The scripts, policy, prompt and evidence rule come from the release
-pull request's base; the workflow definition comes from the default branch. A promotion
-is therefore judged by what `main` held before it: the promotion that first brings a
-change of these files to `main` runs under the previous version.
+own read-only token. The log shows only counts: evaluated pull requests, commits left to
+evaluate and evidence lookups that failed. A failed lookup next to a refusal points to a
+token or API problem, not to the size alone. The scripts, policy, prompt and evidence
+rule come from the release pull request's base; the workflow definition comes from the
+default branch. A promotion is therefore judged by what `main` held before it: the
+promotion that first brings a change of these files to `main` runs under the previous
+version.
 
 ## AI input and configuration
 

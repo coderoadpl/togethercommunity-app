@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { findEvaluatedRanges, githubApi, parseEvaluatedRanges, PROMPT_PATH, uncheckedRemainder } from './oss-hygiene-evidence.js';
+import { findEvaluatedRanges, githubApi, parseEvaluatedRanges, PROMPT_PATH, RELEASE_BASES, serializeEvaluatedRanges, uncheckedRemainder } from './oss-hygiene-evidence.js';
 import type { EvaluatedRange } from './oss-hygiene-evidence.js';
 import { collectDiffByCommit, detectors, InvalidPathError, isUtf8, logLocation, parsePolicy } from './oss-hygiene.js';
 import type { Change, CollectedChange, LogOrigin, Patch, Policy } from './oss-hygiene.js';
@@ -12,7 +12,7 @@ export const INPUT_BYTE_CAP = 150_000;
 export const MAX_PARTS = 8;
 const PATCH_BATCH_BYTES = 12_000;
 const MAX_LOGGED_LINE = 999_999;
-const RELEASE_BASES: readonly unknown[] = ['main', 'staging'];
+const PARTS_RESERVED_FOR_PULL_REQUEST_TEXT = 2;
 export const findingCategories: readonly string[] = [...detectors, 'deployment', 'personal-data', 'private-repository', 'incomplete-input'];
 export const verdictSchema = {
   type: 'object', additionalProperties: false,
@@ -186,16 +186,16 @@ async function plan(): Promise<void> {
   output('mode', disposition);
   if (disposition !== 'evaluate') { output('planned', 'true'); return; }
   const input = changeInput();
-  const evaluated = fitsReview(input.collected.change) ? [] : await releaseEvidence(input);
-  const parts = partitionChange(changeToReview(input, evaluated));
-  output('evidence', evaluated.length === 0 ? '' : JSON.stringify(evaluated));
+  const evidence = fitsReview(input.collected.change) ? '' : await releaseEvidence(input);
+  const parts = partitionChange(changeToReview(input, parseEvaluatedRanges(evidence)));
+  output('evidence', evidence);
   output('matrix', JSON.stringify({ part: parts.map((_, index) => index + 1) }));
   output('count', String(parts.length));
   output('planned', 'true');
 }
 
-function fitsReview(change: Change): boolean {
-  try { return partitionChange(change).length > 0; } catch (error) {
+function fitsReview(change: Change, maxParts = MAX_PARTS): boolean {
+  try { return partitionChange(change).length <= maxParts; } catch (error) {
     if (error instanceof InputSizeError) return false;
     throw error;
   }
@@ -203,12 +203,18 @@ function fitsReview(change: Change): boolean {
 
 type ChangeInput = { root: string; base: string; head: string; policy: Policy; collected: CollectedChange };
 
-async function releaseEvidence({ root, base, head }: ChangeInput): Promise<EvaluatedRange[]> {
+async function releaseEvidence({ root, base, head, policy }: ChangeInput): Promise<string> {
   const token = process.env.GH_TOKEN ?? '';
   const repository = process.env.GITHUB_REPOSITORY ?? '';
-  if (token === '' || !isReleasePullRequest(eventInput(), process.env.GITHUB_EVENT_NAME ?? '', repository)) return [];
+  if (token === '' || !isReleasePullRequest(eventInput(), process.env.GITHUB_EVENT_NAME ?? '', repository)) return '';
   const read = githubApi(token, process.env.GITHUB_API_URL ?? 'https://api.github.com');
-  return findEvaluatedRanges({ root, base, head, repository, trustedPrompt: readFileSync(join(root, PROMPT_PATH)), read });
+  const fitsAlone = (range: EvaluatedRange) =>
+    fitsReview(collectDiffByCommit(root, range.base, range.head, '', policy).change, MAX_PARTS - PARTS_RESERVED_FOR_PULL_REQUEST_TEXT);
+  const { ranges, failedLookups } = await findEvaluatedRanges({ root, base, head, repository, trustedPrompt: readFileSync(join(root, PROMPT_PATH)), read, fitsAlone });
+  if (failedLookups > 0) console.log(`OSS hygiene AI: evidence lookups that failed: ${String(failedLookups)}.`);
+  const evidence = serializeEvaluatedRanges(ranges);
+  if (ranges.length > 0 && evidence === '') console.log('OSS hygiene AI: the evidence list exceeds its size limit and is not used.');
+  return evidence;
 }
 
 function changeToReview(input: ChangeInput, evaluated: readonly EvaluatedRange[]): Change {

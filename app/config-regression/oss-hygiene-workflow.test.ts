@@ -161,6 +161,7 @@ describe('independent OSS hygiene workflow', () => {
     const plan = generated.jobs['oss-hygiene-plan'];
     const prepare = generated.jobs['oss-hygiene-parts']?.steps.find((entry) => entry.id === 'prepare');
     expect(plan?.permissions).toEqual({ contents: 'read' });
+    expect(plan?.['timeout-minutes']).toBe(20);
     expect(plan?.steps.find((entry) => entry.id === 'plan')?.env?.GH_TOKEN).toBe('${{ github.token }}');
     expect(plan?.outputs?.evidence).toBe('${{ steps.plan.outputs.evidence }}');
     expect(prepare?.env?.EVIDENCE).toBe('${{ needs.oss-hygiene-plan.outputs.evidence }}');

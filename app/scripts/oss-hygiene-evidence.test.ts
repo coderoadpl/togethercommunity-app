@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { decidingRunTime, findEvaluatedRanges, parseEvaluatedRanges, PROMPT_PATH, uncheckedRemainder } from './oss-hygiene-evidence.js';
+import { decidingRunTime, findEvaluatedRanges, parseEvaluatedRanges, PROMPT_PATH, serializeEvaluatedRanges, uncheckedRemainder } from './oss-hygiene-evidence.js';
 import type { ReadApi } from './oss-hygiene-evidence.js';
 import { isReleasePullRequest, partitionChange } from './oss-hygiene-review.js';
 import { collectDiffByCommit } from './oss-hygiene.js';
@@ -89,9 +89,13 @@ class Project {
 
   recordPull(branch: string, head: string, merge: string, overrides: Fixture = {}) {
     this.pulls.push({
-      number: this.pulls.length + 1, created_at: PR_CREATED, merged_at: day(4), merge_commit_sha: merge,
-      head: { ref: branch, sha: head, repo: { full_name: repository } }, base: { ref: 'staging-next', repo: { full_name: repository } }, ...overrides,
+      number: this.pulls.length + 1, merged_at: day(4), merge_commit_sha: merge,
+      head: { ref: branch, sha: head, repo: { full_name: repository } }, base: this.pullBase('staging-next', this.git(['rev-parse', `${merge}^1`])), ...overrides,
     });
+  }
+
+  pullBase(ref: string, sha = this.base): Fixture {
+    return { ref, sha, repo: { full_name: repository } };
   }
 
   run(branch: string, head: string, overrides: Fixture = {}): Fixture {
@@ -116,15 +120,26 @@ class Project {
     return number === undefined ? Promise.reject(new Error('Unknown path')) : Promise.resolve(pageOf(this.events.get(Number(number)) ?? []));
   };
 
-  evidence({ head = 'staging-next', read = this.read, trustedPrompt = prompt } = {}) {
+  publishBranches() {
+    for (const branch of ['main', 'staging', 'staging-next']) {
+      if (this.git(['branch', '--list', branch]) !== '') this.git(['update-ref', `refs/remotes/origin/${branch}`, branch]);
+    }
+  }
+
+  lookup({ head = 'staging-next', read = this.read, trustedPrompt = prompt, fitsAlone = (): boolean => true } = {}) {
+    this.publishBranches();
     return findEvaluatedRanges({
-      root: this.root, base: this.base, head: this.git(['rev-parse', head]), repository, trustedPrompt: Buffer.from(trustedPrompt), read,
+      root: this.root, base: this.base, head: this.git(['rev-parse', head]), repository, trustedPrompt: Buffer.from(trustedPrompt), read, fitsAlone,
     });
+  }
+
+  async evidence(options: Parameters<Project['lookup']>[0] = {}) {
+    return (await this.lookup(options)).ranges;
   }
 
   async remainder(head = 'staging-next') {
     const evaluated = await this.evidence({ head });
-    const range = { root: this.root, base: this.base, head: this.git(['rev-parse', head]), policy };
+    const range = { root: this.root, base: this.base, head: this.git(['rev-parse', head]) };
     const pullRequest = JSON.stringify({ title: 'Release title', body: 'Release body' });
     const { change, uncheckedCommits } = uncheckedRemainder({ ...range, collected: collectDiffByCommit(range.root, range.base, range.head, pullRequest, policy), evaluated });
     const reviewText = partitionChange(change).flatMap((part) => part.files).filter((file) => file.name !== 'index.txt').map((file) => file.content).join('\n');
@@ -167,11 +182,18 @@ describe('evidence that a merged pull request was evaluated', () => {
 
   it.each<[string, Fixture]>([
     ['an unmerged pull request', { merged_at: null }],
-    ['a base outside the protected flow', { base: { ref: 'feature/base', repo: { full_name: repository } } }],
-    ['a base in another repository', { base: { ref: 'staging-next', repo: { full_name: 'example/fork' } } }],
+    ['a missing base revision', { base: { ref: 'staging-next', repo: { full_name: repository } } }],
+    ['a base revision away from the base branch', { base: { ref: 'staging-next', sha: 'b'.repeat(40), repo: { full_name: repository } } }],
     ['a merge commit that is not available', { merge_commit_sha: 'b'.repeat(40) }],
   ])('rejects %s', async (_name, pull) => {
     expect(await projectWith({ pull }).project.evidence()).toEqual([]);
+  });
+
+  it.each([['feature/base', repository], ['staging-next', 'example/fork']])('rejects the base %s in %s', async (ref, owner) => {
+    const { project } = projectWith();
+    project.git(['update-ref', 'refs/remotes/origin/feature/base', 'staging-next']);
+    project.pulls[0] = { ...project.pulls[0], base: { ref, sha: project.base, repo: { full_name: owner } } };
+    expect(await project.evidence()).toEqual([]);
   });
 
   it('rejects a fork-owned pull request', async () => {
@@ -202,6 +224,46 @@ describe('evidence that a merged pull request was evaluated', () => {
     expect(await projectWith({ events: [{ event, created_at: day(3, '00:58:00') }] }).project.evidence()).toEqual([]);
     expect(await projectWith({ events: [{ event }] }).project.evidence()).toEqual([]);
     expect(await projectWith({ events: [{ event, created_at: day(3, '00:30:00') }] }).project.evidence()).toHaveLength(1);
+  });
+});
+
+describe('the range an evaluation really covered', () => {
+  const throughOlderBranch = (staleBase = false) => {
+    const project = new Project();
+    project.branch('fix/older', 'staging-next', { 'older.txt': 'older text\n' });
+    project.git(['checkout', '-q', 'staging-next']);
+    project.write('landed.txt', 'text nobody read\n');
+    const landed = project.commit('Land without an evaluation', 2);
+    const head = project.branch('feature/one', 'staging-next', { 'one.txt': 'evaluated text\n' });
+    project.recordPull('feature/one', head, project.merge('feature/one', 'fix/older'), { base: project.pullBase('staging-next', staleBase ? project.base : landed) });
+    project.runs.set(head, [project.run('feature/one', head)]);
+    return project;
+  };
+
+  it.each([false, true])('gives no evidence for a pull request merged into another branch first (stale base: %s)', async (staleBase) => {
+    const project = throughOlderBranch(staleBase);
+    project.merge('fix/older', 'staging-next');
+    expect(await project.evidence()).toEqual([]);
+    expect((await project.remainder()).reviewText).toContain('+text nobody read');
+  });
+
+  it('gives no evidence when that other branch became the base branch', async () => {
+    const project = throughOlderBranch();
+    project.git(['checkout', '-q', 'staging-next']);
+    project.git(['merge', '-q', '--ff-only', 'fix/older']);
+    expect(await project.evidence()).toEqual([]);
+    expect((await project.remainder()).reviewText).toContain('+text nobody read');
+  });
+
+  it('gives no evidence for a pull request that starts away from the base branch line', async () => {
+    const project = new Project();
+    const first = project.branch('feature/first', 'staging-next', { 'first.txt': 'first text\n' });
+    const second = project.branch('feature/second', 'feature/first', { 'second.txt': 'second text\n' });
+    for (const [branch, head] of [['feature/first', first], ['feature/second', second]] as const) {
+      project.recordPull(branch, head, project.merge(branch, 'staging-next'));
+      project.runs.set(head, [project.run(branch, head)]);
+    }
+    expect((await project.evidence()).map((range) => range.head)).toEqual([first]);
   });
 });
 
@@ -239,7 +301,7 @@ describe('GitHub API failures and pagination', () => {
   it.each(['/pulls?', '/runs?', '/events?'])('finds no evidence when %s fails', async (fragment) => {
     const { project } = projectWith();
     const read: ReadApi = (path) => path.includes(fragment) ? Promise.reject(new Error('rate limit')) : project.read(path);
-    expect(await project.evidence({ read })).toEqual([]);
+    expect(await project.lookup({ read })).toEqual({ ranges: [], failedLookups: 1 });
   });
 
   it('reads every page and drops all evidence when one page of the pull request list fails', async () => {
@@ -262,7 +324,9 @@ describe('GitHub API failures and pagination', () => {
     const { project, head } = projectWith();
     const second = project.mergedPull('feature/two', { 'two.txt': 'second text\n' });
     const read: ReadApi = (path) => path.includes(`head_sha=${head}`) ? Promise.reject(new Error('unavailable')) : project.read(path);
-    expect((await project.evidence({ read })).map((range) => range.head)).toEqual([second]);
+    const { ranges, failedLookups } = await project.lookup({ read });
+    expect(ranges.map((range) => range.head)).toEqual([second]);
+    expect(failedLookups).toBe(1);
   });
 });
 
@@ -271,17 +335,18 @@ describe('prompt changes', () => {
     expect(await projectWith().project.evidence({ trustedPrompt: 'Stricter instructions\n' })).toEqual([]);
   });
 
-  it('drops evidence when the prompt changed on the base while the pull request was open', async () => {
+  it('drops evidence when the prompt changed on the base line, whatever the commit dates say', async () => {
     const project = new Project();
     const head = project.branch('feature/one', 'staging-next', { 'one.txt': 'evaluated text\n' });
     project.git(['checkout', '-q', 'staging-next']);
     project.write(PROMPT_PATH, 'Stricter instructions\n');
-    project.commit('Change the prompt', 4);
-    project.recordPull('feature/one', head, project.merge('feature/one', 'staging-next'));
+    project.commit('Change the prompt with an old date', 1);
+    project.recordPull('feature/one', head, project.merge('feature/one', 'staging-next'), { base: project.pullBase('staging-next') });
     project.runs.set(head, [project.run('feature/one', head)]);
     expect(await project.evidence({ trustedPrompt: 'Stricter instructions\n' })).toEqual([]);
-    project.pulls[0] = { ...project.pulls[0], created_at: day(5) };
-    expect(await project.evidence({ trustedPrompt: 'Stricter instructions\n' })).toHaveLength(1);
+    expect(await project.evidence()).toEqual([]);
+    const later = project.mergedPull('feature/two', { 'two.txt': 'second text\n' });
+    expect((await project.evidence({ trustedPrompt: 'Stricter instructions\n' })).map((range) => range.head)).toEqual([later]);
   });
 });
 
@@ -329,10 +394,15 @@ describe('content that still needs an evaluation', () => {
     expect(reviewText).toContain('Change on feature/two');
   });
 
-  it('keeps the same text added again by a commit without evidence', async () => {
+  it('keeps the same text added again by a commit without evidence, where it was added', async () => {
     const { project } = projectWith();
-    project.mergedPull('feature/two', { 'one.txt': 'evaluated text\nother\nevaluated text\n' }, { run: { conclusion: 'failure' } });
-    expect((await project.remainder()).reviewText).toContain('+evaluated text');
+    const lines = `evaluated text\n${Array.from({ length: 40 }, (_, index) => `line ${String(index)}\n`).join('')}`;
+    project.mergedPull('feature/lines', { 'one.txt': lines });
+    project.mergedPull('feature/two', { 'one.txt': `${lines}evaluated text\n` }, { run: { conclusion: 'failure' } });
+    const { change } = await project.remainder();
+    const content = change.patches.map((patch) => patch.content).join('');
+    expect(content).toContain('+line 39\n+evaluated text\n');
+    expect(content).not.toContain('+line 20\n');
   });
 
   it('keeps unchecked text that imitates a hunk header after a carriage return', async () => {
@@ -340,6 +410,80 @@ describe('content that still needs an evaluation', () => {
     project.mergedPull('feature/two', { 'two.txt': 'before\r@@ hidden text\n' }, { run: { conclusion: 'failure' } });
     const { change } = await project.remainder();
     expect(change.patches.find((patch) => patch.path === 'two.txt')?.content).toContain('before\r@@ hidden text');
+  });
+
+  it('keeps the first line of a file with a byte order mark, also when a later commit removes it', async () => {
+    const { project } = projectWith();
+    project.mergedPull('feature/two', { 'bom.txt': '\uFEFFunchecked first line\n', 'gone.txt': '\uFEFFremoved first line\n' }, { run: { conclusion: 'failure' } });
+    project.git(['rm', '-q', 'gone.txt']);
+    project.commit('Remove a file', 5);
+    const { reviewText } = await project.remainder();
+    expect(reviewText).toContain('unchecked first line');
+    expect(reviewText).toContain('removed first line');
+  });
+
+  it('attributes repeated lines by occurrence and keeps only the surroundings of unchecked ones', async () => {
+    const blocks = Array.from({ length: 5000 }, (_, index) => `evaluated block ${String(index)} {\n}\n`);
+    const project = new Project();
+    project.mergedPull('feature/one', { 'one.txt': blocks.join('') });
+    project.mergedPull('feature/two', { 'one.txt': blocks.with(2500, 'evaluated block 2500 {\n}\nunchecked block {\n}\n').join('') }, { run: { conclusion: 'failure' } });
+    const { change } = await project.remainder();
+    const content = change.patches.map((patch) => patch.content).join('');
+    expect(content).toContain('+unchecked block {\n+}\n');
+    expect(content).toContain('+evaluated block 2500 {');
+    expect(content).toMatch(/^@@ -0,0 \+4993,22 @@$/m);
+    expect(Buffer.byteLength(content)).toBeLessThan(2000);
+  });
+
+  it('leaves out long evaluated lines next to an unchecked one', async () => {
+    const project = new Project();
+    const long = 'evaluated '.repeat(5000);
+    project.mergedPull('feature/one', { 'one.txt': `${long}\nlast\n` });
+    project.mergedPull('feature/two', { 'one.txt': `${long}\nunchecked text\nlast\n` }, { run: { conclusion: 'failure' } });
+    const { reviewText } = await project.remainder();
+    expect(reviewText).toContain('+unchecked text\n+last');
+    expect(reviewText).not.toContain('evaluated evaluated');
+  });
+
+  it('sends text an evaluated pull request only moved back to where unchecked work had put it', async () => {
+    const { project } = projectWith();
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${String(index)}\n`).join('');
+    project.mergedPull('feature/lines', { 'moved.txt': lines });
+    project.mergedPull('feature/two', { 'moved.txt': `unchecked text\n${lines}` }, { run: { conclusion: 'failure' } });
+    project.branch('feature/three', 'staging-next', { 'moved.txt': `${lines}unchecked text\n`, 'three.txt': 'third text\n' });
+    project.write('moved.txt', `unchecked text\n${lines}last evaluated line\n`);
+    const head = project.commit('Move the line back');
+    project.recordPull('feature/three', head, project.merge('feature/three', 'staging-next'));
+    project.runs.set(head, [project.run('feature/three', head)]);
+    const { change, reviewText } = await project.remainder();
+    expect(change.patches.find((patch) => patch.path === 'moved.txt')?.content).toContain('+unchecked text');
+    expect(reviewText).not.toContain('third text');
+  });
+
+  it('sends unchecked text that a later commit removed although an evaluated line repeats it', async () => {
+    const { project } = projectWith();
+    project.mergedPull('feature/two', { 'one.txt': 'evaluated text\nother\nevaluated text\n' }, { run: { conclusion: 'failure' } });
+    project.mergedPull('feature/three', { 'one.txt': 'evaluated text\n' });
+    const { change } = await project.remainder();
+    expect(change.patches).toEqual([]);
+    expect(change.transient.map((patch) => patch.content).join('')).toContain('+evaluated text');
+  });
+
+  it('leaves out an undecodable file only when an evaluation read the same bytes', async () => {
+    const picture = (label: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0x80, 0]), Buffer.from(`printable ${label}`)]);
+    const project = new Project();
+    const save = (path: string, label: string) => { writeFileSync(join(project.root, path), picture(label)); };
+    project.git(['checkout', '-q', '-b', 'feature/one', 'staging-next']);
+    save('same.bin', 'evaluated bytes');
+    save('changed.bin', 'evaluated bytes');
+    const head = project.commit('Add files');
+    project.recordPull('feature/one', head, project.merge('feature/one', 'staging-next'));
+    project.runs.set(head, [project.run('feature/one', head)]);
+    save('changed.bin', 'unchecked bytes');
+    project.commit('Replace a file', 5);
+    const { change } = await project.remainder();
+    expect(change.patches.map((patch) => patch.path)).toEqual(['changed.bin']);
+    expect(change.patches[0]?.content).toContain('+printable unchecked bytes');
   });
 
   it('always keeps the release title, body, full path list and skipped inventory', async () => {
@@ -362,7 +506,29 @@ describe('content that still needs an evaluation', () => {
   });
 });
 
+describe('evidence that relied on other evidence', () => {
+  it('gives none for a pull request into a release branch that did not fit by itself', async () => {
+    const { project } = projectWith();
+    expect(await project.evidence({ fitsAlone: () => false })).toHaveLength(1);
+    project.git(['branch', 'staging', 'main']);
+    project.git(['checkout', '-q', '-b', 'release/composed', 'staging-next']);
+    project.write('composed.txt', 'composed by hand\n');
+    const head = project.commit('Compose the release');
+    project.recordPull('release/composed', head, project.merge('release/composed', 'staging'), { base: project.pullBase('staging') });
+    project.runs.set(head, [project.run('release/composed', head)]);
+    expect((await project.evidence({ head: 'staging' })).map((range) => range.head)).toContain(head);
+    expect((await project.evidence({ head: 'staging', fitsAlone: () => false })).map((range) => range.head)).not.toContain(head);
+  });
+});
+
 describe('evidence handed from the plan to the parts', () => {
+  it('drops a list too long for one environment variable', () => {
+    const range = { base: 'a'.repeat(40), head: 'b'.repeat(40) };
+    expect(parseEvaluatedRanges(serializeEvaluatedRanges(Array.from({ length: 900 }, () => range)))).toHaveLength(900);
+    expect(serializeEvaluatedRanges(Array.from({ length: 1300 }, () => range))).toBe('');
+    expect(serializeEvaluatedRanges([])).toBe('');
+  });
+
   it.each(['{}', '[{}]', '[{"base":"main","head":"HEAD"}]', '[null]', 'text'])('rejects %s', (raw) => {
     expect(() => parseEvaluatedRanges(raw)).toThrow();
   });
@@ -387,13 +553,14 @@ describe('planning and preparing a release pull request', () => {
     return project;
   };
 
-  const review = async (project: Project, mode: 'plan' | 'prepare', { base = 'main', headRepository = repository, token = 'synthetic', env = {} }: {
-    base?: string; headRepository?: string; token?: string; env?: Record<string, string>;
+  const review = async (project: Project, mode: 'plan' | 'prepare', { base = 'main', head = 'staging-next', headRepository = repository, token = 'synthetic', read = project.read, env = {} }: {
+    base?: string; head?: string; headRepository?: string; token?: string; read?: ReadApi; env?: Record<string, string>;
   } = {}) => {
+    project.publishBranches();
     const requests: string[] = [];
     const server = createServer((request, response) => {
       requests.push(request.url ?? '');
-      project.read((request.url ?? '').slice(1)).then(
+      read((request.url ?? '').slice(1)).then(
         (body) => { response.end(JSON.stringify(body)); },
         () => { response.writeHead(500).end(); },
       );
@@ -413,7 +580,7 @@ describe('planning and preparing a release pull request', () => {
         cwd: project.root, stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env, GH_TOKEN: token, GITHUB_API_URL: `http://127.0.0.1:${String(address.port)}`, GITHUB_EVENT_NAME: 'pull_request_target', GITHUB_EVENT_PATH: eventPath,
-          GITHUB_REPOSITORY: repository, GITHUB_OUTPUT: outputPath, RUNNER_TEMP: temporary, SCAN_BASE: project.base, HEAD_SHA: project.git(['rev-parse', 'staging-next']), ...env,
+          GITHUB_REPOSITORY: repository, GITHUB_OUTPUT: outputPath, RUNNER_TEMP: temporary, SCAN_BASE: project.base, HEAD_SHA: project.git(['rev-parse', head]), ...env,
         },
       });
       let log = '';
@@ -454,6 +621,25 @@ describe('planning and preparing a release pull request', () => {
     }
     project.runs.clear();
     expect(await review(project, 'plan')).toMatchObject({ status: 1, log: refusal });
+  });
+
+  it('withdraws an oversized composed pull request together with the evidence it relied on', async () => {
+    const project = new Project();
+    const evaluated = project.mergedPull('feature/large', { 'large.txt': large });
+    project.git(['branch', 'staging', 'main']);
+    project.git(['branch', 'release/composed', 'staging-next']);
+    const composed = project.git(['rev-parse', 'release/composed']);
+    project.recordPull('release/composed', composed, project.merge('release/composed', 'staging'), { base: project.pullBase('staging') });
+    project.runs.set(composed, [project.run('release/composed', composed)]);
+    expect((await review(project, 'plan', { head: 'staging' })).status).toBe(0);
+    project.runs.set(evaluated, [project.run('feature/large', evaluated, { conclusion: 'failure' })]);
+    expect((await review(project, 'plan', { head: 'staging' })).status).toBe(1);
+  });
+
+  it('reports failed lookups by count and refuses', async () => {
+    const plan = await review(releaseProject(large), 'plan', { read: () => Promise.reject(new Error('refused')) });
+    expect(plan.status).toBe(1);
+    expect(plan.log).toBe('OSS hygiene AI: evidence lookups that failed: 1.\nOSS hygiene AI input exceeds eight parts; maintainer review is required.\n');
   });
 
   it('keeps fork-owned and ordinary-sized pull requests away from evidence', async () => {

@@ -1,21 +1,26 @@
-import { contentLines, git, novelLines } from './oss-hygiene.js';
-import type { Change, CollectedChange, CommitAdditions, Policy } from './oss-hygiene.js';
+import { blobId, decodeText, git } from './oss-hygiene.js';
+import type { Change, CollectedChange, Patch } from './oss-hygiene.js';
 
 export const PROMPT_PATH = '.github/oss-hygiene/PROMPT.txt';
 const HYGIENE_WORKFLOW = 'oss-hygiene.yml';
-const TRUSTED_BASES: readonly unknown[] = ['main', 'staging', 'staging-next'];
+export const RELEASE_BASES: readonly unknown[] = ['main', 'staging'];
+const TRUSTED_BASES: readonly unknown[] = [...RELEASE_BASES, 'staging-next'];
 const BASE_CHANGES: readonly unknown[] = ['base_ref_changed', 'automatic_base_change_succeeded', 'base_ref_force_pushed'];
 const BASE_CHANGE_MARGIN_MS = 5 * 60_000;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 100;
 const CONCURRENT_LOOKUPS = 6;
 const REQUEST_TIMEOUT_MS = 20_000;
+const SERIALIZED_EVIDENCE_CAP = 100_000;
+const CONTEXT_LINES = 10;
+const LONGEST_CONTEXT_LINE = 1_000;
 const SHA = /^[0-9a-f]{40}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 
 export type EvaluatedRange = { base: string; head: string };
 export type ReadApi = (path: string) => Promise<unknown>;
-type Candidate = { number: number; branch: string; head: string; merge: string; createdAt: string };
+export type Evidence = { ranges: EvaluatedRange[]; failedLookups: number };
+type Candidate = { number: number; branch: string; head: string; merge: string; baseRef: string; baseTip: string };
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -54,12 +59,13 @@ function mergedCandidates(pulls: readonly unknown[], repository: string, inRange
     const branch = field(pull, 'head', 'ref');
     const head = field(pull, 'head', 'sha');
     const merge = field(pull, 'merge_commit_sha');
-    const createdAt = field(pull, 'created_at');
-    if (typeof number !== 'number' || typeof branch !== 'string' || !sha(head) || !sha(merge) || !timestamp(createdAt)
-      || !inRange.has(head) || !timestamp(field(pull, 'merged_at')) || !TRUSTED_BASES.includes(field(pull, 'base', 'ref'))
+    const baseRef = field(pull, 'base', 'ref');
+    const baseTip = field(pull, 'base', 'sha');
+    if (typeof number !== 'number' || typeof branch !== 'string' || !sha(head) || !sha(merge) || !sha(baseTip)
+      || !inRange.has(head) || !timestamp(field(pull, 'merged_at')) || typeof baseRef !== 'string' || !TRUSTED_BASES.includes(baseRef)
       || field(pull, 'base', 'repo', 'full_name') !== repository) return [];
     const branchIsReused = ownPulls.some((other) => other !== pull && field(other, 'head', 'ref') === branch);
-    return branchIsReused ? [] : [{ number, branch, head, merge, createdAt }];
+    return branchIsReused ? [] : [{ number, branch, head, merge, baseRef, baseTip }];
   });
 }
 
@@ -94,38 +100,54 @@ function lastBaseChange(events: readonly unknown[]): number {
 }
 
 function evaluatedRange(root: string, candidate: Candidate, trustedPrompt: Buffer): EvaluatedRange | undefined {
-  const [, mergedInto, mergedHead, ...others] = git(root, ['rev-list', '--parents', '-n', '1', candidate.merge]).toString().trim().split(' ');
-  if (mergedInto === undefined || mergedHead !== candidate.head || others.length > 0) return undefined;
-  const [oldestPossibleBase] = revisions(root, ['-1', '--first-parent', `--before=${candidate.createdAt}`, mergedInto]);
-  if (oldestPossibleBase === undefined) return undefined;
-  const promptChanges = revisions(root, ['--first-parent', `${oldestPossibleBase}..${mergedInto}`, '--', PROMPT_PATH]);
-  if (promptChanges.length > 0 || !git(root, ['show', `${mergedInto}:${PROMPT_PATH}`]).equals(trustedPrompt)) return undefined;
-  const mergeBases = git(root, ['merge-base', '--all', mergedInto, candidate.head]).toString().split('\n').filter(Boolean);
-  const [base] = mergeBases;
-  return base === undefined || mergeBases.length > 1 ? undefined : { base, head: candidate.head };
+  const [, mergedInto, mergedHead, ...otherParents] = git(root, ['rev-list', '--parents', '-n', '1', candidate.merge]).toString().trim().split(' ');
+  if (mergedInto === undefined || mergedHead !== candidate.head || otherParents.length > 0) return undefined;
+  const baseLine = revisions(root, ['--first-parent', `refs/remotes/origin/${candidate.baseRef}`]);
+  if (!baseLine.includes(candidate.merge)) return undefined;
+  const [start, ...otherStarts] = git(root, ['merge-base', '--all', mergedInto, candidate.head]).toString().split('\n').filter(Boolean);
+  if (start === undefined || otherStarts.length > 0) return undefined;
+  const possibleBases = baseLine.slice(baseLine.indexOf(mergedInto), baseLine.indexOf(start) + 1);
+  if (!possibleBases.includes(candidate.baseTip)) return undefined;
+  const promptChanges = revisions(root, ['--first-parent', `${start}..${mergedInto}`, '--', PROMPT_PATH]);
+  if (promptChanges.length > 0 || !git(root, ['show', `${start}:${PROMPT_PATH}`]).equals(trustedPrompt)) return undefined;
+  return { base: start, head: candidate.head };
 }
 
-export async function findEvaluatedRanges({ root, base, head, repository, trustedPrompt, read }: {
-  root: string; base: string; head: string; repository: string; trustedPrompt: Buffer; read: ReadApi;
-}): Promise<EvaluatedRange[]> {
+async function hasPassingRun(read: ReadApi, repository: string, candidate: Candidate): Promise<boolean> {
+  const runs = await read(`repos/${repository}/actions/workflows/${HYGIENE_WORKFLOW}/runs?head_sha=${candidate.head}&event=pull_request_target&per_page=${String(PAGE_SIZE)}`);
+  const decidedAt = decidingRunTime(runs, repository, candidate.branch, candidate.head);
+  if (decidedAt === undefined) return false;
+  const events = await everyPage(read, `repos/${repository}/issues/${String(candidate.number)}/events`);
+  return Date.parse(decidedAt) > lastBaseChange(events) + BASE_CHANGE_MARGIN_MS;
+}
+
+export async function findEvaluatedRanges({ root, base, head, repository, trustedPrompt, read, fitsAlone }: {
+  root: string; base: string; head: string; repository: string; trustedPrompt: Buffer; read: ReadApi; fitsAlone: (range: EvaluatedRange) => boolean;
+}): Promise<Evidence> {
   const inRange = new Set(revisions(root, [`${base}..${head}`]));
-  const pulls = await everyPage(read, `repos/${repository}/pulls?state=all&sort=created&direction=asc`).catch(() => []);
+  const pulls = await everyPage(read, `repos/${repository}/pulls?state=all&sort=created&direction=asc`).catch(() => undefined);
+  if (pulls === undefined) return { ranges: [], failedLookups: 1 };
   const pending = mergedCandidates(pulls, repository, inRange);
-  const accepted: EvaluatedRange[] = [];
-  const evaluate = async (candidate: Candidate) => {
-    const runs = await read(`repos/${repository}/actions/workflows/${HYGIENE_WORKFLOW}/runs?head_sha=${candidate.head}&event=pull_request_target&per_page=${String(PAGE_SIZE)}`);
-    const decidedAt = decidingRunTime(runs, repository, candidate.branch, candidate.head);
-    if (decidedAt === undefined) return;
-    const events = await everyPage(read, `repos/${repository}/issues/${String(candidate.number)}/events`);
-    if (Date.parse(decidedAt) <= lastBaseChange(events) + BASE_CHANGE_MARGIN_MS) return;
-    const range = evaluatedRange(root, candidate, trustedPrompt);
-    if (range !== undefined) accepted.push(range);
-  };
+  const passed: Candidate[] = [];
+  let failedLookups = 0;
   const worker = async () => {
-    for (let next = pending.shift(); next !== undefined; next = pending.shift()) await evaluate(next).catch(() => undefined);
+    for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
+      try { if (await hasPassingRun(read, repository, next)) passed.push(next); } catch { failedLookups += 1; }
+    }
   };
   await Promise.all(Array.from({ length: CONCURRENT_LOOKUPS }, worker));
-  return accepted.sort((left, right) => left.head.localeCompare(right.head));
+  const ranges = passed.flatMap((candidate) => {
+    try {
+      const range = evaluatedRange(root, candidate, trustedPrompt);
+      return range === undefined || (RELEASE_BASES.includes(candidate.baseRef) && !fitsAlone(range)) ? [] : [range];
+    } catch { failedLookups += 1; return []; }
+  });
+  return { ranges: ranges.sort((left, right) => left.head.localeCompare(right.head)), failedLookups };
+}
+
+export function serializeEvaluatedRanges(ranges: readonly EvaluatedRange[]): string {
+  const serialized = JSON.stringify(ranges);
+  return ranges.length === 0 || serialized.length > SERIALIZED_EVIDENCE_CAP ? '' : serialized;
 }
 
 export function parseEvaluatedRanges(raw: string): EvaluatedRange[] {
@@ -140,57 +162,136 @@ export function parseEvaluatedRanges(raw: string): EvaluatedRange[] {
   });
 }
 
-const additionKey = (path: string, text: string) => JSON.stringify([path, text]);
-const patchHunks = (content: string) => content.split(/(?<=\n)(?=@@ )/);
-const addedTexts = (hunk: string) => hunk.split('\n').slice(1).filter((line) => line.startsWith('+')).map((line) => line.slice(1));
+type PatchLine = { raw: string; added: string | undefined; before: number; after: number };
+type Hunk = { section: string; lines: PatchLine[] };
+type ParsedPatch = { header: string; hunks: Hunk[] };
 
-function withoutEvaluatedHunks(change: Change, unchecked: ReadonlySet<string>): Change['patches'] {
-  return change.patches.flatMap(({ path, content }) => {
-    const [header = '', ...hunks] = patchHunks(content);
-    const kept = hunks.filter((hunk) => addedTexts(hunk).some((text) => unchecked.has(additionKey(path, text))));
-    return kept.length === 0 ? [] : [{ path, content: header + kept.join('') }];
+function parsePatch(content: string): ParsedPatch | undefined {
+  const [header = '', ...sections] = content.split(/(?<=\n)(?=@@ )/);
+  const hunks: Hunk[] = [];
+  for (const text of sections) {
+    const [title = '', ...rows] = text.split(/(?<=\n)/);
+    const position = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(title);
+    if (position === null) return undefined;
+    let before = Number(position[1]);
+    let after = Number(position[2]);
+    const lines = rows.map((raw) => {
+      const line = { raw, added: raw.startsWith('+') ? raw.slice(1).replace(/\n$/, '') : undefined, before, after };
+      if (raw.startsWith('-') || raw.startsWith(' ')) before += 1;
+      if (raw.startsWith('+') || raw.startsWith(' ')) after += 1;
+      return line;
+    });
+    hunks.push({ section: title.slice(position[0].length).replace(/\n$/, ''), lines });
+  }
+  return { header, hunks };
+}
+
+function surroundings({ lines }: Hunk, unchecked: (line: PatchLine) => boolean): PatchLine[][] {
+  const kept = new Set<number>();
+  lines.forEach((line, index) => {
+    if (!unchecked(line)) return;
+    for (let near = Math.max(0, index - CONTEXT_LINES); near <= Math.min(lines.length - 1, index + CONTEXT_LINES); near += 1) {
+      if (near === index || (lines[near]?.raw.length ?? 0) <= LONGEST_CONTEXT_LINE) kept.add(near);
+    }
   });
+  const groups: PatchLine[][] = [];
+  lines.forEach((line, index) => {
+    if (!kept.has(index)) return;
+    if (kept.has(index - 1)) groups.at(-1)?.push(line);
+    else groups.push([line]);
+  });
+  return groups;
+}
+
+function hunkText(section: string, lines: readonly PatchLine[]): string {
+  const [first] = lines;
+  const count = (prefix: string) => lines.filter(({ raw }) => raw.startsWith(prefix) || raw.startsWith(' ')).length;
+  const body = lines.map(({ raw }) => raw).join('');
+  return `@@ -${String(first?.before ?? 0)},${String(count('-'))} +${String(first?.after ?? 0)},${String(count('+'))} @@${section}\n${body}${body.endsWith('\n') ? '' : '\n'}`;
+}
+
+function introducingCommits(root: string, base: string, head: string, path: string): Map<number, string> {
+  const commits = new Map<number, string>();
+  for (const line of git(root, ['-c', 'blame.ignoreRevsFile=', 'blame', '--porcelain', '--no-textconv', `${base}..${head}`, '--', path]).toString().split('\n')) {
+    const [, commit, number] = /^([0-9a-f]{40}) \d+ (\d+)(?: \d+)?$/.exec(line) ?? [];
+    if (commit !== undefined && number !== undefined) commits.set(Number(number), commit);
+  }
+  return commits;
+}
+
+class EvaluatedText {
+  private readonly rangesByCommit = new Map<string, EvaluatedRange[]>();
+  private readonly shown = new Map<string, ReadonlySet<string> | undefined>();
+
+  constructor(private readonly root: string, private readonly ranges: readonly EvaluatedRange[]) {
+    for (const range of ranges) {
+      for (const commit of revisions(root, [`${range.base}..${range.head}`])) this.rangesByCommit.set(commit, [...this.rangesByCommit.get(commit) ?? [], range]);
+    }
+  }
+
+  covers(commit: string): boolean {
+    return this.rangesByCommit.has(commit);
+  }
+
+  showedLine(commit: string, path: string, text: string): boolean {
+    return (this.rangesByCommit.get(commit) ?? []).some((range) => this.shownLines(range, path)?.has(text) ?? false);
+  }
+
+  showedWholeFile(head: string, path: string): boolean {
+    const blob = blobId(this.root, head, path);
+    if (blob === undefined || decodeText(git(this.root, ['cat-file', 'blob', blob])) !== undefined) return false;
+    return this.ranges.some((range) => blobId(this.root, range.head, path) === blob && blobId(this.root, range.base, path) !== blob
+      && this.shownLines(range, path) === undefined);
+  }
+
+  private shownLines(range: EvaluatedRange, path: string): ReadonlySet<string> | undefined {
+    const key = JSON.stringify([range.base, range.head, path]);
+    if (!this.shown.has(key)) this.shown.set(key, this.readShownLines(range, path));
+    return this.shown.get(key);
+  }
+
+  private readShownLines(range: EvaluatedRange, path: string): ReadonlySet<string> | undefined {
+    const patch = git(this.root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--text', '--unified=0', range.base, range.head, '--', path]);
+    if (patch.includes(0) || decodeText(patch) === undefined) return undefined;
+    const lines = parsePatch(patch.toString())?.hunks.flatMap((hunk) => hunk.lines) ?? [];
+    return new Set(lines.flatMap(({ added }) => added === undefined ? [] : [added]));
+  }
+}
+
+function uncheckedPatch(root: string, base: string, head: string, { path, content }: Patch, evaluated: EvaluatedText): Patch[] {
+  const parsed = parsePatch(content);
+  if (parsed === undefined) return evaluated.showedWholeFile(head, path) ? [] : [{ path, content }];
+  if (!parsed.hunks.some((hunk) => hunk.lines.some(({ added }) => added !== undefined))) return [];
+  const commits = introducingCommits(root, base, head, path);
+  const unchecked = ({ added, after }: PatchLine) => added !== undefined && added !== '' && !evaluated.showedLine(commits.get(after) ?? '', path, added);
+  const kept = parsed.hunks.flatMap((hunk) => surroundings(hunk, unchecked).map((lines) => hunkText(hunk.section, lines)));
+  return kept.length === 0 ? [] : [{ path, content: parsed.header + kept.join('') }];
 }
 
 export type Remainder = { change: Change; commits: number; uncheckedCommits: number };
 
-export function uncheckedRemainder({ root, base, head, policy, collected, evaluated }: {
-  root: string; base: string; head: string; policy: Policy; collected: CollectedChange; evaluated: readonly EvaluatedRange[];
+export function uncheckedRemainder({ root, base, head, collected, evaluated }: {
+  root: string; base: string; head: string; collected: CollectedChange; evaluated: readonly EvaluatedRange[];
 }): Remainder {
   const { change, commits } = collected;
-  const checkedCommits = new Set(evaluated.flatMap((range) => revisions(root, [`${range.base}..${range.head}`])));
-  const uncheckedCommits = commits.filter((commit) => !checkedCommits.has(commit.sha));
-  const attributed = new Set(additionKeys(commits));
-  const unchecked = new Set(additionKeys(uncheckedCommits));
-  const netAdditions = new Set<string>();
-  for (const { path, content } of change.patches) {
-    const added = patchHunks(content).slice(1).flatMap(addedTexts);
-    const novel = new Set(novelLines(
-      contentLines(root, head, path, policy, new Set<string>()), contentLines(root, base, path, policy, new Set<string>()),
-    ).map((line) => line.text));
-    for (const text of added) {
-      const key = additionKey(path, text);
-      netAdditions.add(key);
-      if (text !== '' && novel.has(text) && !attributed.has(key)) unchecked.add(key);
-    }
-  }
+  const evaluatedText = new EvaluatedText(root, evaluated);
+  const uncheckedCommits = commits.filter((commit) => !evaluatedText.covers(commit.sha));
+  const patches = change.patches.flatMap((patch) => uncheckedPatch(root, base, head, patch, evaluatedText));
+  const additionKey = (path: string, text: string) => JSON.stringify([path, text]);
+  const sent = new Set(patches.flatMap(({ path, content }) => content.split('\n').filter((line) => line.startsWith('+')).map((line) => additionKey(path, line.slice(1)))));
   const transientByPath = new Map<string, Set<string>>();
   for (const { path, text } of uncheckedCommits.flatMap((commit) => commit.additions)) {
-    if (text === '' || netAdditions.has(additionKey(path, text))) continue;
+    if (text === '' || sent.has(additionKey(path, text))) continue;
     transientByPath.set(path, (transientByPath.get(path) ?? new Set<string>()).add(text));
   }
   return {
     change: {
       ...change,
-      patches: withoutEvaluatedHunks(change, unchecked),
+      patches,
       transient: [...transientByPath].map(([path, texts]) => ({ path, content: `Path: ${JSON.stringify(path)}\n${[...texts].map((text) => `+${text}`).join('\n')}\n` })),
       messages: uncheckedCommits.map((commit) => commit.message).join(''),
     },
     commits: commits.length,
     uncheckedCommits: uncheckedCommits.length,
   };
-}
-
-function additionKeys(commits: readonly CommitAdditions[]): string[] {
-  return commits.flatMap((commit) => commit.additions).filter(({ text }) => text !== '').map(({ path, text }) => additionKey(path, text));
 }

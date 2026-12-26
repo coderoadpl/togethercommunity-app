@@ -313,8 +313,11 @@ function gitTree(root: string, sha: string): Tree {
   return tree;
 }
 const treeEntries = (root: string, sha: string) => gitTree(root, sha).entries;
+export const blobId = (root: string, sha: string, path: string): string | undefined =>
+  treeEntries(root, sha).find((entry) => entry.path === path && entry.kind === 'blob')?.oid;
+const withoutByteOrderMark = (text: string) => text.replace(/^\uFEFF/, '');
 
-export function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
+function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
   const entries = treeEntries(root, sha);
   const entry = entries.find((item) => item.path === path);
   if (entry === undefined) return [];
@@ -376,7 +379,7 @@ function patchAdditions(path: string, patch: string): TextLine[] {
   return lines;
 }
 
-export function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): TextLine[] {
+function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): TextLine[] {
   const counts = new Map<string, number>();
   for (const line of previous) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
   return lines.filter((line) => {
@@ -454,9 +457,10 @@ export function collectDiffByCommit(root: string, base: string, head: string, pr
           }
           additions = additions.filter((line) => {
             if (line.unscanned) return true;
-            const count = available.get(line.text) ?? 0;
+            const text = line.line === 1 ? withoutByteOrderMark(line.text) : line.text;
+            const count = available.get(text) ?? 0;
             if (count === 0) return false;
-            available.set(line.text, count - 1);
+            available.set(text, count - 1);
             return true;
           });
         }

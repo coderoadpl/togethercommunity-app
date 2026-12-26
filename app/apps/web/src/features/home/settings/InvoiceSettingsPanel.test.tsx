@@ -4,7 +4,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState, type ReactNode } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { CROSS_BORDER_VAT_DISABLED } from '#core/domain/index.js';
@@ -325,15 +325,21 @@ describe('invoice settings after a save', () => {
   });
 
   it.each([
-    ['is answered', 'answer'],
-    ['loses its answer', 'fail'],
-  ] as const)('drops a first read older than a queued save that %s', async (_label, saveAnswers) => {
+    ['is answered', 'answer', false],
+    ['loses its answer', 'fail', false],
+    ['is answered after the read was already invalidated', 'answer', true],
+    ['loses its answer after the read was already invalidated', 'fail', true],
+  ] as const)('drops a first read older than a queued save that %s', async (_label, saveAnswers, invalidatedBeforeCommit) => {
     const { backend, ossRegistered } = installBackend();
     const commit = gate();
     const readBeforeCommit = gate();
     const readAfterSave = gate();
     const { queryClient } = await renderPanel();
     const settingsState = () => queryClient.getQueryState(actions.tenantSettings.queryKey);
+    const counterState = () => queryClient.getQueryState(actions.ossThresholdCounter.queryKey);
+    const reportQueryError = vi.fn();
+    queryClient.getQueryCache().config.onError = reportQueryError;
+    queryClient.setQueryDefaults(actions.ossThresholdCounter.queryKey, { gcTime: 300_000 });
 
     backend.beforeCommit = commit.opened;
     backend.saveAnswers = saveAnswers;
@@ -348,10 +354,13 @@ describe('invoice settings after a save', () => {
     backend.beforeRead = readBeforeCommit.opened;
     await reopenPanel();
     await waitFor(() => expect(backend.reads).toBe(2));
+    if (invalidatedBeforeCommit) act(() => { void queryClient.invalidateQueries(actions.tenantSettingsInvalidates()); });
+    expect(settingsState()).toMatchObject({ data: undefined, fetchStatus: 'fetching', isInvalidated: invalidatedBeforeCommit });
+    expect(counterState()).toMatchObject({ isInvalidated: false });
 
     backend.beforeRead = readAfterSave.opened;
     commit.open();
-    await waitFor(() => expect(settingsState()).toMatchObject({ isInvalidated: true }));
+    await waitFor(() => expect(counterState()).toMatchObject({ isInvalidated: true }));
     expect(ossRegistered()).toBe(true);
     readBeforeCommit.open();
     readAfterSave.open();
@@ -364,6 +373,8 @@ describe('invoice settings after a save', () => {
     expect(ossRegistered()).toBe(true);
     await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
     expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked();
+    expect(reportQueryError).not.toHaveBeenCalled();
+    expect(queryClient.getQueryCache().findAll({ predicate: (query) => query.state.status === 'error' })).toHaveLength(0);
   });
 
   it('keeps the destination choice locked until the counter tells how long it binds', async () => {
@@ -407,15 +418,17 @@ describe('invoice settings after a save', () => {
     await waitFor(() => expect(backend.reads).toBe(2));
     expectEditingLocked();
 
-    const lockChanges = new MutationObserver(() => {});
-    lockChanges.observe(screen.getByLabelText(copy.vatUeRegistered), { attributeFilter: ['disabled'] });
+    const lockChanges: MutationRecord[] = [];
+    const lockObserver = new MutationObserver((records) => { lockChanges.push(...records); });
+    lockObserver.observe(document.body, { subtree: true, attributeFilter: ['disabled', 'aria-disabled'] });
     backend.beforeRead = readAfterSave.opened;
     commit.open();
     await waitFor(() => expect(backend.reads).toBe(3));
     readBeforeCommit.open();
     await act(queuedRenders);
-    expect(lockChanges.takeRecords()).toHaveLength(0);
-    lockChanges.disconnect();
+    lockChanges.push(...lockObserver.takeRecords());
+    lockObserver.disconnect();
+    expect(lockChanges).toHaveLength(0);
     expectEditingLocked();
 
     readAfterSave.open();

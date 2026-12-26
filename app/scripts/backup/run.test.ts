@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -10,11 +10,19 @@ import { text } from 'node:stream/consumers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { publishAlert, s3Reader, s3Writer } from './cloud.js';
-import { settingsFrom } from './contracts.js';
+import { BackupFailure, settingsFrom } from './contracts.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
+import { stderrCapture } from './diagnostics.js';
 import { localEffects, watchTermination } from './local.js';
 import { alertSkipCause, runBackupJob } from './run.js';
 
+function commandFailure(detail: string, exitCode: number, tool: 'psql' | 'pg_dump' | 'age' = 'psql') {
+  const capture = stderrCapture(tool);
+  capture.append(Buffer.from(detail));
+  return new BackupFailure(`${tool} failed`, { ...capture.details(), exitCode, signal: null });
+}
+
+const captured = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', `${name}.stderr`), 'utf8');
 const now = new Date('2026-03-02T07:00:00Z');
 const asKey = (day: string, time = '023700') => `neon/${day}/backup--${day.replace(/-/gu, '')}T${time}Z`;
 const base = asKey('2026-03-02');
@@ -161,9 +169,220 @@ describe('backup', () => {
     expect(h.effects.alert).not.toHaveBeenCalled();
     expect(h.onDiscard).toHaveBeenCalledTimes(1);
     expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
-      'plaintext-removed', 's3-checksum-sha256-confirmed', 'healthy',
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'backup-completed', 'healthy',
     ]);
+    expect(h.effects.log).toHaveBeenCalledWith({ level: 'info', mode: 'backup', event: 's3-checksum-sha256-confirmed' });
+    expect(h.effects.log).toHaveBeenLastCalledWith({ level: 'info', mode: 'backup', event: 'healthy' });
+    expect(h.effects.log).toHaveBeenCalledWith({
+      level: 'info', mode: 'backup', event: 'backup-completed',
+      objects: [
+        { key: `${base}.dump.age`, bytes: cipher.length, sha256: cipherHex },
+        { key: `${base}.sha256`, bytes: Buffer.byteLength(checksums), sha256: hash(checksums) },
+        { key: `${base}.manifest.json`, bytes: Buffer.byteLength(body.text), sha256: hash(body.text) },
+      ],
+      manifest: {
+        timestamp: manifest.timestamp, source: manifest.source, database: manifest.database, serverVersion: manifest.serverVersion,
+        pgMajor: manifest.pgMajor, dumpBytes: manifest.dumpBytes, encryptedBytes: manifest.encryptedBytes,
+        sha256Dump: dumpHex, sha256Encrypted: cipherHex, recipientSha256, rowCounts: core,
+        origin: { pod: 'fake-pod', job: 'fake-job' },
+      },
+    });
     expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each([1, 2, 3])('waits for upload %i to confirm before logging completion', async (index) => {
+    const h = harness();
+    let confirm: (() => void) | undefined;
+    let uploads = 0;
+    h.put.mockImplementation(async (_key, _body, sum) => {
+      if (++uploads !== index) return sum;
+      return await new Promise<string>((resolve) => { confirm = () => resolve(sum); });
+    });
+    const job = h.job('backup', writerEnv);
+    await vi.waitFor(() => expect(h.put).toHaveBeenCalledTimes(index));
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual(['plaintext-removed']);
+    if (!confirm) throw new Error('test expected a pending upload');
+    confirm();
+    expect(await job).toBe(0);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'backup-completed', 'healthy',
+    ]);
+  });
+
+  it('records UTF-8 byte sizes and excludes connection settings, credentials and unlisted manifest fields', async () => {
+    const h = harness();
+    const ageKey = 'AGE-SECRET-KEY-1' + 'A'.repeat(58);
+    const config = {
+      ...writerEnv, AWS_SESSION_TOKEN: 'fake-storage-token', ALERT_AWS_SESSION_TOKEN: 'fake-alert-token',
+      ALERT_AWS_ACCESS_KEY_ID: 'fake-alert-id', ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret', AGE_IDENTITY: ageKey,
+      BACKUP_REHEARSAL: 'true', BACKUP_S3_ENDPOINT: 'https://storage.example.invalid', UNRELATED_CONFIG: 'fake-unrelated-env',
+    };
+    h.effects.run.mockResolvedValueOnce('t|on|backup_reader|f|170005').mockResolvedValueOnce(JSON.stringify({
+      serverVersion: '17.5', database: 'example_é', rowCounts: core,
+      host: 'db.example.invalid', port: 5432, url: dbUrl, password: 'fake:pass', futureField: 'fake-future-secret',
+    }));
+    expect(await h.job('backup', { ...config, POD_NAME: 'fake-pod', JOB_NAME: 'fake-job' })).toBe(0);
+    const body = h.put.mock.calls[2]?.[1];
+    if (!body || !('text' in body)) throw new Error('test expected a manifest upload');
+    expect(Buffer.byteLength(body.text)).toBeGreaterThan(body.text.length);
+    const completed = h.effects.log.mock.calls.find(([event]) => event.event === 'backup-completed')?.[0];
+    expect(completed?.manifest?.database).toBe('unknown');
+    expect(completed?.objects?.[2]).toEqual({ key: `${base}.manifest.json`, bytes: Buffer.byteLength(body.text), sha256: hash(body.text) });
+    expect(Object.keys(completed?.manifest ?? {}).sort()).toEqual([
+      'timestamp', 'source', 'database', 'serverVersion', 'pgMajor', 'dumpBytes', 'encryptedBytes',
+      'sha256Dump', 'sha256Encrypted', 'recipientSha256', 'rowCounts', 'origin',
+    ].sort());
+    const logs = JSON.stringify(h.effects.log.mock.calls);
+    for (const value of [
+      dbUrl, 'db.example.invalid', '5432', 'backup_reader', 'fake:pass', 'fake%3Apass', recipient, ageKey,
+      config.AWS_ACCESS_KEY_ID, config.AWS_SECRET_ACCESS_KEY, config.AWS_SESSION_TOKEN,
+      config.ALERT_AWS_ACCESS_KEY_ID, config.ALERT_AWS_SECRET_ACCESS_KEY, config.ALERT_AWS_SESSION_TOKEN,
+      config.BACKUP_S3_ENDPOINT, config.UNRELATED_CONFIG, 'fake-future-secret', 'mock plain bytes', cipher.toString(), 'rehearsal',
+    ]) expect(logs).not.toContain(value);
+  });
+
+  it.each(['POD_NAME', 'JOB_NAME'])('does not log a URL or arbitrary text supplied as %s', async (field) => {
+    const h = harness();
+    const value = 'https://origin.example.invalid:5432/backup_reader';
+    expect(await h.job('backup', { ...writerEnv, [field]: value })).toBe(0);
+    expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'backup-completed', manifest: expect.objectContaining({ origin: 'unknown' }) }));
+    expect(JSON.stringify(h.effects.log.mock.calls)).not.toContain(value);
+  });
+
+  it.each(['database', 'serverVersion', 'pod', 'job'])('redacts known secrets echoed in the completion manifest %s', async (field) => {
+    const h = harness();
+    const config = { ...writerEnv, AWS_SESSION_TOKEN: 'fake-storage-token' };
+    const token = config.AWS_SESSION_TOKEN;
+    const metadata = { serverVersion: '17.5', database: 'example', rowCounts: core, ...(['database', 'serverVersion'].includes(field) ? { [field]: token } : {}) };
+    h.effects.run.mockResolvedValueOnce('t|on|backup_reader|f|170005').mockResolvedValueOnce(JSON.stringify(metadata));
+    expect(await h.job('backup', { ...config, POD_NAME: field === 'pod' ? token : 'fake-pod', JOB_NAME: field === 'job' ? token : 'fake-job' })).toBe(0);
+    const completed = h.effects.log.mock.calls.find(([event]) => event.event === 'backup-completed')?.[0];
+    expect(JSON.stringify(completed)).toContain('[REDACTED]');
+    expect(JSON.stringify(h.effects.log.mock.calls)).not.toContain(token);
+  });
+
+  it.each([
+    ['wrong password', 'FATAL: password authentication failed for user "backup_reader"', 2],
+    ['missing privilege', 'ERROR: permission denied for table members', 1],
+    ['authentication after an unreachable address', 'Connection refused\nFATAL: password authentication failed for user "backup_reader"', 2],
+    ...[
+      'server does not support SSL, but SSL was required',
+      'fe_sendauth: no password supplied',
+      'unrecognised connection diagnostic',
+      'FATAL: ' + 'x'.repeat(5_000),
+    ].flatMap((message) => [
+      ['permanent diagnostic after an unreachable address', 'connection to server at "db.example.invalid" failed: Connection refused\nconnection to server at "db.example.invalid" failed: ' + message, 2] as const,
+      ['permanent diagnostic before an unreachable address', 'connection to server at "db.example.invalid" failed: ' + message + '\nconnection to server at "db.example.invalid" failed: Connection refused', 2] as const,
+    ]),
+  ] as const)('logs %s without retrying or putting detail in the alert', async (_title, detail, exitCode) => {
+    const h = harness();
+    h.effects.run.mockRejectedValueOnce(commandFailure(detail, exitCode));
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'error', mode: 'backup', event: 'failed', reason: 'psql failed', ...commandFailure(detail, exitCode).diagnostics,
+    });
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (backup) failed: psql failed');
+  });
+
+  it.each([
+    ['refused', 'unreachable'], ['unreachable', 'unreachable'], ['no-route', 'unreachable'],
+    ['connection-timed-out', 'timeout'], ['timeout', 'timeout'], ['timeout-no-password', 'timeout'],
+    ['dns', 'dns'], ['dns-no-password', 'dns'], ['multi-address', 'unreachable'],
+  ] as const)('retries the complete captured %s probe failure and completes on attempt two', async (name, cause) => {
+    const h = harness();
+    const detail = captured(name);
+    h.effects.run.mockRejectedValueOnce(commandFailure(detail, 2));
+    expect(await h.job('backup', writerEnv)).toBe(0);
+    expect(h.effects.run.mock.calls.map(([command]) => command)).toEqual(['psql', 'psql', 'psql', 'pg_dump', 'age']);
+    expect(h.effects.run.mock.calls[0]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
+    expect(h.effects.run.mock.calls[1]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
+    expect(h.effects.run.mock.calls[2]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '15' });
+    expect(h.effects.log).toHaveBeenCalledWith({
+      level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: 'psql failed',
+      cause, tool: 'psql', exitCode: 2, signal: null, attempt: 1,
+    });
+    expect(h.put).toHaveBeenCalledTimes(3);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'connection-probe-retry', 'plaintext-removed', 's3-checksum-sha256-confirmed', 'backup-completed', 'healthy',
+    ]);
+    const logs = JSON.stringify(h.effects.log.mock.calls);
+    for (const value of ['192.0.2.', '198.51.100.', '2001:db8:', 'example.invalid', 'Is the server running', '/dev/null']) expect(logs).not.toContain(value);
+    expect(h.effects.alert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    captured('no-password'),
+    '\tIs the server running on that host and accepting TCP/IP connections?\n',
+    captured('refused').replace('connections?', 'connections? extra'),
+    captured('refused').slice(0, -3),
+    captured('refused').slice(0, -1),
+    captured('dns') + '\tIs the server running on that host and accepting TCP/IP connections?\n',
+    'FATAL: password authentication failed for user "backup_reader"\n\tIs the server running on that host and accepting TCP/IP connections?\n',
+    captured('refused').replace('\n\t', '\n\n\t'),
+    captured('refused') + '\tIs the server running on that host and accepting TCP/IP connections?\n',
+    captured('refused') + 'LOCALIZED: 28P01: connection timed out\n',
+    'LOCALIZED: 28P01: connection timed out\n' + captured('refused'),
+    'LOCALIZED: 28P01: connection timed out\n',
+    'FATAL: connection timed out\n' + captured('refused'),
+    captured('refused') + 'ERROR: Connection refused\n',
+    'WARNING: password file "/dev/null" is not a plain fil\n' + captured('dns'),
+  ])('does not retry a permanent, orphaned, altered or truncated captured diagnostic %#', async (detail) => {
+    const h = harness();
+    h.effects.run.mockRejectedValueOnce(commandFailure(detail, 2));
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'failed' }));
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['age-header', 'age-nonce', 'age-body'])('exits one without completion for captured %s disk exhaustion', async (name) => {
+    const h = harness();
+    const run = h.effects.run.getMockImplementation();
+    h.effects.run.mockImplementation(async (command, args, pgEnv) => {
+      if (command === 'age') throw commandFailure(captured(name), 1, 'age');
+      return await run?.(command, args, pgEnv) ?? '';
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'error', mode: 'backup', event: 'failed', reason: 'age failed', cause: 'disk-full', tool: 'age', exitCode: 1, signal: null,
+    });
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (backup) failed: age failed');
+  });
+
+  it('stops after three unreachable probes without dumping or uploading', async () => {
+    const h = harness();
+    h.effects.run.mockRejectedValue(commandFailure('timeout expired', 2));
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(3);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the wait between connection probes on termination', async () => {
+    const h = harness();
+    h.effects.run.mockRejectedValueOnce(commandFailure('Connection refused', 2));
+    const job = h.job('backup', writerEnv);
+    await vi.waitFor(() => expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'connection-probe-retry' })));
+    h.events.emit('SIGTERM');
+    expect(await job).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('SIGTERM'));
+  });
+
+  it.each([2, 3])('never retries a network failure at command %i after the first probe', async (step) => {
+    const h = harness();
+    const run = h.effects.run.getMockImplementation();
+    let calls = 0;
+    h.effects.run.mockImplementation(async (command, args, pgEnv) => {
+      if (++calls === step) throw commandFailure('Connection refused', 2, command);
+      return await run?.(command, args, pgEnv) ?? '';
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(step);
+    expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'connection-probe-retry' }));
   });
 
   it('allows single-node-read-only and records that source', async () => {
@@ -214,6 +433,9 @@ describe('backup', () => {
     expect(await h.job('backup', writerEnv)).toBe(1);
     expect(h.put).toHaveBeenCalledTimes(3);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('missing core tables'));
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'failed',
+    ]);
   });
 
   it('lets just one of two interleaved jobs create the three backup objects', async () => {
@@ -258,6 +480,20 @@ describe('backup', () => {
     expect(await h.job('backup', writerEnv)).toBe(1);
     expect(h.put).toHaveBeenCalledTimes(index);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('did not confirm the uploaded SHA-256'));
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual(['plaintext-removed', 'failed']);
+    expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each([1, 2, 3])('never logs completion when upload %i rejects', async (index) => {
+    const h = harness();
+    let uploads = 0;
+    h.put.mockImplementation(async (_key, _body, sum) => {
+      if (++uploads === index) throw new BackupFailure('S3 upload failed');
+      return sum;
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.put).toHaveBeenCalledTimes(index);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual(['plaintext-removed', 'failed']);
     expect(readdirSync(h.root)).toEqual([]);
   });
 
@@ -303,7 +539,9 @@ describe('monitor', () => {
     expect(await h.job('monitor')).toBe(0);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
     expect(h.effects.writer).not.toHaveBeenCalled();
-    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({ level: 'info', mode: 'monitor', event: 'healthy', origin: 'legacy' });
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'info', mode: 'monitor', event: 'healthy', origin: 'legacy', backupKey: base, encryptedBytes: cipher.length, ageHours: 4,
+    });
   });
 
   it('logs the origin identifiers without copying other manifest fields', async () => {
@@ -313,6 +551,7 @@ describe('monitor', () => {
     expect(await h.job('monitor')).toBe(0);
     expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
       level: 'info', mode: 'monitor', event: 'healthy', origin: { pod: 'fake-pod', job: 'fake-job' },
+      backupKey: base, encryptedBytes: cipher.length, ageHours: 4,
     });
   });
 
@@ -405,7 +644,7 @@ describe('integrity', () => {
     expect(r.get.mock.calls.flat()).toEqual([`${latest}.manifest.json`, `${earlier}.manifest.json`, `${base}.manifest.json`]);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('not younger than 36 hours'));
     expect(h.effects.log).toHaveBeenLastCalledWith({
-      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 72,
+      level: 'error', mode: 'integrity', event: 'failed', cause: 'unknown', backupKey: base, ageHours: 72,
       reason: 'newest backup is not younger than 36 hours',
     });
   });
@@ -436,7 +675,7 @@ describe('integrity', () => {
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
     expect(h.effects.log).toHaveBeenLastCalledWith({
-      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 36, reason,
+      level: 'error', mode: 'integrity', event: 'failed', cause: 'unknown', backupKey: base, ageHours: 36, reason,
     });
   });
 
@@ -489,7 +728,7 @@ describe('integrity', () => {
     const reason = 'backup manifest does not match BACKUP_AGE_RECIPIENT_SHA256';
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
     expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
-      level: 'error', mode: 'integrity', event: 'failed', backupKey: base, ageHours: 4, reason,
+      level: 'error', mode: 'integrity', event: 'failed', cause: 'unknown', backupKey: base, ageHours: 4, reason,
     });
   });
 
@@ -507,7 +746,8 @@ describe('integrity', () => {
     expect(await monitor.job('monitor')).toBe(1);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${future}.manifest.json`);
     expect(monitor.effects.log).toHaveBeenCalledExactlyOnceWith({
-      level: 'error', mode: 'monitor', event: 'failed', reason: 'newest backup is more than five minutes in the future', origin: 'unknown',
+      level: 'error', mode: 'monitor', event: 'failed', cause: 'unknown', reason: 'newest backup is more than five minutes in the future', origin: 'unknown',
+      backupKey: future, encryptedBytes: cipher.length, ageHours: 0,
     });
   });
 
@@ -706,7 +946,7 @@ it('logs the alert fallback and publishes once in the default region after a bac
   const logs = h.effects.log.mock.calls.flat();
   expect(logs).toEqual([
     { level: 'warn', mode: 'backup', event: 'invalid-alert-region', region: 'eu-central-1' },
-    { level: 'error', mode: 'backup', event: 'failed', reason: expect.stringContaining('pg_is_in_recovery() is false') },
+    { level: 'error', mode: 'backup', event: 'failed', cause: 'unknown', reason: expect.stringContaining('pg_is_in_recovery() is false') },
   ]);
   expect(JSON.stringify(logs)).not.toContain(malformedAlertRegion);
   expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: expect.objectContaining({
@@ -720,7 +960,7 @@ it('warns about the alert region before reporting an invalid mode', async () => 
   expect(await h.job('unknown-mode', { ...env, ALERT_AWS_REGION: malformedAlertRegion })).toBe(1);
   expect(h.effects.log.mock.calls.flat()).toEqual([
     { level: 'warn', mode: 'invalid', event: 'invalid-alert-region', region: 'eu-central-1' },
-    { level: 'error', mode: 'invalid', event: 'failed', reason: 'expected exactly one backup mode' },
+    { level: 'error', mode: 'invalid', event: 'failed', cause: 'unknown', reason: 'expected exactly one backup mode' },
     { level: 'error', mode: 'invalid', event: 'alert-skipped', cause: 'invalid-mode' },
   ]);
   expect(h.effects.alert).not.toHaveBeenCalled();
@@ -776,15 +1016,48 @@ it.each(['monitor', 'integrity', 'retention-check'])('rejects even empty writer-
   }
 });
 
-it('logs the failure and the failed alert separately without leaking credentials', async () => {
-  const h = harness({ reader: fakeReader([]) });
-  h.effects.alert.mockRejectedValueOnce(new Error(`${dbUrl} ${env.AWS_SECRET_ACCESS_KEY}`));
+it('logs SDK names, HTTP status and messages for S3 and SNS failures without putting detail in alerts', async () => {
+  const sdkError = (name: string, message: string) => Object.assign(new Error(message), { name, $metadata: { httpStatusCode: 403 } });
+  const send = vi.fn().mockRejectedValue(sdkError('AccessDenied', 'Access Denied for backup objects'));
+  const h = harness({ reader: s3Reader(settingsFrom(env), { send }, new AbortController().signal) });
+  h.effects.alert.mockRejectedValueOnce(sdkError('AuthorizationErrorException', 'Not authorized to publish'));
   expect(await h.job('monitor')).toBe(1);
   expect(h.effects.log.mock.calls.flat()).toEqual([
-    { level: 'error', mode: 'monitor', event: 'failed', reason: 'no encrypted backup' },
-    { level: 'error', mode: 'monitor', event: 'alert-failed' },
+    { level: 'error', mode: 'monitor', event: 'failed', reason: 'S3 listing failed',
+      cause: 's3-access-denied', tool: 's3', errorName: 'AccessDenied', httpStatus: 403 },
+    { level: 'error', mode: 'monitor', event: 'alert-failed',
+      cause: 'unknown', tool: 'sns', errorName: 'AuthorizationErrorException', httpStatus: 403 },
   ]);
-  expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (monitor) failed: S3 listing failed');
+});
+
+it.each(['command', 'unexpected', 'process', 'alert'] as const)('redacts every known secret value in %s failure logs', async (kind) => {
+  const ageKey = 'AGE-SECRET-KEY-1' + 'A'.repeat(58);
+  const config = {
+    ...writerEnv, AWS_SESSION_TOKEN: 'fake-storage-token', ALERT_AWS_SESSION_TOKEN: 'fake-alert-token',
+    ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret', AGE_IDENTITY: ageKey,
+  };
+  const secrets = ['fake:pass', 'fake%3Apass', 'fake%3apass', config.AWS_SECRET_ACCESS_KEY, config.AWS_SESSION_TOKEN,
+    config.ALERT_AWS_SECRET_ACCESS_KEY, config.ALERT_AWS_SESSION_TOKEN, ageKey, 'AGE-SECRET-KEY-1' + 'Q'.repeat(58)];
+  const message = secrets.join(' ') + ' db.example.invalid:5432 backup_reader example members';
+  const h = harness();
+  h.effects.run.mockImplementationOnce(async () => {
+    if (kind === 'process') h.events.emit('uncaughtException', new TypeError(message));
+    if (kind === 'command') throw commandFailure(message, 2);
+    throw new TypeError(message);
+  });
+  if (kind === 'alert') h.effects.alert.mockRejectedValueOnce(new Error(message));
+  expect(await h.job('backup', config)).toBe(1);
+  for (const [event] of h.effects.log.mock.calls) {
+    const line = JSON.stringify(event);
+    for (const secret of secrets) expect(line).not.toContain(secret);
+    for (const value of ['db.example.invalid', 'backup_reader', 'example members']) expect(line).not.toContain(value);
+    expect(event).not.toHaveProperty('detail');
+  }
+  if (kind === 'unexpected') expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ cause: 'unknown' }));
+  const alerts = JSON.stringify(h.effects.alert.mock.calls);
+  for (const secret of secrets) expect(alerts).not.toContain(secret);
+  expect(alerts).not.toContain('db.example.invalid');
 });
 
 it('logs alert-failed without retrying when the SNS response is lost', async () => {
@@ -813,8 +1086,8 @@ it('logs alert-failed without retrying when the SNS response is lost', async () 
     expect(received).toHaveBeenCalledExactlyOnceWith('POST', expect.stringContaining('Action=Publish'));
     expect(h.effects.alert).toHaveBeenCalledTimes(1);
     expect(h.effects.log.mock.calls.flat()).toEqual([
-      { level: 'error', mode: 'monitor', event: 'failed', reason: 'no encrypted backup' },
-      { level: 'error', mode: 'monitor', event: 'alert-failed' },
+      { level: 'error', mode: 'monitor', event: 'failed', cause: 'unknown', reason: 'no encrypted backup' },
+      expect.objectContaining({ level: 'error', mode: 'monitor', event: 'alert-failed', cause: expect.any(String), tool: 'sns' }),
     ]);
   } finally {
     await new Promise<void>((resolve) => { stub.close(() => resolve()); });
@@ -833,7 +1106,7 @@ describe.each([undefined, '', 'fake-cluster-marker'])('alert scope with cluster 
     expect(await runBackupJob(args, { ...env, KUBERNETES_SERVICE_HOST: marker }, h.effects, new AbortController().signal)).toBe(1);
     expect(h.effects.alert).not.toHaveBeenCalled();
     expect(h.effects.log.mock.calls.flat()).toEqual([
-      { level: 'error', mode: 'invalid', event: 'failed', reason: 'expected exactly one backup mode' },
+      { level: 'error', mode: 'invalid', event: 'failed', cause: 'unknown', reason: 'expected exactly one backup mode' },
       { level: 'error', mode: 'invalid', event: 'alert-skipped', cause: 'invalid-mode' },
     ]);
   });
@@ -849,7 +1122,7 @@ describe.each([undefined, '', 'fake-cluster-marker'])('alert scope with cluster 
     } else {
       expect(h.effects.alert).not.toHaveBeenCalled();
       expect(h.effects.log.mock.calls.flat()).toEqual([
-        { level: 'error', mode, event: 'failed', reason: 'invalid BACKUP_AWS_REGION' },
+        { level: 'error', mode, event: 'failed', cause: 'unknown', reason: 'invalid BACKUP_AWS_REGION' },
         { level: 'error', mode, event: 'alert-skipped', cause: 'outside-cluster' },
       ]);
     }
@@ -864,4 +1137,39 @@ describe.each([undefined, '', 'fake-cluster-marker'])('alert scope with cluster 
     expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'alert-skipped' }));
     expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'healthy' }));
   });
+});
+
+it.each(['cleanup', 'last-confirmation-abort'])('never logs completion on %s', async (failure) => {
+  const h = harness();
+  if (failure === 'cleanup') {
+    const withWorkspace = h.effects.withWorkspace;
+    h.effects.withWorkspace = async (run) => {
+      await withWorkspace(run);
+      throw new Error('private cleanup failure');
+    };
+  } else {
+    let count = 0;
+    h.put.mockImplementation(async (_key, _body, checksum) => {
+      if (++count === 3) h.events.emit('SIGTERM');
+      return checksum;
+    });
+  }
+  expect(await h.job('backup', writerEnv)).toBe(1);
+  expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 's3-checksum-sha256-confirmed' }));
+  expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'backup-completed' }));
+  expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'healthy' }));
+});
+
+it('handles a null-prototype rejection as a visible failed run', async () => {
+  const h = harness();
+  h.effects.run.mockRejectedValueOnce(Object.create(null));
+  expect(await h.job('backup', writerEnv)).toBe(1);
+  expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'failed', cause: 'unknown' }));
+});
+
+it('retries independently of an authentication word inside the host name', async () => {
+  const h = harness();
+  h.effects.run.mockRejectedValueOnce(commandFailure('connection to server at "authentication-db", port 5432 failed: Connection refused', 2));
+  expect(await h.job('backup', writerEnv)).toBe(0);
+  expect(h.effects.run).toHaveBeenCalledTimes(5);
 });

@@ -111,7 +111,9 @@ retrieval instructions; bundled npm package notices are in
   fails if the set is incomplete, at least 36 hours old, or more than five
   minutes in the future. The result includes the validated manifest's origin:
   pod or job names when available, `legacy` for older manifests with a run URL
-  (without logging the URL), or `unknown`.
+  (without logging the URL), or `unknown`. Once the manifest is validated, the
+  result also includes the key base (`backupKey`), encrypted byte size
+  (`encryptedBytes`) and age in whole hours (`ageHours`), on success or failure.
 - `retention-check` requires a complete set for each of the latest 35 UTC days,
   including today, so run it after today's backup. It also fails if any object's
   key is dated more than 36 UTC days before the current UTC day. The coverage
@@ -154,6 +156,80 @@ retrieval instructions; bundled npm package notices are in
 - Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.
+
+After S3 confirms the SHA-256 of all three uploaded objects, the core-table
+check passes, workspace cleanup finishes and the termination signal is checked,
+`backup` writes one structured `info` event, `backup-completed`.
+Its `objects` list records each full object `key`, `bytes` and lowercase hex
+`sha256` for the encrypted dump (`.dump.age`), checksum file (`.sha256`) and
+manifest (`.manifest.json`). Sizes and digests cover the exact uploaded bytes,
+including the final newline of each text object. Its `manifest` object logs
+only this explicit field list: `timestamp`, `source`, `database`, `serverVersion`,
+`pgMajor`, `dumpBytes`, `encryptedBytes`, `sha256Dump`, `sha256Encrypted`,
+`recipientSha256`, `rowCounts` and `origin`. Origin contains validated pod/job
+names when present, otherwise `unknown`. This event contains no connection host,
+port, URL, login, credentials, recipient key, environment or row contents;
+known secret values echoed in its descriptive fields are replaced as whole
+fields. Database names must match the strict lowercase table-name pattern above,
+and server versions must be dotted numbers; other values log `unknown`. Role,
+dump file name, rehearsal marker and future manifest fields are not copied into
+the log. Event names, modes and other protocol constants are never redacted.
+The existing `s3-checksum-sha256-confirmed` and backup `healthy` events are
+unchanged. A failed or unconfirmed upload emits neither of these success
+events nor `backup-completed`; a missing core table can emit the checksum
+confirmation but never `backup-completed` or `healthy`.
+
+Failures log an allowlisted internal `reason`, a fixed `cause` category and safe
+structured fields only: `tool`, `exitCode`, `signal`, `sqlstate`, `errorName`,
+`httpStatus` and retry `attempt`, when available. Unknown failures log cause
+`unknown`; arbitrary exception names and messages are never copied. AWS names
+come from a finite SDK error-name allowlist. HTTP status, exit status, signals
+are validated. SQLSTATE is accepted only from PostgreSQL tools and only for the
+classifier's closed list (`28P01`, `42501`, `53100`); all other codes are omitted.
+SMS text contains only the allowlisted short reason.
+A rejection outside the job handler logs `runner-failed` and sets exit code 1,
+including rejections that cannot be converted to strings.
+
+Cause categories distinguish unreachable hosts (`unreachable`), timeouts
+(`timeout`), DNS (`dns`), TLS or certificates (`tls`), wrong passwords
+(`wrong-password`), missing database CONNECT (`missing-connect`), missing schema
+USAGE (`missing-schema-usage`), missing table or sequence SELECT
+(`missing-select-table`, `missing-select-sequence`), PostgreSQL version mismatch
+(`server-version-mismatch`), full disks (`disk-full`), missing executables
+(`missing-binary`), age recipients (`age-recipient`), S3 access denial
+(`s3-access-denied`), missing buckets (`missing-bucket`), wrong regions
+(`wrong-region`) and existing objects (`existing-object`).
+Failure diagnostic fields carry no object identifiers.
+
+Subprocess stderr is classified line by line with at most 4 KiB of retained
+bytes per line; overlong lines are discarded. No stderr tail, SQL, PostgreSQL
+DETAIL or CONTEXT, row values, hosts, addresses, URLs, signed query strings,
+phone numbers or ARNs enter failure logs. Query output and dump content are
+never diagnostics. `psql` uses verbose errors to obtain SQLSTATE while preserving
+the successful stdout format used by the probe and metadata parser. PostgreSQL
+children run with `LC_ALL=C`; server-localized messages still use known SQLSTATE
+codes where available. A permanent SQLSTATE takes precedence over transient text,
+including text on the same line. age write failures are classified as `disk-full`
+only when the diagnostic explicitly says that no space is left on the device.
+A closed parent stderr does not abort a recoverable job.
+
+Only the initial PostgreSQL connection probe retries classified `unreachable`,
+`timeout` or `dns` failures: at most three attempts with a two-second connection
+timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
+the safe diagnostic and attempt number. Classification does not depend on host
+names. Authentication, permission and certificate errors fail immediately,
+even when another address reports a network failure. Any unrecognised non-empty
+stderr line or discarded overlong line blocks a connection retry. The exact
+libpq line `Is the server running on that host and accepting TCP/IP connections?`,
+preceded by one tab, is neutral only immediately after a recognised transient
+network error, separately for each address. An orphaned, altered or truncated hint
+blocks retry. `PGPASSFILE=/dev/null` prevents reading a user's real password file;
+only its exact `WARNING: password file "/dev/null" is not a plain file` line is
+neutral when no password was supplied. Neither line is logged. Later metadata
+queries, dumps, encryption, uploads and alerts are not retried. Termination interrupts
+the retry wait. Cleanup failures and termination after the last confirmation
+prevent `backup-completed` and `healthy`; the existing checksum-confirmation
+event remains immediately after the three upload confirmations.
 
 On a handled failure, the runner attempts one SMS only when its argument
 parsed to one of the four modes and `KUBERNETES_SERVICE_HOST` is present and

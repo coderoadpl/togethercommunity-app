@@ -6,6 +6,7 @@ import { PublishCommand, SNSClient, type SNSClientConfig } from '@aws-sdk/client
 
 import { alertRegionFrom, BackupFailure, rehearsalEndpoint, required } from './contracts.js';
 import type { Env, Reader, Settings, Writer } from './contracts.js';
+import { failureDetails } from './diagnostics.js';
 
 export function disableSharedAwsConfig(env: NodeJS.ProcessEnv): void {
   env['AWS_CONFIG_FILE'] = '/dev/null';
@@ -25,8 +26,8 @@ export function s3Client(settings: Settings): S3Client {
 async function s3Request<T>(action: string, send: () => Promise<T>): Promise<T> {
   try {
     return await send();
-  } catch {
-    throw new BackupFailure(`S3 ${action} failed`);
+  } catch (error) {
+    throw new BackupFailure(`S3 ${action} failed`, failureDetails(error, 's3'));
   }
 }
 
@@ -52,8 +53,8 @@ export function s3Writer(settings: Settings, client: Pick<S3Client, 'send'>, sig
         }), { abortSignal: signal });
         return result.ChecksumSHA256;
       } catch (error) {
-        if (preconditionFailed(error)) throw new BackupFailure('S3 backup object already exists');
-        throw new BackupFailure('S3 upload failed');
+        if (preconditionFailed(error)) throw new BackupFailure('S3 backup object already exists', failureDetails(error, 's3'));
+        throw new BackupFailure('S3 upload failed', failureDetails(error, 's3'));
       } finally {
         if (typeof upload !== 'string') upload.destroy();
       }

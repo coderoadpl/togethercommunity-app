@@ -243,6 +243,30 @@ describe('iFirma retry after a create answer', () => {
     start: (controller) => { controller.error(new Error('The connection closed before the end of the body')); },
   }), { status });
   const created = () => Response.json({ response: { Kod: 0, Identyfikator: 77 } });
+  const behindBrokenBytes = (status: number, body: string) => () =>
+    new Response(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body)]), { status });
+  const confirmedCreation = '{"response":{"Kod":0,"Identyfikator":77}}';
+  const runPaymentEventJobs = async (h: ReturnType<typeof invoiceHarness>, webhookEventIds: string[]) => {
+    const pending = [...webhookEventIds];
+    const complete = vi.fn().mockResolvedValue(true);
+    const reschedule = vi.fn().mockResolvedValue(true);
+    const result = await dispatchAutoInvoiceJobs({
+      ...h.deps,
+      jobs: {
+        enqueue: async () => true,
+        claimDue: async () => {
+          const webhookEventId = pending.shift();
+          return webhookEventId === undefined ? null : {
+            id: `job-${webhookEventId}`, tenantId: 'tenant-a', webhookEventId, orderId: courseOrder.id, status: 'running',
+            attempts: 1, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now,
+          };
+        },
+        reschedule,
+        complete,
+      },
+    });
+    return { result, complete, reschedule };
+  };
   const verifyFirst = {
     ok: false,
     error: { message: expect.stringContaining('Verify the document in iFirma'), details: { invoiceRefusal: 'provider_create_uncertain' } },
@@ -281,6 +305,21 @@ describe('iFirma retry after a create answer', () => {
     { name: 'the code true with HTTP 400', first: fields(400, { Kod: true }) },
     { name: 'the code false with HTTP 400', first: fields(400, { Kod: false }) },
     { name: 'an object as code with HTTP 400', first: fields(400, { Kod: { value: 201 } }) },
+    { name: 'a list as code with HTTP 400', first: fields(400, { Kod: [201] }) },
+    { name: 'a documented refusal code and an identifier with HTTP 503', first: fields(503, { Kod: 201, Identyfikator: 77 }) },
+    ...[200, 400, 503].flatMap((status) => [
+      { name: 'an identifier next to the response', body: '{"response":{"Kod":201,"Informacja":null},"Identyfikator":77}' },
+      { name: 'an identifier in a nested result', body: '{"response":{"Kod":201,"Informacja":null,"Wynik":{"Identyfikator":77}}}' },
+      { name: 'an identifier repeated as null', body: '{"response":{"Kod":201,"Informacja":null,"Identyfikator":77,"Identyfikator":null}}' },
+      { name: 'code 0 repeated as 201', body: '{"response":{"Kod":0,"Kod":201,"Informacja":null}}' },
+      { name: 'a confirmed creation before a second response', body: '{"response":{"Kod":0,"Identyfikator":77},"response":{"Kod":201}}' },
+      { name: 'a second, different identifier', body: '{"response":{"Kod":0,"Identyfikator":77},"Identyfikator":78}' },
+      { name: 'a confirmed creation inside a list', body: `[${confirmedCreation}]` },
+      { name: 'a confirmed creation inside a JSON string', body: JSON.stringify(confirmedCreation) },
+    ].map(({ name, body }) => ({ name: `${name} with HTTP ${String(status)}`, first: answer(status, body) }))),
+    ...[400, 401].map((status) => (
+      { name: `a confirmed creation behind broken bytes with HTTP ${String(status)}`, first: behindBrokenBytes(status, confirmedCreation) }
+    )),
     { name: 'an HTTP 400 body that is cut off', first: cutOff(400) },
     ...[200, 302, 400, 401, 502].map((status) => (
       { name: `an unfinished JSON object with HTTP ${String(status)}`, first: answer(status, '{"response":{"Kod":0,"Identyfikator":7') }
@@ -288,12 +327,14 @@ describe('iFirma retry after a create answer', () => {
     { name: 'an unfinished JSON object after a line break with HTTP 400', first: answer(400, '\n{"response":{"Kod":201') },
     { name: 'an unreadable HTTP 200 body', first: answer(200, 'accepted') },
     { name: 'a timeout', first: () => { throw new DOMException('The operation timed out', 'TimeoutError'); } },
-  ])('sends no second create request after $name', async ({ first }) => {
+  ])('sends no second create request, by staff or by a job, after $name', async ({ first }) => {
     const h = invoiceHarness('ifirma', courseOrder, (attempt) => attempt === 1 ? first() : created());
     const issued = await requestInvoice(ctx, courseOrder.id, h.deps);
     const retried = await requestInvoice(ctx, courseOrder.id, h.deps);
+    const { complete } = await runPaymentEventJobs(h, ['event-1', 'event-2']);
 
     expect(h.ifirmaBodies).toHaveLength(1);
+    expect(complete).toHaveBeenCalledTimes(2);
     expect(issued).toMatchObject(verifyFirst);
     expect(retried).toMatchObject(verifyFirst);
     expect(h.invoices).toMatchObject([{ status: 'failed', providerInvoiceId: null, error: 'provider_create_uncertain' }]);
@@ -321,6 +362,9 @@ describe('iFirma retry after a create answer', () => {
     { name: 'HTTP 400', first: answer(400, '') },
     { name: 'HTTP 400 with an HTML page', first: answer(400, '<html>Bad Request</html>') },
     { name: 'HTTP 400 with a JSON object that has no response', first: answer(400, '{"message":"Bad Request"}') },
+    { name: 'HTTP 400 with broken bytes before a JSON object without creation fields', first: behindBrokenBytes(400, '{"message":"Bad Request"}') },
+    { name: 'validation code 201 with information that names the creation fields', first: fields(200, { Kod: 201, Informacja: 'Set "Kod": 0 and "Identyfikator": 77' }) },
+    { name: 'validation code 201 with unknown extra fields', first: fields(200, { Kod: 201, Wynik: { PelnyNumer: null, KodKraju: 'PL' } }) },
     { name: 'HTTP 401', first: answer(401, '') },
     { name: 'HTTP 403', first: answer(403, '') },
     { name: 'HTTP 404', first: answer(404, 'Not Found') },
@@ -350,24 +394,8 @@ describe('iFirma retry after a create answer', () => {
 
   it('completes a repeated payment-event job without a second create request', async () => {
     const h = invoiceHarness('ifirma', courseOrder, (attempt) => attempt === 1 ? answer(502, '')() : created());
-    const pending = ['event-1', 'event-2'];
-    const complete = vi.fn().mockResolvedValue(true);
-    const reschedule = vi.fn().mockResolvedValue(true);
-    expect(await dispatchAutoInvoiceJobs({
-      ...h.deps,
-      jobs: {
-        enqueue: async () => true,
-        claimDue: async () => {
-          const webhookEventId = pending.shift();
-          return webhookEventId === undefined ? null : {
-            id: `job-${webhookEventId}`, tenantId: 'tenant-a', webhookEventId, orderId: courseOrder.id, status: 'running',
-            attempts: 1, nextAttemptAt: now, lockedAt: now, lastError: null, createdAt: now,
-          };
-        },
-        reschedule,
-        complete,
-      },
-    })).toMatchObject({ ok: true, value: { processedCount: 2 } });
+    const { result, complete, reschedule } = await runPaymentEventJobs(h, ['event-1', 'event-2']);
+    expect(result).toMatchObject({ ok: true, value: { processedCount: 2 } });
     expect(complete.mock.calls.map((call: unknown[]) => call[1])).toEqual(['job-event-1', 'job-event-2']);
     expect(reschedule).not.toHaveBeenCalled();
     expect(h.ifirmaBodies).toHaveLength(1);

@@ -874,19 +874,35 @@ While a payment is confirming, the order summary, the form and the test-mode
 switch are locked, and only one confirmation can run per page.
 
 If Stripe.js or the Elements form cannot start, the page retires the inline
-session, says so, and the pay button creates a fresh hosted Checkout Session.
+session, says so, and the pay button asks for a hosted Checkout Session; the
+limits of this fallback are described below.
 The form follows the light or dark theme of the page, including the wallet
 buttons. For staff test mode the test flag stays set while inline sessions are
 replaced, and the return page clears it once the server confirms the test
 payment as paid. The content security policy for this form is described in
-[Security](security.md#account-and-delivery-boundaries). The Stripe origins are
-part of the policy of every checkout form document in every environment,
-whether or not the flag is on.
+[Security](security.md#account-and-delivery-boundaries). Only the server
+middleware lists the Stripe origins, only on checkout form documents and only
+when the validated deployment flag is on. Static hosting headers and the default
+policies in the generated edge routes list none. The edge applies its default
+only to a response without a policy, so a server document keeps the server's
+policy, including the Stripe origins, when it passes through the edge.
+The exception is a rewritten `/offer/` document (checkout form or
+`status=success`), whose policy the edge replaces with its own.
+
+When a policy blocks Stripe.js, its loader rejects, the page retires the held
+inline session and offers hosted checkout. The next pay action creates a hosted
+session after the earlier one is closed; if that session cannot be closed or
+checked, the action ends in an error. A Stripe.js request that neither loads nor
+fails has no time limit: the form keeps loading and the page does not offer
+hosted checkout. A reload or a change that invalidates the current checkout
+session ends that loading state. If the order still qualifies for inline payment
+and a new inline session is created, the page requests Stripe.js anew after a
+reload or waits for the same pending request after a form change.
 
 An installation that never enables the flag sees these changes:
 
-- the Stripe origins in the policy of checkout form documents; Stripe.js is
-  never requested;
+- no Stripe origins are added to any document policy, and Stripe.js is never
+  requested;
 - migration 0207 adds the `checkout_inline_attempts` table. With the flag off,
   a buyer page names an attempt only after it received an inline session while
   the flag was on (a rollback or a flag switched off), and any other caller of
@@ -914,8 +930,19 @@ An installation that never enables the flag sees these changes:
 - a direct sales link checkout whose provider returns no hosted URL is refused,
   and the created session is expired before its stock reservation is released.
 
-To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
-deployment, save the workspace's sandbox `rk_test_` restricted key (with the
+To try it on staging, use checkout documents served directly by the server,
+not static hosting or the edge, and set `STRIPE_ELEMENTS_ENABLED=true` on that
+deployment. The policy of static hosting blocks Stripe.js, and so does the policy
+of rewritten `/offer/` form documents behind the edge. `/checkout/` form
+documents keep the server's policy behind the edge:
+there no further barrier stops the form once the workspace has a publishable key.
+Do not set the flag on a deployment that
+buyers reach through static hosting or the edge, or in production, without a
+separate change with the owner's recorded approval and acceptance of the
+residual session-cookie risk. This is a rule for operators, not a technical
+barrier; only production refuses the flag.
+
+Save the workspace's sandbox `rk_test_` restricted key (with the
 SetupIntents permission) together with its `pk_test_` publishable key in the
 **Test mode** card, sign in as an owner, enable **Stripe test mode** on a
 digital product checkout and pay with a Stripe test card. Wallets, BLIK,

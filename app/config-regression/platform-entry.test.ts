@@ -196,22 +196,14 @@ describe('Vercel platform entry boundary', () => {
       }));
       const form = directives(checkoutForm);
       const base = directives(baseline);
-      expect(form.get('connect-src')).toBe("'self' https: https://api.stripe.com");
-      expect(form.get('frame-src')).toBe('https: https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com');
       expect([...form.keys()]).toEqual([...base.keys()]);
       for (const [name, sources] of base) {
-        if (!['script-src', 'style-src', 'connect-src', 'frame-src'].includes(name)) expect(form.get(name), name).toBe(sources);
+        if (!['script-src', 'style-src'].includes(name)) expect(form.get(name), name).toBe(sources);
       }
     });
 
-    it('lists the payment provider origins only in the checkout form entries', () => {
-      const stripeOrigins = ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://api.stripe.com', 'https://hooks.stripe.com'];
-      const withStripe = vercel.headers.filter(({ headers }) => headers.some(({ value }) => value.split(/[;\s]+/).some((source) => stripeOrigins.includes(source))));
-      expect(withStripe.map(({ source, has, missing }) => ({ source, has, missing }))).toEqual([
-        { source: '/checkout/(.*)', has: undefined, missing: notSuccess },
-        { source: '/offer/(.*)', has: [{ type: 'query', key: 'checkout', value: 'together' }], missing: notSuccess },
-        { source: '/offer/(.*)', has: [{ type: 'query', key: 'status', value: 'cancelled' }], missing: notSuccess },
-      ]);
+    it('lists no Stripe origin in any static hosting header', () => {
+      expect(JSON.stringify(vercel.headers)).not.toContain('stripe.com');
     });
 
     it.each(Object.entries(queryMatchers))('gives every document at most one policy whichever entry wins (%s query matching)', (_label, matchQuery) => {

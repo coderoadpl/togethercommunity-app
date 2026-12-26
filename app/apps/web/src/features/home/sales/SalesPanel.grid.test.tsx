@@ -137,7 +137,7 @@ beforeEach(() => {
   server.use(
     http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       const params = new URL(request.url).searchParams;
-      return HttpResponse.json({ ok: true, data: { from: params.get('from'), to: params.get('to'), timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } });
+      return HttpResponse.json({ ok: true, data: { from: params.get('from'), to: params.get('to'), timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } }, { headers: { 'x-consumer-sales-version': '2' } });
     }),
     http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
     http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
@@ -915,7 +915,7 @@ describe('order inspector', () => {
         from: params.get('from'), to: params.get('to'), generatedAt: '2026-12-01T10:00:00.000Z', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [],
         totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], details: [],
         refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [],
-      } });
+      } }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     await screen.findAllByTestId('sales-row');
     expect(screen.queryByTestId('consumer-sales-card')).not.toBeInTheDocument();

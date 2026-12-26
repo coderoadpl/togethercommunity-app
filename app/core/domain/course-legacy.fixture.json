@@ -1,0 +1,40 @@
+{
+  "courseId": "course",
+  "name": "Course",
+  "accessStatus": "partially-accessible",
+  "completionStatus": "not-completed",
+  "modules": [
+    {
+      "id": "module",
+      "name": "Module",
+      "accessStatus": "partially-accessible",
+      "completionStatus": "not-completed",
+      "chapters": [
+        {
+          "id": "chapter",
+          "name": "Chapter",
+          "accessStatus": "partially-accessible",
+          "completionStatus": "not-completed",
+          "lessons": [
+            {
+              "contentId": "content-0",
+              "lessonId": "lesson-0",
+              "name": "Lesson 0",
+              "accessStatus": "fully-accessible",
+              "completionStatus": "not-completed",
+              "isPreview": true
+            },
+            {
+              "contentId": "content-1",
+              "lessonId": "lesson-1",
+              "name": "Lesson 1",
+              "accessStatus": "not-accessible",
+              "completionStatus": "not-completed",
+              "isPreview": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

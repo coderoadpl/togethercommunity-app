@@ -144,7 +144,7 @@ describe('OrderMemberIdentity', () => {
 describe('SalesPanel row', () => {
   it('shows a consistent date and time as the link to the order, the coupon code or a dash, and never an erased address', async () => {
     server.use(
-      http.get('/api/orders/consumer-sales-summary', () => HttpResponse.json({ ok: true, data: { from: '2026-11-01', to: '2026-11-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } })),
+      http.get('/api/orders/consumer-sales-summary', () => HttpResponse.json({ ok: true, data: { from: '2026-11-01', to: '2026-11-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [], generatedAt: '2026-12-01T10:00:00.000Z', details: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] } }, { headers: { 'x-consumer-sales-version': '2' } })),
       http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-11-25T12:00:00.000Z' } })),
       http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
       http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),

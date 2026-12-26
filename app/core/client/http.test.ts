@@ -764,7 +764,7 @@ describe('survey transport', () => {
 it.each(['pending', 'paid'] as const)('requests public checkout status %s with an encoded session and abort signal', async (status) => {
   const controller = new AbortController();
   const fetchImpl: typeof fetch = async (input, init) => {
-    expect(input).toBe('https://api.example.test/api/public/checkout/session-status?session_id=cs_test_one%26other%3Dvalue');
+    expect(input).toBe('https://api.example.test/api/public/checkout/session-status?session_id=cs_test_one%26other%3Dvalue&statusVersion=2');
     expect(init?.method).toBe('GET');
     expect(init?.body).toBeNull();
     expect(init?.signal).toBe(controller.signal);

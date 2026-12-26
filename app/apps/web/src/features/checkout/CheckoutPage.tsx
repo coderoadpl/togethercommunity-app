@@ -462,6 +462,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
         ...purchaseRequest(),
       }, {
         onError: (error) => {
+          if (inlineSessionRequestKey.current === purchaseRequestKey) inlineSessionRequestKey.current = null;
           refuseLocker(checkoutState.pickupPointCode)(error);
           if (codeAtSubmit === null || !stripeTermsRefused(error)) return;
           setAutoCouponCode(codeAtSubmit);
@@ -489,7 +490,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
       else void inlineConfirm.current();
       return;
     }
-    if (inlineSessionRequestKey.current === null || checkoutSession.isError) lockerHold.submit();
+    if (inlineSessionRequestKey.current === null) lockerHold.submit();
   };
 
   const togetherCheckout = search.get('checkout') === 'together';

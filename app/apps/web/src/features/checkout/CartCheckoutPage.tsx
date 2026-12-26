@@ -422,6 +422,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     inlineSessionRequestKey.current = checkoutRequestKey;
     checkoutSession.mutate(checkoutRequest(), {
       onError: (error) => {
+        if (inlineSessionRequestKey.current === checkoutRequestKey) inlineSessionRequestKey.current = null;
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
           dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
         }
@@ -554,7 +555,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       else void inlineConfirm.current();
       return;
     }
-    if (inlineSessionRequestKey.current === null || checkoutSession.isError) lockerHold.submit();
+    if (inlineSessionRequestKey.current === null) lockerHold.submit();
   };
   const summary = (
     <Stack useFlexGap spacing="1.125rem">

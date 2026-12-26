@@ -105,13 +105,119 @@ is a count only: no matching path, line or evidence. Maintainers must run the sc
 locally with the terms file for diagnosis. Private terms cannot be allowlisted.
 Never put private patterns or their values in a contribution.
 
+## Evidence for release pull requests
+
+A release pull request (same repository, base `main` or `staging`) can hold more than
+eight parts although each change in it was evaluated in its own pull request. When,
+and only when, the whole change does not fit, the AI plan looks for evidence and gives
+the model only the rest. The same refusal applies when the rest does not fit either.
+The deterministic check never uses evidence: it always reads the whole change. Pull
+requests into other branches, fork-owned pull requests and push runs never use it.
+
+Evidence is one merged pull request, and it covers the commits between that pull
+request's merge base and its exact final head. All of these must hold:
+
+- Its head and base are in this repository, its base is `main`, `staging` or
+  `staging-next`, and no other pull request ever used the same head branch name. A
+  workflow run names its branch, not its pull request.
+- It was merged by a merge commit with exactly two parents, the second being that
+  head, and that merge commit lies on the first-parent line of the base branch. A pull
+  request merged into another branch first gives no evidence.
+- There is one merge base, it lies on the same line, and so does the base revision
+  GitHub recorded for the pull request, between the merge base and the merge. Every
+  base on that stretch gives the same range, so the range is certain.
+- GitHub returns the complete list of runs of `.github/workflows/oss-hygiene.yml` for
+  that head SHA and the `pull_request_target` event. A check name alone is never
+  evidence, because any workflow can report one; `oss-hygiene-push-*` results are not
+  evidence either. No matching run may be unfinished. Cancelled runs are ignored.
+  Each remaining run must have a positive safe-integer `run_number` and a string
+  `run_started_at` that parses to a finite time; invalid fields give no evidence and
+  count as a failed lookup. All runs tied for the highest number or latest start time
+  must have succeeded, and the deciding time is the earliest creation time among runs
+  tied for the highest number.
+- The base of the pull request did not change after that run, nor in the five minutes
+  before it.
+- The prompt is byte for byte the same in every revision of that stretch of the base
+  line and equals the prompt in force on the release pull request's base. Commit dates
+  play no part.
+- A pull request into `main` or `staging` must fit by itself: its commit messages, paths,
+  skipped inventory, title and body in the first part, and everything in six parts, two
+  fewer than allowed. The title and body are measured as GitHub lists them now, and never
+  as shorter than 65793 bytes, the longest title and body in single-byte characters.
+  Otherwise its own run may have relied on earlier evidence, so it gives none: its
+  commits count through their own pull requests and the rest is evaluated again. A
+  release pull request that relied on evidence therefore does not keep it alive after
+  that evidence is withdrawn, within the limits below.
+
+Anything missing, expired, unexpected or unreadable (an API error, a rate limit, an
+incomplete page) means no evidence for that pull request; if the list of pull requests
+cannot be read, there is none at all.
+An evidence list longer than 100000 bytes is not used. The change is then evaluated or
+refused as before.
+
+What the model still receives:
+
+- The title and body of the release pull request, the full path list, the full skipped
+  inventory and the message of every commit without evidence.
+- Every added line of the net change, unless Git attributes this occurrence of the line
+  to a commit inside an evaluated range **and** the diff of that range showed the same
+  text as added in the same file. A repeated line, such as a closing brace, is therefore
+  judged where it stands. Up to ten lines around each line sent are included when they
+  are at most 1000 characters long.
+- Every other text that a commit without evidence added, once per file, even when a
+  later commit removed it or an evaluated line repeats it.
+- A changed file that cannot be decoded as text, unless an evaluated range showed the
+  same bytes in full. Decodable text that Git reports as binary is always sent.
+
+The content a merge commit adds beyond all its parents belongs to the merge commit, so a
+conflict resolution or a hand-made release branch is evaluated. The same commits
+arriving through another branch keep their evidence; a cherry-picked or squashed copy is
+a different commit and is evaluated.
+
+Evidence follows commits, not text fragments. An evaluation leaves out text that was
+already in its base, so a fragment match could treat text as evaluated that nobody
+evaluated.
+
+A prompt change withdraws all evidence given under the older prompt. A policy change
+does not: policy drives the deterministic check, which reads the whole change under the
+current policy. A change to the scripts or the model does not withdraw evidence by
+itself; change the prompt in the same contribution when older verdicts must not count.
+
+Limits to know:
+
+- A meaning that appears only when separately evaluated lines are read together is not
+  evaluated again. Changes that only delete lines are left out of the rest.
+- Someone who may delete workflow runs could remove a later red run.
+- The rule trusts the base revision GitHub records and the first-parent line of the base
+  branch. A direct push that rewrites or replaces that line is outside this proof; a
+  force push recorded for an open pull request counts as a base change. When a base
+  branch is reset or deleted, pull requests merged into its old line lose their evidence.
+- Whether an old release pull request fitted by itself is measured again, because GitHub
+  does not record it. Its commits and base are certain. Three inputs are not: a title or
+  body edited after the last evaluation without a new run is measured with the edited
+  text, which matters only when the evaluated text was longer than 65793 bytes; the size
+  limits and the way the input is assembled are those of the current scripts; and the
+  current policy decides how the skipped inventory labels a file.
+
+The plan step reads pull requests, workflow runs and issue events with the workflow's
+own read-only token. The log shows only counts: evaluated pull requests, commits left to
+evaluate and evidence lookups that failed. An incomplete run listing, including more
+than 100 runs for one head, gives no evidence and counts as a failed lookup. A failed
+lookup next to a refusal points to a token, API, run-order metadata or listing-limit
+problem, not to the change size alone. The scripts, policy, prompt and evidence rule
+come from the release pull request's base; the workflow definition comes from the
+default branch. A promotion is therefore judged by what `main` held before it: the
+promotion that first brings a change of these files to `main` runs under the previous
+version.
+
 ## AI input and configuration
 
 The workflow is generated by `app/scripts/generate-oss-hygiene-workflow.ts`.
 Regenerate it with Bun and commit the generator and workflow together. The initial
 installation needs the default-branch workflow and compatible guard files on each
 protected PR base before a contribution can pass. PR scans
-compare the merge base to the head; matrix legs reuse the same pinned SHAs.
+compare the merge base to the head; matrix legs reuse the same pinned SHAs and the
+same evidence list from the plan.
 
 The AI uses `claude-sonnet-5-5` at high effort with read-only tools confined to a
 runner-temporary input directory. `index.txt` lists every input file with its size
@@ -124,7 +230,9 @@ own `Path:` header and real newlines. Larger patches stay separate; oversized pa
 are split by hunks, then lines when a hunk itself is too large. Intermediate additions
 absent from the net diff appear in `transient-additions.patch`. Commit messages,
 PR text and skipped-content inventory appear in part 1. Each part is at most 150000
-UTF-8 bytes; more than eight parts fails closed with a fixed message. A matrix
+UTF-8 bytes; more than eight parts fails closed with a fixed message, after the
+[evidence rule](#evidence-for-release-pull-requests) has been applied to a release
+pull request. A matrix
 re-derives each part from Git objects without artifact transfer, at most two at a
 time. Every leg uses the seven-slot OAuth ladder. The first valid verdict ends the
 ladder; a block is never retried as a second opinion. Only infrastructure failures

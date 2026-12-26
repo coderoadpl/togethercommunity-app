@@ -24,6 +24,9 @@ export type Change = {
   lines: TextLine[]; patches: Patch[]; transient: Patch[]; messages: string; pullRequest: string; skipped: string[]; paths: string[];
 };
 
+export type CommitAdditions = { sha: string; message: string; additions: { path: string; text: string }[] };
+export type CollectedChange = { change: Change; commits: CommitAdditions[] };
+
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -310,6 +313,16 @@ function gitTree(root: string, sha: string): Tree {
   return tree;
 }
 const treeEntries = (root: string, sha: string) => gitTree(root, sha).entries;
+export const blobId = (root: string, sha: string, path: string): string | undefined =>
+  treeEntries(root, sha).find((entry) => entry.path === path && entry.kind === 'blob')?.oid;
+const blobCache = new Map<string, Buffer>();
+export function blobContent(root: string, oid: string): Buffer {
+  const key = `${root}:${oid}`;
+  const content = blobCache.get(key) ?? git(root, ['cat-file', 'blob', oid]);
+  blobCache.set(key, content);
+  return content;
+}
+const withoutByteOrderMark = (text: string) => text.replace(/^\uFEFF/, '');
 
 function contentLines(root: string, sha: string, path: string, policy: Policy, skipped: Set<string>): TextLine[] {
   const entries = treeEntries(root, sha);
@@ -322,7 +335,7 @@ function contentLines(root: string, sha: string, path: string, policy: Policy, s
   const manifest = lockManifest(path);
   const isLock = manifest !== undefined && entries.some((item) => item.path === manifest && item.kind === 'blob');
   if (manifest !== undefined && !isLock) skipped.add(`lockfile-without-manifest:${path}`);
-  const data = git(root, ['cat-file', 'blob', entry.oid]);
+  const data = blobContent(root, entry.oid);
   const decoded = decodeText(data);
   const allowed = (policy.binaryExtensions ?? []).some((extension) => path.toLowerCase().endsWith(extension));
   if (decoded === undefined) skipped.add(`${allowed ? 'binary' : 'unscanned'}:${path}`);
@@ -386,6 +399,10 @@ function novelLines(lines: readonly TextLine[], previous: readonly TextLine[]): 
 }
 
 export function collectDiff(root: string, base: string, head: string, prText = '', policy: Policy = defaultPolicy): Change {
+  return collectDiffByCommit(root, base, head, prText, policy).change;
+}
+
+export function collectDiffByCommit(root: string, base: string, head: string, prText = '', policy: Policy = defaultPolicy): CollectedChange {
   const baseSha = commit(root, base);
   const headSha = commit(root, head);
   const change = emptyChange();
@@ -399,6 +416,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
     if (!seen.has(key)) { seen.add(key); change.lines.push(line); }
   };
   const range = (from: string, to: string, netDiff: boolean, parents: string[] = []) => {
+    const added: CommitAdditions['additions'] = [];
     const revisions = netDiff ? [] : [...new Set([baseSha, ...(parents.length > 1 ? parents : [])])];
     const unchangedEntry = (bytes: Buffer) => {
       const header = gitTree(root, to).invalid.get(bytes.toString('hex'))?.header;
@@ -446,9 +464,10 @@ export function collectDiff(root: string, base: string, head: string, prText = '
           }
           additions = additions.filter((line) => {
             if (line.unscanned) return true;
-            const count = available.get(line.text) ?? 0;
+            const text = line.line === 1 ? withoutByteOrderMark(line.text) : line.text;
+            const count = available.get(text) ?? 0;
             if (count === 0) return false;
-            available.set(line.text, count - 1);
+            available.set(text, count - 1);
             return true;
           });
         }
@@ -470,15 +489,20 @@ export function collectDiff(root: string, base: string, head: string, prText = '
         if (transient.length) change.transient.push({ path, content: `Path: ${JSON.stringify(path)}\n${transient.map((line) => `+${line.text}`).join('\n')}\n` });
       }
       additions.forEach(add);
+      for (const { text } of additions) added.push({ path, text });
     }
+    return added;
   };
   range(baseSha, headSha, true);
   const commits = git(root, ['rev-list', '--reverse', `${baseSha}..${headSha}`, '--']).toString().trim().split('\n').filter(Boolean);
+  const additionsByCommit: CommitAdditions[] = [];
   const emptyTree = git(root, ['hash-object', '-t', 'tree', '--stdin'], '').toString().trim();
   for (const sha of commits) {
     const parents = git(root, ['rev-list', '--parents', '-n', '1', sha]).toString().trim().split(' ');
-    range(parents[1] ?? emptyTree, sha, false, parents.slice(1));
-    change.messages += git(root, ['show', '-s', '--format=%B', sha]).toString() + '\n';
+    const additions = range(parents[1] ?? emptyTree, sha, false, parents.slice(1));
+    const message = git(root, ['show', '-s', '--format=%B', sha]).toString() + '\n';
+    additionsByCommit.push({ sha, message, additions });
+    change.messages += message;
   }
   change.pullRequest = pullRequestText(prText);
   for (const [path, content] of [['<commit-messages>', change.messages], ['<pull-request>', change.pullRequest]]) {
@@ -486,7 +510,7 @@ export function collectDiff(root: string, base: string, head: string, prText = '
   }
   change.paths = [...paths].sort();
   change.skipped = [...skipped].sort();
-  return change;
+  return { change, commits: additionsByCommit };
 }
 
 export function publicFindings(findings: readonly Finding[]) {

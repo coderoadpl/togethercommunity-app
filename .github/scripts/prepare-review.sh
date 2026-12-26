@@ -454,6 +454,7 @@ for line in commit_log.splitlines():
 
 ordered_candidates = sorted(candidates.items(), key=lambda entry: (entry[1] not in first_parent_shas, entry[0]))
 merged = []
+ungated_integration = []
 incomplete = []
 for index, (number, merge_sha) in enumerate(ordered_candidates):
     if index >= metadata_read_budget:
@@ -471,7 +472,11 @@ for index, (number, merge_sha) in enumerate(ordered_candidates):
             if in_head == 0:
                 before_base = subprocess.run([*git_prefix, "merge-base", "--is-ancestor", candidate_sha, base], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
                 if not before_base:
-                    merged.append({"number": number, "title": item.get("title", ""), "body": item.get("body") or "", "merge_sha": candidate_sha})
+                    entry = {"number": number, "title": item.get("title", ""), "body": item.get("body") or "", "merge_sha": candidate_sha}
+                    if item["base"]["ref"] == "staging":
+                        merged.append(entry)
+                    else:
+                        ungated_integration.append({**entry, "base_ref": item["base"]["ref"]})
             elif in_head == 1:
                 unmatched.append(f"{merge_sha} #{number}")
             else:
@@ -482,7 +487,7 @@ for index, (number, merge_sha) in enumerate(ordered_candidates):
         incomplete.append({"number": number, "merge_sha": merge_sha, "error": type(error).__name__})
 
 (root / "merged-prs.json").write_text(json.dumps({
-    "merged_prs": merged, "unmatched_merges": unmatched,
+    "merged_prs": merged, "ungated_integration_prs": ungated_integration, "unmatched_merges": unmatched,
     "direct_commits": direct_commits, "first_parent_commits": commit_log.splitlines(),
     "metadata_incomplete": incomplete,
 }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

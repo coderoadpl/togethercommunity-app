@@ -1,15 +1,14 @@
 import { Alert, Button, FormControl, FormHelperText, FormLabel, OutlinedInput } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
 
 import { checkoutReturnOriginsSchema, normalizeCheckoutReturnOrigin, sameCheckoutReturnOrigins } from '#core/domain/index.js';
 
-import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 import { StoredValueChangedNotice } from './StoredValueChangedNotice.js';
 import { useWholeValueDraft } from './use-whole-value-draft.js';
 import { useWholeValueSave } from './use-whole-value-save.js';
+import { useWholeValueSettings } from './whole-value-answers.js';
 
 const originLines = (text: string): string[] => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
 
@@ -18,14 +17,15 @@ const textMatches = (text: string, origins: string[]): boolean =>
 
 export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
-  const settings = useQuery(actions.tenantSettings);
+  const settings = useWholeValueSettings();
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutReturnOrigins ?? [],
+    onEnter: () => settings.enter('checkoutReturnOrigins'),
     toEntered: (origins: string[]) => origins.join('\n'),
     matches: textMatches,
     sameStored: sameCheckoutReturnOrigins,
   });
-  const save = useWholeValueSave({ submission: draft.submission });
+  const save = useWholeValueSave({ submission: draft.submission, fields: ['checkoutReturnOrigins'] });
   const unavailable = !settings.isSuccess || save.locked;
   useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
 

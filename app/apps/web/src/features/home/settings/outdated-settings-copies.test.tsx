@@ -1,4 +1,4 @@
-import { onlineManager } from '@tanstack/react-query';
+import { onlineManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -122,10 +122,16 @@ const openPanel = (panel: ReactElement, initial: StoredSettings) => {
       return responseLost ? HttpResponse.error() : answer;
     }),
   );
-  const { queryClient } = renderWithProviders(<ToastProvider>{panel}</ToastProvider>);
+  const { queryClient, rerender } = renderWithProviders(<ToastProvider>{panel}</ToastProvider>);
+  queryClient.setQueryDefaults(actions.tenantSettings.queryKey, { staleTime: 30_000, gcTime: Infinity });
+  const showPanel = (visible: boolean) => rerender(<QueryClientProvider client={queryClient}><ToastProvider>{visible ? panel : null}</ToastProvider></QueryClientProvider>);
   queryClient.getMutationCache().subscribe((event) => { if (event.type === 'added') startedSaves += 1; });
   return {
     requests,
+    close: () => showPanel(false),
+    reopen: () => showPanel(true),
+    readClosed: () => act(() => queryClient.fetchQuery({ ...actions.tenantSettings, staleTime: 0 })),
+    pending: () => queryClient.isMutating() + queryClient.isFetching(),
     startedSaves: () => startedSaves,
     storedValue: () => stored,
     changeElsewhere: (value: StoredSettings) => { stored = value; },
@@ -169,6 +175,67 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     await screen.findByTestId('stored-value-changed');
     return opened;
   };
+
+  it('keeps a reopened edit when an answer after unmount matches that edit', async () => {
+    const opened = await openWithEdit();
+    const answer = opened.holdAnswer();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.storedValue()).toEqual(edited));
+    opened.close();
+    opened.changeElsewhere(newer);
+    await opened.readClosed();
+    opened.reopen();
+    await waitFor(() => expect(control()).toHaveValue(newerText));
+    fireEvent.change(control(), { target: { value: editedText } });
+    const rate = edited.shippingRates?.[0];
+    if (rate !== undefined) fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.ratePrice} 1` }), { target: { value: (rate.amountCents / 100).toFixed(2) } });
+    if (edited.checkoutAppearance != null) fireEvent.change(screen.getByTestId('checkout-appearance-buttonColor'), { target: { value: edited.checkoutAppearance.buttonColor ?? '' } });
+    opened.failReads();
+    answer();
+    await waitFor(() => expect(opened.pending()).toBe(0));
+    opened.restoreReads();
+    await opened.refetch();
+    await waitFor(() => expect(button(saveLabel)).toBeEnabled());
+    expect(control()).toHaveValue(editedText);
+  });
+
+  it('does not replace a newer save with an answer after a newer save', async () => {
+    const opened = await openWithEdit();
+    const answer = opened.holdAnswer();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.storedValue()).toEqual(edited));
+    opened.close();
+    await opened.readClosed();
+    opened.reopen();
+    await waitFor(() => expect(control()).toHaveValue(editedText));
+    fireEvent.change(control(), { target: { value: newerText } });
+    opened.holdAnswer()();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.requests).toHaveLength(2));
+    await waitFor(() => expect(control()).toHaveValue(newerText));
+    await waitFor(() => expect(button(saveLabel)).toBeEnabled());
+    opened.failReads();
+    answer();
+    await waitFor(() => expect(opened.pending()).toBe(0));
+    await waitFor(() => expect(control()).toHaveValue(newerText));
+  });
+
+  it('stays locked when reopened while unread after a paused read', async () => {
+    const opened = await openWithEdit();
+    const answer = opened.holdAnswer();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.storedValue()).toEqual(edited));
+    opened.changeElsewhere(newer);
+    await opened.refetch();
+    act(() => onlineManager.setOnline(false));
+    answer();
+    await screen.findByTestId('stored-value-unread');
+    opened.close();
+    opened.reopen();
+    expect(control()).toHaveValue(editedText);
+    expect(control()).toBeDisabled();
+    expect(screen.getByTestId('stored-value-unread')).toBeInTheDocument();
+  });
 
   it('is refused visibly, keeps the edit and continues from the newer value', async () => {
     const { requests, storedValue } = await refusedSave();
@@ -531,6 +598,26 @@ describe('the parcel map token next to delivery options', () => {
     changeElsewhere({ shippingRates: [locker], inpostGeowidgetToken: 'token-2' });
     await refetch();
   };
+
+  it.each(['failed', 'paused'])('makes no unsaved claim when refused, then the read is %s', async (readOutcome) => {
+    const opened = await openWithToken();
+    fireEvent.change(token(), { target: { value: 'token-3' } });
+    fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` }), { target: { value: 'Edited locker' } });
+    opened.loseResponses(true);
+    await userEvent.click(button(en.common.save));
+    await waitFor(() => expect(opened.storedValue()).toMatchObject({ inpostGeowidgetToken: 'token-3' }));
+    await waitFor(() => expect(button(en.common.save)).toBeEnabled());
+    opened.loseResponses(false);
+    if (readOutcome === 'failed') opened.failReads();
+    const release = opened.holdStoring();
+    await userEvent.click(button(en.common.save));
+    await waitFor(() => expect(opened.requests).toHaveLength(2));
+    if (readOutcome === 'paused') act(() => onlineManager.setOnline(false));
+    release();
+    expect(await screen.findByText('The last request was refused. The current settings could not be checked, so these changes may already be saved. Read the settings again to check.')).toBeInTheDocument();
+    expect(screen.queryByText(labels.refusedUnsaved)).not.toBeInTheDocument();
+    expect(button(labels.readAgain)).toBeEnabled();
+  });
 
   it('follows a newer token after the edit was taken back and does not send the earlier one', async () => {
     const opened = await openWithToken();

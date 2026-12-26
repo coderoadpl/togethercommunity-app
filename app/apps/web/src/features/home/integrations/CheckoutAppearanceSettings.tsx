@@ -1,15 +1,14 @@
 import type { FormEvent } from 'react';
 import { Alert, Button, FormControl, FormLabel, MenuItem, OutlinedInput, Select, Typography } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
 
 import { CHECKOUT_CORNERS, CHECKOUT_FONTS, checkoutAppearanceSchema, sameCheckoutAppearance, type CheckoutAppearance } from '#core/domain/index.js';
 
-import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 import { StoredValueChangedNotice } from '../settings/StoredValueChangedNotice.js';
 import { useWholeValueDraft } from '../settings/use-whole-value-draft.js';
 import { useWholeValueSave } from '../settings/use-whole-value-save.js';
+import { useWholeValueSettings } from '../settings/whole-value-answers.js';
 
 const selectFields = ['fontFamily', 'borderStyle'] as const;
 const textFields = ['displayName', 'logoUrl', 'iconUrl', 'backgroundColor', 'buttonColor'] as const;
@@ -22,14 +21,15 @@ const appearanceMatches = (entered: CheckoutAppearance, appearance: CheckoutAppe
 export const CheckoutAppearanceSettings = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const labels = t.integrations.checkoutAppearance;
-  const settings = useQuery(actions.tenantSettings);
+  const settings = useWholeValueSettings();
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutAppearance ?? {},
+    onEnter: () => settings.enter('checkoutAppearance'),
     toEntered: (appearance: CheckoutAppearance) => appearance,
     matches: appearanceMatches,
     sameStored: sameCheckoutAppearance,
   });
-  const save = useWholeValueSave({ submission: draft.submission });
+  const save = useWholeValueSave({ submission: draft.submission, fields: ['checkoutAppearance'] });
   const unavailable = !canEdit || !settings.isSuccess || save.locked;
   const change = (key: keyof CheckoutAppearance, next: string) => draft.enter({ ...draft.shown, [key]: next });
   const submit = (event: FormEvent) => {

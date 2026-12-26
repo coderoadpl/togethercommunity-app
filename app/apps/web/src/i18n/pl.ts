@@ -369,6 +369,7 @@ export const pl: Messages = {
     unsavedChanges: 'Niezapisane zmiany',
     changedElsewhere: {
       refused: 'Ten zapis został odrzucony, ponieważ zapisane ustawienia różnią się od wersji, od której zaczęto edycję. Twoja zmiana nadal tu jest.',
+      refusedUnchecked: 'Ostatnie żądanie zostało odrzucone. Nie udało się sprawdzić aktualnych ustawień, więc te zmiany mogą być już zapisane. Odczytaj ustawienia ponownie, aby to sprawdzić.',
       refusedUnsaved: 'Ostatni zapis został odrzucony, ponieważ zapisane ustawienia różniły się w tamtej chwili od wersji, od której zaczęto edycję. Zmiany, które nadal tu są, nie zostały jeszcze zapisane.',
       notice: 'Zapisane ustawienia różnią się od wersji, od której zaczęto edycję. Jeśli zachowasz swoją zmianę, kolejny zapis zastąpi zapisaną wersję.',
       showingStored: 'To jest zapisana wersja. Twoja zmiana jest zachowana.',

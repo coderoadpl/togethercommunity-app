@@ -1,70 +1,56 @@
-import { useEffect, useState } from 'react';
-import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { OUTDATED_COPY_REASON } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { errorCodeOf, reasonOf } from '../../../i18n/index.js';
+import { useWholeValueAnswers } from './whole-value-answers.js';
 
-type TenantSettingsData = Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>;
-
-type SettingsChanges = Parameters<typeof actions.updateTenantSettings.mutationFn>[0];
-
-const withSavedFields = (cached: TenantSettingsData, saved: TenantSettingsData, changes: SettingsChanges): TenantSettingsData => {
-  const savedFields = Object.entries(saved.settings).filter(([field]) => field in changes);
-  return { ...cached, settings: { ...cached.settings, ...Object.fromEntries(savedFields) } };
-};
+type SettingsField = keyof Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>['settings'];
 
 const isConflict = (error: unknown): boolean => errorCodeOf(error) === 'conflict';
-
 const isOutdatedCopy = (error: unknown): boolean => isConflict(error) && reasonOf(error) === OUTDATED_COPY_REASON;
 
-export const useWholeValueSave = ({ submission, onStored }: {
+export const useWholeValueSave = ({ submission, fields, onStored }: {
   submission: { sent(): void; stored(): void; outdated(): void };
+  fields?: readonly SettingsField[];
   onStored?(): Promise<void>;
 }) => {
   const queryClient = useQueryClient();
-  const settings = useQuery(actions.tenantSettings);
-  const [readAfterAnswer, setReadAfterAnswer] = useState<'finished' | 'running' | 'missing'>('finished');
-  // The promise of a paused or cancelled read resolves too, and a cache write also counts as an update, so only the query events tell that a read finished.
-  useEffect(() => queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== 'updated' || event.query.queryHash !== hashKey(actions.tenantSettings.queryKey)) return;
-    if (event.action.type === 'success' && event.action.manual !== true) setReadAfterAnswer('finished');
-    else if (event.query.state.fetchStatus !== 'fetching') setReadAfterAnswer((read) => read === 'running' ? 'missing' : read);
-  }), [queryClient]);
+  const { answers, settings } = useWholeValueAnswers();
   const readSettings = () => {
     void queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    const started = queryClient.getQueryState(actions.tenantSettings.queryKey)?.fetchStatus === 'fetching';
-    setReadAfterAnswer(started ? 'running' : 'missing');
   };
   const save = useMutation({
     ...actions.updateTenantSettings,
-    onMutate: () => {
+    onMutate: (changes) => {
       submission.sent();
-      setReadAfterAnswer('finished');
-      return { submission };
+      return { submission, ticket: answers.sent(changes) };
     },
-    onSuccess: (saved, changes, sent) => {
-      queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
-        cached === undefined ? undefined : withSavedFields(cached, saved, changes));
+    onSuccess: (saved, _changes, sent) => {
+      answers.answered(sent.ticket, 'stored', saved.settings);
       sent.submission.stored();
       readSettings();
       void onStored?.();
     },
     onError: (error, _changes, sent) => {
+      if (isOutdatedCopy(error) && sent !== undefined) {
+        answers.answered(sent.ticket, 'refused');
+        sent.submission.outdated();
+      }
       if (isConflict(error)) readSettings();
-      if (isOutdatedCopy(error)) sent?.submission.outdated();
     },
   });
-  const saving = save.isPending || readAfterAnswer === 'running';
-  const savedUnread = save.isSuccess && readAfterAnswer === 'missing';
+  const status = answers.status(fields);
+  const saving = save.isPending || (status.reading && settings.fetchStatus === 'fetching');
   return {
     submit: save.mutate,
     forgetOutcome: save.reset,
     saving,
-    locked: saving || savedUnread,
-    saved: save.isSuccess && readAfterAnswer === 'finished',
-    savedUnread,
+    locked: saving || status.stored,
+    saved: save.isSuccess && !status.stored && answers.confirmed(save.context?.ticket),
+    savedUnread: status.savedUnread || (status.stored && settings.fetchStatus !== 'fetching'),
+    refusedUnchecked: status.refusedUnchecked,
     readAgain: () => void settings.refetch(),
     error: isOutdatedCopy(save.error) ? null : save.error,
   };

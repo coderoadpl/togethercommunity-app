@@ -124,27 +124,38 @@ directory may still run, and a coupon or carrier error may be answered instead
 of `conflict`; the outdated value is not saved in either case.
 
 Studio sends `startedFrom` for these three fields. After a refusal it keeps the
-unsaved edit, reads the settings again and offers the saved version. The refusal
-says only that the saved settings differ from the version the edit started from:
-an earlier save whose answer was lost gives the same refusal. It covers
-everything sent in the refused request, so a parcel map token sent together with
-the delivery options is reported as not saved too.
+edit and reads the settings again. Until a read started after that answer
+finishes successfully, it says only that this request was refused and the current
+settings could not be checked, offers to read them again, and makes no claim that
+the remaining changes are not saved. An earlier save whose answer was lost can
+have stored both the delivery options and the parcel map token already.
 
-The refusal stays for as long as something from that request is still an unsaved
-edit. When the saved value no longer differs from the version the edit started
-from, Studio stops claiming a difference and says only that the last save was
-refused and the remaining changes are not saved yet. For each edit the refusal
-ends once the saved value equals the edit, once the edit is taken back, kept or
-discarded, and with the next save; a new edit does not bring it back. Any other
-`conflict` shows its ordinary error message.
+After that read, a remaining refusal says that the saved settings differ from the
+version the edit started from. When that difference ends, it says only that the
+last request was refused and the remaining changes are not saved yet. The refusal
+covers both the delivery options and any token sent with them, and stays while
+something from that request is still an edit. For each edit it ends once the
+stored value equals the edit, once the edit is taken back, kept or discarded, and
+with the next save; a new edit does not bring it back. Any other `conflict` shows
+its ordinary error message.
 
-After a successful save Studio shows the saved value and reads the settings
-again. It reports the change as saved only when a read that started after the
-answer has finished. A read that ran while the save was running does not count,
-because it may have run before or after the save. If the later read fails, waits
-for the connection or is cancelled, Studio keeps showing the saved value, says
-that the change was saved but the current settings have not been read since, and
-offers to read them again. The panel stays locked until a read finishes.
+After a successful save Studio shows the submitted field values while waiting for
+a settings read started after the answer. The response never writes into the
+shared settings cache. Only a successful, non-manual settings read confirms the
+current value: a read started before the answer, a manual cache write, a failed,
+paused or cancelled read confirms nothing. While the first read is running,
+there is no unread notice. If it does not finish successfully, Studio offers to
+read again and keeps the affected panel locked, including after closing and
+reopening it. One ordinary save still causes one settings read.
+
+The unanswered-read record belongs to the settings query in its query client,
+with separate entries for affected fields, not to a mounted panel. It is removed
+when that query is removed or the client is cleared, and is not shared with a
+client for another workspace or signed-in session. A later edit of a field,
+including after reopening, or a later submission overtakes an older answer for
+that field. The older answer cannot end or replace that edit, overwrite a newer
+save or show an older value beside "Saved". It still requests a fresh settings
+read. Only the matching submitted draft is ended on success.
 
 A browser tab opened before this behaviour was released sends no `startedFrom`
 until it is reloaded.

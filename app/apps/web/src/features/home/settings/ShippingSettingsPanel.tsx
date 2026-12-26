@@ -30,6 +30,7 @@ import { StoredValueChangedNotice } from './StoredValueChangedNotice.js';
 import { sameTrimmedText } from './use-setting-draft.js';
 import { useWholeValueDraft } from './use-whole-value-draft.js';
 import { useWholeValueSave } from './use-whole-value-save.js';
+import { useWholeValueSettings } from './whole-value-answers.js';
 
 type RateDraft = {
   id: string;
@@ -175,21 +176,24 @@ const FurgonetkaRateFields = ({ rate, disabled, setRate }: { rate: RateDraft; di
 export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
-  const settings = useQuery(actions.tenantSettings);
+  const settings = useWholeValueSettings();
   const rates = useWholeValueDraft({
     stored: settings.data?.settings.shippingRates ?? [],
+    onEnter: () => settings.enter('shippingRates'),
     toEntered: toDrafts,
     matches: ratesMatch,
     sameStored: sameShippingRates,
   });
   const token = useWholeValueDraft({
     stored: settings.data?.settings.inpostGeowidgetToken ?? '',
+    onEnter: () => settings.enter('inpostGeowidgetToken'),
     toEntered: (stored: string) => stored,
     matches: sameTrimmedText,
     sameStored: sameTrimmedText,
   });
   const coupons = useQuery({ ...actions.couponOptions, enabled: rates.shown.length > 0 });
   const save = useWholeValueSave({
+    fields: ['shippingRates', 'inpostGeowidgetToken'],
     submission: {
       sent: () => {
         rates.submission.sent();

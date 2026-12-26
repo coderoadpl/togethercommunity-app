@@ -1,15 +1,17 @@
-import { onlineManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { tenantSettingsOutputSchema } from '#core/contract/index.js';
+import { updateTenantSettingsInputSchema } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { server } from '../../../test/server.js';
 import { useWholeValueDraft } from './use-whole-value-draft.js';
 import { useWholeValueSave } from './use-whole-value-save.js';
+import { useWholeValueSettings } from './whole-value-answers.js';
 
 const settingsWith = (name: string) => ({
   settings: { name, socialLinks: [], billingPortalUrl: null, bunnyStreamLibraryId: null, bunnyStreamCdnHostname: null, supportUrl: `https://${name}.example.test/help` },
@@ -19,7 +21,7 @@ const sameText = (left: string, right: string) => left === right;
 
 afterEach(() => onlineManager.setOnline(true));
 
-it('writes only the saved field and keeps an edit entered while the save was running', async () => {
+it('leaves the settings cache unchanged and keeps an edit entered while the save was running', async () => {
   let answer: () => void = () => undefined;
   const held = new Promise<undefined>((resolve) => { answer = () => resolve(undefined); });
   server.use(
@@ -44,7 +46,7 @@ it('writes only the saved field and keeps an edit entered while the save was run
   await waitFor(() => expect(result.current.save.savedUnread).toBe(true));
   expect(result.current.draft.edit).toEqual({ entered: 'second edit', baseline: 'read' });
   expect(queryClient.getQueryData(actions.tenantSettings.queryKey))
-    .toMatchObject({ settings: { name: 'saved', supportUrl: cached.settings.supportUrl }, personalisationMaxBytes: 1024 });
+    .toMatchObject({ settings: { name: 'read', supportUrl: cached.settings.supportUrl }, personalisationMaxBytes: 1024 });
 });
 
 describe('useWholeValueSave outcomes', () => {
@@ -93,9 +95,9 @@ describe('useWholeValueSave outcomes', () => {
 
   it.each([
     ['success, then a read', { ...success, readDuringSave: false, readsFailAfter: false, cached: 'later' }],
-    ['success without any later read', { ...success, saved: false, savedUnread: true, readDuringSave: false, readsFailAfter: true, cached: 'saved' }],
+    ['success without any later read', { ...success, saved: false, savedUnread: true, readDuringSave: false, readsFailAfter: true, cached: 'read' }],
     ['success with a read during and after the save', { ...success, readDuringSave: true, readsFailAfter: false, cached: 'later' }],
-    ['success with a read during the save only', { ...success, saved: false, savedUnread: true, readDuringSave: true, readsFailAfter: true, cached: 'saved' }],
+    ['success with a read during the save only', { ...success, saved: false, savedUnread: true, readDuringSave: true, readsFailAfter: true, cached: 'read' }],
     ['an outdated copy, then a read', { ...refusal, readDuringSave: false, readsFailAfter: false, cached: 'later' }],
     ['an outdated copy without a later read', { ...refusal, readDuringSave: false, readsFailAfter: true, cached: 'read' }],
     ['a conflict without a reason', { ...failure, error: otherConflict, readDuringSave: false, readsFailAfter: false, cached: 'later' }],
@@ -152,8 +154,11 @@ describe('useWholeValueSave until the settings are read after a successful save'
     );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry, retryDelay: 0 } } });
     const submission = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
-    const { result } = renderHook(
-      () => ({ save: useWholeValueSave({ submission }), settings: useQuery(actions.tenantSettings).data?.settings }),
+    const { result, unmount } = renderHook(
+      () => {
+        const settings = useWholeValueSettings();
+        return { save: useWholeValueSave({ submission }), settings: settings.data?.settings, enter: settings.enter };
+      },
       { wrapper: withClient(queryClient) },
     );
     const cachedName = () => queryClient.getQueryData<ReturnType<typeof settingsWith>>(actions.tenantSettings.queryKey)?.settings.name;
@@ -162,7 +167,11 @@ describe('useWholeValueSave until the settings are read after a successful save'
     await waitFor(() => expect(result.current.save.saving).toBe(true));
     const readsBefore = reads;
     return {
+      client: queryClient,
+      unmount,
+      overtake: () => act(() => result.current.enter('name')),
       current: () => result.current.save,
+      shownName: () => result.current.settings?.name,
       cachedName,
       reads: () => reads - readsBefore,
       holdReads: () => {
@@ -269,7 +278,8 @@ describe('useWholeValueSave until the settings are read after a successful save'
     const save = await openSave();
     await reach(save);
     await waitFor(() => expect(save.current()).toMatchObject(expected));
-    expect(save.cachedName()).toBe('saved');
+    expect(save.shownName()).toBe('saved');
+    expect(save.cachedName()).toBe(expected.saved ? 'saved' : 'read');
   });
 
   it('is unread when the connection is lost between two attempts of the read', async () => {
@@ -295,7 +305,106 @@ describe('useWholeValueSave until the settings are read after a successful save'
     releaseEarlier();
     await save.cancelRead();
     await waitFor(() => expect(save.current()).toMatchObject(unread));
-    expect(save.cachedName()).toBe('saved');
+    expect(save.shownName()).toBe('saved');
+    expect(save.cachedName()).toBe('read');
+  });
+
+  it('does not call an overtaken answer saved without a later read', async () => {
+    const save = await openSave();
+    save.overtake();
+    save.failReads(true);
+    await save.answer();
+    await waitFor(() => expect(save.current().saving).toBe(false));
+    expect(save.current()).toMatchObject({ saved: false, savedUnread: false });
+    expect(save.shownName()).toBe('read');
+    save.failReads(false);
+    act(() => save.current().readAgain());
+    await waitFor(() => expect(save.current().saved).toBe(true));
+    expect(save.shownName()).toBe('saved');
+  });
+
+  it('ignores a pending answer from a query removed by client clear', async () => {
+    const save = await openSave();
+    const submission = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    server.use(http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: settingsWith('studio') })));
+    act(() => save.client.clear());
+    const opened = renderHook(() => ({ save: useWholeValueSave({ submission }), settings: useWholeValueSettings() }), { wrapper: withClient(save.client) });
+    await waitFor(() => expect(opened.result.current.settings.data?.settings.name).toBe('studio'));
+    await save.answer();
+    await waitFor(() => expect(opened.result.current.settings.data?.settings.name).toBe('studio'));
+    expect(opened.result.current.save).toMatchObject({ locked: false, saved: false, savedUnread: false });
+  });
+
+  it.each(['another client', 'the cleared client'])('does not carry an unread answer into %s', async (scope) => {
+    const save = await openSave();
+    await failedRead(save);
+    save.unmount();
+    const client = scope === 'another client' ? new QueryClient({ defaultOptions: { queries: { retry: false } } }) : save.client;
+    if (scope === 'the cleared client') client.clear();
+    server.use(http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: settingsWith('studio') })));
+    const submission = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    const opened = renderHook(() => ({ save: useWholeValueSave({ submission }), settings: useWholeValueSettings() }), { wrapper: withClient(client) });
+    await waitFor(() => expect(opened.result.current.settings.data?.settings.name).toBe('studio'));
+    expect(opened.result.current.save).toMatchObject({ locked: false, savedUnread: false, refusedUnchecked: false });
+  });
+
+  it.each([
+    ['answer after unmount', false, false, false],
+    ['answer after a newer save', true, false, false],
+    ['reopened while unread', false, true, false],
+    ['refused, then the read fails', false, false, true],
+    ['refused, then the read is paused', false, true, true],
+  ] as const)('%s', async (_transition, newerSave, paused, refused) => {
+    const answer = heldPromise();
+    let posts = 0;
+    let readFails = false;
+    let stored = 'read';
+    server.use(
+      http.get('/api/tenant/settings', () => readFails
+        ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'unavailable' } }, { status: 500 })
+        : HttpResponse.json({ ok: true, data: settingsWith(stored) })),
+      http.post('/api/tenant/settings', async ({ request }) => {
+        posts += 1;
+        const first = posts === 1;
+        const input = await request.json();
+        const name = updateTenantSettingsInputSchema.parse(input).name ?? 'saved';
+        stored = name;
+        if (first) await answer.promise;
+        return refused
+          ? HttpResponse.json({ ok: false, error: { code: 'conflict', message: 'changed', details: { reason: 'outdated_copy' } } }, { status: 409 })
+          : HttpResponse.json({ ok: true, data: settingsWith(name) });
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+    const submission = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    const mount = () => renderHook(() => ({ save: useWholeValueSave({ submission, fields: ['name'] }), settings: useWholeValueSettings() }), { wrapper: withClient(client) });
+    let opened = mount();
+    await waitFor(() => expect(opened.result.current.settings.data?.settings.name).toBe('read'));
+    act(() => opened.result.current.save.submit({ name: 'saved' }));
+    await waitFor(() => expect(posts).toBe(1));
+    if (!refused && !paused) {
+      opened.unmount();
+      if (newerSave) {
+        await act(() => client.fetchQuery({ ...actions.tenantSettings, staleTime: 0 }));
+        opened = mount();
+        act(() => opened.result.current.save.submit({ name: 'newer' }));
+        await waitFor(() => expect(opened.result.current.save.saved).toBe(true));
+      }
+    }
+    readFails = true;
+    if (paused) act(() => onlineManager.setOnline(false));
+    answer.release();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    if (!refused && !newerSave) {
+      opened.unmount();
+      opened = mount();
+    }
+    await waitFor(() => expect(opened.result.current.save).toMatchObject({
+      locked: !refused && !newerSave,
+      savedUnread: !refused && !newerSave,
+      refusedUnchecked: refused,
+    }));
+    expect(opened.result.current.settings.data?.settings.name).toBe(newerSave ? 'newer' : refused ? 'read' : 'saved');
   });
 
   it('reads the settings once after a save', async () => {

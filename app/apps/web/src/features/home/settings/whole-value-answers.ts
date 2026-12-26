@@ -7,7 +7,7 @@ type SettingsData = Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>;
 type SettingsField = keyof SettingsData['settings'];
 type SettingsChanges = Parameters<typeof actions.updateTenantSettings.mutationFn>[0];
 type Answer = { afterRead: number; kind: 'stored' | 'refused'; missing: boolean; values: Partial<SettingsData['settings']> };
-type Submission = { owner: object; versions: Map<string, number>; afterRead: number | null };
+type Submission = { owner: object; fields: string[]; afterRead: number | null };
 
 const createAnswers = (client: QueryClient) => {
   const query = client.getQueryCache().find(actions.tenantSettings);
@@ -16,16 +16,9 @@ const createAnswers = (client: QueryClient) => {
   let read = 0;
   let finishedRead = 0;
   let removed = false;
-  const versions = new Map<string, number>();
   const answers = new Map<string, Answer>();
   const listeners = new Set<() => void>();
   const publish = () => { revision += 1; listeners.forEach((listener) => listener()); };
-  const advance = (fields: string[], forgetAnswers = false) => new Map(fields.map((field) => {
-    const version = (versions.get(field) ?? 0) + 1;
-    versions.set(field, version);
-    if (forgetAnswers) answers.delete(field);
-    return [field, version];
-  }));
   const unsubscribe = client.getQueryCache().subscribe((event) => {
     if (event.query !== query) return;
     if (event.type === 'removed') {
@@ -46,18 +39,18 @@ const createAnswers = (client: QueryClient) => {
   return {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => revision,
-    enter: (field: SettingsField) => { advance([field]); publish(); },
     sent: (changes: SettingsChanges): Submission => {
-      const versions = advance(Object.keys(changes).filter((field) => field !== 'startedFrom'), true);
+      const fields = Object.keys(changes).filter((field) => field !== 'startedFrom');
+      fields.forEach((field) => answers.delete(field));
       publish();
-      return { owner, versions, afterRead: null };
+      return { owner, fields, afterRead: null };
     },
     confirmed: (submission: Submission | undefined) => !removed && submission?.owner === owner && submission.afterRead !== null && finishedRead > submission.afterRead,
     answered: (ticket: Submission, kind: Answer['kind'], values: Partial<SettingsData['settings']> = {}) => {
       if (removed || ticket.owner !== owner) return;
       ticket.afterRead = read;
-      for (const [field, version] of ticket.versions) {
-        if (versions.get(field) === version) answers.set(field, {
+      for (const field of ticket.fields) {
+        answers.set(field, {
           afterRead: read,
           kind,
           missing: false,
@@ -71,12 +64,14 @@ const createAnswers = (client: QueryClient) => {
       return { ...cached, ...Object.fromEntries(saved.flatMap((answer) => Object.entries(answer.values))) };
     },
     status: (fields?: readonly SettingsField[]) => {
-      const selected = [...answers].filter(([field]) => fields === undefined || fields.some((name) => name === field)).map(([, answer]) => answer);
+      const selected = [...answers].filter(([field]) => fields === undefined || fields.some((name) => name === field));
       return {
-        reading: selected.some((answer) => !answer.missing),
-        stored: selected.some((answer) => answer.kind === 'stored'),
-        savedUnread: selected.some((answer) => answer.kind === 'stored' && answer.missing),
-        refusedUnchecked: selected.some((answer) => answer.kind === 'refused'),
+        reading: selected.some(([, answer]) => !answer.missing),
+        stored: selected.some(([, answer]) => answer.kind === 'stored'),
+        unreadFields: selected.filter(([, answer]) => answer.kind === 'stored').map(([field]) => field),
+        refusedFields: selected.filter(([, answer]) => answer.kind === 'refused').map(([field]) => field),
+        savedUnread: selected.some(([, answer]) => answer.kind === 'stored' && answer.missing),
+        refusedUnchecked: selected.some(([, answer]) => answer.kind === 'refused'),
       };
     },
   };
@@ -106,6 +101,5 @@ export const useWholeValueSettings = () => {
     isError: settings.isError,
     error: settings.error,
     refetch: settings.refetch,
-    enter: answers.enter,
   };
 };

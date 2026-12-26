@@ -124,10 +124,15 @@ directory may still run, and a coupon or carrier error may be answered instead
 of `conflict`; the outdated value is not saved in either case.
 
 Studio sends `startedFrom` for these three fields. After a refusal it keeps the
-edit and reads the settings again. Until a read started after that answer
-finishes successfully, it says only that this request was refused and the current
-settings could not be checked, offers to read them again, and makes no claim that
-the remaining changes are not saved. An earlier save whose answer was lost can
+edit and reads the settings again. While the first read is running, only the
+lock is shown, without a refusal message. If that read fails, pauses or is
+cancelled, the message says only that this request was refused and the current
+settings could not be checked, and offers another read. Until a successful read
+started after the answer finishes, no notice claims that the current saved
+settings differ, and no control offers to show, discard against or keep against
+that unverified version. A view of the saved version returns to the submitted
+edit when the refusal arrives. The panel remains locked and makes no claim that
+the remaining changes are not saved: an earlier save whose answer was lost can
 have stored both the delivery options and the parcel map token already.
 
 After that read, a remaining refusal says that the saved settings differ from the
@@ -148,14 +153,20 @@ there is no unread notice. If it does not finish successfully, Studio offers to
 read again and keeps the affected panel locked, including after closing and
 reopening it. One ordinary save still causes one settings read.
 
-The unanswered-read record belongs to the settings query in its query client,
+The unread-answer record belongs to the settings query in its query client,
 with separate entries for affected fields, not to a mounted panel. It is removed
 when that query is removed or the client is cleared, and is not shared with a
-client for another workspace or signed-in session. A later edit of a field,
-including after reopening, or a later submission overtakes an older answer for
-that field. The older answer cannot end or replace that edit, overwrite a newer
-save or show an older value beside "Saved". It still requests a fresh settings
-read. Only the matching submitted draft is ended on success.
+client for another workspace or signed-in session. A pending settings mutation
+locks each of these panels whose fields it carries, including a panel reopened
+before the answer. Delivery options and the parcel map token share that lock;
+an unrelated panel can still save. A hanging request keeps the affected panel
+locked until it ends. The lock prevents a reopened edit or newer submission
+from overtaking that answer, so no edit-generation record is needed. Only the
+matching submitted draft is ended on success. An edit already open in another
+copy of the panel is kept. Delivery outcomes name the submitted or refused
+fields separately in both languages: a token-only answer does not describe an
+unsent or refused delivery-options edit as saved. The response still requests
+one fresh settings read, without timers or polling.
 
 A browser tab opened before this behaviour was released sends no `startedFrom`
 until it is reloaded.

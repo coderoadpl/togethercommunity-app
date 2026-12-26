@@ -362,6 +362,8 @@ export const en: Messages = {
     retry: 'Try again',
     unsavedChanges: 'Unsaved changes',
     changedElsewhere: {
+      submittedChange: 'Submitted change',
+      refusedChange: 'Refused change',
       refused: 'This save was refused because the saved settings differ from the version you started from. Your edit is still here.',
       refusedUnchecked: 'The last request was refused. The current settings could not be checked, so these changes may already be saved. Read the settings again to check.',
       refusedUnsaved: 'The last save was refused because the saved settings differed at that moment from the version you started from. The changes you still have here are not saved yet.',

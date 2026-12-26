@@ -473,6 +473,8 @@ export interface Messages {
     retry: string;
     unsavedChanges: string;
     changedElsewhere: {
+      submittedChange: string;
+      refusedChange: string;
       refused: string;
       refusedUnchecked: string;
       refusedUnsaved: string;

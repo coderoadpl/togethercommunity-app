@@ -24,7 +24,6 @@ export const CheckoutAppearanceSettings = ({ canEdit }: { canEdit: boolean }) =>
   const settings = useWholeValueSettings();
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutAppearance ?? {},
-    onEnter: () => settings.enter('checkoutAppearance'),
     toEntered: (appearance: CheckoutAppearance) => appearance,
     matches: appearanceMatches,
     sameStored: sameCheckoutAppearance,

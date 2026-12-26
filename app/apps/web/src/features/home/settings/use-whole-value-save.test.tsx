@@ -157,7 +157,7 @@ describe('useWholeValueSave until the settings are read after a successful save'
     const { result, unmount } = renderHook(
       () => {
         const settings = useWholeValueSettings();
-        return { save: useWholeValueSave({ submission }), settings: settings.data?.settings, enter: settings.enter };
+        return { save: useWholeValueSave({ submission }), settings: settings.data?.settings };
       },
       { wrapper: withClient(queryClient) },
     );
@@ -169,7 +169,6 @@ describe('useWholeValueSave until the settings are read after a successful save'
     return {
       client: queryClient,
       unmount,
-      overtake: () => act(() => result.current.enter('name')),
       current: () => result.current.save,
       shownName: () => result.current.settings?.name,
       cachedName,
@@ -198,6 +197,39 @@ describe('useWholeValueSave until the settings are read after a successful save'
     };
   };
   type OpenedSave = Awaited<ReturnType<typeof openSave>>;
+
+  it('blocks a second submission before observers rerender', async () => {
+    const answer = heldPromise();
+    let posts = 0;
+    server.use(
+      http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: settingsWith('read') })),
+      http.post('/api/tenant/settings', async () => {
+        posts += 1;
+        await answer.promise;
+        return HttpResponse.json({ ok: true, data: settingsWith('saved') });
+      }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const first = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    const second = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    const opened = renderHook(() => ({
+      first: useWholeValueSave({ submission: first, fields: ['name'] }),
+      second: useWholeValueSave({ submission: second, fields: ['name'] }),
+    }), { wrapper: withClient(client) });
+    await waitFor(() => expect(client.getQueryData(actions.tenantSettings.queryKey)).toBeDefined());
+    const submitFirst = opened.result.current.first.submit;
+    const submitSecond = opened.result.current.second.submit;
+    act(() => {
+      submitFirst({ name: 'saved' });
+      submitSecond({ name: 'newer' });
+    });
+    await waitFor(() => expect(posts).toBe(1));
+    expect(first.sent).toHaveBeenCalledOnce();
+    expect(second.sent).not.toHaveBeenCalled();
+    answer.release();
+    await waitFor(() => expect(opened.result.current.first.saved).toBe(true));
+    expect(posts).toBe(1);
+  });
 
   const reading = { saving: true, saved: false, savedUnread: false };
   const unread = { saving: false, saved: false, savedUnread: true };
@@ -309,18 +341,21 @@ describe('useWholeValueSave until the settings are read after a successful save'
     expect(save.cachedName()).toBe('read');
   });
 
-  it('does not call an overtaken answer saved without a later read', async () => {
+  it('locks a reopened hook instead of allowing an edit to overtake an unread answer', async () => {
     const save = await openSave();
-    save.overtake();
+    save.unmount();
+    const submission = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    const opened = renderHook(() => useWholeValueSave({ submission }), { wrapper: withClient(save.client) });
+    expect(opened.result.current.locked).toBe(true);
+    act(() => opened.result.current.submit({ name: 'newer' }));
+    expect(submission.sent).not.toHaveBeenCalled();
     save.failReads(true);
     await save.answer();
-    await waitFor(() => expect(save.current().saving).toBe(false));
-    expect(save.current()).toMatchObject({ saved: false, savedUnread: false });
-    expect(save.shownName()).toBe('read');
+    await waitFor(() => expect(opened.result.current).toMatchObject({ locked: true, saved: false, savedUnread: true }));
     save.failReads(false);
-    act(() => save.current().readAgain());
-    await waitFor(() => expect(save.current().saved).toBe(true));
-    expect(save.shownName()).toBe('saved');
+    act(() => opened.result.current.readAgain());
+    await waitFor(() => expect(opened.result.current).toMatchObject({ locked: false, saved: false, savedUnread: false }));
+    expect(save.cachedName()).toBe('saved');
   });
 
   it('ignores a pending answer from a query removed by client clear', async () => {
@@ -350,11 +385,11 @@ describe('useWholeValueSave until the settings are read after a successful save'
 
   it.each([
     ['answer after unmount', false, false, false],
-    ['answer after a newer save', true, false, false],
+    ['a newer save is blocked before the older answer', true, false, false],
     ['reopened while unread', false, true, false],
     ['refused, then the read fails', false, false, true],
     ['refused, then the read is paused', false, true, true],
-  ] as const)('%s', async (_transition, newerSave, paused, refused) => {
+  ] as const)('%s', async (_transition, attemptNewerSave, paused, refused) => {
     const answer = heldPromise();
     let posts = 0;
     let readFails = false;
@@ -384,27 +419,28 @@ describe('useWholeValueSave until the settings are read after a successful save'
     await waitFor(() => expect(posts).toBe(1));
     if (!refused && !paused) {
       opened.unmount();
-      if (newerSave) {
+      if (attemptNewerSave) {
         await act(() => client.fetchQuery({ ...actions.tenantSettings, staleTime: 0 }));
         opened = mount();
+        expect(opened.result.current.save.locked).toBe(true);
         act(() => opened.result.current.save.submit({ name: 'newer' }));
-        await waitFor(() => expect(opened.result.current.save.saved).toBe(true));
+        expect(posts).toBe(1);
       }
     }
     readFails = true;
     if (paused) act(() => onlineManager.setOnline(false));
     answer.release();
     await waitFor(() => expect(client.isMutating()).toBe(0));
-    if (!refused && !newerSave) {
+    if (!refused && !attemptNewerSave) {
       opened.unmount();
       opened = mount();
     }
     await waitFor(() => expect(opened.result.current.save).toMatchObject({
-      locked: !refused && !newerSave,
-      savedUnread: !refused && !newerSave,
+      locked: true,
+      savedUnread: !refused,
       refusedUnchecked: refused,
     }));
-    expect(opened.result.current.settings.data?.settings.name).toBe(newerSave ? 'newer' : refused ? 'read' : 'saved');
+    expect(opened.result.current.settings.data?.settings.name).toBe(refused ? 'read' : 'saved');
   });
 
   it('reads the settings once after a save', async () => {

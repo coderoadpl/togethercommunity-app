@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQueryClient, type MutationFilters } from '@tanstack/react-query';
 
 import { OUTDATED_COPY_REASON } from '#core/domain/index.js';
 
@@ -41,13 +41,23 @@ export const useWholeValueSave = ({ submission, fields, onStored }: {
       if (isConflict(error)) readSettings();
     },
   });
+  const pendingSaves: MutationFilters = {
+    mutationKey: actions.updateTenantSettings.mutationKey,
+    predicate: ({ state: { variables } }) => fields === undefined || (typeof variables === 'object' && variables !== null && fields.some((field) => Object.hasOwn(variables, field))),
+  };
+  const pending = useIsMutating(pendingSaves) > 0;
   const status = answers.status(fields);
-  const saving = save.isPending || (status.reading && settings.fetchStatus === 'fetching');
+  const saving = pending || (status.reading && settings.fetchStatus === 'fetching');
+  const locked = saving || status.stored || status.refusedUnchecked;
   return {
-    submit: save.mutate,
+    submit: (changes: Parameters<typeof save.mutate>[0]) => {
+      if (!locked && queryClient.isMutating(pendingSaves) === 0) save.mutate(changes);
+    },
     forgetOutcome: save.reset,
     saving,
-    locked: saving || status.stored,
+    locked,
+    unreadFields: status.unreadFields,
+    refusedFields: status.refusedFields,
     saved: save.isSuccess && !status.stored && answers.confirmed(save.context?.ticket),
     savedUnread: status.savedUnread || (status.stored && settings.fetchStatus !== 'fetching'),
     refusedUnchecked: status.refusedUnchecked,

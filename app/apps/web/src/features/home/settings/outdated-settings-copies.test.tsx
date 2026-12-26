@@ -11,6 +11,8 @@ import { settingsChangedSince, settingsStartedFromSchema, updateTenantSettingsIn
 import { actions } from '../../../api.js';
 import { ToastProvider } from '../../../components/ui/Toast.js';
 import { en } from '../../../i18n/en.js';
+import { LanguageProvider } from '../../../i18n/index.js';
+import { pl } from '../../../i18n/pl.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
 import { CheckoutAppearanceSettings } from '../integrations/CheckoutAppearanceSettings.js';
@@ -36,7 +38,10 @@ interface PanelCase {
 const labels = en.common.changedElsewhere;
 const outdatedCopy = { code: 'conflict', message: 'changed', details: { reason: 'outdated_copy' } };
 
-afterEach(() => onlineManager.setOnline(true));
+afterEach(() => {
+  onlineManager.setOnline(true);
+  window.localStorage.removeItem('together-language');
+});
 
 const locker = {
   id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true,
@@ -131,7 +136,6 @@ const openPanel = (panel: ReactElement, initial: StoredSettings) => {
     close: () => showPanel(false),
     reopen: () => showPanel(true),
     readClosed: () => act(() => queryClient.fetchQuery({ ...actions.tenantSettings, staleTime: 0 })),
-    pending: () => queryClient.isMutating() + queryClient.isFetching(),
     startedSaves: () => startedSaves,
     storedValue: () => stored,
     changeElsewhere: (value: StoredSettings) => { stored = value; },
@@ -153,7 +157,9 @@ const openPanel = (panel: ReactElement, initial: StoredSettings) => {
   };
 };
 
-const button = (name: string) => screen.getByRole('button', { name });
+const button = (name: string) => name === en.billing.save
+  ? screen.queryByTestId('checkout-appearance-save') ?? screen.getByRole('button', { name })
+  : screen.getByRole('button', { name });
 const submitForm = (saveLabel: string) => {
   const form = button(saveLabel).closest('form');
   if (form === null) throw new Error('The save button is outside a form');
@@ -176,7 +182,82 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     return opened;
   };
 
-  it('keeps a reopened edit when an answer after unmount matches that edit', async () => {
+  it.each([false, true])('makes no stored-value claim after an unchecked refusal, previously showing stored: %s', async (showStored) => {
+    const opened = await openWithEdit();
+    const answer = opened.holdStoring();
+    opened.refuseSaves(outdatedCopy);
+    opened.changeElsewhere(newer);
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.requests).toHaveLength(1));
+    await opened.refetch();
+    await screen.findByTestId('stored-value-changed');
+    if (showStored) {
+      await userEvent.click(button(labels.showStored));
+      expect(control()).toHaveValue(newerText);
+    }
+    opened.changeElsewhere(read);
+    opened.failReads();
+    answer();
+    await screen.findByText(labels.refusedUnchecked);
+    expect(screen.queryByTestId('stored-value-changed')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.showStored })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.useStored })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: labels.keepEdit })).not.toBeInTheDocument();
+    expect(control()).toHaveValue(editedText);
+    expect(button(labels.readAgain)).toBeEnabled();
+    opened.restoreReads();
+    await userEvent.click(button(labels.readAgain));
+    await screen.findByText(labels.refusedUnsaved);
+    expect(control()).toHaveValue(editedText);
+    expect(screen.queryByTestId('stored-value-changed')).not.toBeInTheDocument();
+  });
+
+  it.each(['failed', 'paused'])('offers a new read after reopening an unchecked refusal with a %s read', async (outcome) => {
+    const opened = await openWithEdit();
+    const answer = opened.holdStoring();
+    opened.refuseSaves(outdatedCopy);
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.requests).toHaveLength(1));
+    if (outcome === 'failed') opened.failReads();
+    else act(() => onlineManager.setOnline(false));
+    answer();
+    await screen.findByText(labels.refusedUnchecked);
+    opened.close();
+    opened.reopen();
+    expect(control()).toBeDisabled();
+    expect(button(saveLabel)).toBeDisabled();
+    expect(button(labels.readAgain)).toBeEnabled();
+    expect(screen.queryByTestId('stored-value-changed')).not.toBeInTheDocument();
+    opened.restoreReads();
+    await userEvent.click(button(labels.readAgain));
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(control()).toBeEnabled());
+    expect(control()).toHaveValue(readText);
+    expect(screen.queryByText(labels.refusedUnchecked)).not.toBeInTheDocument();
+  });
+
+  it('locks a reopened panel before an older save answers', async () => {
+    const opened = await openWithEdit();
+    const answer = opened.holdAnswer();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(opened.storedValue()).toEqual(edited));
+    opened.close();
+    opened.reopen();
+    expect(control()).toBeDisabled();
+    expect(button(saveLabel)).toBeDisabled();
+    submitForm(saveLabel);
+    expect(opened.startedSaves()).toBe(1);
+    opened.failReads();
+    answer();
+    await screen.findByTestId('stored-value-unread');
+    expect(control()).toBeDisabled();
+    opened.restoreReads();
+    await userEvent.click(button(labels.readAgain));
+    await waitFor(() => expect(control()).toBeEnabled());
+    expect(control()).toHaveValue(editedText);
+  });
+
+  it('keeps a reopened panel locked instead of entering an edit matching the older answer', async () => {
     const opened = await openWithEdit();
     const answer = opened.holdAnswer();
     await userEvent.click(button(saveLabel));
@@ -186,20 +267,22 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     await opened.readClosed();
     opened.reopen();
     await waitFor(() => expect(control()).toHaveValue(newerText));
-    fireEvent.change(control(), { target: { value: editedText } });
-    const rate = edited.shippingRates?.[0];
-    if (rate !== undefined) fireEvent.change(screen.getByRole('textbox', { name: `${en.shipping.ratePrice} 1` }), { target: { value: (rate.amountCents / 100).toFixed(2) } });
-    if (edited.checkoutAppearance != null) fireEvent.change(screen.getByTestId('checkout-appearance-buttonColor'), { target: { value: edited.checkoutAppearance.buttonColor ?? '' } });
+    expect(control()).toBeDisabled();
+    expect(button(saveLabel)).toBeDisabled();
     opened.failReads();
     answer();
-    await waitFor(() => expect(opened.pending()).toBe(0));
+    await screen.findByTestId('stored-value-unread');
+    expect(control()).toBeDisabled();
     opened.restoreReads();
     await opened.refetch();
-    await waitFor(() => expect(button(saveLabel)).toBeEnabled());
+    await waitFor(() => expect(control()).toBeEnabled());
+    expect(control()).toHaveValue(newerText);
+    fireEvent.change(control(), { target: { value: editedText } });
     expect(control()).toHaveValue(editedText);
+    expect(opened.requests).toHaveLength(1);
   });
 
-  it('does not replace a newer save with an answer after a newer save', async () => {
+  it('prevents a newer save before an older answer after reopening', async () => {
     const opened = await openWithEdit();
     const answer = opened.holdAnswer();
     await userEvent.click(button(saveLabel));
@@ -208,16 +291,23 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     await opened.readClosed();
     opened.reopen();
     await waitFor(() => expect(control()).toHaveValue(editedText));
+    expect(control()).toBeDisabled();
+    expect(button(saveLabel)).toBeDisabled();
+    submitForm(saveLabel);
+    expect(opened.startedSaves()).toBe(1);
+    opened.failReads();
+    answer();
+    await screen.findByTestId('stored-value-unread');
+    expect(control()).toBeDisabled();
+    opened.restoreReads();
+    await opened.refetch();
+    await waitFor(() => expect(control()).toBeEnabled());
     fireEvent.change(control(), { target: { value: newerText } });
     opened.holdAnswer()();
     await userEvent.click(button(saveLabel));
     await waitFor(() => expect(opened.requests).toHaveLength(2));
     await waitFor(() => expect(control()).toHaveValue(newerText));
     await waitFor(() => expect(button(saveLabel)).toBeEnabled());
-    opened.failReads();
-    answer();
-    await waitFor(() => expect(opened.pending()).toBe(0));
-    await waitFor(() => expect(control()).toHaveValue(newerText));
   });
 
   it('stays locked when reopened while unread after a paused read', async () => {
@@ -598,6 +688,62 @@ describe('the parcel map token next to delivery options', () => {
     changeElsewhere({ shippingRates: [locker], inpostGeowidgetToken: 'token-2' });
     await refetch();
   };
+
+  it('locks rates after reopening while only a token save is pending', async () => {
+    const opened = await openWithToken();
+    const answer = opened.holdAnswer();
+    fireEvent.change(token(), { target: { value: 'token-3' } });
+    await userEvent.click(button(en.common.save));
+    await waitFor(() => expect(opened.requests).toEqual([{ inpostGeowidgetToken: 'token-3' }]));
+    opened.close();
+    opened.reopen();
+    expect(label()).toBeDisabled();
+    expect(token()).toBeDisabled();
+    expect(button(en.common.save)).toBeDisabled();
+    submitForm(en.common.save);
+    expect(opened.startedSaves()).toBe(1);
+    opened.failReads();
+    answer();
+    await screen.findByText(labels.savedUnread);
+    expect(label()).toHaveValue('Parcel locker');
+    expect(label()).toBeDisabled();
+  });
+
+  it.each([
+    { language: 'en', copy: en, refused: false }, { language: 'pl', copy: pl, refused: false },
+    { language: 'en', copy: en, refused: true }, { language: 'pl', copy: pl, refused: true },
+  ] as const)('names the token-only answer beside a rates edit in $language, refused: $refused', async ({ language, copy, refused }) => {
+    window.localStorage.setItem('together-language', language);
+    const opened = openPanel(<LanguageProvider><div data-testid="token-panel"><ShippingSettingsPanel canEdit /></div><div data-testid="rates-panel"><ShippingSettingsPanel canEdit /></div></LanguageProvider>, {
+      shippingRates: [locker], inpostGeowidgetToken: 'token-1',
+    });
+    const tokenPanel = within(screen.getByTestId('token-panel'));
+    const ratesPanel = within(screen.getByTestId('rates-panel'));
+    const rateLabel = () => ratesPanel.getByRole('textbox', { name: `${copy.shipping.rateLabel} 1` });
+    await waitFor(() => expect(rateLabel()).toHaveValue('Parcel locker'));
+    fireEvent.change(rateLabel(), { target: { value: 'Edited locker' } });
+    if (refused) {
+      opened.changeElsewhere({ shippingRates: [{ ...locker, label: 'Newer locker' }], inpostGeowidgetToken: 'token-1' });
+      await userEvent.click(ratesPanel.getByRole('button', { name: copy.common.save }));
+      await ratesPanel.findByText(copy.common.changedElsewhere.refused);
+    }
+    fireEvent.change(tokenPanel.getByRole('textbox', { name: new RegExp(copy.shipping.geowidgetToken) }), { target: { value: 'token-3' } });
+    opened.failReads();
+    await userEvent.click(tokenPanel.getByRole('button', { name: copy.common.save }));
+    const savedMessage = await ratesPanel.findByText(copy.common.changedElsewhere.savedUnread);
+    const savedNotice = savedMessage.closest('[role="alert"]');
+    expect(savedNotice).toHaveTextContent(copy.shipping.geowidgetToken);
+    expect(savedNotice).not.toHaveTextContent(copy.shipping.settingsHeading);
+    expect(savedNotice).toHaveTextContent(copy.common.changedElsewhere.submittedChange);
+    if (refused) {
+      const refusedMessage = ratesPanel.getByText(copy.common.changedElsewhere.refused);
+      expect(refusedMessage.closest('[role="alert"]')).toHaveTextContent(copy.shipping.settingsHeading);
+      expect(refusedMessage.closest('[role="alert"]')).toHaveTextContent(copy.common.changedElsewhere.refusedChange);
+    }
+    expect(rateLabel()).toHaveValue('Edited locker');
+    expect(opened.requests).toHaveLength(refused ? 2 : 1);
+    expect(opened.requests.at(-1)).toEqual({ inpostGeowidgetToken: 'token-3' });
+  });
 
   it.each(['failed', 'paused'])('makes no unsaved claim when refused, then the read is %s', async (readOutcome) => {
     const opened = await openWithToken();

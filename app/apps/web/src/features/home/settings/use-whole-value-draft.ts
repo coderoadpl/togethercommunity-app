@@ -10,7 +10,6 @@ interface Draft<Entered, Stored> {
 
 interface WholeValueDraftOptions<Entered, Stored> {
   stored: Stored;
-  onEnter?(): void;
   toEntered(stored: Stored): Entered;
   matches(entered: Entered, stored: Stored): boolean;
   sameStored(left: NoInfer<Stored>, right: NoInfer<Stored>): boolean;
@@ -51,7 +50,6 @@ export const useWholeValueDraft = <Entered, Stored>(value: WholeValueDraftOption
     changedElsewhere,
     showingStored,
     enter: (entered: Entered) => {
-      value.onEnter?.();
       setDraft(draft === null ? startDraft(entered, stored) : { ...draft, invalid: false, entered });
     },
     markInvalid: () => setDraft(draft === null ? null : { ...draft, invalid: true }),
@@ -61,7 +59,7 @@ export const useWholeValueDraft = <Entered, Stored>(value: WholeValueDraftOption
     submission: {
       sent: changeSubmitted((submitted) => ({ ...submitted, invalid: false, refused: false })),
       stored: changeSubmitted(() => null),
-      outdated: changeSubmitted((submitted) => ({ ...submitted, refused: true })),
+      outdated: changeSubmitted((submitted) => ({ ...submitted, refused: true, viewed: false })),
     },
   };
 };

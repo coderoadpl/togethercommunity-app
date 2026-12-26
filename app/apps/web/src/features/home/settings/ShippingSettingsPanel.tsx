@@ -179,14 +179,12 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const settings = useWholeValueSettings();
   const rates = useWholeValueDraft({
     stored: settings.data?.settings.shippingRates ?? [],
-    onEnter: () => settings.enter('shippingRates'),
     toEntered: toDrafts,
     matches: ratesMatch,
     sameStored: sameShippingRates,
   });
   const token = useWholeValueDraft({
     stored: settings.data?.settings.inpostGeowidgetToken ?? '',
-    onEnter: () => settings.enter('inpostGeowidgetToken'),
     toEntered: (stored: string) => stored,
     matches: sameTrimmedText,
     sameStored: sameTrimmedText,
@@ -377,7 +375,15 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           {rates.shown.length >= SHIPPING_RATES_MAX ? <FormHelperText>{t.shipping.maxRates}</FormHelperText> : null}
         </Stack>
       ) : null}
-      <StoredValueChangedNotice draft={rates} save={save} otherEditRefused={token.refused} />
+      <StoredValueChangedNotice draft={rates} save={save} otherEditRefused={token.refused}
+        savedSubject={[
+          ...(save.unreadFields.includes('shippingRates') ? [t.shipping.settingsHeading] : []),
+          ...(save.unreadFields.includes('inpostGeowidgetToken') ? [t.shipping.geowidgetToken] : []),
+        ].join(' · ')}
+        refusedSubject={[
+          ...(rates.refused || save.refusedFields.includes('shippingRates') ? [t.shipping.settingsHeading] : []),
+          ...(token.refused || save.refusedFields.includes('inpostGeowidgetToken') ? [t.shipping.geowidgetToken] : []),
+        ].join(' · ')} />
       {rates.invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="shipping-geowidget-token">{t.shipping.geowidgetToken}</FormLabel>

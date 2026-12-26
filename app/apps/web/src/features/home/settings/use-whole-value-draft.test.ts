@@ -177,7 +177,7 @@ describe('useWholeValueDraft transitions from the starting value "a" and the edi
     ['refused, stored value moved', 'discard and typing again', refusedAndMoved, [discard, type], editing('a x', 'b')],
     ['showing stored', 'going back', viewed, [backToEdit], { ...editing(), changedElsewhere: true }],
     ['showing stored', 'another newer value', viewed, [read('c')], { ...editing(), shown: 'c', changedElsewhere: true, showingStored: true }],
-    ['showing stored', 'a refusal', viewed, [refuse], { ...editing(), shown: 'b', refused: true, changedElsewhere: true, showingStored: true }],
+    ['showing stored', 'a refusal', viewed, [refuse], { ...editing(), refused: true, changedElsewhere: true }],
     ['showing stored', 'success, typing and a newer value', viewed, [succeed, type, read('c')], { ...editing('a x', 'b'), changedElsewhere: true }],
     ['showing stored', 'the starting value and a newer value', viewed, [read('a'), read('c')], { ...editing(), changedElsewhere: true }],
     ['showing stored', 'the edit itself, typing and a newer value', viewed, [read('a x'), typeMore, read('c')], { ...editing('a x y', 'a x'), changedElsewhere: true }],

@@ -9,7 +9,7 @@ import { refundPreviewLines, runOrderRefund } from './order-refund-commands.js';
 const preview = (over: Partial<StaffRefundPreview> = {}): StaffRefundPreview => ({
   orderId: 'order-1', refundable: true, blockedReason: null, paidCents: 4099, refundedCents: 1000, remainderCents: 3099, currency: 'PLN',
   mode: 'live', remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: false, returnableStock: [{ productId: 'book', quantity: 1 }], onPackingList: true, hasShipment: false,
-  hasInvoice: true, cancelsSubscription: false, fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
+  hasInvoice: true, cancelsSubscription: false, leavesSubscriptionRunning: false, fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
   waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0, ...over,
 });
 
@@ -111,6 +111,22 @@ describe('order refund command', () => {
   it('names a subscription a full refund would cancel in the preview', () => {
     expect(refundPreviewLines(preview({ cancelsSubscription: true }))).toContain('a full refund also cancels the subscription, so its future payments stop');
     expect(refundPreviewLines(preview())).not.toContain('subscription');
+  });
+
+  it.each([
+    [true, 'a full refund does not cancel the subscription: it keeps running and can charge again, so end it in the Stripe Dashboard; access may continue'],
+    [false, 'a full refund does not cancel the subscription: it keeps running and can charge again, so end it in the Stripe Dashboard'],
+  ])('warns in the preview and before confirmation that a full refund leaves the subscription running (grants access: %s)', async (grantsAccess, line) => {
+    const running = preview({ grantsAccess, leavesSubscriptionRunning: true });
+    expect(refundPreviewLines(running).split('\n')).toContain(line);
+    expect(refundPreviewLines(running)).not.toContain('also cancels the subscription');
+    expect(refundPreviewLines(preview({ grantsAccess, cancelsSubscription: true }))).not.toContain('keeps running');
+
+    const h = harness();
+    h.orderRefundPreview.mockResolvedValueOnce(ok(running));
+    await h.refund({});
+    expect([...logSpy.mock.calls, ...errorSpy.mock.calls].flat().join('\n')).toContain(line);
+    expect(h.createOrderRefund).not.toHaveBeenCalled();
   });
 
   it('generates a request key when none is given', async () => {

@@ -59,6 +59,9 @@ export const refundPreviewLines = (preview: StaffRefundPreview): string => {
     ...(preview.waitingRefundId === null ? [] : [`refund still waiting to reach the payment provider: ${preview.waitingRefundId}`]),
     ...(preview.hasShipment ? ['a refund does not cancel the shipping label'] : []),
     ...(preview.cancelsSubscription ? ['a full refund also cancels the subscription, so its future payments stop'] : []),
+    ...(preview.leavesSubscriptionRunning
+      ? [`a full refund does not cancel the subscription: it keeps running and can charge again, so end it in the Stripe Dashboard${preview.grantsAccess ? '; access may continue' : ''}`]
+      : []),
     ...(qualifier === null ? [] : [qualifier]),
     ...(preview.hasInvoice ? ['the order has an invoice; issue a correcting invoice yourself'] : []),
   ].join('\n');

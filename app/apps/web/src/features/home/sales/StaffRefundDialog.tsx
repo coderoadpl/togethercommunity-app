@@ -173,7 +173,7 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
   const amountError = partial && amountTouched ? amountMessage(check, t, currency, remainder) : null;
   const effectiveCents = check.amountCents;
   const fullAmount = check.ok && check.amountCents === remainderCents;
-  const endsAccess = partial && fullAmount && accessNames.length > 0;
+  const wholeRemainderWithAccess = partial && fullAmount && accessNames.length > 0;
   const mayEndLater = partial && !fullAmount && (accessNames.length > 0 || preview.cancelsSubscription)
     ? messages.partialMayEndAccess({ access: accessNames.length > 0, subscription: preview.cancelsSubscription })
     : null;
@@ -230,6 +230,19 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
   const laterCents = check.ok ? remainderCents - check.amountCents : null;
 
   const units = returnableUnits.join(', ');
+  const fullRefundAccess = preview.leavesSubscriptionRunning ? messages.consequenceAccessMayContinue : messages.consequenceAccessEnds;
+  const fullRefundSubscription = (
+    <>
+      {preview.cancelsSubscription ? <Consequence icon={<StatusIcon />}>{messages.consequenceSubscriptionCancelled}</Consequence> : null}
+      {preview.leavesSubscriptionRunning ? <Consequence icon={<StatusIcon />} hint={messages.consequenceSubscriptionRunningHint}>{messages.consequenceSubscriptionRunning}</Consequence> : null}
+    </>
+  );
+  const wholeRemainderInfo = preview.leavesSubscriptionRunning
+    ? { title: messages.partialFullRunningInfoTitle, body: messages.partialFullRunningInfoBody }
+    : { title: messages.partialFullInfoTitle, body: messages.partialFullInfoBody };
+  const partialInfo = wholeRemainderWithAccess
+    ? wholeRemainderInfo
+    : { title: messages.partialInfoTitle, body: mayEndLater === null ? messages.partialInfoBody : `${messages.partialInfoBody} ${mayEndLater}` };
   const fullConsequences = (
     <>
       {restocking && options.removeFromPackingListOffered && removingFromPackingList
@@ -243,8 +256,8 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
           </>
         )}
       {preview.hasShipment ? <Consequence icon={<TruckIcon />} hint={messages.consequenceLabelHint}>{messages.consequenceLabel}</Consequence> : null}
-      {accessNames.length === 0 ? null : <Consequence icon={<AccessIcon />} hint={accessNames.join(', ')}>{messages.consequenceAccessEnds}</Consequence>}
-      {preview.cancelsSubscription ? <Consequence icon={<StatusIcon />}>{messages.consequenceSubscriptionCancelled}</Consequence> : null}
+      {accessNames.length === 0 ? null : <Consequence icon={<AccessIcon />} hint={accessNames.join(', ')}>{fullRefundAccess}</Consequence>}
+      {fullRefundSubscription}
       <Consequence icon={<StatusIcon />}>{messages.consequenceStatusFull}</Consequence>
     </>
   );
@@ -253,8 +266,8 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
       <Consequence icon={<PackageIcon />}>
         {preview.onPackingList ? `${messages.consequenceNoRestock} ${messages.consequenceStaysOnPackingList}` : messages.consequenceNoRestock}
       </Consequence>
-      {accessNames.length === 0 ? null : <Consequence icon={<AccessIcon />} hint={accessNames.join(', ')}>{endsAccess ? messages.consequenceAccessEnds : messages.consequenceAccessStays}</Consequence>}
-      {preview.cancelsSubscription && fullAmount ? <Consequence icon={<StatusIcon />}>{messages.consequenceSubscriptionCancelled}</Consequence> : null}
+      {accessNames.length === 0 ? null : <Consequence icon={<AccessIcon />} hint={accessNames.join(', ')}>{wholeRemainderWithAccess ? fullRefundAccess : messages.consequenceAccessStays}</Consequence>}
+      {fullAmount ? fullRefundSubscription : null}
       {mayEndLater === null ? null : <Consequence icon={<StatusIcon />}>{mayEndLater}</Consequence>}
       <Consequence
         icon={<StatusIcon />}
@@ -412,8 +425,8 @@ export const StaffRefundDialog = ({ open, order, preview, requestKey, onClose }:
               )}
               part={(
                 <Alert severity="info" data-testid="staff-refund-partial-info">
-                  <AlertTitle>{endsAccess ? messages.partialFullInfoTitle : messages.partialInfoTitle}</AlertTitle>
-                  {endsAccess ? messages.partialFullInfoBody : mayEndLater === null ? messages.partialInfoBody : `${messages.partialInfoBody} ${mayEndLater}`}
+                  <AlertTitle>{partialInfo.title}</AlertTitle>
+                  {partialInfo.body}
                 </Alert>
               )}
             />

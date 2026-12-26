@@ -3587,7 +3587,12 @@ to refund the payment in the Stripe Dashboard.
   that order the latest, see [Payments](payments.md)), the
   handler also cancels that subscription at Stripe; the preview says so
   (`cancelsSubscription`) and the dialog and the CLI preview name it for a full
-  refund. The handler also
+  refund. When the order is not the latest one, a full refund leaves the
+  subscription running and Stripe can charge it again; the preview says so
+  (`leavesSubscriptionRunning`), and for a full refund the dialog and the CLI
+  preview tell staff to end the subscription in the Stripe Dashboard and that
+  access may continue. The flag is false for a subscription already set to
+  cancel at the end of its period, because it will not renew. The handler also
   makes the order's waiting staff refunds due at once, so Studio shows the
   outcome within a minute. Access revoked that way is not given back when the
   refund fails later: the `failed_after_submission` alert of a staff refund and

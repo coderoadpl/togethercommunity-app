@@ -2104,6 +2104,8 @@ export interface Messages {
       partialMayEndAccess: (params: { access: boolean; subscription: boolean }) => string;
       partialFullInfoTitle: string;
       partialFullInfoBody: string;
+      partialFullRunningInfoTitle: string;
+      partialFullRunningInfoBody: string;
       reasonPlaceholder: string;
       reasonCount: (params: { count: number; max: number }) => string;
       consequencesTitle: string;
@@ -2115,7 +2117,10 @@ export interface Messages {
       consequenceTestModeHint: string;
       consequenceAccessEnds: string;
       consequenceAccessStays: string;
+      consequenceAccessMayContinue: string;
       consequenceSubscriptionCancelled: string;
+      consequenceSubscriptionRunning: string;
+      consequenceSubscriptionRunningHint: string;
       consequenceRestock: (params: { units: string }) => string;
       consequenceRestockAndRemove: (params: { units: string }) => string;
       consequenceNoRestock: string;

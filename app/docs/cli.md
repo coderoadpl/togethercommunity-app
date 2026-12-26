@@ -399,8 +399,10 @@ whether they were read from Stripe, the stock a full refund can return and the
 packing, shipment, invoice and subscription consequences; for an order marked
 refunded whose observed refunds do not cover the payment (refunded outside the
 platform or disputed) it prints "not known here" instead of the refunded
-amount, and for an order with access or a running subscription it says that a
-partial refund may still end them once the payment ends fully refunded. An
+amount, and for an order with access or a subscription that a full refund
+cancels it says that a partial refund may still end them once the payment ends
+fully refunded. When a full refund leaves the subscription running, it says to
+end the subscription in the Stripe Dashboard. An
 order marked refunded cannot be refunded here. `order refund <orderId>`
 refunds the whole remainder; `--amount <decimal>` refunds part of it in the
 order's currency (whole numbers for zero-decimal currencies) and always keeps

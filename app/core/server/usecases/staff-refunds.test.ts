@@ -37,7 +37,14 @@ const staffRefunds: Pick<OrderStaffRefundRepository, 'platformCommittedCents' | 
   listByOrder: async () => [],
 };
 
-const preview = async (order: OrderListItem, input: { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
+const laterOrder = recurringOrder({ id: 'order-3' });
+
+type PreviewInput = { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[] };
+
+const previewWithLookups = async (order: OrderListItem, input: PreviewInput = {}) => {
+  const lookups: [string, string][] = [];
+  const latest = input.latest === undefined ? order : input.latest;
+  const current = input.current === undefined ? subscription() : input.current;
   const result = await previewStaffRefund(owner, order.id, {
     orderDetails: { findById: async (tenantId, orderId) => (tenantId === order.tenantId && orderId === order.id ? order : null) },
     staffRefunds: {
@@ -50,12 +57,24 @@ const preview = async (order: OrderListItem, input: { latest?: Order | null; cur
       shipAnyway: async () => { throw new Error('Not used'); },
     },
     payment: { listRefunds: async () => ok(input.listed ?? []) },
-    subscriptionOrders: { findLatestSubscriptionOrder: async () => (input.latest === undefined ? order : input.latest) },
-    subscriptions: { findByProviderSubscriptionId: async () => (input.current === undefined ? subscription() : input.current) },
+    subscriptionOrders: {
+      findLatestSubscriptionOrder: async (tenantId, providerSubscriptionId) => {
+        lookups.push([tenantId, providerSubscriptionId]);
+        return latest?.tenantId === tenantId ? latest : null;
+      },
+    },
+    subscriptions: {
+      findByProviderSubscriptionId: async (tenantId, providerSubscriptionId) => {
+        lookups.push([tenantId, providerSubscriptionId]);
+        return current?.tenantId === tenantId ? current : null;
+      },
+    },
   });
   if (!result.ok) throw new Error(result.error.message);
-  return result.value;
+  return { value: result.value, lookups };
 };
+
+const preview = async (order: OrderListItem, input: PreviewInput = {}) => (await previewWithLookups(order, input)).value;
 
 it('keeps the fixed EUR order currency and minor-unit remainder in a refund preview', async () => {
   expect(await preview(recurringOrder({ kind: 'one_time', currency: 'EUR', amountCents: 1500 }), {
@@ -65,17 +84,40 @@ it('keeps the fixed EUR order currency and minor-unit remainder in a refund prev
 
 describe('staff refund preview', () => {
   it('says a full refund of the latest invoice of a running subscription also cancels the subscription, as the refund webhook does', async () => {
-    expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true });
+    expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true, leavesSubscriptionRunning: false });
+  });
+
+  it.each([
+    ['an earlier invoice of an active subscription', recurringOrder(), { latest: laterOrder }],
+    ['an earlier invoice of a past due subscription', recurringOrder(), { latest: laterOrder, current: subscription({ status: 'past_due' }) }],
+    ['an order without an invoice id, which the refund webhook never cancels for', recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2', subscription: 'sub_1' } }), {}],
+  ] as const)('says a full refund leaves the subscription running for %s', async (_name, order, input) => {
+    expect(await preview(order, input)).toMatchObject({ refundable: true, cancelsSubscription: false, leavesSubscriptionRunning: true });
+  });
+
+  it('still says a full refund of the latest invoice cancels a subscription set to end at its period end', async () => {
+    expect(await preview(recurringOrder(), { current: subscription({ cancelAtPeriodEnd: true }) })).toMatchObject({ cancelsSubscription: true, leavesSubscriptionRunning: false });
+  });
+
+  it('never reads or reports the subscription of another workspace', async () => {
+    const foreignTenants = { latest: recurringOrder({ id: 'order-3', tenantId: 'tenant-b' }), current: subscription({ tenantId: 'tenant-b' }) };
+    const { lookups, value } = await previewWithLookups(recurringOrder(), foreignTenants);
+    expect(value).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false });
+    expect(lookups).toStrictEqual([['tenant-a', 'sub_1'], ['tenant-a', 'sub_1']]);
   });
 
   it.each([
     ['a one-time order', recurringOrder({ kind: 'one_time' }), {}],
-    ['an earlier invoice of the subscription', recurringOrder(), { latest: recurringOrder({ id: 'order-3' }) }],
+    ['a one-time order that is not the latest', recurringOrder({ kind: 'one_time' }), { latest: laterOrder }],
+    ['a recurring order without a subscription id', recurringOrder({ providerObjectIds: { paymentIntent: 'pi_2', invoice: 'in_2' } }), { latest: laterOrder }],
     ['a subscription already canceled', recurringOrder(), { current: subscription({ status: 'canceled' }) }],
+    ['an earlier invoice of a canceled subscription', recurringOrder(), { latest: laterOrder, current: subscription({ status: 'canceled' }) }],
+    ['an earlier invoice of a subscription that ends at its period end', recurringOrder(), { latest: laterOrder, current: subscription({ cancelAtPeriodEnd: true }) }],
+    ['an earlier invoice of a subscription of the other payment mode', recurringOrder(), { latest: laterOrder, current: subscription({ mode: 'test' }) }],
     ['a subscription the platform does not know', recurringOrder(), { current: null }],
     ['a subscription of the other payment mode', recurringOrder(), { current: subscription({ mode: 'test' }) }],
   ] as const)('says nothing about the subscription for %s', async (_name, order, input) => {
-    expect(await preview(order, input)).toMatchObject({ cancelsSubscription: false });
+    expect(await preview(order, input)).toMatchObject({ cancelsSubscription: false, leavesSubscriptionRunning: false });
   });
 
   it.each([

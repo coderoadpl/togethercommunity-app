@@ -19,6 +19,9 @@ import type { InvoicingPort } from '#core/server/index.js';
 const IFIRMA_BASE_URL = 'https://www.ifirma.pl/iapi';
 const IFIRMA_KEY_NAME = 'faktura';
 
+// https://api.ifirma.pl/faq/ describes code 100 only as a "technical problem", so it does not settle whether a document exists.
+const DOCUMENTED_REFUSAL_CODES = new Set([101, 102, 200, 201, 202, 400, 401, 402, 403, 499, 500]);
+
 const providerResponseSchema = z.object({
   response: z.object({
     Kod: z.number(),
@@ -26,13 +29,7 @@ const providerResponseSchema = z.object({
   }).passthrough(),
 });
 
-const invoiceCreatedSchema = z.object({
-  response: z.object({
-    Kod: z.literal(0),
-    Informacja: z.string().optional(),
-    Identyfikator: z.union([z.string(), z.number()]).transform(String),
-  }),
-});
+const createAnswerSchema = z.object({ response: z.record(z.string(), z.unknown()) });
 
 const invoiceDocumentItemSchema = z.object({
   PelnyNumer: z.string().optional(),
@@ -188,17 +185,21 @@ const authenticatedFetch = (
   url: string,
   config: IfirmaConfig,
   init: RequestInit = {},
-  body = '',
+  singleAttemptBody = '',
 ): Promise<Response> => {
   const headers = new Headers(init.headers);
   if (!headers.has('accept')) headers.set('accept', 'application/json');
-  headers.set('Authentication', ifirmaAuthenticationHeader(url, config, body));
-  if (body !== '') headers.set('content-type', 'application/json; charset=UTF-8');
+  headers.set('Authentication', ifirmaAuthenticationHeader(url, config, singleAttemptBody));
+  if (singleAttemptBody !== '') {
+    headers.set('content-type', 'application/json; charset=UTF-8');
+    headers.set('content-length', String(Buffer.byteLength(singleAttemptBody)));
+  }
   return fetcher(url, {
     ...init,
     headers,
     signal: init.signal ?? AbortSignal.timeout(8_000),
-    ...(body === '' ? {} : { body }),
+    // Node's fetch sends a string body again after HTTP 421; it cannot replay a stream.
+    ...(singleAttemptBody === '' ? {} : { body: new Blob([singleAttemptBody]).stream(), duplex: 'half' }),
   });
 };
 
@@ -207,6 +208,74 @@ const invoiceListUrl = (date: string): string =>
 
 const invoiceUrl = (providerInvoiceId: string, format: 'json' | 'pdf'): string =>
   `${IFIRMA_BASE_URL}/fakturakraj/${encodeURIComponent(providerInvoiceId)}.${format}`;
+
+const parsedJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const isUnfinishedJsonObject = (text: string): boolean =>
+  text.trimStart().startsWith('{') && parsedJson(text) === null;
+
+const jsonFieldNames = (json: string): string[] =>
+  [...json.matchAll(/("[^"\\]*(?:\\.[^"\\]*)*")(\s*:)?/g)].flatMap(([, literal = '', colon]) =>
+    colon === undefined ? [] : [String(parsedJson(literal))]);
+
+const quotesCreationFieldName = (text: string): boolean => {
+  const unescaped = text.replace(/\\u([\da-f]{4})/gi, (_escape, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  // Broken bytes, UTF-16 padding or a second level of quoting must not hide a name.
+  const quotesAndWords = unescaped.replace(/[^"\w]/g, '');
+  return /"(?:kod|identyfikator)"/i.test(quotesAndWords);
+};
+
+export const hasStrayCreationField = (text: string): boolean => {
+  const body = parsedJson(text);
+  if (body === null || typeof body === 'string') return quotesCreationFieldName(body ?? text);
+  const envelope = createAnswerSchema.safeParse(body);
+  const responseNames = envelope.success ? Object.keys(envelope.data.response) : [];
+  const expected = responseNames.filter((name) => name === 'Kod' || name === 'Identyfikator');
+  // JSON.parse keeps only the last of repeated names, so the raw text is counted.
+  const found = jsonFieldNames(text).filter((name) => /^(?:kod|identyfikator)$/i.test(name));
+  return found.length !== expected.length;
+};
+
+const isMissing = (field: unknown): boolean => field === undefined || field === null;
+
+const readCreateAnswer = (text: string) => {
+  const answer = createAnswerSchema.safeParse(parsedJson(text));
+  const { Kod, Identyfikator, Informacja } = answer.success ? answer.data.response : {};
+  const isBlankIdentifier = typeof Identyfikator === 'string' && Identyfikator.trim() === '';
+  const hasIdentifier = !isMissing(Identyfikator) && !isBlankIdentifier;
+  const isReadableIdentifier = typeof Identyfikator === 'string' || typeof Identyfikator === 'number';
+  return {
+    isUnfinished: isUnfinishedJsonObject(text),
+    hasStrayCreationField: hasStrayCreationField(text),
+    code: typeof Kod === 'number' ? Kod : null,
+    hasUnreadableCode: !isMissing(Kod) && typeof Kod !== 'number',
+    hasIdentifier,
+    providerInvoiceId: hasIdentifier && isReadableIdentifier ? String(Identyfikator) : null,
+    information: typeof Informacja === 'string' ? Informacja : undefined,
+  };
+};
+
+const refusesCreation = (status: number, answer: ReturnType<typeof readCreateAnswer>): boolean => {
+  const { code } = answer;
+  if (answer.isUnfinished || answer.hasStrayCreationField || answer.hasIdentifier) return false;
+  if (answer.hasUnreadableCode || code === 0 || code === 100) return false;
+  if (code !== null && DOCUMENTED_REFUSAL_CODES.has(code)) return true;
+  return status >= 400 && status < 500 && status !== 408;
+};
+
+// A stored `integration_unavailable` without an identifier means an unknown creation, so a refusal must not map to it.
+const refusedCreationStatus = (status: number): number => status >= 500 ? 400 : status;
+
+const creationUncertain = (information?: string): AppError => integrationUnavailable(
+  `iFirma may have created this invoice, but its answer did not confirm it. Verify the document in iFirma before taking further action.${errorDetail(information)}`,
+  { invoiceRefusal: 'provider_create_uncertain' },
+);
 
 const unreachable = (action: string): AppError =>
   integrationUnavailable(`iFirma is unreachable. Retry ${action}.`);
@@ -262,9 +331,9 @@ export const createIfirmaInvoicing = (
       return err(validation('iFirma domestic VAT invoices require a Polish billing address.'));
     }
     let createAttempted = false;
+    let { providerInvoiceId } = input;
     try {
       const issueDate = today();
-      let providerInvoiceId = input.providerInvoiceId;
       if (providerInvoiceId === null) {
         createAttempted = true;
         const payload = JSON.stringify(ifirmaInvoicePayload(input, issueDate));
@@ -272,27 +341,32 @@ export const createIfirmaInvoicing = (
           fetcher,
           `${IFIRMA_BASE_URL}/fakturakraj.json`,
           input.config,
-          { method: 'POST' },
+          { method: 'POST', redirect: 'manual' },
           payload,
         );
-        const createPayload: unknown = await createResponse.json().catch(() => null);
-        const providerResponse = providerResponseSchema.safeParse(createPayload);
-        if (!createResponse.ok || (providerResponse.success && providerResponse.data.response.Kod !== 0)) {
+        const answer = readCreateAnswer(await createResponse.text());
+        if (!createResponse.ok || (answer.code !== null && answer.code !== 0)) {
+          if (!refusesCreation(createResponse.status, answer)) {
+            await input.onProviderInvoiceCreateUncertain();
+            return err(creationUncertain(answer.information));
+          }
           return err(providerError(
-            createResponse.status,
-            providerResponse.success ? providerResponse.data.response.Kod : null,
-            providerResponse.success ? providerResponse.data.response.Informacja : undefined,
+            refusedCreationStatus(createResponse.status),
+            answer.code,
+            answer.information,
             input.vat.kind === 'exempt'
               ? 'issue the VAT-exempt invoice. Confirm in iFirma that this account is configured for exempt sales (nievatowiec) and that the legal basis is accepted'
               : 'issue the invoice',
           ));
         }
-        const created = invoiceCreatedSchema.safeParse(createPayload);
-        if (!created.success) {
+        if (answer.code !== 0 || answer.providerInvoiceId === null || answer.hasStrayCreationField) {
           await input.onProviderInvoiceCreateUncertain();
-          return err(validation('iFirma returned an invalid invoice-creation response. Verify the document in iFirma before taking further action.'));
+          return err(validation(
+            'iFirma returned an invalid invoice-creation response. Verify the document in iFirma before taking further action.',
+            { invoiceRefusal: 'provider_create_uncertain' },
+          ));
         }
-        providerInvoiceId = created.data.response.Identyfikator;
+        providerInvoiceId = answer.providerInvoiceId;
         await input.onProviderInvoiceCreated(providerInvoiceId);
       }
 
@@ -329,8 +403,9 @@ export const createIfirmaInvoicing = (
         status: document.success && wasDelivered(document.data) ? 'delivered' : 'issued',
       });
     } catch {
-      if (createAttempted && input.providerInvoiceId === null) {
+      if (createAttempted && providerInvoiceId === null) {
         await input.onProviderInvoiceCreateUncertain().catch(() => undefined);
+        return err(creationUncertain());
       }
       return err(unreachable('invoice issuance'));
     }

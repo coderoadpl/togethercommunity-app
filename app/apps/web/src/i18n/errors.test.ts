@@ -142,6 +142,12 @@ describe('localizeError', () => {
     expect(localizeInvoiceError({ appError: { code: 'conflict' } }, en)).toBe(localizePanelError({ appError: { code: 'conflict' } }, en));
   });
 
+  it.each(['integration_unavailable', 'validation'])('directs staff to iFirma when a %s error leaves the invoice creation unknown', (code) => {
+    const refused = { appError: { code, message: 'raw backend string', details: { invoiceRefusal: 'provider_create_uncertain' } } };
+    expect(localizeInvoiceError(refused, en)).toBe(en.sales.invoiceProviderCreateUncertain);
+    expect(localizeInvoiceError(refused, pl)).toBe(pl.sales.invoiceProviderCreateUncertain);
+  });
+
   it('leaves codes without a panel hint identical to the base message', () => {
     const hinted: readonly ErrorCode[] = [
       'integration_not_configured',

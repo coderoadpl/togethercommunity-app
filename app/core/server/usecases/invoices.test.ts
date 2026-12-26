@@ -761,7 +761,7 @@ describe('requestInvoice', () => {
   });
 
   it('records the applied treatment and blocks a changed-treatment retry', async () => {
-    const h = harness({ fail: true });
+    const h = harness({ providerValidationFailure: true });
     expect((await requestInvoice(ctx, 'order-1', h.deps)).ok).toBe(false);
     expect(h.events.find((event) => event.type === 'requested')).toMatchObject({
       meta: { vat: { kind: 'rate', percent: 23 } },
@@ -785,7 +785,7 @@ describe('requestInvoice', () => {
   });
 
   it('retries an unchanged exempt treatment after object keys are reordered', async () => {
-    const h = harness({ fail: true });
+    const h = harness({ providerValidationFailure: true });
     const findSettings = h.deps.tenants.findSettings;
     h.deps.tenants.findSettings = async (tenantId) => {
       const current = await findSettings(tenantId);
@@ -809,13 +809,13 @@ describe('requestInvoice', () => {
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({
       ok: false,
-      error: { code: 'integration_unavailable' },
+      error: { code: 'validation' },
     });
     expect(h.calls()).toBe(2);
   });
 
   it('blocks a retry when the previous request has no frozen VAT treatment', async () => {
-    const h = harness({ fail: true });
+    const h = harness({ providerValidationFailure: true });
     expect((await requestInvoice(ctx, 'order-1', h.deps)).ok).toBe(false);
     const requested = h.events.find((event) => event.type === 'requested');
     if (requested !== undefined) requested.meta = {};

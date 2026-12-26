@@ -10200,12 +10200,12 @@ describe('anonymous public surface routes', () => {
     const revalidate = (courseId: string) => anonymousRequest(
       app,
       API_PATHS.publicCourseStructure.replace(':courseId', courseId),
-      { 'if-none-match': `W/"pubcourse-${acme.id}-${courseId}-${acme.contentVersion}"` },
+      { 'if-none-match': `W/"pubcourse-v2-${acme.id}-${courseId}-${acme.contentVersion}"` },
     );
 
     const known = await revalidate(publicCourse.id);
     expect(known.status).toBe(304);
-    expect(known.headers.get('etag')).toBe(`W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
+    expect(known.headers.get('etag')).toBe(`W/"pubcourse-v2-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`);
     for (const courseId of [hiddenCourse.id, 'course-missing']) {
       const refused = await revalidate(courseId);
       expect(refused.status).toBe(404);
@@ -10232,7 +10232,7 @@ describe('anonymous public surface routes', () => {
 
     expect(first.status).toBe(200);
     expect(await first.json()).toMatchObject({ ok: true, data: { structure: { courseId } } });
-    expect(etag).toBe(`W/"pubcourse-${acme.id}-${tagText}-${acme.contentVersion}"`);
+    expect(etag).toBe(`W/"pubcourse-v2-${acme.id}-${tagText}-${acme.contentVersion}"`);
     expect(etag).toMatch(/^[\t\x20-\x7e\x80-\xff]*$/u);
     expect(first.headers.has('x-injected')).toBe(false);
 
@@ -10240,7 +10240,7 @@ describe('anonymous public surface routes', () => {
     expect(unchanged.status).toBe(304);
     expect(unchanged.headers.get('etag')).toBe(etag);
 
-    const olderVersion = `W/"pubcourse-${acme.id}-${tagText}-${acme.contentVersion - 1}"`;
+    const olderVersion = `W/"pubcourse-v2-${acme.id}-${tagText}-${acme.contentVersion - 1}"`;
     expect((await anonymousRequest(app, path, { 'if-none-match': olderVersion })).status).toBe(200);
   });
 

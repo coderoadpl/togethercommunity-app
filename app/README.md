@@ -222,10 +222,13 @@ pnpm run smoke
 
 PostgreSQL Vitest suites require an explicit, nonblank `DATABASE_URL`, including
 when run through `test`, `check`, or the coverage commands. Select a disposable
-PostgreSQL server where the account can create and drop databases; tests create
-isolated databases there. `db:up` starts PostgreSQL but does not export the URL,
-and Vitest does not load `.env` automatically. Export the value in your shell,
-even if you also store it in `.env` for the development server.
+PostgreSQL server where the account can create and drop databases, and run
+`pnpm run db:migrate` against the selected database first. Most suites create
+isolated databases there, but `adapters/email/dev.test.ts` writes directly into
+the selected database and needs its schema to be migrated. `db:up` starts
+PostgreSQL but does not export the URL, and Vitest does not load `.env`
+automatically. Export the value in your shell, even if you also store it in
+`.env` for the development server.
 
 The `postgres` Vitest project owns the database suites listed in
 `postgres-test-files.json`. Add new PostgreSQL suites to that inventory; its
@@ -233,8 +236,11 @@ regression test checks database URL readers and shared database fixtures.
 The `node` and `web` projects do not initialize PostgreSQL, even when
 `DATABASE_URL` is set. Core, web, and MongoDB-only test selections therefore
 remain usable without that variable. `smoke` and the end-to-end scripts keep
-their existing database selection: the shared resolver uses `E2E_DATABASE_URL`,
-then `DATABASE_URL`, then the local development default.
+their existing database selection. Scripts using the shared resolver select
+`E2E_DATABASE_URL`, then `DATABASE_URL`, then the local development default.
+The `poc`, `subs`, and `marketing` end-to-end scripts instead start their own
+managed PostgreSQL databases when `E2E_DATABASE_URL` is absent, independently of
+`DATABASE_URL`.
 
 In `.github/workflows/ci.yml`, `check` blocks on the production dependency audit
 only for dependency-changing pull requests, promotions into `main` and pushes to

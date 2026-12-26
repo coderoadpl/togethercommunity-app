@@ -236,7 +236,8 @@ only on the three checkout form document kinds in the parcel-locker amendment:
 `https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`.
 No other directive or document changes. Static hosting headers and the default
 policies in the generated edge routes list no Stripe origin; the edge keeps a
-policy that the server sent, except on rewritten `/offer/` form documents. With the inline form off, every document
+policy that the server sent, except on rewritten `/offer/` documents
+(checkout form and `status=success`). With the inline form off, every document
 keeps its existing policy, including the parcel-locker map allowance.
 Load conditions: the inline form is off unless the deployment sets
 `STRIPE_ELEMENTS_ENABLED=true`, which server environment validation refuses in
@@ -248,7 +249,8 @@ or in production, requires a separate change with the owner's recorded approval
 and acceptance of the residual risk: Stripe.js runs on buyer checkout documents
 under the same base-domain session cookie exposure as the parcel-locker map
 above. This is a rule for operators, not a technical barrier: outside production
-the flag alone enables the form behind the edge. The general authorisation is not approval of a merge to `main`, a
+the edge does not stop the form on `/checkout/`
+documents. The general authorisation is not approval of a merge to `main`, a
 production deployment or live payments.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does

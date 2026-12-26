@@ -452,8 +452,10 @@ false and server environment validation refuses it in production. With it off,
 every document keeps its existing policy, including the parcel-locker map
 allowance. Static hosting headers and the default policies in the generated edge
 routes list no Stripe origin, regardless of the flag. The edge keeps a policy
-that the server sent, except on rewritten `/offer/` form documents. With the flag on, checkout form
-documents that pass through it therefore allow the Stripe origins. Regression tests cover the flag and document
+that the server sent, except on rewritten `/offer/` documents (checkout form and
+`status=success`). With the flag on, `/checkout/` form documents that pass
+through it therefore allow the Stripe origins; rewritten `/offer/` form documents
+do not. Regression tests cover the flag and document
 scope as well as both static policy files.
 The owner's general authorisation on 2026-12-22 covered finishing the inline
 checkout work; the specific origins were an agent decision, not a recorded owner

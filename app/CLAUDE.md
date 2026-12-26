@@ -299,7 +299,7 @@ or in production, requires a separate change with the owner's recorded approval
 and acceptance of the residual risk: Stripe.js runs on buyer checkout documents
 under the same base-domain session cookie exposure as the parcel-locker map
 above. This is a rule for operators, not a technical barrier: outside production
-the flag alone enables the form behind the edge. The general authorisation is not approval of a merge to `main`, a
+the edge does not stop the form. The general authorisation is not approval of a merge to `main`, a
 production deployment or live payments.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does

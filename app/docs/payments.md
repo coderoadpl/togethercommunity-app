@@ -1036,8 +1036,10 @@ When a policy blocks Stripe.js, its loader rejects, the page retires the held
 inline session and offers hosted checkout. The next pay action creates a hosted
 session after the earlier one is closed; if that session cannot be closed or
 checked, the action ends in an error. A Stripe.js request that neither loads nor
-fails has no time limit: the form keeps loading, and the page offers no hosted
-checkout until the buyer reloads it or changes the form.
+fails has no time limit: the form keeps loading and the page does not offer
+hosted checkout. A reload or a change of the form ends that loading state, but
+the next pay action asks for the inline form again: after a reload Stripe.js is
+requested anew, after a change of the form the page waits for the same request.
 
 An installation that never enables the flag sees these changes:
 
@@ -1073,7 +1075,8 @@ An installation that never enables the flag sees these changes:
 To try it on staging, use checkout documents served directly by the server,
 not static hosting or the edge, and set `STRIPE_ELEMENTS_ENABLED=true` on that
 deployment. The policy of static hosting blocks Stripe.js. The edge does not:
-there the flag alone enables the form. Do not set the flag on a deployment that
+there no further barrier stops the form once the workspace has a publishable key.
+Do not set the flag on a deployment that
 buyers reach through static hosting or the edge, or in production, without a
 separate change with the owner's recorded approval and acceptance of the
 residual session-cookie risk. This is a rule for operators, not a technical

@@ -2006,6 +2006,7 @@ export interface Messages {
     issueInvoice: string;
     issuingInvoice: string;
     invoiceOrderCancelledOutOfStock: string;
+    invoiceProviderCreateUncertain: string;
     refreshInvoice: string;
     refreshingInvoice: string;
     invoiceStatus: string;

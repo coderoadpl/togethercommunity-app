@@ -2338,6 +2338,7 @@ export const en: Messages = {
     issueInvoice: 'Issue invoice',
     issuingInvoice: 'Issuing…',
     invoiceOrderCancelledOutOfStock: 'This order was cancelled because its goods sold out before the payment arrived and is being refunded, so it gets no invoice.',
+    invoiceProviderCreateUncertain: 'iFirma may already have created this invoice. Verify the document in iFirma before doing anything else. Together will not send it again.',
     refreshInvoice: 'Refresh status',
     refreshingInvoice: 'Refreshing…',
     invoiceStatus: 'Invoice status',

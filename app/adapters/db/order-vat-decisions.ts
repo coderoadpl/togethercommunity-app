@@ -1,11 +1,13 @@
-import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, isNotNull, isNull, ne, not, notInArray, or, sql } from 'drizzle-orm';
 
 import {
   billingDataSchema,
   orderBillingDataSchema,
   orderShippingSchema,
 } from '#core/domain/index.js';
+import { OSS_REGISTRATION_IMPLIES_CHOICE_FROM } from '#core/domain/cross-border-settings.js';
 import {
+  EU_STATES_OUTSIDE_POLAND,
   OSS_THRESHOLD_PLN_CENTS,
   orderVatDecisionIsDomestic,
   orderVatDecisionSchema,
@@ -30,7 +32,8 @@ const yearScope = (tenantId: string, mode: 'live' | 'test', taxYear: number) => 
   eq(orderVatDecisions.taxYear, taxYear),
 );
 
-const pendingTowardThreshold = sql`(${orderVatDecisions.status} = 'pending' and ${orderVatDecisions.decision}->>'thresholdNetPlnCents' is distinct from '0')`;
+const countedOrAmountUnknown = sql`${orderVatDecisions.decision}->>'thresholdNetPlnCents' is distinct from '0'`;
+const pendingTowardThreshold = sql`(${orderVatDecisions.status} = 'pending' and ${countedOrAmountUnknown})`;
 
 const yearTotals = async (
   db: Db,
@@ -85,6 +88,56 @@ const laterFinalSalesReach = async (
   return row?.reach == null ? null : Number(row.reach);
 };
 
+const countsTowardThreshold = or(
+  pendingTowardThreshold,
+  and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
+);
+
+const buyerCountry = sql`${orderVatDecisions.decision}->>'buyerCountry'`;
+const deliveryCountry = sql`${orderVatDecisions.decision}->>'deliveryCountry'`;
+const countriesRuleOutThresholdSale = and(
+  isNotNull(buyerCountry),
+  notInArray(buyerCountry, EU_STATES_OUTSIDE_POLAND),
+  or(isNull(deliveryCountry), notInArray(deliveryCountry, EU_STATES_OUTSIDE_POLAND)),
+);
+const amountUnknownOutsideThreshold = sql`(${orderVatDecisions.decision}->>'thresholdNetPlnCents' is null and ${countriesRuleOutThresholdSale})`;
+const coveredByOssRegistration = and(
+  countedOrAmountUnknown,
+  not(amountUnknownOutsideThreshold),
+  sql`${orderVatDecisions.decision} @> '{"settings": {"ossRegistered": true}}'::jsonb`,
+  sql`${taxPointDate} collate "C" >= ${OSS_REGISTRATION_IMPLIES_CHOICE_FROM}`,
+);
+const keptPolishVat = sql`${orderVatDecisions.decision} @> '{"lines": [{"treatment": {"kind": "domestic", "procedure": "WSTO_EE"}}]}'::jsonb`;
+
+const soldUnderOssRegistration = async (db: Db, tenantId: string, mode: 'live' | 'test'): Promise<boolean> => {
+  const covered = await db
+    .select({ orderId: orderVatDecisions.orderId })
+    .from(orderVatDecisions)
+    .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode), coveredByOssRegistration))
+    .limit(1);
+  return covered.length > 0;
+};
+
+const laterPolishVatOrderIds = async (db: Db, tenantId: string, mode: 'live' | 'test', position: LedgerPosition): Promise<string[]> => {
+  const reported = db
+    .select({ orderId: sql<string>`jsonb_path_query(${orderVatDecisions.decision}, '$.manualReasons[*].laterOrderIds[*]') #>> '{}'` })
+    .from(orderVatDecisions)
+    .where(and(eq(orderVatDecisions.tenantId, tenantId), eq(orderVatDecisions.mode, mode)));
+  const kept = await db
+    .select({ orderId: orderVatDecisions.orderId })
+    .from(orderVatDecisions)
+    .where(and(
+      eq(orderVatDecisions.tenantId, tenantId),
+      eq(orderVatDecisions.mode, mode),
+      ne(orderVatDecisions.orderId, position.orderId),
+      keptPolishVat,
+      sql`${taxPointDate} collate "C" >= ${position.taxPointDate}`,
+      notInArray(orderVatDecisions.orderId, reported),
+    ))
+    .orderBy(ledgerOrder);
+  return kept.map((row) => row.orderId);
+};
+
 const thresholdTotals = async (
   db: Db,
   tenantId: string,
@@ -102,6 +155,8 @@ const thresholdTotals = async (
     pendingOrders: current.pending + previous.pending,
     manualOrders: current.manual + previous.manual,
     laterFinalSalesReachPlnCents: position === null ? null : await laterFinalSalesReach(db, tenantId, mode, taxYear, position),
+    soldUnderOssRegistration: await soldUnderOssRegistration(db, tenantId, mode),
+    laterPolishVatOrderIds: position === null ? [] : await laterPolishVatOrderIds(db, tenantId, mode, position),
   };
 };
 
@@ -131,10 +186,7 @@ export const createOrderVatDecisionRepository = (db: Db): OrderVatDecisionReposi
       .where(and(
         eq(orderVatDecisions.tenantId, tenantId),
         eq(orderVatDecisions.mode, 'live'),
-        or(
-          pendingTowardThreshold,
-          and(inArray(orderVatDecisions.status, ['decided', 'manual']), gt(orderVatDecisions.thresholdNetPlnCents, 0)),
-        ),
+        countsTowardThreshold,
         sql`${orderVatDecisions.decision} @> '{"settings": {"destinationTaxationChosen": true}}'::jsonb`,
       ));
     return row?.first ?? null;

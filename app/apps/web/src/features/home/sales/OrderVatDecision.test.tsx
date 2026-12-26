@@ -7,9 +7,12 @@ import type { OrderListItem } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { crossBorderEn } from '../../../i18n/cross-border.en.js';
+import { crossBorderPl } from '../../../i18n/cross-border.pl.js';
+import { LanguageProvider } from '../../../i18n/index.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { sampleBundleOrder } from '../../../test/sales-link-fixtures.js';
 import { server } from '../../../test/server.js';
+import { languagePreference } from '../../../theme-mode.js';
 import { PanelContextProvider } from '../panel-context.js';
 import { OrderDetailPage } from './OrderDetailPage.js';
 import { OrderVatDecisionSummary } from './OrderVatDecision.js';
@@ -59,6 +62,41 @@ describe('order VAT decision summary', () => {
     expect(screen.getByTestId('vat-manual-location_evidence_conflict')).toHaveTextContent(copy.manualReasons.location_evidence_conflict);
     expect(screen.getByTestId('vat-manual-destination_rate_missing')).toHaveTextContent(`${copy.manualReasons.destination_rate_missing} · ${copy.manualLine(2)} · FR`);
     expect(screen.getByText(`${copy.evidenceKinds.payment_card} AT`, { exact: false })).toBeVisible();
+  });
+
+  it.each([
+    ['en', crossBorderEn],
+    ['pl', crossBorderPl],
+  ] as const)('tells an ended OSS registration apart from a missing one in %s', async (language, texts) => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...manual, manualReasons: [
+      { reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' },
+      { reason: 'oss_registration_ended', lineIndex: 1, country: 'FR' },
+    ] } })));
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><OrderVatDecisionSummary orderId="order-1" /></LanguageProvider>);
+    expect(await screen.findByTestId('vat-manual-oss_registration_missing')).toHaveTextContent(`${texts.manualReasons.oss_registration_missing} · ${texts.manualLine(1)} · DE`);
+    expect(screen.getByTestId('vat-manual-oss_registration_ended')).toHaveTextContent(`${texts.manualReasons.oss_registration_ended} · ${texts.manualLine(2)} · FR`);
+  });
+
+  it.each([
+    ['en', crossBorderEn],
+    ['pl', crossBorderPl],
+  ] as const)('lists the later sales to check up to a bound and with their full count in %s', async (language, texts) => {
+    const laterOrderIds = Array.from({ length: 21 }, (_, index) => `later-${String(index).padStart(2, '0')}`);
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...manual, manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null, laterOrderIds }] } })));
+    languagePreference.save(language);
+    renderWithProviders(<LanguageProvider><OrderVatDecisionSummary orderId="order-1" /></LanguageProvider>);
+    const notice = await screen.findByTestId('vat-manual-later_sale_decided_first');
+    expect(notice).toHaveTextContent(`${texts.manualReasons.later_sale_decided_first} ${texts.laterSales(laterOrderIds.slice(0, 20), 21)}`);
+    expect(notice).toHaveTextContent('21');
+    expect(notice).toHaveTextContent('later-19');
+    expect(notice).not.toHaveTextContent('later-20');
+  });
+
+  it('shows the later-sale notice of an older decision that names no sale', async () => {
+    server.use(http.get('/api/orders/order-1/vat-decision', () => HttpResponse.json({ ok: true, data: { ...manual, manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null }] } })));
+    renderWithProviders(<OrderVatDecisionSummary orderId="order-1" />);
+    expect((await screen.findByTestId('vat-manual-later_sale_decided_first')).textContent).toBe(copy.manualReasons.later_sale_decided_first);
   });
 
   it('shows why a pending decision is still waiting', async () => {

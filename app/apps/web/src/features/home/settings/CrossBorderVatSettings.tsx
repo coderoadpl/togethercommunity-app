@@ -1,18 +1,29 @@
 import { Alert, Checkbox, FormControl, FormControlLabel, FormLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 
-import { CROSS_BORDER_VAT_DISABLED, type CrossBorderVatSettings } from '#core/domain/index.js';
+import { CROSS_BORDER_VAT_DISABLED, registrationImpliesDestinationChoice, type CrossBorderVatSettings } from '#core/domain/index.js';
 import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
 
 import { actions } from '../../../api.js';
+import type { CrossBorderMessages } from '../../../i18n/cross-border.en.js';
 import { localizeError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
+import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
 
 const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
+
+const destinationTaxationNotice = (value: OssThresholdCounter, copy: CrossBorderMessages): { severity: 'info' | 'warning'; text: string } => {
+  if (!value.ossRegistered && (value.exceeded || value.destinationTaxationChosen)) return { severity: 'warning', text: copy.registrationMissing };
+  if (value.exceeded) return { severity: 'warning', text: copy.exceeded };
+  if (registrationImpliesDestinationChoice(value, `${String(value.taxYear)}-01-01`)) return { severity: 'info', text: copy.chosenByRegistration };
+  if (!value.ossRegistered && value.soldUnderOssRegistration) return { severity: 'warning', text: copy.registrationEnded };
+  return { severity: 'info', text: copy.notExceeded };
+};
 
 const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
   const copy = useTranslations().crossBorder;
   const { language } = useLanguage();
+  const notice = destinationTaxationNotice(value, copy);
   const pln = (cents: number) => formatPrice(cents, 'PLN', language);
   return (
     <Stack useFlexGap spacing="0.35rem" data-testid="oss-threshold-counter">
@@ -21,26 +32,27 @@ const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
       <Typography variant="body2">{copy.currentYear(value.taxYear)}: {pln(value.currentYearNetPlnCents)}</Typography>
       <Typography variant="body2">{copy.previousYear(value.taxYear - 1)}: {pln(value.previousYearNetPlnCents)}</Typography>
       <Typography variant="body2">{copy.threshold}: {pln(value.thresholdPlnCents)}</Typography>
-      <Alert severity={value.exceeded ? 'warning' : 'info'}>{value.exceeded ? copy.exceeded : copy.notExceeded}</Alert>
+      <Alert severity={notice.severity}>{notice.text}</Alert>
       {value.pendingOrders > 0 ? <Alert severity="warning">{copy.pending(value.pendingOrders)}</Alert> : null}
       {value.manualOrders > 0 ? <Alert severity="warning">{copy.manual(value.manualOrders)}</Alert> : null}
     </Stack>
   );
 };
 
-export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: boolean; stored: CrossBorderVatSettings | null | undefined }) => {
+interface CrossBorderVatSettingsSectionProps {
+  canEdit: boolean;
+  stored: CrossBorderVatSettings | null | undefined;
+  outdated?: boolean;
+}
+
+export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = false }: CrossBorderVatSettingsSectionProps) => {
   const t = useTranslations();
   const copy = t.crossBorder;
-  const queryClient = useQueryClient();
   const current = stored ?? CROSS_BORDER_VAT_DISABLED;
   const counter = useQuery({ ...actions.ossThresholdCounter, enabled: current.enabled });
-  const update = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
-  });
-  const disabled = !canEdit || update.isPending;
+  const { save: update, saving } = useInvoiceSettingsSave();
+  const disabled = !canEdit || saving || outdated;
+  const counterIsCurrent = !saving && !outdated && counter.fetchStatus === 'idle' && !counter.isError;
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
   const save = (patch: Partial<CrossBorderVatSettings>) => update.mutate({ crossBorderVat: { ...current, ...patch } });
@@ -80,7 +92,7 @@ export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: bo
             </Select>
           </FormControl>
           {counter.isError ? <Alert severity="error">{copy.counterUnavailable}</Alert> : null}
-          {counter.data === undefined ? null : <OssThresholdCounterView value={counter.data} />}
+          {counterIsCurrent && counter.data !== undefined ? <OssThresholdCounterView value={counter.data} /> : null}
         </>
       ) : null}
       {update.isError ? <Alert severity="error">{localizeError(update.error, t)}</Alert> : null}

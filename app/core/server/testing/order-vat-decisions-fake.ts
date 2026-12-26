@@ -1,5 +1,6 @@
 import type { OrderListItem } from '#core/domain/index.js';
-import { OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
+import { registrationImpliesDestinationChoice } from '#core/domain/cross-border-settings.js';
+import { countriesRuleOutThresholdSale, OSS_THRESHOLD_PLN_CENTS, type OrderVatDecision } from '#core/domain/cross-border-vat.js';
 
 import type { DecisionLockedOrder, LedgerPosition, OrderVatDecisionRepository, OssThresholdTotals } from '../cross-border-ports.js';
 
@@ -13,6 +14,8 @@ export const EMPTY_THRESHOLD_TOTALS: OssThresholdTotals = {
   pendingOrders: 0,
   manualOrders: 0,
   laterFinalSalesReachPlnCents: null,
+  soldUnderOssRegistration: false,
+  laterPolishVatOrderIds: [],
 };
 
 const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null => order === null ? null : {
@@ -24,7 +27,9 @@ const lockedOrderOf = (order: LockableOrder | null): DecisionLockedOrder | null 
   shippingCountry: order.shipping?.address.country.toUpperCase() ?? null,
 };
 
-const pendingTowardThreshold = (row: OrderVatDecision): boolean => row.status === 'pending' && row.thresholdNetPlnCents !== 0;
+const countedOrAmountUnknown = (row: OrderVatDecision): boolean => row.thresholdNetPlnCents !== 0;
+
+const pendingTowardThreshold = (row: OrderVatDecision): boolean => row.status === 'pending' && countedOrAmountUnknown(row);
 
 const ledgerTotals = (rows: readonly OrderVatDecision[]) => ({
   net: rows.reduce((sum, row) => sum + (row.status === 'pending' ? 0 : row.thresholdNetPlnCents ?? 0), 0),
@@ -55,10 +60,31 @@ const laterFinalSalesReach = (ledger: readonly OrderVatDecision[], position: Led
   return reaches.length === 0 ? null : Math.max(...reaches);
 };
 
+const countsTowardThreshold = (row: OrderVatDecision): boolean => pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0;
+
 const firstDestinationChoiceSale = (rows: readonly OrderVatDecision[]): string | null => rows
-  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && (pendingTowardThreshold(row) || (row.thresholdNetPlnCents ?? 0) > 0))
+  .filter((row) => row.mode === 'live' && row.settings.destinationTaxationChosen && countsTowardThreshold(row))
   .map((row) => row.taxPointDate)
   .toSorted(compareText)[0] ?? null;
+
+const amountUnknownOutsideThreshold = (row: OrderVatDecision): boolean =>
+  row.thresholdNetPlnCents === null && countriesRuleOutThresholdSale(row);
+
+const coveredByOssRegistration = (row: OrderVatDecision): boolean =>
+  countedOrAmountUnknown(row) && !amountUnknownOutsideThreshold(row) && registrationImpliesDestinationChoice(row.settings, row.taxPointDate);
+
+const keptPolishVat = (row: OrderVatDecision): boolean =>
+  row.lines.some((line) => line.treatment.kind === 'domestic' && line.treatment.procedure === 'WSTO_EE');
+
+const laterPolishVatOrderIds = (ledger: readonly OrderVatDecision[], position: LedgerPosition): string[] => {
+  const reported = new Set(ledger.flatMap((row) => row.manualReasons.flatMap((item) => item.laterOrderIds ?? [])));
+  return ledger
+    .filter((row) => row.orderId !== position.orderId && row.taxPointDate >= position.taxPointDate && keptPolishVat(row) && !reported.has(row.orderId))
+    .toSorted(comparePosition)
+    .map((row) => row.orderId);
+};
+
+const isElectionReservation = (row: OrderVatDecision): boolean => row.status === 'pending' && row.pendingReason === null;
 
 export const createOrderVatDecisionsFake = (options: {
   totals?: Partial<OssThresholdTotals>;
@@ -81,6 +107,8 @@ export const createOrderVatDecisionsFake = (options: {
       pendingOrders: base.pendingOrders + current.pending + previous.pending,
       manualOrders: base.manualOrders + current.manual + previous.manual,
       laterFinalSalesReachPlnCents: position === null ? null : laterFinalSalesReach(year, position),
+      soldUnderOssRegistration: base.soldUnderOssRegistration || ledger.some(coveredByOssRegistration),
+      laterPolishVatOrderIds: [...base.laterPolishVatOrderIds, ...(position === null ? [] : laterPolishVatOrderIds(ledger, position))],
     };
   };
   const repository: OrderVatDecisionRepository = {
@@ -99,5 +127,5 @@ export const createOrderVatDecisionsFake = (options: {
       return result;
     },
   };
-  return { repository, stored, writes };
+  return { repository, stored, writes, outcomes: () => writes.filter((row) => !isElectionReservation(row)) };
 };

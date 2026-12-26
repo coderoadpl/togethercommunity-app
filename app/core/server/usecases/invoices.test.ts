@@ -1858,6 +1858,32 @@ describe('cross-border KSeF invoices', () => {
     }
   });
 
+  it.each([
+    ['cross-border VAT is enabled after an exemption was read', { invoiceVatMode: 'exempt', invoiceVatRatePercent: null }, { invoiceVatMode: 'rate', invoiceVatRatePercent: 23 }],
+    ['the VAT rate changes after it was read', { invoiceVatMode: 'rate', invoiceVatRatePercent: 8 }, { invoiceVatMode: 'rate', invoiceVatRatePercent: 23 }],
+  ] as const)('decides under the settings of one moment when %s', async (_label, before, after) => {
+    const h = crossBorderHarness({ order: euroOrder({ lines: [{ ...courseLine, vatRate: null }] }) });
+    const enabled = await h.deps.tenants.findSettings('tenant-1');
+    if (enabled === null) throw new Error('Missing workspace settings');
+    const exemption = { invoiceExemptionBasisKind: 'art_113_1', invoiceExemptionBasis: 'art. 113 ust. 1' } as const;
+    let stored: TenantSettings = { ...enabled, ...exemption, ...before, crossBorderVat: null };
+    h.deps.tenants.findSettings = async () => stored;
+    const readInvoicing = h.deps.configSources.readInvoicing;
+    h.deps.configSources = {
+      readInvoicing: async (tenantId) => {
+        const snapshot = await readInvoicing(tenantId);
+        stored = { ...enabled, ...after };
+        return snapshot;
+      },
+    };
+
+    await requestInvoice(ctx, 'order-1', h.deps);
+
+    expect(h.fake.stored.get('order-1')).toMatchObject({
+      status: 'decided', sellerVatExempt: false, settings: enabled.crossBorderVat, lines: [{ row: 'E1', treatment: { vat: { percent: 23 } } }],
+    });
+  });
+
   describe('a mixed order with an explicit and an inherited product rate', () => {
     const mixedOrder = () => euroOrder({
       amountCents: 22_350,
@@ -1915,7 +1941,7 @@ describe('cross-border KSeF invoices', () => {
       exchangeRate: { tableNumber: '143/A/NBP/2026', taxPointDate: '2026-07-27' },
       decision: { status: 'decided', lines: [{ row: 'E1' }] },
     });
-    expect(h.fake.writes).toHaveLength(1);
+    expect(h.fake.outcomes()).toHaveLength(1);
   });
 
   it('taxes a consumer in the destination country under OSS after the threshold', async () => {
@@ -1948,7 +1974,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ order: businessOrder(), viesName: 'Other Trading GmbH' });
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
-    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'vat_number_not_tied_to_buyer' }] }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'vat_number_not_tied_to_buyer' }] }]);
     expect(h.allocationCount()).toBe(0);
   });
 
@@ -1956,7 +1982,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ cardCountry: 'FR' });
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
-    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'location_evidence_conflict' }], thresholdNetPlnCents: 34_562 }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'location_evidence_conflict' }], thresholdNetPlnCents: 34_562 }]);
     expect(h.allocationCount()).toBe(0);
   });
 
@@ -1966,7 +1992,7 @@ describe('cross-border KSeF invoices', () => {
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'exchange_rate_unavailable' } });
     expect(h.allocationCount()).toBe(0);
     expect(h.frozenXml()).toBeNull();
-    expect(h.fake.writes).toMatchObject([{ status: 'pending', thresholdNetPlnCents: null, exchangeRate: null }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'pending', thresholdNetPlnCents: null, exchangeRate: null }]);
   });
 
   it('asks the automatic invoice job to retry and records a failed event while the NBP rate is unavailable', async () => {
@@ -1986,7 +2012,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness();
 
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder(), h.deps)).toEqual({ status: 'done' });
-    expect(h.fake.writes).toMatchObject([{ orderId: 'order-1', taxYear: 2026, status: 'decided', thresholdNetPlnCents: 34_562 }]);
+    expect(h.fake.outcomes()).toMatchObject([{ orderId: 'order-1', taxYear: 2026, status: 'decided', thresholdNetPlnCents: 34_562 }]);
     expect(h.events).toEqual([]);
     expect(h.allocationCount()).toBe(0);
   });
@@ -2010,7 +2036,7 @@ describe('cross-border KSeF invoices', () => {
     };
 
     expect(await issueAutoInvoiceOnPayment('tenant-1', unrated, h.deps)).toEqual({ status: 'done' });
-    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 0 }], thresholdNetPlnCents: 42_512 }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'product_vat_rate_missing', lineIndex: 0 }], thresholdNetPlnCents: 42_512 }]);
   });
 
   const goodsShippedToPoland = (): OrderListItem => euroOrder({
@@ -2027,7 +2053,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ order: goodsShippedToPoland(), cardCountry: 'PL' });
 
     expect(await issueAutoInvoiceOnPayment('tenant-1', goodsShippedToPoland(), h.deps)).toEqual({ status: 'done' });
-    expect(h.fake.writes).toMatchObject([{
+    expect(h.fake.outcomes()).toMatchObject([{
       status: 'decided', buyerCountry: null, lines: [{ row: 'D1' }], evidence: [{ kind: 'payment_card', country: 'PL' }, { kind: 'delivery_address', country: 'PL' }],
     }]);
   });
@@ -2037,7 +2063,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ order: unknownBuyer, cardCountry: 'PL' });
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
-    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }]);
   });
 
   it('refuses an iFirma invoice for an order without a billing country when the evidence points abroad', async () => {
@@ -2045,7 +2071,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ provider: 'ifirma', order: unknownBuyer, cardCountry: 'DE' });
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
-    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'billing_country_missing' }] }]);
     expect(h.calls()).toBe(0);
   });
 
@@ -2071,7 +2097,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness({ order: euroOrder({ lines: [] }) });
 
     expect(await requestInvoice(ctx, 'order-1', h.deps)).toMatchObject({ ok: false, error: { code: 'cross_border_manual_handling' } });
-    expect(h.fake.writes).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'order_lines_missing' }] }]);
+    expect(h.fake.outcomes()).toMatchObject([{ status: 'manual', manualReasons: [{ reason: 'order_lines_missing' }] }]);
   });
 
   it('gates sending a held invoice on the stored VAT decision', async () => {
@@ -2141,7 +2167,7 @@ describe('cross-border KSeF invoices', () => {
   it('refuses a billing correction once the VAT decision for the order was taken', async () => {
     const h = crossBorderHarness({ order: euroOrder({ billing }) });
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder({ billing }), h.deps)).toEqual({ status: 'done' });
-    expect(h.fake.writes).toHaveLength(1);
+    expect(h.fake.outcomes()).toHaveLength(1);
 
     expect(await correctInvoiceBilling(ctx, 'order-1', { ...billing, address: 'Second Street 2' }, h.deps))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
@@ -2166,7 +2192,7 @@ describe('cross-border KSeF invoices', () => {
     const h = crossBorderHarness();
     expect(await issueAutoInvoiceOnPayment('tenant-1', euroOrder(), h.deps)).toEqual({ status: 'done' });
     const disabled = crossBorderHarness({ enabled: false });
-    const decided = h.fake.writes[0];
+    const decided = h.fake.stored.get('order-1');
     if (decided === undefined) throw new Error('Expected a stored decision');
     disabled.fake.stored.set('order-1', decided);
 

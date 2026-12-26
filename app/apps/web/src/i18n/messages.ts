@@ -4043,6 +4043,7 @@ export interface Messages {
     sellerName: string;
     sellerAddress: string;
     saveSeller: string;
+    settingsReadWaitsForConnection: string;
   };
   publicAccess: {
     heading: string;

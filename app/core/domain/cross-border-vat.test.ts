@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import {
   decideLineVat,
   decideOrderVat,
+  countriesRuleOutThresholdSale,
   EU_MEMBER_STATES,
   evaluateLocationEvidence,
   LEGAL_BASIS_BY_ROW,
+  listedLaterSales,
   OSS_THRESHOLD_PLN_CENTS,
   ossThresholdExceeded,
   orderVatDecisionIsDomestic,
@@ -17,7 +19,7 @@ import {
   type OrderDecisionInput,
   type ViesConsultation,
 } from './cross-border-vat.js';
-import { destinationChoiceBindingEnds } from './cross-border-settings.js';
+import { destinationChoiceBindingEnds, registrationImpliesDestinationChoice } from './cross-border-settings.js';
 import { basisPointsPercent, destinationStandardRate, DESTINATION_STANDARD_RATES } from './destination-vat-rates.js';
 
 const standard = { kind: 'rate', percent: 23 } as const;
@@ -30,6 +32,7 @@ const base: LineDecisionInput = {
   supplyKind: 'electronic_service',
   productVat: standard,
   destinationTaxation: false,
+  earlierRegistrationMayBind: false,
   vatUeRegistered: true,
   ossRegistered: true,
 };
@@ -119,6 +122,10 @@ const vies = (over: Partial<ViesConsultation>): ViesConsultation => ({
   ...noVies, countryCode: 'DE', vatNumber: '123456789', requestIdentifier: 'WAPIAAAA', requestDate: '2026-03-01+01:00', checkedAt: '2026-03-01T10:00:00.000Z', ...over,
 });
 
+const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
+  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [], ...over,
+});
+
 const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
   buyerCountry: 'DE',
   deliveryCountry: null,
@@ -126,17 +133,14 @@ const order = (over: Partial<OrderDecisionInput> = {}) => decideOrderVat({
   vies: noVies,
   cardCountry: 'DE',
   linesKnown: true,
+  taxPointDate: '2026-03-01',
   taxPointClear: true,
   sellerVatExempt: false,
   settings: { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true },
   lines: [{ supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 }],
-  threshold: { currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null },
+  threshold: threshold({}),
   plnRateScaled: null,
   ...over,
-});
-
-const threshold = (over: Partial<OrderDecisionInput['threshold']>): OrderDecisionInput['threshold'] => ({
-  currentYearNetPlnCents: 0, previousYearNetPlnCents: 0, currentYearExceeded: false, previousYearExceeded: false, pendingOrders: 0, laterFinalSalesReachPlnCents: null, ...over,
 });
 
 describe('OSS threshold', () => {
@@ -260,6 +264,23 @@ describe('place of supply', () => {
   });
 });
 
+describe('countries that rule out a threshold sale', () => {
+  it.each([
+    ['US', null, true],
+    ['US', 'CH', true],
+    ['PL', null, true],
+    ['PL', 'US', true],
+    [null, null, false],
+    [null, 'US', false],
+    ['US', 'DE', false],
+    ['PL', 'DE', false],
+    ['DE', null, false],
+    ['DE', 'US', false],
+  ] as const)('buyer %s with delivery %s: %s', (buyerCountry, deliveryCountry, expected) => {
+    expect(countriesRuleOutThresholdSale({ buyerCountry, deliveryCountry })).toBe(expected);
+  });
+});
+
 describe('manual handling', () => {
   it.each([
     ['order_lines_missing', { linesKnown: false }],
@@ -345,5 +366,194 @@ describe('destination taxation choice', () => {
   it('binds for two years from the first covered sale', () => {
     expect(destinationChoiceBindingEnds('2026-03-15')).toBe('2028-03-15');
     expect(destinationChoiceBindingEnds('2028-02-29')).toBe('2030-03-01');
+  });
+});
+
+describe('Union OSS registration as the destination choice from 2027', () => {
+  const settings = { enabled: true, destinationTaxationChosen: false, ossRegistered: true, courseSupplyClassification: 'electronic_service', vatUeRegistered: true } as const;
+  const service = { supplyKind: 'electronic_service', productVat: standard, grossCents: 12_300 } as const;
+  const goods = { ...service, supplyKind: 'goods' } as const;
+  const invalidVatNumber = vies({ status: 'invalid' });
+  const explicitServiceBasis = 'E2: VAT Act art. 28k ust. 1, 3 and 4; Directive 2006/112/EC art. 58, art. 59c';
+  const registrationServiceBasis = 'VAT Act art. 28k ust. 1 and 4a; Directive 2006/112/EC art. 58, art. 59c';
+  const registrationGoodsBasis = 'VAT Act art. 22 ust. 1 pkt 1a, art. 22a ust. 3a; Directive 2006/112/EC art. 33(a), art. 59c';
+
+  it('needs both the registration and a tax point date from 1 January 2027', () => {
+    expect(registrationImpliesDestinationChoice({ ossRegistered: true }, '2026-12-31')).toBe(false);
+    expect(registrationImpliesDestinationChoice({ ossRegistered: true }, '2027-01-01')).toBe(true);
+    expect(registrationImpliesDestinationChoice({ ossRegistered: false }, '2027-01-01')).toBe(false);
+  });
+
+  it.each([
+    ['electronic services', { lines: [service] }, 'E1', 'E2', `E2: ${registrationServiceBasis}`],
+    ['goods', { lines: [goods], deliveryCountry: 'DE' }, 'E3', 'E4', `E4: ${registrationGoodsBasis}`],
+    ['services for a buyer with an invalid VAT number', { lines: [service], vies: invalidVatNumber }, 'B4', 'B4', `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationServiceBasis}`],
+    ['goods for a buyer with an invalid VAT number', { lines: [goods], deliveryCountry: 'DE', vies: invalidVatNumber }, 'B4', 'B4', `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationGoodsBasis}`],
+  ] as const)('taxes %s at destination below the threshold only from 1 January 2027', (_label, facts, rowBefore, rowAfter, basisAfter) => {
+    expect(order({ ...facts, taxPointDate: '2026-12-31' })).toMatchObject({
+      status: 'decided', destinationTaxation: false, lines: [{ row: rowBefore, treatment: { kind: 'domestic' } }], legalBasis: [`${rowBefore}: ${LEGAL_BASIS_BY_ROW[rowBefore]}`],
+    });
+    expect(order({ ...facts, taxPointDate: '2027-01-01' })).toMatchObject({
+      status: 'decided', destinationTaxation: true, thresholdExceeded: false, thresholdNetPlnCents: 10_336,
+      lines: [{ row: rowAfter, netCents: 10_336, treatment: { kind: 'oss', country: 'DE', basisPoints: 1900 } }], legalBasis: [basisAfter],
+    });
+  });
+
+  const registered2027 = (facts: Partial<OrderDecisionInput>) => order({ ...facts, taxPointDate: '2027-01-15' });
+  const counted = (facts: Partial<OrderDecisionInput>) => {
+    const result = registered2027(facts);
+    return result.status === 'blocked' ? null : { net: result.thresholdNetPlnCents, exceeded: result.thresholdExceeded };
+  };
+
+  it.each([
+    ['above the threshold only at the lower German rate', { lines: [{ ...service, grossCents: 5_000_000 }] }, { net: 4_201_681, exceeded: true }],
+    ['below the threshold only at the higher Hungarian rate', { buyerCountry: 'HU', cardCountry: 'HU', lines: [{ ...service, grossCents: 5_200_000 }] }, { net: 4_094_488, exceeded: false }],
+    ['of goods at the rate of the country where transport ends', { deliveryCountry: 'FR', lines: [goods] }, { net: 10_250, exceeded: false }],
+    ['after conversion to PLN', { plnRateScaled: 40_000, lines: [service] }, { net: 41_344, exceeded: false }],
+    ['of each counting line only', { deliveryCountry: 'PL', lines: [service, goods] }, { net: 10_336, exceeded: false }],
+  ] as const)('counts the destination net of a sale taxed there by the registration alone, %s', (_label, facts, expected) => {
+    expect(counted(facts)).toEqual(expected);
+  });
+
+  it('keeps the net at the Polish product rate where no destination rate is maintained', () => {
+    expect(registered2027({ lines: [{ ...service, productVat: reduced, grossCents: 10_800 }] })).toMatchObject({
+      status: 'manual', thresholdNetPlnCents: 10_000, manualReasons: [{ reason: 'destination_rate_missing' }],
+    });
+  });
+
+  it('keeps the net at the Polish product rate when destination taxation has another cause', () => {
+    for (const facts of [
+      { settings: { ...settings, destinationTaxationChosen: true } },
+      { threshold: threshold({ previousYearExceeded: true }) },
+    ]) expect(registered2027(facts)).toMatchObject({ destinationTaxation: true, thresholdNetPlnCents: 10_000 });
+  });
+
+  it('holds a registered sale while an earlier counting sale is pending', () => {
+    expect(registered2027({ threshold: threshold({ pendingOrders: 1 }) })).toEqual({ status: 'blocked' });
+  });
+
+  it('sends a registered sale to manual handling when counting it would change a later final decision', () => {
+    const decidedFirst = (reach: number) => registered2027({ threshold: threshold({ laterFinalSalesReachPlnCents: reach }) });
+    expect(decidedFirst(4_189_664)).toMatchObject({ status: 'decided', manualReasons: [] });
+    expect(decidedFirst(4_189_665)).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'later_sale_decided_first' }] });
+  });
+
+  it('names each provision once for an invalid VAT number with goods and services', () => {
+    expect(order({ lines: [service, goods, service], deliveryCountry: 'DE', vies: invalidVatNumber, taxPointDate: '2027-01-01' })).toMatchObject({
+      legalBasis: [
+        `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationServiceBasis}`,
+        `B4: Regulation (EU) 282/2011 art. 18(2); ${registrationGoodsBasis}`,
+      ],
+    });
+  });
+
+  it.each([
+    ['chosen explicitly', { settings: { ...settings, destinationTaxationChosen: true } }],
+    ['caused by the crossing sale', { threshold: threshold({ currentYearNetPlnCents: 4_190_001 }) }],
+    ['caused by the previous year', { threshold: threshold({ previousYearExceeded: true }) }],
+  ] as const)('keeps the legal basis of destination taxation %s', (_label, facts) => {
+    for (const taxPointDate of ['2026-12-31', '2027-01-01']) {
+      expect(order({ ...facts, taxPointDate })).toMatchObject({ destinationTaxation: true, legalBasis: [explicitServiceBasis] });
+    }
+  });
+
+  it('keeps Polish VAT below the threshold without the registration', () => {
+    expect(order({ settings: { ...settings, ossRegistered: false }, taxPointDate: '2027-01-01' })).toMatchObject({ status: 'decided', destinationTaxation: false, lines: [{ row: 'E1' }] });
+  });
+
+  it('leaves domestic, business, non-EU and virtual-education sales as they were', () => {
+    const at = (facts: Partial<OrderDecisionInput>) => (['2026-12-31', '2027-01-01'] as const).map((taxPointDate) => {
+      const result = order({ ...facts, taxPointDate });
+      return result.status === 'blocked' ? result : { status: result.status, lines: result.lines, legalBasis: result.legalBasis };
+    });
+    for (const facts of [
+      { buyerCountry: 'PL', cardCountry: 'PL' },
+      { buyerCountry: 'US', cardCountry: 'US' },
+      { vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) },
+      { lines: [{ ...service, supplyKind: 'virtual_education' }] },
+      { lines: [{ ...service, supplyKind: 'virtual_education' }], vies: invalidVatNumber },
+    ] as const) {
+      const [before, after] = at(facts);
+      expect(before).toMatchObject({ status: 'decided' });
+      expect(after).toEqual(before);
+    }
+  });
+
+  const endedRegistration = { settings: { ...settings, ossRegistered: false }, threshold: threshold({ soldUnderOssRegistration: true }) } as const;
+
+  it.each([
+    ['electronic services', { lines: [service] }, 'E1'],
+    ['goods', { lines: [goods], deliveryCountry: 'DE' }, 'E3'],
+    ['services for a buyer with an invalid VAT number', { lines: [service], vies: invalidVatNumber }, 'B4'],
+  ] as const)('sends %s to manual handling with no end date once a registration covered a sale and none is recorded', (_label, facts, rowIn2026) => {
+    expect(order({ ...facts, ...endedRegistration, taxPointDate: '2026-12-31' })).toMatchObject({ status: 'decided', lines: [{ row: rowIn2026, treatment: { kind: 'domestic' } }] });
+    for (const taxPointDate of ['2027-01-01', '2028-12-31', '2029-01-01', '2040-06-01']) {
+      expect(order({ ...facts, ...endedRegistration, taxPointDate })).toMatchObject({
+        status: 'manual', destinationTaxation: false, lines: null, manualReasons: [{ reason: 'oss_registration_ended', lineIndex: 0, country: 'DE' }], legalBasis: [],
+      });
+    }
+  });
+
+  it.each([
+    ['a domestic buyer', { buyerCountry: 'PL', cardCountry: 'PL' }],
+    ['a buyer outside the EU', { buyerCountry: 'US', cardCountry: 'US' }],
+    ['a confirmed business buyer', { vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) }],
+  ] as const)('keeps the decision for %s after the registration ended', (_label, facts) => {
+    const unregistered = order({ settings: endedRegistration.settings, taxPointDate: '2029-06-01', ...facts });
+    expect(unregistered).toMatchObject({ status: 'decided' });
+    expect(order({ ...endedRegistration, taxPointDate: '2029-06-01', ...facts })).toEqual(unregistered);
+  });
+
+  it.each([
+    ['the choice is explicit', { settings: { ...settings, ossRegistered: false, destinationTaxationChosen: true } }],
+    ['this sale crosses the threshold', { threshold: threshold({ soldUnderOssRegistration: true, currentYearNetPlnCents: 4_190_001 }) }],
+    ['the previous year exceeded the threshold', { threshold: threshold({ soldUnderOssRegistration: true, previousYearExceeded: true }) }],
+    ['the sale is virtual education', { lines: [{ ...service, supplyKind: 'virtual_education' }] }],
+  ] as const)('reports a missing rather than an ended registration when %s', (_label, facts) => {
+    const result = order({
+      ...endedRegistration, taxPointDate: '2027-06-01', ...facts,
+    });
+    expect(result).toMatchObject({ status: 'manual', manualReasons: [{ reason: 'oss_registration_missing', lineIndex: 0, country: 'DE' }] });
+  });
+
+  it.each([
+    ['electronic services', { lines: [service] }],
+    ['goods', { lines: [goods], deliveryCountry: 'DE' }],
+  ] as const)('sends covered %s to manual handling when a later sale kept Polish VAT', (_label, facts) => {
+    const at = (taxPointDate: string, ossRegistered: boolean) =>
+      order({ ...facts, taxPointDate, settings: { ...settings, ossRegistered }, threshold: threshold({ laterPolishVatOrderIds: ['later'] }) });
+    expect(at('2027-01-01', true)).toMatchObject({ status: 'manual', lines: null, manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null, laterOrderIds: ['later'] }] });
+    expect(at('2026-12-31', true)).toMatchObject({ status: 'decided' });
+    expect(at('2027-01-01', false)).toMatchObject({ status: 'decided' });
+  });
+
+  it('reports one later sale once when both the threshold and the registration put it in question', () => {
+    expect(order({ taxPointDate: '2027-01-01', settings, threshold: threshold({ laterPolishVatOrderIds: ['later'], laterFinalSalesReachPlnCents: 4_200_000 }) }))
+      .toMatchObject({ status: 'manual', manualReasons: [{ reason: 'later_sale_decided_first', laterOrderIds: ['later'] }] });
+  });
+
+  it('names no later sale when only the threshold puts it in question', () => {
+    expect(order({ taxPointDate: '2026-12-31', settings, threshold: threshold({ laterPolishVatOrderIds: ['later'], laterFinalSalesReachPlnCents: 4_200_000 }) }))
+      .toMatchObject({ status: 'manual', manualReasons: [{ reason: 'later_sale_decided_first', lineIndex: null, country: null }] });
+  });
+
+  it.each([
+    [undefined, null],
+    [[], null],
+    [['a', 'b'], { shown: ['a', 'b'], total: 2 }],
+    [Array.from({ length: 21 }, (_, index) => `sale-${String(index)}`), { shown: Array.from({ length: 20 }, (_, index) => `sale-${String(index)}`), total: 21 }],
+  ])('bounds the listed later sales and keeps their full count', (laterOrderIds, listed) => {
+    expect(listedLaterSales({ ...(laterOrderIds === undefined ? {} : { laterOrderIds }) })).toEqual(listed);
+  });
+
+  it.each([
+    ['a business buyer', { vies: vies({ status: 'valid', name: 'EXAMPLE GMBH' }) }],
+    ['virtual education', { lines: [{ ...service, supplyKind: 'virtual_education' }] }],
+  ] as const)('ignores a later sale that kept Polish VAT for %s', (_label, facts) => {
+    expect(order({ taxPointDate: '2027-01-01', settings, threshold: threshold({ laterPolishVatOrderIds: ['later'] }), ...facts })).toMatchObject({ status: 'decided' });
+  });
+
+  it('cites the provision that holds the choice for goods', () => {
+    expect(LEGAL_BASIS_BY_ROW.E4).toContain('art. 22a ust. 2 and 3;');
   });
 });

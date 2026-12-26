@@ -1,45 +1,44 @@
 # Release composition for migrations 0206–0209
 
-**Status: proposal, not approved.** This is an operator record and a request for
-the two decisions below, not evidence of approval, deployment or a restore point.
+**Status: proposal, not approved.** This operator record requests the decisions
+below; it is not evidence of approval, deployment or a restorable copy.
 
 ## Operator summary
 
-- **Before the merge:** the owner records the restore point and go-live item 17, and approves both named decisions on the exact promotion head; otherwise the operator does not merge ([requirements](#before-the-promotion-merge)).
-- **Before the job:** the operator establishes the migration and overlap holds, checks pending files/hashes and timeouts, then takes the immediate copy; only 0206–0209 may run ([preparation](#before-the-migration-job)).
-- **While both versions run:** owners/staff obey the scoped configuration and iFirma controls; ordinary purchases, sign-in and delivery continue subject to the stated exceptions ([holds](#overlap-holds)).
-- **After migration, before NEW traffic:** the operator checks journal rows/hashes and runtime privileges; every required privilege must pass ([acceptance](#after-commit-before-new-takes-traffic)).
-- **After the last OLD pod:** the operator drains OLD work and reconciles missing `main` and recorded carrier/invoice exceptions; only confirmed omissions are repaired ([reconciliation](#after-the-last-old-pod-is-gone)).
-- **Before a rollback:** the operator checks origins, payable attempts, iFirma controls and zero unsupported Stripe keys; an unsafe case means repair forward ([rollback](#rolling-the-application-back)).
+- **Before merge:** the owner records the restore point/go-live item 17 and approves [G1-R2](#decisions-this-release-asks-for), [G2](#decisions-this-release-asks-for) and the [reviewed classes of 0206, 0207 and 0209](#declared-and-reviewed-classes) on the exact promotion head; otherwise the operator does not merge.
+- **Choose the way:** the operator runs both [candidate queries](#choose-rolling-or-application-stopped); rolling requires no rows needing protection, otherwise stop the application.
+- **Before the job:** the operator establishes rolling holds or drains the stopped application, checks files/hashes/timeouts, then takes the immediate copy; only 0206–0209 may run ([preparation](#before-the-migration-job)).
+- **After migration, before NEW traffic:** the operator checks rows/hashes and runtime privileges; every check must pass ([acceptance](#after-commit-before-new-takes-traffic)).
+- **Overlap, rolling only:** owners/staff obey the domain/configuration/attempt/report rules until OLD requests drain ([rolling procedure](#rolling)).
+- **After NEW-only serving:** the operator reconciles domains, payments, open shipments and queued work before ending release controls ([completion](#after-new-alone-serves)).
+- **Before rollback:** the operator checks NEW-written keys, payable attempts, uncertain invoices and callback registrations; an unsafe case means repair forward ([rollback](#rolling-the-application-back)).
 
 ## Decisions this release asks for
 
 Only the repository owner's personal approving review on the `staging` to `main`
 promotion, **naming both G1-R2 and G2 and approving the exact head containing this
-record**, approves these decisions. That head must also pass the applicable merge
-gates. Checks, an AI PASS, merging this document or a review of another head do
-not approve them; a changed head needs a new review. A promotion without both
-named approvals does not proceed. Follow [promotion](promotion.md#runbook) and
+record**, approves these decisions. It also names the accepted classes of the
+three unknown files below. The same head must pass the merge gates. Checks, an AI
+PASS, merging this document or reviewing another head do not approve it; a changed
+head needs a new review. Follow [promotion](promotion.md#runbook) and
 [the production boundary](deployment-risk-classes.md#together-controls).
 
 | Decision | Requested permission | If refused |
 |---|---|---|
-| G1-R2 | 0207 shares a release with 0206, 0208 and 0209, departing from its reviewed `alone` class. | Split the release into earlier cuts with separate promotions, copies and rollouts; an image retaining all pending files cannot split their execution. |
-| G2 | Inline Stripe payment code reaches `main` and production **switched off**. This requests neither live inline payments nor Stripe origins in production, for which no approval is recorded. | Remove/defer that application code and compose/review a different candidate; switching the flag off is not a substitute for this decision. |
+| G1-R2 | 0207 shares a release with 0206, 0208 and 0209, departing from its reviewed `alone` class, with the protective rollout choice below. | Split into earlier cuts with separate promotions, copies and rollouts; an image retaining all pending files cannot split execution. |
+| G2 | Inline Stripe payment code reaches `main` and production **switched off**. This requests neither live inline payments nor Stripe origins in production, for which no approval is recorded. | Remove/defer that application code and compose/review another candidate; flag-off is not a substitute for this decision. |
 
 [Pull request #875](https://github.com/coderoadpl/togethercommunity-app/pull/875)
-is the proposal for the later releases; this release needs no second decision record.
+is the proposal for later releases; this release needs no second decision record.
 
 ## Versions and scope
 
 - **OLD:** `56dc1bdeddd4346a960a0b8016d9810679ce3866`, through 0205. Its tree equals
   `5b170ef70566dc8618cceeb9cb337d350518cd16`: `2d11aca0a3304d17ed70b6e1cda062924707f62d`.
 - **NEW:** composed candidate `23cb94914e451e78c4e890b3d09def2340f3c4c7`, including
-  the mixed-version repair and Stripe-origin restriction. The behavior below
-  requires that candidate, not its unpatched predecessor.
+  the mixed-version repair and Stripe-origin restriction, not its unpatched predecessor.
 
-The scope is the four SQL files hashed below and application rollback to OLD,
-not another predecessor or migrations after 0209. Nothing here authorizes mail.
+Scope: the four hashed SQL files and rollback to OLD, not another predecessor or later migrations. Nothing here authorizes mail.
 
 ### Declared and reviewed classes
 
@@ -48,15 +47,14 @@ Declarations stay in `drizzle/release-classes.json`; review follows
 
 | Migration | Declared | Reviewed | Work |
 |---|---|---|---|
-| `0206_surface_assignments` | `unknown-needs-review` | `window` | Creates assignments, their append-only events, indexes and event sequence. Scans verified custom domains, sorts by workspace, millisecond-truncated verification time (creation time when absent), then UTF-8 domain bytes. Inserts the first domain as `main` and an event only for a newly inserted assignment. |
+| `0206_surface_assignments` | `unknown-needs-review` | `window` | Creates assignments, events, indexes and event sequence. Scans verified custom domains, sorts by workspace, millisecond-truncated verification time (creation time when absent), then UTF-8 domain bytes. Inserts the first domain as `main` and an event only for a newly inserted assignment. |
 | `0207_checkout_inline_attempts` | `unknown-needs-review` | `alone` | Creates one table with a workspace foreign key, composite primary key and session-consistency check. No existing-row backfill. |
 | `0208_passkey_rp_id` | `additive-safe` | `additive-safe` | Adds nullable `passkey.rp_id` without a default, backfill or row rewrite; still requires an exclusive table lock. |
-| `0209_surface_main_first_verified` | `unknown-needs-review` | `additive-safe` after 0206 | Repeats the verified-domain scan/sort and inserts `main` plus an event only where no role is assigned and no matching first-verified event exists. With clean new tables, 0206 has already assigned all eligible workspaces. The combined release still needs a quiet window because 0206's locks persist. |
+| `0209_surface_main_first_verified` | `unknown-needs-review` | `additive-safe` after 0206 | Repeats the verified-domain scan/sort and inserts `main` plus an event only where no role is assigned and no matching first-verified event exists. With clean new tables, 0206 already assigned every eligible workspace. The combined release still needs a quiet window because 0206's locks persist. |
 
-The approving review names the accepted class for each unknown file. 0207 stays
-reviewed `alone`; G1-R2 is a release-specific departure. The
+0207 stays reviewed `alone`; G1-R2 is a release-specific departure. The
 [runner](../adapters/db/migration-runner.ts) does not consume these declarations.
-One group saves a copy/window/rollout sequence, and 0207 locks no further existing
+One group saves a copy/window/rollout sequence; 0207 locks no further existing
 table. The cost is longer shared locks and all four failing together.
 
 ## Before the promotion merge
@@ -64,29 +62,105 @@ table. The cost is longer shared locks and all four failing together.
 **Repository requirements:** the owner records a restorable database restore point
 before promotion because 0206/0207 add constraints
 ([deployment rule](deployment-environments.md#runtime-and-build-configuration)).
-The owner also confirms and records [go-live item 17](go-live-checklist.md#17-production-hosting-account-boundary):
+The owner also records [go-live item 17](go-live-checklist.md#17-production-hosting-account-boundary):
 no linked hosting project can migrate the production database from a build of
-`main`. Otherwise **do not merge**: `vercel-build` still runs migrations. This
-boundary must hold before the merge, not only before the Kubernetes job.
+`main`. Otherwise **do not merge**: `vercel-build` still runs migrations.
+
+## Choose rolling or application stopped
+
+The operator runs both queries read-only on OLD's schema and retains identifiers,
+callbacks and invoice resolutions privately. A query error is failure, not emptiness.
+
+**Rolling is allowed only with no rows needing protection:** no `needs_protection`
+true in the iFirma result and no rows in the carrier result. A historical invoice
+failure with no current iFirma issuer needs provider/accounting reconciliation,
+not an application stop. Any protection row selects **application stopped**;
+there are no per-endpoint routing exceptions.
+
+### iFirma candidates
+
+OLD can repeat a failed creation that NEW would refuse as uncertain. The error
+label is not proof that no document exists: OLD stored an HTTP 408 as `validation`.
+This query therefore returns **every** failed iFirma creation without a saved ID:
+
+```sql
+WITH configured AS (
+  SELECT t.id
+  FROM tenants AS t
+  LEFT JOIN tenant_config_sources AS s
+    ON s.tenant_id = t.id AND s.config_group = 'invoicing'
+  LEFT JOIN organizations AS o ON o.id = t.organization_id
+  WHERE CASE WHEN s.source = 'organization'
+             THEN o.status = 'active' AND o.invoicing_provider = 'ifirma'
+             ELSE t.invoicing_provider = 'ifirma' END
+)
+SELECT id AS tenant_id, 'issuance_possible' AS reason, NULL::text AS invoice_id,
+       NULL::text AS error, true AS needs_protection
+FROM configured
+UNION ALL
+SELECT i.tenant_id, 'check_failed_creation', i.id, i.error,
+       EXISTS (SELECT 1 FROM configured AS c WHERE c.id = i.tenant_id)
+FROM invoices AS i
+WHERE i.provider = 'ifirma' AND i.status = 'failed' AND i.provider_invoice_id IS NULL
+ORDER BY tenant_id, reason, invoice_id;
+```
+
+Before **any manual/automatic retry** or bookkeeping use of affected totals, the
+owner checks each failed creation in iFirma, records its resolution and tells the
+accountant. Neither a versioned report nor stopping/upgrading settles it. Historical
+failures without a current iFirma issuer need this check, not an application stop.
+Sources: [issuer](../core/server/usecases/invoices.ts), [mapping](../adapters/invoicing/ifirma.ts), [dispatcher](../core/server/usecases/dispatch-auto-invoice-jobs.ts).
+
+### Carrier callback candidates
+
+OLD's ordinary workspace carrier operation can erase NEW's stored callback.
+A matching callback without a verified custom domain also needs protection: the
+scheduled check can verify the first domain during overlap and change the origin.
+The query uses OLD's domain ordering and excludes organization-inherited slots.
+Set `port_suffix` to the custom-origin port from
+`APP_BASE_URL`: empty for default HTTPS or an HTTP base URL, `:8443` for an HTTPS
+base URL with that non-default port ([origin rule](../core/server/tenant-url.ts)).
+
+```sql
+WITH routing(port_suffix) AS (VALUES (''::text))
+SELECT f.tenant_id, f.slot, f."grant"->>'redirectUri' AS registered_callback,
+       d.domain AS canonical_custom_domain
+FROM furgonetka_slots AS f
+LEFT JOIN LATERAL (
+  SELECT domain FROM tenant_domains
+  WHERE tenant_id = f.tenant_id AND kind = 'custom' AND verified = true
+  ORDER BY date_trunc('milliseconds', COALESCE(verified_at, created_at)),
+           convert_to(domain, 'UTF8')
+  LIMIT 1
+) AS d ON true
+CROSS JOIN routing AS r
+WHERE f."grant"->>'redirectUri' IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM tenant_config_sources AS s
+                  WHERE s.tenant_id = f.tenant_id
+                    AND s.config_group = 'shipping_furgonetka' AND s.source = 'organization')
+  AND (d.domain IS NULL OR f."grant"->>'redirectUri' <>
+       'https://' || d.domain || r.port_suffix || '/api/integrations/furgonetka/oauth/callback')
+ORDER BY f.tenant_id, f.slot;
+```
+
+Do not reconnect as a workaround: it invalidates the tracking address even for the
+same company. Retain registration/tracking configuration and check open shipments
+after release ([connection writer](../adapters/db/furgonetka-settings.ts), [reconnection](../core/server/usecases/furgonetka-settings.ts), [tracking binding](../adapters/db/furgonetka-tracking.ts)).
 
 ## Before the migration job
 
-**Additional conditions of this grouping:** the operator first establishes the
-[commit-only holds](#migration-only-holds) and [overlap holds](#overlap-holds),
-drains admitted writes, then takes a separate restorable database copy immediately
-before the job. Data can change after the pre-promotion restore point.
+**Grouping conditions:** after establishing the chosen procedure's holds or
+stopping/draining OLD, take a separate restorable copy immediately before the job.
+The pre-promotion restore point does not contain intervening writes.
 
-Pin exactly 0206–0209 with the hashes below using `MIGRATION_EXPECT_PENDING`, and
-use tested `MIGRATION_LOCK_TIMEOUT_MS` and `MIGRATION_STATEMENT_TIMEOUT_MS` under
-[migration preflight](deployment-environments.md#optional-migration-preflight),
-including its database fingerprint/role checks. The statement budget is per
-statement, not a whole-job deadline. If setting these variables would require a
-change to an installation's deployment repository, a read-only comparison is the
-alternative to the pending-list pin: immediately before the job, compare every
-returned row with NEW's manifest and complete SQL-file hashes; require no unknown,
-duplicate or changed rows and only 0206–0209 absent. Tested nonzero timeout budgets
-must still be in effect, for example through existing migration-role defaults.
-This comparison is an operator check; the default runner does not enforce hashes.
+Pin 0206–0209 using `MIGRATION_EXPECT_PENDING` and the hashes below, with tested
+`MIGRATION_LOCK_TIMEOUT_MS`/`MIGRATION_STATEMENT_TIMEOUT_MS` and fingerprint/role
+checks ([preflight](deployment-environments.md#optional-migration-preflight)). The
+statement budget is per statement. If variables need deployment-repository changes,
+compare the rows below with NEW's manifest/file hashes instead: no unknown,
+duplicate or changed rows, only 0206–0209 absent. Tested nonzero timeouts must still
+apply, for example through migration-role defaults; the default runner does not
+enforce this manual comparison.
 
 ```sql
 SELECT id, created_at, hash
@@ -94,8 +168,8 @@ FROM public.__drizzle_migrations
 ORDER BY created_at, id;
 ```
 
-**Optional drift check:** the following must return four nulls on OLD. If not,
-investigate: `IF NOT EXISTS` does not validate an existing table's shape.
+**Optional drift check:** expect four nulls on OLD; otherwise investigate rather
+than relying on `IF NOT EXISTS` to check a table's shape.
 
 ```sql
 SELECT to_regclass('public.surface_assignments') AS assignments,
@@ -110,47 +184,28 @@ SELECT to_regclass('public.surface_assignments') AS assignments,
 
 After separate journal preparation, the runner applies **all pending files** and
 journal inserts in one `READ COMMITTED` transaction. Failure rolls back that
-transaction without an automatic retry; the legacy-journal fence prepared earlier
-can remain. No file drops a table/column, changes a type or updates existing
-application rows. New indexes are on new tables only.
+transaction without automatic retry; the earlier legacy-journal fence can remain.
+No file drops a table/column, changes a type or updates existing application rows.
 
 | Existing table | Strongest lock, held from | Work and effect until final commit |
 |---|---|---|
-| `tenants` | `SHARE ROW EXCLUSIVE`, 0206 | Foreign keys from the new tables; 0207 uses the same referenced table. Writes wait; ordinary reads and foreign-key checks continue. |
-| `tenant_domains` | `SHARE ROW EXCLUSIVE`, 0206 | Referenced by assignments; read for both domain backfills. Writes wait; ordinary reads continue. |
-| `passkey` | `ACCESS EXCLUSIVE`, 0208 | Nullable-column addition. Reads and writes wait, including passkey sign-in. |
+| `tenants` | `SHARE ROW EXCLUSIVE`, 0206 | Foreign keys from the new tables; 0207 uses the same table. Writes wait; ordinary reads and foreign-key checks continue. |
+| `tenant_domains` | `SHARE ROW EXCLUSIVE`, 0206 | Referenced by assignments; read for both backfills. Writes wait; ordinary reads continue. |
+| `passkey` | `ACCESS EXCLUSIVE`, 0208 | Nullable-column addition; reads and writes, including passkey sign-in, wait. |
 
-The new tables are locked too; journal inserts hold `ROW EXCLUSIVE` on
-`public.__drizzle_migrations`. Domain scans/sorts and per-workspace inserts depend
-on data volume. Locks last through 0209's commit. Conflicting requests queue;
-existing transactions can delay acquisition or deadlock. This is not a
-zero-interruption migration.
-
-### Migration-only holds
-
-From before the job until its successful commit, the operator tells owners,
-editors and API/key holders: **nobody saves published products or their prices,
-checkout consents, public courses/previews, archives/restores courses, changes
-public spaces, or links/unlinks workspaces and organizations**. Pause automation
-that performs those direct writes; do not press their Save, Publish, Archive,
-Restore or workspace-link actions in Studio. OLD has no switch for this group.
-Drain already admitted requests before the copy/job. OLD writes a price before
-its separate `tenants.content_version` update: the latter can time out behind the
-migration after the price committed, leaving a changed price behind a stale cache
-tag. Release this hold at commit, not at the last OLD pod. Sources: [prices](../core/server/usecases/product-prices.ts), [products](../core/server/usecases/products.ts), [consents/settings](../core/server/usecases/tenant-settings.ts), [courses](../core/server/usecases/course-management.ts), [spaces](../core/server/usecases/spaces.ts), [organization links](../adapters/db/organizations.ts).
+New tables are locked too; their indexes touch no existing table. Journal inserts
+hold `ROW EXCLUSIVE` on `public.__drizzle_migrations`. Domain scans/sorts and inserts
+depend on volume. Locks last through commit; conflicting requests queue and
+existing transactions can delay acquisition or deadlock.
 
 ## After commit, before NEW takes traffic
 
-The operator reruns the journal query and checks every row/hash against NEW,
-including the four new entries. The Kubernetes
-[schema gate](../../deploy/k8s/base/together/app/deployment.yaml) compares the
-newest journal timestamp; [readiness](../adapters/db/repositories.ts) also checks
-the row total. **Neither verifies migration hashes.** Passing them does not replace
-this comparison or the following access check.
-
-Run this read-only query **as the runtime role**, not as the migration owner.
-Every `allowed` must be true. Existing default privileges may already suffice;
-otherwise the database owner grants the missing access before NEW serves.
+The operator reruns the journal query and checks every row/hash against NEW.
+The [schema gate](../../deploy/k8s/base/together/app/deployment.yaml) compares the
+newest timestamp; [readiness](../adapters/db/repositories.ts) also checks the row
+total. **Neither verifies hashes.** Run this query as the runtime role, not the
+migration owner; every `allowed` must be true. Any query error fails acceptance.
+Default privileges may suffice; otherwise the database owner grants missing access.
 
 ```sql
 WITH required(relation, privileges) AS (VALUES
@@ -166,132 +221,99 @@ GROUP BY relation
 UNION ALL
 SELECT pg_get_serial_sequence('public.surface_assignment_events', 'sequence'),
        has_sequence_privilege(
-         pg_get_serial_sequence('public.surface_assignment_events', 'sequence'), 'USAGE');
+         pg_get_serial_sequence('public.surface_assignment_events', 'sequence'), 'USAGE, UPDATE');
 ```
 
-The required operations follow the [assignment writer](../adapters/db/surface-assignment-repository.ts)
-and [attempt writer](../adapters/db/checkout-inline-attempts.ts).
+Sequence `USAGE` **or** `UPDATE` suffices, as in the runner; table operations follow the [assignment](../adapters/db/surface-assignment-repository.ts) and [attempt](../adapters/db/checkout-inline-attempts.ts) writers.
 
-## Overlap holds
+## Rolling
 
-These start before the job and end only after OLD pods **and admitted requests**
-have drained and the checks below pass. Operators communicate them; they are not
-automatic feature gates.
+1. The operator communicates the holds below and drains affected writes, then
+   reruns both candidate queries. If eligible, complete preparation/copy and run
+   the migration job; otherwise use the stopped procedure.
+2. At commit, release migration-only holds. Complete acceptance before NEW traffic,
+   then roll to NEW; confirm OLD pods and their admitted requests have drained.
+3. Complete [NEW-only reconciliation](#after-new-alone-serves), then release overlap
+   controls. No iFirma-issuance or carrier-operation hold exists in this eligible case.
 
-- **Domains/assignments:** owners and automation do not manually verify, move or
-  remove custom domains, or set/clear roles. Adding an **unverified** domain is
-  harmless. OLD verification can miss `main`; deletion can cascade-delete the
-  current assignment without history/replacement. NEW then uses a platform link
-  where OLD uses its canonical custom domain; reload does not repair the data.
-- **Workspace Furgonetka configuration:** owners do not sign in/reconnect to the
-  carrier, write workspace connections or change maps; drain pending OAuth flows.
-  This does not hold organization-only credentials or shipping as a whole. NEW
-  uses Studio for owner callbacks and checkout for maps; OLD uses its canonical
-  origin. Also apply the recorded-callback exception below.
-- **Inline/attempt callers:** keep `STRIPE_ELEMENTS_ENABLED=false` and save no
-  inline key pairs. Independently of whether inline was ever enabled, NEW can
-  bind a **hosted** request carrying an attempt ID while the flag is off. Stop
-  such callers, close/expire their open provider sessions and reconcile completed
-  payments before fresh hosted purchases. OLD strips unknown single-product
-  fields and can create an uncoordinated session; its strict cart rejects them.
-- **Reports:** staff never use OLD totals/CSV for bookkeeping. No reporting freeze
-  applies to clients enforcing report version 2: they fail safely on OLD and can
-  retry against NEW. Direct callers send `reportVersion=2` and verify the response
-  header, rather than trusting that OLD honored the parameter.
+**Migration-only:** until commit, owners/editors/API callers do not directly save
+published products/prices, checkout consents, public courses/previews or spaces,
+archive/restore courses, or link/unlink organizations. Pause that automation;
+nobody presses those Save/Publish/Archive/Restore/link actions. OLD has no grouped
+switch. It writes a price before its separate blocked `tenants.content_version`
+update; a timeout can leave the price committed behind a stale cache tag.
+Sources: [prices](../core/server/usecases/product-prices.ts), [settings](../core/server/usecases/tenant-settings.ts), [courses](../core/server/usecases/course-management.ts), [spaces](../core/server/usecases/spaces.ts), [links](../adapters/db/organizations.ts).
 
-Sources: [domain lifecycle](../adapters/db/repositories.ts), [origins](../core/server/surface-origin.ts), [checkout](../core/server/usecases/checkout.ts), [attempt protection](../core/server/usecases/checkout-inline-attempt.ts), [report negotiation](../core/contract/consumer-sales.ts).
+**Overlap, until OLD drains:** owners and automation do not manually verify, move
+or remove custom domains or set/clear assignments; adding an unverified domain is
+harmless. They leave workspace carrier connections/sources/maps and iFirma
+availability/provider/source unchanged, and drain pending carrier OAuth flows.
+Organization-only carrier credentials and ordinary shipping are not held.
+Keep inline off; stop attempt-bearing callers, close/expire their provider sessions
+and reconcile payments before fresh hosted purchases, even if inline was never on:
+NEW can bind hosted attempts with the flag off, while OLD cannot protect them.
+Staff never use OLD totals/CSV for bookkeeping; version-2-enforcing clients need
+no reporting freeze, but still need the independent iFirma reconciliation above.
 
-### iFirma issuance on OLD
+Passkeys, ordinary hosted/free purchases without attempt IDs, payment webhooks,
+mail and other jobs need no hold. The previous release's ShipX/campaign holds do
+not apply. OLD jobs/webhooks build canonical-domain links rather than overrides;
+saved payloads keep their links. OLD's scheduled verification can miss `main`,
+so domain reconciliation remains mandatory. Sources: [domains](../adapters/db/repositories.ts), [checkout](../core/server/usecases/checkout.ts), [reports](../core/contract/consumer-sales.ts).
 
-OLD retries a failed `integration_unavailable` creation without a provider ID;
-NEW refuses it as uncertain. A manual or automatic OLD retry can therefore create
-a second document. Before the job and again after OLD drains, the operator runs:
+### What people can see during overlap
 
-```sql
-SELECT t.id AS tenant_id, 'configured' AS reason, NULL::text AS invoice_id
-FROM tenants AS t
-LEFT JOIN tenant_config_sources AS s
-  ON s.tenant_id = t.id AND s.config_group = 'invoicing'
-LEFT JOIN organizations AS o ON o.id = t.organization_id
-WHERE (CASE WHEN s.source = 'organization'
-            THEN o.invoicing_provider ELSE t.invoicing_provider END) = 'ifirma'
-UNION ALL
-SELECT tenant_id, 'check_failed_creation', id
-FROM invoices
-WHERE provider = 'ifirma' AND status = 'failed' AND provider_invoice_id IS NULL
-  AND error IN ('integration_unavailable', 'provider_create_uncertain')
-ORDER BY tenant_id, reason, invoice_id;
-```
+| Path | Consequence and reload limit |
+|---|---|
+| Course page | NEW accepts OLD structures without new totals; unavailable guest facts are omitted. No compatibility reload is needed. |
+| Hosted paid return | Negotiated `statusVersion` preserves OLD's client; a NEW page on OLD lacks mode/purchase-kind detail, not payment confirmation. |
+| Free return | OLD can show a status error for NEW `free_` IDs during overlap. NEW shows the specific legacy rejection as unconfirmed, not failed. Check again against NEW can confirm a stored ID; reloading cannot recover an OLD free return with no ID. Check mail/access, never buy again just to repair the page. |
+| Consumer sales | Version-enforcing clients refuse OLD's unversioned JSON/CSV; NEW refuses incompatible OLD clients. Reload updates a bundle, not the backend. OLD totals are not bookkeeping evidence. |
+| Passkeys/surfaces | Passkeys can wait for 0208's lock; retry afterwards. A key does not move between relying parties. OLD has no NEW surfaces API/CLI route; retry against NEW. |
 
-If there are no rows and iFirma configuration remains unchanged, the iFirma-specific
-hold can be skipped. Otherwise staff/API callers issue or retry iFirma invoices
-**only on NEW**; nobody presses Issue invoice/Retry on OLD. The operator keeps
-queued automatic jobs for NEW: suspend `together-dispatch-auto-invoices` while it
-could reach OLD and route/block both methods of `/api/internal/dispatch-auto-invoices`
-so OLD receives none; drain running dispatches. OLD has **no invoice-only ticker
-switch**: set `NODE_BACKGROUND_TICKERS_ENABLED=false` on OLD if its tickers run,
-while preserving other periodic work through its existing scheduled endpoints or
-NEW. If this isolation cannot be arranged, do not use mixed serving/rollback for
-these workspaces. Merely unchecking automatic invoicing is not a queue hold: a
-claimed job can finish without issuing. Payment webhooks keep running and enqueue
-work; do not suspend all CronJobs. Before any retry, check every returned failed
-creation in iFirma, including one whose identifier was never saved; NEW does not
-recover that identifier automatically. Sources: [issuance](../core/server/usecases/invoices.ts), [job dispatcher](../core/server/usecases/dispatch-auto-invoice-jobs.ts), [tickers](../apps/server/src/entry.node.ts), [scheduled endpoints](kubernetes.md#scheduled-endpoints).
+Sources: [course parser](../core/domain/course.ts), [status route](../apps/server/src/public-app.ts), [return page](../apps/web/src/features/checkout/CheckoutPage.tsx), [client](../core/client/http.ts), [passkeys](../adapters/auth/create-auth.ts).
 
-### Workspace carrier callback registrations
+## Application stopped
 
-Even an ordinary OLD carrier operation enters the connection writer and can strip
-NEW's stored callback registration. There is no per-workspace switch to stop that
-automatic write. Before overlap/rollback and after OLD drains, run this candidate
-query; it reads no token or encrypted value:
+1. The owner records the stop window and intended replica/scheduler state. Using
+   the documented `suspend-app-crons` component, suspend application CronJobs and
+   drain existing Jobs, direct scheduler calls and separately run workers.
+2. In the installation's desired configuration, set `together-app` Deployment
+   replicas to zero and ensure its reconciler keeps that state. Wait for all OLD
+   pods/requests/background work to finish; inspect shutdown logs and reconcile
+   any forced drain or unknown provider outcome before proceeding.
+3. With no application serving, complete journal/pending/timeout checks, take the
+   immediate copy and run the standalone migration Job. If it fails, keep the app
+   stopped and investigate; do not start NEW on a partial/unchecked schema.
+4. Complete journal/hash/runtime-role acceptance, select only the NEW image and
+   restore the recorded replica total. Wait for schema gate/readiness and exact
+   NEW health identity; no OLD pod may start alongside it.
+5. Complete NEW-only reconciliation, including failed iFirma creations before
+   automatic invoice work can retry them. Then restore the recorded scheduler/
+   worker state and verify successful calls and backlog recovery.
 
-```sql
-SELECT tenant_id, slot, "grant"->>'redirectUri' AS registered_callback
-FROM furgonetka_slots
-WHERE "grant"->>'redirectUri' IS NOT NULL
-ORDER BY tenant_id, slot;
-```
+No overlap holds apply. Use the replica field and documented
+[CronJob suspension and shutdown](kubernetes.md#shutdown); there is no separate
+release-stop command. The [migration Job](../../deploy/k8s/base/together/migrate/job.yaml) and
+schema gate query PostgreSQL directly and need no running app replicas. Packaged
+K3s tickers are off; suspended CronJobs have no replacement scheduler
+([scheduled endpoints](kubernetes.md#scheduled-endpoints)).
 
-Compare each callback with NEW's `main` origin plus
-`/api/integrations/furgonetka/oauth/callback` (before migration, use the canonical
-domain 0206 will assign); retain differing callbacks privately. If none differ,
-this **additional carrier-operation hold** is unnecessary; configuration stays held.
-For differing callbacks, while NEW alone serves, the owner temporarily assigns
-Studio to main and renews there, recording the intended restoration, or the
-operator keeps those carrier operations on NEW. `FURGONETKA_HTTP=disabled` on OLD
-removes its real carrier adapter if needed; it is not a per-workspace setting.
-If neither works, do not run OLD for that carrier work. Do not pause all shipping
-or mail dispatch. After OLD drains, a retained callback missing from the new result
-is lost metadata, not success: the owner checks the provider registration and
-renews through NEW on the intended Studio origin before configuration is reopened.
-Sources: [connection flow](../core/server/usecases/furgonetka-settings.ts), [stored callbacks](../adapters/db/furgonetka-settings.ts), [adapter wiring](../apps/server/src/composition.ts).
+**Visitors, members and Studio users get an error or maintenance answer.**
+Hosted Stripe payments can still complete while Together is unavailable.
 
-**No hold is needed for passkeys, ordinary hosted/free purchases without an attempt
-ID, payment webhooks, mail dispatch or other scheduled jobs.** The previous
-release's ShipX and campaign holds do not apply to this OLD/NEW pair. OLD jobs and
-webhooks still build canonical-domain links rather than surface overrides; saved
-payloads keep their links. OLD's scheduled domain check can verify a pending domain
-after 0209 without `main`, and NEW will not revisit an already verified row.
-Therefore the final domain reconciliation is mandatory even with no manual changes.
+| Arriving work | During the stop and recovery |
+|---|---|
+| Payment webhooks | No application receipt is stored. Return a failure, never a maintenance `2xx` that falsely acknowledges it. Stripe retries failed deliveries for about three days; after restart inspect failed deliveries and match orders/access, resending eligible original events when necessary. |
+| Carrier webhooks | Unreceived observations are not stored. This repository establishes no provider retry guarantee, so assume individual notifications/history can be lost. ShipX active-shipment polling later obtains current status, not every missed transition. Furgonetka resumes already-due refreshes; a missed notification may leave no due job, so staff use **Refresh tracking** on open shipments and check existing notification receipt. |
+| Scheduled work | Suspended CronJobs create no runs; missed invocations are not an application queue. Failed Jobs have no retry (`backoffLimit: 0`); the startup health wait has bounded retries, and short start deadlines can skip missed schedules. Resumed ticks process durable eligible mail, invoice/refund, tracking, import and domain work, not necessarily expired/time-sensitive work. Check scheduler results, queues, campaigns and invoice/delivery backlogs. |
 
-### What people can see
+Sources: [payment retries](payments.md#payments-that-could-not-be-recorded), [carrier notifications](shop.md#set-up-tracking-notifications), [ShipX polling](shop.md#tracking-webhooks-and-history), [Furgonetka refresh](../core/server/usecases/furgonetka-purchase.ts), [CronJobs](../../deploy/k8s/base/together/app/cron-jobs.yaml).
 
-| Person/path | During overlap | Does reloading repair it? |
-|---|---|---|
-| Visitor/member course page | NEW accepts OLD structures without new totals; unavailable guest facts are omitted rather than invented. Member progress uses available lessons. | No compatibility reload needed; a NEW response supplies guest facts. |
-| Hosted paid return | NEW adds mode/purchase kind only for a supported `statusVersion` (NEW sends `2`), preserving OLD's strict client. A NEW page on OLD lacks that extra detail. | Not needed for paid-status compatibility. |
-| Free-order return | OLD rejects NEW `free_` IDs: an OLD page can show a status error **during overlap too**. NEW recognizes the specific legacy rejection and shows an unconfirmed-order page, not proof of failure/fulfilment. OLD free returns without an ID cannot be confirmed by reloading NEW. | Check again against NEW can confirm a stored `free_` order, but cannot recover an absent ID. Check mail/existing access; never purchase again to repair the page. |
-| Studio consumer sales | NEW clients refuse JSON/CSV without version 2 or later; NEW refuses OLD clients when they cannot represent refunds/exclusions safely. Legacy-compatible plain sales remain readable. | Reload may update a bundle, not remove OLD replicas. Retry with a version-enforcing client; OLD totals are not bookkeeping evidence. |
-| Passkey sign-in | 0208 can block requests briefly. OLD inserts null `rp_id`; NEW accepts it and records the relying party on successful authentication. NEW registrations record it immediately. | Retry after the lock; reload cannot move a key between relying parties. Keep another sign-in method available. |
-| NEW surfaces API/CLI | OLD has no matching route; saved assignments remain. | Retry against NEW; reload does not select the backend. |
+## After NEW alone serves
 
-Sources: [course parser](../core/domain/course.ts), [status route](../apps/server/src/public-app.ts), [return page](../apps/web/src/features/checkout/CheckoutPage.tsx), [report client](../core/client/http.ts), [passkey scoping](../adapters/auth/create-auth.ts).
-
-## After the last OLD pod is gone
-
-Keep domain/assignment holds and drain OLD domain checks. The operator runs this
-read-only query on NEW's schema; it finds missing **main**, including workspaces
-with another role, which 0209's no-role-at-all check would skip:
+Drain any remaining OLD domain check, then run this read-only query on NEW's
+schema. It finds missing **main**, including workspaces with another role:
 
 ```sql
 SELECT d.tenant_id, d.id AS verified_domain_id, d.verified_at,
@@ -313,55 +335,55 @@ WHERE d.kind = 'custom' AND d.verified = true
 ORDER BY d.tenant_id, d.id;
 ```
 
-No latest event means never recorded as assigned; investigate OLD verification or
-a move. A latest non-null previous domain followed by null records a clear/removal:
-confirm intent with the owner, never bulk-assign it. A latest non-null new domain
-without a current assignment needs investigation, for example an OLD cascade
-delete. History shows a transition, not human intent. Multiple domains give
-multiple rows: choose one intended domain per workspace.
+No latest event means never recorded as assigned; investigate verification/moves.
+A latest non-null previous domain followed by null records a clear/removal, not
+permission to undo it: confirm intent. A latest non-null new domain without a
+current assignment needs investigation. Multiple domains give multiple rows;
+choose one intended domain per workspace, never bulk-backfill all results.
 
-For one confirmed omission, the workspace owner runs NEW's CLI from `app/`, with
-an owner session for the explicitly verified API origin:
+For one confirmed omission the owner uses NEW's CLI from `app/`, with an owner
+session for the explicitly verified API origin:
 
 ```bash
 pnpm --silent run cli --api-url <api-url> --tenant <workspace> --json tenant surfaces set main <domain>
 pnpm --silent run cli --api-url <api-url> --tenant <workspace> --json tenant surfaces show
 ```
 
-Resolve `<domain>` from its returned ID; it must be a verified custom domain of
-that workspace. Expected: success, main/inherited origins show it, and that
-workspace disappears from the query. The matching owner route is
-`POST /api/tenant/surfaces` with `{"role":"main","domain":"example.net"}`; it
-writes the current assignment and history together. Do not repair with raw SQL.
-The handling replica invalidates its cache immediately; others can retain prior
-links for up to 60 seconds from cache fill. Wait and check newly built links;
-saved return URLs and queued/sent messages do not change. Sources:
-[CLI](../apps/cli/src/surface-commands.ts), [writer](../core/server/usecases/surface-assignments.ts),
-[cache](../core/server/surface-origin.ts).
+Resolve the returned domain ID to a verified domain of that workspace. Expect
+main/inherited origins showing it and no query rows for the workspace. Matching
+route: `POST /api/tenant/surfaces`, `{"role":"main","domain":"example.net"}`, writes
+assignment/history together. The handling replica invalidates immediately; others
+retain origins up to 60 seconds from cache fill. Check new links then; stored
+URLs/messages do not change ([writer](../core/server/usecases/surface-assignments.ts), [cache](../core/server/surface-origin.ts)).
 
-The operator reruns the invoice/carrier checks, reconciles retained exceptions,
-verifies NEW-only callback/origin behavior, then releases overlap holds. Resume
-automatic invoice jobs only on NEW, after uncertain creations are checked. Inline
-stays off; version-enforcing reports need no separate release of a freeze.
+Rerun invoice/carrier checks, compare retained values, complete accounting/provider
+checks and inspect open shipments/scheduled recovery. Stopping preserves callback
+registrations without reconnecting. In Studio → Sales inspect **Payments that could
+not be recorded**, or **Payment events that need attention** for source refusals,
+and failed deliveries in Stripe. Unreceived requests have no local rejection row;
+an empty Studio list does not prove receipt. Match payment/order/access before another
+payment ([reconciliation](payments.md#payments-that-could-not-be-recorded)).
 
 ## Rolling the application back
 
-**Keep all new tables/columns and the journal.** OLD ignores assignments, attempts
-and `rp_id`, chooses its canonical domain instead of explicit/cleared roles, and
-does not filter stored passkeys by relying party. A key cannot become portable;
-use the same host or another sign-in method, not destructive re-registration.
+OLD serves **alone**, as before release; overlap holds do not carry over. Keep the
+new tables/columns and journal. While NEW alone still serves, the operator checks
+these differences, then stops/drains NEW before starting OLD:
 
-**Before OLD takes traffic, while NEW alone serves, the operator:**
-
-1. Records assignments, intentional clears and carrier callback/map origins;
-   owners prepare differing Studio/checkout origins and provider registration
-   for OLD's canonical origin through NEW, or choose repair forward. Apply the
-   overlap configuration and iFirma controls; drain affected requests/jobs.
-2. Stops **all attempt-bearing callers**, even if inline was never enabled;
-   closes/expires their open provider sessions and reconciles payments before
-   fresh hosted purchases. OLD lacks protection against two payable sessions for
-   the same attempt. An image rollback/flag change does not close sessions.
-3. Requires this read-only query to return **no rows across the installation**:
+1. Retain NEW-written assignments/intentional clears and returned callbacks. OLD
+   uses its canonical domain, not explicit/cleared roles. If the carrier query
+   returns protection rows, **repair forward**, not reconnect. Record tracking
+   configuration/open shipments; compare registration/receipt after NEW returns.
+2. Check all failed iFirma creations without IDs in iFirma and tell the accountant.
+   Unresolved potentially reachable creations mean repair forward: OLD lacks NEW's
+   uncertainty guard, and image rollback does not establish that no document exists.
+3. Stop attempt-bearing callers; close/expire/reconcile sessions before fresh hosted
+   purchases even if inline was never on. OLD ignores attempts and lacks protection
+   against two payable sessions for the same attempt; image/flag changes close none.
+4. Require **no rows** below: OLD rejects both keys, breaking the secret listing.
+   Flag-off does not purge them. Preserve pair material privately and delete only these through NEW's
+   `DELETE /api/tenant-secrets/:key`, then repeat. Unverified cleanup means repair
+   forward; never remove restricted/webhook keys merely to pass.
 
    ```sql
    SELECT tenant_id, key FROM tenant_secrets
@@ -369,61 +391,34 @@ use the same host or another sign-in method, not destructive re-registration.
    ORDER BY tenant_id, key;
    ```
 
-   OLD's [key enum](https://github.com/coderoadpl/togethercommunity-app/blob/56dc1bdeddd4346a960a0b8016d9810679ce3866/app/core/domain/tenant-secret.ts)
-   rejects both, breaking the workspace's parsed secret listing. Flag-off blocks
-   NEW's supported pair save but does not purge existing keys. Preserve restorable
-   pair material privately; the owner deletes only those publishable keys using
-   NEW's `DELETE /api/tenant-secrets/:key`, then repeats the query. If preservation
-   or cleanup cannot be verified, do not roll back. Never remove restricted or
-   webhook keys merely to pass this check ([pair gate](../core/server/usecases/configure-stripe-slot.ts),
-   [deletion](../core/server/usecases/tenant-secrets.ts)).
-4. Checks OLD's startup path: set `MIGRATION_*` options enable preflight that
-   rejects NEW's unknown rows. Do not run OLD's migrator with NEW expectations;
-   remove those options from an unavoidable OLD invocation, not journal rows.
-   Check rows/hashes separately from the timestamp/count-only schema gates.
+5. OLD inserts null `rp_id` and ignores the new filter; use the same relying-party
+   host or another sign-in method. It cannot confirm `free_` status or recover an
+   absent return ID, and its reports omit NEW's financial treatment. Check payments/
+   access and use reconciled NEW exports, not OLD totals for bookkeeping.
+6. OLD migration preflight rejects NEW's unknown rows if any `MIGRATION_*` option
+   is set. Do not invoke its migrator with NEW expectations or change journal rows;
+   check hashes separately from timestamp/count-only startup gates.
 
-**During OLD serving:** preserve configuration/iFirma controls, keep inline off,
-use ordinary hosted/free purchases only, and never use OLD reports for bookkeeping.
-OLD cannot confirm `free_` status, nor can a reload recover an absent free-return
-ID. Webhooks/jobs keep operating with OLD links; recorded payloads stay unchanged.
-Before asking anyone to pay again, staff check **Rejected payments** in Studio
-Sales and failed deliveries in Stripe against the existing order/access; a failed
-return page is not evidence that no payment occurred ([reconciliation](payments.md#webhook-delivery-during-a-switch)).
+After returning to NEW, rerun domain/invoice/carrier/payment checks, compare retained
+assignments and registrations, and verify links after 60 seconds. Restore key pairs
+only through the verified-pair flow where inline is separately permitted, not as
+this off-by-default recovery. Image rollback undoes no migrations, events, orders,
+sessions, invoices, refunds, messages or external effects. A database restore also
+loses later writes and requires provider reconciliation and
+[change-feed epoch rotation](deployment-environments.md#order-change-feed-after-a-move-or-restore).
 
-**After returning to NEW:** drain OLD requests/jobs, rerun missing-main and retained
-carrier/invoice checks, repair only confirmed omissions, restore intended origins
-and verify new links after 60 seconds. Resume queued invoice jobs after provider
-checks. Restore removed key pairs only through the verified-pair flow where inline
-use is separately permitted, not as this off-by-default recovery. Release scoped
-holds after these checks; keep inline off.
+## Features and limits
 
-Image rollback does not undo migrations, events, orders, sessions, invoices,
-refunds, messages or external effects. A database restore also loses later writes
-and needs separate provider reconciliation and
-[change-feed epoch rotation](deployment-environments.md#order-change-feed-after-a-move-or-restore)
-before serving the restored database.
+Inline stays off: `STRIPE_ELEMENTS_ENABLED=false`; production rejects `true`.
+Conditional server origins do not authorize activation; static/edge defaults allow
+no Stripe ([conditions](payments.md#inline-payment-form)). Furgonetka buyer maps
+stay off (`mapEnabled` omitted, default false). Assignments deploy no storefront;
+there is no `storefront_mode` activation ([surface decision](decisions/2026-12-22-surface-domains-and-storefront.md)).
 
-## Features that remain off
-
-- Inline Stripe: `STRIPE_ELEMENTS_ENABLED=false` everywhere; production validation
-  rejects `true`. Conditional server origins are not permission to enable it;
-  [static/edge defaults](payments.md#inline-payment-form) contain no Stripe allowance.
-- Furgonetka buyer map: composition omits `mapEnabled`, whose default is false;
-  neither a stored map client nor `FURGONETKA_HTTP=enabled` activates it.
-- Separate storefront: this range has no `storefront_mode` column/activation
-  switch. Assignments do not deploy it; see the
-  [surface decision](decisions/2026-12-22-surface-domains-and-storefront.md).
-  Assignment itself has no global off switch, hence the communicated hold.
-
-## Evidence and limits
-
-Isolated UTC PostgreSQL checks cover OLD-to-NEW migration, the SQL's synthetic
-reserved-domain/history cases, runtime-role grants/denials, invoice/carrier
-candidates, and owner CLI repair/readback. Source review and targeted tests are
-not a production-volume lock rehearsal or proof of every mixed-version path.
-No production state, real browser/hardware WebAuthn, external provider/mail effect,
-full application gate or backup restore was verified. Recheck this record if the
-composed code changes. No approval or restorable copy is asserted.
+Isolated UTC PostgreSQL checks cover migrations, SQL cases, grants/denials and CLI
+repair. No production/cluster stop, provider retry/receipt, hardware WebAuthn,
+production-volume timing, full app gate or backup restore was verified. Documented
+behavior does not promise recovery of every delivery/expired job; recheck changed code.
 
 ### Reviewed SQL files
 

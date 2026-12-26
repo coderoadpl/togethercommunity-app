@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { orderAttributionSchema } from './attribution.js';
 import { CHECKOUT_RETURN_URL_MAX_LENGTH } from './checkout-return.js';
+import { isEarlierMoment } from './grant.js';
 
 import { invoiceSchema } from './invoice.js';
 import { orderLinePersonalizationSchema } from './personalization.js';
@@ -265,6 +266,14 @@ export const ORDER_PAID_PERIOD_END_KEY = 'periodEnd';
 
 export const orderPaidPeriodEnd = (order: Pick<Order, 'providerObjectIds'>): string | undefined =>
   z.string().datetime().safeParse(order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY]).data;
+
+const paidForEndedPeriod = (order: Order): boolean => {
+  const periodEnd = orderPaidPeriodEnd(order);
+  return periodEnd !== undefined && !isEarlierMoment(orderSoldAt(order), periodEnd);
+};
+
+export const latestOrderForRefund = (newestFirst: readonly Order[]): Order | null =>
+  newestFirst.find((order) => !paidForEndedPeriod(order)) ?? newestFirst[0] ?? null;
 
 const ORDER_PROVIDER_IDENTIFIER_KEYS = ['checkoutSession', 'paymentIntent', 'charge', 'invoice', 'subscription'] as const;
 

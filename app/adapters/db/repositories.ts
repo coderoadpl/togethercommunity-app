@@ -3992,6 +3992,12 @@ export const createPaymentRefundRepository = (db: Db): PaymentRefundRepository =
     const row = rows[0];
     return row ? parseOrder(row) : null;
   },
+  listSubscriptionOrdersNewestFirst: async (tenantId, providerSubscriptionId) => {
+    const rows = await db.select().from(orders)
+      .where(and(eq(orders.tenantId, tenantId), sql`${orders.providerObjectIds} ->> 'subscription' = ${providerSubscriptionId}`))
+      .orderBy(desc(orders.createdAt), desc(orders.id));
+    return rows.map(parseOrder);
+  },
   hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) => {
     const [row] = await db.select({ id: orders.id }).from(orders).where(and(
       eq(orders.tenantId, tenantId),

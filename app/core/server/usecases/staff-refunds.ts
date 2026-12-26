@@ -4,6 +4,7 @@ import {
   createStaffRefundInputSchema,
   err,
   forbidden,
+  latestOrderForRefund,
   newOrderStaffRefund,
   notFinalProviderRefundCents,
   notFound,
@@ -76,7 +77,7 @@ export interface StaffRefundDeps {
   staffRefunds: OrderStaffRefundRepository;
   payment: Pick<PaymentProvider, 'listRefunds'>;
   invoices?: Pick<InvoiceRepository, 'findCurrentByOrder'>;
-  subscriptionOrders?: Pick<PaymentRefundRepository, 'findLatestSubscriptionOrder'>;
+  subscriptionOrders?: Pick<PaymentRefundRepository, 'listSubscriptionOrdersNewestFirst'>;
   subscriptions?: Pick<MemberSubscriptionRepository, 'findByProviderSubscriptionId'>;
   ids: IdGenerator;
   clock: Clock;
@@ -111,7 +112,7 @@ const fullRefundCancelsSubscription = async (
   if (order.kind !== 'recurring' || providerSubscriptionId === undefined || order.providerObjectIds['invoice'] === undefined) return false;
   if (deps.subscriptionOrders === undefined || deps.subscriptions === undefined) return false;
   const [latest, subscription] = await Promise.all([
-    deps.subscriptionOrders.findLatestSubscriptionOrder(tenantId, providerSubscriptionId),
+    deps.subscriptionOrders.listSubscriptionOrdersNewestFirst(tenantId, providerSubscriptionId).then(latestOrderForRefund),
     deps.subscriptions.findByProviderSubscriptionId(tenantId, providerSubscriptionId),
   ]);
   return latest?.id === order.id && runningSubscription(subscription, order);

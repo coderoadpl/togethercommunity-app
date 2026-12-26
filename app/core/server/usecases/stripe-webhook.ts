@@ -11,9 +11,8 @@ import {
   hasConfirmedFullRefund,
   internal,
   integrationNotConfigured,
-  isEarlierMoment,
   isSameMoment,
-  laterMoment,
+  latestOrderForRefund,
   nextPeriodEnd,
   normalizeEmail,
   ok,
@@ -22,7 +21,6 @@ import {
   orderLineQuantity,
   orderPaidPeriodEnd,
   orderProviderIdentifiers,
-  orderSoldAt,
   orderShippingFrom,
   productLines,
   prerenderedTransactionalPayload,
@@ -38,7 +36,6 @@ import {
   type CouponCheckoutSession,
   type Order,
   type OrderRefundJob,
-  type ProductGrant,
   type OrderShipping,
   type CheckoutSnapshot,
   type ProductPrice,
@@ -856,21 +853,6 @@ const settleFailedInvoiceOrder = (
   ...(periodEnd === undefined ? {} : { [ORDER_PAID_PERIOD_END_KEY]: periodEnd }),
 }, deps.clock.nowIso(), settlement) ?? order;
 
-interface PaidPeriod { end: string; paidAt: string }
-
-const paidPeriodsOf = (
-  paidOrders: readonly Order[],
-  subscription: Pick<MemberSubscription, 'providerSubscriptionId' | 'mode'>,
-): PaidPeriod[] => paidOrders
-  .filter((order) => order.mode === subscription.mode && order.providerObjectIds['subscription'] === subscription.providerSubscriptionId)
-  .flatMap((order) => {
-    const end = orderPaidPeriodEnd(order);
-    return end === undefined ? [] : [{ end, paidAt: orderSoldAt(order) }];
-  });
-
-const lastPaidPeriod = (periods: readonly PaidPeriod[]): PaidPeriod | undefined =>
-  periods.reduce<PaidPeriod | undefined>((last, period) => (last === undefined || isEarlierMoment(last.paidAt, period.paidAt) ? period : last), undefined);
-
 const INVOICE_PAID_ORDER_STATUSES: readonly Order['status'][] = ['paid', 'partially_refunded', 'refunded'];
 
 const applyInvoiceEvent = async (
@@ -942,10 +924,10 @@ const applyInvoiceEvent = async (
       }
       return ok({ processed: true });
     }
-    const storedPeriodIsPaid = paidPeriodsOf(
-      await deps.paymentRefunds.listAccessRetainingOrdersForMemberProduct(tenant.id, subscription.memberId, subscription.productId),
-      subscription,
-    ).some((period) => isSameMoment(period.end, subscription.currentPeriodEnd));
+    const paidOrders = await deps.paymentRefunds.listAccessRetainingOrdersForMemberProduct(tenant.id, subscription.memberId, subscription.productId);
+    const storedPeriodIsPaid = paidOrders.some((order) => order.mode === subscription.mode
+      && order.providerObjectIds['subscription'] === providerSubscriptionId
+      && isSameMoment(orderPaidPeriodEnd(order) ?? null, subscription.currentPeriodEnd));
     const renewed = await renewSubscriptionPeriod(
       tenant.id,
       {
@@ -1015,14 +997,13 @@ const applyInvoiceEvent = async (
   return ok({ processed: true });
 };
 
-const subscriptionsRetainingAccess = async (
+const subscriptionRetainsAccess = async (
   tenant: Tenant,
   order: Order,
   productId: string,
   remainingOrders: readonly Order[],
   deps: StripeWebhookDeps,
-): Promise<MemberSubscription[]> => {
-  const retaining: MemberSubscription[] = [];
+): Promise<boolean> => {
   const providerSubscriptionIds = new Set(
     remainingOrders
       .filter((candidate) => candidate.mode === order.mode)
@@ -1031,7 +1012,7 @@ const subscriptionsRetainingAccess = async (
   );
   for (const providerSubscriptionId of providerSubscriptionIds) {
     const [latest, subscription] = await Promise.all([
-      deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
+      deps.paymentRefunds.listSubscriptionOrdersNewestFirst(tenant.id, providerSubscriptionId).then(latestOrderForRefund),
       deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
     ]);
     if (
@@ -1039,63 +1020,12 @@ const subscriptionsRetainingAccess = async (
       ACCESS_RETAINING_ORDER_STATUSES.includes(latest.status) &&
       subscription?.productId === productId &&
       subscription.currentPeriodEnd >= deps.clock.nowIso()
-    ) retaining.push(subscription);
+    ) return true;
   }
-  return retaining;
+  return false;
 };
 
-interface ReleasedPeriod { end: string; subscription: MemberSubscription }
-
-const releasePeriodKeptOverLaterPayment = async (
-  tenant: Tenant,
-  refundedOrder: Order,
-  deps: StripeWebhookDeps,
-): Promise<ReleasedPeriod | null> => {
-  const refundedEnd = orderPaidPeriodEnd(refundedOrder);
-  const providerSubscriptionId = refundedOrder.providerObjectIds['subscription'];
-  if (refundedEnd === undefined || providerSubscriptionId === undefined) return null;
-  const subscription = await deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId);
-  if (subscription === null) return null;
-  const remainingOrders = await deps.paymentRefunds.listAccessRetainingOrdersForMemberProduct(tenant.id, refundedOrder.memberId, refundedOrder.productId);
-  const lastPaid = lastPaidPeriod(paidPeriodsOf(remainingOrders, subscription));
-  const wasKeptOverLastPaid = lastPaid !== undefined && isEarlierMoment(lastPaid.end, refundedEnd) && isEarlierMoment(orderSoldAt(refundedOrder), lastPaid.paidAt);
-  if (!wasKeptOverLastPaid) return null;
-  if (!isSameMoment(subscription.currentPeriodEnd, refundedEnd)) return { end: refundedEnd, subscription };
-  return {
-    end: refundedEnd,
-    subscription: await updateSubscriptionFromProvider(
-      tenant.id,
-      { subscription, cancelAtPeriodEnd: subscription.cancelAtPeriodEnd, currentPeriodEnd: lastPaid.end },
-      deps,
-    ),
-  };
-};
-
-const accessEndFundedBy = (subscription: MemberSubscription, remainingOrders: readonly Order[]): string => {
-  const paidPeriods = paidPeriodsOf(remainingOrders, subscription);
-  return paidPeriods.length === 0
-    ? graceExpiresAt(subscription.currentPeriodEnd)
-    : paidPeriods.map(({ end }) => graceExpiresAt(end)).reduce(laterMoment, subscription.currentPeriodEnd);
-};
-
-const shortenAutomaticAccess = async (
-  tenant: Tenant,
-  grant: ProductGrant,
-  refundedEnd: string,
-  fundedEnds: readonly string[],
-  deps: StripeWebhookDeps,
-): Promise<void> => {
-  const { expiresAt } = grant;
-  const isAutomaticExpiry = isSameMoment(expiresAt, refundedEnd) || isSameMoment(expiresAt, graceExpiresAt(refundedEnd));
-  if (expiresAt === null || !isAutomaticExpiry || fundedEnds.length === 0) return;
-  const lastFundedEnd = fundedEnds.reduce(laterMoment);
-  if (!isEarlierMoment(lastFundedEnd, expiresAt)) return;
-  await deps.grants.setGrantWindow(tenant.id, grant.id, {
-    startsAt: grant.startsAt, expiresAt: lastFundedEnd, occurredAt: deps.clock.nowIso(), expected: grant,
-  });
-};
-
-const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWebhookDeps, releasedPeriodEnd: string | null): Promise<void> => {
+const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWebhookDeps): Promise<void> => {
   const refundedProductIds = order.lines === undefined ? [order.productId] : productLines(order.lines).filter((line) => line.productType !== 'physical').map((line) => line.productId);
   for (const productId of refundedProductIds) {
     const remainingOrders = await deps.paymentRefunds.listAccessRetainingOrdersForMemberProduct(
@@ -1104,15 +1034,11 @@ const revokeRefundedAccess = async (tenant: Tenant, order: Order, deps: StripeWe
       productId,
     );
     const paidOnce = remainingOrders.filter((candidate) => candidate.mode === order.mode && candidate.kind === 'one_time').length;
-    const retaining = await subscriptionsRetainingAccess(tenant, order, productId, remainingOrders, deps);
-    const funded = paidOnce + (retaining.length > 0 ? 1 : 0);
+    const funded = paidOnce + (await subscriptionRetainsAccess(tenant, order, productId, remainingOrders, deps) ? 1 : 0);
     const at = deps.clock.nowIso();
     const grant = await deps.grants.findGrant(tenant.id, order.memberId, productId, order.mode);
     const ownAccess = grant !== null && (grant.expiresAt === null || grant.expiresAt > at) ? 1 : 0;
     if (funded === 0 && grant !== null) await deps.grants.revokeGrant(tenant.id, grant.id, at);
-    if (paidOnce === 0 && grant !== null && releasedPeriodEnd !== null) {
-      await shortenAutomaticAccess(tenant, grant, releasedPeriodEnd, retaining.map((subscription) => accessEndFundedBy(subscription, remainingOrders)), deps);
-    }
     await deps.paymentRefunds.revokeTransferredAccess(tenant.id, {
       originMemberId: order.memberId,
       productId,
@@ -1226,7 +1152,7 @@ const applyPaymentAdjustment = async (
   }
   if (order.kind === 'recurring' && providerSubscriptionId && invoiceId) {
     const latest = settledCancellation === undefined
-      ? await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId)
+      ? latestOrderForRefund(await deps.paymentRefunds.listSubscriptionOrdersNewestFirst(tenant.id, providerSubscriptionId))
       : null;
     if (latest !== null && latest.mode !== order.mode) return ignorePaymentMode(tenant, event, deps, 'latest order mode mismatch');
     if (settledCancellation !== undefined || latest?.id === order.id) {
@@ -1255,9 +1181,8 @@ const applyPaymentAdjustment = async (
     ? await deps.paymentRefunds.markOrderRefunded(tenant.id, order.id) : null;
   if (order.status !== 'refunded' && refundedOrder === null) return ok({ processed: false });
   let refundQueued = false;
-  const releasedPeriod = await releasePeriodKeptOverLaterPayment(tenant, order, deps);
   if (order.cancelReason == null) {
-    await revokeRefundedAccess(tenant, order, deps, releasedPeriod?.end ?? null);
+    await revokeRefundedAccess(tenant, order, deps);
     refundQueued = await noteStaffRefundsDue(tenant, order, event, deps);
   } else if (event.type === 'charge.refunded') {
     const noted = await deps.orderRefundJobs.noteChargeRefunded(tenant.id, order.id, deps.clock.nowIso());
@@ -1272,7 +1197,7 @@ const applyPaymentAdjustment = async (
   if (subscriptionToCancel !== null) {
     await updateSubscriptionFromProvider(
       tenant.id,
-      { subscription: releasedPeriod?.subscription ?? subscriptionToCancel, cancelAtPeriodEnd: false, canceled: true },
+      { subscription: subscriptionToCancel, cancelAtPeriodEnd: false, canceled: true },
       deps,
     );
   }

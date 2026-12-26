@@ -583,10 +583,7 @@ it.each(['older', 'newer'] as const)('keeps the later paid period when the %s of
   expect((await f.state(f.newerInvoice)).orders).toMatchObject([{ status: 'paid', providerObjectIds: { periodEnd: LATER_PERIOD_END } }]);
 });
 
-it.each([
-  { settlesFirst: 'renewal', status: 'active', currentPeriodEnd: NEXT_PERIOD_END },
-  { settlesFirst: 'refund', status: 'canceled', currentPeriodEnd: LATER_PERIOD_END },
-] as const)('never leaves a refunded period as the access end when the $settlesFirst settles first and the other waits for it', async ({ settlesFirst, status, currentPeriodEnd }) => {
+it.each(['renewal', 'refund'] as const)('never leaves a refunded period as the access end when the %s settles first and the other waits for it', async (settlesFirst) => {
   const name = `refund-race-${settlesFirst}`;
   const refundedAt = '2027-01-21T10:00:00.000Z';
   const f = await renewalsFixture(name);
@@ -604,7 +601,7 @@ it.each([
     : queueBehindHeldTransaction((held) => f.deliver(refund, held), () => f.deliver(f.olderPaid), settlementAfterCancellation)))
     .toEqual([ok({ processed: true }), ok({ processed: true })]);
 
-  expect((await f.state('')).subscription).toMatchObject({ status, currentPeriodEnd });
+  expect((await f.state('')).subscription).toMatchObject({ status: 'canceled', currentPeriodEnd: LATER_PERIOD_END });
   expect(await f.accessEnd()).toEqual([refundedAt]);
   expect((await f.state(f.newerInvoice)).orders).toMatchObject([{ status: 'refunded' }]);
 });

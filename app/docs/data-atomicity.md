@@ -1500,9 +1500,12 @@ that a third call makes lifetime before that write therefore stays lifetime.
 
 A grant that the call finds on its first read, before any insert, is treated
 differently: the call writes its own end date, even over lifetime access or a
-later end. A paid renewal therefore still puts an end date on a lifetime grant
-committed before the renewal read it, and on a stored grant that was changed to
-lifetime while the renewal waited for its row.
+later end. A paid renewal that sets the subscription period therefore still puts
+an end date on a lifetime grant committed before the renewal read it, and on a
+stored grant that was changed to lifetime while the renewal waited for its row.
+A renewal of an already ended period that keeps the later stored period is the
+exception: it leaves a lifetime grant and any later end as they are
+([payments](payments.md)).
 
 Known grant windows that remain:
 

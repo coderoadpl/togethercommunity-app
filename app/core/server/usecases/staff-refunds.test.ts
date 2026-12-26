@@ -37,7 +37,7 @@ const staffRefunds: Pick<OrderStaffRefundRepository, 'platformCommittedCents' | 
   listByOrder: async () => [],
 };
 
-const preview = async (order: OrderListItem, input: { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
+const preview = async (order: OrderListItem, input: { subscriptionOrders?: readonly Order[]; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
   const result = await previewStaffRefund(owner, order.id, {
     orderDetails: { findById: async (tenantId, orderId) => (tenantId === order.tenantId && orderId === order.id ? order : null) },
     staffRefunds: {
@@ -50,7 +50,7 @@ const preview = async (order: OrderListItem, input: { latest?: Order | null; cur
       shipAnyway: async () => { throw new Error('Not used'); },
     },
     payment: { listRefunds: async () => ok(input.listed ?? []) },
-    subscriptionOrders: { findLatestSubscriptionOrder: async () => (input.latest === undefined ? order : input.latest) },
+    subscriptionOrders: { listSubscriptionOrdersNewestFirst: async () => [...(input.subscriptionOrders ?? [order])] },
     subscriptions: { findByProviderSubscriptionId: async () => (input.current === undefined ? subscription() : input.current) },
   });
   if (!result.ok) throw new Error(result.error.message);
@@ -68,9 +68,19 @@ describe('staff refund preview', () => {
     expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true });
   });
 
+  const olderPaidLate = recurringOrder({
+    id: 'order-3', createdAt: '2026-11-27T10:00:00.000Z', paidAt: '2026-11-27T10:00:00.000Z',
+    providerObjectIds: { paymentIntent: 'pi_3', invoice: 'in_3', subscription: 'sub_1', periodEnd: '2026-11-22T10:00:00.000Z' },
+  });
+
+  it('says the same when an older invoice of the subscription was paid late in the meantime', async () => {
+    expect(await preview(recurringOrder(), { subscriptionOrders: [olderPaidLate, recurringOrder()] })).toMatchObject({ cancelsSubscription: true });
+  });
+
   it.each([
     ['a one-time order', recurringOrder({ kind: 'one_time' }), {}],
-    ['an earlier invoice of the subscription', recurringOrder(), { latest: recurringOrder({ id: 'order-3' }) }],
+    ['an earlier invoice of the subscription', recurringOrder(), { subscriptionOrders: [recurringOrder({ id: 'order-3' }), recurringOrder()] }],
+    ['an older invoice paid after its period ended', olderPaidLate, { subscriptionOrders: [olderPaidLate, recurringOrder()] }],
     ['a subscription already canceled', recurringOrder(), { current: subscription({ status: 'canceled' }) }],
     ['a subscription the platform does not know', recurringOrder(), { current: null }],
     ['a subscription of the other payment mode', recurringOrder(), { current: subscription({ mode: 'test' }) }],

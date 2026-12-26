@@ -1556,6 +1556,67 @@ describe('cross-border VAT edits from an outdated copy', () => {
   });
 });
 
+describe('seller edits from an outdated copy', () => {
+  const loadedSeller = {
+    invoiceVatMode: 'rate', invoiceVatRatePercent: 23, invoiceExemptionBasisKind: null, invoiceExemptionBasis: null,
+    invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Example Street 1',
+  } as const;
+  const exempt = {
+    invoiceVatMode: 'exempt', invoiceVatRatePercent: null, invoiceExemptionBasisKind: 'other_statute', invoiceExemptionBasis: 'Example Act, section 1',
+  } as const;
+  const newerSeller = { ...exempt, invoiceSellerName: 'Renamed Seller' };
+  const store = (values: Partial<typeof tenants.$inferInsert>) => database.db.update(tenants).set(values).where(eq(tenants.id, TENANT));
+  const save = (patch: UpdateTenantSettingsInput) => updateTenantSettings(ownerSession, patch, depsFor(createTenantRepository(database.db)));
+
+  beforeEach(() => store({ ...loadedSeller, crossBorderVat: null }));
+
+  it('keeps the newer VAT treatment, exemption basis and name when only the address is saved', async () => {
+    const outdatedCopy = await storedSettings();
+    expect(await save(newerSeller)).toMatchObject({ ok: true });
+    expect(outdatedCopy).toMatchObject(loadedSeller);
+
+    expect(await save({ invoiceSellerAddress: 'Example Street 2' })).toMatchObject({ ok: true });
+    expect(await storedSettings()).toMatchObject({ ...newerSeller, invoiceSellerAddress: 'Example Street 2' });
+  });
+
+  it('keeps a newer VAT rate when only the address is saved', async () => {
+    expect(await save({ ...loadedSeller, invoiceVatRatePercent: 8 })).toMatchObject({ ok: true });
+
+    expect(await save({ invoiceSellerAddress: 'Example Street 2' })).toMatchObject({ ok: true });
+    expect(await storedSettings()).toMatchObject({ ...loadedSeller, invoiceVatRatePercent: 8, invoiceSellerAddress: 'Example Street 2' });
+  });
+
+  it('keeps both edits when the VAT group and the address are saved at the same time', async () => {
+    const { second, results } = await interleave(
+      (repository) => updateTenantSettings(ownerSession, exempt, depsFor(repository)),
+      (repository) => updateTenantSettings(ownerSession, { invoiceSellerAddress: 'Example Street 2' }, depsFor(repository)),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+    expect(await storedSettings()).toMatchObject({ ...loadedSeller, ...exempt, invoiceSellerAddress: 'Example Street 2' });
+  });
+
+  it('replaces every field when the complete set is sent', async () => {
+    await store(newerSeller);
+
+    expect(await save(loadedSeller)).toMatchObject({ ok: true });
+    expect(await storedSettings()).toMatchObject(loadedSeller);
+  });
+
+  it.each([
+    ['a basis kind that the stored basis does not support', newerSeller, { invoiceExemptionBasisKind: 'art_43_1' }, 'invoice_exemption_basis_missing'],
+    ['an exemption without a stored basis', loadedSeller, { invoiceVatMode: 'exempt' }, 'invoice_exemption_basis_missing'],
+    ['an exemption while cross-border VAT is stored as enabled', { crossBorderVat: { ...CROSS_BORDER_VAT_DISABLED, enabled: true } }, exempt, 'validation'],
+  ] as const)('refuses %s and changes nothing', async (_label, stored, edit, code) => {
+    await store(stored);
+    const before = await storedSettings();
+
+    expect(await save({ ...edit, invoiceSellerAddress: 'Example Street 2' })).toMatchObject({ ok: false, error: { code } });
+    expect(await storedSettings()).toEqual(before);
+  });
+});
+
 describe('concurrent settings writes', () => {
   it('keeps the owner change of a field outside the key grant when a keyed write straddles it', async () => {
     const { second, results } = await interleave(

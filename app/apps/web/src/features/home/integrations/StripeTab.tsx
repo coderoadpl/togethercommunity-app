@@ -20,6 +20,8 @@ import { CopyField } from '../../../components/ui/CopyField.js';
 import { localizePanelError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatDateTime } from '../../../lib/format.js';
 import { usePanelContext } from '../panel-context.js';
+import { useInvoiceSettingsSave } from '../settings/use-invoice-settings-save.js';
+import { sameTrimmedText, useSettingDraft } from '../settings/use-setting-draft.js';
 import { CheckoutAppearanceSettings } from './CheckoutAppearanceSettings.js';
 import { ProviderTest } from './ProviderTest.js';
 import { previewFor } from './secret-preview.js';
@@ -183,22 +185,15 @@ const StripeConfiguration = ({
 
 const BillingPortalField = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
-  const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [url, setUrl] = useState<string | null>(null);
-
-  const value = url ?? settings.data?.settings.billingPortalUrl ?? '';
-
-  const updateSettings = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
-  });
+  const url = useSettingDraft(settings.data?.settings.billingPortalUrl ?? '', sameTrimmedText);
+  const { save: updateSettings, saving } = useInvoiceSettingsSave();
+  const cannotSave = !canEdit || saving || !settings.isSuccess || !url.edited;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    updateSettings.mutate({ billingPortalUrl: value.trim() === '' ? null : value.trim() });
+    if (cannotSave) return;
+    updateSettings.mutate({ billingPortalUrl: url.value.trim() || null }, { onSuccess: url.discard });
   };
 
   return (
@@ -211,7 +206,7 @@ const BillingPortalField = ({ canEdit }: { canEdit: boolean }) => {
           type="submit"
           variant="contained"
           data-testid="billing-portal-save"
-          disabled={updateSettings.isPending || !settings.isSuccess}
+          disabled={cannotSave}
         >
           {updateSettings.isPending ? t.billing.saving : t.billing.save}
         </Button>
@@ -228,9 +223,9 @@ const BillingPortalField = ({ canEdit }: { canEdit: boolean }) => {
           <OutlinedInput
             id="billing-portal-url"
             type="url"
-            value={value}
-            disabled={!canEdit || !settings.isSuccess}
-            onChange={(event) => setUrl(event.target.value)}
+            value={url.value}
+            disabled={!canEdit || !settings.isSuccess || saving}
+            onChange={(event) => url.edit(event.target.value)}
             placeholder={t.billing.placeholder}
             inputProps={{ 'data-testid': 'billing-portal-url' }}
           />

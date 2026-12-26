@@ -1,6 +1,6 @@
 import { onlineManager } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState, type ReactNode } from 'react';
@@ -127,12 +127,16 @@ const ReopenablePanel = () => {
   );
 };
 
-const renderPanel = async (otherPanel: ReactNode = null) => {
+const mountPanel = (otherPanel: ReactNode = null) => {
   const router = createRouter({
     routeTree: createRootRoute({ component: () => <><ReopenablePanel />{otherPanel}</> }),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   });
-  const rendered = renderWithProviders(<ToastProvider><RouterProvider router={router} /></ToastProvider>);
+  return renderWithProviders(<ToastProvider><RouterProvider router={router} /></ToastProvider>);
+};
+
+const renderPanel = async (otherPanel: ReactNode = null) => {
+  const rendered = mountPanel(otherPanel);
   expect(await screen.findByText(copy.notExceeded)).toBeVisible();
   return rendered;
 };
@@ -153,6 +157,187 @@ const expectEditingLocked = () => {
 };
 
 afterEach(() => onlineManager.setOnline(true));
+
+describe('seller edits from an outdated copy', () => {
+  const standardRate = { invoiceVatMode: 'rate', invoiceVatRatePercent: 23, invoiceExemptionBasisKind: null, invoiceExemptionBasis: null };
+  const reducedRate = { ...standardRate, invoiceVatRatePercent: 8 };
+  const exempt = {
+    invoiceVatMode: 'exempt', invoiceVatRatePercent: null, invoiceExemptionBasisKind: 'other_statute', invoiceExemptionBasis: 'Example Act, section 1',
+  };
+  const loadedSeller = { ...standardRate, invoiceSellerName: 'Example Seller', invoiceSellerAddress: 'Example Street 1' };
+  const newerSeller = { ...exempt, invoiceSellerName: 'Renamed Seller' };
+
+  const nameField = () => screen.getByLabelText(en.billing.sellerName);
+  const addressField = () => screen.getByLabelText(en.billing.sellerAddress);
+  const basisField = () => screen.getByLabelText(en.billing.exemptionBasis);
+  const treatmentSelect = () => screen.getByRole('combobox', { name: new RegExp(en.billing.vatTreatment) });
+
+  const installSeller = (seller: Record<string, unknown> = loadedSeller) => {
+    const { backend } = installBackend();
+    backend.settings = { ...backend.settings, invoicingProvider: 'ifirma', crossBorderVat: null, ...seller };
+    return backend;
+  };
+  const renderSeller = async () => {
+    const rendered = mountPanel();
+    await waitFor(() => expect(addressField()).toBeEnabled());
+    const readNewerSettings = () => act(() => rendered.queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+    return { readNewerSettings };
+  };
+  const retype = async (field: HTMLElement, value: string) => {
+    await userEvent.clear(field);
+    await userEvent.type(field, value);
+  };
+  const chooseTreatment = async (name: string) => {
+    await userEvent.click(treatmentSelect());
+    await userEvent.click(within(await screen.findByRole('listbox')).getByRole('option', { name }));
+  };
+  const saveSeller = async (backend: Backend) => {
+    const commits = backend.commits;
+    await userEvent.click(sellerSaveButton());
+    await waitFor(() => expect(backend.commits).toBe(commits + 1));
+    await waitFor(() => expect(addressField()).toBeEnabled());
+  };
+
+  it('sends only the edited address, so the newer VAT treatment, exemption basis and name are kept', async () => {
+    const backend = installSeller();
+    await renderSeller();
+    backend.settings = { ...backend.settings, ...newerSeller };
+
+    await retype(addressField(), 'Example Street 2');
+    await saveSeller(backend);
+
+    expect(backend.settings).toMatchObject({ ...newerSeller, invoiceSellerAddress: 'Example Street 2' });
+    expect(backend.saves).toEqual([{ invoiceSellerAddress: 'Example Street 2' }]);
+    expect(nameField()).toHaveValue('Renamed Seller');
+    expect(basisField()).toHaveValue('Example Act, section 1');
+  });
+
+  it('keeps a newer VAT rate when only the name is edited', async () => {
+    const backend = installSeller();
+    await renderSeller();
+    backend.settings = { ...backend.settings, ...reducedRate };
+
+    await retype(nameField(), 'Renamed Seller');
+    await saveSeller(backend);
+
+    expect(backend.saves).toEqual([{ invoiceSellerName: 'Renamed Seller' }]);
+    expect(backend.settings).toMatchObject(reducedRate);
+    expect(treatmentSelect()).toHaveTextContent('8%');
+  });
+
+  it('sends the whole VAT group when the rate is edited', async () => {
+    const backend = installSeller();
+    await renderSeller();
+
+    await chooseTreatment(`${en.billing.vatTreatmentRate} 8%`);
+    await saveSeller(backend);
+
+    expect(backend.saves).toEqual([reducedRate]);
+  });
+
+  it('sends the whole VAT group when only the exemption basis is edited', async () => {
+    const backend = installSeller({ ...loadedSeller, ...exempt });
+    await renderSeller();
+
+    await retype(basisField(), 'Example Act, section 2');
+    await saveSeller(backend);
+
+    expect(backend.saves).toEqual([{ ...exempt, invoiceExemptionBasis: 'Example Act, section 2' }]);
+  });
+
+  it('cannot be saved without an edit, also after an edit was taken back', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await userEvent.type(nameField(), ' Ltd');
+    await chooseTreatment(en.billing.vatTreatmentExempt);
+    await chooseTreatment(`${en.billing.vatTreatmentRate} 23%`);
+    expect(sellerSaveButton()).toBeEnabled();
+    await userEvent.type(nameField(), '{Backspace}{Backspace}{Backspace}{Backspace}');
+    expect(sellerSaveButton()).toBeDisabled();
+
+    backend.settings = { ...backend.settings, ...newerSeller };
+    await readNewerSettings();
+    await waitFor(() => expect(nameField()).toHaveValue('Renamed Seller'));
+    expect(treatmentSelect()).toHaveTextContent(en.billing.vatTreatmentExempt);
+    expect(sellerSaveButton()).toBeDisabled();
+    fireEvent.click(sellerSaveButton());
+    expect(backend.saves).toEqual([]);
+  });
+
+  it('cannot be edited or saved before the settings have loaded', async () => {
+    const backend = installSeller({ ...loadedSeller, ...exempt });
+    const read = gate();
+    backend.beforeRead = read.opened;
+    mountPanel();
+
+    expect(await screen.findByLabelText(en.billing.sellerAddress)).toBeDisabled();
+    expect(nameField()).toBeDisabled();
+    expect(treatmentSelect()).toHaveAttribute('aria-disabled', 'true');
+    expect(sellerSaveButton()).toBeDisabled();
+    fireEvent.click(sellerSaveButton());
+    expect(backend.saves).toEqual([]);
+
+    read.open();
+    await waitFor(() => expect(addressField()).toBeEnabled());
+    expect(addressField()).toHaveValue('Example Street 1');
+  });
+
+  it('shows newer values in untouched fields and keeps the edit of a field changed in both places', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await retype(addressField(), 'Example Street 2');
+
+    backend.settings = { ...backend.settings, ...newerSeller, invoiceSellerAddress: 'Example Street 3' };
+    await readNewerSettings();
+
+    await waitFor(() => expect(nameField()).toHaveValue('Renamed Seller'));
+    expect(basisField()).toHaveValue('Example Act, section 1');
+    expect(addressField()).toHaveValue('Example Street 2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ invoiceSellerAddress: 'Example Street 2' }]);
+  });
+
+  it('keeps an edited VAT group whole when newer VAT settings arrive', async () => {
+    const backend = installSeller({ ...loadedSeller, ...exempt });
+    const { readNewerSettings } = await renderSeller();
+    await retype(basisField(), 'Example Act, section 2');
+
+    backend.settings = { ...backend.settings, ...reducedRate, invoiceSellerName: 'Renamed Seller' };
+    await readNewerSettings();
+
+    await waitFor(() => expect(nameField()).toHaveValue('Renamed Seller'));
+    expect(basisField()).toHaveValue('Example Act, section 2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ ...exempt, invoiceExemptionBasis: 'Example Act, section 2' }]);
+  });
+
+  it('follows the stored values again after a save', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await retype(addressField(), 'Example Street 2');
+    await saveSeller(backend);
+    expect(sellerSaveButton()).toBeDisabled();
+
+    backend.settings = { ...backend.settings, invoiceSellerAddress: 'Example Street 3' };
+    await readNewerSettings();
+    await waitFor(() => expect(addressField()).toHaveValue('Example Street 3'));
+  });
+
+  it('keeps the edit when another control of the panel is saved', async () => {
+    const backend = installSeller();
+    await renderSeller();
+    await retype(addressField(), 'Example Street 2');
+
+    await userEvent.click(screen.getByLabelText(en.billing.autoIssue));
+    await waitFor(() => expect(backend.commits).toBe(1));
+    await waitFor(() => expect(addressField()).toBeEnabled());
+
+    expect(backend.saves).toEqual([{ autoIssueInvoices: true }]);
+    expect(addressField()).toHaveValue('Example Street 2');
+  });
+});
 
 describe('cross-border VAT edits from an outdated copy', () => {
   it('sends only the edited field, so a registration recorded elsewhere is kept', async () => {

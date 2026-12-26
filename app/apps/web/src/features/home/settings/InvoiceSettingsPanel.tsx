@@ -1,4 +1,4 @@
-import { lazy, useState } from 'react';
+import { lazy } from 'react';
 import {
   Alert,
   Box,
@@ -18,6 +18,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type {
   ExemptionBasisKind,
+  TenantSettings,
+  UpdateTenantSettingsInput,
 } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
@@ -25,6 +27,7 @@ import { LazySection } from '../../../components/ui/LazySection.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
 import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
+import { sameTrimmedText, useSettingDraft } from './use-setting-draft.js';
 
 const CrossBorderVatSettingsSection = lazy(() => import('./CrossBorderVatSettings.js').then((module) => ({ default: module.CrossBorderVatSettingsSection })));
 
@@ -34,6 +37,40 @@ const isExemptionBasisKind = (value: unknown): value is ExemptionBasisKind =>
   value === 'art_43_1' ||
   value === 'other_statute' ||
   value === 'other';
+
+interface VatChoice {
+  treatment: 'exempt' | 5 | 8 | 23 | '';
+  basisKind: ExemptionBasisKind | '';
+  basis: string;
+}
+
+const isVatRate = (value: unknown): value is 5 | 8 | 23 => value === 5 || value === 8 || value === 23;
+
+const storedVatChoice = (settings: TenantSettings | undefined): VatChoice => {
+  const rate = settings?.invoiceVatRatePercent;
+  return {
+    treatment: settings?.invoiceVatMode === 'exempt' ? 'exempt' : isVatRate(rate) ? rate : '',
+    basisKind: settings?.invoiceExemptionBasisKind ?? '',
+    basis: settings?.invoiceExemptionBasis ?? '',
+  };
+};
+
+const vatFields = ({ treatment, basisKind, basis }: VatChoice) => ({
+  invoiceVatMode: treatment === 'exempt' ? 'exempt' : 'rate',
+  invoiceVatRatePercent: isVatRate(treatment) ? treatment : null,
+  invoiceExemptionBasisKind: treatment === 'exempt' && basisKind !== '' ? basisKind : null,
+  invoiceExemptionBasis: treatment === 'exempt' ? basis.trim() || null : null,
+} satisfies UpdateTenantSettingsInput);
+
+const sameVatFields = (left: VatChoice, right: VatChoice): boolean =>
+  JSON.stringify(vatFields(left)) === JSON.stringify(vatFields(right));
+
+const presetBasis = (kind: ExemptionBasisKind): string => {
+  if (kind === 'art_113_1') return 'art. 113 ust. 1 ustawy o podatku od towarów i usług';
+  if (kind === 'art_113_9') return 'art. 113 ust. 9 ustawy o podatku od towarów i usług';
+  if (kind === 'art_43_1') return 'art. 43 ust. 1 pkt ';
+  return '';
+};
 
 const KsefCredentialsPointer = () => {
   const t = useTranslations();
@@ -65,23 +102,28 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const disabled = !canEdit || !settingsAreCurrent || saving;
   const enabled = settings.data?.settings.autoIssueInvoices ?? false;
   const scope = settings.data?.settings.autoIssueInvoiceScope ?? 'b2b_only';
-  const storedMode = settings.data?.settings.invoiceVatMode ??
-    (settings.data?.settings.invoiceVatRatePercent == null ? '' : 'rate');
-  const storedRate = settings.data?.settings.invoiceVatRatePercent ?? '';
-  const [vatChoice, setVatChoice] = useState<string | number | null>(null);
-  const [basisKind, setBasisKind] = useState<ExemptionBasisKind | '' | null>(null);
-  const [basis, setBasis] = useState<string | null>(null);
-  const treatment = vatChoice ?? (storedMode === 'exempt' ? 'exempt' : storedRate);
-  const selectedBasisKind = basisKind ?? settings.data?.settings.invoiceExemptionBasisKind ?? '';
-  const basisValue = basis ?? settings.data?.settings.invoiceExemptionBasis ?? '';
+  const vat = useSettingDraft(storedVatChoice(settings.data?.settings), sameVatFields);
+  const { treatment, basisKind, basis } = vat.value;
   const basisInvalid = treatment === 'exempt' && (
-    selectedBasisKind === '' ||
-    basisValue.trim() === '' ||
-    (selectedBasisKind === 'art_43_1' && !/\bpkt\s*\d/iu.test(basisValue))
+    basisKind === '' ||
+    basis.trim() === '' ||
+    (basisKind === 'art_43_1' && !/\bpkt\s*\d/iu.test(basis))
   );
   const provider = settings.data?.settings.invoicingProvider ?? '';
-  const [sellerName, setSellerName] = useState<string | null>(null);
-  const [sellerAddress, setSellerAddress] = useState<string | null>(null);
+  const sellerName = useSettingDraft(settings.data?.settings.invoiceSellerName ?? '', sameTrimmedText);
+  const sellerAddress = useSettingDraft(settings.data?.settings.invoiceSellerAddress ?? '', sameTrimmedText);
+  const sellerEdited = vat.edited || sellerName.edited || sellerAddress.edited;
+  const saveSeller = () => updateSettings.mutate({
+    ...(vat.edited ? vatFields(vat.value) : {}),
+    ...(sellerName.edited ? { invoiceSellerName: sellerName.value } : {}),
+    ...(sellerAddress.edited ? { invoiceSellerAddress: sellerAddress.value } : {}),
+  }, {
+    onSuccess: () => {
+      vat.discard();
+      sellerName.discard();
+      sellerAddress.discard();
+    },
+  });
   useToastOutcome(
     updateSettings.isSuccess,
     t.common.saved,
@@ -95,18 +137,8 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       actions={(
         <Button
           variant="contained"
-          disabled={disabled || basisInvalid}
-          onClick={() => updateSettings.mutate({
-            invoiceVatMode: treatment === 'exempt' ? 'exempt' : 'rate',
-            invoiceVatRatePercent:
-              treatment === 5 || treatment === 8 || treatment === 23 ? treatment : null,
-            invoiceExemptionBasisKind: treatment === 'exempt' && selectedBasisKind !== ''
-              ? selectedBasisKind
-              : null,
-            invoiceExemptionBasis: treatment === 'exempt' ? basisValue.trim() || null : null,
-            invoiceSellerName: sellerName ?? settings.data?.settings.invoiceSellerName ?? null,
-            invoiceSellerAddress: sellerAddress ?? settings.data?.settings.invoiceSellerAddress ?? null,
-          })}
+          disabled={disabled || basisInvalid || !sellerEdited}
+          onClick={saveSeller}
         >
           {t.billing.saveSeller}
         </Button>
@@ -182,12 +214,10 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={treatment}
           disabled={disabled}
           onChange={(event) => {
-            const raw = event.target.value;
-            setVatChoice(raw === 'exempt' ? 'exempt' : Number(raw) || '');
-            if (raw !== 'exempt') {
-              setBasisKind('');
-              setBasis('');
-            }
+            const choice = event.target.value;
+            vat.edit(choice === 'exempt'
+              ? { ...vat.value, treatment: 'exempt' }
+              : { treatment: isVatRate(choice) ? choice : '', basisKind: '', basis: '' });
           }}
         >
           <MenuItem value="">{t.billing.vatRateUnset}</MenuItem>
@@ -206,20 +236,12 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <Select
               data-testid="invoice-exemption-kind"
               labelId="invoice-exemption-kind-label"
-              value={selectedBasisKind}
+              value={basisKind}
+              disabled={disabled}
               onChange={(event) => {
                 const kind = event.target.value;
                 if (!isExemptionBasisKind(kind)) return;
-                setBasisKind(kind);
-                if (kind === 'art_113_1') {
-                  setBasis('art. 113 ust. 1 ustawy o podatku od towarów i usług');
-                } else if (kind === 'art_113_9') {
-                  setBasis('art. 113 ust. 9 ustawy o podatku od towarów i usług');
-                } else if (kind === 'art_43_1') {
-                  setBasis('art. 43 ust. 1 pkt ');
-                } else {
-                  setBasis('');
-                }
+                vat.edit({ ...vat.value, basisKind: kind, basis: presetBasis(kind) });
               }}
             >
               <MenuItem value="art_113_1">{t.billing.exemptionBasisKindArt113_1}</MenuItem>
@@ -234,14 +256,15 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
             <OutlinedInput
               id="invoice-exemption-basis"
               inputProps={{ 'data-testid': 'invoice-exemption-basis', maxLength: 256 }}
-              value={basisValue}
-              readOnly={selectedBasisKind === 'art_113_1' || selectedBasisKind === 'art_113_9'}
-              onChange={(event) => setBasis(event.target.value)}
+              value={basis}
+              disabled={disabled}
+              readOnly={basisKind === 'art_113_1' || basisKind === 'art_113_9'}
+              onChange={(event) => vat.edit({ ...vat.value, basis: event.target.value })}
             />
             <Typography variant="caption" color={basisInvalid ? 'error' : 'text.secondary'}>
               {basisInvalid
                 ? t.billing.exemptionBasisRequired
-                : selectedBasisKind === 'art_43_1'
+                : basisKind === 'art_43_1'
                   ? t.billing.exemptionBasisArt43Help
                   : t.billing.exemptionBasisHelp}
             </Typography>
@@ -253,18 +276,18 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <FormLabel htmlFor="invoice-seller-name">{t.billing.sellerName}</FormLabel>
         <OutlinedInput
           id="invoice-seller-name"
-          value={sellerName ?? settings.data?.settings.invoiceSellerName ?? ''}
+          value={sellerName.value}
           disabled={disabled}
-          onChange={(event) => setSellerName(event.target.value)}
+          onChange={(event) => sellerName.edit(event.target.value)}
         />
       </FormControl>
       <FormControl fullWidth>
         <FormLabel htmlFor="invoice-seller-address">{t.billing.sellerAddress}</FormLabel>
         <OutlinedInput
           id="invoice-seller-address"
-          value={sellerAddress ?? settings.data?.settings.invoiceSellerAddress ?? ''}
+          value={sellerAddress.value}
           disabled={disabled}
-          onChange={(event) => setSellerAddress(event.target.value)}
+          onChange={(event) => sellerAddress.edit(event.target.value)}
         />
       </FormControl>
       {provider === 'ksef' ? <KsefCredentialsPointer /> : null}

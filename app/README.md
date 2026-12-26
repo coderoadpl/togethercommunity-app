@@ -20,6 +20,7 @@ Payment setup and existing Stripe subscription adoption are covered in the
 ```bash
 pnpm install --frozen-lockfile               # Node.js 24
 pnpm run db:up        # Postgres 16
+export DATABASE_URL=postgres://together:together@localhost:48912/together
 pnpm run db:migrate
 pnpm run db:seed      # creators, tenants, courses, tiered products, members with varied grants
 pnpm run build:web
@@ -214,9 +215,26 @@ retains both driver branches, but `apps/server/src/env.ts` accepts only
   run prints the exact criteria. It does not detect other Polish text.
 
 ```bash
+export DATABASE_URL=postgres://together:together@localhost:48912/together
 pnpm run check
 pnpm run smoke
 ```
+
+PostgreSQL Vitest suites require an explicit, nonblank `DATABASE_URL`, including
+when run through `test`, `check`, or the coverage commands. Select a disposable
+PostgreSQL server where the account can create and drop databases; tests create
+isolated databases there. `db:up` starts PostgreSQL but does not export the URL,
+and Vitest does not load `.env` automatically. Export the value in your shell,
+even if you also store it in `.env` for the development server.
+
+The `postgres` Vitest project owns the database suites listed in
+`postgres-test-files.json`. Add new PostgreSQL suites to that inventory; its
+regression test checks database URL readers and shared database fixtures.
+The `node` and `web` projects do not initialize PostgreSQL, even when
+`DATABASE_URL` is set. Core, web, and MongoDB-only test selections therefore
+remain usable without that variable. `smoke` and the end-to-end scripts keep
+their existing database selection: the shared resolver uses `E2E_DATABASE_URL`,
+then `DATABASE_URL`, then the local development default.
 
 In `.github/workflows/ci.yml`, `check` blocks on the production dependency audit
 only for dependency-changing pull requests, promotions into `main` and pushes to
@@ -257,7 +275,7 @@ they do not change the runner or authorize execution. The
 release of the migrations that `staging-next` has and `staging` lacks.
 
 `pnpm exec vitest list --filesOnly` lists the test files that the Vitest
-projects discover across the Node suite and the web suite, which runs in jsdom.
+projects discover across the Node, PostgreSQL, and jsdom web suites.
 Documents do not repeat their number: `doc-lint` refuses a `count:` token in any
 Markdown file and the literal form "N test files" in any Markdown file outside
 `app/tasks/`. It does not recognise other wordings of the number. The

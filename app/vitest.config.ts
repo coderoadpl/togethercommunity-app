@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
 import pkg from './package.json' with { type: 'json' };
+import postgresTestFiles from './postgres-test-files.json' with { type: 'json' };
 
 export default defineConfig({
   define: {
@@ -46,7 +47,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          globalSetup: ['adapters/db/test-database-setup.ts'],
+          exclude: postgresTestFiles,
           hookTimeout: 60000,
           include: [
             'core/**/*.test.ts',
@@ -62,6 +63,16 @@ export default defineConfig({
             'config-regression/**/*.test.ts',
             'scripts/**/*.test.ts',
           ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'postgres',
+          environment: 'node',
+          globalSetup: ['adapters/db/test-database-setup.ts'],
+          hookTimeout: 60000,
+          include: postgresTestFiles,
         },
       },
       {

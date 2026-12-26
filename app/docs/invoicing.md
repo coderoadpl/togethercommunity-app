@@ -25,7 +25,7 @@ automatic paths; this feature does not convert amounts or change tax handling.
 7. In **Settings → Sales and invoicing → Automatic invoices**, select 5%, 8%, or 23% VAT, or select VAT exemption and provide its legal basis.
 8. Complete a paid live-mode order with billing data, open it in **Sales**, and select **Issue invoice**. iFirma does not support test-mode orders.
 
-If the connection test reports rejected credentials, verify the login, confirm that the saved key is the `faktura` key, and generate a replacement key in iFirma if necessary. A validation error means iFirma accepted authentication but rejected the account configuration or document data. An unavailable error indicates a network or iFirma technical failure and can be retried.
+If the connection test reports rejected credentials, verify the login, confirm that the saved key is the `faktura` key, and generate a replacement key in iFirma if necessary. A validation error means iFirma accepted authentication but rejected the account configuration or document data. An unavailable error from the connection test, a status refresh, or a PDF download indicates a network or iFirma technical failure and can be retried. If **Issue invoice** reports that iFirma may already have created the invoice, do not retry it; follow [An invoice iFirma may have created](#an-invoice-ifirma-may-have-created).
 
 ## What Together sends
 
@@ -33,9 +33,36 @@ Together creates a paid domestic VAT invoice in PLN for a Polish billing address
 
 Naming decision (2026-10-08): single-product invoice positions also use the stored order-line name. New orders capture that name at purchase; pre-existing orders received the product title current when migration `0136_order_lines.sql` backfilled them. Renaming a product afterward does not change the position name on an invoice requested later. This deliberately changes the previous behavior, which used the current product title at invoice issuance, and keeps invoice names consistent with the order ledger.
 
-iFirma assigns the fiscal number. Together persists the iFirma identifier immediately after creation, then reads the document back by that identifier. A retry resumes from the stored identifier and never creates a second fiscal document. If the create request loses its response before an identifier can be stored, Together blocks automatic retry and directs staff to reconcile the document in iFirma first. PDF downloads are fetched by Together with the tenant credentials and streamed to the authenticated staff browser.
+iFirma assigns the fiscal number. The sale date Together sends is the Warsaw calendar date of the time the order records as paid, or of order creation if no paid time is recorded, and the issue date is the Warsaw calendar date of the create request. Together persists the iFirma identifier immediately after creation, then reads the document back by that identifier. A retry with a stored iFirma identifier reads the existing document without creating another. Together does not retry an ambiguous creation outcome without an identifier; see [An invoice iFirma may have created](#an-invoice-ifirma-may-have-created). PDF downloads are fetched by Together with the tenant credentials and streamed to the authenticated staff browser.
 
 iFirma requires query parameters to be excluded from the URL used to calculate its HMAC authentication header. The adapter follows the [official authentication-header specification](https://api.ifirma.pl/naglowek-autoryzacji/).
+
+### An invoice iFirma may have created
+
+Together sends the create request once: it follows no redirect, and the request is not repeated on a new connection. The creation counts as unknown when that request gets:
+
+- no answer, an answer that is cut off, or an answer that starts as a JSON object but is not valid JSON;
+- an answer that does not confirm the creation but carries a document identifier, whatever its HTTP status or code;
+- an answer in which a field named `Kod` or `Identyfikator` is repeated, stands anywhere but directly inside the top-level `response` object, or is spelled with other upper or lower case, whatever its HTTP status; or an answer that is not a JSON object or array and contains one of these names in quotation marks. Text inside a JSON value does not count;
+- code 0 with an error status or without an identifier, or code 100, with any HTTP status. The [iFirma code list](https://api.ifirma.pl/faq/) describes code 100 only as a technical problem, so it does not show that no document exists;
+- a code that is not a number, or an undocumented code outside HTTP 4xx;
+- HTTP 408, any HTTP 5xx, a redirect, or an unreadable success answer, unless it carries a documented refusal code.
+
+The invoice is then stored as failed with `provider_create_uncertain`, and neither **Issue invoice** nor automatic issuance sends it again.
+
+Without an identifier, a documented refusal code (101, 102, 200, 201, 202, 400, 401, 402, 403, 499, or 500) is a definite refusal with any HTTP status, including 408 and 5xx. So is any other HTTP 4xx answer, such as 401 or 429, that matches no case above. Together recognizes a cut-off answer by its declared length, by chunked encoding, or by a JSON object that does not end, so a cut before the first readable byte, or inside an answer that is not a JSON object, can go unnoticed: an empty HTTP 4xx answer without a declared length, except 407 and 408, counts as a refusal. The check for an unknown creation does not block a refused invoice. Correct the cause and select **Issue invoice** again; the existing VAT and eligibility checks still apply.
+
+Check the iFirma account that issued the invoice and match the sale to exactly one document. Buyer, amount, and date alone do not identify a document, especially for generic retail buyers, and an immediate search without a result does not prove that a timed-out creation failed.
+
+- If the document exists, it is the invoice for this order. Together cannot attach it to the order, so its number, status, and PDF stay available only in iFirma.
+- If the result is not conclusive, do not issue another invoice. Ask iFirma first.
+- If it is confirmed that no document was created, Together still cannot release the order for another attempt. Only then issue the invoice directly in iFirma, using the paid order ledger as the amount source.
+
+Whichever way it is resolved, the order keeps its failed invoice in Together. Tell the accountant how it was resolved, because the consumer sales summary below does not know the result.
+
+### Failed iFirma invoices from earlier versions
+
+A failed iFirma invoice without a stored identifier that an earlier version stored may stand for a document that iFirma created, and the stored error value does not prove otherwise. Check every such invoice in iFirma before issuing it again and before using the [consumer sales summary](#uninvoiced-consumer-sales-summary) totals. Together blocks another attempt only if the order's latest failed invoice stores `integration_unavailable` or `provider_create_uncertain`, and of these invoices the summary leaves out only those with `provider_create_uncertain`.
 
 ## Automatic issuance
 
@@ -44,7 +71,7 @@ Automatic issuance is off by default. The owner can enable it under **Settings �
 - **B2B only** issues an invoice only when the paid order billing snapshot contains a NIP. Paid B2C orders are recorded as skipped.
 - **All orders** also issues a B2C invoice when no NIP is present. If the checkout had no billing snapshot, Together sends an individual retail-buyer record without a NIP.
 
-Automatic issuance runs outside the payment-webhook response path after payment fulfillment. Provider requests time out after eight seconds. An iFirma failure never rolls back the purchase, payment, or access grant. The failed invoice projection and lifecycle event remain available for diagnosis and retry. Subscription renewal orders carry the original billing snapshot and are eligible for the same automatic or staff-triggered issuance flow.
+Automatic issuance runs outside the payment-webhook response path after payment fulfillment. Provider requests time out after eight seconds. An iFirma failure never rolls back the purchase, payment, or access grant. The failed invoice projection and lifecycle event remain available for diagnosis, and staff can select **Issue invoice** again unless iFirma may already have created the invoice; the existing VAT and eligibility checks still apply. Subscription renewal orders carry the original billing snapshot and are eligible for the same automatic or staff-triggered issuance flow.
 
 ## B2C invoices on request
 
@@ -57,6 +84,8 @@ If the paid order has no billing snapshot, Together cannot add or edit one after
 On the Studio Orders page, open **Export** → **Consumer sales without invoice (WEW)**, choose a month, and select **Load month**. No month is selected or loaded by default. It groups stored order lines by 5%, 8%, 23%, and exempt VAT rates and shows distinct order counts, line counts, net, VAT, and gross in integer cents. Totals count a mixed-rate order once. As for invoice positions, the paid product amount is allocated using cumulative rounding over stored product gross totals minus recorded line discounts, never below zero, with shipping kept at its original gross amount; without line discounts the original proportional allocation is unchanged. Each allocated gross amount is split into net and VAT at its stored rate. This includes partial and 100% coupon discounts and reconciles gross to the amount paid; current prices and tax settings are never used.
 
 Selection is scoped to the workspace: live paid orders only, with neither full nor partial refunds, no NIP in the immutable billing snapshot (an absent snapshot also qualifies), and no issued, in-flight, accepted, or ambiguous invoice. Invoice rows in `requested`, `queued`, `submitting`, `processing`, `issued`, `delivered`, or `conflict` status exclude the order, including accepted KSeF invoices awaiting UPO and KSeF 440 conflicts. A failed invoice also excludes the order if it has `provider_create_uncertain`, a stored issue timestamp, an iFirma provider invoice ID, or a KSeF number (including the original number). A skipped invoice event, an absent invoice, or a definitive failure without that evidence does not exclude the order. The inclusive calendar-day range uses the order's `createdAt` date in the workspace timezone. There is no configurable workspace timezone; this summary uses `Europe/Warsaw`, the existing Studio sales-link timezone constant. Test-mode orders are excluded, as in the orders export.
+
+Before using the totals, check the [failed iFirma invoices from earlier versions](#failed-ifirma-invoices-from-earlier-versions).
 
 The summary is input for the accountant's collective **internal document (WEW)** and is not itself a tax document. It is computed live. An invoice issued later on request removes that order from subsequent summary runs, including a re-run of the original sales month; it does not move the sale into the invoice month. A tax ID restored by the [repair of older checkout billing](#repair-older-checkout-billing) has the same effect: the order leaves every later run, including a re-run of a month that was already exported. Export once per month after the applicable on-request window, or keep the exported file as the record used for bookkeeping. Invoices handled directly outside Together must be reconciled by the accountant because this summary sees only invoice rows recorded in Together.
 

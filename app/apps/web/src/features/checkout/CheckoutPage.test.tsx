@@ -761,7 +761,7 @@ describe('CheckoutPage', () => {
   });
 
   it('renders webhook-driven success guidance without fulfilling from the page', async () => {
-    window.history.replaceState(null, '', '/checkout/course-1?status=success&session_id=cs_test_example');
+    window.history.replaceState(null, '', '/checkout/course-1?status=success&session_id=cs_live_example');
     renderCheckout('course-1');
 
     expect(await screen.findByRole('heading', { name: en.checkout.successTitle })).toBeInTheDocument();
@@ -859,7 +859,7 @@ describe('CheckoutPage', () => {
   });
 
   it('keeps the live success copy when a buyer opens a forged test-purchase return URL', async () => {
-    window.history.replaceState(null, '', '/checkout/course-1?status=success&test_purchase=1&session_id=cs_test_example');
+    window.history.replaceState(null, '', '/checkout/course-1?status=success&test_purchase=1&session_id=cs_live_example');
     renderCheckout('course-1');
 
     expect(await screen.findByRole('heading', { name: en.checkout.successTitle })).toBeInTheDocument();

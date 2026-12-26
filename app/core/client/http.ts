@@ -21,7 +21,7 @@ import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutput
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
 import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
-import { consumerSalesSummarySchema } from '#core/contract/index.js';
+import { CONSUMER_SALES_REPORT_VERSION, CONSUMER_SALES_VERSION_HEADER, consumerSalesSummarySchema, consumerSalesUpdateError } from '#core/contract/index.js';
 import { memberAccessTransferredSchema, memberEmailChangedSchema, type MemberEmailReassignmentInput } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import type { SurfaceAssignmentClearInput, SurfaceAssignmentSetInput } from '#core/domain/surface-domain.js';
@@ -677,7 +677,7 @@ export const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean; refuseRedirect?: boolean; unenveloped?: UnenvelopedJson<z.output<S>> },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseHeader?: { name: string; minimumVersion: number; error: AppError }; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean; refuseRedirect?: boolean; unenveloped?: UnenvelopedJson<z.output<S>> },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -719,6 +719,13 @@ export const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     if (response.status === 401) return err(failedAt('server', unauthorized()));
     if (response.status === 403) return err(failedAt('server', forbidden()));
     if (response.status === 404) return err(failedAt('server', notFound()));
+  }
+
+  if (response.ok && raw?.responseHeader !== undefined) {
+    const version = response.headers.get(raw.responseHeader.name) ?? '';
+    if (version === '') return err(raw.responseHeader.error);
+    if (!/^(0|[1-9]\d*)$/.test(version) || !Number.isSafeInteger(Number(version))) return err(internal('Response version does not match the contract'));
+    if (Number(version) < raw.responseHeader.minimumVersion) return err(raw.responseHeader.error);
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {
@@ -1612,7 +1619,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(
       options,
       API_ROUTES.publicCheckoutSessionStatus.method,
-      `${API_ROUTES.publicCheckoutSessionStatus.path}?session_id=${encodeURIComponent(sessionId)}${locale === undefined ? '' : `&locale=${locale}`}`,
+      `${API_ROUTES.publicCheckoutSessionStatus.path}?session_id=${encodeURIComponent(sessionId)}${locale === undefined ? '' : `&locale=${locale}`}&statusVersion=2`,
       publicCheckoutSessionStatusOutputSchema,
       undefined,
       signal,
@@ -1997,14 +2004,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
     ),
   consumerSalesSummary: (input: ConsumerSalesQuery, signal?: AbortSignal) => request(
     options, API_ROUTES.consumerSalesSummary.method,
-    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams(input).toString()}`,
+    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, reportVersion: CONSUMER_SALES_REPORT_VERSION }).toString()}`,
     consumerSalesSummarySchema, undefined, signal,
+    { headers: {}, responseHeader: { name: CONSUMER_SALES_VERSION_HEADER, minimumVersion: Number(CONSUMER_SALES_REPORT_VERSION), error: consumerSalesUpdateError() } },
   ),
   exportConsumerSales: (input: ConsumerSalesQuery, signal?: AbortSignal) => request(
     options, API_ROUTES.consumerSalesSummary.method,
-    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, format: 'csv' }).toString()}`,
+    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, format: 'csv', reportVersion: CONSUMER_SALES_REPORT_VERSION }).toString()}`,
     ordersExportOutputSchema, undefined, signal,
-    { headers: {}, responseFilename: `consumer-sales-${input.from}-${input.to}.csv` },
+    { headers: {}, responseFilename: `consumer-sales-${input.from}-${input.to}.csv`, responseHeader: { name: CONSUMER_SALES_VERSION_HEADER, minimumVersion: Number(CONSUMER_SALES_REPORT_VERSION), error: consumerSalesUpdateError() } },
   ),
   exportOrders: (input: OrdersExportQueryInput, signal?: AbortSignal) => {
     const params = new URLSearchParams({ format: input.format });

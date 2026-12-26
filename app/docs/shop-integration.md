@@ -168,7 +168,9 @@ Owner-session `POST /api/tenant/settings` updates only supplied fields and retur
 `{ "ok": true, "data": { "settings": ... } }`. Read the existing settings first.
 A supplied field is replaced as a whole. `crossBorderVat` is the exception: its
 fields may be sent separately, those left out keep their stored values, and
-`null` removes the setting.
+`null` removes the setting. To have an outdated `checkoutReturnOrigins`,
+`shippingRates` or `checkoutAppearance` refused instead of saved, send the
+values you read in [`startedFrom`](settings.md#saves-from-an-outdated-copy).
 The following JSON body is a schema example, not tax or legal advice:
 
 ```http

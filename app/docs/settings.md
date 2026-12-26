@@ -94,6 +94,22 @@ string clears it) or through the shop manifest's `checkoutReturnOrigins`. See
 [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)
 for the request rules and error answers.
 
+## Saves from an outdated copy
+
+`checkoutReturnOrigins`, `shippingRates` and `checkoutAppearance` are saved as a
+whole. `POST /api/tenant/settings` accepts an optional `startedFrom` object with
+the values of these fields that the edit started from. When a value named there
+differs from the stored one, the request is refused with `conflict` (HTTP 409)
+and nothing in it is saved. The comparison runs while the settings row is
+locked, so it also covers two saves sent at the same time. The order of a list
+and differences in formatting only, such as letter case in an origin, do not
+count as a change.
+
+Studio sends `startedFrom` for these three fields. After a refusal it keeps the
+unsaved edit and offers the newer stored version. A request without
+`startedFrom` replaces the supplied field as before. Shop management keys and
+the shop manifest do not accept `startedFrom`.
+
 ## Surfaces
 
 The owner assigns verified custom domains to the workspace's `main` role and

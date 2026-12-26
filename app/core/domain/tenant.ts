@@ -16,6 +16,7 @@ import {
 } from './custom-domain.js';
 import { staffGrantSourceSchema, staffRoleSchema } from './identity.js';
 import { languageSchema } from './language.js';
+import { settingsStartedFromSchema } from './settings-started-from.js';
 import { inpostGeowidgetTokenSchema, shippingRatesSchema, storedShippingRatesSchema } from './shipping.js';
 import { storageCorsStatusSchema } from './storage.js';
 import { storefrontSettingInputSchema, storefrontSettingSchema } from './storefront-setting.js';
@@ -299,6 +300,7 @@ export const updateTenantSettingsInputSchema = z.object({
   inpostGeowidgetToken: inpostGeowidgetTokenSchema.or(z.literal('')).nullable().transform((value) => value === '' ? null : value).optional(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.optional(),
   storefront: storefrontSettingInputSchema.optional(),
+  startedFrom: settingsStartedFromSchema.optional(),
 });
 
 export type UpdateTenantSettingsInput = z.input<typeof updateTenantSettingsInputSchema>;

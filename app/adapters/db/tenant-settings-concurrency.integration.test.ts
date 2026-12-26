@@ -1698,3 +1698,86 @@ describe('keyed settings write columns', () => {
     expect(row?.rate).toBeNull();
   });
 });
+
+describe('settings replaced as a whole from an outdated copy', () => {
+  type WholeSettings = Pick<UpdateTenantSettingsInput, 'checkoutAppearance' | 'checkoutReturnOrigins' | 'shippingRates'>;
+  const locker = {
+    id: 'locker', label: 'Parcel locker', amountCents: 1499, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true,
+  } as const;
+  const courier = { ...locker, id: 'courier', label: 'Courier', carrier: 'other', pickupPoint: 'none' } as const;
+  const copies: { field: string; read: WholeSettings; newer: WholeSettings; edited: WholeSettings }[] = [
+    {
+      field: 'checkoutReturnOrigins',
+      read: { checkoutReturnOrigins: ['https://shop.example.test', 'https://old.example.test'] },
+      newer: { checkoutReturnOrigins: ['https://shop.example.test'] },
+      edited: { checkoutReturnOrigins: ['https://shop.example.test', 'https://old.example.test', 'https://extra.example.test'] },
+    },
+    {
+      field: 'shippingRates',
+      read: { shippingRates: [locker, courier] },
+      newer: { shippingRates: [{ ...locker, amountCents: 1799 }, courier] },
+      edited: { shippingRates: [locker, { ...courier, active: false }] },
+    },
+    {
+      field: 'checkoutAppearance',
+      read: { checkoutAppearance: { displayName: 'Studio' } },
+      newer: { checkoutAppearance: { displayName: 'Studio', buttonColor: '#123456' } },
+      edited: { checkoutAppearance: { displayName: 'Renamed studio' } },
+    },
+  ];
+  const save = (patch: UpdateTenantSettingsInput, repository = createTenantRepository(database.db)) =>
+    updateTenantSettings(ownerSession, patch, depsFor(repository));
+
+  describe.each(copies)('$field', ({ field, read, newer, edited }) => {
+    const refusal = { ok: false, error: { code: 'conflict', message: `Settings changed since they were read: ${field}` } };
+
+    beforeEach(async () => {
+      expect(await save(read)).toMatchObject({ ok: true });
+    });
+
+    it('refuses the outdated copy, writes nothing and accepts the edit from the newer value', async () => {
+      expect(await save({ ...newer, startedFrom: read })).toMatchObject({ ok: true });
+      const beforeRefusal = await storedSettings();
+
+      expect(await save({ ...edited, directMessagesEnabled: false, startedFrom: read })).toMatchObject(refusal);
+      expect(await storedSettings()).toEqual(beforeRefusal);
+      expect(beforeRefusal).toMatchObject(newer);
+
+      expect(await save({ ...edited, startedFrom: newer })).toMatchObject({ ok: true, value: edited });
+      expect(await storedSettings()).toMatchObject(edited);
+    });
+
+    it('refuses the second of two overlapping sessions that started from the same copy', async () => {
+      const { second, results } = await interleave(
+        (repository) => save({ ...newer, startedFrom: read }, repository),
+        (repository) => save({ ...edited, startedFrom: read }, repository),
+      );
+
+      expect(second).toBe('blocked');
+      expect(results).toMatchObject([{ ok: true }, refusal]);
+      expect(await storedSettings()).toMatchObject(newer);
+    });
+
+    it('replaces the stored value for a caller that sends only the complete value', async () => {
+      expect(await save(newer)).toMatchObject({ ok: true });
+      expect(await save(edited)).toMatchObject({ ok: true });
+      expect((await storedSettings())).toMatchObject(edited);
+    });
+  });
+
+  it('accepts a copy that differs from the stored lists only in order', async () => {
+    expect(await save({ checkoutReturnOrigins: ['https://a.example.test', 'https://b.example.test'], shippingRates: [locker, courier] })).toMatchObject({ ok: true });
+
+    expect(await save({
+      checkoutReturnOrigins: ['https://a.example.test'],
+      startedFrom: { checkoutReturnOrigins: ['https://B.example.test/', 'https://a.example.test'], shippingRates: [courier, locker] },
+    })).toMatchObject({ ok: true });
+    expect(await storedSettings()).toMatchObject({ checkoutReturnOrigins: ['https://a.example.test'], shippingRates: [locker, courier] });
+  });
+
+  it('refuses a starting point sent with a shop management key', async () => {
+    expect(await updateTenantSettings(keyCtx, { shippingRates: [locker], startedFrom: { shippingRates: [] } }, depsFor(createTenantRepository(database.db)), {
+      shopManagementKeyGrant: { operation: 'shop-settings:update', fields: ['shippingRates'] },
+    })).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+  });
+});

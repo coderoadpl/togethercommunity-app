@@ -101,6 +101,7 @@ export * from './payment-event-rejection.js';
 export * from './order-staff-refund.js';
 export * from './checkout-cart.js';
 export * from './checkout-return.js';
+export * from './settings-started-from.js';
 export * from './storefront-setting.js';
 export * from './attribution.js';
 export * from './commerce.js';

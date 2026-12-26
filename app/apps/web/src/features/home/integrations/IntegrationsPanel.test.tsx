@@ -1350,7 +1350,7 @@ describe('IntegrationsPanel', () => {
     expect(settingsSubmissions).toEqual([{ checkoutAppearance: {
       displayName: 'Studio Checkout', logoUrl: 'https://cdn.example.test/logo.png',
       buttonColor: '#123456', fontFamily: 'inter', borderStyle: 'pill',
-    } }]);
+    }, startedFrom: { checkoutAppearance: {} } }]);
   });
 
   it('keeps checkout appearance read-only for administrators', async () => {

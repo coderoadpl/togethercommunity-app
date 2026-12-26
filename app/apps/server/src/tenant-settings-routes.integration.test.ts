@@ -123,3 +123,29 @@ describe('seller settings over HTTP', () => {
     expect(await readSettings()).toMatchObject(loadedSeller);
   });
 });
+
+describe('checkout return origins over HTTP', () => {
+  const save = async (body: unknown) => {
+    const response = await saveSettings(body);
+    return { status: response.status, body: z.unknown().parse(await response.json()) };
+  };
+
+  it('answers 409 to an outdated copy and still replaces the list when only the complete value is sent', async () => {
+    const read = ['https://shop.example.test', 'https://old.example.test'];
+    expect(await save({ checkoutReturnOrigins: read })).toMatchObject({ status: 200 });
+    const updated = await save({ checkoutReturnOrigins: ['https://shop.example.test'], startedFrom: { checkoutReturnOrigins: read } });
+    expect(updated).toMatchObject({ status: 200, body: { data: { settings: { checkoutReturnOrigins: ['https://shop.example.test'] } } } });
+    expect(updated).not.toHaveProperty('body.data.settings.startedFrom');
+
+    expect(await save({ checkoutReturnOrigins: [...read, 'https://extra.example.test'], startedFrom: { checkoutReturnOrigins: read } }))
+      .toMatchObject({ status: 409, body: { ok: false, error: { code: 'conflict' } } });
+    expect((await deps.tenants.findSettings('acme'))?.checkoutReturnOrigins).toEqual(['https://shop.example.test']);
+
+    expect(await save({ checkoutReturnOrigins: read })).toMatchObject({ status: 200, body: { data: { settings: { checkoutReturnOrigins: read } } } });
+  });
+
+  it('refuses an address with a path as a starting point', async () => {
+    expect(await save({ checkoutReturnOrigins: [], startedFrom: { checkoutReturnOrigins: ['https://shop.example.test/cart'] } }))
+      .toMatchObject({ status: 400 });
+  });
+});

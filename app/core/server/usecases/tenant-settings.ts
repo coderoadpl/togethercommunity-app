@@ -7,6 +7,7 @@ import {
   mergeCrossBorderVatSettings,
   ok,
   resolveInvoiceVat,
+  settingsChangedSince,
   tenantNotFound,
   updateTenantSettingsInputSchema,
   validation,
@@ -204,7 +205,12 @@ export const updateTenantSettings = async (
     if (!bindings.ok) return bindings;
     verifiedBindings = bindings.value;
   }
+  const { startedFrom, ...requestedChanges } = parsed.data;
   const changed = await deps.tenants.changeSettings(tenant.value, async (current, locked) => {
+    const changedSinceRead = startedFrom === undefined ? [] : settingsChangedSince(startedFrom, current);
+    if (changedSinceRead.length > 0) {
+      return err(appError('conflict', `Settings changed since they were read: ${changedSinceRead.join(', ')}`));
+    }
     if (shippingRates !== undefined) {
       if (lacksCouponRead(ctx) && introducesUnlockingCoupon(shippingRates, current.shippingRates)) return err(couponReadRequired());
       const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
@@ -219,7 +225,7 @@ export const updateTenantSettings = async (
       }
     }
     const patch: TenantSettingsPatch = {};
-    for (const [key, value] of Object.entries(parsed.data)) {
+    for (const [key, value] of Object.entries(requestedChanges)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
     const crossBorderVat = parsed.data.crossBorderVat;

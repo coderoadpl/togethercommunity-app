@@ -472,6 +472,15 @@ export interface Messages {
     status: string;
     retry: string;
     unsavedChanges: string;
+    changedElsewhere: {
+      refused: string;
+      notice: string;
+      showingStored: string;
+      showStored: string;
+      backToEdit: string;
+      useStored: string;
+      keepEdit: string;
+    };
     unsavedChangesConfirm: string;
     saving: string;
     saved: string;

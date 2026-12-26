@@ -264,7 +264,16 @@ describe('backup', () => {
     ['wrong password', 'FATAL: password authentication failed for user "backup_reader"', 2],
     ['missing privilege', 'ERROR: permission denied for table members', 1],
     ['authentication after an unreachable address', 'Connection refused\nFATAL: password authentication failed for user "backup_reader"', 2],
-  ])('logs %s without retrying or putting detail in the alert', async (_title, detail, exitCode) => {
+    ...[
+      'server does not support SSL, but SSL was required',
+      'fe_sendauth: no password supplied',
+      'unrecognised connection diagnostic',
+      'FATAL: ' + 'x'.repeat(5_000),
+    ].flatMap((message) => [
+      ['permanent diagnostic after an unreachable address', 'connection to server at "db.example.invalid" failed: Connection refused\nconnection to server at "db.example.invalid" failed: ' + message, 2] as const,
+      ['permanent diagnostic before an unreachable address', 'connection to server at "db.example.invalid" failed: ' + message + '\nconnection to server at "db.example.invalid" failed: Connection refused', 2] as const,
+    ]),
+  ] as const)('logs %s without retrying or putting detail in the alert', async (_title, detail, exitCode) => {
     const h = harness();
     h.effects.run.mockRejectedValueOnce(commandFailure(detail, exitCode));
     expect(await h.job('backup', writerEnv)).toBe(1);

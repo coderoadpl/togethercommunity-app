@@ -39,7 +39,7 @@ export function localEffects(
       return new Promise((resolve, reject) => {
         const child = spawn(join(binDirectory, command), args, {
           cwd: root,
-          env: { HOME: root, TMPDIR: root, LANG: 'C.UTF-8', ...pgEnv },
+          env: { HOME: root, TMPDIR: root, LANG: 'C.UTF-8', ...pgEnv, ...(command === 'age' ? {} : { LC_ALL: 'C' }) },
           stdio: ['ignore', 'pipe', 'pipe'],
           signal,
           killSignal: 'SIGKILL',
@@ -60,9 +60,11 @@ export function localEffects(
         });
         child.on('close', (code, exitSignal) => {
           if (failed || code !== 0) {
+            const diagnostics = stderr.details();
+            const spawnDetails = failureDetails(processError, command);
             reject(new BackupFailure(`${command} failed`, {
-              ...stderr.details(),
-              ...(processError === undefined ? {} : failureDetails(processError, command)),
+              ...diagnostics,
+              ...(spawnDetails.cause === 'unknown' ? {} : spawnDetails),
               exitCode: code, signal: failureDetailsSchema.shape.signal.parse(exitSignal),
             }));
           } else resolve(Buffer.concat(chunks).toString('utf8'));

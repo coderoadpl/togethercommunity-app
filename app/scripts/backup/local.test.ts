@@ -23,6 +23,7 @@ beforeAll(async () => {
   for (const [name, contents] of [
     ['reject-job', 'export function runBackupJob() { return Promise.reject(Object.create(null)); }'],
     ['healthy-job', 'export function runBackupJob(args, env, effects) { effects.log({ level: "info", mode: "backup", event: "healthy" }); return Promise.resolve(0); }'],
+    ['retry-job', 'export async function runBackupJob(args, env, effects, signal) { effects.log({ level: "warn", mode: "backup", event: "connection-probe-retry" }); await new Promise(resolve => setTimeout(resolve, 30)); signal.throwIfAborted(); effects.log({ level: "info", mode: "backup", event: "healthy" }); return 0; }'],
   ] as const) {
     const implementation = join(compiled, `${name}-implementation.ts`);
     const fixture = join(compiled, `${name}.ts`);
@@ -88,7 +89,7 @@ process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n'
   expect(stdout.trimEnd().split('\n')).toHaveLength(1);
   expect(JSON.parse(stdout)).toEqual([
     { env: {
-      ...baseEnv, PGHOST: 'db.example.invalid', PGPORT: '5432', PGUSER: 'backup_reader', PGDATABASE: 'example', PGPASSWORD: 'fake-password',
+      ...baseEnv, LC_ALL: 'C', PGHOST: 'db.example.invalid', PGPORT: '5432', PGUSER: 'backup_reader', PGDATABASE: 'example', PGPASSWORD: 'fake-password',
       PGPASSFILE: '/dev/null', PGGSSENCMODE: 'disable', PGCONNECT_TIMEOUT: '15', PGSSLMODE: 'verify-full',
       PGSSLROOTCERT: '/etc/ssl/certs/ca-certificates.crt', PGTARGETSESSIONATTRS: 'standby',
     }, args: ['-X', '-w'] },
@@ -201,8 +202,9 @@ it.each([
   ['age', 'age: error: malformed recipient "secret"', 'age-recipient'],
 ] as const)('logs only a safe cause for %s failures: %s', async (command, message, cause) => {
   const { local, stub } = sandbox();
-  stub(command, `process.stderr.write(${JSON.stringify(message + '\nDETAIL: row contains (+48123456789, person@example.invalid)\nCONTEXT: SELECT secret FROM members\nhttps://storage.example.invalid?X-Amz-Signature=private\n')}); process.exitCode = 2;`);
+  stub(command, `process.stderr.write(${JSON.stringify(message + '\n')}); process.exitCode = 2;`);
   await expect(local.run(command, [])).rejects.toMatchObject({ diagnostics: { cause, tool: command, exitCode: 2 } });
+  stub(command, `process.stderr.write(${JSON.stringify(message + '\nDETAIL: row contains (+48123456789, person@example.invalid)\nCONTEXT: SELECT secret FROM members\nhttps://storage.example.invalid?X-Amz-Signature=private\n')}); process.exitCode = 2;`);
   const error = await local.run(command, []).catch((failure: unknown) => failure);
   const logged = JSON.stringify(error);
   for (const value of ['authentication-db', 'db.example.invalid', 'person@', 'SELECT', 'private', '+48123456789']) expect(logged).not.toContain(value);
@@ -232,7 +234,6 @@ it.each(['backup', 'healthy'])('keeps protocol constants when a password equals 
     cwd: resolve(import.meta.dirname, '../..'), env: { PGPASSWORD: password }, timeout: 5000,
   })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('"mode":"backup"') });
 });
-
 
 it('sets a failed process exit code and logs a total fallback if the job rejects outside its handler', async () => {
   await expect(exec(process.execPath, [join(compiled, 'reject-job.cjs')], { env: {}, timeout: 5000 })).rejects.toMatchObject({
@@ -268,24 +269,22 @@ it('preserves a permanent error even when later addresses report network failure
   expect(capture.details()).toEqual({ cause: 'wrong-password', tool: 'psql' });
 });
 
-
 it.each(['backup', 'healthy'])('does not replace successful protocol fields when the password equals %s', async (password) => {
   const { stdout, stderr } = await exec(process.execPath, [join(compiled, 'healthy-job.cjs')], { env: { PGPASSWORD: password }, timeout: 5000 });
   expect(stderr).toBe('');
   expect(stdout).toBe('{"level":"info","mode":"backup","event":"healthy"}\n');
 });
 
-it('keeps an unknown PostgreSQL SQLSTATE without its message or object name', () => {
+it('omits a PostgreSQL SQLSTATE that the classifier does not use', () => {
   const capture = stderrCapture('psql');
   capture.append(Buffer.from('ERROR:  42P01: relation "private_table" does not exist\nLOCATION: private_source\n'));
-  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql', sqlstate: '42P01' });
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql' });
 });
-
 
 it('does not retry a network failure combined with an unknown fatal PostgreSQL error', () => {
   const capture = stderrCapture('psql');
   capture.append(Buffer.from('Connection refused\nFATAL:  3D000: database "private" does not exist\nConnection refused\n'));
-  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql', sqlstate: '3D000' });
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql' });
 });
 
 it('rejects unallowlisted fields even on a backup failure object', () => {
@@ -293,4 +292,88 @@ it('rejects unallowlisted fields even on a backup failure object', () => {
   Object.assign(error.diagnostics, { cause: 'private', tool: 'private', signal: 'private', errorName: 'private', detail: 'private', httpStatus: 403 });
   expect(JSON.stringify(failureDetails(error))).toBe('{"cause":"unknown","httpStatus":403}');
   expect(failureReason(error)).toBe('unknown backup failure');
+});
+
+it.each(['psql', 'pg_dump', 'age', 's3', 'sns'] as const)('omits arbitrary SQLSTATE-like codes from %s', (tool) => {
+  const capture = stderrCapture(tool);
+  capture.append(Buffer.from('ERROR: MARKR: private message\n'));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool });
+  expect(failureDetails({ code: 'MARKR' }, tool)).toEqual({ cause: 'unknown', tool });
+  expect(failureDetails(new BackupFailure('psql failed', { cause: 'unknown', tool, sqlstate: 'MARKR' }))).toEqual({ cause: 'unknown', tool });
+});
+
+it.each(['age', 's3', 'sns'] as const)('omits even known PostgreSQL codes from %s', (tool) => {
+  const capture = stderrCapture(tool);
+  capture.append(Buffer.from('ERROR: 28P01: private message\n'));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool });
+  expect(failureDetails({ code: '28P01' }, tool)).toEqual({ cause: 'unknown', tool });
+  expect(failureDetails(new BackupFailure('age failed', { cause: 'unknown', tool, sqlstate: '28P01' }))).toEqual({ cause: 'unknown', tool });
+});
+
+it.each(['psql', 'pg_dump'] as const)('classifies known SQLSTATE from localized %s messages', (tool) => {
+  const capture = stderrCapture(tool);
+  capture.append(Buffer.from('LOCALIZED: 28P01: private translated message\n'));
+  expect(capture.details()).toEqual({ cause: 'wrong-password', tool, sqlstate: '28P01' });
+  expect(failureDetails({ code: '28P01' }, tool)).toEqual({ cause: 'wrong-password', tool, sqlstate: '28P01' });
+});
+
+it.each([
+  'failed to write output: write /work/private.age: no space left on device',
+  'failed to open output file: open /work/private.age: no space left on device',
+])('classifies the age disk-full diagnostic: %s', (message) => {
+  const capture = stderrCapture('age');
+  capture.append(Buffer.from(`age: error: ${message}\n`));
+  expect(capture.details()).toEqual({ cause: 'disk-full', tool: 'age' });
+});
+
+it.each(['RequestTimeout', 'RequestTimeoutException'])('classifies S3 %s as a timeout', (name) => {
+  expect(failureDetails({ name }, 's3')).toEqual({ cause: 'timeout', tool: 's3', errorName: name });
+});
+
+it('does not equate an S3 conditional request conflict with an existing object', () => {
+  expect(failureDetails({ name: 'ConditionalRequestConflict', $metadata: { httpStatusCode: 409 } }, 's3')).toEqual({
+    cause: 'unknown', tool: 's3', errorName: 'ConditionalRequestConflict', httpStatus: 409,
+  });
+});
+
+it('preserves a stderr cause when abort emits an unclassified child error', async () => {
+  const { local, stub, work, controller } = sandbox();
+  stub('psql', `process.stderr.write('FATAL: password authentication failed for user "private"\\n', () => require('node:fs').writeFileSync('ready', '')); setInterval(() => {}, 1_000);`);
+  const result = local.run('psql', []).catch((error: unknown) => error);
+  try {
+    await vi.waitFor(() => expect(existsSync(join(work, 'ready'))).toBe(true), { timeout: 3_000 });
+    controller.abort();
+    expect(await result).toMatchObject({ diagnostics: { cause: 'wrong-password', tool: 'psql' } });
+  } finally {
+    controller.abort();
+    await result;
+  }
+});
+
+it('does not abort a recoverable job when the retry warning writes to closed parent stderr', async () => {
+  const parent = `const stderr = process.stderr; require('node:fs').closeSync(stderr.fd); require(${JSON.stringify(join(compiled, 'retry-job.cjs'))});`;
+  const { stdout } = await exec(process.execPath, ['-e', parent], { env: {}, timeout: 5_000 });
+  expect(stdout).toBe('{"level":"info","mode":"backup","event":"healthy"}\n');
+});
+
+it('documents object-identifier exclusion only for failure diagnostic fields', () => {
+  const doc = readFileSync(resolve(import.meta.dirname, '../../docs/kubernetes.md'), 'utf8');
+  expect(doc).toContain('Failure diagnostic fields carry no object identifiers.');
+  expect(doc).not.toContain('not included in failure logs.');
+});
+
+it.each(['psql', 'pg_dump'] as const)('fixes the %s message locale even if the supplied environment overrides it', async (command) => {
+  const { local, stub } = sandbox();
+  stub(command, 'process.stdout.write(process.env.LC_ALL);');
+  expect(await local.run(command, [], { LC_ALL: 'pl_PL.UTF-8', LC_MESSAGES: 'pl_PL.UTF-8' })).toBe('C');
+});
+
+it('requires a PostgreSQL tool even for allowlisted driver SQLSTATE', () => {
+  expect(failureDetails({ code: '28P01' })).toEqual({ cause: 'unknown' });
+});
+
+it('classifies disk-full SQLSTATE without depending on the message language', () => {
+  const capture = stderrCapture('pg_dump');
+  capture.append(Buffer.from('pg_dump: error: query failed: LOCALIZED: 53100: private translated message\n'));
+  expect(capture.details()).toEqual({ cause: 'disk-full', tool: 'pg_dump', sqlstate: '53100' });
 });

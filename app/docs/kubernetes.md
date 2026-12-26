@@ -184,7 +184,9 @@ structured fields only: `tool`, `exitCode`, `signal`, `sqlstate`, `errorName`,
 `httpStatus` and retry `attempt`, when available. Unknown failures log cause
 `unknown`; arbitrary exception names and messages are never copied. AWS names
 come from a finite SDK error-name allowlist. HTTP status, exit status, signals
-and SQLSTATE are validated. SMS text contains only the allowlisted short reason.
+are validated. SQLSTATE is accepted only from PostgreSQL tools and only for the
+classifier's closed list (`28P01`, `42501`, `53100`); all other codes are omitted.
+SMS text contains only the allowlisted short reason.
 A rejection outside the job handler logs `runner-failed` and sets exit code 1,
 including rejections that cannot be converted to strings.
 
@@ -196,23 +198,26 @@ USAGE (`missing-schema-usage`), missing table or sequence SELECT
 (`server-version-mismatch`), full disks (`disk-full`), missing executables
 (`missing-binary`), age recipients (`age-recipient`), S3 access denial
 (`s3-access-denied`), missing buckets (`missing-bucket`), wrong regions
-(`wrong-region`) and existing objects (`existing-object`). Object identifiers are
-not included in failure logs.
+(`wrong-region`) and existing objects (`existing-object`).
+Failure diagnostic fields carry no object identifiers.
 
 Subprocess stderr is classified line by line with at most 4 KiB of retained
 bytes per line; overlong lines are discarded. No stderr tail, SQL, PostgreSQL
 DETAIL or CONTEXT, row values, hosts, addresses, URLs, signed query strings,
 phone numbers or ARNs enter failure logs. Query output and dump content are
 never diagnostics. `psql` uses verbose errors to obtain SQLSTATE while preserving
-the successful stdout format used by the probe and metadata parser.
+the successful stdout format used by the probe and metadata parser. PostgreSQL
+children run with `LC_ALL=C`; server-localized messages still use known SQLSTATE
+codes where available. A closed parent stderr does not abort a recoverable job.
 
 Only the initial PostgreSQL connection probe retries classified `unreachable`,
 `timeout` or `dns` failures: at most three attempts with a two-second connection
 timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
 the safe diagnostic and attempt number. Classification does not depend on host
 names. Authentication, permission and certificate errors fail immediately,
-even when another address reports a network failure. Later metadata queries,
-dumps, encryption, uploads and alerts are not retried. Termination interrupts
+even when another address reports a network failure. Any unrecognised non-empty
+stderr line or discarded overlong line blocks a connection retry. Later metadata
+queries, dumps, encryption, uploads and alerts are not retried. Termination interrupts
 the retry wait. Cleanup failures and termination after the last confirmation
 prevent `backup-completed` and `healthy`; the existing checksum-confirmation
 event remains immediately after the three upload confirmations.

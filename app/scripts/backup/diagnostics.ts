@@ -5,13 +5,22 @@ import type { Env, FailureCause, FailureDetails, LogEvent } from './contracts.js
 
 export const DIAGNOSTIC_LIMIT = 4 * 1024;
 
+const sqlstateCauses = new Map<string, FailureCause>([
+  ['28P01', 'wrong-password'], ['42501', 'unknown'], ['53100', 'disk-full'],
+]);
+
+function postgresSqlstate(value: unknown, tool: FailureDetails['tool']): string | undefined {
+  return (tool === 'psql' || tool === 'pg_dump') && typeof value === 'string' && sqlstateCauses.has(value) ? value : undefined;
+}
+
 function classify(line: string, tool: FailureDetails['tool']): FailureDetails {
   const text = line.replace(/^(?:psql|pg_dump|age): (?:(?:error|fatal): )?/u, '')
     .replace(/^connection to server at "[^"\r\n]*"(?: \([^\r\n]*\))?(?:, port \d+)? failed: /u, '')
     .replace(/^query failed: /u, '').replace(/^(?:ERROR|FATAL):\s+/u, '');
-  const sqlstate = /\b(?:ERROR|FATAL):/u.test(line) ? /^(?:[0-9A-Z]{5}):\s*/u.exec(text)?.[0] : undefined;
-  const message = sqlstate ? text.slice(sqlstate.length) : text;
-  let cause: FailureCause = 'unknown';
+  const statePrefix = /^(?:[^:\r\n]+:\s+)?([0-9A-Z]{5}):\s*/u.exec(text);
+  const sqlstate = postgresSqlstate(statePrefix?.[1], tool);
+  const message = sqlstate && statePrefix ? text.slice(statePrefix[0].length) : text;
+  let cause: FailureCause = sqlstateCauses.get(sqlstate ?? '') ?? 'unknown';
   if (/^password authentication failed\b/u.test(message)) cause = 'wrong-password';
   else if (/^permission denied for database\b/u.test(message)) cause = 'missing-connect';
   else if (/^permission denied for schema\b/u.test(message)) cause = 'missing-schema-usage';
@@ -22,25 +31,31 @@ function classify(line: string, tool: FailureDetails['tool']): FailureDetails {
   else if (/^(?:Connection refused|Network is unreachable|No route to host)\b/iu.test(message)) cause = 'unreachable';
   else if (/^(?:timeout expired|connection timed out)\b/iu.test(message)) cause = 'timeout';
   else if (/^(?:aborting because of server version mismatch|server version:.*pg_dump version:)/u.test(message)) cause = 'server-version-mismatch';
-  else if (/^(?:could not write[^\r\n]*: )?No space left on device\b/iu.test(message)) cause = 'disk-full';
+  else if (/^(?:could not write[^\r\n]*: )?No space left on device\b/iu.test(message)
+    || (tool === 'age' && /^failed to (?:write output|open output file)[^\r\n]*: no space left on device$/iu.test(message))) cause = 'disk-full';
   else if (tool === 'age' && /^(?:malformed|invalid|unknown|failed to parse|no matching).*recipient\b/iu.test(message)) cause = 'age-recipient';
-  return { cause, ...(sqlstate ? { sqlstate: sqlstate.slice(0, 5) } : {}) };
+  return { cause, ...(sqlstate ? { sqlstate } : {}) };
 }
 
-const transient = new Set<FailureCause>(['unknown', 'unreachable', 'timeout', 'dns']);
+const transient = new Set<FailureCause>(['unreachable', 'timeout', 'dns']);
 
 export function stderrCapture(tool: FailureDetails['tool']) {
   let pending = Buffer.alloc(0);
   let overflow = false;
   let permanent = false;
+  let retryBlocked = false;
   let details: FailureDetails = { cause: 'unknown' };
   const line = () => {
-    if (!overflow && !permanent) {
+    if (overflow) retryBlocked = true;
+    else if (!permanent) {
       const text = pending.toString('utf8').replace(/\r$/u, '');
-      const next = classify(text, tool);
-      permanent = !transient.has(next.cause) || /\b(?:ERROR|FATAL):/u.test(text);
-      if (permanent || next.cause !== 'unknown') details = next;
-      else if (next.sqlstate && !details.sqlstate) details = { ...details, sqlstate: next.sqlstate };
+      if (text.trim()) {
+        const next = classify(text, tool);
+        if (next.cause === 'unknown') retryBlocked = true;
+        permanent = (next.cause !== 'unknown' && !transient.has(next.cause))
+          || !!next.sqlstate || /\b(?:ERROR|FATAL):/u.test(text);
+        if (permanent || next.cause !== 'unknown') details = next;
+      }
     }
     pending = Buffer.alloc(0);
     overflow = false;
@@ -60,14 +75,19 @@ export function stderrCapture(tool: FailureDetails['tool']) {
     },
     details(): FailureDetails {
       line();
-      return { ...details, tool };
+      return { ...details, ...(retryBlocked && transient.has(details.cause) ? { cause: 'unknown' } : {}), tool };
     },
   };
 }
 
 export function failureDetails(error: unknown, tool?: FailureDetails['tool']): FailureDetails {
   try {
-    if (error instanceof BackupFailure) return failureDetailsSchema.parse({ ...error.diagnostics, ...(tool ? { tool } : {}) });
+    if (error instanceof BackupFailure) {
+      const details = failureDetailsSchema.parse({ ...error.diagnostics, ...(tool ? { tool } : {}) });
+      const sqlstate = postgresSqlstate(details.sqlstate, details.tool);
+      delete details.sqlstate;
+      return { ...details, ...(sqlstate ? { sqlstate } : {}) };
+    }
     const details: FailureDetails = { cause: 'unknown', ...(tool ? { tool } : {}) };
     if (typeof error !== 'object' || error === null) return details;
     if ('code' in error) {
@@ -77,8 +97,11 @@ export function failureDetails(error: unknown, tool?: FailureDetails['tool']): F
       if (error.code === 'ECONNREFUSED' || error.code === 'EHOSTUNREACH' || error.code === 'ENETUNREACH') details.cause = 'unreachable';
       if (error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN') details.cause = 'dns';
       if (['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'].some((code) => code === error.code)) details.cause = 'tls';
-      const sqlstate = failureDetailsSchema.shape.sqlstate.safeParse(error.code);
-      if (sqlstate.success && sqlstate.data) details.sqlstate = sqlstate.data;
+      const sqlstate = postgresSqlstate(error.code, tool);
+      if (sqlstate) {
+        details.sqlstate = sqlstate;
+        details.cause = sqlstateCauses.get(sqlstate) ?? 'unknown';
+      }
     }
     const name = failureDetailsSchema.shape.errorName.safeParse('name' in error ? error.name : undefined);
     if (name.success && name.data) {
@@ -86,7 +109,8 @@ export function failureDetails(error: unknown, tool?: FailureDetails['tool']): F
       if (tool === 's3' && ['AccessDenied', 'AccessDeniedException'].includes(name.data)) details.cause = 's3-access-denied';
       if (name.data === 'NoSuchBucket') details.cause = 'missing-bucket';
       if (['PermanentRedirect', 'AuthorizationHeaderMalformed', 'IllegalLocationConstraintException'].includes(name.data)) details.cause = 'wrong-region';
-      if (name.data === 'PreconditionFailed' || name.data === 'ConditionalRequestConflict') details.cause = 'existing-object';
+      if (name.data === 'PreconditionFailed') details.cause = 'existing-object';
+      if (tool === 's3' && ['RequestTimeout', 'RequestTimeoutException'].includes(name.data)) details.cause = 'timeout';
     }
     if ('$metadata' in error) {
       const metadata = error.$metadata;

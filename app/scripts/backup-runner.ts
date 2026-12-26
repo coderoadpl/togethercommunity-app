@@ -6,6 +6,7 @@ import { runBackupJob } from './backup/run.js';
 
 process.umask(0o077);
 disableSharedAwsConfig(process.env);
+process.stderr.on('error', () => undefined);
 const signal = watchTermination(process);
 const log = (event: { level: 'info' | 'warn' | 'error' } & Record<string, unknown>): void => {
   const stream = event.level === 'info' ? process.stdout : process.stderr;

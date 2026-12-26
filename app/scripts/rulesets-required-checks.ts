@@ -35,8 +35,10 @@ export type RulesetComparisonByBranch = Record<RulesetBranch, RulesetComparison>
 export const IGNORED_WORKFLOW_FILES: Readonly<Record<string, string>> = {
   'chromatic.yml':
     'the token-detection job is not a product gate, and the Chromatic job is gated on an optional project token',
-  'oss-hygiene.yml':
-    'pull request checks run on pull_request_target, while push checks use informational names',
+};
+
+export const PULL_REQUEST_TARGET_REQUIRED_JOBS: Readonly<Record<string, readonly string[]>> = {
+  'oss-hygiene.yml': ['oss-hygiene-deterministic', 'oss-hygiene-ai'],
 };
 
 const scalarSchema = z.union([z.string(), z.number(), z.boolean()]);
@@ -49,7 +51,7 @@ const workflowSchema = z.object({
     if: z.union([z.string(), z.boolean()]).optional(),
     'continue-on-error': z.union([z.boolean(), z.string()]).optional(),
     strategy: z.object({
-      matrix: z.record(z.unknown()).optional(),
+      matrix: z.union([z.record(z.unknown()), z.string()]).optional(),
     }).passthrough().optional(),
   }).passthrough()),
 }).passthrough();
@@ -268,11 +270,14 @@ const resolveMatrixValue = (value: unknown, context: ReadonlyMap<string, Scalar>
 };
 
 const matrixCombinations = (
-  matrix: Record<string, unknown> | undefined,
+  matrix: Record<string, unknown> | string | undefined,
   describe: string,
   context: ReadonlyMap<string, Scalar>,
 ): MatrixValues[] => {
   if (matrix === undefined) return [{}];
+  if (typeof matrix === 'string') {
+    throw new Error(`${describe}: matrix is an expression, so its check names cannot be derived`);
+  }
   const axes: [string, (string | number | boolean)[]][] = [];
   for (const [key, value] of Object.entries(matrix)) {
     if (key === 'include' || key === 'exclude') continue;
@@ -327,6 +332,14 @@ const matrixCombinations = (
   return combinations;
 };
 
+const pullRequestTargetContext = (branch: RulesetBranch): ReadonlyMap<string, Scalar> => new Map<string, Scalar>([
+  ['github.event_name', 'pull_request_target'],
+  ['github.ref', `refs/heads/${branch}`],
+  ['github.ref_name', branch],
+  ['github.ref_type', 'branch'],
+  ['github.base_ref', branch],
+]);
+
 const pullRequestContext = (
   branch: RulesetBranch,
   plan: ReadonlyMap<string, Scalar>,
@@ -364,16 +377,18 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];
 
-const hasPullRequestEvent = (value: unknown): boolean => {
-  if (value === 'pull_request') return true;
-  if (Array.isArray(value)) return value.includes('pull_request');
-  return isRecord(value) && Object.hasOwn(value, 'pull_request');
+type PullRequestEvent = 'pull_request' | 'pull_request_target';
+
+const hasEvent = (value: unknown, event: PullRequestEvent): boolean => {
+  if (value === event) return true;
+  if (Array.isArray(value)) return value.includes(event);
+  return isRecord(value) && Object.hasOwn(value, event);
 };
 
-const pullRequestBranches = (value: unknown): RulesetBranch[] => {
-  if (!hasPullRequestEvent(value)) return [];
+const pullRequestBranches = (value: unknown, event: PullRequestEvent): RulesetBranch[] => {
+  if (!hasEvent(value, event)) return [];
   if (!isRecord(value)) return [...RULESET_BRANCHES];
-  const trigger = value['pull_request'];
+  const trigger = value[event];
   if (!isRecord(trigger)) return [...RULESET_BRANCHES];
   if (Object.hasOwn(trigger, 'paths') || Object.hasOwn(trigger, 'paths-ignore')) return [];
   const types = strings(trigger['types']);
@@ -414,7 +429,17 @@ export const deriveCheckProducersFromWorkflowSources = (
   for (const source of sources) {
     if (Object.hasOwn(IGNORED_WORKFLOW_FILES, source.file)) continue;
     const workflow = workflowSchema.parse(parse(source.text));
-    for (const branch of pullRequestBranches(workflow.on)) {
+    for (const jobId of PULL_REQUEST_TARGET_REQUIRED_JOBS[source.file] ?? []) {
+      const describe = `${source.file} job "${jobId}"`;
+      const job = workflow.jobs[jobId];
+      if (job === undefined) throw new Error(`${describe}: the job is declared as a required check but does not exist`);
+      for (const branch of pullRequestBranches(workflow.on, 'pull_request_target')) {
+        for (const name of jobCheckNames(jobId, job, describe, pullRequestTargetContext(branch))) {
+          producers[branch].push({ name, file: source.file, job: jobId });
+        }
+      }
+    }
+    for (const branch of pullRequestBranches(workflow.on, 'pull_request')) {
       const context = pullRequestContext(branch, planContext(manifest, source.file, branch));
       for (const [jobId, job] of Object.entries(workflow.jobs)) {
         for (const name of jobCheckNames(jobId, job, `${source.file} job "${jobId}"`, context)) {

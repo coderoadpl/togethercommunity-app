@@ -5,6 +5,7 @@ staging -> main. Read context.json and confirm its pinned head/base and source.
 This is a cumulative release review, including interactions across merged PRs.
 First read merged-prs.json and diffstat.json, then files.json. Do not start by
 loading a 383-file patch wholesale or approving from constituent PR summaries.
+In merged-prs.json, merged_prs contains only staging merges; ungated_integration_prs records staging-next merges with base_ref as evidence, not enforced-gate results.
 
 Read PROMPT-staging.md.txt in this input directory. Apply its entire doctrine,
 required source-file list, blocking/advisory rules, read-only restrictions and

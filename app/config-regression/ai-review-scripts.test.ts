@@ -1025,26 +1025,27 @@ const createIntegrationInventoryFixture = (integration: 'merge' | 'fast-forward'
   mergePullRequest('nested-feature', 92, { referenceNumber: 77 });
   const featureMergeSha = mergePullRequest('staging-next', 77, { sourceRef: 'nested-feature' });
   mergePullRequest('staging-next', 78);
-  const expectedNumbers = [77, 78];
+  const expectedIntegrationNumbers = [77, 78];
+  const expectedStagingNumbers: number[] = [];
 
   if (integration === 'merge' || mergeStagingForward) {
     mergePullRequest('staging', 79);
-    expectedNumbers.push(79);
+    expectedStagingNumbers.push(79);
   }
   if (mergeStagingForward) {
     mergePullRequest('staging-next', 80, { sourceRef: 'staging' });
-    expectedNumbers.push(80);
+    expectedIntegrationNumbers.push(80);
   }
   if (integration === 'merge') {
     mergePullRequest('staging', 81, { sourceRef: 'staging-next' });
-    expectedNumbers.push(81);
+    expectedStagingNumbers.push(81);
   } else {
     runGit(repository, 'checkout', 'staging');
     runGit(repository, 'merge', '--ff-only', 'staging-next');
   }
   fixture.headSha = runGit(repository, 'rev-parse', 'staging');
   runGit(repository, 'update-ref', 'refs/pull/42/head', fixture.headSha);
-  return { fixture, candidates, expectedNumbers, featureMergeSha };
+  return { fixture, candidates, expectedStagingNumbers, expectedIntegrationNumbers, featureMergeSha };
 };
 
 const pullMetadata = (
@@ -1355,16 +1356,18 @@ describe('AI review preparation', () => {
 
   it.each([
     ['merge', false], ['fast-forward', false], ['merge', true], ['fast-forward', true],
-  ] as const)('inventories nested integration PRs exactly once after %s with staging forward-merge=%s', (integration, mergeStagingForward) => {
-    const { fixture, candidates, expectedNumbers, featureMergeSha } = createIntegrationInventoryFixture(integration, mergeStagingForward);
+  ] as const)('separates staging merges from ungated integration PRs exactly once after %s with staging forward-merge=%s', (integration, mergeStagingForward) => {
+    const { fixture, candidates, expectedStagingNumbers, expectedIntegrationNumbers, featureMergeSha } = createIntegrationInventoryFixture(integration, mergeStagingForward);
     const result = runPreparation(fixture, pullMetadata(fixture), { candidates });
     expect(result.status, result.stderr).toBe(0);
     const merged = z.object({
       merged_prs: z.array(z.object({ number: z.number(), merge_sha: z.string() })),
+      ungated_integration_prs: z.array(z.object({ number: z.number(), merge_sha: z.string(), base_ref: z.literal('staging-next') })),
       metadata_incomplete: z.array(z.unknown()),
     }).parse(JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8')));
-    expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right)).toEqual(expectedNumbers);
-    expect(merged.merged_prs.find((entry) => entry.number === 77)?.merge_sha).toBe(featureMergeSha);
+    expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right)).toEqual(expectedStagingNumbers);
+    expect(merged.ungated_integration_prs.map((entry) => entry.number).sort((left, right) => left - right)).toEqual(expectedIntegrationNumbers);
+    expect(merged.ungated_integration_prs.find((entry) => entry.number === 77)?.merge_sha).toBe(featureMergeSha);
     expect(merged.metadata_incomplete).toEqual([]);
     expect(result.ghCalls.match(/repos\/coderoadpl\/togethercommunity-app\/pulls\/77\n/g)).toHaveLength(1);
     if (integration === 'merge') {
@@ -1374,7 +1377,7 @@ describe('AI review preparation', () => {
   });
 
   it.each([2, 4])('caps merged-PR metadata reads at %s with first-parent candidates first and explicit overflow', (budget) => {
-    const { fixture, candidates, expectedNumbers } = createIntegrationInventoryFixture('merge', true);
+    const { fixture, candidates, expectedStagingNumbers, expectedIntegrationNumbers } = createIntegrationInventoryFixture('merge', true);
     const result = runPreparation(fixture, pullMetadata(fixture), {
       candidates, environment: { AI_REVIEW_PR_METADATA_BUDGET: String(budget) },
     });
@@ -1386,10 +1389,13 @@ describe('AI review preparation', () => {
     expect(reads).toEqual(expectedReads);
     const merged = z.object({
       merged_prs: z.array(z.object({ number: z.number() })),
+      ungated_integration_prs: z.array(z.object({ number: z.number(), base_ref: z.literal('staging-next') })),
       metadata_incomplete: z.array(z.object({ number: z.number(), error: z.string() })),
     }).parse(JSON.parse(readFileSync(join(result.inputRoot, 'merged-prs.json'), 'utf8')));
     expect(merged.merged_prs.map((entry) => entry.number).sort((left, right) => left - right))
-      .toEqual(expectedNumbers.filter((number) => expectedReads.includes(number)));
+      .toEqual(expectedStagingNumbers.filter((number) => expectedReads.includes(number)));
+    expect(merged.ungated_integration_prs.map((entry) => entry.number).sort((left, right) => left - right))
+      .toEqual(expectedIntegrationNumbers.filter((number) => expectedReads.includes(number)));
     expect(merged.metadata_incomplete.map((entry) => entry.number)).toEqual(orderedNumbers.slice(budget));
     expect(merged.metadata_incomplete.every((entry) => entry.error === 'MetadataBudgetExceeded')).toBe(true);
     const context = z.object({ completeness_errors: z.array(z.string()) })

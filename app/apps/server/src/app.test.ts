@@ -6050,8 +6050,10 @@ describe('server edge security baseline', () => {
     }
   });
 
-  it('allows the parcel locker map sources only on checkout form documents', async () => {
+  it.each([undefined, false, true])('gates only the Stripe sources on inline flag %s while preserving the parcel locker map policy', async (stripeElementsEnabled) => {
     const h = await directSalesLinkApp();
+    if (stripeElementsEnabled === undefined) delete h.base.stripeElementsEnabled;
+    else h.base.stripeElementsEnabled = stripeElementsEnabled;
     h.base.tenants.findSettings = async () => ({ ...h.settings, analyticsTagId: 'G-ABCDEF', analyticsMetaPixelId: '12345678',
       termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy' });
     h.app.get('/offer/:slug', (c) => c.html('<main>Checkout</main>'));
@@ -6065,19 +6067,21 @@ describe('server edge security baseline', () => {
       expect(response.headers.get('content-type'), path).toMatch(/^text\/html/u);
       return parseCsp(response);
     };
-    for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
+    h.app.get('/checkout/cart/pay', (c) => c.html('<main>Cart</main>'));
+    for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/checkout/cart', '/checkout/cart/pay', '/checkout/cart/pay?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set([
-        "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com',
+        "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl',
+        ...(stripeElementsEnabled ? ['https://js.stripe.com', 'https://*.js.stripe.com'] : []),
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
       expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
       expect(directives.has('worker-src'), path).toBe(false);
       expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
-        ? ["'self'", 'https://*.sentry.io', 'https://api.stripe.com']
-        : ["'self'", 'https:', 'https://api.stripe.com']));
+        ? ["'self'", 'https://*.sentry.io', ...(stripeElementsEnabled ? ['https://api.stripe.com'] : [])]
+        : ["'self'", 'https:', ...(stripeElementsEnabled ? ['https://api.stripe.com'] : [])]));
       expect(directives.get('frame-src'), path).toEqual(new Set([
-        'https:', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com',
+        'https:', ...(stripeElementsEnabled ? ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com'] : []),
       ]));
     }
     for (const path of [
@@ -6127,7 +6131,7 @@ describe('server edge security baseline', () => {
       return directives;
     };
     const lines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const form = new Set(["'self'", 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com']);
+    const form = new Set(["'self'", 'https://geowidget.inpost.pl']);
     const success = new Set(["'self'", 'https://www.googletagmanager.com/gtag/', 'https://connect.facebook.net']);
     for (const [query, scriptSources] of [
       ['', form], ['status=cancelled', form], ['code=SPRING', form], ['checkout=together', form], ['status=successful', form],
@@ -6139,7 +6143,7 @@ describe('server edge security baseline', () => {
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
       expect(cart.has('worker-src'), query).toBe(false);
-      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:', ...(scriptSources === form ? ['https://api.stripe.com'] : [])]));
+      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
     expect(await policy('/checkout/cart')).toEqual(await policy('/checkout/product-1'));
@@ -6164,12 +6168,11 @@ describe('server edge security baseline', () => {
       const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(formDocument ? ['https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
-      const htmlFormDocument = formDocument && response.headers.get('content-type')?.startsWith('text/html') === true;
       expect(directives.get('connect-src')).toEqual(new Set([
-        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:', ...(htmlFormDocument ? ['https://api.stripe.com'] : []),
+        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:',
       ]));
       expect(directives.get('img-src')).toEqual(new Set(["'self'", 'data:', 'https:']));
     }
@@ -9165,7 +9168,7 @@ describe('public checkout session-status route', () => {
     const response = await app.request(path('cs_live_paid123'), { headers: { host: 'acme.localhost:48730' } });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: 'cs_live_paid123' }, 'live');
   });
 
@@ -9180,7 +9183,7 @@ describe('public checkout session-status route', () => {
     }] }], tagId, metaPixelId);
     const response = await app.request(path('cs_live_paid123'), { headers: { [TENANT_HEADER]: 'acme' } });
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: {
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', analytics: {
       transactionId: 'order-status', value: 99, currency: 'PLN', offerSlug: null, fbclid: null, attributionAt: null,
       items: [{ itemId: 'product-analytics', itemName: 'Analytics product', price: 99 }],
     } } });
@@ -9197,12 +9200,39 @@ describe('public checkout session-status route', () => {
     }
   });
 
+  it.each(['one_time', 'subscription'] as const)('adds metadata only when requested for a %s payment', async (kind) => {
+    const { app } = statusApp([{ ...order, kind: kind === 'subscription' ? 'recurring' : 'one_time' }]);
+    const legacy = await app.request(path('cs_live_paid123'), { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(await legacy.json()).toEqual({ ok: true, data: { status: 'paid' } });
+    const current = await app.request(`${path('cs_live_paid123')}&statusVersion=2`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(await current.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: kind } });
+  });
+
+  it.each(['3&statusVersion=2', '2&statusVersion=3', '2&statusVersion=2'])('rejects repeated checkout status versions %s before reading orders', async (versions) => {
+    const { app, findOrderByProviderObjectIds } = statusApp();
+    const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${versions}`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+    expect(findOrderByProviderObjectIds).not.toHaveBeenCalled();
+  });
+  it.each(['2', '3', '1000'])('serves checkout metadata to a paired-version client requesting %s', async (version) => {
+    const { app } = statusApp();
+    const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${version}`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
+  });
+  it.each(['', '1', '2.5', '-2', '1001', 'Infinity', '2e0', '02', 'abc'])('rejects nonsensical checkout status version %s', async (version) => {
+    const { app } = statusApp();
+    const response = await app.request(`${path('cs_live_paid123')}&statusVersion=${version}`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(response.status).toBe(400);
+  });
+
   it('uses the tenant header and test-session mode', async () => {
     const sessionId = 'cs_test_paid123';
     const { app, findOrderByProviderObjectIds } = statusApp([
       { ...order, mode: 'test', providerObjectIds: { checkoutSession: sessionId } },
     ]);
-    const response = await app.request(path(sessionId), { headers: { [TENANT_HEADER]: 'acme' } });
+    const response = await app.request(`${path(sessionId)}&statusVersion=2`, { headers: { [TENANT_HEADER]: 'acme' } });
     expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'test', purchaseKind: 'one_time' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: sessionId }, 'test');
   });
@@ -10130,13 +10160,11 @@ describe('anonymous public surface routes', () => {
     };
     const outputSchema = envelopeSchema(courseStructureOutputSchema);
     const storedBody = outputSchema.safeParse(storedCopy.body);
-    expect(storedBody.success).toBe(false);
-    if (!storedBody.success) expect(storedBody.error.issues.map((issue) => issue.path)).toEqual([
-      ['data', 'structure', 'modules', 0, 'lessonCount'],
-      ['data', 'structure', 'modules', 0, 'previewLessonCount'],
-      ['data', 'structure', 'modules', 0, 'chapters', 0, 'lessonCount'],
-      ['data', 'structure', 'modules', 0, 'chapters', 0, 'previewLessonCount'],
-    ]);
+    expect(storedBody.success).toBe(true);
+    if (storedBody.success && storedBody.data.ok) {
+      expect(storedBody.data.data.structure.modules[0]?.lessonCount).toBeUndefined();
+      expect(storedBody.data.data.structure.modules[0]?.previewLessonCount).toBeUndefined();
+    }
     const app = publicApp({ courses: [publicCourse] });
     const path = API_PATHS.publicCourseStructure.replace(':courseId', publicCourse.id);
 
@@ -17416,11 +17444,11 @@ describe('surface document guard', () => {
   const checkoutFormPolicy = (response: Response) => {
     const directives = parseCsp(response);
     expect(directives.get('script-src')).toEqual(new Set([
-      "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com',
+      "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl',
     ]));
     expect(directives.get('style-src')).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
-    expect(directives.get('connect-src')).toEqual(new Set(["'self'", 'https:', 'https://api.stripe.com']));
-    expect(directives.get('frame-src')).toEqual(new Set(['https:', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com']));
+    expect(directives.get('connect-src')).toEqual(new Set(["'self'", 'https:']));
+    expect(directives.get('frame-src')).toEqual(new Set(['https:']));
     return policyOf(response);
   };
   const checkoutSuccessPolicy = (response: Response) => {
@@ -18945,7 +18973,7 @@ describe('surface document guard', () => {
       const afterTheMove = await readStatus(shop, returnAddress);
 
       expect(beforeTheMove).toMatchObject({ status: 'paid', returnUrl: returnAddress, checkoutRef: 'ref-1' });
-      expect(afterTheMove).toEqual({ status: 'paid', mode: 'live', purchaseKind: 'one_time' });
+      expect(afterTheMove).toEqual({ status: 'paid' });
       expect((await get(shop.app, hosts.main, '/cart')).headers.get('location')).toBe(`${aliasOrigin}/cart`);
       expect(buyer.pieces(mainOrigin)).toBe(2);
     });

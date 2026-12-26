@@ -521,7 +521,9 @@ export const checkoutTestTokenMintOutputSchema = z.object({ url: z.string().url(
 export const checkoutTestTokenRedeemInputSchema = z.object({ token: z.string().max(256) }).strict();
 export const checkoutTestTokenRedeemOutputSchema = z.object({ enabled: z.literal(true), expiresAt: z.string() });
 
-export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInputSchema;
+export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInputSchema.extend({
+  statusVersion: z.string().regex(/^[1-9]\d{0,3}$/).refine((value) => Number(value) >= 2 && Number(value) <= 1000).optional(),
+});
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
   status: z.enum(['pending', 'paid', 'cancelled']),

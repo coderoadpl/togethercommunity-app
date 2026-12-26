@@ -1,8 +1,10 @@
-import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useMutation, useQueryClient, type Query } from '@tanstack/react-query';
 
 import { actions } from '../../../api.js';
 
 type TenantSettingsData = Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>;
+
+const hasNoData = (query: Query) => query.state.data === undefined;
 
 export const useInvoiceSettingsSave = () => {
   const queryClient = useQueryClient();
@@ -15,7 +17,11 @@ export const useInvoiceSettingsSave = () => {
         cached === undefined ? undefined : { ...cached, settings: { ...cached.settings, ...savedFields } });
     },
     onSettled: async () => {
-      await queryClient.cancelQueries(actions.ossThresholdCounter);
+      // Invalidation itself replaces a running read of a query that has data; cancelling that read would end another panel's wait for it on the old data.
+      await Promise.all([
+        queryClient.cancelQueries({ ...actions.tenantSettingsInvalidates(), predicate: hasNoData }),
+        queryClient.cancelQueries(actions.ossThresholdCounter),
+      ]);
       await Promise.all([
         queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
         queryClient.invalidateQueries(actions.ossThresholdCounter),

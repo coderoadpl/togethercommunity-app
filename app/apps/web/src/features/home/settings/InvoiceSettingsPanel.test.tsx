@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
@@ -16,9 +16,11 @@ import { crossBorderEn as copy } from '../../../i18n/cross-border.en.js';
 import { en } from '../../../i18n/en.js';
 import { renderWithProviders } from '../../../test/render.js';
 import { server } from '../../../test/server.js';
+import { CheckoutReturnSettingsCard } from './CheckoutReturnSettingsCard.js';
 import { InvoiceSettingsPanel } from './InvoiceSettingsPanel.js';
 
 const REOPEN = 'Reopen the panel';
+const CLOSE = 'Close the panel';
 
 const belowThreshold: OssThresholdCounter = {
   enabled: true, destinationTaxationChosen: false, ossRegistered: false, taxYear: 2027, currentYearNetPlnCents: 10_000,
@@ -42,6 +44,8 @@ interface Backend {
   settingsReads: 'answer' | 'fail';
   reads: number;
   beforeRead: Promise<void>;
+  beforeCounter: Promise<void>;
+  destinationChoiceBindingEnds: string | null;
   saveAnswers: 'answer' | 'fail';
   saves: Record<string, unknown>[];
   commits: number;
@@ -60,6 +64,8 @@ const installBackend = () => {
     settingsReads: 'answer',
     reads: 0,
     beforeRead: Promise.resolve(),
+    beforeCounter: Promise.resolve(),
+    destinationChoiceBindingEnds: null,
     saveAnswers: 'answer',
     saves: [],
     commits: 0,
@@ -70,12 +76,17 @@ const installBackend = () => {
   server.use(
     http.get('/api/tenant/settings', async () => {
       backend.reads += 1;
+      const settings = backend.settings;
       await backend.beforeRead;
       return backend.settingsReads === 'fail'
         ? internalError()
-        : HttpResponse.json({ ok: true, data: { settings: { ...backend.settings, supportConfigured: true }, personalisationMaxBytes: 1_024 } });
+        : HttpResponse.json({ ok: true, data: { settings: { ...settings, supportConfigured: true }, personalisationMaxBytes: 1_024 } });
     }),
-    http.get('/api/sales/oss-threshold', () => HttpResponse.json({ ok: true, data: { ...belowThreshold, ossRegistered: ossRegistered() } })),
+    http.get('/api/sales/oss-threshold', async () => {
+      const counter = { ...belowThreshold, ossRegistered: ossRegistered(), destinationChoiceBindingEnds: backend.destinationChoiceBindingEnds };
+      await backend.beforeCounter;
+      return HttpResponse.json({ ok: true, data: counter });
+    }),
     http.post('/api/tenant/settings', async ({ request }) => {
       const patch = patchSchema.parse(await request.json());
       backend.saves.push(patch);
@@ -92,17 +103,23 @@ const installBackend = () => {
 
 const ReopenablePanel = () => {
   const [openings, setOpenings] = useState(0);
+  const [closed, setClosed] = useState(false);
+  const reopen = () => {
+    setOpenings(openings + 1);
+    setClosed(false);
+  };
   return (
     <>
-      <button type="button" onClick={() => setOpenings(openings + 1)}>{REOPEN}</button>
-      <InvoiceSettingsPanel key={openings} canEdit />
+      <button type="button" onClick={() => setClosed(true)}>{CLOSE}</button>
+      <button type="button" onClick={reopen}>{REOPEN}</button>
+      {closed ? null : <InvoiceSettingsPanel key={openings} canEdit />}
     </>
   );
 };
 
-const renderPanel = async () => {
+const renderPanel = async (otherPanel: ReactNode = null) => {
   const router = createRouter({
-    routeTree: createRootRoute({ component: ReopenablePanel }),
+    routeTree: createRootRoute({ component: () => <><ReopenablePanel />{otherPanel}</> }),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   });
   const rendered = renderWithProviders(<ToastProvider><RouterProvider router={router} /></ToastProvider>);
@@ -112,6 +129,9 @@ const renderPanel = async () => {
 
 const sellerSaveButton = () => screen.getByRole('button', { name: en.billing.saveSeller });
 const scopeSelect = () => screen.getByRole('combobox', { name: new RegExp(en.billing.autoIssueScope) });
+
+const closePanel = () => userEvent.click(screen.getByRole('button', { name: CLOSE }));
+const reopenPanel = () => userEvent.click(screen.getByRole('button', { name: REOPEN }));
 
 const queuedRenders = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -269,7 +289,7 @@ describe('invoice settings after a save', () => {
 
     await userEvent.click(screen.getByLabelText(copy.ossRegistered));
     await waitFor(() => expect(backend.saves).toHaveLength(1));
-    await userEvent.click(screen.getByRole('button', { name: REOPEN }));
+    await reopenPanel();
     expect(await screen.findByLabelText(copy.ossRegistered)).not.toBeChecked();
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(queryClient.getQueryData(actions.ossThresholdCounter.queryKey)).toMatchObject({ ossRegistered: false });
@@ -302,5 +322,171 @@ describe('invoice settings after a save', () => {
       personalisationMaxBytes: 1_024,
       settings: { supportConfigured: true, invoiceSellerName: 'Example Seller', autoIssueInvoiceScope: 'all' },
     });
+  });
+
+  it.each([
+    ['is answered', 'answer'],
+    ['loses its answer', 'fail'],
+  ] as const)('drops a first read older than a queued save that %s', async (_label, saveAnswers) => {
+    const { backend, ossRegistered } = installBackend();
+    const commit = gate();
+    const readBeforeCommit = gate();
+    const readAfterSave = gate();
+    const { queryClient } = await renderPanel();
+    const settingsState = () => queryClient.getQueryState(actions.tenantSettings.queryKey);
+
+    backend.beforeCommit = commit.opened;
+    backend.saveAnswers = saveAnswers;
+    act(() => onlineManager.setOnline(false));
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await closePanel();
+    await waitFor(() => expect(settingsState()).toBeUndefined());
+    expect(backend.saves).toHaveLength(0);
+
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(backend.saves).toHaveLength(1));
+    backend.beforeRead = readBeforeCommit.opened;
+    await reopenPanel();
+    await waitFor(() => expect(backend.reads).toBe(2));
+
+    backend.beforeRead = readAfterSave.opened;
+    commit.open();
+    await waitFor(() => expect(settingsState()).toMatchObject({ isInvalidated: true }));
+    expect(ossRegistered()).toBe(true);
+    readBeforeCommit.open();
+    readAfterSave.open();
+
+    await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
+    backend.saveAnswers = 'answer';
+    await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
+    await waitFor(() => expect(backend.commits).toBe(2));
+    expect(backend.saves.map((sent) => registrationSchema.parse(sent).crossBorderVat.ossRegistered)).toEqual([true, true]);
+    expect(ossRegistered()).toBe(true);
+    await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked();
+  });
+
+  it('keeps the destination choice locked until the counter tells how long it binds', async () => {
+    const { backend } = installBackend();
+    const counterRead = gate();
+    const { queryClient } = await renderPanel();
+    const destinationChoice = () => screen.getByLabelText(copy.destinationTaxationChosen);
+
+    backend.beforeCounter = counterRead.opened;
+    backend.destinationChoiceBindingEnds = '2999-01-01';
+    await userEvent.click(destinationChoice());
+    await waitFor(() => expect(backend.reads).toBe(2));
+    await waitFor(() => expect(queryClient.isFetching(actions.tenantSettings)).toBe(0));
+    await act(queuedRenders);
+    expect(destinationChoice()).toBeChecked();
+    expect(queryClient.isFetching(actions.ossThresholdCounter)).toBe(1);
+    expect(destinationChoice()).toBeDisabled();
+
+    counterRead.open();
+    expect(await screen.findByText(copy.destinationChoiceBinding('2999-01-01'))).toBeVisible();
+    await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
+    expect(destinationChoice()).toBeDisabled();
+    await userEvent.click(screen.getByLabelText(copy.vatUeRegistered));
+    await waitFor(() => expect(backend.saves).toHaveLength(2));
+    expect(backend.saves[1]).toMatchObject({ crossBorderVat: { destinationTaxationChosen: true, vatUeRegistered: true } });
+  });
+
+  it('never unlocks editing between dropping a running read and starting the next one', async () => {
+    const { backend } = installBackend();
+    const commit = gate();
+    const readBeforeCommit = gate();
+    const readAfterSave = gate();
+    const { queryClient } = await renderPanel();
+
+    backend.beforeCommit = commit.opened;
+    backend.saveAnswers = 'fail';
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await waitFor(() => expect(backend.saves).toHaveLength(1));
+    backend.beforeRead = readBeforeCommit.opened;
+    act(() => { void queryClient.invalidateQueries(actions.tenantSettingsInvalidates()); });
+    await waitFor(() => expect(backend.reads).toBe(2));
+    expectEditingLocked();
+
+    const lockChanges = new MutationObserver(() => {});
+    lockChanges.observe(screen.getByLabelText(copy.vatUeRegistered), { attributeFilter: ['disabled'] });
+    backend.beforeRead = readAfterSave.opened;
+    commit.open();
+    await waitFor(() => expect(backend.reads).toBe(3));
+    readBeforeCommit.open();
+    await act(queuedRenders);
+    expect(lockChanges.takeRecords()).toHaveLength(0);
+    lockChanges.disconnect();
+    expectEditingLocked();
+
+    readAfterSave.open();
+    await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked();
+  });
+
+  it('leaves a save of another panel waiting for the settings until they are read again', async () => {
+    const { backend } = installBackend();
+    const commit = gate();
+    const readOfOtherPanel = gate();
+    const readAfterSave = gate();
+    await renderPanel(<CheckoutReturnSettingsCard canEdit />);
+    const card = within(screen.getByTestId('checkout-return-settings'));
+    const origins = () => card.getByRole('textbox');
+    const saveOrigins = () => card.getByRole('button');
+
+    backend.beforeCommit = commit.opened;
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await waitFor(() => expect(backend.saves).toHaveLength(1));
+    backend.beforeCommit = Promise.resolve();
+    backend.beforeRead = readOfOtherPanel.opened;
+    await userEvent.type(origins(), 'https://shop.example.com');
+    await userEvent.click(saveOrigins());
+    await waitFor(() => expect(backend.reads).toBe(2));
+
+    backend.beforeRead = readAfterSave.opened;
+    commit.open();
+    await waitFor(() => expect(backend.reads).toBe(3));
+    await act(queuedRenders);
+    expect(origins()).toHaveValue('https://shop.example.com');
+    expect(saveOrigins()).toBeDisabled();
+
+    readAfterSave.open();
+    await waitFor(() => expect(saveOrigins()).toBeEnabled());
+    expect(origins()).toHaveValue('https://shop.example.com');
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked();
+  });
+
+  it.each([
+    ['before the save settles', false],
+    ['while the settings are read after the save', true],
+  ])('reads the settings again on opening when the panel was closed %s', async (_label, closedAfterSave) => {
+    const { backend } = installBackend();
+    const commit = gate();
+    const droppedRead = gate();
+    const readOnOpening = gate();
+    const { queryClient } = await renderPanel();
+    queryClient.setQueryDefaults(actions.tenantSettings.queryKey, { gcTime: 300_000, staleTime: 30_000 });
+
+    backend.beforeCommit = commit.opened;
+    backend.saveAnswers = 'fail';
+    await userEvent.click(screen.getByLabelText(copy.ossRegistered));
+    await waitFor(() => expect(backend.saves).toHaveLength(1));
+    backend.beforeRead = droppedRead.opened;
+    if (closedAfterSave) commit.open();
+    else act(() => { void queryClient.invalidateQueries(actions.tenantSettingsInvalidates()); });
+    await waitFor(() => expect(backend.reads).toBe(2));
+    await closePanel();
+    commit.open();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    droppedRead.open();
+    expect(queryClient.getQueryState(actions.tenantSettings.queryKey)).toMatchObject({ fetchStatus: 'idle', isInvalidated: true });
+    expect(backend.reads).toBe(2);
+
+    backend.beforeRead = readOnOpening.opened;
+    await reopenPanel();
+    await waitFor(() => expect(backend.reads).toBe(3));
+    expectEditingLocked();
+    readOnOpening.open();
+    await waitFor(() => expect(screen.getByLabelText(copy.vatUeRegistered)).toBeEnabled());
+    expect(screen.getByLabelText(copy.ossRegistered)).toBeChecked();
   });
 });

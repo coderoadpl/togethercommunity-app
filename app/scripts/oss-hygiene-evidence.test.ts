@@ -320,6 +320,12 @@ describe('GitHub API failures and pagination', () => {
     expect(await projectWith({ events: [...labels, { event: 'base_ref_changed', created_at: day(5) }] }).project.evidence()).toEqual([]);
   });
 
+  it('counts an incomplete run listing as a failed lookup', async () => {
+    const { project, head } = projectWith();
+    project.runs.set(head, Array.from({ length: 101 }, () => project.run('feature/one', head)));
+    expect(await project.lookup()).toEqual({ ranges: [], failedLookups: 1 });
+  });
+
   it('keeps the evidence of other pull requests when one lookup fails', async () => {
     const { project, head } = projectWith();
     const second = project.mergedPull('feature/two', { 'two.txt': 'second text\n' });
@@ -634,6 +640,30 @@ describe('planning and preparing a release pull request', () => {
     expect((await review(project, 'plan', { head: 'staging' })).status).toBe(0);
     project.runs.set(evaluated, [project.run('feature/large', evaluated, { conclusion: 'failure' })]);
     expect((await review(project, 'plan', { head: 'staging' })).status).toBe(1);
+  });
+
+  it('keeps evidence for a composed pull request whose multi-byte text already exceeds the byte floor', async () => {
+    const project = new Project();
+    project.git(['checkout', '-q', '-b', 'feature/one', 'staging-next']);
+    project.write('one.txt', 'one\n');
+    project.commit('m'.repeat(50_000));
+    project.merge('feature/one', 'staging-next');
+    project.git(['branch', 'staging', 'main']);
+    project.git(['branch', 'release/composed', 'staging-next']);
+    const composed = project.git(['rev-parse', 'release/composed']);
+    const text = { title: 'Release', body: '€'.repeat(30_000) };
+    project.recordPull('release/composed', composed, project.merge('release/composed', 'staging'), { base: project.pullBase('staging'), ...text });
+    project.runs.set(composed, [project.run('release/composed', composed)]);
+    const { change } = collectDiffByCommit(project.root, project.base, composed, JSON.stringify(text), policy);
+    expect(Buffer.byteLength(change.pullRequest, 'utf8')).toBe(90_008);
+    const parts = partitionChange(change);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]?.files.reduce((sum, file) => sum + Buffer.byteLength(file.content, 'utf8'), 0)).toBe(140_444);
+    project.mergedPull('feature/large', { 'large.txt': large });
+    project.merge('staging-next', 'staging');
+    const plan = await review(project, 'plan', { head: 'staging' });
+    expect(plan.status, plan.log).toBe(0);
+    expect(parseEvaluatedRanges(plan.outputs.get('evidence') ?? '').map((range) => range.head)).toContain(composed);
   });
 
   it.each([

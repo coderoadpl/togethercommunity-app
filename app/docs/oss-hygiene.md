@@ -131,7 +131,8 @@ request's merge base and its exact final head. All of these must hold:
   evidence, because any workflow can report one; `oss-hygiene-push-*` results are not
   evidence either. No matching run may be unfinished. Cancelled runs are ignored.
   Both the newest run and the most recently started one must have succeeded, so a
-  later red run or a re-run that turns red withdraws the evidence.
+  later red run or a re-run that turns red withdraws the evidence, subject to the
+  run-order metadata limit below.
 - The base of the pull request did not change after that run, nor in the five minutes
   before it.
 - The prompt is byte for byte the same in every revision of that stretch of the base
@@ -146,10 +147,11 @@ request's merge base and its exact final head. All of these must hold:
   release pull request that relied on evidence therefore does not keep it alive after
   that evidence is withdrawn, within the limits below.
 
-Anything missing, expired, unexpected or unreadable (an API error, a rate limit, an
-incomplete page) means no evidence for that pull request; if the list of pull requests
-cannot be read, there is none at all. An evidence list longer than 100000 bytes is not
-used. The change is then evaluated or refused as before.
+Except for the run-order metadata limit below, anything missing, expired, unexpected
+or unreadable (an API error, a rate limit, an incomplete page) means no evidence for
+that pull request; if the list of pull requests cannot be read, there is none at all.
+An evidence list longer than 100000 bytes is not used. The change is then evaluated or
+refused as before.
 
 What the model still receives:
 
@@ -183,6 +185,10 @@ Limits to know:
 
 - A meaning that appears only when separately evaluated lines are read together is not
   evaluated again. Changes that only delete lines are left out of the rest.
+- Run ordering trusts GitHub's `run_number` and `run_started_at` without fully
+  validating them. A missing or unreadable ordering field does not always reject
+  evidence. Ties use response order, not the attempt or run ID; a green run can be
+  selected even when another tied run failed.
 - Someone who may delete workflow runs could remove a later red run.
 - The rule trusts the base revision GitHub records and the first-parent line of the base
   branch. A direct push that rewrites or replaces that line is outside this proof; a
@@ -197,10 +203,11 @@ Limits to know:
 
 The plan step reads pull requests, workflow runs and issue events with the workflow's
 own read-only token. The log shows only counts: evaluated pull requests, commits left to
-evaluate and evidence lookups that failed. A failed lookup next to a refusal points to a
-token or API problem, not to the size alone. The scripts, policy, prompt and evidence
-rule come from the release pull request's base; the workflow definition comes from the
-default branch. A promotion is therefore judged by what `main` held before it: the
+evaluate and evidence lookups that failed. An incomplete run listing, including more
+than 100 runs for one head, gives no evidence and counts as a failed lookup. A failed
+lookup next to a refusal points to a token, API or listing-limit problem, not to the
+change size alone. The scripts, policy, prompt and evidence rule come from the release
+pull request's base; the workflow definition comes from the default branch. A promotion is therefore judged by what `main` held before it: the
 promotion that first brings a change of these files to `main` runs under the previous
 version.
 

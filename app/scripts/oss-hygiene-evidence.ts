@@ -119,6 +119,8 @@ function evaluatedRange(root: string, candidate: Candidate, trustedPrompt: Buffe
 
 async function hasPassingRun(read: ReadApi, repository: string, candidate: Candidate): Promise<boolean> {
   const runs = await read(`repos/${repository}/actions/workflows/${HYGIENE_WORKFLOW}/runs?head_sha=${candidate.head}&event=pull_request_target&per_page=${String(PAGE_SIZE)}`);
+  const listing = field(runs, 'workflow_runs');
+  if (!Array.isArray(listing) || listing.length !== field(runs, 'total_count')) throw new Error('Incomplete workflow run listing');
   const decidedAt = decidingRunTime(runs, repository, candidate.branch, candidate.head);
   if (decidedAt === undefined) return false;
   const events = await everyPage(read, `repos/${repository}/issues/${String(candidate.number)}/events`);

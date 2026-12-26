@@ -212,7 +212,7 @@ async function releaseEvidence({ root, base, head, policy }: ChangeInput): Promi
   const read = githubApi(token, process.env.GITHUB_API_URL ?? 'https://api.github.com');
   const fitsAlone: FitsAlone = (range, pullRequest) => {
     const { change } = collectDiffByCommit(root, range.base, range.head, pullRequest, policy);
-    const longestText = change.pullRequest.padEnd(GITHUB_TITLE_LIMIT + GITHUB_BODY_LIMIT + 1, 'x');
+    const longestText = change.pullRequest + 'x'.repeat(Math.max(0, GITHUB_TITLE_LIMIT + GITHUB_BODY_LIMIT + 1 - bytes(change.pullRequest)));
     return fitsReview({ ...change, pullRequest: longestText }, MAX_PARTS - SPARE_PARTS);
   };
   const { ranges, failedLookups } = await findEvaluatedRanges({ root, base, head, repository, trustedPrompt: readFileSync(join(root, PROMPT_PATH)), read, fitsAlone });

@@ -49,6 +49,31 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
   const untilBlockedBy = (observer: pg.Client, blockerPid: number, count = 1): Promise<number[]> =>
     untilSessions(observer, count, SESSIONS_BLOCKED_BY, [blockerPid]);
 
+  const untilLockWaiters = async (observer: pg.Client, count: number): Promise<void> => { await untilSessions(observer, count, WAITING_SESSIONS, []); };
+
+  const queueBehindRowLock = async (
+    databaseUrl: string,
+    lock: { statement: string; values: string[] },
+    operations: readonly (() => Promise<unknown>)[],
+  ): Promise<PromiseSettledResult<unknown>[]> => {
+    const blocker = new pg.Client({ connectionString: databaseUrl });
+    const observer = new pg.Client({ connectionString: databaseUrl });
+    try {
+      await Promise.all([blocker.connect(), observer.connect()]);
+      await blocker.query('BEGIN');
+      await blocker.query(lock.statement, lock.values);
+      const queued: Promise<unknown>[] = [];
+      for (const operation of operations) {
+        queued.push(operation());
+        await untilLockWaiters(observer, queued.length);
+      }
+      await blocker.query('COMMIT');
+      return await Promise.allSettled(queued);
+    } finally {
+      await Promise.all([blocker.end(), observer.end()]);
+    }
+  };
+
   const commitWhileBlocking = async <T>(
     database: { db: Db; url: string },
     writeFirst: (tx: Db) => Promise<unknown>,
@@ -108,7 +133,8 @@ export const createLockWaitWatch = (beforeEach: BeforeEach) => {
 
   return {
     until,
-    untilLockWaiters: async (observer: pg.Client, count: number): Promise<void> => { await untilSessions(observer, count, WAITING_SESSIONS, []); },
+    untilLockWaiters,
+    queueBehindRowLock,
     untilBlockedBy,
     commitWhileBlocking,
     takeAfterHolderCommits,

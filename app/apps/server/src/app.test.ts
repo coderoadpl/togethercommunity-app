@@ -6050,8 +6050,10 @@ describe('server edge security baseline', () => {
     }
   });
 
-  it('allows the parcel locker map sources only on checkout form documents', async () => {
+  it.each([undefined, false, true])('gates only the Stripe sources on inline flag %s while preserving the parcel locker map policy', async (stripeElementsEnabled) => {
     const h = await directSalesLinkApp();
+    if (stripeElementsEnabled === undefined) delete h.base.stripeElementsEnabled;
+    else h.base.stripeElementsEnabled = stripeElementsEnabled;
     h.base.tenants.findSettings = async () => ({ ...h.settings, analyticsTagId: 'G-ABCDEF', analyticsMetaPixelId: '12345678',
       termsUrl: 'https://acme.example/terms', privacyUrl: 'https://acme.example/privacy' });
     h.app.get('/offer/:slug', (c) => c.html('<main>Checkout</main>'));
@@ -6065,19 +6067,21 @@ describe('server edge security baseline', () => {
       expect(response.headers.get('content-type'), path).toMatch(/^text\/html/u);
       return parseCsp(response);
     };
-    for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
+    h.app.get('/checkout/cart/pay', (c) => c.html('<main>Cart</main>'));
+    for (const path of ['/checkout/product-1', '/checkout/product-1?status=cancelled', '/checkout/cart', '/checkout/cart/pay', '/checkout/cart/pay?status=cancelled', '/offer/bundle?checkout=together', '/offer/bundle?status=cancelled', '/offer/bundle?checkout=together&status=cancelled']) {
       const directives = await htmlDocument(path);
       expect(directives.get('script-src'), path).toEqual(new Set([
-        "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com',
+        "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl',
+        ...(stripeElementsEnabled ? ['https://js.stripe.com', 'https://*.js.stripe.com'] : []),
       ]));
       expect(directives.get('style-src'), path).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
       expect(directives.get('font-src'), path).toEqual(new Set(["'self'", 'data:']));
       expect(directives.has('worker-src'), path).toBe(false);
       expect(directives.get('connect-src'), path).toEqual(new Set(path.startsWith('/offer/')
-        ? ["'self'", 'https://*.sentry.io', 'https://api.stripe.com']
-        : ["'self'", 'https:', 'https://api.stripe.com']));
+        ? ["'self'", 'https://*.sentry.io', ...(stripeElementsEnabled ? ['https://api.stripe.com'] : [])]
+        : ["'self'", 'https:', ...(stripeElementsEnabled ? ['https://api.stripe.com'] : [])]));
       expect(directives.get('frame-src'), path).toEqual(new Set([
-        'https:', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com',
+        'https:', ...(stripeElementsEnabled ? ['https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com'] : []),
       ]));
     }
     for (const path of [
@@ -6127,7 +6131,7 @@ describe('server edge security baseline', () => {
       return directives;
     };
     const lines = 'lines=00000000-0000-4000-8000-0000000000a1.2~00000000-0000-4000-8000-0000000000a2.1';
-    const form = new Set(["'self'", 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com']);
+    const form = new Set(["'self'", 'https://geowidget.inpost.pl']);
     const success = new Set(["'self'", 'https://www.googletagmanager.com/gtag/', 'https://connect.facebook.net']);
     for (const [query, scriptSources] of [
       ['', form], ['status=cancelled', form], ['code=SPRING', form], ['checkout=together', form], ['status=successful', form],
@@ -6139,7 +6143,7 @@ describe('server edge security baseline', () => {
       expect(cart.get('script-src'), query).toEqual(scriptSources);
       expect(cart.get('style-src'), query).toEqual(new Set(["'self'", "'unsafe-inline'", ...(scriptSources === form ? ['https://geowidget.inpost.pl'] : [])]));
       expect(cart.has('worker-src'), query).toBe(false);
-      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:', ...(scriptSources === form ? ['https://api.stripe.com'] : [])]));
+      expect(cart.get('connect-src'), query).toEqual(new Set(["'self'", 'https:']));
     }
     expect(await policy('/checkout/cart/pay')).toEqual(await policy('/checkout/product-1'));
     expect(await policy('/checkout/cart')).toEqual(await policy('/checkout/product-1'));
@@ -6164,12 +6168,11 @@ describe('server edge security baseline', () => {
       const formDocument = path.startsWith('/checkout/') || path.includes('checkout=together') || path.includes('status=cancelled');
       expect(directives.get('script-src')).toEqual(new Set([
         "'self'", scriptNonce(directives),
-        ...(formDocument ? ['https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com'] : []),
+        ...(formDocument ? ['https://geowidget.inpost.pl'] : []),
       ]));
       const serverDocument = path.startsWith('/offer/') || path.startsWith('/legal/') || path.startsWith('/api/');
-      const htmlFormDocument = formDocument && response.headers.get('content-type')?.startsWith('text/html') === true;
       expect(directives.get('connect-src')).toEqual(new Set([
-        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:', ...(htmlFormDocument ? ['https://api.stripe.com'] : []),
+        "'self'", serverDocument ? 'https://*.sentry.io' : 'https:',
       ]));
       expect(directives.get('img-src')).toEqual(new Set(["'self'", 'data:', 'https:']));
     }
@@ -17416,11 +17419,11 @@ describe('surface document guard', () => {
   const checkoutFormPolicy = (response: Response) => {
     const directives = parseCsp(response);
     expect(directives.get('script-src')).toEqual(new Set([
-      "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl', 'https://js.stripe.com', 'https://*.js.stripe.com',
+      "'self'", scriptNonce(directives), 'https://geowidget.inpost.pl',
     ]));
     expect(directives.get('style-src')).toEqual(new Set(["'self'", "'unsafe-inline'", 'https://geowidget.inpost.pl']));
-    expect(directives.get('connect-src')).toEqual(new Set(["'self'", 'https:', 'https://api.stripe.com']));
-    expect(directives.get('frame-src')).toEqual(new Set(['https:', 'https://js.stripe.com', 'https://*.js.stripe.com', 'https://hooks.stripe.com']));
+    expect(directives.get('connect-src')).toEqual(new Set(["'self'", 'https:']));
+    expect(directives.get('frame-src')).toEqual(new Set(['https:']));
     return policyOf(response);
   };
   const checkoutSuccessPolicy = (response: Response) => {

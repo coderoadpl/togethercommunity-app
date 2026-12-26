@@ -38,6 +38,12 @@ const documentCases = [...new Map([
 ])].map(([path, policy]) => ({ path, policy }));
 
 describe('generated Caddy routes', () => {
+  it('lists no Stripe origin in the generated edge file', () => {
+    const edge = readFileSync(new URL('../../deploy/k8s/base/edge/caddy/vercel-routes.caddy', import.meta.url), 'utf8');
+    expect(edge).not.toContain('stripe.com');
+    expect(generateCaddyRoutes(deployment)).not.toContain('stripe.com');
+  });
+
   it.each(documentCases)('serves $path from the Node upstream at its own path with the expected security headers', ({ path, policy }) => {
     const response = routeRequest(path);
     expect(response.rewrite).toBeUndefined();

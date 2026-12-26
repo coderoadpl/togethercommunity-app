@@ -67,10 +67,13 @@ bun app/scripts/oss-hygiene.ts --tree HEAD --json
 
 `--pr-file <file>` accepts a JSON object with string `title` and string or null
 `body`. Only committed changes are scanned. Text output masks public evidence to its
-first four characters. Exit codes are 0 for no finding, 1 for findings and 2 for
-usage or internal failure. JSON output contains public findings, counts and skipped
-paths. CI also requires an explicit completion marker and counts, preceded by exact
-runtime-version verification and known-bad/known-good scanner canaries.
+first four characters. Exit codes are 0 for no finding, 1 for findings or a blocked
+path that is not valid UTF-8 and 2 for usage or internal failure. JSON output contains
+public findings, counts and skipped paths. A JSON finding does not say whether its
+path is a fixed label or a file, so a finding on `<pull-request>` and one on a file of
+that name can be two identical objects. CI also requires an explicit completion
+marker and counts, preceded by exact runtime-version verification and
+known-bad/known-good scanner canaries.
 
 UTF-8 text including embedded NULs and UTF-16 text with BOM or recognizable NUL
 patterns are scanned together with their raw printable byte runs, so a BOM cannot
@@ -129,8 +132,41 @@ advance to the next slot.
 
 Verdicts are read from the action's execution file, never logged step environments.
 Public summaries contain fixed messages, enumerated categories and validated change
-paths only, never model prose. A non-image binary or a lockfile without its manifest
-in the skipped inventory requires the model to block.
+paths only, never model prose. A block also prints each validated change path to the
+job log as a quoted string of printable ASCII: `"` and `\` are written as `\"` and
+`\\`, and `#` and every other UTF-16 code unit outside U+0020 to U+007E as `\uXXXX`.
+The deterministic job prints its finding paths the same way. Both jobs print fixed
+labels such as `<pull-request>` unquoted and files quoted, so a file literally named
+`<pull-request>` appears quoted in the log. When the model reports a finding on a
+fixed label's name and the change also holds a file of that name, the AI job cannot
+tell which was meant and prints both readings, as in
+`<pull-request> or "<pull-request>"`; the change stays blocked either way. The job
+summary shows paths as raw text, where a label and a file of the same name, or two
+look-alike names, can coincide; the job log, not the summary, is the authoritative
+form of a blocked path. When a blocked file name is itself sensitive, cleanup
+includes deleting the affected workflow runs and their logs.
+A non-image binary or a lockfile without its manifest in the skipped inventory
+requires the model to block.
+
+Git paths are read as bytes. A path that is not valid UTF-8 is named in a fixed
+message by its exact bytes, quoted, with `"` and `\` written as `\"` and `\\`, and
+`#` and every byte outside printable ASCII as `\xHH`. The diff checks fail closed on
+such a path when the change as a whole, or any one of its commits, adds it or changes
+its entry (content, mode or type). An entry counts as changed unless it equals the
+entry at that name in the base or, for a merge commit, in one of its parents:
+
+- A name whose entry stays as it is in the base needs nothing; changes beside it are
+  examined as usual.
+- A pull request may delete such a file or give it a valid name; the new name and its
+  content are examined like any other change. To change the file's content, mode or
+  type, give it a valid name in the commit that makes the change, so that no commit
+  changes the entry under the old name.
+- Each commit is examined on its own, so a commit that adds such a path or changes its
+  entry blocks the change even when a later commit restores or removes it. Amend or
+  squash the branch's commits so that none of them does, then push the branch again.
+- The tree check fails closed on any such path in the scanned tree; rename it.
+
+None of these cases needs a bypass of required checks.
 
 At least one Actions secret named `CLAUDE_CODE_OAUTH_TOKEN_1` through
 `CLAUDE_CODE_OAUTH_TOKEN_7` must be available; later slots are optional. No hosting

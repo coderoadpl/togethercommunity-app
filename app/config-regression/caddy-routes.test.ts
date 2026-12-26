@@ -153,6 +153,12 @@ const documentCases = [...new Map([
 ])].map(([path, policy]) => ({ path, policy }));
 
 describe('generated Caddy routes', () => {
+  it('lists no Stripe origin in the generated edge file', () => {
+    const edge = readFileSync(new URL('../../deploy/k8s/base/edge/caddy/vercel-routes.caddy', import.meta.url), 'utf8');
+    expect(edge).not.toContain('stripe.com');
+    expect(generateCaddyRoutes(deployment)).not.toContain('stripe.com');
+  });
+
   it.each(documentCases)('serves $path with the expected security headers and rewrite', ({ path, policy }) => {
     const browserOffer = path.startsWith('/offer/');
     const expectedRewrite = browserOffer ? '/index.html' : undefined;
@@ -172,6 +178,18 @@ describe('generated Caddy routes', () => {
     const response = routeRequest(path);
     expect(response.rewrite).toBeUndefined();
     expect(Object.fromEntries(response.headers)).toEqual({});
+  });
+
+  it.each([
+    ['/api/public/assets/product-cover/00000000-0000-4000-8000-000000000001.png', 'cross-origin'],
+    ['/api/health', 'same-origin'],
+    ['/api/public/offer', 'same-origin'],
+  ])('preserves the upstream resource policy on %s', (path, policy) => {
+    const response = routeRequest(path, { 'Cross-Origin-Resource-Policy': policy });
+
+    expect(response.rewrite).toBeUndefined();
+    expect(Object.fromEntries(response.headers)).toEqual({ 'cross-origin-resource-policy': policy });
+    expect(Object.fromEntries(routeRequest(path).headers)).toEqual({});
   });
 
   it('sets the immutable asset cache policy only when the upstream has no cache policy', () => {

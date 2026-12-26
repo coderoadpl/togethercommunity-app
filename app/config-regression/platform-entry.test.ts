@@ -14,6 +14,7 @@ import {
   extended,
   formDocuments,
   geowidget,
+  stripeOrigins,
   hostedCartFormDocuments,
   hostedCartSuccessDocuments,
   nearSuccessDocument,
@@ -195,11 +196,14 @@ describe('Vercel platform entry boundary', () => {
       }));
       const form = directives(checkoutForm);
       const base = directives(baseline);
-      expect(form.get('connect-src')).toBe("'self' https:");
       expect([...form.keys()]).toEqual([...base.keys()]);
       for (const [name, sources] of base) {
         if (!['script-src', 'style-src'].includes(name)) expect(form.get(name), name).toBe(sources);
       }
+    });
+
+    it('lists no Stripe origin in any static hosting header', () => {
+      expect(JSON.stringify(vercel.headers)).not.toContain('stripe.com');
     });
 
     it.each(Object.entries(queryMatchers))('gives every document at most one policy whichever entry wins (%s query matching)', (_label, matchQuery) => {
@@ -212,6 +216,7 @@ describe('Vercel platform entry boundary', () => {
       for (const path of [...successDocuments, ...signedInOrSignInDocuments, '/offer/workbook']) {
         for (const policy of matchingPolicies(path, matchQuery)) {
           expect(policy, path).not.toContain(geowidget);
+          for (const origin of stripeOrigins) expect(policy, path).not.toContain(origin);
         }
       }
     });

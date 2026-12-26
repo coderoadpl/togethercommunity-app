@@ -28,6 +28,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `OPTIONS /api/public/offer` | public | read | Public offer discovery |
 | `OPTIONS /api/public/sales-links/:slug` | public | read | Active workspace sales-link offer and product VAT lines |
 | `OPTIONS /api/public/navigation` | public | read | Anonymous tenant-home navigation |
+| `OPTIONS /api/public/surfaces` | public | read | Surfaces of the requesting host and their origins |
 | `OPTIONS /api/public/courses/:courseId/structure` | public | read | Public course program without lesson content |
 | `OPTIONS /api/public/spaces/:spaceId/feed` | public | read | Read-only feed of a publicly readable space |
 | `OPTIONS /api/public/spaces/:spaceId/posts/:postId` | public | read | Read-only thread of a publicly readable space |
@@ -42,10 +43,11 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `OPTIONS /api/public/checkout/session` | public | read | Checkout session start preflight |
 | `OPTIONS /api/public/auth-config` | public | read | Login capability discovery |
 | `OPTIONS /api/public/auth-resolve` | public | read | Constant sign-in method list; no identifier is read |
-| `GET /api/public/assets/:kind/:file` | public | read | Tenant image assets (covers, branding) redirected from private BYO storage |
+| `GET /api/public/assets/:kind/:file` | public | read | Tenant image assets (covers, branding) redirected from private BYO storage with cross-origin embedding allowed |
 | `GET /api/public/orders/qr/:token` | public | read | Opaque order token QR image without order or buyer details; verification requires staff authorization |
 | `GET /api/public/offer` | public | read | Public offer discovery |
 | `GET /api/public/navigation` | public | read | Anonymous tenant-home navigation |
+| `GET /api/public/surfaces` | public | read | Surfaces of the requesting host and their origins |
 | `GET /api/public/courses/:courseId/structure` | public | read | Public course program without lesson content |
 | `GET /api/public/spaces/:spaceId/feed` | public | read | Read-only feed of a publicly readable space |
 | `GET /api/public/spaces/:spaceId/posts/:postId` | public | read | Read-only thread of a publicly readable space |
@@ -60,6 +62,7 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `GET /api/public/checkout/session-status` | public | read | Rate-limited checkout payment confirmation with opt-in purchase analytics and, for Meta conversions, the order consent state with locale-resolved consent copy; no buyer name, email or address |
 | `GET /api/public/payment-config` | public | read | Checkout capability discovery |
 | `GET /api/public/parcel-lockers/:code` | public | read | Rate-limited same-origin parcel locker lookup at the carrier for a workspace with a locker delivery option; code pattern-checked before the call |
+| `POST /api/public/checkout/inline-retire` | public | mutating | Rate-limited expiry of the inline payment session recorded for a random checkout attempt id; reveals only whether one was retired |
 | `POST /api/public/checkout/billing-lookup` | public | read | Rate-limited public JSON lookup of VAT register billing fields; no request-origin check and no changes to checkout |
 | `POST /api/public/checkout/coupon` | public | read | Read-only coupon validation |
 | `POST /api/public/checkout/session` | public | mutating | Checkout session start |
@@ -537,6 +540,9 @@ Handlers that share a method, path, access and purpose — such as the two `GET 
 | `POST /api/tenant/domains/check` | authenticated | mutating | tenant domain check |
 | `POST /api/tenant/domains/storage-cors/check` | authenticated | mutating | tenant domain storage cors check |
 | `POST /api/tenant/domains/remove` | authenticated | mutating | tenant domain remove |
+| `GET /api/tenant/surfaces` | authenticated | read | surface assignments |
+| `POST /api/tenant/surfaces` | authenticated | mutating | surface assignment set |
+| `POST /api/tenant/surfaces/clear` | authenticated | mutating | surface assignment clear |
 | `POST /api/tenant/settings` | authenticated | mutating | tenant settings update |
 | `GET /api/onboarding` | authenticated | read | onboarding |
 | `POST /api/onboarding/dismiss` | authenticated | mutating | onboarding dismiss |

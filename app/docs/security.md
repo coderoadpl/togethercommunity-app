@@ -17,17 +17,59 @@ host as the relying party. Non-local authentication origins are HTTPS-only. HTTP
 for `localhost` and its subdomains, and boot rejects an HTTP `APP_BASE_URL`
 outside local development.
 
-Passkey registration and sign-in accept the configured platform origin and
-origins trusted explicitly for the request. On a host one label under the base
-domain, they also accept that host's own origin at the configured scheme and
-port when an existing workspace wildcard already covers it. A wildcard does
-not make other workspace origins eligible for that ceremony. The added entry
-comes from the host of the request being served, not the `Origin` header or the
-origin the credential reports. A verified custom domain's own origin is trusted
-explicitly; no workspace origin is synthesized for that request. WebAuthn
-verifies the relying-party ID as well as the origin, so a credential for the
-shared base-domain relying party cannot be used for a custom domain's relying
-party, or the other way around.
+The relying party of a passkey request comes from the host of the request
+being served, never from a client value. The platform host and hosts one label
+under the base domain get the shared base-domain relying party by the
+base-domain rule. Any other host gets a relying party only when the workspace
+domain lookup resolves it to a verified custom domain of an active workspace;
+that domain is then its own relying party. The server caches the lookup result
+per host for up to five seconds, so removing a domain or suspending its
+workspace reaches passkey requests within that window. A ceremony on a custom
+domain also needs that domain's own origin in the trusted-origin list, which
+the server caches separately for up to 60 seconds, so a newly verified domain
+can stay unavailable for passkeys for up to a minute. Any
+other host — a pending or failing domain, a domain of an inactive workspace, a
+deeper subdomain or an unrelated host — gets no relying party: the passkey
+registration and sign-in ceremonies and the passkey list answer `403` with
+`PASSKEY_UNAVAILABLE_ON_HOST`. Renaming and deleting a passkey are not scoped to
+a relying party; they act on one of the signed-in member's own passkeys by its
+ID on any host.
+
+Passkey registration and sign-in check the origin together with the relying
+party. On the shared relying party they accept the configured platform origin
+and origins trusted explicitly for the request that fall inside the base
+domain. On a host one label under the base domain, they also accept that host's
+own origin at the configured scheme and port when an existing workspace
+wildcard already covers it. A wildcard does not make other workspace origins
+eligible for that ceremony. The added entry comes from the host of the request
+being served, not the `Origin` header or the origin the credential reports. On
+a custom domain only that domain's own trusted origin is accepted; the platform
+origin and other workspace origins are not. This narrowing applies only to the
+origins a passkey ceremony expects in the credential; the general origin check
+of auth requests uses the unchanged trusted-origin list on every route.
+
+Each passkey records the relying party it was registered under (`rp_id`).
+Registration excludes, and sign-in and the passkey list offer, only passkeys
+of the current relying party, and a sign-in that presents a passkey of another
+relying party answers `401` with `PASSKEY_NOT_FOUND` before any verification.
+Passkeys registered before the column existed have no recorded relying party;
+WebAuthn still binds each of them to the relying party it was created for, and
+its first successful sign-in records that relying party. No existing passkey
+is invalidated. A new passkey is stored with its relying party in the same
+insert that creates it; a registration whose request has no relying party
+stores nothing.
+
+When a custom domain is removed, stops being verified or its workspace becomes
+inactive, the passkeys registered under it keep that relying party. They no
+longer appear in any Security panel, because the list shows only passkeys of
+the relying party being served, so a member cannot delete them in the
+interface. They cannot sign anyone in while no host has that relying party, and
+they work again if the same domain becomes a verified account host again.
+That can happen under a different workspace, because a removed domain can be
+added and verified by another workspace: the passkeys bound to it then sign in
+the accounts that hold them on that workspace's host again.
+Deleting them from another address is tracked in
+[backlog task T-35](../tasks/backlog-builtin-storefront-and-surface-domains.md).
 
 An ordinary sign-up or resend verification link carrying an account ID is
 refused if that ID does not match the account holding the address when the link
@@ -400,6 +442,32 @@ For the InPost map no other directive changes: `connect-src` and
 unchanged. Enabling the Furgonetka provider does not add any CSP source or
 serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
 codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
+The same three checkout form document kinds also allow Stripe.js for the
+inline payment form (owner decision 2026-12-22): `https://js.stripe.com` and
+`https://*.js.stripe.com` in `script-src`, `https://api.stripe.com` in
+`connect-src`, and `https://js.stripe.com`, `https://*.js.stripe.com` and
+`https://hooks.stripe.com` in `frame-src`. Only the server middleware lists these
+origins, and only when the validated deployment flag `STRIPE_ELEMENTS_ENABLED` is
+true. No other directive or document changes. The flag defaults to
+false and server environment validation refuses it in production. With it off,
+every document keeps its existing policy, including the parcel-locker map
+allowance. Static hosting headers and the default policies in the generated edge
+routes list no Stripe origin, regardless of the flag. The edge keeps a policy
+that the server sent, except on rewritten `/offer/` documents (checkout form and
+`status=success`). With the flag on, `/checkout/` form documents that pass
+through it therefore allow the Stripe origins; rewritten `/offer/` form documents
+do not. Regression tests cover the flag and document
+scope as well as both static policy files.
+These origins have no recorded approval for production. Enabling the form behind static hosting or the edge,
+or in production, requires a separate change with the owner's recorded approval
+and acceptance of the residual base-domain session-cookie exposure described in
+`app/CLAUDE.md`. This is a rule for operators; only production refuses the flag.
+The page requests Stripe.js only when the deployment enables the inline form,
+the workspace has a verified publishable key and the buyer has submitted a
+payable order; once requested, leaving the document becomes a full document
+navigation. When a policy blocks Stripe.js, the page offers hosted checkout in
+its place. For the limits of that fallback, see
+[the inline payment form](payments.md#inline-payment-form).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a
 configured ID, a live success return and the consent rule before loading.
@@ -1786,7 +1854,8 @@ scopes on every shop key.
   not name. `POST /api/m2m/shop/settings` names exactly the fields present in
   its body, and its strict body schema is derived from that same allow-list.
   Every other use-case that needs `tenant:settings:write` (team,
-  domains, redirects, Meta Conversions API settings, telemetry store) refuses
+  domains, surface assignments, redirects, Meta Conversions API settings,
+  telemetry store) refuses
   a key ctx; owner and admin sessions are unchanged.
 
 Whoever holds a key can change that workspace's shop within its scopes and,

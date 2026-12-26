@@ -13,7 +13,7 @@ import {
 
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createRefundProviderFake, type RefundProviderStep } from '../testing/refund-provider-fake.js';
-import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import {
   dispatchOrderRefundJobs, ORDER_REFUND_CRON_TICK_MAX_JOBS, ORDER_REFUND_DISPATCH_BUDGET_MS, ORDER_REFUND_JOB_WORST_CASE_MS, ORDER_REFUND_TICK_BUDGET_MS, type DispatchOrderRefundJobsOptions,
 } from './dispatch-order-refund-jobs.js';
@@ -41,6 +41,7 @@ const harness = (input: {
   refundedByHand?: ProviderRefund[];
   staleRefundList?: boolean;
   pageSize?: number;
+  surfaces?: SurfaceScenario;
 } = {}) => {
   let now = createdAt;
   let failingRecipientLookups = 0;
@@ -74,13 +75,10 @@ const harness = (input: {
         return [{ userId: 'owner', email: 'owner@example.com', staffRole: 'owner' as const, language: 'en' as const }];
       },
     },
-    tenantDomains: createInMemoryTenantDomainRepository(),
+    surfaceOrigins: (input.surfaces ?? NO_CUSTOM_DOMAIN).origins('tenant-a', { appBaseUrl: 'https://example.com', baseDomain: 'example.com', singleTenantMode: false }),
     clock: { nowIso: () => now },
     logger: { warn: (message: string) => { warnings.push(message); }, error: (message: string) => { errors.push(message); } },
     dispatchEmail: () => undefined,
-    appBaseUrl: 'https://example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
   };
   const queue = async () => {
     await fake.repository.enqueue('tenant-a', outOfStockRefundJob(order, { id: 'job-1', now: createdAt }));
@@ -140,6 +138,13 @@ describe('order refund dispatcher', () => {
     expect(h.created).toHaveLength(1);
     expect(h.alertKinds()).toStrictEqual(['retrying']);
     expect(h.alerts[0]).toMatchObject({ to: 'owner@example.com', payload: { orderId: 'order-1', orderUrl: 'https://acme.example.com/panel/sales/order-1', error: 'Stripe is unavailable' } });
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the staff refund alert to the Studio host with $name', async (scenario) => {
+    const h = harness({ steps: [{ outcome: 'error', error: refundFailure('transient', 'Stripe is unavailable') }], surfaces: scenario });
+    await h.queue();
+    await h.tick(createdAt);
+    expect(h.alerts[0]).toMatchObject({ payload: { orderUrl: `https://${scenario.host('studio', 'acme.example.com')}/panel/sales/order-1` } });
   });
 
   it('refunds only the paid product total when delivery was waived', async () => {

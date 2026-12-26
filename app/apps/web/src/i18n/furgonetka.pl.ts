@@ -23,6 +23,8 @@ export const furgonetkaPl: typeof furgonetkaEn = {
   connectDenied: 'Odmówiono autoryzacji. Dotychczasowe połączenie pozostało bez zmian.',
   mapHeading: 'Klucz mapy w kasie', configured: 'Klucz mapy jest zapisany dla tego adresu.',
   recovery_required: 'Znajdź klienta mapy w Furgonetce i wklej tutaj jego klucz.',
+  origin_changed: 'Kasa działa pod nowym adresem. Mapa pozostaje wyłączona, dopóki nie zapiszesz klucza mapy dla nowego adresu kasy.',
+  registrationRenew: 'Studio działa pod nowym adresem. Dodaj powyższy adres przekierowania w aplikacji OAuth w Furgonetce i połącz ponownie.',
   createMap: 'Utwórz klucz mapy', mapKey: 'Klucz mapy dla zweryfikowanego adresu kasy', saveMap: 'Zapisz klucz mapy',
   webhookHeading: 'Powiadomienia o przesyłkach', webhookUrl: 'Tajny adres webhooka', copyWebhook: 'Skopiuj adres webhooka',
   webhookHelp: 'Wklej ten adres w panelu Furgonetki w sekcji Ustawienia → Powiadomienia i wybierz JSON. Nie udostępniaj tego adresu.',

@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { API_PATHS, HTTP_STATUS_BY_ERROR_CODE, marketingSignupContracts } from '#core/contract/index.js';
 import { err, internal, marketingSignupSubmissionSchema, notFound, tenantNotFound, validation, type AppError, type MarketingSignupForm } from '#core/domain/index.js';
-import { resolveTenant, authLinkBaseUrl, createMarketingSignupForm, getMarketingSignupForm, listMarketingSignupForms, updateMarketingSignupForm, submitMarketingSignupForm } from '#core/server/index.js';
+import { resolveTenant, marketingConfirmationBaseUrl, createMarketingSignupForm, getMarketingSignupForm, listMarketingSignupForms, updateMarketingSignupForm, submitMarketingSignupForm } from '#core/server/index.js';
 
 import type { AppDeps } from './composition.js';
 import type { AppVars } from './app-vars.js';
@@ -161,7 +161,7 @@ export const registerPublicMarketingSignupRoutes = (app: Hono<AppVars>, deps: Ap
     const result = await submitMarketingSignupForm(form.tenantId, form.slug, fields.data, {
       ipHash: deps.marketingSignup.hmac.compute(form.tenantId, trustedClientIp(c, deps.authTrustedProxyHeader) ?? 'unattributed'),
       userAgent: (c.req.header('user-agent') ?? '').slice(0, 1000), language,
-      confirmationBaseUrl: `${await authLinkBaseUrl(resolved, deps)}/marketing/confirm`,
+      confirmationBaseUrl: await marketingConfirmationBaseUrl(resolved.tenant, deps.surfaceOrigins),
     }, deps.marketingSignup);
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, 500 - (performance.now() - started))));
     if (!result.ok) {

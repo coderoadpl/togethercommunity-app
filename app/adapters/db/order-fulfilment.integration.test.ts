@@ -3,12 +3,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DELETED_MEMBER_DISPLAY, mapShipmentTrackingStatus, memberTombstone, ok, orderSchema } from '#core/domain/index.js';
 import type { Ctx, OrderShipmentEmail } from '#core/server/index.js';
 import { createScriptedShipxClient, remoteShipment } from '#core/server/testing/shipx-fakes.js';
+import { surfaceOriginsFixture } from '#core/server/testing/surface-origin-fakes.js';
 import { shipOrder, shipOrderFromCarrier } from '#core/server/usecases/order-fulfilment.js';
 import { refreshQueuedShipxShipment, type ShipxTrackingRefreshDeps } from '#core/server/usecases/shipx.js';
 import { lockEmailEventErasure } from './email-event-erasure.js';
 import { createShipmentTrackingRepository } from './shipment-tracking.js';
 import { createOrderFulfilmentRepository } from './order-fulfilment.js';
-import { createMemberErasureRepository, createMemberRepository, createOrderRepository, createTenantDomainRepository, createTenantRepository } from './repositories.js';
+import { createMemberErasureRepository, createMemberRepository, createOrderRepository, createTenantRepository } from './repositories.js';
 import { emailOutbox, members, orderFulfilmentEvents, orderShipments, orders, products, tenantAdmins, tenants, user } from './schema.js';
 import { createShipxShipmentRepository } from './shipx.js';
 import { createTestDatabase } from './test-database-name.js';
@@ -270,7 +271,7 @@ describe('automatic carrier dispatch', () => {
     });
     const dispatchEmail = vi.fn();
     const deps = {
-      tenantDomains: createTenantDomainRepository(db), appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false,
+      surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: 'https://app.example.test', baseDomain: 'example.test', singleTenantMode: false }),
       orderDetails, fulfilment: createOrderFulfilmentRepository(db), members: createMemberRepository(db), tenants: tenantRepository,
       ids: { nextId: () => crypto.randomUUID() }, clock: { nowIso: () => now }, dispatchEmail, tenantLookup: tenantRepository, tracking,
     };

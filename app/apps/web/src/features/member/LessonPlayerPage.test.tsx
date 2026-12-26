@@ -25,7 +25,7 @@ import type {
 } from '#core/domain/index.js';
 
 import { lessonCompleteInputSchema } from '#core/contract/index.js';
-import { updateLastViewedInputSchema } from '#core/domain/index.js';
+import { previewLessonCounts, updateLastViewedInputSchema } from '#core/domain/index.js';
 
 import { DocumentTitleProvider } from '../../components/layout/document-title.js';
 import { actions } from '../../api.js';
@@ -62,12 +62,14 @@ const structureOf = (lessons: CourseStructureLesson[]): CourseStructureWithAcces
       name: '01 - Fundamentals',
       accessStatus: 'fully-accessible',
       completionStatus: 'partially-completed',
+      ...previewLessonCounts(lessons),
       chapters: [
         {
           id: 'c1',
           name: 'Getting started',
           accessStatus: 'fully-accessible',
           completionStatus: 'partially-completed',
+          ...previewLessonCounts(lessons),
           lessons,
         },
       ],
@@ -2019,11 +2021,15 @@ describe('LessonPlayerPage', () => {
           name: '02 - Practice',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 2,
+          previewLessonCount: 0,
           chapters: [{
             id: 'c2',
             name: 'Exercises',
             accessStatus: 'fully-accessible',
             completionStatus: 'not-completed',
+            lessonCount: 2,
+            previewLessonCount: 0,
             lessons: [entry('l1', 'Intro to Variables'), entry('l3', 'Loops')],
           }],
         },
@@ -2946,11 +2952,15 @@ describe('LessonPlayerPage', () => {
           name: '02 - Practice',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           chapters: [{
             id: 'c2',
             name: 'Exercises',
             accessStatus: 'fully-accessible',
             completionStatus: 'not-completed',
+            lessonCount: 1,
+            previewLessonCount: 0,
             lessons: [entry('l1', 'Intro to Variables')],
           }],
         },

@@ -35,9 +35,11 @@ import type { Ctx } from '../context.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository, OrderShipmentEmail } from '../order-fulfilment-ports.js';
 import type { Clock, IdGenerator, MemberRepository, OrderDetailRepository, OrderRepository, TenantRepository } from '../ports.js';
 import type { ShipmentTrackingRepository } from '../shipment-tracking-ports.js';
-import { resolveTenantOrigin, type TenantOriginDeps } from '../tenant-url.js';
+import { surfaceUrl } from '../surface-links.js';
+import type { SurfaceOriginDeps } from '../surface-origin.js';
 
-export interface ShipOrderDeps extends TenantOriginDeps {
+export interface ShipOrderDeps {
+  surfaceOrigins: SurfaceOriginDeps;
   orderDetails: OrderDetailRepository;
   fulfilment: OrderFulfilmentRepository;
   members: Pick<MemberRepository, 'findById'>;
@@ -64,7 +66,7 @@ const shipmentEmail = async (
     deps.members.findById(tenant.id, order.memberId),
     deps.tenants.findSettings(tenant.id),
   ]);
-  const tenantBaseUrl = `${await resolveTenantOrigin(tenant, deps)}/`;
+  const tenantBaseUrl = await surfaceUrl(tenant, 'member', '/', deps.surfaceOrigins);
   return ok({
     id: deps.ids.nextId(),
     to: member?.email ?? order.memberEmail,

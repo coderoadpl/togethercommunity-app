@@ -40,6 +40,7 @@ import {
   publicNavigationOutputSchema,
   publicOfferOutputSchema,
   publicOfferQuerySchema,
+  publicSurfacesOutputSchema,
   spaceFeedOutputSchema,
   studentLessonOutputSchema,
   STRIPE_WEBHOOK_PATH_PATTERN,
@@ -75,7 +76,6 @@ import {
   getPublicSurvey,
   submitSurvey,
   listLessonEditions,
-  authLinkBaseUrl,
   checkoutPaymentSource,
   cleanUpFailedCheckout,
   fulfillStripeWebhook,
@@ -95,9 +95,13 @@ import {
   getPublicSpaceEvents,
   getPublicSpaceFeed,
   getPublicSpaceThread,
+  getPublicSurfaceMap,
   describeInstance,
   resolveIdentity,
   resolveSignInMethods,
+  marketingConfirmationBaseUrl,
+  resolveSurfaceOrigin,
+  signInLinkOrigin,
   resolveTenant,
   lookupCheckoutBilling,
   startCheckoutSession,
@@ -125,6 +129,7 @@ import { registerCrawlerFiles } from './crawler-files.js';
 import { stripeTestCheckoutIdentity } from './stripe-test-checkout-identity.js';
 import { registerDirectSalesLinkRoutes } from './direct-sales-link-routes.js';
 import { registerPublicParcelLockerRoutes } from './parcel-locker-routes.js';
+import { registerCheckoutInlineRetireRoute } from './checkout-inline-retire-route.js';
 import { directSalesLinkCopy } from './direct-sales-link-page.js';
 import { registerDeepHealthRoute } from './deep-health-route.js';
 import { registerDomainRoutingCheck } from './domain-routing-check-route.js';
@@ -173,6 +178,8 @@ const registerOpenCors = (
     return middleware(c, next);
   });
 };
+
+const PUBLIC_SURFACES_CACHE_CONTROL = 'public, max-age=30';
 
 const publicHeaders = (etag?: string): Headers => {
   const headers = new Headers({
@@ -259,7 +266,7 @@ const withAuthDeliveryContext = async (
       resolved,
       ...(resolved !== null && member !== null ? { tenantId: resolved.tenant.id } : {}),
       baseUrl: platformAuthBaseUrl(c.req.header('host') ?? '', deps)
-        ?? await authLinkBaseUrl(resolved, deps),
+        ?? await signInLinkOrigin(resolved, deps.surfaceOrigins),
       language: await authEmailLanguage(
         member,
         resolved,
@@ -381,6 +388,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   registerOpenCors(app, API_PATHS.publicOffer, 'GET');
   registerOpenCors(app, API_PATHS.getPublicSalesLink, 'GET');
   registerOpenCors(app, API_PATHS.publicNavigation, 'GET');
+  registerOpenCors(app, API_PATHS.publicSurfaces, 'GET');
   registerOpenCors(app, API_PATHS.publicCourseStructure, 'GET');
   registerOpenCors(app, API_PATHS.publicSpaceFeed, 'GET');
   registerOpenCors(app, API_PATHS.publicSpaceThread, 'GET');
@@ -484,13 +492,23 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     return respondPublic(ok(parsed.data), etag);
   });
 
+  app.get(API_PATHS.publicSurfaces, async (c) => {
+    const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
+    if (!tenant.ok) return respondPublic(tenant);
+    if (!tenant.value) return respondPublic(err(tenantNotFound()));
+
+    const parsed = publicSurfacesOutputSchema.safeParse(await getPublicSurfaceMap(tenant.value, deps.surfaceOrigins));
+    if (!parsed.success) return respondPublic(err(internal('Public surface map does not match the contract')));
+    return respond(ok(parsed.data), { cacheControl: PUBLIC_SURFACES_CACHE_CONTROL, headers: publicHeaders() });
+  });
+
   app.get(API_PATHS.publicCourseStructure, async (c) => {
     const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
     const courseId = c.req.param('courseId');
-    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${courseId}-${tenant.value.tenant.contentVersion}"`;
+    const etag = `W/"pubcourse-v2-${tenant.value.tenant.id}-${courseId}-${tenant.value.tenant.contentVersion}"`;
     if (c.req.header('if-none-match') === etag) {
       return respondNotModified(publicHeaders(etag));
     }
@@ -697,12 +715,26 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   });
 
   app.get(API_PATHS.publicCheckoutSessionStatus, async (c) => {
+    if ((c.req.queries('statusVersion')?.length ?? 0) > 1) return respondPublic(err(validation('Invalid checkout session id')));
     const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
     if (!tenant.ok) return respondPublic(tenant);
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
     const parsed = publicCheckoutSessionStatusInputSchema.safeParse(c.req.query());
     if (!parsed.success) return respondPublic(err(validation('Invalid checkout session id')));
-    return respondPublic(await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale));
+    const status = await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale);
+    if (status.ok && parsed.data.statusVersion === undefined) {
+      const legacyStatus = { ...status.value };
+      delete legacyStatus.mode;
+      delete legacyStatus.purchaseKind;
+      c.res = respondPublic({ ok: true, value: legacyStatus });
+    } else {
+      c.res = respondPublic(status);
+    }
+    c.header('cache-control', 'no-store');
+    if (status.ok && status.value.status === 'paid' && status.value.mode === 'test' && getCookie(c, 'together_stripe_test') !== undefined) {
+      deleteCookie(c, 'together_stripe_test', { path: '/' });
+    }
+    return c.res;
   });
 
   app.get(API_PATHS.publicPaymentConfig, async (c) => {
@@ -723,7 +755,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const mapDirectory = deps.furgonetkaCheckout?.map;
     const mapEligible = mapDirectory !== undefined && slot === 'production' && config.ok && config.value.stripeConfigured && !canTest
       && c.get('impersonation') === undefined && rates.some((rate) => rate.pickupPoint === 'furgonetka_point');
-    const origin = mapEligible ? new URL(await authLinkBaseUrl(tenant.value, deps)) : null;
+    const origin = mapEligible ? new URL(await resolveSurfaceOrigin(tenant.value.tenant, 'checkout', deps.surfaceOrigins)) : null;
     const map = origin !== null && origin.protocol === 'https:' && origin.host.toLowerCase() === c.req.header('host')?.toLowerCase()
       ? await mapDirectory?.(tenant.value.tenant.id, origin.origin) : null;
     const geowidgetToken = settings?.inpostGeowidgetToken ?? null;
@@ -744,6 +776,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       config.ok
         ? ok({ ...config.value, analytics, canTest, testConfigured: canTest && testConfig.ok && testConfig.value.stripeConfigured,
           testEnabled, simulatedPaymentsEnabled: deps.devEndpoints.simulatedPayments,
+          ...(testEnabled ? { stripePublishableKey: testConfig.ok ? testConfig.value.stripePublishableKey ?? null : null } : {}),
           checkoutReturnOrigins: settings?.checkoutReturnOrigins ?? [],
           shippingRates: rates, ...(map == null ? {} : { furgonetkaMap: map }),
           inpostGeowidgetToken: geowidgetWithheld ? null : geowidgetToken, inpostGeowidgetWithheld: geowidgetWithheld })
@@ -753,6 +786,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
   });
 
   registerPublicParcelLockerRoutes(app, deps);
+  registerCheckoutInlineRetireRoute(app, deps);
 
   const checkoutRequestSelection = async (tenantId: string, body: unknown) => {
     if (!isCheckoutCartRequest(body)) {
@@ -873,7 +907,10 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
       ? await checkoutIdentity(c, deps) : await stripeTestCheckoutIdentity(c, tenant.value.tenant.id, deps);
     const testMode = identity?.tenantId === tenant.value.tenant.id &&
       hasStripeTestSession(identity, getCookie(c, 'together_stripe_test'), deps);
-    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, testMode ? 'test' : 'live', deps);
+    const mode = testMode ? 'test' : 'live';
+    const { expectedMode } = request.value.input;
+    if (expectedMode !== undefined && expectedMode !== mode) return respondPublic(err(validation('Checkout mode changed')));
+    const paymentSource = await checkoutPaymentSource(tenant.value.tenant.id, mode, deps);
     if (!paymentSource.ok) return respondPublic(paymentSource);
     const cart = isCheckoutCartRequest(body);
     const termsOnPage = 'termsOnPage' in request.value.input && request.value.input.termsOnPage === true;
@@ -900,7 +937,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const testEmail = testMode && identity !== null ? identity.email : input.email;
     const testMember = testMode && identity !== null ? await ensureMember(tenant.value.tenant.id, identity.email, deps) : null;
     if (testMember !== null && !testMember.ok) return respondPublic(testMember);
-    const baseUrl = await authLinkBaseUrl(tenant.value, deps);
+    const baseUrl = await resolveSurfaceOrigin(tenant.value.tenant, 'checkout', deps.surfaceOrigins);
     const checkoutConsentCaptureId = deps.ids.nextId();
     const captureConsent = !testMode || selection.salesLinkId !== undefined;
     if (captureConsent) {
@@ -910,7 +947,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         ...(legal?.privacyUrl == null ? {} : { privacyUrl: legal.privacyUrl }),
         attachedDefinitionIds: [...new Set((selection.products ?? [selection.product]).flatMap((product) => product.checkoutConsentDefinitionIds ?? []))],
         collectedAt: deps.clock.nowIso(),
-        confirmationBaseUrl: `${baseUrl}/marketing/confirm`,
+        confirmationBaseUrl: await marketingConfirmationBaseUrl(tenant.value.tenant, deps.surfaceOrigins),
         ...checkoutConsentEvidence(c, deps.authTrustedProxyHeader),
       });
       await deps.checkoutConsentCaptures.create(tenant.value.tenant.id, {
@@ -982,12 +1019,14 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
         await releaseHold();
         return respondPublic(fulfilled.error.code === 'internal' ? err(internal()) : fulfilled);
       }
+      if (session.value.url === undefined) return respondPublic(err(internal()));
+      return respondPublic(ok({ ...session.value, url: `${session.value.url}&session_id=${encodeURIComponent(objectId)}` }));
     }
     if (!session.ok && stripeTerms !== undefined && isStripeTermsUrlMissing(session.error)) {
       deps.logger.warn(`[checkout] Stripe refused to collect the terms without a Dashboard terms URL; the page collects them instead tenant=${tenant.value.tenant.id} mode=${testMode ? 'test' : 'live'}`);
     }
     c.res = respondPublic(session);
-    if (session.ok && testMode) deleteCookie(c, 'together_stripe_test', { path: '/' });
+    if (session.ok && testMode && session.value.clientSecret === undefined) deleteCookie(c, 'together_stripe_test', { path: '/' });
     return c.res;
   });
 

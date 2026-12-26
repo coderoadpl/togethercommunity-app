@@ -71,7 +71,15 @@ dismissal, last-push approval, and resolved review threads; staging requires
 zero approvals. A repeat reading on 2026-11-13 returned the same values; neither
 reading included the rulesets' bypass lists.
 
-Both branches must require up-to-date status checks and resolved review threads.
+`staging-next` is an integration branch without a ruleset: its checks are
+evidence, not an enforced gate. The delivery procedure requires that nothing reaches
+`staging` except through a pull request that passes the `staging` ruleset on its
+own head; checks on a `staging-next` head do not satisfy that requirement.
+Review metadata therefore keeps PRs merged into `staging-next` in
+`ungated_integration_prs`, including their `base_ref`, separate
+from the `merged_prs` list of PRs merged into `staging`.
+
+`main` and `staging` must both require up-to-date status checks and resolved review threads.
 The live settings remain weaker in two places, which are open gaps rather than
 waived requirements: `main-protection` has
 `strict_required_status_checks_policy=false`, so `main` does not require

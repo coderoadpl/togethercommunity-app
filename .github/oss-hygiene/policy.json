@@ -31,6 +31,12 @@
       "reason": "Synthetic invalid lesson edition number used to test version validation."
     },
     {
+      "path": "app/core/domain/storefront-setting.test.ts",
+      "detector": "ipv4",
+      "value": "1.2.3.4",
+      "reason": "Synthetic host in a test that refuses storefront origins written as an address."
+    },
+    {
       "path": "app/config-regression/release-version-lint.test.ts",
       "detector": "ipv4",
       "value": "1.2.3.4",
@@ -77,6 +83,12 @@
       "detector": "ipv6",
       "value": "2001:4860:4860:0:0:0:0:8888",
       "reason": "Public Google DNS resolver used to test uncompressed global IPv6 classification."
+    },
+    {
+      "path": "app/tasks/visual-goldens/surface-settings-states-light--shadcn--desktop.png",
+      "detector": "ipv6",
+      "pattern": "3:{2}9",
+      "reason": "Four compressed pixel bytes inside the image data chunk of this generated screenshot, not text or an address."
     }
   ]
 }

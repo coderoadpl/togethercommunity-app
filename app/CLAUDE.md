@@ -20,6 +20,17 @@ provenance trail lives in the private notes.
 Before proposing or adding a shop or e-commerce feature, read
 [`app/docs/decisions/2026-12-21-shop-scope-boundary.md`](docs/decisions/2026-12-21-shop-scope-boundary.md), the canonical dated owner decision for the built-in shop's scope and non-goals.
 
+## Surface domains and the built-in storefront
+
+Before building per-surface domains, host isolation or the built-in storefront,
+read [`app/docs/decisions/2026-12-22-surface-domains-and-storefront.md`](docs/decisions/2026-12-22-surface-domains-and-storefront.md):
+decisions D1–D11 of the
+[PRD](tasks/prd-builtin-storefront-and-surface-domains.md), the migration of
+separately deployed storefronts with the Phase 6 closure criterion, and the
+questions still open. The owner approves it on the pull request that promotes
+it to `main`; its status line says whether that has happened. Changing a
+decision needs a new dated owner decision.
+
 ## The two gates
 
 - `pnpm run check` = `typecheck` + `typecheck:islands` + `lint` + `lock-lint` +
@@ -213,6 +224,34 @@ keep only the current workspace's staff and test-mode purchases away from the
 script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
+
+Inline Stripe payment form (owner decision 2026-12-22): this amends the
+statements above about foreign code on checkout form documents. The decision
+allows finishing the inline checkout outside production. It does not name the
+origins below, and no approval of them for production is recorded. Only the
+server middleware lists them, only when the deployment enables the inline form,
+and only on the three checkout form document kinds in the parcel-locker amendment:
+`https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
+`https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`.
+No other directive or document changes. Static hosting headers and the default
+policies in the generated edge routes list no Stripe origin; the edge keeps a
+policy that the server sent, except on rewritten `/offer/` documents
+(checkout form and `status=success`). With the inline form off, every document
+keeps its existing policy, including the parcel-locker map allowance.
+Load conditions: the inline form is off unless the deployment sets
+`STRIPE_ELEMENTS_ENABLED=true`, which server environment validation refuses in
+production, and the workspace has saved a verified publishable key; hosted
+Stripe Checkout stays the default and the fallback. Exit rule: once Stripe.js
+has been requested, leaving the document uses a full document navigation (no
+in-app router transition). This decision does not authorise a merge to `main`,
+a production deployment or live payments. Enabling the form behind static hosting
+or the edge, or in production, requires a separate change with the owner's recorded approval
+and acceptance of the residual risk: Stripe.js runs on buyer checkout documents
+under the same base-domain session cookie exposure as the parcel-locker map
+above. This is a rule for operators, not a technical barrier: outside production
+the edge does not stop the form on `/checkout/`
+documents.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See

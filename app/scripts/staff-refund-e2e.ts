@@ -133,6 +133,7 @@ const exerciseStaffRefundScenario = async ({ url, tenant, productId, price, staf
   const liveCheckout = expectOk(await anonymous([
     'checkout', 'session', '--product', productId, '--email', buyerEmail, '--accept-terms', '--language', 'en',
   ]), 'live refund checkout', checkoutSessionOutputSchema);
+  if (liveCheckout.url === undefined) throw new Error('Expected a hosted checkout URL');
   const live = await completePurchase('live', buyerEmail, liveCheckout.url);
   expectOk(await buyer(['login-magic', '--email', buyerEmail]), 'refund buyer sign-in', z.object({ token: z.string().min(1) }));
   await expectAccess('active');
@@ -166,6 +167,7 @@ const exerciseStaffRefundScenario = async ({ url, tenant, productId, price, staf
     method: 'POST', headers: { ...browserHeaders, cookie: `${browserSession}; ${sandboxCookie}` },
     body: JSON.stringify({ productId, priceId, termsAccepted: true, language: 'en' }), redirect: 'error',
   }), 'test refund checkout', checkoutSessionOutputSchema);
+  if (testCheckout.url === undefined) throw new Error('Expected a hosted checkout URL');
   const test = await completePurchase('test', staff.email, testCheckout.url);
   const testId = await issueRefund(test.orderId, 'staff-refund-sandbox', paidCents);
   await deliverChargeRefunded(test, paidCents);

@@ -20,17 +20,89 @@ export type ConsumerSalesQuery = z.infer<typeof consumerSalesQuerySchema>;
 const consumerSalesAmountsSchema = z.object({
   orderCount: z.number().int().nonnegative(),
   lineCount: z.number().int().nonnegative(),
-  netCents: z.number().int().nonnegative(),
-  vatCents: z.number().int().nonnegative(),
-  grossCents: z.number().int().nonnegative(),
+  netCents: z.number().int(),
+  vatCents: z.number().int(),
+  grossCents: z.number().int(),
 });
 
-const consumerSalesRateSchema = consumerSalesAmountsSchema.extend({ rate: productVatRateSchema });
+const consumerSalesRateSchema = consumerSalesAmountsSchema.extend({
+  rate: productVatRateSchema,
+  orderIds: z.array(z.string()),
+});
 export type ConsumerSalesRate = z.infer<typeof consumerSalesRateSchema>;
+
+const consumerSalesDetailSchema = z.object({
+  orderId: z.string(),
+  paidDate: calendarDaySchema,
+  paidDateSource: z.enum(['paidAt', 'createdAt']),
+  refundDate: calendarDaySchema.nullable(),
+  product: z.string(),
+  quantity: z.number().int().positive(),
+  rate: productVatRateSchema,
+  netCents: z.number().int(),
+  vatCents: z.number().int(),
+  grossCents: z.number().int(),
+  currency: currencySchema,
+  kind: z.enum(['sale', 'refund']),
+});
+export type ConsumerSalesDetail = z.infer<typeof consumerSalesDetailSchema>;
+
+const manualRefundSchema = z.object({
+  orderId: z.string(),
+  refundDate: calendarDaySchema,
+  refundedGrossCents: z.number().int().positive(),
+  rates: z.array(productVatRateSchema),
+});
+
+export const CONSUMER_SALES_FOREIGN_REASONS = ['foreign_currency', 'billing_country_outside_poland'] as const;
+export type ConsumerSalesForeignReason = (typeof CONSUMER_SALES_FOREIGN_REASONS)[number];
+
+const foreignOrderSchema = z.object({
+  orderId: z.string(),
+  paidDate: calendarDaySchema,
+  paidDateSource: z.enum(['paidAt', 'createdAt']),
+  currency: currencySchema,
+  grossCents: z.number().int(),
+  reasons: z.array(z.enum(CONSUMER_SALES_FOREIGN_REASONS)),
+});
+
+export const CONSUMER_SALES_RECONCILIATION_REASONS = ['full_refund_not_recorded', 'partial_refund_not_recorded', 'provider_refunds_unverified'] as const;
+export type ConsumerSalesReconciliationReason = (typeof CONSUMER_SALES_RECONCILIATION_REASONS)[number];
+
+const refundToReconcileSchema = z.object({
+  orderId: z.string(),
+  paidDate: calendarDaySchema,
+  paidDateSource: z.enum(['paidAt', 'createdAt']),
+  status: z.enum(['partially_refunded', 'refunded']),
+  currency: currencySchema,
+  paidGrossCents: z.number().int().positive(),
+  recordedRefundCents: z.number().int().nonnegative(),
+  unrecordedRefundCents: z.number().int().positive().nullable(),
+  reason: z.enum(CONSUMER_SALES_RECONCILIATION_REASONS),
+});
+
+const orderNeedingManualHandlingSchema = z.object({
+  orderId: z.string(),
+  paidDate: calendarDaySchema,
+  paidDateSource: z.enum(['paidAt', 'createdAt']),
+  paidGrossCents: z.number().int().positive(),
+  lineGrossCents: z.number().int(),
+  refundedInPeriodCents: z.number().int().nonnegative(),
+  reason: z.enum(['line_total_differs_from_payment']),
+});
+
+export const CONSUMER_SALES_REFUSAL_REASONS = ['missing_lines_or_rates', 'invalid_refund_records', 'no_line_gross'] as const;
+export type ConsumerSalesRefusalReason = (typeof CONSUMER_SALES_REFUSAL_REASONS)[number];
+
+export const consumerSalesRefusalSchema = z.object({
+  reason: z.enum(CONSUMER_SALES_REFUSAL_REASONS),
+  orderIds: z.array(z.string()).min(1),
+});
 
 export const consumerSalesSummarySchema = z.object({
   from: calendarDaySchema,
   to: calendarDaySchema,
+  generatedAt: z.string().datetime(),
   timezone: z.literal(SALES_LINK_TIME_ZONE),
   currency: currencySchema,
   rates: z.array(consumerSalesRateSchema),
@@ -39,9 +111,19 @@ export const consumerSalesSummarySchema = z.object({
   orders: z.array(z.object({
     id: z.string(),
     date: calendarDaySchema,
-    grossCents: z.number().int().nonnegative(),
+    paidDateSource: z.enum(['paidAt', 'createdAt']),
+    grossCents: z.number().int(),
     rates: z.array(consumerSalesRateSchema),
   })),
+  details: z.array(consumerSalesDetailSchema),
+  refundsNeedingManualAllocation: z.object({
+    count: z.number().int().nonnegative(),
+    grossCents: z.number().int().nonnegative(),
+    rows: z.array(manualRefundSchema),
+  }),
+  foreignOrders: z.array(foreignOrderSchema),
+  refundsToReconcile: z.array(refundToReconcileSchema),
+  ordersNeedingManualHandling: z.array(orderNeedingManualHandlingSchema),
 });
 
 export type ConsumerSalesSummary = z.infer<typeof consumerSalesSummarySchema>;

@@ -42,9 +42,9 @@ const okStructure = () => http.get('/api/student/courses/:courseId/structure', (
   data: { structure: {
     courseId: 'course-1', name: 'Demo course', accessStatus: 'fully-accessible', completionStatus: 'partially-completed',
     modules: [{
-      id: 'm1', name: 'Demo module', accessStatus: 'fully-accessible', completionStatus: 'partially-completed',
+      id: 'm1', name: 'Demo module', accessStatus: 'fully-accessible', completionStatus: 'partially-completed', lessonCount: 1, previewLessonCount: 0,
       chapters: [{
-        id: 'c1', name: 'Demo chapter', accessStatus: 'fully-accessible', completionStatus: 'partially-completed',
+        id: 'c1', name: 'Demo chapter', accessStatus: 'fully-accessible', completionStatus: 'partially-completed', lessonCount: 1, previewLessonCount: 0,
         lessons: [{ contentId: 'ct-l1', lessonId: 'l1', name: 'Demo lesson', accessStatus: 'fully-accessible', completionStatus: 'not-completed' }],
       }],
     }],

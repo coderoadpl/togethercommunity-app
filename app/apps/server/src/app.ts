@@ -39,6 +39,9 @@ const betterAuthPathPrefix = BETTER_AUTH_API_PATH_PATTERN.slice(0, -1);
 const isServerRenderedDocument = (path: string): boolean =>
   ['/u/', '/marketing/', '/legal/', '/offer/'].some((prefix) => path.startsWith(prefix));
 const INPOST_GEOWIDGET_ORIGIN = 'https://geowidget.inpost.pl';
+const STRIPE_JS_ORIGINS = 'https://js.stripe.com https://*.js.stripe.com';
+const STRIPE_FRAME_ORIGINS = `${STRIPE_JS_ORIGINS} https://hooks.stripe.com`;
+const STRIPE_API_ORIGIN = 'https://api.stripe.com';
 
 const isCheckoutFormDocument = (path: string, query: (key: string) => string | undefined): boolean =>
   query('status') !== 'success' && (path.startsWith('/checkout/')
@@ -60,6 +63,10 @@ const routePathMatches = (routePath: string, requestPath: string): boolean => {
   }
   return routeSegments.length === requestSegments.length;
 };
+
+const isPublicImageAssetPath = (path: string): boolean =>
+  routePathMatches(API_ROUTES.publicImageAsset.path, path)
+  && path.split('/').slice(1).every((segment) => segment.length > 0);
 
 const redactedApiPath = (routes: RouterRoute[], requestPath: string): string => {
   const route = routes.find((candidate) =>
@@ -110,6 +117,8 @@ export const buildApp = (deps: AppDeps) => {
         baseUri: ["'self'"],
         frameAncestors: ["'none'"],
       },
+      crossOriginResourcePolicy: c.req.method === API_ROUTES.publicImageAsset.method
+        && isPublicImageAssetPath(c.req.path) ? 'cross-origin' : 'same-origin',
       referrerPolicy: 'strict-origin-when-cross-origin',
     })(c, next);
     if (privateResponse) c.res.headers.set('cache-control', 'private, no-store');
@@ -126,6 +135,12 @@ export const buildApp = (deps: AppDeps) => {
       policy = policy
         .replace(/script-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`)
         .replace(/style-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`);
+      if (deps.stripeElementsEnabled === true) {
+        policy = policy
+          .replace(/script-src [^;]+/, `$& ${STRIPE_JS_ORIGINS}`)
+          .replace(/connect-src [^;]+/, `$& ${STRIPE_API_ORIGIN}`)
+          .replace(/frame-src [^;]+/, `$& ${STRIPE_FRAME_ORIGINS}`);
+      }
     }
     if (redirectOrigin !== undefined) policy = policy.replace("form-action 'self'", `form-action 'self' ${redirectOrigin}`);
     c.res.headers.set('content-security-policy', policy);

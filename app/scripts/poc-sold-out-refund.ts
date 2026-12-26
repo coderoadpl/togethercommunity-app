@@ -78,6 +78,7 @@ export const verifySoldOutRefund = async ({
       const { url } = value(await buyer.createCheckoutSession({
         productId: product.id, priceId: price.id, email, language: 'en', termsAccepted: true,
       }), `start checkout for ${email}`);
+      if (url === undefined) throw new Error('Expected a hosted checkout URL');
       return { email, ...await readCheckoutSnapshot(db, tenant.id, new URL(url)) };
     };
     const pay = async (checkout: Awaited<ReturnType<typeof startCheckout>>) => {

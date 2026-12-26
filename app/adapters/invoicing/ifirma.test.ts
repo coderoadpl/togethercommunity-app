@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { lineInvoicePositions, type InvoiceVatTreatment } from '#core/domain/index.js';
 import type { InvoicingPort } from '#core/server/index.js';
 
 import {
   createIfirmaInvoicing,
+  hasStrayCreationField,
   ifirmaAuthenticationHeader,
   ifirmaInvoicePayload,
 } from './ifirma.js';
@@ -92,6 +93,29 @@ describe('ifirmaAuthenticationHeader', () => {
 });
 
 describe('ifirmaInvoicePayload', () => {
+  const laterIssueDate = '2027-01-15';
+
+  it('dates the sale of an order paid after it was created by its payment time', () => {
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt: '2026-08-03T09:00:00.000Z' } }, laterIssueDate))
+      .toMatchObject({ DataSprzedazy: '2026-08-03', DataWystawienia: laterIssueDate });
+  });
+
+  it.each([
+    { paidAt: '2026-07-31T21:59:59.999Z', saleDate: '2026-07-31' },
+    { paidAt: '2026-07-31T22:30:00.000Z', saleDate: '2026-08-01' },
+    { paidAt: '2026-11-30T22:30:00.000Z', saleDate: '2026-11-30' },
+    { paidAt: '2026-11-30T23:30:00.000Z', saleDate: '2026-12-01' },
+    { paidAt: '2026-12-31T23:30:00.000Z', saleDate: '2027-01-01' },
+  ])('dates a sale paid at $paidAt by the Warsaw calendar as $saleDate', ({ paidAt, saleDate }) => {
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, paidAt } }, laterIssueDate))
+      .toMatchObject({ DataSprzedazy: saleDate, DataWystawienia: laterIssueDate });
+  });
+
+  it('dates the sale of an order without a payment time by the Warsaw day it was created', () => {
+    expect(ifirmaInvoicePayload({ ...input, order: { ...input.order, createdAt: '2026-07-31T22:30:00.000Z' } }, laterIssueDate))
+      .toMatchObject({ DataSprzedazy: '2026-08-01', DataWystawienia: laterIssueDate });
+  });
+
   it('maps the fiscal buyer and coupon-discounted ledger amount', () => {
     expect(ifirmaInvoicePayload(input, '2026-07-27')).toMatchObject({
       Zaplacono: 79,
@@ -169,7 +193,71 @@ describe('ifirmaInvoicePayload', () => {
   });
 });
 
+describe('hasStrayCreationField', () => {
+  it.each([
+    ['{"response":{"Kod":201,"Informacja":null},"Identyfikator":77}'],
+    ['{"Kod":0,"response":{"Kod":201}}'],
+    ['{"response":{"Kod":201,"Wynik":{"Identyfikator":77}}}'],
+    ['{"response":{"Kod":201,"Wynik":[{"Identyfikator":77}]}}'],
+    ['{"response":{"Kod":201,"Identyfikator":77,"Identyfikator":null}}'],
+    ['{"response":{"Kod":0,"Kod":201}}'],
+    ['{"response":{"Kod":0,"Identyfikator":77},"response":{"Kod":201}}'],
+    ['{"response":{"Kod":0,"\\u004bod":201}}'],
+    ['{"response":{"Kod":201,"IDENTYFIKATOR" : 77}}'],
+    ['{"response":{"kod":0}}'],
+    ['{"response":{"Kod":201,"__proto__":{"Kod":0}}}'],
+    ['{"Response":{"Kod":0}}'],
+    ['{"response":[{"Kod":0,"Identyfikator":77}]}'],
+    ['[{"response":{"Kod":0,"Identyfikator":77}}]'],
+    [JSON.stringify('{"response":{"Kod":0,"Identyfikator":77}}')],
+    ['\uFFFD{"response":{"Kod":0,"Identyfikator":77}}'],
+    ['\uFFFD"{"response":{"\\u004bod":0}}'],
+    ['\uFFFD{"response":{"K\uFFFDod":0}}'],
+    [[...'\uFFFD{"Kod":0}'].join('\0')],
+    ['[{"response":{"Kod"'],
+  ])('finds a repeated, misplaced or unreadable field in %j', (text) => {
+    expect(hasStrayCreationField(text)).toBe(true);
+  });
+
+  it.each([
+    ['{"response":{"Kod":0,"Identyfikator":77,"Informacja":null}}'],
+    ['{"response":{"\\u004bod":201}}'],
+    ['{"response":{"Kod":201,"Informacja":"Kod"}}'],
+    ['{"response":{"Kod":201,"Informacja":"Set \\"Kod\\": 0 and \\"Identyfikator\\": 77"}}'],
+    ['{"response":{"Kod":201,"KodKraju":"PL","IdentyfikatorKlienta":7,"Wynik":{"PelnyNumer":null}}}'],
+    ['{"message":"Bad Request"}'],
+    ['"Bad Request"'],
+    ['null'],
+    ['400'],
+    [''],
+    ['Kod and Identyfikator are missing'],
+    ['\uFFFD{"message":"Bad Request"}'],
+    ['<html class="error"><body>Bad Request: Kod</body></html>'],
+  ])('finds none in %j', (text) => {
+    expect(hasStrayCreationField(text)).toBe(false);
+  });
+});
+
 describe('createIfirmaInvoicing', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    { now: '2026-07-31T21:30:00.000Z', issueDate: '2026-07-31' },
+    { now: '2026-07-31T22:31:00.000Z', issueDate: '2026-08-01' },
+    { now: '2026-11-30T23:31:00.000Z', issueDate: '2026-12-01' },
+  ])('issues an invoice requested at $now with the Warsaw issue date $issueDate', async ({ now, issueDate }) => {
+    vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
+    const bodies: unknown[] = [];
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === 'POST') bodies.push(await new Response(init.body).json());
+      return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
+    };
+
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({ ...input, order: { ...input.order, paidAt: now } })).toMatchObject({ ok: true });
+
+    expect(bodies).toEqual([expect.objectContaining({ DataWystawienia: issueDate, DataSprzedazy: issueDate })]);
+  });
+
   it('checkpoints a created invoice and resolves its number through the direct document endpoint', async () => {
     const calls: { url: string; init: RequestInit | undefined }[] = [];
     const checkpoints: string[] = [];
@@ -214,6 +302,23 @@ describe('createIfirmaInvoicing', () => {
       const headers = new Headers(init?.headers);
       return headers.get('Authentication')?.startsWith('IAPIS user=owner@example.com, hmac-sha1=');
     })).toBe(true);
+  });
+
+  it.each([
+    { name: 'null information', extra: { Informacja: null } },
+    { name: 'information of another type', extra: { Informacja: { text: 'created' } } },
+    { name: 'no information', extra: {} },
+  ])('confirms a creation answered with $name', async ({ extra }) => {
+    const checkpoints: string[] = [];
+    const fetcher: typeof fetch = async (_url, init) => Response.json(init?.method === 'POST'
+      ? { response: { Kod: 0, Identyfikator: 77, ...extra } }
+      : { response: { Kod: 0, PelnyNumer: 'FV/12/2026' } });
+
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({
+      ...input,
+      onProviderInvoiceCreated: async (id) => { checkpoints.push(id); },
+    })).toMatchObject({ ok: true, value: { providerInvoiceId: '77', invoiceNumber: 'FV/12/2026' } });
+    expect(checkpoints).toEqual(['77']);
   });
 
   it('resumes from a checkpoint without creating another fiscal document', async () => {
@@ -279,8 +384,46 @@ describe('createIfirmaInvoicing', () => {
     };
     expect(await createIfirmaInvoicing(fetcher, () => '2026-07-27').issueInvoice(input)).toMatchObject({
       ok: false,
-      error: { code: 'integration_unavailable' },
+      error: {
+        code: 'integration_unavailable',
+        message: 'iFirma may have created this invoice, but its answer did not confirm it. Verify the document in iFirma before taking further action.',
+        details: { invoiceRefusal: 'provider_create_uncertain' },
+      },
     });
+  });
+
+  it('keeps a lost document read retryable once iFirma returned the identifier', async () => {
+    let uncertain = 0;
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === 'POST') return Response.json({ response: { Kod: 0, Identyfikator: 77 } });
+      throw new Error('offline');
+    };
+    const issued = await createIfirmaInvoicing(fetcher, () => '2026-07-27').issueInvoice({
+      ...input,
+      onProviderInvoiceCreateUncertain: async () => {
+        uncertain += 1;
+      },
+    });
+    expect(issued).toEqual({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'iFirma is unreachable. Retry invoice issuance.' },
+    });
+    expect(uncertain).toBe(0);
+  });
+
+  it('does not report an unknown creation when storing the confirmed identifier fails', async () => {
+    const markUncertain = vi.fn().mockResolvedValue(undefined);
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ response: { Kod: 0, Identyfikator: 77 } }));
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({
+      ...input,
+      onProviderInvoiceCreateUncertain: markUncertain,
+      onProviderInvoiceCreated: async () => { throw new Error('The database is offline'); },
+    })).toEqual({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'iFirma is unreachable. Retry invoice issuance.' },
+    });
+    expect(markUncertain).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('rejects malformed API keys as credentials without making a request', async () => {
@@ -340,6 +483,29 @@ describe('createIfirmaInvoicing', () => {
       ok: true,
       value: { diagnostic: 'iFirma accepted the username and faktura API key.' },
     });
+  });
+
+  it.each([
+    { now: '2026-12-31T22:59:00.000Z', day: '2026-12-31' },
+    { now: '2026-12-31T23:01:00.000Z', day: '2027-01-01' },
+    { now: '2026-07-31T21:59:00.000Z', day: '2026-07-31' },
+    { now: '2026-07-31T22:01:00.000Z', day: '2026-08-01' },
+  ])('requests the invoice list at $now for $day, the issue date of an invoice created then', async ({ now, day }) => {
+    vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
+    const listUrls: string[] = [];
+    const bodies: unknown[] = [];
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(url).includes('/faktury.json')) listUrls.push(String(url));
+      if (init?.method === 'POST') bodies.push(await new Response(init.body).json());
+      return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
+    };
+    const invoicing = createIfirmaInvoicing(fetcher);
+
+    expect(await invoicing.issueInvoice(input)).toMatchObject({ ok: true });
+    expect(await invoicing.testConnection({ config: input.config })).toMatchObject({ ok: true });
+
+    expect(bodies).toEqual([expect.objectContaining({ DataWystawienia: day, DataSprzedazy: '2026-07-27' })]);
+    expect(listUrls).toEqual([`https://www.ifirma.pl/iapi/faktury.json?dataOd=${day}&dataDo=${day}`]);
   });
 });
 

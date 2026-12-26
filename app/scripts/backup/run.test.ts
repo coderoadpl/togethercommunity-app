@@ -295,8 +295,8 @@ describe('backup', () => {
     h.effects.run.mockRejectedValueOnce(commandFailure(detail, 2));
     expect(await h.job('backup', writerEnv)).toBe(0);
     expect(h.effects.run.mock.calls.map(([command]) => command)).toEqual(['psql', 'psql', 'psql', 'pg_dump', 'age']);
-    expect(h.effects.run.mock.calls[0]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
-    expect(h.effects.run.mock.calls[1]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
+    expect(h.effects.run.mock.calls[0]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '15' });
+    expect(h.effects.run.mock.calls[1]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '15' });
     expect(h.effects.run.mock.calls[2]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '15' });
     expect(h.effects.log).toHaveBeenCalledWith({
       level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: 'psql failed',
@@ -315,6 +315,7 @@ describe('backup', () => {
     captured('no-password'),
     '\tIs the server running on that host and accepting TCP/IP connections?\n',
     captured('refused').replace('connections?', 'connections? extra'),
+    captured('refused').slice(0, captured('refused').indexOf('\t') + 1),
     captured('refused').slice(0, -3),
     captured('refused').slice(0, -1),
     captured('dns') + '\tIs the server running on that host and accepting TCP/IP connections?\n',

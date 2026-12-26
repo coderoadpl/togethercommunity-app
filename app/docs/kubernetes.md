@@ -214,11 +214,12 @@ only when the diagnostic explicitly says that no space is left on the device.
 A closed parent stderr does not abort a recoverable job.
 
 Only the initial PostgreSQL connection probe retries classified `unreachable`,
-`timeout` or `dns` failures: at most three attempts with a two-second connection
-timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
+`timeout` or `dns` failures: at most three attempts with the shared 15-second
+connection timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
 the safe diagnostic and attempt number. Classification does not depend on host
 names. Authentication, permission and certificate errors fail immediately,
-even when another address reports a network failure. Any unrecognised non-empty
+even when another address reports a network failure. Any server `FATAL` or `ERROR`
+is not retried, even when its text mentions a timeout. Any unrecognised non-empty
 stderr line or discarded overlong line blocks a connection retry. The exact
 libpq line `Is the server running on that host and accepting TCP/IP connections?`,
 preceded by one tab, is neutral only immediately after a recognised transient

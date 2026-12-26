@@ -48,7 +48,7 @@ async function connectionProbe(effects: WriterEffects, pgEnv: Env, signal: Abort
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted();
     try {
-      return await psql(effects, { ...pgEnv, PGCONNECT_TIMEOUT: '2' }, PROBE_SQL);
+      return await psql(effects, pgEnv, PROBE_SQL);
     } catch (error) {
       const diagnostics = failureDetails(error);
       if (signal.aborted || attempt >= 3 || diagnostics.tool !== 'psql'

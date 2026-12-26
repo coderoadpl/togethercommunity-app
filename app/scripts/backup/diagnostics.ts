@@ -53,7 +53,7 @@ export function stderrCapture(tool: FailureDetails['tool']) {
       || (networkContinuation && text === '\tIs the server running on that host and accepting TCP/IP connections?'));
     networkContinuation = false;
     if (overflow) retryBlocked = true;
-    else if (!permanent && text.trim() && !neutral) {
+    else if (!permanent && text.length > 0 && !neutral) {
       const next = classify(text, tool);
       permanent = (next.cause !== 'unknown' && !transient.has(next.cause))
         || !!next.sqlstate || /\b(?:ERROR|FATAL):/u.test(text);

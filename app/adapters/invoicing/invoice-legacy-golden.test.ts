@@ -277,7 +277,16 @@ describe('iFirma retry after a create answer', () => {
     { name: 'the text "0" as code and an identifier with HTTP 200', first: fields(200, { Kod: '0', Identyfikator: 77 }) },
     { name: 'the text "201" as code with HTTP 400', first: fields(400, { Kod: '201' }) },
     { name: 'code 0 and a blank identifier with HTTP 200', first: fields(200, { Kod: 0, Identyfikator: ' ' }) },
+    { name: 'the identifier 0 without a code with HTTP 404', first: fields(404, { Identyfikator: 0 }) },
+    { name: 'the identifier 0 and a documented refusal code with HTTP 200', first: fields(200, { Kod: 201, Identyfikator: 0 }) },
+    { name: 'the code true with HTTP 400', first: fields(400, { Kod: true }) },
+    { name: 'the code false with HTTP 400', first: fields(400, { Kod: false }) },
+    { name: 'an object as code with HTTP 400', first: fields(400, { Kod: { value: 201 } }) },
     { name: 'an HTTP 400 body that is cut off', first: cutOff(400) },
+    ...[200, 302, 400, 401, 502].map((status) => (
+      { name: `an unfinished JSON object with HTTP ${String(status)}`, first: answer(status, '{"response":{"Kod":0,"Identyfikator":7') }
+    )),
+    { name: 'an unfinished JSON object after a line break with HTTP 400', first: answer(400, '\n{"response":{"Kod":201') },
     { name: 'an unreadable HTTP 200 body', first: answer(200, 'accepted') },
     { name: 'a timeout', first: () => { throw new DOMException('The operation timed out', 'TimeoutError'); } },
   ])('sends no second create request after $name', async ({ first }) => {
@@ -311,6 +320,8 @@ describe('iFirma retry after a create answer', () => {
 
   it.each([
     { name: 'HTTP 400', first: answer(400, '') },
+    { name: 'HTTP 400 with an HTML page', first: answer(400, '<html>Bad Request</html>') },
+    { name: 'HTTP 400 with a JSON object that has no response', first: answer(400, '{"message":"Bad Request"}') },
     { name: 'HTTP 401', first: answer(401, '') },
     { name: 'HTTP 403', first: answer(403, '') },
     { name: 'HTTP 404', first: answer(404, 'Not Found') },

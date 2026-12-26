@@ -219,10 +219,13 @@ const parsedJson = (text: string): unknown => {
   }
 };
 
+const isUnfinishedJsonObject = (text: string): boolean =>
+  text.trimStart().startsWith('{') && parsedJson(text) === null;
+
 const isMissing = (field: unknown): boolean => field === undefined || field === null;
 
-const readCreateAnswer = (payload: unknown) => {
-  const answer = createAnswerSchema.safeParse(payload);
+const readCreateAnswer = (text: string) => {
+  const answer = createAnswerSchema.safeParse(parsedJson(text));
   const { Kod, Identyfikator, Informacja } = answer.success
     ? answer.data.response
     : { Kod: null, Identyfikator: null, Informacja: null };
@@ -230,6 +233,7 @@ const readCreateAnswer = (payload: unknown) => {
   const hasIdentifier = !isMissing(Identyfikator) && !isBlankIdentifier;
   const isReadableIdentifier = typeof Identyfikator === 'string' || typeof Identyfikator === 'number';
   return {
+    isUnfinished: isUnfinishedJsonObject(text),
     code: typeof Kod === 'number' ? Kod : null,
     hasUnreadableCode: !isMissing(Kod) && typeof Kod !== 'number',
     hasIdentifier,
@@ -322,9 +326,9 @@ export const createIfirmaInvoicing = (
           { method: 'POST', redirect: 'manual' },
           payload,
         );
-        const answer = readCreateAnswer(parsedJson(await createResponse.text()));
+        const answer = readCreateAnswer(await createResponse.text());
         if (!createResponse.ok || (answer.code !== null && answer.code !== 0)) {
-          if (!refusesCreation(createResponse.status, answer)) {
+          if (answer.isUnfinished || !refusesCreation(createResponse.status, answer)) {
             await input.onProviderInvoiceCreateUncertain();
             return err(creationUncertain(answer.information));
           }

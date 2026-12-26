@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 import pkg from './package.json' with { type: 'json' };
 import postgresTestFiles from './postgres-test-files.json' with { type: 'json' };
@@ -47,7 +47,7 @@ export default defineConfig({
         test: {
           name: 'node',
           environment: 'node',
-          exclude: postgresTestFiles,
+          exclude: [...configDefaults.exclude, ...postgresTestFiles],
           hookTimeout: 60000,
           include: [
             'core/**/*.test.ts',

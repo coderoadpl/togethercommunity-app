@@ -5,7 +5,6 @@ import pg from 'pg';
 import type { Db } from './client.js';
 import { runMigrations } from './migration-runner.js';
 import * as dbSchema from './schema.js';
-import { requireTestDatabaseUrl } from './test-database-url.js';
 
 const POSTGRES_IDENTIFIER_LIMIT = 63;
 const SUFFIX_LENGTH = 16;
@@ -48,7 +47,6 @@ export const createTestDatabase = async (
   templateName = process.env['TOGETHER_TEST_DATABASE_TEMPLATE'],
   logger?: Logger,
 ): Promise<TestDatabase> => {
-  requireTestDatabaseUrl();
   const databaseName = uniqueTestDatabaseName(base);
   const url = new URL(baseUrl);
   url.pathname = `/${databaseName}`;

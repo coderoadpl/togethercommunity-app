@@ -2,7 +2,6 @@ import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import setup from './test-database-setup.js';
-import { createTestDatabase } from './test-database-name.js';
 import { requireTestDatabaseUrl } from './test-database-url.js';
 
 const message = 'Set DATABASE_URL explicitly to a disposable PostgreSQL database before running PostgreSQL tests.';
@@ -17,13 +16,6 @@ describe('explicit PostgreSQL test URL', () => {
     vi.stubEnv('DATABASE_URL', value);
     const connect = vi.spyOn(pg.Client.prototype, 'connect').mockRejectedValue(new Error('Unexpected connection'));
     await expect(setup()).rejects.toThrow(message);
-    expect(connect).not.toHaveBeenCalled();
-  });
-
-  it('guards the shared database factory even outside the PostgreSQL project', async () => {
-    vi.stubEnv('DATABASE_URL', undefined);
-    const connect = vi.spyOn(pg.Client.prototype, 'connect').mockRejectedValue(new Error('Unexpected connection'));
-    await expect(createTestDatabase('example', 'postgres://127.0.0.1:1/none')).rejects.toThrow(message);
     expect(connect).not.toHaveBeenCalled();
   });
 

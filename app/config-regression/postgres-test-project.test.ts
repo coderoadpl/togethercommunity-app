@@ -16,7 +16,6 @@ const sourceFiles = (directory: string): string[] => readdirSync(join(appRoot, d
 const databaseTests = (): string[] => {
   const sources = new Map(['adapters', 'apps', 'scripts'].flatMap(sourceFiles)
     .filter((path) => /\.test\.tsx?$|test-fixture\.ts$/.test(path))
-    .filter((path) => path !== 'adapters/db/test-database-url.test.ts')
     .map((path) => [path, readFileSync(join(appRoot, path), 'utf8')]));
   const databaseSources = new Set([...sources].filter(([, source]) =>
     /process\.env\[['"]DATABASE_URL['"]\]|\bcreateTestDatabase\(/.test(source)).map(([path]) => path));

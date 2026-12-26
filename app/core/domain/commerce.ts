@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { orderAttributionSchema } from './attribution.js';
 import { CHECKOUT_RETURN_URL_MAX_LENGTH } from './checkout-return.js';
-import { isEarlierMoment } from './grant.js';
 
 import { invoiceSchema } from './invoice.js';
 import { orderLinePersonalizationSchema } from './personalization.js';
@@ -266,18 +265,6 @@ export const ORDER_PAID_PERIOD_END_KEY = 'periodEnd';
 
 export const orderPaidPeriodEnd = (order: Pick<Order, 'providerObjectIds'>): string | undefined =>
   z.string().datetime().safeParse(order.providerObjectIds[ORDER_PAID_PERIOD_END_KEY]).data;
-
-const paidLateForSupersededPeriod = (order: Order, orders: readonly Order[]): boolean => {
-  const periodEnd = orderPaidPeriodEnd(order);
-  if (periodEnd === undefined || isEarlierMoment(orderSoldAt(order), periodEnd)) return false;
-  return orders.some((other) => {
-    const otherPeriodEnd = orderPaidPeriodEnd(other);
-    return otherPeriodEnd !== undefined && isEarlierMoment(periodEnd, otherPeriodEnd);
-  });
-};
-
-export const latestOrderForRefund = (newestFirst: readonly Order[]): Order | null =>
-  newestFirst.find((order) => !paidLateForSupersededPeriod(order, newestFirst)) ?? null;
 
 const ORDER_PROVIDER_IDENTIFIER_KEYS = ['checkoutSession', 'paymentIntent', 'charge', 'invoice', 'subscription'] as const;
 

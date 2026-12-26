@@ -17,14 +17,12 @@ import {
   exportOrdersQuerySchema,
   issueOrderLineInputSchema,
   graceExpiresAt,
-  latestOrderForRefund,
   listOrdersQuerySchema,
   newProductPriceSchema,
   nextPeriodEnd,
   orderPaidPeriodEnd,
   orderProviderIdentifiers,
   productPriceSchema,
-  type Order,
 } from './commerce.js';
 
 describe('allocateOrderLineGross', () => {
@@ -332,52 +330,5 @@ describe('paid period end of an order', () => {
 
   it('is never a provider identifier', () => {
     expect(orderProviderIdentifiers({ invoice: 'in_1', periodEnd })).toEqual({ invoice: 'in_1' });
-  });
-});
-
-describe('latest order for a refund', () => {
-  const periodEnd = '2027-01-15T10:00:00.000Z';
-  const order = (id: string, paidAt: string | null, providerObjectIds: Record<string, string> = {}): Order => orderSchema.parse({
-    id, tenantId: 'tenant-a', memberId: 'member-1', productId: 'club', priceId: 'price-1', kind: 'recurring', status: 'paid', amountCents: 4900,
-    currency: 'PLN', provider: 'stripe', providerObjectIds, couponId: null, discountCents: 0, cancelReason: null, createdAt: '2027-01-20T10:00:00.000Z', paidAt, mode: 'live',
-  });
-  const earlier = order('earlier', '2027-01-10T10:00:00.000Z', { periodEnd: '2027-02-15T10:00:00.000Z' });
-
-  it.each([
-    ['paid after its period ended', '2027-01-20T10:00:00.000Z', { periodEnd }],
-    ['paid at the moment its period ended', periodEnd, { periodEnd }],
-    ['without a payment time, recorded after its period ended', null, { periodEnd }],
-  ] as const)('skips an order %s', (_label, paidAt, providerObjectIds) => {
-    expect(latestOrderForRefund([order('late', paidAt, providerObjectIds), earlier])?.id).toBe('earlier');
-  });
-
-  it.each([
-    ['paid just before its period ended', '2027-01-15T09:59:59.999Z', { periodEnd }],
-    ['without a recorded period end', '2027-01-20T10:00:00.000Z', {}],
-    ['with an unreadable period end', '2027-01-20T10:00:00.000Z', { periodEnd: 'last month' }],
-  ] as const)('takes an order %s', (_label, paidAt, providerObjectIds) => {
-    expect(latestOrderForRefund([order('newest', paidAt, providerObjectIds), earlier])?.id).toBe('newest');
-  });
-
-  const latePaid = (id: string, end: string) => order(id, '2027-03-20T10:00:00.000Z', { periodEnd: end });
-
-  it.each([
-    ['records the latest period end', [latePaid('newest', '2027-02-15T10:00:00.000Z'), order('older', periodEnd, { periodEnd })], 'newest'],
-    ['is the only one', [latePaid('newest', periodEnd)], 'newest'],
-    ['records the same period end as another one', [latePaid('newest', periodEnd), latePaid('older', periodEnd)], 'newest'],
-    ['stands before an order without a recorded period end', [latePaid('newest', periodEnd), order('older', '2027-01-10T10:00:00.000Z')], 'newest'],
-    ['stands before an order with an unreadable period end', [latePaid('newest', periodEnd), order('older', '2027-01-10T10:00:00.000Z', { periodEnd: 'next month' })], 'newest'],
-  ] as const)('takes the newest order paid after its period ended when it %s', (_label, newestFirst, latest) => {
-    expect(latestOrderForRefund(newestFirst)?.id).toBe(latest);
-  });
-
-  it('takes the latest recorded period end among several orders paid after their periods ended', () => {
-    expect(latestOrderForRefund([
-      latePaid('january', '2027-02-15T10:00:00.000Z'), latePaid('february', '2027-03-15T10:00:00.000Z'), latePaid('december', periodEnd),
-    ])?.id).toBe('february');
-  });
-
-  it('finds nothing without orders', () => {
-    expect(latestOrderForRefund([])).toBeNull();
   });
 });

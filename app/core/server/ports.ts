@@ -2448,7 +2448,6 @@ export interface PaymentRefundRepository {
     provider?: Order['provider'],
   ): Promise<Order | null>;
   findLatestSubscriptionOrder(tenantId: string, providerSubscriptionId: string, mode?: StripeMode, exceptInvoiceId?: string): Promise<Order | null>;
-  listSubscriptionOrdersNewestFirst(tenantId: string, providerSubscriptionId: string): Promise<Order[]>;
   hasOtherFailedSubscriptionInvoice(tenantId: string, providerSubscriptionId: string, mode: StripeMode, paidInvoiceId: string): Promise<boolean>;
   listAccessRetainingOrdersForMemberProduct(
     tenantId: string,

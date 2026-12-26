@@ -12,7 +12,6 @@ import {
   internal,
   integrationNotConfigured,
   isSameMoment,
-  latestOrderForRefund,
   nextPeriodEnd,
   normalizeEmail,
   ok,
@@ -1012,7 +1011,7 @@ const subscriptionRetainsAccess = async (
   );
   for (const providerSubscriptionId of providerSubscriptionIds) {
     const [latest, subscription] = await Promise.all([
-      deps.paymentRefunds.listSubscriptionOrdersNewestFirst(tenant.id, providerSubscriptionId).then(latestOrderForRefund),
+      deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId),
       deps.subscriptions.findByProviderSubscriptionId(tenant.id, providerSubscriptionId),
     ]);
     if (
@@ -1152,7 +1151,7 @@ const applyPaymentAdjustment = async (
   }
   if (order.kind === 'recurring' && providerSubscriptionId && invoiceId) {
     const latest = settledCancellation === undefined
-      ? latestOrderForRefund(await deps.paymentRefunds.listSubscriptionOrdersNewestFirst(tenant.id, providerSubscriptionId))
+      ? await deps.paymentRefunds.findLatestSubscriptionOrder(tenant.id, providerSubscriptionId)
       : null;
     if (latest !== null && latest.mode !== order.mode) return ignorePaymentMode(tenant, event, deps, 'latest order mode mismatch');
     if (settledCancellation !== undefined || latest?.id === order.id) {

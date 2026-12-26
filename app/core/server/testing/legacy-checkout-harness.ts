@@ -218,7 +218,6 @@ export const createLegacyCheckoutHarness = (options: {
       (mode === undefined || order.mode === mode) && (provider === undefined || order.provider === provider) &&
       Object.entries(ids).some(([key, value]) => order.providerObjectIds[key] === value)) ?? null,
     findLatestSubscriptionOrder: async () => null,
-    listSubscriptionOrdersNewestFirst: async () => [],
     hasOtherFailedSubscriptionInvoice: async () => false,
     listAccessRetainingOrdersForMemberProduct: async () => [],
     markOrderRefunded: async () => null,

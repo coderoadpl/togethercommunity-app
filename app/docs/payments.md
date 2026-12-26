@@ -2190,50 +2190,54 @@ workspace support page, or the workspace home page; it never promises a retry.
 
 Every paid renewal order records the period end its invoice paid, as `periodEnd`
 in its provider object IDs; it is a date, never a provider identifier. When a
-renewal invoice whose own period has already ended is paid after a later period
-was paid, the later period and its access stay. The payment never shortens
-access, and a lifetime grant stays. A refund or dispute never changes the stored
-period.
+renewal invoice whose own period has already ended is paid while a paid order of
+the same subscription records exactly the stored, later period end, that later
+period and its access stay. That payment never shortens access, and a lifetime
+grant stays.
 
-When a refund or dispute asks for the latest payment of a subscription, it skips
-an order that paid for a period already over at the time of the payment, but only
-when another order of the subscription records a later period end. A full refund
-or dispute of the kept period therefore cancels the subscription and ends access,
-as it does without the older invoice, and refunding the older invoice changes
-neither while a newer paid period remains. The newest renewal still counts as the
-latest payment when it was paid after its own period ended. Staff refund previews
-follow the same rule.
+Refunds and disputes do not read `periodEnd`. The newest order still decides
+whether a full refund or dispute cancels the subscription, and after a late
+payment that is the order of the older invoice. For a refund and for a dispute
+alike, this means: after a full refund of the period that was kept, access can
+continue although it would have ended before this rule, the subscription is not
+canceled, and the provider can charge again
+([#886](https://github.com/coderoadpl/togethercommunity-app/issues/886)). A full
+refund of the late payment itself, while it is the newest order, cancels the
+subscription although the later period stays paid, as it did before this rule.
 
-If another subscription still pays for the product, access keeps its stored end
-after the refund or dispute, exactly as after a refund of an ordinary renewal.
-Staff can shorten it by hand.
+Staff end each of them by hand:
 
-When an older subscription invoice is paid after a newer one, the later paid
-period now stays. If that later period is then fully refunded or disputed, access
-can last longer than before this change only while something else still gives the
-member the product: another subscription, another purchase, or a later payment of
-the same subscription, such as a proration. Access then ends at the latest three
-days after the end of the refunded period, or on a later end date it already had
-from staff or from another payment. Access that was already lifetime before the
-older invoice was paid, from staff or from a one-time purchase, stays lifetime
-and has no latest date. If nothing else gives access, it ends at the time of the
-refund or dispute, as before.
+- Access: in Studio open Members, then the member, and choose "Revoke" in the
+  access table; the CLI command is `grant revoke <grantId>` and the API operation
+  is `DELETE /api/grants/:grantId`. It ends the access now and changes nothing at
+  the provider, so the next paid renewal gives the access back.
+- Subscription: cancel it in the Stripe Dashboard. Studio, the CLI and the API
+  have no operation that cancels one subscription. After an immediate
+  cancellation Stripe sends `customer.subscription.deleted`, which marks the
+  subscription as canceled and ends running access at the time of the
+  cancellation, even when another purchase still pays for the product. Lifetime
+  access stays. Removing the member also cancels at Stripe, but it cancels every
+  subscription of that member and erases the member's personal data.
 
-Accepted limits:
+Known limits:
 
+- The rule needs an exact match. If the provider corrects the end of the later
+  period between the two payments, for example from 15 to 10 February, no paid
+  order records the stored end, and the late payment shortens access as before.
 - An order stored before this rule, or one without a readable `periodEnd`, proves
-  no period. The subscription follows the last paid invoice until its first
-  renewal paid under the rule. Refunds count such an order as before, and no late
-  payment is skipped because of it.
+  no period. A server of an older version that runs beside a new one records none
+  either. The subscription follows the last paid invoice until its first renewal
+  paid under the rule.
 - An older invoice paid while its own period still runs sets the period, which
   can happen after a plan change.
 - After a change to a shorter plan, a payment processed once the shorter period
   has ended keeps the longer paid period, unless the provider reported the new
-  period first. In both cases a refund of that payment does not cancel the
-  subscription while the order of the longer period records a later end.
+  period first.
 - An older invoice paid after a full refund that did not cancel the subscription
   moves the stored period back to its own, because no paid order records the
   stored one any more.
+- Adopting a subscription again when its period is already right changes nothing,
+  so a delayed older subscription event that arrives afterwards still applies.
 
 ## Adopting existing Stripe subscriptions
 

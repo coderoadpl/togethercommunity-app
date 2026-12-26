@@ -82,6 +82,7 @@ export type Step = { on: string; subscription?: 'second' | 'third' } & (
   | { adoptedAfterEnding: string }
   | { bought: string }
   | { endedOn: string }
+  | { providerDeletes: true }
   | { staffGrantsUntil: string }
   | { staffRevokes: true }
   | { staffGrantsLifetime: true }
@@ -104,6 +105,11 @@ const adjustmentEvent = (type: 'charge.refunded' | 'charge.dispute.created', sub
   },
 });
 
+const deletionEvent = (subscriptionId: string, on: string) => ({
+  type: 'customer.subscription.deleted', objectId: subscriptionId, checkoutSession: null, createdAt: day(on),
+  subscription: { id: subscriptionId, status: 'canceled', cancelAtPeriodEnd: false, currentPeriodEnd: null, endedAt: day(on) },
+});
+
 const eventFor = (step: WebhookStep, subscriptionId: string, email: string): Omit<PaymentWebhookEvent, 'id'> => {
   if ('bought' in step) return {
     type: 'checkout.session.completed', objectId: `cs_${subscriptionId}_${step.bought}`,
@@ -119,6 +125,7 @@ const eventFor = (step: WebhookStep, subscriptionId: string, email: string): Omi
       metadata: { tenantId, productId, priceId: 'once', memberEmail: null, language: 'en' },
     },
   };
+  if ('providerDeletes' in step) return deletionEvent(subscriptionId, step.on);
   if ('endedOn' in step) return {
     type: 'customer.subscription.updated', objectId: subscriptionId, checkoutSession: null, createdAt: day(step.on),
     subscription: { id: subscriptionId, status: 'canceled', cancelAtPeriodEnd: false, currentPeriodEnd: null, endedAt: day(step.endedOn) },
@@ -235,10 +242,14 @@ export const openSubscriptionHistories = async (databaseName: string, keyOwner: 
         continue;
       }
       const event = { ...eventFor(step, steppedId, `${memberId}@example.test`), id: `evt_${subscriptionId}_${index}`, mode: 'live', livemode: true } as const;
+      const requestedBefore = cancellationRequests.length;
       const processed = await deliver(event, deps);
       assertSucceeded(processed);
       if (!('dated' in step)) assertSame(processed, ok({ processed: true }));
       assertSame(await deliver(event, deps), ok({ processed: false }));
+      if (cancellationRequests.length > requestedBefore) {
+        assertSame(await deliver({ ...deletionEvent(steppedId, step.on), id: `${event.id}_deleted`, mode: 'live', livemode: true }, deps), ok({ processed: true }));
+      }
     }
     const stored = async (providerSubscriptionId: string) => {
       const subscription = await subscriptions.findByProviderSubscriptionId(tenantId, providerSubscriptionId);

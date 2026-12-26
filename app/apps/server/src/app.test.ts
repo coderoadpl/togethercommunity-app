@@ -514,7 +514,6 @@ const deps = (input: {
     paymentRefunds: input.paymentRefunds ?? {
       findOrderByProviderObjectIds: async () => null,
       findLatestSubscriptionOrder: async () => null,
-      listSubscriptionOrdersNewestFirst: async () => [],
       listAccessRetainingOrdersForMemberProduct: async () => [],
       markOrderRefunded: async () => null,
       markOrderPartiallyRefunded: async () => null,
@@ -11057,7 +11056,6 @@ describe('checkout consent ordering', () => {
       paymentRefunds: {
         findOrderByProviderObjectIds: async () => orderResult,
         findLatestSubscriptionOrder: async () => null,
-        listSubscriptionOrdersNewestFirst: async () => [],
         listAccessRetainingOrdersForMemberProduct: async () => [],
         markOrderRefunded: async () => null,
         markOrderPartiallyRefunded: async () => null,

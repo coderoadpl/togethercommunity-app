@@ -15,8 +15,7 @@ const januaryPaid = { on: '2027-01-20', paid: 'january', through: januaryEnd };
 const prorationPaid = { on: '2027-01-21', prorationPaid: 'proration' };
 const februaryRefunded = { on: '2027-01-25', refunded: 'february' };
 const februaryKept = { status: 'active', periodEnds: '2027-02-15', accessEnds: '2027-02-18' };
-const canceledByRefund = { status: 'canceled', periodEnds: '2027-02-15', accessEnds: '2027-01-25', cancellationRequests: ['first'] };
-const canceledWhileOthersPay = { ...canceledByRefund, accessEnds: '2027-02-18' };
+const canceledOn = (date: string) => ({ status: 'canceled', periodEnds: date, accessEnds: date, cancellationRequests: ['first'] });
 
 const yearlyShortenedToFirstMonth: Step[] = [
   { on: '2026-12-15', paid: 'yearly', through: yearlyEnd },
@@ -82,26 +81,26 @@ const orderings: Ordering[] = [
   { ordering: 'an older renewal after a partial refund of the newer one', steps: [februaryPaid, { on: '2027-01-18', partiallyRefunded: 'february' }, januaryPaid], ends: februaryKept },
   { ordering: 'a partial refund of the newer renewal after the older one', steps: [februaryPaid, januaryPaid, { on: '2027-01-25', partiallyRefunded: 'february' }], ends: februaryKept },
 
-  { ordering: 'a full refund of the newer renewal', steps: [februaryPaid, januaryPaid, februaryRefunded], ends: canceledByRefund },
-  { ordering: 'a dispute of the newer renewal', steps: [februaryPaid, januaryPaid, { on: '2027-01-25', disputed: 'february' }], ends: canceledByRefund },
-  { ordering: 'a full refund of the newer renewal when the older failure arrived after its payment', steps: [februaryPaid, januaryFailed, januaryPaid, februaryRefunded], ends: canceledByRefund },
-  { ordering: 'a dispute of the newer renewal when the older failure arrived after its payment', steps: [februaryPaid, januaryFailed, januaryPaid, { on: '2027-01-25', disputed: 'february' }], ends: canceledByRefund },
-  { ordering: 'a full refund of the newer renewal when the older failure came first', steps: [{ ...januaryFailed, on: '2027-01-14' }, februaryPaid, januaryPaid, februaryRefunded], ends: canceledByRefund },
-  { ordering: 'accepted limit, another payment covers the product: a full refund of the newer renewal after a paid proration', steps: [februaryPaid, januaryPaid, prorationPaid, februaryRefunded], ends: februaryKept },
-  { ordering: 'accepted limit, another payment covers the product: a dispute of the newer renewal after a paid proration', steps: [februaryPaid, januaryPaid, prorationPaid, { on: '2027-01-25', disputed: 'february' }], ends: februaryKept },
+  { ordering: 'a full refund of the newer renewal', steps: [februaryPaid, januaryPaid, februaryRefunded], ends: februaryKept },
+  { ordering: 'a dispute of the newer renewal', steps: [februaryPaid, januaryPaid, { on: '2027-01-25', disputed: 'february' }], ends: februaryKept },
+  { ordering: 'a full refund of the newer renewal when the older failure arrived after its payment', steps: [februaryPaid, januaryFailed, januaryPaid, februaryRefunded], ends: februaryKept },
+  { ordering: 'a dispute of the newer renewal when the older failure arrived after its payment', steps: [februaryPaid, januaryFailed, januaryPaid, { on: '2027-01-25', disputed: 'february' }], ends: februaryKept },
+  { ordering: 'a full refund of the newer renewal when the older failure came first', steps: [{ ...januaryFailed, on: '2027-01-14' }, februaryPaid, januaryPaid, februaryRefunded], ends: canceledOn('2027-01-25') },
+  { ordering: 'a full refund of the newer renewal after a paid proration', steps: [februaryPaid, januaryPaid, prorationPaid, februaryRefunded], ends: februaryKept },
+  { ordering: 'a dispute of the newer renewal after a paid proration', steps: [februaryPaid, januaryPaid, prorationPaid, { on: '2027-01-25', disputed: 'february' }], ends: februaryKept },
   { ordering: 'a full refund of the newer renewal before the older one is paid', steps: [februaryPaid, januaryFailed, { on: '2027-01-18', refunded: 'february' }, januaryPaid], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-01-18' } },
   { ordering: 'a full refund of the older renewal that failed first', steps: [{ ...januaryFailed, on: '2027-01-14' }, februaryPaid, januaryPaid, { on: '2027-01-25', refunded: 'january' }], ends: februaryKept },
   { ordering: 'a full refund of the newer renewal after the next one is paid', steps: [februaryPaid, januaryPaid, { on: '2027-02-15', paid: 'march', through: '2027-03-15' }, { on: '2027-02-20', refunded: 'february' }], ends: { status: 'active', periodEnds: '2027-03-15', accessEnds: '2027-03-18' } },
-  { ordering: 'a full refund of the newer renewal after two older ones', steps: [februaryPaid, { on: '2027-01-18', paid: 'december', through: '2026-12-15' }, januaryPaid, februaryRefunded], ends: canceledByRefund },
+  { ordering: 'a full refund of the newer renewal after two older ones', steps: [februaryPaid, { on: '2027-01-18', paid: 'december', through: '2026-12-15' }, januaryPaid, februaryRefunded], ends: februaryKept },
 
   { ordering: 'a full refund of a yearly payment shortened to the paid month', steps: [...yearlyShortenedToFirstMonth, { on: '2027-01-05', refunded: 'yearly' }], ends: firstMonthKept },
   { ordering: 'a dispute of a yearly payment shortened to the paid month', steps: [...yearlyShortenedToFirstMonth, { on: '2027-01-05', disputed: 'yearly' }], ends: firstMonthKept },
-  { ordering: 'full refunds of the shortened yearly payment and then of the paid month', steps: [...yearlyShortenedToFirstMonth, { on: '2027-01-05', refunded: 'yearly' }, { on: '2027-01-06', refunded: 'first-month' }], ends: { status: 'canceled', periodEnds: '2027-02-01', accessEnds: '2027-01-06', cancellationRequests: ['first'] } },
+  { ordering: 'full refunds of the shortened yearly payment and then of the paid month', steps: [...yearlyShortenedToFirstMonth, { on: '2027-01-05', refunded: 'yearly' }, { on: '2027-01-06', refunded: 'first-month' }], ends: canceledOn('2027-01-06') },
   { ordering: 'full refunds of the paid month and then of the shortened yearly payment', steps: [...yearlyShortenedToFirstMonth, { on: '2027-01-04', prorationPaid: 'proration' }, { on: '2027-01-05', refunded: 'first-month' }, { on: '2027-01-06', refunded: 'yearly' }], ends: firstMonthKept },
   { ordering: 'a full refund of the earlier of two payments for one period, when the later one is the newest payment', steps: [februaryPaid, januaryPaid, februaryPaidAgain, februaryRefunded], ends: februaryKept },
-  { ordering: 'accepted limit, another payment covers the product: full refunds of both payments for one period, the earlier payment first', steps: [februaryPaid, januaryPaid, februaryPaidAgain, prorationPaid, { on: '2027-01-24', refunded: 'february' }, { on: '2027-01-25', refunded: 'february-again' }], ends: februaryKept },
-  { ordering: 'accepted limit, another payment covers the product: full refunds of both payments for one period, the later payment first', steps: [februaryPaid, januaryPaid, februaryPaidAgain, prorationPaid, { on: '2027-01-24', refunded: 'february-again' }, { on: '2027-01-25', refunded: 'february' }], ends: februaryKept },
-  { ordering: 'a dispute of a refunded renewal whose period was paid again', steps: [februaryPaid, januaryPaid, { on: '2027-01-20', refunded: 'february' }, februaryPaidAgain, { on: '2027-01-25', disputed: 'february' }], ends: canceledByRefund },
+  { ordering: 'full refunds of both payments for one period, the earlier payment first', steps: [februaryPaid, januaryPaid, februaryPaidAgain, prorationPaid, { on: '2027-01-24', refunded: 'february' }, { on: '2027-01-25', refunded: 'february-again' }], ends: februaryKept },
+  { ordering: 'full refunds of both payments for one period, the later payment first', steps: [februaryPaid, januaryPaid, februaryPaidAgain, prorationPaid, { on: '2027-01-24', refunded: 'february-again' }, { on: '2027-01-25', refunded: 'february' }], ends: februaryKept },
+  { ordering: 'a dispute of a refunded renewal whose period was paid again', steps: [februaryPaid, januaryPaid, { on: '2027-01-20', refunded: 'february' }, februaryPaidAgain, { on: '2027-01-25', disputed: 'february' }], ends: februaryKept },
 
   { ordering: 'a full refund of the newer month while the replaced yearly payment shares its shortened end', steps: [...yearlyShortenedToSecondMonth, firstMonthPaidLate('2027-02-05'), proratedOn('2027-02-06'), refundedOn('2027-02-10', 'second-month')], ends: { status: 'active', periodEnds: '2027-03-01', accessEnds: '2027-03-04' } },
   { ordering: 'an older month paid after the refund of the newer one, with a replaced yearly payment through the shortened end', steps: [...yearlyShortenedToSecondMonth, proratedOn('2027-02-06'), refundedOn('2027-02-10', 'second-month'), firstMonthPaidLate('2027-02-11')], ends: firstMonthKept },
@@ -138,7 +137,7 @@ const orderings: Ordering[] = [
   {
     ordering: 'a full refund of a renewal whose period the provider shortened', steps: [
       februaryPaid, { on: '2027-01-16', providerPeriodEnds: '2027-02-10' }, januaryPaid, februaryRefunded,
-    ], ends: { status: 'canceled', periodEnds: '2027-01-15', accessEnds: '2027-01-25', cancellationRequests: ['first'] },
+    ], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-01-25' },
   },
 
   { ordering: 'an older renewal after an unpaid adoption', steps: [{ on: '2027-01-15', adoptedUnpaidUntil: '2027-02-15' }, januaryPaid], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-01-18' } },
@@ -162,7 +161,7 @@ const orderings: Ordering[] = [
   {
     ordering: 'a refund of a yearly payment that kept its period, after the provider shortened it', steps: [
       yearFromJanuary1, december1Paid('2027-01-05'), { on: '2027-01-06', providerPeriodEnds: '2027-02-01' }, refundedOn('2027-01-07', 'year'),
-    ], ends: { status: 'canceled', periodEnds: '2027-02-01', accessEnds: '2027-01-07', cancellationRequests: ['first'] },
+    ], ends: { status: 'active', periodEnds: '2027-02-01', accessEnds: '2028-01-04' },
   },
   {
     ordering: 'an unpaid adoption with an earlier end, after a yearly payment kept its period', steps: [
@@ -172,7 +171,7 @@ const orderings: Ordering[] = [
   {
     ordering: 'a refund of the yearly payment after an unpaid adoption with an earlier end', steps: [
       yearFromJanuary1, december1Paid('2027-01-05'), { on: '2027-01-06', adoptedUnpaidUntil: '2027-02-06' }, refundedOn('2027-01-09', 'year'),
-    ], ends: { status: 'canceled', periodEnds: '2027-02-06', accessEnds: '2027-01-09', cancellationRequests: ['first'] },
+    ], ends: { status: 'past_due', periodEnds: '2027-02-06', accessEnds: '2028-01-04' },
   },
   {
     ordering: 'an older renewal paid after a refund revoked the automatic access', steps: [
@@ -196,20 +195,20 @@ const orderings: Ordering[] = [
   {
     ordering: 'a full refund of a partially refunded renewal that kept its period', steps: [
       februaryPaid, { on: '2027-01-18', partiallyRefunded: 'february' }, januaryPaid, februaryRefunded,
-    ], ends: canceledByRefund,
+    ], ends: februaryKept,
   },
   {
     ordering: 'a refund of a renewal that kept its period for three older ones', steps: [
       { on: '2027-02-15', paid: 'march', through: '2027-03-15' }, olderThanYearlyPaid('2027-02-16'),
       { ...februaryPaid, on: '2027-02-17' }, { ...januaryPaid, on: '2027-02-18' }, refundedOn('2027-02-20', 'march'),
-    ], ends: { status: 'canceled', periodEnds: '2027-03-15', accessEnds: '2027-02-20', cancellationRequests: ['first'] },
+    ], ends: { status: 'active', periodEnds: '2027-03-15', accessEnds: '2027-03-18' },
   },
 
   {
     ordering: 'a refund of a renewal that kept its period, while a later second subscription is paid through the same end', steps: [
       februaryPaid, januaryPaid, { on: '2027-01-21', subscription: 'second', adoptedPaidUntil: '2027-02-15' },
       { ...februaryPaid, on: '2027-01-21', subscription: 'second' }, februaryRefunded,
-    ], ends: canceledWhileOthersPay,
+    ], ends: februaryKept,
   },
   {
     ordering: 'an earlier period end from the provider after a renewal kept its period, while a later second subscription covers a shorter time', steps: [
@@ -218,11 +217,11 @@ const orderings: Ordering[] = [
     ], ends: { status: 'active', periodEnds: '2027-02-01', accessEnds: '2027-02-18' },
   },
   {
-    ordering: 'accepted limit, another payment covers the product: an older renewal while a second subscription for the product runs, and a refund of the newer one', steps: [
+    ordering: 'an older renewal while a second subscription for the product runs, and a refund of the newer one', steps: [
       { on: '2027-01-02', subscription: 'second', adoptedPaidUntil: '2027-02-02' },
       { on: '2027-01-02', subscription: 'second', paid: 'second-january', through: '2027-02-02' },
       februaryPaid, januaryPaid, { on: '2027-01-21', subscription: 'second', adoptedPaidUntil: '2027-02-02' }, februaryRefunded,
-    ], ends: canceledWhileOthersPay,
+    ], ends: februaryKept,
   },
   {
     ordering: 'refunds of a renewal that kept its period and of a later one without a period', steps: [
@@ -240,30 +239,30 @@ const orderings: Ordering[] = [
     { withdrawal: 'a dispute', step: { on: '2027-01-25', disputed: 'february' } },
   ].flatMap(({ withdrawal, step }) => [
     {
-      ordering: `accepted limit, another payment covers the product: ${withdrawal} of a renewal that kept its period, after the provider shortened a second subscription paid through the same end`, steps: [
+      ordering: `${withdrawal} of a renewal that kept its period, after the provider shortened a second subscription paid through the same end`, steps: [
         ...januaryPaidAfterFebruary, { ...secondStarts, bought: 'second' }, { on: '2027-01-22', subscription: 'second', paid: 'second-february', through: februaryEnd },
         { on: '2027-01-23', subscription: 'second', providerPeriodEnds: '2027-02-01' }, step,
-      ], ends: canceledWhileOthersPay,
+      ], ends: februaryKept,
     },
     {
-      ordering: `accepted limit, another payment covers the product: ${withdrawal} of a renewal that kept its period, after an unpaid adoption of a second subscription`, steps: [
+      ordering: `${withdrawal} of a renewal that kept its period, after an unpaid adoption of a second subscription`, steps: [
         { on: '2026-12-15', subscription: 'second', adoptedPaidUntil: '2027-01-15' },
         { on: '2026-12-15', subscription: 'second', paid: 'second-december', through: januaryEnd }, ...januaryPaidAfterFebruary,
         { ...secondStarts, adoptedUnpaidUntil: '2027-02-02' }, step,
-      ], ends: canceledWhileOthersPay,
+      ], ends: februaryKept,
     },
   ] satisfies Ordering[]),
   {
-    ordering: 'accepted limit, another payment covers the product: a refund of a renewal that kept its period, after a second and a third subscription took over the access', steps: [
+    ordering: 'a refund of a renewal that kept its period, after a second and a third subscription took over the access', steps: [
       ...januaryPaidAfterFebruary, { ...secondStarts, adoptedPaidUntil: '2027-01-30' }, { on: '2027-01-22', subscription: 'third', bought: 'third' },
       { on: '2027-01-22', subscription: 'third', paid: 'third-february', through: februaryEnd },
       { on: '2027-01-23', subscription: 'third', providerPeriodEnds: '2027-02-01' }, februaryRefunded,
-    ], ends: canceledWhileOthersPay,
+    ], ends: februaryKept,
   },
   {
     ordering: 'a refund of a renewal that kept its period, after a purchase of a second subscription', steps: [
       ...januaryPaidAfterFebruary, { ...secondStarts, bought: 'second' }, februaryRefunded,
-    ], ends: { status: 'canceled', periodEnds: '2027-02-15', accessEnds: '2027-02-24', cancellationRequests: ['first'] },
+    ], ends: { ...februaryKept, accessEnds: '2027-02-24' },
   },
   ...[
     { expiry: 'the kept period end', staffGrantsUntil: '2027-02-15' },
@@ -353,19 +352,19 @@ const orderings: Ordering[] = [
     {
       ordering: `${withdrawal} of a renewal that kept its period, after a shorter staff window, an ordinary update and an unpaid adoption`, steps: [
         ...januaryPaidAfterFebruary, shorterStaffWindow, { on: '2027-01-22', providerPeriodEnds: '2027-02-15' }, { on: '2027-01-23', adoptedUnpaidUntil: '2027-02-01' }, step,
-      ], ends: { status: 'canceled', periodEnds: '2027-02-01', accessEnds: '2027-01-25', cancellationRequests: ['first'] },
+      ], ends: { status: 'past_due', periodEnds: '2027-02-01', accessEnds: '2027-02-18' },
     },
   ] satisfies Ordering[]),
   {
     ordering: 'a refund of a renewal that kept its period, after a shorter staff window, a scheduled cancellation and an unpaid adoption', steps: [
       ...januaryPaidAfterFebruary, shorterStaffWindow, { on: '2027-01-22', cancelsAtPeriodEnd: '2027-02-15' }, { on: '2027-01-23', adoptedUnpaidUntil: '2027-02-01' }, februaryRefunded,
-    ], ends: { status: 'canceled', periodEnds: '2027-02-01', accessEnds: '2027-01-25', cancellationRequests: ['first'] },
+    ], ends: { status: 'past_due', periodEnds: '2027-02-01', accessEnds: '2027-02-15' },
   },
   {
-    ordering: 'accepted limit, another payment covers the product: a refund of a renewal that kept its period, after a shorter staff window, an ordinary update and an unpaid adoption of a second subscription', steps: [
+    ordering: 'a refund of a renewal that kept its period, after a shorter staff window, an ordinary update and an unpaid adoption of a second subscription', steps: [
       ...secondPaidThroughJanuary, ...januaryPaidAfterFebruary, shorterStaffWindow, { on: '2027-01-22', providerPeriodEnds: '2027-02-15' },
       { on: '2027-01-23', subscription: 'second', adoptedUnpaidUntil: '2027-02-01' }, februaryRefunded,
-    ], ends: canceledWhileOthersPay,
+    ], ends: februaryKept,
   },
   {
     ordering: 'an older renewal after an import moved the start of the access', steps: [
@@ -373,14 +372,14 @@ const orderings: Ordering[] = [
     ], ends: { status: 'active', periodEnds: '2027-02-15', accessEnds: '2027-02-18', accessStarts: '2027-01-17' },
   },
   { ordering: 'an older renewal while a second subscription has a failed newer invoice', steps: [...secondPastDue, ...januaryPaidAfterFebruary], ends: februaryKept },
-  { ordering: 'a refund of a renewal that kept its period, while a second subscription has a failed newer invoice', steps: [...secondPastDue, ...januaryPaidAfterFebruary, februaryRefunded], ends: canceledByRefund },
+  { ordering: 'a refund of a renewal that kept its period, while a second subscription has a failed newer invoice', steps: [...secondPastDue, ...januaryPaidAfterFebruary, februaryRefunded], ends: februaryKept },
 
-  { ordering: 'a refund of the newest renewal, after a failed older one was paid late', steps: [...lateFebruary, refundedOn('2027-02-22', 'march')], ends: { status: 'canceled', periodEnds: '2027-03-15', accessEnds: '2027-02-22', cancellationRequests: ['first'] } },
+  { ordering: 'a refund of the newest renewal, after a failed older one was paid late', steps: [...lateFebruary, refundedOn('2027-02-22', 'march')], ends: canceledOn('2027-02-22') },
   { ordering: 'a refund of the older renewal that was paid late', steps: [...lateFebruary, refundedOn('2027-02-22', 'february')], ends: { status: 'active', periodEnds: '2027-03-15', accessEnds: '2027-03-18' } },
-  { ordering: 'a refund of a renewal that kept its period after an adoption read an earlier paid end', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', adoptedPaidUntil: '2027-02-01' }, februaryRefunded], ends: { status: 'canceled', periodEnds: '2027-02-01', accessEnds: '2027-01-25', cancellationRequests: ['first'] } },
-  { ordering: 'a dispute of a renewal that kept its period, after the provider shortened it', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', providerPeriodEnds: '2027-02-10' }, { on: '2027-01-25', disputed: 'february' }], ends: { status: 'canceled', periodEnds: '2027-02-10', accessEnds: '2027-01-25', cancellationRequests: ['first'] } },
-  { ordering: 'a refund of a renewal that kept its period after staff set a longer window', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', staffGrantsUntil: '2027-03-31' }, februaryRefunded], ends: canceledByRefund },
-  { ordering: 'a dispute of a renewal that kept its period after staff revoked the access', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', staffRevokes: true }, { on: '2027-01-25', disputed: 'february' }], ends: canceledByRefund },
+  { ordering: 'a refund of a renewal that kept its period after an adoption read an earlier paid end', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', adoptedPaidUntil: '2027-02-01' }, februaryRefunded], ends: { status: 'active', periodEnds: '2027-02-01', accessEnds: '2027-02-18' } },
+  { ordering: 'a dispute of a renewal that kept its period, after the provider shortened it', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', providerPeriodEnds: '2027-02-10' }, { on: '2027-01-25', disputed: 'february' }], ends: { status: 'active', periodEnds: '2027-02-10', accessEnds: '2027-02-18' } },
+  { ordering: 'a refund of a renewal that kept its period after staff set a longer window', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', staffGrantsUntil: '2027-03-31' }, februaryRefunded], ends: { ...februaryKept, accessEnds: '2027-03-31' } },
+  { ordering: 'a dispute of a renewal that kept its period after staff revoked the access', steps: [...januaryPaidAfterFebruary, { on: '2027-01-21', staffRevokes: true }, { on: '2027-01-25', disputed: 'february' }], ends: { ...februaryKept, accessEnds: '2027-01-21' } },
   { ordering: 'an older renewal after staff granted lifetime access', steps: [februaryPaid, { on: '2027-01-16', staffGrantsLifetime: true }, januaryPaid], ends: { status: 'active', periodEnds: '2027-02-15', accessEnds: null } },
   { ordering: 'an older renewal after staff revoked the access', steps: [februaryPaid, { on: '2027-01-16', staffRevokes: true }, januaryPaid], ends: { status: 'active', periodEnds: '2027-02-15', accessEnds: '2027-01-18' } },
   { ordering: 'an older renewal after staff set a shorter window', steps: [februaryPaid, { on: '2027-01-16', staffGrantsUntil: '2027-01-17' }, januaryPaid], ends: { status: 'active', periodEnds: '2027-02-15', accessEnds: '2027-01-18' } },
@@ -388,36 +387,36 @@ const orderings: Ordering[] = [
     ordering: 'refunds of a renewal that kept its period and then of the renewal of a second subscription', steps: [
       { on: '2027-01-02', subscription: 'second', adoptedPaidUntil: '2027-01-10' }, ...januaryPaidAfterFebruary, secondRenewed, februaryRefunded,
       { on: '2027-01-26', subscription: 'second', refunded: 'second-january' },
-    ], ends: { status: 'canceled', periodEnds: '2027-02-15', accessEnds: '2027-01-26', cancellationRequests: ['first', 'second'] },
+    ], ends: { ...februaryKept, accessEnds: '2027-01-26', cancellationRequests: ['second'] },
   },
   {
     ordering: 'a dispute of the renewal of a second subscription and then a refund of a renewal that kept its period', steps: [
       { on: '2027-01-02', subscription: 'second', adoptedPaidUntil: '2027-01-10' }, ...januaryPaidAfterFebruary, secondRenewed,
       { on: '2027-01-24', subscription: 'second', disputed: 'second-january' }, februaryRefunded,
-    ], ends: { status: 'canceled', periodEnds: '2027-02-15', accessEnds: '2027-01-25', cancellationRequests: ['second', 'first'] },
+    ], ends: { ...februaryKept, accessEnds: '2027-01-24', cancellationRequests: ['second'] },
   },
   {
     ordering: 'a refund of a renewal that kept its period while a second subscription without orders is adopted unpaid', steps: [
       ...januaryPaidAfterFebruary, { ...secondStarts, adoptedUnpaidUntil: '2027-02-02' }, februaryRefunded,
-    ], ends: canceledByRefund,
+    ], ends: februaryKept,
   },
   {
     ordering: 'a refund of a renewal that kept its period after staff set its automatic expiry, while a second subscription is paid through the same end', steps: [
       ...januaryPaidAfterFebruary, { ...secondStarts, adoptedPaidUntil: '2027-02-15' }, { ...februaryPaid, on: '2027-01-21', subscription: 'second' },
       { on: '2027-01-22', staffGrantsUntil: '2027-02-18' }, februaryRefunded,
-    ], ends: canceledWhileOthersPay,
+    ], ends: februaryKept,
   },
   {
-    ordering: 'accepted limit, another payment covers the product: a refund of a renewal that kept its period after staff set its automatic expiry, while a second subscription is adopted unpaid', steps: [
+    ordering: 'a refund of a renewal that kept its period after staff set its automatic expiry, while a second subscription is adopted unpaid', steps: [
       ...secondPaidThroughJanuary, ...januaryPaidAfterFebruary, { ...secondStarts, adoptedUnpaidUntil: '2027-02-02' }, { on: '2027-01-22', staffGrantsUntil: '2027-02-18' }, februaryRefunded,
-    ], ends: canceledWhileOthersPay,
+    ], ends: februaryKept,
   },
   {
     ordering: 'a dispute of a renewal that kept its period after a paid adoption confirmed it and staff set a shorter window', steps: [
       februaryPaid, { on: '2027-01-16', adoptedPaidUntil: '2027-02-15' }, januaryPaid, shorterStaffWindow, { on: '2027-01-25', disputed: 'february' },
-    ], ends: canceledByRefund,
+    ], ends: { ...februaryKept, accessEnds: '2027-01-27' },
   },
-  { ordering: 'an older renewal paid after a dispute of the newer one ended the subscription', steps: [februaryPaid, { on: '2027-01-18', disputed: 'february' }, januaryPaid], ends: { status: 'canceled', periodEnds: '2027-02-15', accessEnds: '2027-01-18', cancellationRequests: ['first'] } },
+  { ordering: 'an older renewal paid after a dispute of the newer one ended the subscription', steps: [februaryPaid, { on: '2027-01-18', disputed: 'february' }, januaryPaid], ends: canceledOn('2027-01-18') },
   ...[
     { value: 'no', becomes: null }, { value: 'an unreadable', becomes: 'next month' }, { value: 'an empty', becomes: '' },
   ].flatMap(({ value, becomes }) => [
@@ -426,15 +425,15 @@ const orderings: Ordering[] = [
       steps: [februaryPaid, { on: '2027-01-16', recordedEndOf: 'february', becomes }, januaryPaid], ends: { status: 'active', periodEnds: '2027-01-15', accessEnds: '2027-01-18' },
     },
     {
-      ordering: `accepted limit, order with ${value} recorded period end: a refund of the newer renewal, after it kept its period`,
+      ordering: `order with ${value} recorded period end: a refund of the newer renewal, after it kept its period`,
       steps: [...januaryPaidAfterFebruary, { on: '2027-01-22', recordedEndOf: 'february', becomes }, februaryRefunded], ends: februaryKept,
     },
   ] satisfies Ordering[]),
   {
-    ordering: 'accepted limit, plan change to a shorter period: a full refund of the newest month, paid after its own period ended', steps: [
+    ordering: 'a full refund of the newest month, paid after its own period ended', steps: [
       { on: '2026-12-15', paid: 'yearly', through: '2027-12-15' }, { on: '2027-02-01', providerPeriodEnds: '2027-03-01' },
       { on: '2027-03-05', paid: 'month', through: '2027-03-01' }, refundedOn('2027-03-06', 'month'),
-    ], ends: { status: 'active', periodEnds: '2027-03-01', accessEnds: '2027-03-06' },
+    ], ends: canceledOn('2027-03-01'),
   },
   {
     ordering: 'accepted limit, older period still running: an older renewal paid after a newer one', steps: [
@@ -446,7 +445,7 @@ const orderings: Ordering[] = [
       februaryPaid, { ...februaryPaidAgain, on: '2027-01-16' }, januaryPaid, februaryRefunded,
     ], ends: februaryKept,
   },
-  { ordering: 'refunds of the newer renewal and then of the older one that was paid late', steps: [...januaryPaidAfterFebruary, februaryRefunded, refundedOn('2027-01-26', 'january')], ends: { ...canceledByRefund, accessEnds: '2027-01-26' } },
+  { ordering: 'refunds of the newer renewal and then of the older one that was paid late', steps: [...januaryPaidAfterFebruary, februaryRefunded, refundedOn('2027-01-26', 'january')], ends: canceledOn('2027-01-26') },
   { ordering: 'an older renewal paid after the next one failed', steps: [februaryPaid, { on: '2027-02-15', failed: 'march' }, { ...januaryPaid, on: '2027-02-16' }], ends: februaryKept },
 ];
 

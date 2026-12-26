@@ -339,8 +339,6 @@ const harness = (
               (mode === undefined || order.mode === mode) &&
               (exceptInvoiceId === undefined || order.providerObjectIds['invoice'] !== exceptInvoiceId),
           ) ?? null,
-      listSubscriptionOrdersNewestFirst: async (tenantId, providerSubscriptionId) =>
-        [...orders].reverse().filter((order) => order.tenantId === tenantId && order.providerObjectIds['subscription'] === providerSubscriptionId),
       hasOtherFailedSubscriptionInvoice: async (tenantId, providerSubscriptionId, mode, paidInvoiceId) =>
         orders.some((order) => order.tenantId === tenantId && order.providerObjectIds.subscription === providerSubscriptionId &&
           order.mode === mode && order.provider === 'stripe' && order.status === 'failed' && order.providerObjectIds.invoice !== paidInvoiceId),
@@ -3542,6 +3540,17 @@ describe('paid period of a renewed subscription', () => {
     expect(h.storedPeriodEnd()).toBe(OLDER_END);
   });
 
+  it('does not keep a stored period that only an order of the other payment mode records', async () => {
+    const h = await renewalHarness();
+    await h.payNewer();
+    const newer = h.orderOf('in-newer');
+    h.replaceRecordedEnd('in-newer', {});
+    h.orders.unshift({ ...newer, id: 'order-other-mode', mode: 'test', createdAt: '1998-01-01T10:00:00.000Z' });
+    await h.payOlderLate();
+
+    expect(h.storedPeriodEnd()).toBe(OLDER_END);
+  });
+
   it('moves the period forward for a newer invoice paid after its own period ended', async () => {
     const h = await renewalHarness();
     await h.pay('in-older', OLDER_END, NEWER_PAID_AT);
@@ -3568,16 +3577,16 @@ describe('paid period of a renewed subscription', () => {
     expect(h.grant().expiresAt).toBeNull();
   });
 
-  it.each(['charge.refunded', 'charge.dispute.created'] as const)('cancels the subscription and ends access when the kept period gets %s', async (type) => {
+  it.each(['charge.refunded', 'charge.dispute.created'] as const)('keeps the subscription and access when the kept period gets %s after the late payment', async (type) => {
     const h = await renewalHarness();
     await h.payNewer();
     await h.payOlderLate();
     await h.reverseNewer(type);
 
     expect(h.orderOf('in-newer').status).toBe('refunded');
-    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'canceled', currentPeriodEnd: NEWER_END });
-    expect(h.providerCancellations).toMatchObject([{ providerSubscriptionId: 'sub-1' }]);
-    expect(h.grant().expiresAt).toBe(REFUNDED_AT);
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: NEWER_END });
+    expect(h.providerCancellations).toEqual([]);
+    expect(h.grant().expiresAt).toBe(NEWER_ACCESS_END);
   });
 
   it.each([
@@ -3593,36 +3602,20 @@ describe('paid period of a renewed subscription', () => {
     h.setAccessEnd(accessEnd);
     await h.reverseNewer();
 
-    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'canceled', currentPeriodEnd: NEWER_END });
+    expect(h.subscriptions.get(h.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: NEWER_END });
     expect(h.grant().expiresAt).toBe(accessEnd);
   });
 
   it.each([
     ['no', {}],
     ['an unreadable', { periodEnd: 'next month' }],
-  ] as const)('treats an order with %s recorded period end as before', async (_label, recorded) => {
-    const paidLate = await renewalHarness();
-    await paidLate.payNewer();
-    paidLate.replaceRecordedEnd('in-newer', recorded);
-    await paidLate.payOlderLate();
-    expect(paidLate.storedPeriodEnd()).toBe(OLDER_END);
+  ] as const)('does not keep a stored period whose order has %s recorded period end', async (_label, recorded) => {
+    const h = await renewalHarness();
+    await h.payNewer();
+    h.replaceRecordedEnd('in-newer', recorded);
+    await h.payOlderLate();
 
-    const refunded = await renewalHarness();
-    await refunded.payNewer();
-    await refunded.payOlderLate();
-    refunded.replaceRecordedEnd('in-older', recorded);
-    await refunded.reverseNewer();
-    expect(refunded.subscriptions.get(refunded.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: NEWER_END });
-    expect(refunded.providerCancellations).toEqual([]);
-    expect(refunded.grant().expiresAt).toBe(NEWER_ACCESS_END);
-
-    const unprovenNewer = await renewalHarness();
-    await unprovenNewer.payNewer();
-    await unprovenNewer.payOlderLate();
-    unprovenNewer.replaceRecordedEnd('in-newer', recorded);
-    await unprovenNewer.reverseNewer();
-    expect(unprovenNewer.subscriptions.get(unprovenNewer.subscription.id)).toMatchObject({ status: 'active', currentPeriodEnd: NEWER_END });
-    expect(unprovenNewer.providerCancellations).toEqual([]);
+    expect(h.storedPeriodEnd()).toBe(OLDER_END);
   });
 
   it.each(['charge.refunded', 'charge.dispute.created'] as const)('cancels the subscription when the newest renewal was paid after its own period ended and gets %s', async (type) => {

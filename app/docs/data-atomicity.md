@@ -1415,9 +1415,9 @@ those events run in the payment transaction, so every holder of a
 `subscription-orders:` lock already holds the settlement and tenant locks of that
 workspace. Orders recorded elsewhere, such as test checkouts, simulated purchases
 and enrollments, carry no subscription ID and take no `subscription-orders:` lock.
-Renewals, refunds and disputes read the stored subscription period and the paid
-orders under the settlement lock, so each of them sees the committed result of
-the one before it.
+A renewal reads the stored subscription period and the paid orders under the
+settlement lock, so it sees the committed result of the payment, refund or
+dispute before it.
 
 Adoption calls Stripe before that transaction, so no lock is held during the
 call. It reads the stored subscription before the call and again under the locks.

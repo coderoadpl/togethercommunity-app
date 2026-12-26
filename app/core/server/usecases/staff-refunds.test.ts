@@ -37,7 +37,7 @@ const staffRefunds: Pick<OrderStaffRefundRepository, 'platformCommittedCents' | 
   listByOrder: async () => [],
 };
 
-const preview = async (order: OrderListItem, input: { subscriptionOrders?: readonly Order[]; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
+const preview = async (order: OrderListItem, input: { latest?: Order | null; current?: MemberSubscription | null; listed?: ProviderRefund[] } = {}) => {
   const result = await previewStaffRefund(owner, order.id, {
     orderDetails: { findById: async (tenantId, orderId) => (tenantId === order.tenantId && orderId === order.id ? order : null) },
     staffRefunds: {
@@ -50,7 +50,7 @@ const preview = async (order: OrderListItem, input: { subscriptionOrders?: reado
       shipAnyway: async () => { throw new Error('Not used'); },
     },
     payment: { listRefunds: async () => ok(input.listed ?? []) },
-    subscriptionOrders: { listSubscriptionOrdersNewestFirst: async () => [...(input.subscriptionOrders ?? [order])] },
+    subscriptionOrders: { findLatestSubscriptionOrder: async () => (input.latest === undefined ? order : input.latest) },
     subscriptions: { findByProviderSubscriptionId: async () => (input.current === undefined ? subscription() : input.current) },
   });
   if (!result.ok) throw new Error(result.error.message);
@@ -68,30 +68,9 @@ describe('staff refund preview', () => {
     expect(await preview(recurringOrder())).toMatchObject({ refundable: true, cancelsSubscription: true });
   });
 
-  const olderPaidLate = recurringOrder({
-    id: 'order-3', createdAt: '2026-11-27T10:00:00.000Z', paidAt: '2026-11-27T10:00:00.000Z',
-    providerObjectIds: { paymentIntent: 'pi_3', invoice: 'in_3', subscription: 'sub_1', periodEnd: '2026-11-22T10:00:00.000Z' },
-  });
-
-  const paidInTimeThrough = (periodEnd: string): OrderListItem => recurringOrder({
-    providerObjectIds: { paymentIntent: 'pi_2', invoice: 'in_2', subscription: 'sub_1', periodEnd },
-  });
-  const newerPaidInTime = paidInTimeThrough('2026-12-22T10:00:00.000Z');
-
-  it('says the same when an older invoice of the subscription was paid late in the meantime', async () => {
-    expect(await preview(newerPaidInTime, { subscriptionOrders: [olderPaidLate, newerPaidInTime] })).toMatchObject({ cancelsSubscription: true });
-  });
-
-  it('says the same for the newest renewal paid after its own period ended', async () => {
-    const earlier = paidInTimeThrough('2026-10-22T10:00:00.000Z');
-    expect(await preview(olderPaidLate, { subscriptionOrders: [olderPaidLate, earlier] })).toMatchObject({ cancelsSubscription: true });
-    expect(await preview(earlier, { subscriptionOrders: [olderPaidLate, earlier] })).toMatchObject({ cancelsSubscription: false });
-  });
-
   it.each([
     ['a one-time order', recurringOrder({ kind: 'one_time' }), {}],
-    ['an earlier invoice of the subscription', recurringOrder(), { subscriptionOrders: [recurringOrder({ id: 'order-3' }), recurringOrder()] }],
-    ['an older invoice paid after its period ended', olderPaidLate, { subscriptionOrders: [olderPaidLate, newerPaidInTime] }],
+    ['an earlier invoice of the subscription', recurringOrder(), { latest: recurringOrder({ id: 'order-3' }) }],
     ['a subscription already canceled', recurringOrder(), { current: subscription({ status: 'canceled' }) }],
     ['a subscription the platform does not know', recurringOrder(), { current: null }],
     ['a subscription of the other payment mode', recurringOrder(), { current: subscription({ mode: 'test' }) }],

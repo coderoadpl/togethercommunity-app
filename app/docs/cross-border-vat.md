@@ -56,7 +56,7 @@ sale to a non-EU or Polish place of supply does not count.
 | `tax_point_unclear` | no recorded payment time, or the goods were shipped before payment |
 | `intra_community_supply` | goods to an EU business while the workspace is registered for VAT-UE (row B2) |
 | `later_sale_decided_first` | a sale positioned later in the same year already has a final decision, and counting this sale at its position would change whether the threshold was exceeded for it; or this sale is covered by the Union OSS registration and one or more sales of the same day or later already kept Polish VAT, which the reason then lists ([OSS threshold](#oss-threshold)) |
-| `currency_unsupported` | the order currency is not one invoices are issued in (PLN, EUR, USD, GBP); no PLN amount is stored, so the sale adds nothing to the threshold counter; stored with a Union OSS registration, it can still count as [covered by it](#oss-threshold) |
+| `currency_unsupported` | the order currency is not one invoices are issued in (PLN, EUR, USD, GBP); the sale adds nothing to the threshold counter; from 2027, a Union OSS registration covers it only if it [counts or may count toward the threshold](#oss-threshold) |
 
 ## Sources
 
@@ -693,8 +693,10 @@ Check each point with the accountant before turning the switch on:
     backfills) are neither decided nor counted until staff request their
     invoice.
 13. Orders are invoiced only in PLN, EUR, USD and GBP; a sale in any other
-    currency goes to manual handling and must be added to the threshold total
-    by hand.
+    currency goes to manual handling and adds nothing to the threshold counter.
+    Staff must include qualifying sales in their external threshold calculation
+    (item 28 under
+    [Needs accountant confirmation](#needs-accountant-confirmation)).
 14. A workspace that invoices through iFirma issues no cross-border invoice;
     such orders are issued through Direct KSeF.
 
@@ -751,8 +753,9 @@ way. Such a decision is final, and the new release does not rewrite it.
   `orders vat-decision <orderId> --json` shows the tax point date, the stored
   setting and the decision rows (E1, E3 or B4). The order page shows the rows
   and the tax year, but not the date or the setting. Orders invoiced on the
-  domestic path while handling was off have no row; staff find them among the
-  orders paid in that period.
+  domestic path while handling was off have no row. Staff find them among the
+  orders paid in that period and among the invoices issued in it: an order paid
+  earlier can have been invoiced only then.
 - **Correcting them.** Staff check each such sale with the accountant and
   correct its invoice outside Together. The stored decision stays as it is.
 
@@ -838,11 +841,12 @@ way. Such a decision is final, and the new release does not rewrite it.
     exchange rate is unavailable, unless it counts toward the threshold, in
     which case it waits as `pending` until the rate is published.
 28. An order in a currency invoices are not issued in (other than PLN, EUR, USD
-    and GBP) goes to manual handling (`currency_unsupported`) with no PLN
-    amount, so it adds nothing to the threshold counter; staff must add such a
-    sale to the threshold total outside Together. Under a Union OSS registration
-    such a sale from 2027 still counts as covered by it; it does not start the
-    binding period of the switch, which is a follow-up.
+    and GBP) goes to manual handling (`currency_unsupported`). An
+    unsupported-currency sale contributes nothing to the counter. Staff must
+    include qualifying sales in their external threshold calculation. From 2027,
+    registration covers such a sale only if it counts or may count toward the
+    threshold under the rules in [OSS threshold](#oss-threshold). Such a sale
+    does not start the binding period of the switch, which is a follow-up.
 29. A non-EU buyer (rows N1 and N2) is identified on the invoice by `BrakID` and
     the address country only; Together records no non-EU tax identification
     number, also for a business buyer.

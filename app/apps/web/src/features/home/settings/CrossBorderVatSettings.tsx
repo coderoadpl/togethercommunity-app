@@ -1,5 +1,5 @@
 import { Alert, Checkbox, FormControl, FormControlLabel, FormLabel, MenuItem, Select, Stack, Typography } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 
 import { CROSS_BORDER_VAT_DISABLED, registrationImpliesDestinationChoice, type CrossBorderVatSettings } from '#core/domain/index.js';
 import type { OssThresholdCounter } from '#core/domain/cross-border-vat.js';
@@ -8,6 +8,7 @@ import { actions } from '../../../api.js';
 import type { CrossBorderMessages } from '../../../i18n/cross-border.en.js';
 import { localizeError, useLanguage, useTranslations } from '../../../i18n/index.js';
 import { formatPrice } from '../../../lib/format.js';
+import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
 
 const todayIsoDate = (): string => new Date().toISOString().slice(0, 10);
 
@@ -38,24 +39,20 @@ const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
   );
 };
 
-export const CrossBorderVatSettingsSection = ({ canEdit, stored }: { canEdit: boolean; stored: CrossBorderVatSettings | null | undefined }) => {
+interface CrossBorderVatSettingsSectionProps {
+  canEdit: boolean;
+  stored: CrossBorderVatSettings | null | undefined;
+  reloadFailed?: boolean;
+}
+
+export const CrossBorderVatSettingsSection = ({ canEdit, stored, reloadFailed = false }: CrossBorderVatSettingsSectionProps) => {
   const t = useTranslations();
   const copy = t.crossBorder;
-  const queryClient = useQueryClient();
   const current = stored ?? CROSS_BORDER_VAT_DISABLED;
   const counter = useQuery({ ...actions.ossThresholdCounter, enabled: current.enabled });
-  const update = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.cancelQueries(actions.ossThresholdCounter);
-      await Promise.all([
-        queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
-        queryClient.invalidateQueries(actions.ossThresholdCounter),
-      ]);
-    },
-  });
-  const disabled = !canEdit || update.isPending;
-  const counterIsCurrent = !update.isPending && counter.fetchStatus === 'idle' && !counter.isError;
+  const { save: update, saving } = useInvoiceSettingsSave();
+  const disabled = !canEdit || saving || reloadFailed;
+  const counterIsCurrent = !saving && !reloadFailed && counter.fetchStatus === 'idle' && !counter.isError;
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
   const save = (patch: Partial<CrossBorderVatSettings>) => update.mutate({ crossBorderVat: { ...current, ...patch } });

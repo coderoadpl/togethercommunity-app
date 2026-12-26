@@ -173,25 +173,29 @@ const FurgonetkaRateFields = ({ rate, disabled, setRate }: { rate: RateDraft; di
   </Stack>;
 };
 
+const savedFields = ['shippingRates', 'inpostGeowidgetToken'] as const;
+
 export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
-  const settings = useWholeValueSettings();
+  const settings = useWholeValueSettings(savedFields);
   const rates = useWholeValueDraft({
     stored: settings.data?.settings.shippingRates ?? [],
+    locked: settings.locked,
     toEntered: toDrafts,
     matches: ratesMatch,
     sameStored: sameShippingRates,
   });
   const token = useWholeValueDraft({
     stored: settings.data?.settings.inpostGeowidgetToken ?? '',
+    locked: settings.locked,
     toEntered: (stored: string) => stored,
     matches: sameTrimmedText,
     sameStored: sameTrimmedText,
   });
   const coupons = useQuery({ ...actions.couponOptions, enabled: rates.shown.length > 0 });
   const save = useWholeValueSave({
-    fields: ['shippingRates', 'inpostGeowidgetToken'],
+    fields: savedFields,
     submission: {
       sent: () => {
         rates.submission.sent();
@@ -211,7 +215,11 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const unavailable = !settings.isSuccess || save.locked;
   const disabled = !canEdit || unavailable;
   const ratesDisabled = disabled || rates.showingStored;
-  useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
+  const subjectOf = (concerns: (field: typeof savedFields[number]) => boolean) => [
+    ...(concerns('shippingRates') ? [t.shipping.settingsHeading] : []),
+    ...(concerns('inpostGeowidgetToken') ? [t.shipping.geowidgetToken] : []),
+  ].join(' · ');
+  useToastOutcome(save.saved, t.common.savedSubject({ subject: subjectOf((field) => save.submittedFields.includes(field)) }), save.error === null ? null : localizePanelError(save.error, t));
   const setRate = (index: number, patch: Partial<RateDraft>) => {
     rates.enter(rates.shown.map((rate, position) => position === index ? { ...rate, ...patch,
       ...(patch.carrier !== undefined || patch.pickupPoint !== undefined ? { shipsTo: undefined } : {}),
@@ -223,7 +231,7 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       title={t.shipping.settingsHeading}
       description={t.shipping.settingsIntro}
       data-testid="shipping-settings"
-      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || rates.changedElsewhere}>{t.common.save}</Button> : undefined}
+      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || rates.changedElsewhere}>{save.saving ? t.common.saving : t.common.save}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         if (disabled || rates.changedElsewhere) return;
@@ -376,14 +384,8 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         </Stack>
       ) : null}
       <StoredValueChangedNotice draft={rates} save={save} otherEditRefused={token.refused}
-        savedSubject={[
-          ...(save.unreadFields.includes('shippingRates') ? [t.shipping.settingsHeading] : []),
-          ...(save.unreadFields.includes('inpostGeowidgetToken') ? [t.shipping.geowidgetToken] : []),
-        ].join(' · ')}
-        refusedSubject={[
-          ...(rates.refused || save.refusedFields.includes('shippingRates') ? [t.shipping.settingsHeading] : []),
-          ...(token.refused || save.refusedFields.includes('inpostGeowidgetToken') ? [t.shipping.geowidgetToken] : []),
-        ].join(' · ')} />
+        savedSubject={subjectOf((field) => save.unreadFields.includes(field))}
+        refusedSubject={subjectOf((field) => save.refusedFields.includes(field) || (field === 'shippingRates' ? rates : token).refused)} />
       {rates.invalid ? <Alert severity="error" role="alert">{t.errors.messageValidation}</Alert> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="shipping-geowidget-token">{t.shipping.geowidgetToken}</FormLabel>

@@ -1,7 +1,7 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { tenantSettingsOutputSchema } from '#core/contract/index.js';
@@ -35,7 +35,8 @@ it('leaves the settings cache unchanged and keeps an edit entered while the save
   const cached = tenantSettingsOutputSchema.parse(settingsWith('read'));
   queryClient.setQueryData(actions.tenantSettings.queryKey, { ...cached, personalisationMaxBytes: 1024 });
   const { result } = renderHook(() => {
-    const draft = useWholeValueDraft({ stored: 'read', toEntered: (stored: string) => stored, matches: sameText, sameStored: sameText });
+    const { locked } = useWholeValueSettings();
+    const draft = useWholeValueDraft({ stored: 'read', locked, toEntered: (stored: string) => stored, matches: sameText, sameStored: sameText });
     return { draft, save: useWholeValueSave({ submission: draft.submission }) };
   }, { wrapper: withClient(queryClient) });
   act(() => result.current.draft.enter('saved'));
@@ -356,6 +357,22 @@ describe('useWholeValueSave until the settings are read after a successful save'
     act(() => opened.result.current.readAgain());
     await waitFor(() => expect(opened.result.current).toMatchObject({ locked: false, saved: false, savedUnread: false }));
     expect(save.cachedName()).toBe('saved');
+  });
+
+  it('unlocks when the pending save ends between the first commit and the subscription to saves', async () => {
+    const save = await openSave();
+    save.unmount();
+    save.client.setQueryDefaults(actions.tenantSettings.queryKey, { staleTime: Infinity });
+    const submission = { sent: vi.fn(), stored: vi.fn(), outdated: vi.fn() };
+    const lockedAtRender: boolean[] = [];
+    const opened = renderHook(() => {
+      const reopened = useWholeValueSave({ submission });
+      lockedAtRender.push(reopened.locked);
+      useLayoutEffect(() => save.client.getMutationCache().clear(), []);
+      return reopened;
+    }, { wrapper: withClient(save.client) });
+    expect(lockedAtRender[0]).toBe(true);
+    await waitFor(() => expect(opened.result.current.locked).toBe(false));
   });
 
   it('ignores a pending answer from a query removed by client clear', async () => {

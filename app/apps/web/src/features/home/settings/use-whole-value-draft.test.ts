@@ -8,10 +8,16 @@ const matches = (entered: string, stored: string[]) => entered.trim() === stored
 const sameStored = (left: string[], right: string[]) => [...left].sort().join(' ') === [...right].sort().join(' ');
 
 const renderDraft = (initial: string[]) => {
-  const { result, rerender } = renderHook(({ stored }) => useWholeValueDraft({ stored, toEntered, matches, sameStored }), { initialProps: { stored: initial } });
+  const { result, rerender } = renderHook(({ stored, locked }) => useWholeValueDraft({ stored, locked, toEntered, matches, sameStored }), { initialProps: { stored: initial, locked: false } });
+  let latest = { stored: initial, locked: false };
+  const update = (change: Partial<typeof latest>) => {
+    latest = { ...latest, ...change };
+    rerender(latest);
+  };
   return {
     current: () => result.current,
-    receive: (stored: string[]) => rerender({ stored }),
+    receive: (stored: string[]) => update({ stored }),
+    lock: (locked: boolean) => update({ locked }),
     enter: (entered: string) => act(() => result.current.enter(entered)),
     act: (action: (draft: typeof result.current) => void) => act(() => action(result.current)),
   };
@@ -131,6 +137,9 @@ describe('useWholeValueDraft transitions from the starting value "a" and the edi
   const keep: Step = (draft) => draft.act((current) => current.keepEdit());
   const discard: Step = (draft) => draft.act((current) => current.useStored());
 
+  const lock: Step = (draft) => draft.lock(true);
+  const unlock: Step = (draft) => draft.lock(false);
+
   const noDraft: Step[] = [];
   const edited = [type];
   const invalid = [type, markInvalid];
@@ -183,6 +192,13 @@ describe('useWholeValueDraft transitions from the starting value "a" and the edi
     ['showing stored', 'the edit itself, typing and a newer value', viewed, [read('a x'), typeMore, read('c')], { ...editing('a x y', 'a x'), changedElsewhere: true }],
     ['showing stored', 'taking back, typing and a newer value', viewed, [takeBack, type, read('c')], { ...editing('a x', 'b'), changedElsewhere: true }],
     ['showing stored', 'keep and a newer value', viewed, [keep, read('c')], { ...editing('a x', 'b'), changedElsewhere: true }],
+    ['locked', 'a read of the edit itself', [type, lock], [read('a x')], editing()],
+    ['locked', 'a read of the edit itself, a refusal and a read of a newer value', [type, lock, send], [read('a x'), refuse, read('b'), unlock], { ...editing(), refused: true, changedElsewhere: true }],
+    ['locked', 'a read of the edit itself, a refusal and the same read after it', [type, lock, send], [read('a x'), refuse, unlock], untouched('a x')],
+    ['locked', 'a read of the edit itself and success', [type, lock, send], [read('a x'), succeed, unlock], untouched('a x')],
+    ['locked by another copy', 'an unread value equal to the edit and a read of a newer value', [type, lock], [read('a x'), read('b'), unlock], { ...editing(), changedElsewhere: true }],
+    ['locked by another copy', 'an unread value equal to the edit and a read of the starting value', [type, lock], [read('a x'), read('a'), unlock], editing()],
+    ['locked, showing stored', 'the starting value and a newer value', [...viewed, lock], [read('a')], editing()],
     ['refused, showing stored', 'discard, typing and a newer value', refusedAndViewed, [discard, type, read('c')], { ...editing('a x', 'b'), changedElsewhere: true }],
   ])('%s: %s', (_state, _event, reach, events, expected) => {
     const draft = renderDraft(['a']);

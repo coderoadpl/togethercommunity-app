@@ -15,16 +15,19 @@ const originLines = (text: string): string[] => text.split('\n').map((line) => l
 const textMatches = (text: string, origins: string[]): boolean =>
   sameCheckoutReturnOrigins(originLines(text).map((line) => normalizeCheckoutReturnOrigin(line) ?? line), origins);
 
+const savedFields = ['checkoutReturnOrigins'] as const;
+
 export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
-  const settings = useWholeValueSettings();
+  const settings = useWholeValueSettings(savedFields);
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutReturnOrigins ?? [],
+    locked: settings.locked,
     toEntered: (origins: string[]) => origins.join('\n'),
     matches: textMatches,
     sameStored: sameCheckoutReturnOrigins,
   });
-  const save = useWholeValueSave({ submission: draft.submission, fields: ['checkoutReturnOrigins'] });
+  const save = useWholeValueSave({ submission: draft.submission, fields: savedFields });
   const unavailable = !settings.isSuccess || save.locked;
   useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
 
@@ -33,7 +36,7 @@ export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) =>
       title={t.shipping.returnOriginsHeading}
       description={t.shipping.returnOriginsIntro}
       data-testid="checkout-return-settings"
-      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || draft.changedElsewhere}>{t.shipping.returnOriginsSave}</Button> : undefined}
+      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || draft.changedElsewhere}>{save.saving ? t.common.saving : t.shipping.returnOriginsSave}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
         if (!canEdit || unavailable || draft.changedElsewhere || draft.edit === null) return;

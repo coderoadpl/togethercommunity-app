@@ -1,12 +1,10 @@
-import { useIsMutating, useMutation, useQueryClient, type MutationFilters } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { OUTDATED_COPY_REASON } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { errorCodeOf, reasonOf } from '../../../i18n/index.js';
-import { useWholeValueAnswers } from './whole-value-answers.js';
-
-type SettingsField = keyof Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>['settings'];
+import { useWholeValueAnswers, type SettingsField } from './whole-value-answers.js';
 
 const isConflict = (error: unknown): boolean => errorCodeOf(error) === 'conflict';
 const isOutdatedCopy = (error: unknown): boolean => isConflict(error) && reasonOf(error) === OUTDATED_COPY_REASON;
@@ -17,7 +15,7 @@ export const useWholeValueSave = ({ submission, fields, onStored }: {
   onStored?(): Promise<void>;
 }) => {
   const queryClient = useQueryClient();
-  const { answers, settings } = useWholeValueAnswers();
+  const { answers, settings, status, pending, hasPendingSave, locked } = useWholeValueAnswers(fields);
   const readSettings = () => {
     void queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
   };
@@ -41,24 +39,20 @@ export const useWholeValueSave = ({ submission, fields, onStored }: {
       if (isConflict(error)) readSettings();
     },
   });
-  const pendingSaves: MutationFilters = {
-    mutationKey: actions.updateTenantSettings.mutationKey,
-    predicate: ({ state: { variables } }) => fields === undefined || (typeof variables === 'object' && variables !== null && fields.some((field) => Object.hasOwn(variables, field))),
-  };
-  const pending = useIsMutating(pendingSaves) > 0;
-  const status = answers.status(fields);
+  const outcome = answers.outcomeOf(save.context?.ticket);
   const saving = pending || (status.reading && settings.fetchStatus === 'fetching');
-  const locked = saving || status.stored || status.refusedUnchecked;
   return {
     submit: (changes: Parameters<typeof save.mutate>[0]) => {
-      if (!locked && queryClient.isMutating(pendingSaves) === 0) save.mutate(changes);
+      if (!locked && !hasPendingSave()) save.mutate(changes);
     },
     forgetOutcome: save.reset,
     saving,
     locked,
     unreadFields: status.unreadFields,
     refusedFields: status.refusedFields,
-    saved: save.isSuccess && !status.stored && answers.confirmed(save.context?.ticket),
+    submittedFields: save.context?.ticket.fields ?? [],
+    unreadHere: outcome === 'unread',
+    saved: save.isSuccess && outcome === 'confirmed',
     savedUnread: status.savedUnread || (status.stored && settings.fetchStatus !== 'fetching'),
     refusedUnchecked: status.refusedUnchecked,
     readAgain: () => void settings.refetch(),

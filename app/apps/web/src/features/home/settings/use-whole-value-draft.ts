@@ -10,6 +10,7 @@ interface Draft<Entered, Stored> {
 
 interface WholeValueDraftOptions<Entered, Stored> {
   stored: Stored;
+  locked: boolean;
   toEntered(stored: Stored): Entered;
   matches(entered: Entered, stored: Stored): boolean;
   sameStored(left: NoInfer<Stored>, right: NoInfer<Stored>): boolean;
@@ -36,10 +37,10 @@ const draftAgainstStored = <Entered, Stored>(
 export const useWholeValueDraft = <Entered, Stored>(value: WholeValueDraftOptions<Entered, Stored>) => {
   const { stored, toEntered, matches, sameStored } = value;
   const [previousDraft, setDraft] = useState<Draft<Entered, Stored> | null>(null);
-  const draft = draftAgainstStored(previousDraft, value);
+  const draft = value.locked ? previousDraft : draftAgainstStored(previousDraft, value);
   if (draft !== previousDraft) setDraft(draft);
-  const changedElsewhere = draft !== null && !sameStored(draft.baseline, stored);
-  const showingStored = draft?.viewed ?? false;
+  const changedElsewhere = draft !== null && !sameStored(draft.baseline, stored) && !matches(draft.entered, stored);
+  const showingStored = changedElsewhere && draft.viewed;
   const changeSubmitted = (change: (submitted: Draft<Entered, Stored>) => Draft<Entered, Stored> | null) => () =>
     setDraft((current) => current !== null && current.entered === draft?.entered ? change(current) : current);
   return {

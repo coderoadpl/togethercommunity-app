@@ -18,17 +18,20 @@ const appearanceMatches = (entered: CheckoutAppearance, appearance: CheckoutAppe
   return parsed.success && sameCheckoutAppearance(parsed.data, appearance);
 };
 
+const savedFields = ['checkoutAppearance'] as const;
+
 export const CheckoutAppearanceSettings = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const labels = t.integrations.checkoutAppearance;
-  const settings = useWholeValueSettings();
+  const settings = useWholeValueSettings(savedFields);
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutAppearance ?? {},
+    locked: settings.locked,
     toEntered: (appearance: CheckoutAppearance) => appearance,
     matches: appearanceMatches,
     sameStored: sameCheckoutAppearance,
   });
-  const save = useWholeValueSave({ submission: draft.submission, fields: ['checkoutAppearance'] });
+  const save = useWholeValueSave({ submission: draft.submission, fields: savedFields });
   const unavailable = !canEdit || !settings.isSuccess || save.locked;
   const change = (key: keyof CheckoutAppearance, next: string) => draft.enter({ ...draft.shown, [key]: next });
   const submit = (event: FormEvent) => {

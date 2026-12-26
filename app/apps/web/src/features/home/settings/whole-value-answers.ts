@@ -1,10 +1,10 @@
-import { useSyncExternalStore } from 'react';
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useCallback, useSyncExternalStore } from 'react';
+import { notifyManager, useQuery, useQueryClient, type MutationFilters, type QueryClient } from '@tanstack/react-query';
 
 import { actions } from '../../../api.js';
 
 type SettingsData = Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>;
-type SettingsField = keyof SettingsData['settings'];
+export type SettingsField = keyof SettingsData['settings'];
 type SettingsChanges = Parameters<typeof actions.updateTenantSettings.mutationFn>[0];
 type Answer = { afterRead: number; kind: 'stored' | 'refused'; missing: boolean; values: Partial<SettingsData['settings']> };
 type Submission = { owner: object; fields: string[]; afterRead: number | null };
@@ -39,13 +39,11 @@ const createAnswers = (client: QueryClient) => {
   return {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => revision,
-    sent: (changes: SettingsChanges): Submission => {
-      const fields = Object.keys(changes).filter((field) => field !== 'startedFrom');
-      fields.forEach((field) => answers.delete(field));
-      publish();
-      return { owner, fields, afterRead: null };
+    sent: (changes: SettingsChanges): Submission => ({ owner, fields: Object.keys(changes).filter((field) => field !== 'startedFrom'), afterRead: null }),
+    outcomeOf: (submission: Submission | undefined): 'none' | 'unread' | 'confirmed' => {
+      if (removed || submission?.owner !== owner || submission.afterRead === null) return 'none';
+      return finishedRead > submission.afterRead ? 'confirmed' : 'unread';
     },
-    confirmed: (submission: Submission | undefined) => !removed && submission?.owner === owner && submission.afterRead !== null && finishedRead > submission.afterRead,
     answered: (ticket: Submission, kind: Answer['kind'], values: Partial<SettingsData['settings']> = {}) => {
       if (removed || ticket.owner !== owner) return;
       ticket.afterRead = read;
@@ -79,7 +77,12 @@ const createAnswers = (client: QueryClient) => {
 
 const clients = new WeakMap<QueryClient, WeakMap<object, ReturnType<typeof createAnswers>>>();
 
-export const useWholeValueAnswers = () => {
+const savesOf = (fields?: readonly SettingsField[]): MutationFilters => ({
+  mutationKey: actions.updateTenantSettings.mutationKey,
+  predicate: ({ state: { variables } }) => fields === undefined || (typeof variables === 'object' && variables !== null && fields.some((field) => Object.hasOwn(variables, field))),
+});
+
+export const useWholeValueAnswers = (fields?: readonly SettingsField[]) => {
   const client = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
   const query = client.getQueryCache().find(actions.tenantSettings);
@@ -89,12 +92,17 @@ export const useWholeValueAnswers = () => {
   let answers = queries.get(query);
   if (answers === undefined) { answers = createAnswers(client); queries.set(query, answers); }
   useSyncExternalStore(answers.subscribe, answers.snapshot, answers.snapshot);
-  return { answers, settings };
+  const subscribeToSaves = useCallback((notify: () => void) => client.getMutationCache().subscribe(notifyManager.batchCalls(notify)), [client]);
+  const hasPendingSave = () => client.isMutating(savesOf(fields)) > 0;
+  const pending = useSyncExternalStore(subscribeToSaves, hasPendingSave, hasPendingSave);
+  const status = answers.status(fields);
+  return { answers, settings, status, pending, hasPendingSave, locked: pending || status.stored || status.refusedUnchecked };
 };
 
-export const useWholeValueSettings = () => {
-  const { answers, settings } = useWholeValueAnswers();
+export const useWholeValueSettings = (fields?: readonly SettingsField[]) => {
+  const { answers, settings, locked } = useWholeValueAnswers(fields);
   return {
+    locked,
     data: settings.data === undefined ? undefined : { ...settings.data, settings: answers.effective(settings.data.settings) },
     isSuccess: settings.isSuccess,
     isPending: settings.isPending,

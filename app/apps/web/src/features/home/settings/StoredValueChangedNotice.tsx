@@ -5,7 +5,7 @@ import type { useWholeValueDraft } from './use-whole-value-draft.js';
 import type { useWholeValueSave } from './use-whole-value-save.js';
 
 type DraftControls = Pick<ReturnType<typeof useWholeValueDraft>, 'refused' | 'changedElsewhere' | 'showingStored' | 'showStored' | 'useStored' | 'keepEdit'>;
-type SaveControls = Pick<ReturnType<typeof useWholeValueSave>, 'saving' | 'locked' | 'savedUnread' | 'refusedUnchecked' | 'readAgain' | 'forgetOutcome'>;
+type SaveControls = Pick<ReturnType<typeof useWholeValueSave>, 'saving' | 'locked' | 'savedUnread' | 'unreadHere' | 'refusedUnchecked' | 'readAgain' | 'forgetOutcome'>;
 
 export const StoredValueChangedNotice = ({ draft, save, otherEditRefused = false, savedSubject, refusedSubject }: {
   draft: DraftControls;
@@ -15,6 +15,8 @@ export const StoredValueChangedNotice = ({ draft, save, otherEditRefused = false
   refusedSubject?: string;
 }) => {
   const labels = useTranslations().common.changedElsewhere;
+  const refusedHere = draft.refused || otherEditRefused;
+  const uncheckedMessage = refusedHere ? labels.refusedUnchecked : labels.refusedUncheckedElsewhere;
   const settle = (action: () => void) => () => {
     action();
     save.forgetOutcome();
@@ -35,11 +37,11 @@ export const StoredValueChangedNotice = ({ draft, save, otherEditRefused = false
           </Stack>
         </Alert>
       ) : null}
-      {(draft.refused || otherEditRefused || save.refusedUnchecked) && !save.saving ? (
+      {(refusedHere || save.refusedUnchecked) && !save.saving ? (
         <Alert severity="error" role="alert">
           <Stack useFlexGap spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
             {refusedSubject === undefined ? null : <strong>{labels.refusedChange}: {refusedSubject}</strong>}
-            <span>{save.refusedUnchecked ? labels.refusedUnchecked : draft.refused && draft.changedElsewhere ? labels.refused : labels.refusedUnsaved}</span>
+            <span>{save.refusedUnchecked ? uncheckedMessage : draft.refused && draft.changedElsewhere ? labels.refused : labels.refusedUnsaved}</span>
             {save.refusedUnchecked && draft.showingStored ? <Button type="button" size="small" variant="outlined" onClick={() => draft.showStored(false)}>{labels.backToEdit}</Button> : null}
             {save.refusedUnchecked ? <Button type="button" size="small" variant="outlined" onClick={save.readAgain}>{labels.readAgain}</Button> : null}
           </Stack>
@@ -48,8 +50,8 @@ export const StoredValueChangedNotice = ({ draft, save, otherEditRefused = false
       {save.savedUnread ? (
         <Alert severity="warning" role="alert" data-testid="stored-value-unread">
           <Stack useFlexGap spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
-            {savedSubject === undefined ? null : <strong>{labels.submittedChange}: {savedSubject}</strong>}
-            <span>{labels.savedUnread}</span>
+            {savedSubject === undefined ? null : <strong>{save.unreadHere ? labels.submittedChange : labels.savedSettings}: {savedSubject}</strong>}
+            <span>{save.unreadHere ? labels.savedUnread : labels.savedUnreadElsewhere}</span>
             <Button type="button" size="small" variant="outlined" onClick={save.readAgain}>{labels.readAgain}</Button>
           </Stack>
         </Alert>

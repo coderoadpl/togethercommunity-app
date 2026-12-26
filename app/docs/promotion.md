@@ -355,9 +355,7 @@ Nothing runs pull request code with base-branch privileges.
 `ai-review` (both branches), `staging-freeze` (`staging`) and
 `promotion-guard` (`main`) stay separate required checks because they run in
 their own workflows on events that do not start a CI run, or are re-run on
-their own. `oss-hygiene-deterministic` and `oss-hygiene-ai` (both branches) are
-separate because they run trusted base code on `pull_request_target`, while
-`ci.yml` runs pull request code. The manifest records the reason for each. The expected required
+their own; the manifest records the reason for each. The expected required
 checks of a branch are the gate plus that branch's separate checks, pinned in
 `app/config-regression/rulesets-required-checks.snapshot.json`, so the snapshot
 test forces a reviewed change whenever the list moves.
@@ -376,14 +374,12 @@ names a workflow reports on every push to a pull request for a branch, from
 the workflow files. It resolves the plan-driven jobs and the e2e matrix through
 the manifest. A workflow is left out when it cannot report on every push to a
 pull request: no `pull_request` trigger for that branch, a `paths` or
-`paths-ignore` filter, or a `types` list without `synchronize`. A job-level
-`continue-on-error: true` also leaves that job out. `chromatic.yml` is an explicit
-exception in `IGNORED_WORKFLOW_FILES`, because it depends on an optional project
-token. `pull_request_target` is read only for the jobs declared in
-`PULL_REQUEST_TARGET_REQUIRED_JOBS`: the two required jobs of `oss-hygiene.yml`
-under the names they use on pull requests. Its plan and part jobs are
-informational, because `oss-hygiene-ai` is red unless each of them succeeds, and a
-declared job that no longer exists is an error.
+`paths-ignore` filter, a `types` list without `synchronize`, or
+`pull_request_target`. A job-level `continue-on-error: true` also leaves that
+job out. `chromatic.yml` and `oss-hygiene.yml` are explicit exceptions in
+`IGNORED_WORKFLOW_FILES`: the former depends on an optional project token, while
+the latter reports PR checks through `pull_request_target` and uses informational
+names for push checks.
 A matrix or a job `name:` expression the derivation cannot resolve is a hard
 error rather than a guess. A test asserts that each expected required check is
 produced by exactly one job for its branch, and that only one job in

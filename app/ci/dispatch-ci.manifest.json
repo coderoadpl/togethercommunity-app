@@ -40,14 +40,6 @@
       {
         "name": "staging-freeze",
         "reason": "Is re-run on its own when the owner clears STAGING_FREEZE, without re-running the whole ci workflow."
-      },
-      {
-        "name": "oss-hygiene-deterministic",
-        "reason": "Runs trusted base code on pull_request_target, so it cannot share a workflow with jobs that run pull request code."
-      },
-      {
-        "name": "oss-hygiene-ai",
-        "reason": "Runs trusted base code with model credentials on pull_request_target, so it cannot share a workflow with jobs that run pull request code."
       }
     ],
     "main": [
@@ -58,14 +50,6 @@
       {
         "name": "promotion-guard",
         "reason": "Judges the promotion pull request against the staging tip and the staging runs, with its own token scope and concurrency group."
-      },
-      {
-        "name": "oss-hygiene-deterministic",
-        "reason": "Runs trusted base code on pull_request_target, so it cannot share a workflow with jobs that run pull request code."
-      },
-      {
-        "name": "oss-hygiene-ai",
-        "reason": "Runs trusted base code with model credentials on pull_request_target, so it cannot share a workflow with jobs that run pull request code."
       }
     ]
   },

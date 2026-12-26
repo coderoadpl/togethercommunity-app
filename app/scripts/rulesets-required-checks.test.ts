@@ -11,7 +11,6 @@ import {
   deriveProducedChecksFromWorkflows,
   deriveProducedChecksFromWorkflowSources,
   IGNORED_WORKFLOW_FILES,
-  PULL_REQUEST_TARGET_REQUIRED_JOBS,
   readWorkflowSources,
   RULESET_BRANCHES,
   ungatedCheckViolations,
@@ -292,7 +291,12 @@ jobs:
   });
 
   it('skips the workflows the ignore list names, and nothing else', () => {
-    expect(Object.keys(IGNORED_WORKFLOW_FILES)).toEqual(['chromatic.yml']);
+    expect(Object.keys(IGNORED_WORKFLOW_FILES)).toEqual(['chromatic.yml', 'oss-hygiene.yml']);
+    expect(IGNORED_WORKFLOW_FILES['oss-hygiene.yml']).toContain('pull_request_target');
+    expect(deriveCheckProducersFromWorkflowSources(
+      readWorkflowSources(repoRoot).filter((source) => source.file === 'oss-hygiene.yml'),
+      loadManifest(),
+    )).toEqual({ staging: [], main: [] });
     expect(workflow(`
 name: chromatic
 on:
@@ -303,43 +307,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps: []
 `, 'chromatic.yml').main).toEqual([]);
-  });
-
-  it('derives only the declared pull_request_target jobs of the hygiene workflow, under their pull request names', () => {
-    const names = ['oss-hygiene-deterministic', 'oss-hygiene-ai'];
-    const produced = names.map((name) => ({ name, file: 'oss-hygiene.yml', job: name }));
-    expect(PULL_REQUEST_TARGET_REQUIRED_JOBS).toEqual({ 'oss-hygiene.yml': names });
-    expect(deriveCheckProducersFromWorkflowSources(
-      readWorkflowSources(repoRoot).filter((source) => source.file === 'oss-hygiene.yml'),
-      loadManifest(),
-    )).toEqual({ staging: produced, main: produced });
-  });
-
-  it('derives nothing from a declared workflow that skips pull request updates and refuses a missing declared job', () => {
-    const hygiene = (trigger: string, jobs = ['oss-hygiene-deterministic', 'oss-hygiene-ai']) => workflow(`
-name: oss-hygiene
-on:
-  pull_request_target:
-    ${trigger}
-jobs:
-${jobs.map((job) => `  ${job}:\n    runs-on: ubuntu-24.04\n    steps: []`).join('\n')}
-`, 'oss-hygiene.yml');
-    expect(hygiene('types: [opened, synchronize]').main).toEqual(['oss-hygiene-deterministic', 'oss-hygiene-ai']);
-    expect(hygiene('types: [opened, reopened]').main).toEqual([]);
-    expect(hygiene("paths: ['app/**']").main).toEqual([]);
-    expect(hygiene('branches: [main]').staging).toEqual([]);
-    expect(() => hygiene('types: [synchronize]', ['oss-hygiene-ai'])).toThrow('declared as a required check but does not exist');
-  });
-
-  it('ignores pull_request_target in a workflow that declares no required job', () => {
-    expect(workflow(`
-name: labels
-on: pull_request_target
-jobs:
-  oss-hygiene-ai:
-    runs-on: ubuntu-24.04
-    steps: []
-`, 'labels.yml').main).toEqual([]);
   });
 
   it('resolves the plan-driven jobs and matrix through the manifest for each branch', () => {

@@ -2,15 +2,11 @@
   "staging": [
     "dispatch-ci",
     "ai-review",
-    "staging-freeze",
-    "oss-hygiene-deterministic",
-    "oss-hygiene-ai"
+    "staging-freeze"
   ],
   "main": [
     "dispatch-ci",
     "ai-review",
-    "promotion-guard",
-    "oss-hygiene-deterministic",
-    "oss-hygiene-ai"
+    "promotion-guard"
   ]
 }

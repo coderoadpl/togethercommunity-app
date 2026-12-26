@@ -278,12 +278,9 @@ credentials are needed. `OSS_HYGIENE_PRIVATE_TERMS` is optional.
 After the workflow is on both protected branches and live pass, block, fork,
 privacy, missing-capacity and matrix rehearsals pass, a maintainer adds
 `oss-hygiene-deterministic` and `oss-hygiene-ai` to each protected branch's required
-checks, with branches required to be up to date. The dispatch manifest and the
-required-check snapshot declare both names, and the
-[drift check](promotion.md#drift-check) derives their producer. The manifest does not
-change repository settings. The evidence rule must be in the workflow on `main` and in
-the scripts on both branches before the checks are required, or a large release pull
-request is blocked. A
+checks, with branches required to be up to date. A follow-up change declares both
+names in the dispatch manifest and required-check snapshot together with derivation
+support for their producer. The manifest does not change repository settings. A
 ruleset-level required workflow sourced from the default branch is a separate
 maintainer configuration step.
 

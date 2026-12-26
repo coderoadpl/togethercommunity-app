@@ -41,7 +41,7 @@ iFirma requires query parameters to be excluded from the URL used to calculate i
 
 Together sends the create request once: it follows no redirect, and the request is not repeated on a new connection. The creation counts as unknown when that request gets:
 
-- no answer, or an answer that is cut off;
+- no answer, an answer that is cut off, or an answer that starts as a JSON object but is not valid JSON;
 - an answer that does not confirm the creation but carries a document identifier, whatever its HTTP status or code;
 - code 0 with an error status or without an identifier, or code 100, with any HTTP status. The [iFirma code list](https://api.ifirma.pl/faq/) describes code 100 only as a technical problem, so it does not show that no document exists;
 - a code that is not a number, or an undocumented code outside HTTP 4xx;
@@ -49,7 +49,7 @@ Together sends the create request once: it follows no redirect, and the request 
 
 The invoice is then stored as failed with `provider_create_uncertain`, and neither **Issue invoice** nor automatic issuance sends it again.
 
-Without an identifier, a documented refusal code (101, 102, 200, 201, 202, 400, 401, 402, 403, 499, or 500) is a definite refusal with any HTTP status, including 408 and 5xx. So is any other HTTP 4xx answer, such as 401 or 429, that matches no case above. Together recognizes a cut-off answer by its declared length, by chunked encoding, or by a JSON object that does not end, so a cut before the first byte can go unnoticed: an empty HTTP 4xx answer without a declared length counts as a refusal. The check for an unknown creation does not block a refused invoice. Correct the cause and select **Issue invoice** again; the existing VAT and eligibility checks still apply.
+Without an identifier, a documented refusal code (101, 102, 200, 201, 202, 400, 401, 402, 403, 499, or 500) is a definite refusal with any HTTP status, including 408 and 5xx. So is any other HTTP 4xx answer, such as 401 or 429, that matches no case above. Together recognizes a cut-off answer by its declared length, by chunked encoding, or by a JSON object that does not end, so a cut before the first readable byte, or inside an answer that is not a JSON object, can go unnoticed: an empty HTTP 4xx answer without a declared length counts as a refusal. The check for an unknown creation does not block a refused invoice. Correct the cause and select **Issue invoice** again; the existing VAT and eligibility checks still apply.
 
 A failed iFirma invoice from an earlier version that stores `integration_unavailable` without an identifier is blocked in the same way as an unknown creation, because that version stored a lost creation and a technical refusal alike.
 
@@ -85,8 +85,8 @@ Selection is scoped to the workspace: live paid orders only, with neither full n
 Some ambiguous failures from earlier versions are not excluded: their orders stay in the summary, although iFirma may have created the document. These are iFirma rows without a stored identifier that hold one of these values:
 
 - `integration_unavailable`;
-- `validation` after HTTP 408, an undocumented code, a code that is not a number with HTTP 4xx, code 0 with HTTP 4xx, code 100 with HTTP 4xx and no readable error text, an unconfirmed answer that carried an identifier, an HTTP 4xx answer that was cut off, a redirect, whether it was followed or not, or a request that was sent again after HTTP 421;
-- `integration_auth` after an HTTP 401 or 403 answer that carried code 100, code 0, a code that is not a number, or an identifier, or was cut off; after code 400, 401, 402, or 403 with an identifier and any HTTP status; or after a redirect or a request that was sent again after HTTP 421.
+- `validation` after HTTP 408, an undocumented code, a code that is not a number with HTTP 4xx, code 0 with HTTP 4xx, code 100 with HTTP 4xx and no readable error text, an unconfirmed answer that carried an identifier, an HTTP 4xx answer that was cut off or that started as a JSON object but was not valid JSON, a redirect, whether it was followed or not, or a request that was sent again after HTTP 421;
+- `integration_auth` after an HTTP 401 or 403 answer that carried code 100, code 0, a code that is not a number, or an identifier, that was cut off, or that started as a JSON object but was not valid JSON; after code 400, 401, 402, or 403 with an identifier and any HTTP status; or after a redirect or a request that was sent again after HTTP 421.
 
 Only the `integration_unavailable` rows are blocked from another attempt. The other two values do not show which answer caused them, so Together treats these rows like any refusal. Check all of these in iFirma before using the totals, and before selecting **Issue invoice** for such an order.
 

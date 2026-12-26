@@ -508,7 +508,7 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     if (!tenant.value) return respondPublic(err(tenantNotFound()));
 
     const courseId = c.req.param('courseId');
-    const etag = `W/"pubcourse-${tenant.value.tenant.id}-${courseId}-${tenant.value.tenant.contentVersion}"`;
+    const etag = `W/"pubcourse-v2-${tenant.value.tenant.id}-${courseId}-${tenant.value.tenant.contentVersion}"`;
     if (c.req.header('if-none-match') === etag) {
       return respondNotModified(publicHeaders(etag));
     }

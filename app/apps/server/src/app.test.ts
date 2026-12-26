@@ -49,6 +49,7 @@ import {
   API_PATHS,
   API_ROUTES,
   capabilitiesForPrincipal,
+  courseStructureOutputSchema,
   deepHealthOutputSchema,
   envelopeSchema,
   healthOutputSchema,
@@ -9429,7 +9430,7 @@ describe('anonymous public surface routes', () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get('etag')).toBe(
-      `W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`,
+      `W/"pubcourse-v2-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`,
     );
     expect(await response.json()).toMatchObject({
       ok: true,
@@ -9447,6 +9448,72 @@ describe('anonymous public surface routes', () => {
         },
       },
     });
+  });
+
+  it('replaces a stored public course body without lesson counts on revalidation', async () => {
+    const storedCopy = {
+      etag: `W/"pubcourse-${acme.id}-${publicCourse.id}-${acme.contentVersion}"`,
+      body: {
+        ok: true,
+        data: {
+          structure: {
+            courseId: publicCourse.id,
+            name: publicCourse.name,
+            accessStatus: 'partially-accessible',
+            completionStatus: 'not-completed',
+            offer: { description: publicCourse.description, imageUrl: null, salesUrl: null, supportUrl: null, product: null },
+            modules: [{
+              id: openModule.id,
+              name: openModule.name,
+              accessStatus: 'partially-accessible',
+              completionStatus: 'not-completed',
+              chapters: [{
+                id: 'chapter-open',
+                name: 'Open chapter',
+                accessStatus: 'partially-accessible',
+                completionStatus: 'not-completed',
+                lessons: [
+                  { contentId: 'content-preview', lessonId: previewLesson.id, name: previewLesson.name, accessStatus: 'fully-accessible', completionStatus: 'not-completed', isPreview: true },
+                  { contentId: 'content-paid', lessonId: paidLesson.id, name: paidLesson.name, accessStatus: 'not-accessible', completionStatus: 'not-completed', isPreview: false },
+                ],
+              }],
+            }],
+          },
+        },
+      },
+    };
+    const outputSchema = envelopeSchema(courseStructureOutputSchema);
+    const storedBody = outputSchema.safeParse(storedCopy.body);
+    expect(storedBody.success).toBe(false);
+    if (!storedBody.success) expect(storedBody.error.issues.map((issue) => issue.path)).toEqual([
+      ['data', 'structure', 'modules', 0, 'lessonCount'],
+      ['data', 'structure', 'modules', 0, 'previewLessonCount'],
+      ['data', 'structure', 'modules', 0, 'chapters', 0, 'lessonCount'],
+      ['data', 'structure', 'modules', 0, 'chapters', 0, 'previewLessonCount'],
+    ]);
+    const app = publicApp({ courses: [publicCourse] });
+    const path = API_PATHS.publicCourseStructure.replace(':courseId', publicCourse.id);
+
+    const response = await anonymousRequest(app, path, { 'if-none-match': storedCopy.etag });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('etag')).not.toBe(storedCopy.etag);
+    expect(response.headers.get('cache-control')).toBe('public, no-cache');
+    expect(response.headers.get('vary')).toBe(`Host, ${TENANT_HEADER}`);
+    const body = outputSchema.parse(await response.json());
+    expect(body).toMatchObject({
+      ok: true,
+      data: { structure: { modules: [{
+        lessonCount: 2,
+        previewLessonCount: 1,
+        chapters: [{ lessonCount: 2, previewLessonCount: 1 }],
+      }] } },
+    });
+    const revalidated = await anonymousRequest(app, path, { 'if-none-match': response.headers.get('etag') ?? '' });
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.headers.get('etag')).toBe(response.headers.get('etag'));
+    expect(revalidated.headers.get('cache-control')).toBe('public, no-cache');
+    expect(await revalidated.text()).toBe('');
   });
 
   it('answers not_found for a course that is not publicly visible', async () => {

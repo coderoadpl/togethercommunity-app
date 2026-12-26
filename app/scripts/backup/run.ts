@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 
 import { z } from 'zod';
 
 import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
 import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
+import { failureDetails, redactLogEvent, secretRedactor } from './diagnostics.js';
 import { backupAgeHours, backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, readManifestJson, requireFresh, retentionStartDate, rowCountsSchema, utcStamp, validateManifest } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
 
@@ -42,6 +44,24 @@ async function psql(effects: LocalEffects, pgEnv: Env, sql: string): Promise<str
   return effects.run('psql', ['-X', '-w', '-Atq', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-c', sql], pgEnv);
 }
 
+async function connectionProbe(effects: WriterEffects, pgEnv: Env, signal: AbortSignal): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await psql(effects, { ...pgEnv, PGCONNECT_TIMEOUT: '2' }, PROBE_SQL);
+    } catch (error) {
+      const diagnostics = failureDetails(error);
+      const detail = diagnostics.detail ?? '';
+      if (signal.aborted || attempt >= 3 || !(error instanceof BackupFailure) || error.message !== 'psql failed'
+        || diagnostics.signal || diagnostics.exitCode !== 2
+        || /FATAL:|permission denied|authentication|password|certificate/iu.test(detail)
+        || !/connection refused|network is unreachable|no route to host|timeout expired|connection timed out|temporary failure in name resolution/iu.test(detail)) throw error;
+      effects.log({ level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: error.message, ...diagnostics });
+      await setTimeout(500, undefined, { signal });
+    }
+  }
+}
+
 async function upload(writer: Writer, key: string, body: ObjectBody, digest: string): Promise<void> {
   if (await writer.put(key, body, digest) !== digest) throw new BackupFailure('S3 did not confirm the uploaded SHA-256');
 }
@@ -50,7 +70,7 @@ async function uploadText(writer: Writer, key: string, text: string): Promise<vo
   await upload(writer, key, { text }, createHash('sha256').update(text).digest('base64'));
 }
 
-async function writeBackup(effects: WriterEffects, env: Env, settings: Settings): Promise<void> {
+async function writeBackup(effects: WriterEffects, env: Env, settings: Settings, signal: AbortSignal): Promise<void> {
   const kind = optional(env, 'BACKUP_SOURCE_KIND') ?? 'read-replica';
   if (!isSourceKind(kind)) throw new BackupFailure('invalid BACKUP_SOURCE_KIND');
   const recipient = validateRecipient(required(env, 'BACKUP_AGE_RECIPIENT'));
@@ -63,7 +83,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings)
   const stamp = utcStamp(effects.now());
   const name = backupName(stamp);
   const base = `${settings.prefix}/${stamp.slice(0, 10)}/${name}`;
-  const probe = parseProbe(await psql(effects, pgEnv, PROBE_SQL));
+  const probe = parseProbe(await connectionProbe(effects, pgEnv, signal));
   const guardFailures = readOnlyFailures(probe, role, kind);
   if (guardFailures.length) throw new BackupFailure(guardFailures.join('; '));
   const pgMajor = majorVersion(probe.serverVersionNum);
@@ -162,7 +182,9 @@ export function alertSkipCause(mode: Mode | 'invalid', env: Env): 'invalid-mode'
   return undefined;
 }
 
-export async function runBackupJob(args: readonly string[], env: Env, effects: Effects, signal: AbortSignal): Promise<number> {
+export async function runBackupJob(args: readonly string[], env: Env, unsafeEffects: Effects, signal: AbortSignal): Promise<number> {
+  const { redact } = secretRedactor(env);
+  const effects: Effects = { ...unsafeEffects, log: (event) => unsafeEffects.log(redactLogEvent(event, redact)) };
   let mode: Mode | 'invalid' = 'invalid';
   let details: ResultDetails = {};
   try {
@@ -182,7 +204,7 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
     const settings = settingsFrom(env);
     switch (mode) {
       case 'backup':
-        await writeBackup(effects, env, settings);
+        await writeBackup(effects, env, settings, signal);
         break;
       case 'monitor': {
         const reader = effects.reader(settings);
@@ -216,16 +238,16 @@ export async function runBackupJob(args: readonly string[], env: Env, effects: E
     return 0;
   } catch (error) {
     const failure: unknown = signal.aborted ? signal.reason : error;
-    const reason = failure instanceof BackupFailure ? failure.message : 'unexpected backup failure';
-    effects.log({ level: 'error', mode, event: 'failed', reason, ...details });
+    const reason = redact(failure instanceof BackupFailure ? failure.message : 'unexpected backup failure');
+    effects.log({ level: 'error', mode, event: 'failed', reason, ...failureDetails(failure), ...details });
     const cause = alertSkipCause(mode, env);
     if (cause) {
       effects.log({ level: 'error', mode, event: 'alert-skipped', cause });
     } else {
       try {
         await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
-      } catch {
-        effects.log({ level: 'error', mode, event: 'alert-failed' });
+      } catch (alertError) {
+        effects.log({ level: 'error', mode, event: 'alert-failed', ...failureDetails(alertError) });
       }
     }
     return 1;

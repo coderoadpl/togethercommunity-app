@@ -6,7 +6,8 @@ import { addAbortSignal } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { AGE_HEADER, BackupFailure, METADATA_LIMIT } from './contracts.js';
-import type { LocalEffects } from './contracts.js';
+import type { Env, LocalEffects } from './contracts.js';
+import { failureDetails, stderrCapture } from './diagnostics.js';
 
 export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
   const controller = new AbortController();
@@ -14,13 +15,13 @@ export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
     events.on(signal, () => controller.abort(new BackupFailure(`received ${signal}`)));
   }
   for (const event of ['uncaughtException', 'unhandledRejection']) {
-    events.on(event, () => controller.abort(new BackupFailure('unexpected backup process error')));
+    events.on(event, (error: unknown) => controller.abort(new BackupFailure('unexpected backup process error', failureDetails(error))));
   }
   return controller.signal;
 }
 
 export function localEffects(
-  signal: AbortSignal, root = '/work', onDiscard?: () => void, binDirectory = '/usr/local/bin',
+  signal: AbortSignal, root = '/work', onDiscard?: () => void, binDirectory = '/usr/local/bin', secrets: Env = process.env,
 ): LocalEffects & { discardWorkspaces: () => void } {
   const workspaces = new Set<string>();
   const remove = (path: string) => rmSync(path, { force: true });
@@ -39,14 +40,17 @@ export function localEffects(
         const child = spawn(join(binDirectory, command), args, {
           cwd: root,
           env: { HOME: root, TMPDIR: root, LANG: 'C.UTF-8', ...pgEnv },
-          stdio: ['ignore', 'pipe', 'ignore'],
+          stdio: ['ignore', 'pipe', 'pipe'],
           signal,
           killSignal: 'SIGKILL',
         });
         const chunks: Buffer[] = [];
         let bytes = 0;
         let failed = false;
-        child.on('error', () => { failed = true; });
+        let processError: unknown;
+        const stderr = stderrCapture({ ...secrets, ...pgEnv });
+        child.stderr.on('data', (data: Buffer) => stderr.append(data));
+        child.on('error', (error) => { failed = true; processError = error; });
         child.stdout.on('data', (data: Buffer) => {
           bytes += data.length;
           if (bytes > METADATA_LIMIT) {
@@ -54,9 +58,15 @@ export function localEffects(
             child.kill('SIGKILL');
           } else chunks.push(data);
         });
-        child.on('close', (code) => {
-          if (failed || code !== 0) reject(new BackupFailure(`${command} failed`));
-          else resolve(Buffer.concat(chunks).toString('utf8'));
+        child.on('close', (code, exitSignal) => {
+          if (failed || code !== 0) {
+            const diagnostics = processError === undefined ? {} : failureDetails(processError);
+            reject(new BackupFailure(`${command} failed`, {
+              ...diagnostics,
+              detail: stderr.detail() || (bytes > METADATA_LIMIT ? 'command output exceeded metadata limit' : diagnostics.detail ?? 'command failed without stderr'),
+              exitCode: code, signal: exitSignal,
+            }));
+          } else resolve(Buffer.concat(chunks).toString('utf8'));
         });
       });
     },

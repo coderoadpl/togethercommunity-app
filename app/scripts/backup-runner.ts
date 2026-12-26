@@ -1,13 +1,19 @@
 import { disableSharedAwsConfig, publishAlert, s3Client, s3Reader, s3Writer } from './backup/cloud.js';
 import type { Settings } from './backup/contracts.js';
+import { failureDetails, secretRedactor } from './backup/diagnostics.js';
 import { localEffects, watchTermination } from './backup/local.js';
 import { runBackupJob } from './backup/run.js';
 
 process.umask(0o077);
 disableSharedAwsConfig(process.env);
 const signal = watchTermination(process);
+const { redact } = secretRedactor(process.env);
+const log = (event: { level: 'info' | 'warn' | 'error' } & Record<string, unknown>): void => {
+  const stream = event.level === 'info' ? process.stdout : process.stderr;
+  stream.write(`${JSON.stringify(event, (_key, value: unknown) => typeof value === 'string' ? redact(value) : value)}\n`);
+};
 const local = localEffects(signal, '/work', () => {
-  process.stdout.write(`${JSON.stringify({ level: 'info', event: 'workspace-removed' })}\n`);
+  log({ level: 'info', event: 'workspace-removed' });
 });
 const clients = new Set<ReturnType<typeof s3Client>>();
 const client = (settings: Settings) => {
@@ -19,16 +25,11 @@ const client = (settings: Settings) => {
 process.once('exit', () => {
   try {
     local.discardWorkspaces();
-  } catch {
-    process.stderr.write(`${JSON.stringify({ level: 'error', event: 'workspace-cleanup-failed' })}\n`);
+  } catch (error) {
+    log({ level: 'error', event: 'workspace-cleanup-failed', ...failureDetails(error) });
     process.exitCode = 1;
   }
 });
-
-const log = (event: { level: 'info' | 'warn' | 'error' }): void => {
-  const stream = event.level === 'info' ? process.stdout : process.stderr;
-  stream.write(`${JSON.stringify(event)}\n`);
-};
 
 void runBackupJob(process.argv.slice(2), process.env, {
   ...local,

@@ -1,6 +1,18 @@
 import type { Readable } from 'node:stream';
 
-export class BackupFailure extends Error {}
+export type FailureDetails = {
+  detail?: string;
+  errorName?: string;
+  exitCode?: number | null;
+  signal?: string | null;
+  httpStatus?: number;
+};
+
+export class BackupFailure extends Error {
+  constructor(message: string, readonly diagnostics: FailureDetails = {}) {
+    super(message);
+  }
+}
 
 export type Mode = 'backup' | 'monitor' | 'integrity' | 'retention-check';
 export type SourceKind = 'read-replica' | 'single-node-read-only';
@@ -44,7 +56,7 @@ export type ResultDetails = {
   ageHours?: number;
 };
 
-type LogEvent = ResultDetails & {
+export type LogEvent = ResultDetails & FailureDetails & {
   level: 'info' | 'warn' | 'error';
   mode: Mode | 'invalid';
   event: string;

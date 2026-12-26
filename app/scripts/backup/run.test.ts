@@ -10,7 +10,7 @@ import { text } from 'node:stream/consumers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { publishAlert, s3Reader, s3Writer } from './cloud.js';
-import { settingsFrom } from './contracts.js';
+import { BackupFailure, settingsFrom } from './contracts.js';
 import type { Effects, Env, ListedObject, LocalEffects, ObjectBody, Reader } from './contracts.js';
 import { localEffects, watchTermination } from './local.js';
 import { alertSkipCause, runBackupJob } from './run.js';
@@ -164,6 +164,69 @@ describe('backup', () => {
       'plaintext-removed', 's3-checksum-sha256-confirmed', 'healthy',
     ]);
     expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each([
+    ['wrong password', 'FATAL: password authentication failed for user "backup_reader"', 2],
+    ['missing privilege', 'ERROR: permission denied for table members', 1],
+    ['authentication after an unreachable address', 'Connection refused\nFATAL: password authentication failed for user "backup_reader"', 2],
+  ])('logs %s without retrying or putting detail in the alert', async (_title, detail, exitCode) => {
+    const h = harness();
+    h.effects.run.mockRejectedValueOnce(new BackupFailure('psql failed', { detail, exitCode, signal: null }));
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'error', mode: 'backup', event: 'failed', reason: 'psql failed', detail, exitCode, signal: null,
+    });
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (backup) failed: psql failed');
+  });
+
+  it('retries an unreachable initial probe and completes after the network recovers', async () => {
+    const h = harness();
+    const detail = 'connection to server at "db.example.invalid", port 5432 failed: Connection refused';
+    h.effects.run.mockRejectedValueOnce(new BackupFailure('psql failed', { detail, exitCode: 2, signal: null }));
+    expect(await h.job('backup', writerEnv)).toBe(0);
+    expect(h.effects.run.mock.calls.map(([command]) => command)).toEqual(['psql', 'psql', 'psql', 'pg_dump', 'age']);
+    expect(h.effects.run.mock.calls[0]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
+    expect(h.effects.run.mock.calls[1]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
+    expect(h.effects.run.mock.calls[2]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '15' });
+    expect(h.effects.log).toHaveBeenCalledWith({
+      level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: 'psql failed', detail, exitCode: 2, signal: null,
+    });
+    expect(h.effects.alert).not.toHaveBeenCalled();
+  });
+
+  it('stops after three unreachable probes without dumping or uploading', async () => {
+    const h = harness();
+    h.effects.run.mockRejectedValue(new BackupFailure('psql failed', { detail: 'timeout expired', exitCode: 2 }));
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(3);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the wait between connection probes on termination', async () => {
+    const h = harness();
+    h.effects.run.mockRejectedValueOnce(new BackupFailure('psql failed', { detail: 'Connection refused', exitCode: 2 }));
+    const job = h.job('backup', writerEnv);
+    await vi.waitFor(() => expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'connection-probe-retry' })));
+    h.events.emit('SIGTERM');
+    expect(await job).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('SIGTERM'));
+  });
+
+  it.each([2, 3])('never retries a network failure at command %i after the first probe', async (step) => {
+    const h = harness();
+    const run = h.effects.run.getMockImplementation();
+    let calls = 0;
+    h.effects.run.mockImplementation(async (command, args, pgEnv) => {
+      if (++calls === step) throw new BackupFailure(`${command} failed`, { detail: 'Connection refused', exitCode: 2 });
+      return await run?.(command, args, pgEnv) ?? '';
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(step);
+    expect(h.effects.log).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'connection-probe-retry' }));
   });
 
   it('allows single-node-read-only and records that source', async () => {
@@ -776,15 +839,47 @@ it.each(['monitor', 'integrity', 'retention-check'])('rejects even empty writer-
   }
 });
 
-it('logs the failure and the failed alert separately without leaking credentials', async () => {
-  const h = harness({ reader: fakeReader([]) });
-  h.effects.alert.mockRejectedValueOnce(new Error(`${dbUrl} ${env.AWS_SECRET_ACCESS_KEY}`));
+it('logs SDK names, HTTP status and messages for S3 and SNS failures without putting detail in alerts', async () => {
+  const sdkError = (name: string, message: string) => Object.assign(new Error(message), { name, $metadata: { httpStatusCode: 403 } });
+  const send = vi.fn().mockRejectedValue(sdkError('AccessDenied', 'Access Denied for backup objects'));
+  const h = harness({ reader: s3Reader(settingsFrom(env), { send }, new AbortController().signal) });
+  h.effects.alert.mockRejectedValueOnce(sdkError('AuthorizationErrorException', 'Not authorized to publish'));
   expect(await h.job('monitor')).toBe(1);
   expect(h.effects.log.mock.calls.flat()).toEqual([
-    { level: 'error', mode: 'monitor', event: 'failed', reason: 'no encrypted backup' },
-    { level: 'error', mode: 'monitor', event: 'alert-failed' },
+    { level: 'error', mode: 'monitor', event: 'failed', reason: 'S3 listing failed',
+      errorName: 'AccessDenied', httpStatus: 403, detail: 'Access Denied for backup objects' },
+    { level: 'error', mode: 'monitor', event: 'alert-failed',
+      errorName: 'AuthorizationErrorException', httpStatus: 403, detail: 'Not authorized to publish' },
   ]);
-  expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (monitor) failed: S3 listing failed');
+});
+
+it.each(['command', 'unexpected', 'process', 'alert'] as const)('redacts every known secret value in %s failure logs', async (kind) => {
+  const ageKey = 'AGE-SECRET-KEY-1' + 'A'.repeat(58);
+  const config = {
+    ...writerEnv, AWS_SESSION_TOKEN: 'fake-storage-token', ALERT_AWS_SESSION_TOKEN: 'fake-alert-token',
+    ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret', AGE_IDENTITY: ageKey,
+  };
+  const secrets = ['fake:pass', 'fake%3Apass', 'fake%3apass', config.AWS_SECRET_ACCESS_KEY, config.AWS_SESSION_TOKEN,
+    config.ALERT_AWS_SECRET_ACCESS_KEY, config.ALERT_AWS_SESSION_TOKEN, ageKey, 'AGE-SECRET-KEY-1' + 'Q'.repeat(58)];
+  const message = secrets.join(' ') + ' db.example.invalid:5432 backup_reader example members';
+  const h = harness();
+  h.effects.run.mockImplementationOnce(async () => {
+    if (kind === 'process') h.events.emit('uncaughtException', new TypeError(message));
+    if (kind === 'command') throw new BackupFailure('psql failed', { detail: message, exitCode: 2, signal: null });
+    throw new TypeError(message);
+  });
+  if (kind === 'alert') h.effects.alert.mockRejectedValueOnce(new Error(message));
+  expect(await h.job('backup', config)).toBe(1);
+  for (const [event] of h.effects.log.mock.calls) {
+    const line = JSON.stringify(event);
+    for (const secret of secrets) expect(line).not.toContain(secret);
+    expect(event.detail).toContain('db.example.invalid:5432 backup_reader example members');
+  }
+  if (kind === 'unexpected') expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ errorName: 'TypeError' }));
+  const alerts = JSON.stringify(h.effects.alert.mock.calls);
+  for (const secret of secrets) expect(alerts).not.toContain(secret);
+  expect(alerts).not.toContain('db.example.invalid');
 });
 
 it('logs alert-failed without retrying when the SNS response is lost', async () => {
@@ -814,7 +909,7 @@ it('logs alert-failed without retrying when the SNS response is lost', async () 
     expect(h.effects.alert).toHaveBeenCalledTimes(1);
     expect(h.effects.log.mock.calls.flat()).toEqual([
       { level: 'error', mode: 'monitor', event: 'failed', reason: 'no encrypted backup' },
-      { level: 'error', mode: 'monitor', event: 'alert-failed' },
+      expect.objectContaining({ level: 'error', mode: 'monitor', event: 'alert-failed', errorName: expect.any(String), detail: expect.any(String) }),
     ]);
   } finally {
     await new Promise<void>((resolve) => { stub.close(() => resolve()); });

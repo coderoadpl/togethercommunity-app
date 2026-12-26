@@ -155,6 +155,24 @@ retrieval instructions; bundled npm package notices are in
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.
 
+Failed commands (`psql`, `pg_dump`, `age`) log a short `reason` and a separate
+`detail` containing up to the last 4 KiB of stderr, with `exitCode` and `signal`.
+Spawn errors also include `errorName`. S3 and SNS failures retain the SDK error
+name (`errorName`), HTTP status (`httpStatus`, when available), and message
+(`detail`). Unexpected errors retain their name and message. Query output and
+dump content are never logged. Secret values are redacted before the diagnostic
+is bounded: the database password in raw and URL-encoded forms, AWS secret access
+keys and session tokens, and age secret keys. Hosts, ports, users, database names
+and table names remain visible. Restrict access to cluster logs accordingly.
+SMS text contains only the short reason, never `detail`.
+
+Only the initial PostgreSQL connection probe retries recognizable network
+reachability failures: at most three attempts with a two-second connection
+timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
+the diagnostic. Authentication, permission and certificate errors fail immediately.
+Later metadata queries, dumps, encryption, uploads and alerts are not retried.
+Termination interrupts the retry wait.
+
 On a handled failure, the runner attempts one SMS only when its argument
 parsed to one of the four modes and `KUBERNETES_SERVICE_HOST` is present and
 non-empty, as injected by the kubelet into a cluster pod. The SNS request is

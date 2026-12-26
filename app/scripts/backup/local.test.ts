@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { METADATA_LIMIT } from './contracts.js';
 import type { LocalEffects } from './contracts.js';
+import { DIAGNOSTIC_LIMIT, secretRedactor, stderrCapture } from './diagnostics.js';
 import { localEffects } from './local.js';
 
 const exec = promisify(execFile);
@@ -98,6 +99,62 @@ process.stdout.write(Buffer.alloc(bytes, 120), () => {
   expect(await local.run('psql', [String(METADATA_LIMIT)])).toHaveLength(METADATA_LIMIT);
   await expect(local.run('psql', [String(METADATA_LIMIT + 1)])).rejects.toThrow('psql failed');
   expect(existsSync(join(work, survived))).toBe(false);
+});
+
+it.each(['psql', 'pg_dump', 'age'] as const)('captures bounded %s stderr and exit status without stdout', async (command) => {
+  const { local, stub } = sandbox();
+  stub(command, `
+process.stdout.write('query output or dump content');
+process.stderr.write('old diagnostic\\n' + 'x'.repeat(${DIAGNOSTIC_LIMIT * 3}) + '\\npermission denied for table members\\n');
+process.exitCode = 1;`);
+  try {
+    await local.run(command, []);
+    throw new Error('test expected a command failure');
+  } catch (error) {
+    expect(error).toMatchObject({ message: `${command} failed`, diagnostics: {
+      exitCode: 1, signal: null, detail: expect.stringContaining('permission denied for table members'),
+    } });
+    const serialized = JSON.stringify(error);
+    expect(serialized).not.toContain('query output or dump content');
+    expect(serialized).not.toContain('old diagnostic');
+    if (!(error instanceof Error) || !('diagnostics' in error)) throw error;
+    expect(serialized.length).toBeLessThan(DIAGNOSTIC_LIMIT + 200);
+  }
+});
+
+it('redacts secrets across chunks and at the capture boundary before limiting diagnostics', () => {
+  const password = 'fake:password';
+  const secretKey = 'AGE-SECRET-KEY-1' + 'A'.repeat(58);
+  const config = {
+    BACKUP_DATABASE_URL: `postgresql://backup_reader:${encodeURIComponent(password)}@db.example.invalid/example`,
+    AWS_SECRET_ACCESS_KEY: 'fake-storage-secret', AWS_SESSION_TOKEN: 'fake-session-token',
+    ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret', ALERT_AWS_SESSION_TOKEN: 'fake-alert-session',
+    AGE_IDENTITY: secretKey,
+  };
+  const values = [password, encodeURIComponent(password), encodeURIComponent(password).toLowerCase(),
+    config.AWS_SECRET_ACCESS_KEY, config.AWS_SESSION_TOKEN, config.ALERT_AWS_SECRET_ACCESS_KEY, config.ALERT_AWS_SESSION_TOKEN, secretKey];
+  const message = values.join(' ') + ' db.example.invalid:5432 backup_reader example members';
+  const capture = stderrCapture(config);
+  for (const byte of Buffer.from(message)) capture.append(Buffer.from([byte]));
+  const detail = capture.detail();
+  for (const value of values) expect(detail).not.toContain(value);
+  expect(detail).toContain('db.example.invalid:5432 backup_reader example members');
+  const { padding } = secretRedactor(config);
+  for (const value of values) {
+    const boundary = stderrCapture(config);
+    boundary.append(Buffer.from('prefix ' + value + 'x'.repeat(DIAGNOSTIC_LIMIT + padding - Math.floor(value.length / 2))));
+    expect(boundary.detail()).not.toContain(value.slice(Math.floor(value.length / 2)));
+    expect(Buffer.byteLength(boundary.detail())).toBeLessThanOrEqual(DIAGNOSTIC_LIMIT);
+  }
+});
+
+it('keeps spawn errors and termination signals in the failure diagnostics', async () => {
+  const { local, stub } = sandbox();
+  await expect(local.run('psql', [])).rejects.toMatchObject({ diagnostics: {
+    errorName: 'Error', detail: expect.stringContaining('ENOENT'), exitCode: -2, signal: null,
+  } });
+  stub('age', "process.kill(process.pid, 'SIGTERM');");
+  await expect(local.run('age', [])).rejects.toMatchObject({ diagnostics: { exitCode: null, signal: 'SIGTERM' } });
 });
 
 it('kills an active child when the runner aborts, even if the child ignores SIGTERM', async () => {

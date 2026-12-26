@@ -4762,6 +4762,7 @@ export const pl: Messages = {
     sellerName: 'Pełna nazwa sprzedawcy',
     sellerAddress: 'Adres sprzedawcy',
     saveSeller: 'Zapisz ustawienia faktur',
+    settingsReadWaitsForConnection: 'Brak połączenia, więc nie można jeszcze odczytać zapisanych ustawień. Pozostaną zablokowane do czasu ich odczytania.',
   },
   publicAccess: {
     heading: 'Dostęp publiczny',

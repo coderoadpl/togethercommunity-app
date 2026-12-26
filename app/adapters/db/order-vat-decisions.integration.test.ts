@@ -11,7 +11,33 @@ import { createTestDatabase } from './test-database-name.js';
 const baseDatabaseUrl = process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together';
 const now = '2027-01-02T10:00:00.000Z';
 const raceOrderIds = Array.from({ length: 10 }, (_, index) => `race-${String(index)}`);
-const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...raceOrderIds];
+const amountUnknown: Partial<OrderVatDecision> = { status: 'manual', currency: 'CZK', thresholdNetPlnCents: null, manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }] };
+const amountUnknownOutsideScope: [string, Partial<OrderVatDecision>][] = [
+  ['unknown-amount-outside-eu', { buyerCountry: 'US' }],
+  ['unknown-amount-delivered-outside-eu', { buyerCountry: 'US', deliveryCountry: 'CH' }],
+  ['unknown-amount-domestic', { buyerCountry: 'PL' }],
+  ['unknown-amount-domestic-delivered-outside-eu', { buyerCountry: 'PL', deliveryCountry: 'US' }],
+];
+const registeredOrderIds = [...amountUnknownOutsideScope.map(([orderId]) => orderId), 'registered-2026', 'registered-business', 'registered-unsupported-currency-outside', 'registered-pending-business', 'unregistered'];
+const registered = { ...CROSS_BORDER_VAT_DISABLED, enabled: true, ossRegistered: true };
+const coveredSales: [string, Partial<OrderVatDecision>][] = [
+  ['covered-decided', {}],
+  ['covered-manual', { status: 'manual' }],
+  ['covered-pending', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null }],
+  ['covered-unsupported-currency', amountUnknown],
+  ['covered-unknown-amount-buyer-unknown', { ...amountUnknown, buyerCountry: null }],
+  ['covered-unknown-amount-buyer-unknown-delivered-outside-eu', { ...amountUnknown, buyerCountry: null, deliveryCountry: 'US' }],
+  ['covered-unknown-amount-delivered-in-eu', { ...amountUnknown, buyerCountry: 'US', deliveryCountry: 'DE' }],
+  ['covered-unknown-amount-domestic-buyer-delivered-in-eu', { ...amountUnknown, buyerCountry: 'PL', deliveryCountry: 'DE' }],
+  ['covered-unknown-amount-delivered-outside-eu', { ...amountUnknown, buyerCountry: 'DE', deliveryCountry: 'US' }],
+  ['covered-known-amount-buyer-outside-eu', { buyerCountry: 'US' }],
+  ['covered-first-day', { taxPointDate: '2027-01-01' }],
+  ['covered-explicitly-chosen', { settings: { ...registered, destinationTaxationChosen: true } }],
+];
+const polishVatTenant = 'polish-vat';
+const polishVatOrderIds = ['kept', 'kept-later', 'kept-last', 'kept-test', 'other-treatment', 'resolving', 'outside', 'unnamed', 'reporting', 'reporting-test'];
+const tenantIds = ['workspace', 'other', polishVatTenant, ...coveredSales.map(([tenantId]) => tenantId)];
+const workspaceOrderIds = ['first', 'pending', 'previous', 'test-mode', 'excluded', 'manual', 'chosen-manual', 'chosen-pending', ...registeredOrderIds, ...raceOrderIds];
 let database: Awaited<ReturnType<typeof createTestDatabase>>;
 
 const decision = (orderId: string, overrides: Partial<OrderVatDecision> = {}): OrderVatDecision => ({
@@ -45,14 +71,14 @@ const input = (orderId: string, overrides: { mode?: 'live' | 'test'; taxYear?: n
 
 beforeAll(async () => {
   database = await createTestDatabase('together_order_vat_decisions', baseDatabaseUrl);
-  await database.db.insert(tenants).values(['workspace', 'other'].map((id) => ({ id, slug: id, name: id, createdAt: now })));
+  await database.db.insert(tenants).values(tenantIds.map((id) => ({ id, slug: id, name: id, createdAt: now })));
   await database.db.insert(user).values({ id: 'buyer', email: 'buyer@example.org', name: 'Buyer' });
-  await database.db.insert(members).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: now })));
-  await database.db.insert(products).values(['workspace', 'other'].map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: now })));
-  const rows = [...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }];
+  await database.db.insert(members).values(tenantIds.map((tenantId) => ({ id: `${tenantId}-member`, tenantId, userId: 'buyer', email: 'buyer@example.org', displayName: 'Buyer', createdAt: now })));
+  await database.db.insert(products).values(tenantIds.map((tenantId) => ({ id: `${tenantId}-product`, tenantId, type: 'course' as const, description: '', slug: 'course', title: 'Course', priceCents: 10_000, currency: 'EUR', createdAt: now })));
+  const rows = [...workspaceOrderIds.map((id) => ({ id, tenantId: 'workspace' })), { id: 'other-order', tenantId: 'other' }, ...polishVatOrderIds.map((id) => ({ id, tenantId: polishVatTenant })), ...coveredSales.map(([tenantId]) => ({ id: tenantId, tenantId }))];
   await database.db.insert(orders).values(rows.map(({ id, tenantId }) => orderSchema.parse({
     id, tenantId, memberId: `${tenantId}-member`, productId: `${tenantId}-product`, priceId: null, kind: 'one_time', status: 'paid', amountCents: 10_000, currency: 'EUR',
-    provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, paidAt: now, mode: id === 'test-mode' ? 'test' : 'live',
+    provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, createdAt: now, paidAt: now, mode: ['test-mode', 'kept-test', 'reporting-test'].includes(id) ? 'test' : 'live',
   })));
 });
 
@@ -119,7 +145,7 @@ describe('order VAT decision repository', () => {
     await repository.decide('workspace', input('manual'), () => ok(decision('manual', { status: 'manual', thresholdNetPlnCents: 7 })));
 
     const live: OssThresholdTotals = await repository.thresholdTotals('workspace', 'live', 2028, null);
-    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1, laterFinalSalesReachPlnCents: null });
+    expect(live).toEqual({ currentYearNetPlnCents: 0, previousYearNetPlnCents: expect.any(Number), currentYearExceeded: false, previousYearExceeded: true, pendingOrders: 0, manualOrders: 1, laterFinalSalesReachPlnCents: null, soldUnderOssRegistration: false, laterPolishVatOrderIds: [] });
     expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ previousYearNetPlnCents: 5, previousYearExceeded: true, manualOrders: 1 });
     expect(await repository.thresholdTotals('workspace', 'test', 2027, null)).toMatchObject({ currentYearNetPlnCents: 9_000_000, manualOrders: 0 });
   });
@@ -148,6 +174,88 @@ describe('order VAT decision repository', () => {
       settings: { ...CROSS_BORDER_VAT_DISABLED, enabled: true, destinationTaxationChosen: true },
     })));
     expect(await repository.firstDestinationChoiceSaleDate('workspace')).toBe('2027-01-01');
+  });
+
+  it.each(coveredSales)('takes the %s sale from 2027 as recorded under the OSS registration in its own mode and workspace only', async (tenantId, overrides) => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const covered = async (mode: 'live' | 'test', taxYear: number) => (await repository.thresholdTotals(tenantId, mode, taxYear, null)).soldUnderOssRegistration;
+    expect(await covered('live', 2027)).toBe(false);
+
+    await repository.decide(tenantId, { ...input(tenantId), taxPointDate: overrides.taxPointDate ?? '2027-01-02' }, () => ok(decision(tenantId, { settings: registered, thresholdNetPlnCents: 500, ...overrides })));
+
+    expect(await covered('live', 2027)).toBe(true);
+    expect(await covered('live', 2040)).toBe(true);
+    expect(await repository.thresholdTotals(tenantId, 'live', 2027, null)).toMatchObject({ currentYearNetPlnCents: overrides.thresholdNetPlnCents === null ? 0 : 500 });
+    expect(await covered('test', 2027)).toBe(false);
+    expect((await repository.thresholdTotals('other', 'live', 2027, null)).soldUnderOssRegistration).toBe(false);
+  });
+
+  it('takes no sale dated 2026, outside the threshold or without the registration as covered by it', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const store = async (orderId: string, overrides: Partial<OrderVatDecision>) => {
+      const stored = decision(orderId, { settings: registered, thresholdNetPlnCents: 500, ...overrides });
+      await repository.decide('workspace', { orderId, mode: stored.mode, taxYear: stored.taxYear, taxPointDate: stored.taxPointDate }, () => ok(stored));
+    };
+    await store('registered-2026', { taxYear: 2026, taxPointDate: '2026-12-31' });
+    await store('registered-business', { thresholdNetPlnCents: 0 });
+    await store('registered-unsupported-currency-outside', { status: 'manual', currency: 'CZK', thresholdNetPlnCents: 0 });
+    await store('registered-pending-business', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: 0 });
+    await store('unregistered', { settings: { ...registered, ossRegistered: false } });
+
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
+  });
+
+  it.each(amountUnknownOutsideScope)('takes the %s sale without a stored PLN amount as outside the registration', async (orderId, overrides) => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const stored = decision(orderId, { settings: registered, ...amountUnknown, ...overrides });
+    await repository.decide('workspace', input(orderId), () => ok(stored));
+
+    expect(await repository.findByOrder('workspace', orderId)).toEqual(stored);
+    expect(await repository.thresholdTotals('workspace', 'live', 2027, null)).toMatchObject({ soldUnderOssRegistration: false });
+  });
+
+  it('lists the sales that kept Polish VAT from the given date on, in order, until a stored decision of the same mode names them', async () => {
+    const repository = createOrderVatDecisionRepository(database.db);
+    const store = async (orderId: string, taxPointDate: string, overrides: Partial<OrderVatDecision>) => {
+      const stored = decision(orderId, { taxPointDate, taxYear: Number(taxPointDate.slice(0, 4)), thresholdNetPlnCents: 500, ...overrides });
+      expect(await repository.decide(polishVatTenant, { orderId, mode: stored.mode, taxYear: stored.taxYear, taxPointDate }, () => ok(stored))).toEqual(ok(stored));
+    };
+    const keptFrom = async (taxPointDate: string, orderId = 'asking', mode: 'live' | 'test' = 'live') =>
+      (await repository.thresholdTotals(polishVatTenant, mode, Number(taxPointDate.slice(0, 4)), { orderId, taxPointDate })).laterPolishVatOrderIds;
+    const domesticLine = (procedure: 'WSTO_EE' | null): OrderVatDecision['lines'][number] => ({
+      index: 0, row: procedure === null ? 'D1' : 'E1', supplyKind: 'electronic_service',
+      treatment: { kind: 'domestic', vat: { kind: 'rate', percent: 23 }, procedure },
+      grossCents: 12_300, netCents: 10_000, vatCents: 2_300, countsTowardThreshold: procedure !== null,
+    });
+
+    await store('other-treatment', '2027-05-01', { lines: [domesticLine(null)] });
+    const naming = (laterOrderIds?: string[]): Partial<OrderVatDecision> => ({
+      status: 'manual', settings: registered,
+      manualReasons: [{ reason: 'currency_unsupported', lineIndex: null, country: null }, { reason: 'later_sale_decided_first', lineIndex: null, country: null, ...(laterOrderIds === undefined ? {} : { laterOrderIds }) }],
+    });
+    expect(await keptFrom('2027-01-01')).toEqual([]);
+    await store('kept-later', '2028-02-01', { lines: [domesticLine('WSTO_EE')] });
+    await store('kept-last', '2029-01-15', { lines: [domesticLine('WSTO_EE')] });
+    await store('kept', '2027-03-10', { lines: [domesticLine(null), { ...domesticLine('WSTO_EE'), index: 1 }] });
+    await store('kept-test', '2027-08-01', { mode: 'test', lines: [domesticLine('WSTO_EE')] });
+
+    expect(await Promise.all(['2027-01-01', '2027-03-10', '2027-03-11', '2028-02-02', '2029-01-16'].map((date) => keptFrom(date))))
+      .toEqual([['kept', 'kept-later', 'kept-last'], ['kept', 'kept-later', 'kept-last'], ['kept-later', 'kept-last'], ['kept-last'], []]);
+    expect(await keptFrom('2027-03-10', 'kept')).toEqual(['kept-later', 'kept-last']);
+    expect(await keptFrom('2027-07-01', 'asking', 'test')).toEqual(['kept-test']);
+    expect((await repository.thresholdTotals(polishVatTenant, 'live', 2027, null)).laterPolishVatOrderIds).toEqual([]);
+    expect((await repository.thresholdTotals('other', 'live', 2027, { orderId: 'asking', taxPointDate: '2027-01-01' })).laterPolishVatOrderIds).toEqual([]);
+
+    await store('resolving', '2027-02-01', { status: 'pending', pendingReason: 'exchange_rate_unavailable', thresholdNetPlnCents: null, settings: registered });
+    await store('outside', '2027-02-01', { thresholdNetPlnCents: 0, settings: registered });
+    await store('unnamed', '2027-02-02', naming());
+    await store('reporting-test', '2027-02-03', { mode: 'test', ...naming(['kept', 'kept-later']) });
+    expect(await repository.findByOrder(polishVatTenant, 'unnamed')).toMatchObject({ manualReasons: naming().manualReasons });
+    expect(await keptFrom('2027-01-01')).toEqual(['kept', 'kept-later', 'kept-last']);
+
+    await store('reporting', '2027-04-01', naming(['kept-later']));
+    expect(await keptFrom('2027-01-01')).toEqual(['kept', 'kept-last']);
+    expect(await keptFrom('2027-07-01', 'asking', 'test')).toEqual(['kept-test']);
   });
 
   it('ties every stored decision to an order of the same workspace', async () => {

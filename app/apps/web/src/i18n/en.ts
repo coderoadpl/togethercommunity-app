@@ -4704,6 +4704,7 @@ export const en: Messages = {
     sellerName: 'Seller legal name',
     sellerAddress: 'Seller address',
     saveSeller: 'Save invoice settings',
+    settingsReadWaitsForConnection: 'There is no connection, so the saved settings cannot be read yet. They stay locked until they have been read.',
   },
   publicAccess: {
     heading: 'Public access',

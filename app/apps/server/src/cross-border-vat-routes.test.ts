@@ -70,7 +70,7 @@ describe('cross-border VAT HTTP contracts', () => {
     expect(z.object({ data: crossBorderVatContracts.ossThresholdCounter.output }).parse(await response.json()).data).toEqual({
       enabled: true, destinationTaxationChosen: true, ossRegistered: true, taxYear: 2027,
       currentYearNetPlnCents: 4_135_720, previousYearNetPlnCents: 1_000_000, thresholdPlnCents: 4_200_000, exceeded: true,
-      pendingOrders: 1, manualOrders: 2, destinationChoiceBindingEnds: '2028-03-02',
+      pendingOrders: 1, manualOrders: 2, destinationChoiceBindingEnds: '2028-03-02', soldUnderOssRegistration: true,
     });
   });
 

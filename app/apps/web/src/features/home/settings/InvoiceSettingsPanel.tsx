@@ -1,5 +1,6 @@
 import { lazy, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Checkbox,
@@ -13,16 +14,17 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type {
   ExemptionBasisKind,
 } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
-import { SectionCard } from '../../../components/layout/index.js';
+import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { LazySection } from '../../../components/ui/LazySection.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { useInvoiceSettingsSave } from './use-invoice-settings-save.js';
 
 const CrossBorderVatSettingsSection = lazy(() => import('./CrossBorderVatSettings.js').then((module) => ({ default: module.CrossBorderVatSettingsSection })));
 
@@ -57,12 +59,10 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const updateSettings = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
-  });
+  const { save: updateSettings, saving } = useInvoiceSettingsSave();
+  const rereading = settings.fetchStatus !== 'idle' && queryClient.getQueryState(actions.tenantSettings.queryKey)?.isInvalidated === true;
+  const settingsAreCurrent = settings.isSuccess && !rereading;
+  const disabled = !canEdit || !settingsAreCurrent || saving;
   const enabled = settings.data?.settings.autoIssueInvoices ?? false;
   const scope = settings.data?.settings.autoIssueInvoiceScope ?? 'b2b_only';
   const storedMode = settings.data?.settings.invoiceVatMode ??
@@ -95,7 +95,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       actions={(
         <Button
           variant="contained"
-          disabled={!canEdit || settings.isPending || updateSettings.isPending || basisInvalid}
+          disabled={disabled || basisInvalid}
           onClick={() => updateSettings.mutate({
             invoiceVatMode: treatment === 'exempt' ? 'exempt' : 'rate',
             invoiceVatRatePercent:
@@ -113,12 +113,14 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       )}
     >
       <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityInvoice}</Typography>
+      {settings.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(settings.error, t), retry: { label: t.common.retry, onRetry: () => void settings.refetch() } }} /> : null}
+      {settings.isPaused && !settingsAreCurrent ? <Alert severity="info">{t.billing.settingsReadWaitsForConnection}</Alert> : null}
       {updateSettings.isSuccess ? <Typography role="status" variant="body2" color="success.main">{t.common.saved}</Typography> : null}
       <FormControlLabel
         control={(
           <Checkbox
             checked={enabled}
-            disabled={!canEdit || settings.isPending || updateSettings.isPending}
+            disabled={disabled}
             onChange={(event) => updateSettings.mutate({ autoIssueInvoices: event.target.checked })}
           />
         )}
@@ -130,7 +132,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           labelId="invoice-provider-label"
           displayEmpty
           value={provider}
-          disabled={!canEdit || settings.isPending || updateSettings.isPending}
+          disabled={disabled}
           onChange={(event) =>
             updateSettings.mutate({
               invoicingProvider: event.target.value === 'ksef' ? 'ksef' : 'ifirma',
@@ -147,7 +149,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           <Select
             labelId="ksef-submission-mode-label"
             value={settings.data?.settings.ksefSubmissionMode ?? 'automatic'}
-            disabled={!canEdit || settings.isPending || updateSettings.isPending}
+            disabled={disabled}
             onChange={(event) => updateSettings.mutate({
               ksefSubmissionMode: event.target.value === 'manual' ? 'manual' : 'automatic',
             })}
@@ -162,7 +164,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <Select
           labelId="invoice-auto-scope-label"
           value={scope}
-          disabled={!canEdit || settings.isPending || updateSettings.isPending}
+          disabled={disabled}
           onChange={(event) =>
             updateSettings.mutate({
               autoIssueInvoiceScope: event.target.value === 'all' ? 'all' : 'b2b_only',
@@ -178,7 +180,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           data-testid="invoice-vat-treatment"
           labelId="invoice-vat-rate-label"
           value={treatment}
-          disabled={!canEdit || settings.isPending || updateSettings.isPending}
+          disabled={disabled}
           onChange={(event) => {
             const raw = event.target.value;
             setVatChoice(raw === 'exempt' ? 'exempt' : Number(raw) || '');
@@ -252,7 +254,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <OutlinedInput
           id="invoice-seller-name"
           value={sellerName ?? settings.data?.settings.invoiceSellerName ?? ''}
-          disabled={!canEdit || settings.isPending || updateSettings.isPending}
+          disabled={disabled}
           onChange={(event) => setSellerName(event.target.value)}
         />
       </FormControl>
@@ -261,12 +263,12 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         <OutlinedInput
           id="invoice-seller-address"
           value={sellerAddress ?? settings.data?.settings.invoiceSellerAddress ?? ''}
-          disabled={!canEdit || settings.isPending || updateSettings.isPending}
+          disabled={disabled}
           onChange={(event) => setSellerAddress(event.target.value)}
         />
       </FormControl>
       {provider === 'ksef' ? <KsefCredentialsPointer /> : null}
-      {provider === 'ksef' && settings.data !== undefined ? <LazySection><CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} /></LazySection> : null}
+      {provider === 'ksef' && settings.data !== undefined ? <LazySection><CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} outdated={!settingsAreCurrent} /></LazySection> : null}
     </SectionCard>
   );
 };

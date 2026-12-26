@@ -289,11 +289,95 @@ describe('several runs on one head', () => {
     expect(decide([run(), run({ run_number: 11, conclusion: 'cancelled', run_started_at: day(5) })])).toBe(RUN_CREATED);
   });
 
+  it('rejects a failed run tied for the latest start time in either response order', () => {
+    const green = run({ run_number: 11 });
+    const red = run({ conclusion: 'failure' });
+    expect([[green, red], [red, green]].map((runs) => decide(runs))).toEqual([undefined, undefined]);
+  });
+
+  it('rejects a failed run tied for the highest run number in either response order', () => {
+    const green = run();
+    const red = run({ conclusion: 'failure', run_started_at: day(2) });
+    expect([[green, red], [red, green]].map((runs) => decide(runs))).toEqual([undefined, undefined]);
+  });
+
+  it('uses the earliest creation time of all green runs tied for the highest run number', () => {
+    const earlier = run({ run_started_at: day(5) });
+    const later = run({ created_at: day(4), run_started_at: day(4) });
+    expect([[later, earlier], [earlier, later]].map((runs) => decide(runs))).toEqual([RUN_CREATED, RUN_CREATED]);
+  });
+
+  it('accepts all green runs tied only for the latest start time', () => {
+    const newer = run({ run_number: 11, created_at: day(4), run_started_at: day(5) });
+    const older = run({ run_started_at: day(5) });
+    expect([[newer, older], [older, newer]].map((runs) => decide(runs))).toEqual([day(4), day(4)]);
+  });
+
+  it.each(['queued', 'in_progress'])('rejects an unfinished tied run with status %s in either response order', (status) => {
+    const green = run();
+    const unfinished = run({ status, conclusion: null });
+    expect([[green, unfinished], [unfinished, green]].map((runs) => decide(runs))).toEqual([undefined, undefined]);
+  });
+
   it.each<[string, unknown]>([
     ['no runs', { total_count: 0, workflow_runs: [] }], ['an incomplete listing', { total_count: 2, workflow_runs: [run()] }],
     ['no total', { workflow_runs: [run()] }], ['no listing', {}], ['no object', null],
   ])('finds no evidence in %s', (_name, payload) => {
     expect(decidingRunTime(payload, repository, 'feature/one', head)).toBeUndefined();
+  });
+});
+
+describe('run ordering metadata', () => {
+  it.each<[string, Fixture]>([
+    ['a missing run number', { run_number: undefined }],
+    ['a zero run number', { run_number: 0 }],
+    ['a negative run number', { run_number: -1 }],
+    ['a fractional run number', { run_number: 1.5 }],
+    ['an unsafe run number', { run_number: Number.MAX_SAFE_INTEGER + 1 }],
+    ['an infinite run number', { run_number: Number.POSITIVE_INFINITY }],
+    ['a string run number', { run_number: '10' }],
+    ['a missing start time', { run_started_at: undefined }],
+    ['a null start time', { run_started_at: null }],
+    ['a numeric start time', { run_started_at: 123 }],
+    ['an unparsable start time', { run_started_at: 'not-a-time' }],
+    ['a non-finite start time', { run_started_at: '2026-99-99T00:00:00Z' }],
+  ])('counts %s as a failed lookup and gives no evidence', async (_name, run) => {
+    expect(await projectWith({ run }).project.lookup()).toEqual({ ranges: [], failedLookups: 1 });
+  });
+
+  it('validates older candidates even when they cannot decide either ordering', async () => {
+    const { project, head } = projectWith();
+    project.runs.set(head, [project.run('feature/one', head), project.run('feature/one', head, { run_number: 9, run_started_at: 'not-a-time' })]);
+    expect(await project.lookup()).toEqual({ ranges: [], failedLookups: 1 });
+  });
+
+  it('ignores malformed ordering fields on cancelled or unrelated runs', async () => {
+    const { project, head } = projectWith();
+    const malformed = { run_number: undefined, run_started_at: undefined };
+    project.runs.set(head, [project.run('feature/one', head), project.run('feature/one', head, { ...malformed, conclusion: 'cancelled' }),
+      project.run('feature/one', head, { ...malformed, event: 'push' })]);
+    expect(await project.lookup()).toEqual({ ranges: [{ base: project.base, head }], failedLookups: 0 });
+  });
+
+  it('accepts a positive safe run number and any string with a finite parsed start time', async () => {
+    const { project, head } = projectWith({ run: { run_number: Number.MAX_SAFE_INTEGER, run_started_at: '2026-01-03T02:00:00.000+01:00' } });
+    expect(await project.lookup()).toEqual({ ranges: [{ base: project.base, head }], failedLookups: 0 });
+  });
+
+  it('keeps all-green ties as evidence and rejects base changes after their earliest deciding time', async () => {
+    const { project, head } = projectWith();
+    const earlier = project.run('feature/one', head, { run_started_at: day(5) });
+    const later = project.run('feature/one', head, { created_at: day(4), run_started_at: day(4) });
+    const evidence = { ranges: [{ base: project.base, head }], failedLookups: 0 };
+    const results = [];
+    for (const runs of [[later, earlier], [earlier, later]]) {
+      project.runs.set(head, runs);
+      project.events.set(1, []);
+      results.push(await project.lookup());
+      project.events.set(1, [{ event: 'base_ref_changed', created_at: day(3, '02:00:00') }]);
+      results.push(await project.lookup());
+    }
+    expect(results).toEqual([evidence, { ranges: [], failedLookups: 0 }, evidence, { ranges: [], failedLookups: 0 }]);
   });
 });
 

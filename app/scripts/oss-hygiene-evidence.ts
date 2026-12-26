@@ -73,8 +73,10 @@ function mergedCandidates(pulls: readonly unknown[], repository: string, inRange
   });
 }
 
-const latestBy = (runs: readonly unknown[], order: (run: unknown) => number): unknown =>
-  [...runs].sort((left, right) => Number(order(right) > order(left)) - Number(order(right) < order(left)))[0];
+const latestBy = <T>(runs: readonly T[], order: (run: T) => number): T[] => {
+  const latest = Math.max(...runs.map(order));
+  return runs.filter((run) => order(run) === latest);
+};
 
 export function decidingRunTime(payload: unknown, repository: string, branch: string, head: string): string | undefined {
   const runs = field(payload, 'workflow_runs');
@@ -82,18 +84,19 @@ export function decidingRunTime(payload: unknown, repository: string, branch: st
   const trusted = runs.filter((run: unknown) => field(run, 'path') === `.github/workflows/${HYGIENE_WORKFLOW}`
     && field(run, 'event') === 'pull_request_target' && field(run, 'head_sha') === head && field(run, 'head_branch') === branch
     && field(run, 'repository', 'full_name') === repository && field(run, 'head_repository', 'full_name') === repository);
-  if (trusted.some((run) => field(run, 'status') !== 'completed')) return undefined;
-  const finished = trusted.filter((run) => field(run, 'conclusion') !== 'cancelled');
-  const newest = latestBy(finished, (run) => {
+  const candidates = trusted.filter((run) => field(run, 'conclusion') !== 'cancelled').map((run) => {
     const number = field(run, 'run_number');
-    return typeof number === 'number' ? number : Number.POSITIVE_INFINITY;
-  });
-  const lastStarted = latestBy(finished, (run) => {
     const startedAt = field(run, 'run_started_at');
-    return timestamp(startedAt) ? Date.parse(startedAt) : Number.POSITIVE_INFINITY;
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1
+      || typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt))) throw new Error('Invalid workflow run ordering');
+    return { run, number, startedAt: Date.parse(startedAt) };
   });
-  const createdAt = field(newest, 'created_at');
-  return [newest, lastStarted].every((run) => field(run, 'conclusion') === 'success') && timestamp(createdAt) ? createdAt : undefined;
+  if (candidates.some(({ run }) => field(run, 'status') !== 'completed')) return undefined;
+  const newest = latestBy(candidates, ({ number }) => number);
+  const lastStarted = latestBy(candidates, ({ startedAt }) => startedAt);
+  const creationTimes = newest.map(({ run }) => field(run, 'created_at'));
+  if (!creationTimes.every(timestamp) || creationTimes.some((time) => !Number.isFinite(Date.parse(time)))) return undefined;
+  return [...newest, ...lastStarted].every(({ run }) => field(run, 'conclusion') === 'success') ? creationTimes.sort()[0] : undefined;
 }
 
 function lastBaseChange(events: readonly unknown[]): number {

@@ -721,7 +721,15 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     const parsed = publicCheckoutSessionStatusInputSchema.safeParse(c.req.query());
     if (!parsed.success) return respondPublic(err(validation('Invalid checkout session id')));
     const status = await getCheckoutSessionStatus(tenant.value.tenant.id, parsed.data.session_id, deps, parsed.data.locale);
-    c.res = respondPublic(status);
+    if (status.ok && parsed.data.statusVersion === undefined) {
+      const legacyStatus = { ...status.value };
+      delete legacyStatus.mode;
+      delete legacyStatus.purchaseKind;
+      c.res = respondPublic({ ok: true, value: legacyStatus });
+    } else {
+      c.res = respondPublic(status);
+    }
+    c.header('cache-control', 'no-store');
     if (status.ok && status.value.status === 'paid' && status.value.mode === 'test' && getCookie(c, 'together_stripe_test') !== undefined) {
       deleteCookie(c, 'together_stripe_test', { path: '/' });
     }

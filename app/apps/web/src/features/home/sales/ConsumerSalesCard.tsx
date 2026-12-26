@@ -7,7 +7,7 @@ import type { ConsumerSalesQuery, ConsumerSalesSummary } from '#core/domain/inde
 
 import { actions } from '../../../api.js';
 import { ResponsiveTable, SectionCard, StatusView } from '../../../components/layout/index.js';
-import { errorDetailsOf, localizePanelError, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
+import { errorDetailsOf, localizePanelError, reasonOf, useLanguage, useTranslations, type Messages } from '../../../i18n/index.js';
 import { formatDateTime, formatPrice } from '../../../lib/format.js';
 
 type PeriodPreset = 'previous' | 'current' | 'custom';
@@ -61,6 +61,7 @@ const emptySummary = (summary: ConsumerSalesSummary): boolean => summary.totals.
   && summary.ordersNeedingManualHandling.length === 0;
 
 const localizeConsumerSalesError = (error: unknown, t: Messages): string => {
+  if (reasonOf(error) === 'report_version_unavailable') return t.sales.consumerSalesUpdating;
   const refusal = consumerSalesRefusalSchema.safeParse(errorDetailsOf(error));
   if (!refusal.success) return localizePanelError(error, t);
   return `${t.sales.consumerSalesRefusals[refusal.data.reason]} ${t.sales.consumerSalesRefusalOrders({ orderIds: refusal.data.orderIds.join(', ') })}`;

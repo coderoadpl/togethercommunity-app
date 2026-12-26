@@ -21,7 +21,7 @@ import { metaCapiStateSchema, metaCapiEventsOutputSchema, metaCapiConsentsOutput
 import { tenantTeamOutputSchema, tenantTeamMutationOutputSchema, tenantTeamInvitationOutputSchema } from '#core/contract/index.js';
 import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAdminInput } from '#core/domain/index.js';
 import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
-import { consumerSalesSummarySchema } from '#core/contract/index.js';
+import { CONSUMER_SALES_REPORT_VERSION, CONSUMER_SALES_VERSION_HEADER, consumerSalesSummarySchema, consumerSalesUpdateError } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
 import type { SurfaceAssignmentClearInput, SurfaceAssignmentSetInput } from '#core/domain/surface-domain.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
@@ -668,7 +668,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseHeader?: { name: string; value: string; error: AppError }; invalidResponseError?: AppError; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -710,6 +710,10 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     if (response.status === 404) return err(failedAt('server', notFound()));
   }
 
+  if (response.ok && raw?.responseHeader !== undefined && response.headers.get(raw.responseHeader.name) !== raw.responseHeader.value) {
+    return err(raw.responseHeader.error);
+  }
+
   if (response.ok && raw?.responseFilename !== undefined) {
     if (!response.headers.get('content-type')?.startsWith('text/csv')) return err(internal('Invalid CSV response content type'));
     const parsed = outputSchema.safeParse({ filename: raw.responseFilename, mimeType: response.headers.get('content-type') ?? 'text/csv', content: await response.text() });
@@ -749,7 +753,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
-    return err(internal(`Response data from ${diagnosticPath} does not match the contract`));
+    return err(raw?.invalidResponseError ?? internal(`Response data from ${diagnosticPath} does not match the contract`));
   }
   return ok(data.data);
 };
@@ -1592,7 +1596,7 @@ export const createApiClient = (options: ApiClientOptions) => ({
     request(
       options,
       API_ROUTES.publicCheckoutSessionStatus.method,
-      `${API_ROUTES.publicCheckoutSessionStatus.path}?session_id=${encodeURIComponent(sessionId)}${locale === undefined ? '' : `&locale=${locale}`}`,
+      `${API_ROUTES.publicCheckoutSessionStatus.path}?session_id=${encodeURIComponent(sessionId)}${locale === undefined ? '' : `&locale=${locale}`}&statusVersion=2`,
       publicCheckoutSessionStatusOutputSchema,
       undefined,
       signal,
@@ -1971,14 +1975,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
     ),
   consumerSalesSummary: (input: ConsumerSalesQuery, signal?: AbortSignal) => request(
     options, API_ROUTES.consumerSalesSummary.method,
-    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams(input).toString()}`,
+    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, reportVersion: CONSUMER_SALES_REPORT_VERSION }).toString()}`,
     consumerSalesSummarySchema, undefined, signal,
+    { headers: {}, invalidResponseError: consumerSalesUpdateError() },
   ),
   exportConsumerSales: (input: ConsumerSalesQuery, signal?: AbortSignal) => request(
     options, API_ROUTES.consumerSalesSummary.method,
-    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, format: 'csv' }).toString()}`,
+    `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, format: 'csv', reportVersion: CONSUMER_SALES_REPORT_VERSION }).toString()}`,
     ordersExportOutputSchema, undefined, signal,
-    { headers: {}, responseFilename: `consumer-sales-${input.from}-${input.to}.csv` },
+    { headers: {}, responseFilename: `consumer-sales-${input.from}-${input.to}.csv`, responseHeader: { name: CONSUMER_SALES_VERSION_HEADER, value: CONSUMER_SALES_REPORT_VERSION, error: consumerSalesUpdateError() } },
   ),
   exportOrders: (input: OrdersExportQueryInput, signal?: AbortSignal) => {
     const params = new URLSearchParams({ format: input.format });

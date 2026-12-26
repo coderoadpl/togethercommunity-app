@@ -84,7 +84,7 @@ describe('ConsumerSalesCard', () => {
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       const params = new URL(request.url).searchParams;
       queries.push(params.toString());
-      if (params.get('format') === 'csv') return new HttpResponse('summary,rate\nsummary,5', { headers: { 'content-type': 'text/csv' } });
+      if (params.get('format') === 'csv') return new HttpResponse('summary,rate\nsummary,5', { headers: { 'content-type': 'text/csv', 'x-consumer-sales-version': '2' } });
       return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') });
     }));
     renderWithProviders(<ConsumerSalesCard />);
@@ -96,7 +96,7 @@ describe('ConsumerSalesCard', () => {
     await waitFor(() => expect(screen.getByTestId('consumer-sales-range')).toHaveTextContent('2026-08-10 – 2026-08-12'));
     await user.click(screen.getByRole('button', { name: en.sales.consumerSalesDownload }));
     await waitFor(() => expect(clicked).toHaveBeenCalledOnce());
-    expect(queries).toContain('from=2026-08-10&to=2026-08-12&format=csv');
+    expect(queries).toContain('from=2026-08-10&to=2026-08-12&format=csv&reportVersion=2');
     expect(createUrl).toHaveBeenCalledWith(expect.any(Blob));
     expect(revokeUrl).toHaveBeenCalledWith('blob:consumer-sales');
   });
@@ -114,12 +114,12 @@ describe('ConsumerSalesCard', () => {
     renderWithProviders(<ConsumerSalesCard />);
     await loadPreset(user, en.sales.consumerSalesPreviousMonth);
     await screen.findByRole('table', { name: en.sales.consumerSalesTotal });
-    expect(queries).toEqual(['from=2025-12-01&to=2025-12-31']);
+    expect(queries).toEqual(['from=2025-12-01&to=2025-12-31&reportVersion=2']);
     await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
     await user.click(screen.getByRole('option', { name: en.sales.consumerSalesCurrentMonth }));
     expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: en.sales.consumerSalesLoad }));
-    await waitFor(() => expect(queries).toContain('from=2026-01-01&to=2026-01-31'));
+    await waitFor(() => expect(queries).toContain('from=2026-01-01&to=2026-01-31&reportVersion=2'));
     await waitFor(() => expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeEnabled());
     await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
     await user.click(screen.getByRole('option', { name: en.sales.consumerSalesCustomRange }));
@@ -143,11 +143,11 @@ describe('ConsumerSalesCard', () => {
     await loadPreset(user, en.sales.consumerSalesPreviousMonth);
     await waitFor(() => expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled());
     const retry = await screen.findByRole('button', { name: en.common.retry });
-    expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30']);
+    expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30&reportVersion=2']);
     fail = false;
     await user.click(retry);
     await waitFor(() => expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeEnabled());
-    expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30', '?from=2026-11-01&to=2026-11-30']);
+    expect(queries).toEqual(['?from=2026-11-01&to=2026-11-30&reportVersion=2', '?from=2026-11-01&to=2026-11-30&reportVersion=2']);
   });
 
   it.each([
@@ -166,6 +166,22 @@ describe('ConsumerSalesCard', () => {
     await user.click(screen.getByRole('button', { name: messages.sales.consumerSalesLoad }));
     expect(await screen.findByText(`${messages.sales.consumerSalesRefusals.missing_lines_or_rates} ${messages.sales.consumerSalesRefusalOrders({ orderIds: 'order-7, order-9' })}`)).toBeInTheDocument();
     expect(screen.queryByText(/missing stored VAT rates/)).not.toBeInTheDocument();
+  });
+
+  it.each([['en', en], ['pl', pl]] as const)('explains an old report response in %s without displaying totals', async (language, messages) => {
+    languagePreference.save(language);
+    server.use(http.get('/api/orders/consumer-sales-summary', () => HttpResponse.json({
+      ok: true,
+      data: { from: '2026-09-01', to: '2026-09-30', timezone: 'Europe/Warsaw', currency: 'PLN', rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], orders: [] },
+    })));
+    const user = userEvent.setup();
+    renderWithProviders(<LanguageProvider><ConsumerSalesCard /></LanguageProvider>);
+    await user.click(screen.getByRole('combobox', { name: messages.sales.consumerSalesPreset }));
+    await user.click(screen.getByRole('option', { name: messages.sales.consumerSalesPreviousMonth }));
+    await user.click(screen.getByRole('button', { name: messages.sales.consumerSalesLoad }));
+    expect(await screen.findByText(messages.sales.consumerSalesUpdating)).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: messages.sales.consumerSalesDownload })).toBeDisabled();
   });
 
   it('shows an empty state for a period without sales, refunds or listed orders', async () => {

@@ -1,22 +1,52 @@
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Identity } from '#core/domain/index.js';
+import { orderLineSchema, orderSchema, type Identity } from '#core/domain/index.js';
+import type { ConsumerSalesOrder } from '#core/server/index.js';
 
 import type { AppVars } from './app-vars.js';
 import { registerConsumerSalesRoutes } from './consumer-sales-routes.js';
 
 const identity: Identity = { userId: 'staff', email: 'staff@example.org', name: 'Staff', emailVerified: true, image: null, tenantAccess: 'staff', tenantId: 'workspace', tenantSlug: 'workspace', tenantName: 'Workspace', staffRole: 'owner', memberId: null, memberDisplayName: null, memberBannedAt: null, memberDmOptOutAt: null, memberLanguage: null, memberVideoAutoplay: false };
 const query = { from: '2026-09-01', to: '2026-09-30' };
-const harness = (actor = identity) => {
+const paidLine = orderLineSchema.parse({ productId: 'product', name: 'Material', productType: 'digital_download', grossCents: 123, netCents: 100, vatRate: 23, vatCents: 23, vatExemptionBasis: null, issuedCount: null });
+const paidOrder = orderSchema.parse({ id: 'order-1', tenantId: 'workspace', memberId: 'member', productId: 'product', priceId: null, kind: 'one_time', status: 'paid', amountCents: 123, currency: 'PLN', provider: 'simulated', providerObjectIds: {}, couponId: null, discountCents: 0, lines: [paidLine], createdAt: '2026-09-01T22:00:00.000Z' });
+const harness = (actor = identity, rows: ConsumerSalesOrder[] = []) => {
   const app = new Hono<AppVars>();
-  const listUninvoicedConsumers = vi.fn(async () => []);
+  const listUninvoicedConsumers = vi.fn(async () => rows);
   app.use('*', async (c, next) => { c.set('identity', actor); await next(); });
   registerConsumerSalesRoutes(app, { consumerSales: { listUninvoicedConsumers } });
   return { app, listUninvoicedConsumers };
 };
 
 describe('consumer sales HTTP contracts', () => {
+  it.each(['json', 'csv'])('refuses unmarked %s reports that hide exclusions, refunds or manual work', async (format) => {
+    const cases: ConsumerSalesOrder[][] = [
+      [{ ...paidOrder, currency: 'EUR' }],
+      [{ ...paidOrder, status: 'refunded' }],
+      [{ ...paidOrder, status: 'partially_refunded', lines: [paidLine, orderLineSchema.parse({ productId: 'second', name: 'Second material', productType: 'digital_download', grossCents: 123, netCents: 117, vatRate: 5, vatCents: 6, vatExemptionBasis: null, issuedCount: null })], refunds: [{ id: 'refund-mixed', amountCents: 23, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] }],
+      [{ ...paidOrder, createdAt: '2026-08-01T12:00:00.000Z', status: 'refunded', refunds: [{ id: 'refund-1', amountCents: 123, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] }],
+      [{ ...paidOrder, status: 'partially_refunded', refunds: [{ id: 'refund-1', amountCents: 23, currency: 'PLN', recordedAt: '2026-09-10T12:00:00.000Z' }] }],
+    ];
+    for (const rows of cases) {
+      const h = harness(identity, rows);
+      const path = `/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&format=${format}`;
+      const legacy = await h.app.request(path);
+      expect(legacy.status, JSON.stringify(rows)).toBe(503);
+      expect(await legacy.json()).toMatchObject({ ok: false, error: { code: 'unavailable', message: expect.stringContaining('Reload'), details: { reason: 'report_version_unavailable' } } });
+      const current = await h.app.request(`${path}&reportVersion=2`);
+      expect(current.status).toBe(200);
+      expect(current.headers.get('x-consumer-sales-version')).toBe('2');
+      expect(current.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
+  it('still serves an unmarked plain-sale report with complete totals', async () => {
+    const h = harness(identity, [paidOrder]);
+    const response = await h.app.request('/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, data: { totals: { grossCents: 123 }, orderIds: ['order-1'] } });
+  });
   it('returns JSON and a raw downloadable CSV through the registered route', async () => {
     const h = harness();
     const json = await h.app.request('/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30');

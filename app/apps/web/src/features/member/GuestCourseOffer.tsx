@@ -134,15 +134,18 @@ const useReservedScrollPadding = (node: HTMLElement | null, active: boolean) => 
 const CourseFacts = ({ course }: { course: CourseStructureWithAccess }) => {
   const t = useTranslations();
   const totals = courseTotals(course);
+  const total = course.modules.every((module) => module.lessonCount !== undefined)
+    ? course.modules.reduce((sum, module) => sum + (module.lessonCount ?? 0), 0)
+    : undefined;
   return (
     <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap', columnGap: '1.25rem', rowGap: '0.5rem' }} data-testid="guest-course-facts">
-      <Stack direction="row" useFlexGap sx={{ alignItems: 'center', gap: '0.5rem' }} data-testid="guest-course-lessons">
+      {total === undefined ? null : <Stack direction="row" useFlexGap sx={{ alignItems: 'center', gap: '0.5rem' }} data-testid="guest-course-lessons">
         <StatLessonsIcon />
         <Typography variant="body2" component="span">
-          {t.courseOverview.lessonCount({ count: totals.total })}
+          {t.courseOverview.lessonCount({ count: total })}
         </Typography>
-      </Stack>
-      {totals.totalMinutes > 0 ? (
+      </Stack>}
+      {total === totals.total && totals.totalMinutes > 0 ? (
         <Stack direction="row" useFlexGap sx={{ alignItems: 'center', gap: '0.5rem' }} data-testid="guest-course-duration">
           <StatClockIcon />
           <Typography variant="body2" component="span">

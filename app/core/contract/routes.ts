@@ -514,7 +514,9 @@ export const stripeTestRemoveOutputSchema = z.object({ removed: z.literal(true) 
 export const stripeTestSessionInputSchema = z.object({ enabled: z.boolean() });
 export const stripeTestSessionOutputSchema = z.object({ enabled: z.boolean() });
 
-export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInputSchema;
+export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInputSchema.extend({
+  statusVersion: z.literal('2').optional(),
+});
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
   status: z.enum(['pending', 'paid', 'cancelled']),

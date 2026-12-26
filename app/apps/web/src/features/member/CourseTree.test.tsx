@@ -22,6 +22,7 @@ import { renderWithProviders } from '../../test/render.js';
 import { server } from '../../test/server.js';
 import { createThemeForMode } from '../../theme.js';
 import { CourseTree } from './CourseTree.js';
+import { GuestCourseOffer } from './GuestCourseOffer.js';
 
 const structure: CourseStructureWithAccess = {
   courseId: 'course-1',
@@ -291,6 +292,19 @@ describe('CourseTree', () => {
     expect(screen.getByTestId('chapter-preview-c2')).toHaveTextContent(en.anon.previewLessonsOf({ preview: 1, total: 1 }));
     expect(treeItem('module-toggle-m1')).toHaveAccessibleName(expect.stringContaining(free));
     expect(within(screen.getByTestId('module-toggle-m1')).getByTestId('module-preview-m1')).toBeInTheDocument();
+  });
+
+  it('hides unknown guest counts instead of counting the visible subset', async () => {
+    const body = { ...withPreviews('l1'), offer: { description: '', imageUrl: null, product: null, salesUrl: null, supportUrl: null }, modules: withPreviews('l1').modules.map((module) => ({
+      ...module, lessonCount: undefined, previewLessonCount: undefined,
+      chapters: module.chapters.map((chapter) => ({ ...chapter, lessonCount: undefined, previewLessonCount: undefined, lessons: chapter.lessons.slice(0, 1) })),
+    })) };
+    await renderNode(<><CourseTree courseId="course-1" structure={body} expandAll guest /><GuestCourseOffer course={body} /></>);
+    expect(screen.getByText('Intro to Variables')).toBeInTheDocument();
+    expect(screen.queryByTestId('module-preview-m1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('chapter-preview-c1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('guest-course-lessons')).not.toBeInTheDocument();
+    expect(screen.queryByText(en.courseOverview.lessonCount({ count: 1 }))).not.toBeInTheDocument();
   });
 
   it('counts every chapter of a guest module and stays off rows without a preview', async () => {

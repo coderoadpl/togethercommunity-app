@@ -138,7 +138,7 @@ describe('checkout return origins over HTTP', () => {
     expect(updated).not.toHaveProperty('body.data.settings.startedFrom');
 
     expect(await save({ checkoutReturnOrigins: [...read, 'https://extra.example.test'], startedFrom: { checkoutReturnOrigins: read } }))
-      .toMatchObject({ status: 409, body: { ok: false, error: { code: 'conflict' } } });
+      .toMatchObject({ status: 409, body: { ok: false, error: { code: 'conflict', details: { reason: 'outdated_copy' } } } });
     expect((await deps.tenants.findSettings('acme'))?.checkoutReturnOrigins).toEqual(['https://shop.example.test']);
 
     expect(await save({ checkoutReturnOrigins: read })).toMatchObject({ status: 200, body: { data: { settings: { checkoutReturnOrigins: read } } } });

@@ -12,6 +12,8 @@ const comparableSettingsSchema = z.object({
 
 export const settingsStartedFromSchema = comparableSettingsSchema.strict();
 
+export const OUTDATED_COPY_REASON = 'outdated_copy';
+
 type ComparableSettings = z.output<typeof comparableSettingsSchema>;
 
 type Stored<Value> = Value | null | undefined;

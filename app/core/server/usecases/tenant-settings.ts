@@ -7,6 +7,7 @@ import {
   mergeCrossBorderVatSettings,
   mergeSignInNotice,
   ok,
+  OUTDATED_COPY_REASON,
   resolveInvoiceVat,
   settingsChangedSince,
   tenantNotFound,
@@ -170,7 +171,7 @@ export const checkSettingsCouponRead = async (
 
 const outdatedCopyRefusal = (startedFrom: Parameters<typeof settingsChangedSince>[0], current: TenantSettings): AppError | null => {
   const changed = settingsChangedSince(startedFrom, current);
-  return changed.length === 0 ? null : appError('conflict', `Settings changed since they were read: ${changed.join(', ')}`);
+  return changed.length === 0 ? null : appError('conflict', `Settings changed since they were read: ${changed.join(', ')}`, { reason: OUTDATED_COPY_REASON });
 };
 
 export const updateTenantSettings = async (

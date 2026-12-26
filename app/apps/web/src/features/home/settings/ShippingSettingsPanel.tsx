@@ -190,10 +190,12 @@ export const ShippingSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   });
   const coupons = useQuery({ ...actions.couponOptions, enabled: rates.shown.length > 0 });
   const save = useWholeValueSave({
-    editOpen: rates.edit !== null || token.edit !== null,
-    clearSubmitted: () => {
-      rates.clearSubmitted();
-      token.clearSubmitted();
+    submission: {
+      ...rates.submission,
+      stored: () => {
+        rates.submission.stored();
+        token.submission.stored();
+      },
     },
     onStored: () => queryClient.invalidateQueries(actions.publicPaymentConfig),
   });

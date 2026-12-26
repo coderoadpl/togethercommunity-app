@@ -375,6 +375,8 @@ export const pl: Messages = {
       backToEdit: 'Wróć do mojej zmiany',
       useStored: 'Odrzuć moją zmianę',
       keepEdit: 'Zachowaj moją zmianę',
+      savedUnread: 'Twoja zmiana została zapisana, ale potem nie udało się odczytać aktualnych ustawień. Pokazane tu wartości mogą być nieaktualne.',
+      readAgain: 'Odczytaj ustawienia ponownie',
     },
     unsavedChangesConfirm: 'Masz niezapisane zmiany. Opuścić stronę i je odrzucić?',
     saving: 'Zapisywanie…',

@@ -4,8 +4,8 @@ import { useTranslations } from '../../../i18n/index.js';
 import type { useWholeValueDraft } from './use-whole-value-draft.js';
 import type { useWholeValueSave } from './use-whole-value-save.js';
 
-type DraftControls = Pick<ReturnType<typeof useWholeValueDraft>, 'changedElsewhere' | 'showingStored' | 'showStored' | 'useStored' | 'keepEdit'>;
-type SaveControls = Pick<ReturnType<typeof useWholeValueSave>, 'saving' | 'refused' | 'forgetOutcome'>;
+type DraftControls = Pick<ReturnType<typeof useWholeValueDraft>, 'refused' | 'changedElsewhere' | 'showingStored' | 'showStored' | 'useStored' | 'keepEdit'>;
+type SaveControls = Pick<ReturnType<typeof useWholeValueSave>, 'saving' | 'savedUnread' | 'readAgain' | 'forgetOutcome'>;
 
 export const StoredValueChangedNotice = ({ draft, save }: { draft: DraftControls; save: SaveControls }) => {
   const labels = useTranslations().common.changedElsewhere;
@@ -29,7 +29,15 @@ export const StoredValueChangedNotice = ({ draft, save }: { draft: DraftControls
           </Stack>
         </Alert>
       ) : null}
-      {save.refused ? <Alert severity="error" role="alert">{labels.refused}</Alert> : null}
+      {draft.refused ? <Alert severity="error" role="alert">{labels.refused}</Alert> : null}
+      {save.savedUnread ? (
+        <Alert severity="warning" role="alert" data-testid="stored-value-unread">
+          <Stack useFlexGap spacing="0.75rem" sx={{ alignItems: 'flex-start' }}>
+            {labels.savedUnread}
+            <Button type="button" size="small" variant="outlined" onClick={save.readAgain}>{labels.readAgain}</Button>
+          </Stack>
+        </Alert>
+      ) : null}
     </>
   );
 };

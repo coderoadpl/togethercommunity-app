@@ -369,6 +369,8 @@ export const en: Messages = {
       backToEdit: 'Back to my edit',
       useStored: 'Discard my edit',
       keepEdit: 'Keep my edit',
+      savedUnread: 'Your change was saved, but the current settings could not be read afterwards. The values shown here may be out of date.',
+      readAgain: 'Read the settings again',
     },
     unsavedChangesConfirm: 'You have unsaved changes. Leave this page and discard them?',
     saving: 'Saving…',

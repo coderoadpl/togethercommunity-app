@@ -91,6 +91,7 @@ const heldPromise = () => {
 const openPanel = (panel: ReactElement, initial: StoredSettings) => {
   let stored = initial;
   let readsFail = false;
+  let refusal: object | null = null;
   let responseLost = false;
   let beforeStoring = Promise.resolve(undefined);
   let beforeAnswering = Promise.resolve(undefined);
@@ -105,9 +106,10 @@ const openPanel = (panel: ReactElement, initial: StoredSettings) => {
       const body = await request.json();
       requests.push(body);
       await beforeStoring;
+      if (refusal !== null) return HttpResponse.json({ ok: false, error: refusal }, { status: 409 });
       const { startedFrom, inpostGeowidgetToken, ...changes } = updateTenantSettingsInputSchema.parse(body);
       if (startedFrom !== undefined && settingsChangedSince(startedFrom, stored).length > 0) {
-        return HttpResponse.json({ ok: false, error: { code: 'conflict', message: 'changed' } }, { status: 409 });
+        return HttpResponse.json({ ok: false, error: { code: 'conflict', message: 'changed', details: { reason: 'outdated_copy' } } }, { status: 409 });
       }
       stored = { ...stored, ...settingsStartedFromSchema.parse(changes), ...(inpostGeowidgetToken === undefined ? {} : { inpostGeowidgetToken }) };
       const answer = HttpResponse.json({ ok: true, data: { settings: settingsAnswer(stored) } });
@@ -123,6 +125,8 @@ const openPanel = (panel: ReactElement, initial: StoredSettings) => {
     storedValue: () => stored,
     changeElsewhere: (value: StoredSettings) => { stored = value; },
     failReads: () => { readsFail = true; },
+    restoreReads: () => { readsFail = false; },
+    refuseSaves: (error: object) => { refusal = error; },
     loseResponses: (lost: boolean) => { responseLost = lost; },
     holdStoring: () => {
       const held = heldPromise();
@@ -287,17 +291,105 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
   });
 
   it('keeps a value that was read after the save was stored', async () => {
-    const { changeElsewhere, failReads, holdAnswer, refetch, storedValue } = await openWithEdit();
+    const { changeElsewhere, holdAnswer, refetch, storedValue } = await openWithEdit();
     const release = holdAnswer();
     await userEvent.click(button(saveLabel));
     await waitFor(() => expect(storedValue()).toEqual(edited));
     changeElsewhere(newer);
     await refetch();
     await screen.findByTestId('stored-value-changed');
-    failReads();
     release();
     expect(await screen.findAllByText(en.common.saved)).not.toHaveLength(0);
     expect(control()).toHaveValue(newerText);
+  });
+
+  it('does not bring a refusal back for an edit started after the refused one was taken back', async () => {
+    const { startedSaves } = await refusedSave();
+    fireEvent.change(control(), { target: { value: readText } });
+    fireEvent.change(control(), { target: { value: editedText } });
+    expect(control()).toHaveValue(editedText);
+    expect(screen.queryByText(labels.refused)).not.toBeInTheDocument();
+    expect(startedSaves()).toBe(1);
+  });
+
+  it('does not bring a refusal back for an edit started after a save with a lost response', async () => {
+    const { requests, loseResponses } = await openWithEdit();
+    loseResponses(true);
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(button(saveLabel)).toBeEnabled());
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(requests).toHaveLength(2));
+    await waitFor(() => expect(button(saveLabel)).toBeEnabled());
+    fireEvent.change(control(), { target: { value: newerText } });
+    expect(control()).toHaveValue(newerText);
+    expect(screen.queryByText(labels.refused)).not.toBeInTheDocument();
+  });
+
+  it('claims neither value when the settings were read during the save and not after it', async () => {
+    const { changeElsewhere, failReads, holdAnswer, refetch, restoreReads, storedValue } = await openWithEdit();
+    const release = holdAnswer();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(storedValue()).toEqual(edited));
+    changeElsewhere(read);
+    await refetch();
+    failReads();
+    release();
+    expect(await screen.findByText(labels.savedUnread)).toBeInTheDocument();
+    expect(control()).not.toHaveValue(editedText);
+    expect(control()).toBeDisabled();
+    expect(screen.queryByText(en.common.saved)).not.toBeInTheDocument();
+
+    restoreReads();
+    await userEvent.click(button(labels.readAgain));
+    await waitFor(() => expect(control()).toBeEnabled());
+    expect(control()).toHaveValue(readText);
+    expect(screen.queryByText(labels.savedUnread)).not.toBeInTheDocument();
+  });
+
+  it('does not show the old value as saved when it was read before the save was stored', async () => {
+    const { failReads, holdStoring, refetch, requests, restoreReads, storedValue } = await openWithEdit();
+    const release = holdStoring();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await refetch();
+    failReads();
+    release();
+    expect(await screen.findByText(labels.savedUnread)).toBeInTheDocument();
+    expect(screen.queryByText(en.common.saved)).not.toBeInTheDocument();
+    expect(storedValue()).toEqual(edited);
+
+    restoreReads();
+    await userEvent.click(button(labels.readAgain));
+    await waitFor(() => expect(control()).toHaveValue(editedText));
+  });
+
+  it('shows the ordinary message for a conflict that is not an outdated copy', async () => {
+    const { refuseSaves } = await openWithEdit();
+    refuseSaves({ code: 'conflict', message: 'The carrier connection changed' });
+    await userEvent.click(button(saveLabel));
+    expect(await screen.findByText(en.errors.messageConflict)).toBeInTheDocument();
+    expect(screen.queryByText(labels.refused)).not.toBeInTheDocument();
+    expect(control()).toHaveValue(editedText);
+  });
+
+  it('does not hide a new edit because the saved version was shown during the previous save', async () => {
+    const { changeElsewhere, holdAnswer, refetch, storedValue } = await openWithEdit();
+    const release = holdAnswer();
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(storedValue()).toEqual(edited));
+    changeElsewhere(newer);
+    await refetch();
+    await userEvent.click(await screen.findByRole('button', { name: labels.showStored }));
+    release();
+    await waitFor(() => expect(control()).toBeEnabled());
+    expect(control()).toHaveValue(newerText);
+
+    fireEvent.change(control(), { target: { value: editedText } });
+    changeElsewhere(read);
+    await refetch();
+    expect(await screen.findByText(labels.notice)).toBeInTheDocument();
+    expect(control()).toHaveValue(editedText);
   });
 });
 
@@ -357,6 +449,20 @@ describe('the parcel map token next to delivery options', () => {
     expect(opened.storedValue()).toMatchObject({ inpostGeowidgetToken: 'token-2' });
   });
 
+  it('does not keep a refusal of the delivery options because the token is still edited', async () => {
+    const { changeElsewhere } = await openWithToken();
+    fireEvent.change(token(), { target: { value: 'token-3' } });
+    fireEvent.change(label(), { target: { value: 'Edited locker' } });
+    changeElsewhere({ shippingRates: [{ ...locker, label: 'Newer locker' }], inpostGeowidgetToken: 'token-1' });
+    await userEvent.click(button(en.common.save));
+    expect(await screen.findByText(labels.refused)).toBeInTheDocument();
+
+    fireEvent.change(label(), { target: { value: 'Parcel locker' } });
+    expect(label()).toHaveValue('Newer locker');
+    expect(token()).toHaveValue('token-3');
+    expect(screen.queryByText(labels.refused)).not.toBeInTheDocument();
+  });
+
   it('keeps and sends a real edit when a newer token arrives', async () => {
     const opened = await openWithToken();
     fireEvent.change(token(), { target: { value: 'token-3' } });
@@ -389,5 +495,26 @@ describe('return origins typed or stored in another form', () => {
     await userEvent.click(button(saveLabel));
     await waitFor(() => expect(storedValue()).toEqual({ checkoutReturnOrigins: ['https://a.example.test'] }));
     expect(requests).toHaveLength(1);
+  });
+
+  it('keeps a reordered list as typed and sends nothing', async () => {
+    const { startedSaves } = openPanel(panel, { checkoutReturnOrigins: ['https://a.example.test', 'https://b.example.test'] });
+    await waitFor(() => expect(control()).toHaveValue('https://a.example.test\nhttps://b.example.test'));
+    fireEvent.change(control(), { target: { value: 'https://B.example.test\nhttps://a.example.test' } });
+    await userEvent.click(button(saveLabel));
+    expect(startedSaves()).toBe(0);
+    expect(control()).toHaveValue('https://B.example.test\nhttps://a.example.test');
+  });
+
+  it('withdraws the refusal when the same origins are stored in another order', async () => {
+    const { changeElsewhere } = openPanel(panel, { checkoutReturnOrigins: ['https://a.example.test'] });
+    await waitFor(() => expect(control()).toHaveValue('https://a.example.test'));
+    fireEvent.change(control(), { target: { value: 'https://a.example.test\nhttps://b.example.test' } });
+    changeElsewhere({ checkoutReturnOrigins: ['https://b.example.test', 'https://a.example.test'] });
+    await userEvent.click(button(saveLabel));
+    await waitFor(() => expect(button(saveLabel)).toBeEnabled());
+    expect(screen.queryByText(labels.refused)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('stored-value-changed')).not.toBeInTheDocument();
+    expect(control()).toHaveValue('https://a.example.test\nhttps://b.example.test');
   });
 });

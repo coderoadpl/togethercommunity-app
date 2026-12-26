@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildCouponCreation, CROSS_BORDER_VAT_DISABLED, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings, type UpdateTenantSettingsInput } from '#core/domain/index.js';
+import { appError, buildCouponCreation, CROSS_BORDER_VAT_DISABLED, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings, type UpdateTenantSettingsInput } from '#core/domain/index.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { LockedWorkspaceReader } from '../ports.js';
@@ -248,7 +248,7 @@ describe('updateTenantSettings', () => {
     const read = { ...settings, shippingRates: [inpost] };
     const newer = { ...settings, shippingRates: [{ ...inpost, amountCents: 1500 }] };
     const edited = { shippingRates: [inpost, { ...broker, unlockedByCouponIds: [unlockingCoupon.id] }] };
-    const conflict = { ok: false, error: { code: 'conflict', message: 'Settings changed since they were read: shippingRates' } };
+    const conflict = { ok: false, error: { code: 'conflict', message: 'Settings changed since they were read: shippingRates', details: { reason: 'outdated_copy' } } };
     const countingDeps = (tenants: TenantSettingsDeps['tenants']) => {
       const service = vi.fn(async () => err(carrierUnavailable));
       const findById = vi.fn(async () => unlockingCoupon);
@@ -278,6 +278,14 @@ describe('updateTenantSettings', () => {
       expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, current.deps)).toEqual(err(carrierUnavailable));
       expect(current.findById).toHaveBeenCalledOnce();
       expect(current.service).toHaveBeenCalledOnce();
+    });
+
+    it('passes a conflict of the carrier connection on without the outdated-copy reason', async () => {
+      const carrierConflict = appError('conflict', 'The carrier connection changed');
+      const current = countingDeps(tenantsReading(read));
+      expect(await updateTenantSettings(adminCtx, { ...edited, startedFrom: { shippingRates: read.shippingRates } }, {
+        ...current.deps, furgonetkaCheckout: { service: async () => err(carrierConflict) },
+      })).toEqual(err(carrierConflict));
     });
 
     it('still refuses under the lock when another session saves after the first comparison', async () => {

@@ -29,7 +29,7 @@ export const CheckoutAppearanceSettings = ({ canEdit }: { canEdit: boolean }) =>
     matches: appearanceMatches,
     sameStored: sameCheckoutAppearance,
   });
-  const save = useWholeValueSave({ editOpen: draft.edit !== null, clearSubmitted: draft.clearSubmitted });
+  const save = useWholeValueSave({ submission: draft.submission });
   const unavailable = !canEdit || !settings.isSuccess || save.saving;
   const change = (key: keyof CheckoutAppearance, next: string) => draft.enter({ ...draft.shown, [key]: next });
   const submit = (event: FormEvent) => {

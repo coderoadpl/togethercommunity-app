@@ -480,6 +480,8 @@ export interface Messages {
       backToEdit: string;
       useStored: string;
       keepEdit: string;
+      savedUnread: string;
+      readAgain: string;
     };
     unsavedChangesConfirm: string;
     saving: string;

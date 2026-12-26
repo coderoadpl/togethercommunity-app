@@ -14,7 +14,7 @@ import { useWholeValueSave } from './use-whole-value-save.js';
 const originLines = (text: string): string[] => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
 
 const textMatches = (text: string, origins: string[]): boolean =>
-  originLines(text).map((line) => normalizeCheckoutReturnOrigin(line) ?? line).join('\n') === origins.join('\n');
+  sameCheckoutReturnOrigins(originLines(text).map((line) => normalizeCheckoutReturnOrigin(line) ?? line), origins);
 
 export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
@@ -25,7 +25,7 @@ export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) =>
     matches: textMatches,
     sameStored: sameCheckoutReturnOrigins,
   });
-  const save = useWholeValueSave({ editOpen: draft.edit !== null, clearSubmitted: draft.clearSubmitted });
+  const save = useWholeValueSave({ submission: draft.submission });
   const unavailable = !settings.isSuccess || save.saving;
   useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
 

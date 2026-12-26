@@ -1,54 +1,65 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+import { OUTDATED_COPY_REASON } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
-import { errorCodeOf } from '../../../i18n/index.js';
+import { errorCodeOf, reasonOf } from '../../../i18n/index.js';
 
 type TenantSettingsData = Awaited<ReturnType<typeof actions.tenantSettings.queryFn>>;
 
 type SettingsChanges = Parameters<typeof actions.updateTenantSettings.mutationFn>[0];
 
-const fieldsOf = (data: TenantSettingsData) => new Map<string, unknown>(Object.entries(data.settings));
-
-const withSavedFields = (cached: TenantSettingsData, submittedFrom: TenantSettingsData | undefined, saved: TenantSettingsData, changes: SettingsChanges): TenantSettingsData => {
-  if (submittedFrom === undefined) return cached;
-  const before = fieldsOf(submittedFrom);
-  const now = fieldsOf(cached);
-  // The query cache keeps the reference of a field that a later read returned unchanged, so another reference means a newer value.
-  const savedFields = Object.entries(saved.settings).filter(([field]) => field in changes && now.get(field) === before.get(field));
+const withSavedFields = (cached: TenantSettingsData, saved: TenantSettingsData, changes: SettingsChanges): TenantSettingsData => {
+  const savedFields = Object.entries(saved.settings).filter(([field]) => field in changes);
   return { ...cached, settings: { ...cached.settings, ...Object.fromEntries(savedFields) } };
 };
 
-export const useWholeValueSave = ({ editOpen, clearSubmitted, onStored }: {
-  editOpen: boolean;
-  clearSubmitted(): void;
+const isConflict = (error: unknown): boolean => errorCodeOf(error) === 'conflict';
+
+const isOutdatedCopy = (error: unknown): boolean => isConflict(error) && reasonOf(error) === OUTDATED_COPY_REASON;
+
+export const useWholeValueSave = ({ submission, onStored }: {
+  submission: { sent(): void; stored(): void; outdated(): void };
   onStored?(): Promise<void>;
 }) => {
   const queryClient = useQueryClient();
+  const settings = useQuery(actions.tenantSettings);
+  const [readDuringSave, setReadDuringSave] = useState<number | null>(null);
+  const finishedReads = () => queryClient.getQueryState(actions.tenantSettings.queryKey)?.dataUpdateCount ?? 0;
   const refetchSettings = () => queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
   const save = useMutation({
     ...actions.updateTenantSettings,
-    onMutate: () => ({
-      submittedFrom: queryClient.getQueryData<TenantSettingsData>(actions.tenantSettings.queryKey),
-      clearSubmitted,
-    }),
-    onSuccess: async (saved, changes, submission) => {
-      queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
-        cached === undefined ? undefined : withSavedFields(cached, submission.submittedFrom, saved, changes));
-      submission.clearSubmitted();
+    onMutate: () => {
+      submission.sent();
+      setReadDuringSave(null);
+      return { submission, readsWhenSent: finishedReads() };
+    },
+    onSuccess: async (saved, changes, sent) => {
+      const readsWhenAnswered = finishedReads();
+      // A read that finished during the save may have run before or after the write, so neither value is known to be the current one.
+      if (readsWhenAnswered !== sent.readsWhenSent) setReadDuringSave(readsWhenAnswered);
+      else {
+        queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
+          cached === undefined ? undefined : withSavedFields(cached, saved, changes));
+      }
+      sent.submission.stored();
       await refetchSettings();
       await onStored?.();
     },
-    onError: async (error) => {
-      if (errorCodeOf(error) === 'conflict') await refetchSettings();
+    onError: async (error, _changes, sent) => {
+      if (isConflict(error)) await refetchSettings();
+      if (isOutdatedCopy(error)) sent?.submission.outdated();
     },
   });
-  const outdated = errorCodeOf(save.error) === 'conflict';
+  const savedUnread = save.isSuccess && settings.isError && readDuringSave === finishedReads();
   return {
     submit: save.mutate,
     forgetOutcome: save.reset,
     saving: save.isPending,
-    saved: save.isSuccess,
-    refused: outdated && editOpen,
-    error: outdated ? null : save.error,
+    saved: save.isSuccess && !savedUnread,
+    savedUnread,
+    readAgain: () => void settings.refetch(),
+    error: isOutdatedCopy(save.error) ? null : save.error,
   };
 };

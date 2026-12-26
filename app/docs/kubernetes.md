@@ -208,7 +208,10 @@ phone numbers or ARNs enter failure logs. Query output and dump content are
 never diagnostics. `psql` uses verbose errors to obtain SQLSTATE while preserving
 the successful stdout format used by the probe and metadata parser. PostgreSQL
 children run with `LC_ALL=C`; server-localized messages still use known SQLSTATE
-codes where available. A closed parent stderr does not abort a recoverable job.
+codes where available. A permanent SQLSTATE takes precedence over transient text,
+including text on the same line. age write failures are classified as `disk-full`
+only when the diagnostic explicitly says that no space is left on the device.
+A closed parent stderr does not abort a recoverable job.
 
 Only the initial PostgreSQL connection probe retries classified `unreachable`,
 `timeout` or `dns` failures: at most three attempts with a two-second connection
@@ -216,7 +219,13 @@ timeout and 500 ms between attempts. Retries log `connection-probe-retry` with
 the safe diagnostic and attempt number. Classification does not depend on host
 names. Authentication, permission and certificate errors fail immediately,
 even when another address reports a network failure. Any unrecognised non-empty
-stderr line or discarded overlong line blocks a connection retry. Later metadata
+stderr line or discarded overlong line blocks a connection retry. The exact
+libpq line `Is the server running on that host and accepting TCP/IP connections?`,
+preceded by one tab, is neutral only immediately after a recognised transient
+network error, separately for each address. An orphaned, altered or truncated hint
+blocks retry. `PGPASSFILE=/dev/null` prevents reading a user's real password file;
+only its exact `WARNING: password file "/dev/null" is not a plain file` line is
+neutral when no password was supplied. Neither line is logged. Later metadata
 queries, dumps, encryption, uploads and alerts are not retried. Termination interrupts
 the retry wait. Cleanup failures and termination after the last confirmation
 prevent `backup-completed` and `healthy`; the existing checksum-confirmation

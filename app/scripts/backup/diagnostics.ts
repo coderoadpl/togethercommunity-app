@@ -8,6 +8,7 @@ export const DIAGNOSTIC_LIMIT = 4 * 1024;
 const sqlstateCauses = new Map<string, FailureCause>([
   ['28P01', 'wrong-password'], ['42501', 'unknown'], ['53100', 'disk-full'],
 ]);
+const transient = new Set<FailureCause>(['unreachable', 'timeout', 'dns']);
 
 function postgresSqlstate(value: unknown, tool: FailureDetails['tool']): string | undefined {
   return (tool === 'psql' || tool === 'pg_dump') && typeof value === 'string' && sqlstateCauses.has(value) ? value : undefined;
@@ -32,30 +33,33 @@ function classify(line: string, tool: FailureDetails['tool']): FailureDetails {
   else if (/^(?:timeout expired|connection timed out)\b/iu.test(message)) cause = 'timeout';
   else if (/^(?:aborting because of server version mismatch|server version:.*pg_dump version:)/u.test(message)) cause = 'server-version-mismatch';
   else if (/^(?:could not write[^\r\n]*: )?No space left on device\b/iu.test(message)
-    || (tool === 'age' && /^failed to (?:write output|open output file)[^\r\n]*: no space left on device$/iu.test(message))) cause = 'disk-full';
+    || (tool === 'age' && /^(?:failed to (?:write (?:output|header|nonce)|open output file)[^\r\n]*: |write [^\r\n]*: )no space left on device$/iu.test(message))) cause = 'disk-full';
   else if (tool === 'age' && /^(?:malformed|invalid|unknown|failed to parse|no matching).*recipient\b/iu.test(message)) cause = 'age-recipient';
+  if (sqlstate && transient.has(cause)) cause = sqlstateCauses.get(sqlstate) ?? 'unknown';
   return { cause, ...(sqlstate ? { sqlstate } : {}) };
 }
-
-const transient = new Set<FailureCause>(['unreachable', 'timeout', 'dns']);
 
 export function stderrCapture(tool: FailureDetails['tool']) {
   let pending = Buffer.alloc(0);
   let overflow = false;
   let permanent = false;
   let retryBlocked = false;
+  let networkContinuation = false;
+  const postgres = tool === 'psql' || tool === 'pg_dump';
   let details: FailureDetails = { cause: 'unknown' };
-  const line = () => {
+  const line = (complete = true) => {
+    const text = pending.toString('utf8').replace(/\r$/u, '');
+    const neutral = postgres && complete && (text === 'WARNING: password file "/dev/null" is not a plain file'
+      || (networkContinuation && text === '\tIs the server running on that host and accepting TCP/IP connections?'));
+    networkContinuation = false;
     if (overflow) retryBlocked = true;
-    else if (!permanent) {
-      const text = pending.toString('utf8').replace(/\r$/u, '');
-      if (text.trim()) {
-        const next = classify(text, tool);
-        if (next.cause === 'unknown') retryBlocked = true;
-        permanent = (next.cause !== 'unknown' && !transient.has(next.cause))
-          || !!next.sqlstate || /\b(?:ERROR|FATAL):/u.test(text);
-        if (permanent || next.cause !== 'unknown') details = next;
-      }
+    else if (!permanent && text.trim() && !neutral) {
+      const next = classify(text, tool);
+      permanent = (next.cause !== 'unknown' && !transient.has(next.cause))
+        || !!next.sqlstate || /\b(?:ERROR|FATAL):/u.test(text);
+      if (next.cause === 'unknown' || permanent) retryBlocked = true;
+      networkContinuation = !permanent && (next.cause === 'unreachable' || next.cause === 'timeout');
+      if (permanent || next.cause !== 'unknown') details = next;
     }
     pending = Buffer.alloc(0);
     overflow = false;
@@ -74,7 +78,7 @@ export function stderrCapture(tool: FailureDetails['tool']) {
       if (!overflow) pending = Buffer.concat([pending, data.subarray(start)]);
     },
     details(): FailureDetails {
-      line();
+      line(false);
       return { ...details, ...(retryBlocked && transient.has(details.cause) ? { cause: 'unknown' } : {}), tool };
     },
   };

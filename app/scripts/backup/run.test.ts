@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -22,6 +22,7 @@ function commandFailure(detail: string, exitCode: number, tool: 'psql' | 'pg_dum
   return new BackupFailure(`${tool} failed`, { ...capture.details(), exitCode, signal: null });
 }
 
+const captured = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', `${name}.stderr`), 'utf8');
 const now = new Date('2026-03-02T07:00:00Z');
 const asKey = (day: string, time = '023700') => `neon/${day}/backup--${day.replace(/-/gu, '')}T${time}Z`;
 const base = asKey('2026-03-02');
@@ -284,9 +285,13 @@ describe('backup', () => {
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (backup) failed: psql failed');
   });
 
-  it('retries an unreachable initial probe and completes after the network recovers', async () => {
+  it.each([
+    ['refused', 'unreachable'], ['unreachable', 'unreachable'], ['no-route', 'unreachable'],
+    ['connection-timed-out', 'timeout'], ['timeout', 'timeout'], ['timeout-no-password', 'timeout'],
+    ['dns', 'dns'], ['dns-no-password', 'dns'], ['multi-address', 'unreachable'],
+  ] as const)('retries the complete captured %s probe failure and completes on attempt two', async (name, cause) => {
     const h = harness();
-    const detail = 'connection to server at "db.example.invalid", port 5432 failed: Connection refused';
+    const detail = captured(name);
     h.effects.run.mockRejectedValueOnce(commandFailure(detail, 2));
     expect(await h.job('backup', writerEnv)).toBe(0);
     expect(h.effects.run.mock.calls.map(([command]) => command)).toEqual(['psql', 'psql', 'psql', 'pg_dump', 'age']);
@@ -294,9 +299,57 @@ describe('backup', () => {
     expect(h.effects.run.mock.calls[1]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '2' });
     expect(h.effects.run.mock.calls[2]?.[2]).toMatchObject({ PGCONNECT_TIMEOUT: '15' });
     expect(h.effects.log).toHaveBeenCalledWith({
-      level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: 'psql failed', ...commandFailure(detail, 2).diagnostics, attempt: 1,
+      level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: 'psql failed',
+      cause, tool: 'psql', exitCode: 2, signal: null, attempt: 1,
     });
+    expect(h.put).toHaveBeenCalledTimes(3);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'connection-probe-retry', 'plaintext-removed', 's3-checksum-sha256-confirmed', 'backup-completed', 'healthy',
+    ]);
+    const logs = JSON.stringify(h.effects.log.mock.calls);
+    for (const value of ['192.0.2.', '198.51.100.', '2001:db8:', 'example.invalid', 'Is the server running', '/dev/null']) expect(logs).not.toContain(value);
     expect(h.effects.alert).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    captured('no-password'),
+    '\tIs the server running on that host and accepting TCP/IP connections?\n',
+    captured('refused').replace('connections?', 'connections? extra'),
+    captured('refused').slice(0, -3),
+    captured('refused').slice(0, -1),
+    captured('dns') + '\tIs the server running on that host and accepting TCP/IP connections?\n',
+    'FATAL: password authentication failed for user "backup_reader"\n\tIs the server running on that host and accepting TCP/IP connections?\n',
+    captured('refused').replace('\n\t', '\n\n\t'),
+    captured('refused') + '\tIs the server running on that host and accepting TCP/IP connections?\n',
+    captured('refused') + 'LOCALIZED: 28P01: connection timed out\n',
+    'LOCALIZED: 28P01: connection timed out\n' + captured('refused'),
+    'LOCALIZED: 28P01: connection timed out\n',
+    'FATAL: connection timed out\n' + captured('refused'),
+    captured('refused') + 'ERROR: Connection refused\n',
+    'WARNING: password file "/dev/null" is not a plain fil\n' + captured('dns'),
+  ])('does not retry a permanent, orphaned, altered or truncated captured diagnostic %#', async (detail) => {
+    const h = harness();
+    h.effects.run.mockRejectedValueOnce(commandFailure(detail, 2));
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.effects.run).toHaveBeenCalledTimes(1);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ event: 'failed' }));
+    expect(h.effects.alert).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['age-header', 'age-nonce', 'age-body'])('exits one without completion for captured %s disk exhaustion', async (name) => {
+    const h = harness();
+    const run = h.effects.run.getMockImplementation();
+    h.effects.run.mockImplementation(async (command, args, pgEnv) => {
+      if (command === 'age') throw commandFailure(captured(name), 1, 'age');
+      return await run?.(command, args, pgEnv) ?? '';
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.put).not.toHaveBeenCalled();
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'error', mode: 'backup', event: 'failed', reason: 'age failed', cause: 'disk-full', tool: 'age', exitCode: 1, signal: null,
+    });
+    expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith('Together database backup (backup) failed: age failed');
   });
 
   it('stops after three unreachable probes without dumping or uploading', async () => {

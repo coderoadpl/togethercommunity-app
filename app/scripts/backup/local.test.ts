@@ -12,6 +12,7 @@ import type { LocalEffects } from './contracts.js';
 import { DIAGNOSTIC_LIMIT, failureDetails, failureReason, stderrCapture } from './diagnostics.js';
 import { localEffects } from './local.js';
 
+const captured = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', `${name}.stderr`), 'utf8');
 const exec = promisify(execFile);
 const directories: string[] = [];
 const compiled = mkdtempSync(join(tmpdir(), 'backup-compiled-test-'));
@@ -145,6 +146,76 @@ process.exitCode = 1;`);
     if (!(error instanceof Error) || !('diagnostics' in error)) throw error;
     expect(serialized.length).toBeLessThan(DIAGNOSTIC_LIMIT + 200);
   }
+});
+
+it.each([
+  ['psql', 'refused', 'unreachable', 2],
+  ['psql', 'unreachable', 'unreachable', 2],
+  ['psql', 'no-route', 'unreachable', 2],
+  ['psql', 'connection-timed-out', 'timeout', 2],
+  ['psql', 'timeout', 'timeout', 2],
+  ['psql', 'timeout-no-password', 'timeout', 2],
+  ['psql', 'dns', 'dns', 2],
+  ['psql', 'dns-no-password', 'dns', 2],
+  ['psql', 'multi-address', 'unreachable', 2],
+  ['psql', 'no-password', 'unknown', 2],
+  ['age', 'age-header', 'disk-full', 1],
+  ['age', 'age-nonce', 'disk-full', 1],
+  ['age', 'age-body', 'disk-full', 1],
+] as const)('classifies complete captured %s stderr for %s without retaining raw text', async (tool, name, cause, exitCode) => {
+  const detail = captured(name);
+  const capture = stderrCapture(tool);
+  for (const byte of Buffer.from(detail)) capture.append(Buffer.from([byte]));
+  expect(capture.details()).toEqual({ cause, tool });
+  const { local, stub } = sandbox();
+  stub(tool, `process.stderr.write(${JSON.stringify(detail)}); process.exitCode = ${exitCode};`);
+  const error = await local.run(tool, []).catch((failure: unknown) => failure);
+  expect(error).toMatchObject({ message: `${tool} failed`, diagnostics: { cause, tool, exitCode, signal: null } });
+  const serialized = JSON.stringify(error);
+  for (const value of ['192.0.2.', '198.51.100.', '2001:db8:', 'example.invalid', 'Is the server running', '/dev/null', 'filippo.io']) {
+    expect(serialized).not.toContain(value);
+  }
+});
+
+it.each([
+  '\tIs the server running on that host and accepting TCP/IP connections?\n',
+  captured('refused').replace('\tIs the server', 'Is the server'),
+  captured('refused').replace('connections?', 'connections? extra'),
+  captured('refused').slice(0, -3),
+  captured('refused').slice(0, -1),
+  captured('dns') + '\tIs the server running on that host and accepting TCP/IP connections?\n',
+  captured('refused').replace('\n\t', '\n\n\t'),
+  captured('refused').replace('\n\t', '\nWARNING: password file "/dev/null" is not a plain file\n\t'),
+  captured('refused') + '\tIs the server running on that host and accepting TCP/IP connections?\n',
+  captured('refused') + 'unrecognised diagnostic\n',
+  captured('refused') + 'x'.repeat(DIAGNOSTIC_LIMIT + 1),
+  'FATAL: connection timed out\n' + captured('refused'),
+  captured('refused') + 'ERROR: Connection refused\n',
+  'WARNING: password file "/dev/null" is not a plain fil\n' + captured('dns'),
+  'WARNING: password file "/work/.pgpass" is not a plain file\n' + captured('dns'),
+])('blocks retries for an orphaned, altered, truncated or non-adjacent continuation %#', (detail) => {
+  const capture = stderrCapture('psql');
+  capture.append(Buffer.from(detail));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql' });
+});
+
+it.each([
+  ['28P01', 'wrong-password'], ['42501', 'unknown'], ['53100', 'disk-full'],
+] as const)('preserves permanent SQLSTATE %s before, after and within transient text', (sqlstate, cause) => {
+  for (const message of ['connection timed out', 'Connection refused', 'temporary failure in name resolution']) {
+    const permanent = `LOCALIZED: ${sqlstate}: ${message}\n`;
+    for (const detail of [permanent, permanent + captured('refused'), captured('refused') + permanent]) {
+      const capture = stderrCapture('psql');
+      capture.append(Buffer.from(detail));
+      expect(capture.details()).toEqual({ cause, sqlstate, tool: 'psql' });
+    }
+  }
+});
+
+it.each(['failed to write header', 'failed to write nonce', 'write /work/private.age'])('does not infer disk exhaustion from %s alone', (message) => {
+  const capture = stderrCapture('age');
+  capture.append(Buffer.from(`age: error: ${message}: permission denied\n`));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'age' });
 });
 
 it('classifies split chunks and discards all raw text at the capture boundary', () => {

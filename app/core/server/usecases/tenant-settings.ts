@@ -5,6 +5,7 @@ import {
   err,
   forbidden,
   mergeCrossBorderVatSettings,
+  mergeSignInNotice,
   ok,
   resolveInvoiceVat,
   tenantNotFound,
@@ -224,6 +225,8 @@ export const updateTenantSettings = async (
     }
     const crossBorderVat = parsed.data.crossBorderVat;
     if (crossBorderVat != null) patch.crossBorderVat = mergeCrossBorderVatSettings(current.crossBorderVat, crossBorderVat);
+    const signInNotice = parsed.data.signInNotice;
+    if (signInNotice !== undefined) patch.signInNotice = mergeSignInNotice(current.signInNotice, signInNotice);
     const storefrontRefusal = await storefrontModeRefusal(tenant.value, current, patch, locked);
     if (storefrontRefusal !== null) return err(storefrontRefusal);
     const merged: TenantSettings = { ...current, ...patch };

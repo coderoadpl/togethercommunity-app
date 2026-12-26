@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -49,9 +49,13 @@ const renderPanel = (
   initialTestLastEventAt: string | null = null,
   effectivePayment?: { stripeConfigured: boolean; testConfigured: boolean },
   storageSource: WorkspaceStorageSourceStatus = { source: 'workspace', subfolder: null, organization: null, configured: false },
+  settingsLoad: Promise<void> = Promise.resolve(),
 ) => {
   let secrets = [...initial];
   let settings = { ...initialSettings };
+  const changeElsewhere = (patch: Partial<TestSettings>) => {
+    settings = { ...settings, ...patch };
+  };
   let stripeMode = initialStripeMode;
   let stripeTestLastEventAt = initialTestLastEventAt;
   const stripeTestRemovals: string[] = [];
@@ -196,7 +200,10 @@ const renderPanel = (
       if (key === 'stripe.restrictedKey') stripeMode = null;
       return HttpResponse.json({ ok: true, data: { key } });
     }),
-    http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.get('/api/tenant/settings', async () => {
+      await settingsLoad;
+      return HttpResponse.json({ ok: true, data: { settings } });
+    }),
     http.get('/api/tenant/config-sources/storage', () => HttpResponse.json({ ok: true, data: storageSource })),
     http.get('/api/tenant/routing', () => HttpResponse.json({
       ok: true,
@@ -216,9 +223,11 @@ const renderPanel = (
       const body = await request.json();
       if (typeof body === 'object' && body !== null && 'bunnyStreamLibraryId' in body) {
         settings = { ...settings, bunnyStreamLibraryId: body.bunnyStreamLibraryId === null ? null : String(body.bunnyStreamLibraryId) };
+        settingsSubmissions.push(body);
       }
       if (typeof body === 'object' && body !== null && 'bunnyStreamCdnHostname' in body) {
         settings = { ...settings, bunnyStreamCdnHostname: body.bunnyStreamCdnHostname === null ? null : String(body.bunnyStreamCdnHostname) };
+        settingsSubmissions.push(body);
       }
       if (typeof body === 'object' && body !== null && 'checkoutAppearance' in body) {
         settings = { ...settings, checkoutAppearance: checkoutAppearanceSchema.parse(body.checkoutAppearance) };
@@ -335,6 +344,7 @@ const renderPanel = (
   return {
     ...renderWithProviders(<RouterProvider router={router} />),
     router,
+    changeElsewhere,
     storageSubmissions,
     stripeConfigurations,
     stripeTestRemovals,
@@ -1245,6 +1255,85 @@ describe('IntegrationsPanel', () => {
     );
     await waitFor(() => {
       expect(screen.getByTestId('bunny-cdn-hostname')).toHaveValue('vz-demo-123.b-cdn.net');
+    });
+  });
+
+  describe.each([
+    { field: 'bunnyStreamLibraryId', testId: 'bunny-library-id', otherField: 'bunnyStreamCdnHostname', otherTestId: 'bunny-cdn-hostname', edited: 'library-2', newer: 'vz-newer.b-cdn.net' } as const,
+    { field: 'bunnyStreamCdnHostname', testId: 'bunny-cdn-hostname', otherField: 'bunnyStreamLibraryId', otherTestId: 'bunny-library-id', edited: 'vz-edited.b-cdn.net', newer: 'library-3' } as const,
+  ])('Bunny setting $field in an outdated copy', ({ field, testId, otherField, otherTestId, edited, newer }) => {
+    const stored = { ...defaultSettings, bunnyStreamLibraryId: 'library-1', bunnyStreamCdnHostname: 'vz-stored.b-cdn.net' };
+    const openVideo = async (settingsLoad?: Promise<void>) => {
+      const panel = renderPanel([], stored, null, 'success', [], 'owner', null, undefined, undefined, settingsLoad);
+      await openTab(en.integrations.tabVideo);
+      return { ...panel, input: await screen.findByTestId(testId), save: screen.getByTestId(`${testId}-save`) };
+    };
+
+    it('is saved alone and the other setting shows its newer value', async () => {
+      const { settingsSubmissions, changeElsewhere, input, save } = await openVideo();
+      await waitFor(() => expect(save).toBeEnabled());
+      changeElsewhere({ [otherField]: newer });
+
+      await userEvent.clear(input);
+      await userEvent.type(input, edited);
+      await userEvent.click(save);
+
+      expect(await screen.findByTestId(`${testId}-saved`)).toBeInTheDocument();
+      expect(settingsSubmissions).toEqual([{ [field]: edited }]);
+      expect(input).toHaveValue(edited);
+      expect(screen.getByTestId(otherTestId)).toHaveValue(newer);
+    });
+
+    it('is not sent without an edit, so its newer value stays', async () => {
+      const { queryClient, settingsSubmissions, changeElsewhere, input, save } = await openVideo();
+      await waitFor(() => expect(save).toBeEnabled());
+      changeElsewhere({ [field]: edited });
+
+      await userEvent.click(save);
+      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+
+      await waitFor(() => expect(input).toHaveValue(edited));
+      expect(settingsSubmissions).toEqual([]);
+    });
+
+    it('shows the newer value and sends nothing after the edit was undone or was stored', async () => {
+      const { queryClient, settingsSubmissions, changeElsewhere, input, save } = await openVideo();
+      await waitFor(() => expect(save).toBeEnabled());
+      const receive = async (value: string) => {
+        changeElsewhere({ [field]: value });
+        await act(async () => {
+          await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
+      };
+      const enter = (value: string) => fireEvent.change(input, { target: { value } });
+      enter(edited);
+      await receive('newer.example.org');
+      enter(stored[field]);
+      expect(input).toHaveValue('newer.example.org');
+
+      enter(edited);
+      await receive(edited);
+      await receive('newest.example.org');
+      expect(input).toHaveValue('newest.example.org');
+
+      fireEvent.click(save);
+      await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+      expect(settingsSubmissions).toEqual([]);
+    });
+
+    it('cannot be saved before the settings have loaded', async () => {
+      let finishLoading: () => void = () => undefined;
+      const { settingsSubmissions, input, save } = await openVideo(new Promise((resolve) => { finishLoading = resolve; }));
+
+      expect(save).toBeDisabled();
+      const form = input.closest('form');
+      if (form === null) throw new Error('The field has no form');
+      fireEvent.submit(form);
+      finishLoading();
+
+      await waitFor(() => expect(save).toBeEnabled());
+      expect(settingsSubmissions).toEqual([]);
     });
   });
 

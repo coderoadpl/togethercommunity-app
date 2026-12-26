@@ -1556,6 +1556,38 @@ describe('cross-border VAT edits from an outdated copy', () => {
   });
 });
 
+describe('sign-in notice edits from an outdated copy', () => {
+  const save = (signInNotice: UpdateTenantSettingsInput['signInNotice']) =>
+    updateTenantSettings(ownerSession, { signInNotice }, depsFor(createTenantRepository(database.db)));
+
+  beforeEach(() => database.db.update(tenants).set({ signInNotice: { enabled: false, text: 'Welcome' } }).where(eq(tenants.id, TENANT)));
+
+  it('keeps the switch turned on after the outdated copy was read', async () => {
+    const outdatedCopy = await storedSettings();
+    expect(await save({ enabled: true })).toMatchObject({ ok: true });
+    expect(outdatedCopy.signInNotice).toEqual({ enabled: false, text: 'Welcome' });
+
+    expect(await save({ text: 'Welcome back' })).toMatchObject({ ok: true, value: { signInNotice: { enabled: true, text: 'Welcome back' } } });
+    expect((await storedSettings()).signInNotice).toEqual({ enabled: true, text: 'Welcome back' });
+  });
+
+  it('keeps both edits when two sessions edit different fields at the same time', async () => {
+    const { second, results } = await interleave(
+      (repository) => updateTenantSettings(ownerSession, { signInNotice: { enabled: true } }, depsFor(repository)),
+      (repository) => updateTenantSettings(ownerSession, { signInNotice: { text: 'Welcome back' } }, depsFor(repository)),
+    );
+
+    expect(second).toBe('blocked');
+    expect(results).toMatchObject([{ ok: true }, { ok: true }]);
+    expect((await storedSettings()).signInNotice).toEqual({ enabled: true, text: 'Welcome back' });
+  });
+
+  it('replaces both fields when the complete object is sent', async () => {
+    expect(await save({ enabled: true, text: '' })).toMatchObject({ ok: true });
+    expect((await storedSettings()).signInNotice).toEqual({ enabled: true, text: '' });
+  });
+});
+
 describe('concurrent settings writes', () => {
   it('keeps the owner change of a field outside the key grant when a keyed write straddles it', async () => {
     const { second, results } = await interleave(

@@ -2,39 +2,48 @@ import { useState } from 'react';
 import { Alert, Button, FormControl, FormControlLabel, FormHelperText, FormLabel, OutlinedInput, Radio, RadioGroup } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { normalizeStorefrontExternalOrigin, storefrontModeSchema, type StorefrontMode } from '#core/domain/index.js';
+import { normalizeStorefrontExternalOrigin, storefrontModeSchema, type StorefrontMode, type StorefrontSetting } from '#core/domain/index.js';
 
 import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizeStorefrontError } from '../../../i18n/errors.js';
 import { useTranslations } from '../../../i18n/index.js';
+import { hasFields, useEditedFields } from './use-edited-fields.js';
+
+const BUILTIN = { mode: 'builtin', externalOrigin: null } as const;
+
+const storefrontUpdate = ({ mode, address }: { mode: StorefrontMode; address: string }) => ({
+  mode,
+  address: normalizeStorefrontExternalOrigin(address.trim()) ?? address.trim(),
+});
 
 export const StorefrontSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const stored = settings.data?.settings.storefront;
-  const [modeDraft, setModeDraft] = useState<StorefrontMode | null>(null);
-  const [addressDraft, setAddressDraft] = useState<string | null>(null);
+  const stored: StorefrontSetting = settings.data?.settings.storefront ?? BUILTIN;
   const [invalid, setInvalid] = useState(false);
-  const mode = modeDraft ?? stored?.mode ?? 'builtin';
-  const address = addressDraft ?? stored?.externalOrigin ?? '';
   const update = useMutation({
     ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-      setModeDraft(null);
-      setAddressDraft(null);
-    },
+    onSuccess: () => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
   });
+  const { value: { mode, address }, edited, edit, clearSubmitted } = useEditedFields({
+    mode: stored.mode,
+    address: stored.externalOrigin ?? '',
+  }, storefrontUpdate, update.isPending);
   const unavailable = !settings.isSuccess || update.isPending;
   const disabled = !canEdit || unavailable;
   useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizeStorefrontError(update.error, t));
 
+  const saveIfEdited = (storefront: typeof BUILTIN | { mode: 'external'; externalOrigin: string | null }) => {
+    const differsFromStored = storefront.mode !== stored.mode || storefront.externalOrigin !== stored.externalOrigin;
+    if (hasFields(edited) && differsFromStored) update.mutate({ storefront }, { onSuccess: clearSubmitted });
+  };
+
   const save = () => {
     if (mode === 'builtin') {
-      update.mutate({ storefront: { mode: 'builtin', externalOrigin: null } });
+      saveIfEdited(BUILTIN);
       return;
     }
     const trimmed = address.trim();
@@ -43,7 +52,7 @@ export const StorefrontSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
       setInvalid(true);
       return;
     }
-    update.mutate({ storefront: { mode: 'external', externalOrigin } });
+    saveIfEdited({ mode: 'external', externalOrigin });
   };
 
   return (
@@ -64,7 +73,7 @@ export const StorefrontSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
           value={mode}
           onChange={(event) => {
             const next = storefrontModeSchema.safeParse(event.target.value);
-            if (next.success) setModeDraft(next.data);
+            if (next.success) edit({ mode: next.data });
             setInvalid(false);
           }}
         >
@@ -83,7 +92,7 @@ export const StorefrontSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
             inputProps={{ 'aria-describedby': 'storefront-external-origin-hint', spellCheck: false, inputMode: 'url' }}
             onChange={(event) => {
               setInvalid(false);
-              setAddressDraft(event.target.value);
+              edit({ address: event.target.value });
             }}
           />
           <FormHelperText id="storefront-external-origin-hint">{t.storefrontSetting.addressHint}</FormHelperText>

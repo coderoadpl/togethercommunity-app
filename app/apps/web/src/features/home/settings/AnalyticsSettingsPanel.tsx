@@ -20,14 +20,40 @@ import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { hasFields, useEditedFields } from './use-edited-fields.js';
 
-type AnalyticsDraft = MetaCapiDraft & {
+type AnalyticsFields = MetaCapiDraft & {
   privacyUrl: string;
   analyticsTagId: string;
   analyticsMetaPixelId: string;
   analyticsConsentCookieName: string;
   analyticsConsentCookieValue: string;
   analyticsLoadWithoutConsent: boolean;
+};
+
+const analyticsUpdate = (fields: AnalyticsFields) => ({
+  privacyUrl: fields.privacyUrl.trim() || null,
+  analyticsMetaCapiEnabled: fields.analyticsMetaCapiEnabled,
+  analyticsMetaCapiTestEventCode: fields.analyticsMetaCapiTestEventCode.trim() || null,
+  analyticsMetaCapiConsentHeading: fields.analyticsMetaCapiConsentHeading.trim() || null,
+  analyticsMetaCapiConsentBody: fields.analyticsMetaCapiConsentBody.trim() || null,
+  analyticsMetaCapiConsentAcceptLabel: fields.analyticsMetaCapiConsentAcceptLabel.trim() || null,
+  analyticsMetaCapiConsentDeclineLabel: fields.analyticsMetaCapiConsentDeclineLabel.trim() || null,
+  analyticsTagId: fields.analyticsTagId.trim() || null,
+  analyticsMetaPixelId: fields.analyticsMetaPixelId.trim() || null,
+  analyticsConsentCookieName: fields.analyticsConsentCookieName.trim() || null,
+  analyticsConsentCookieValue: fields.analyticsConsentCookieValue || null,
+  analyticsLoadWithoutConsent: fields.analyticsLoadWithoutConsent,
+});
+
+type AnalyticsUpdate = ReturnType<typeof analyticsUpdate>;
+
+const withWholeConsentCookie = (
+  edited: Partial<AnalyticsUpdate>,
+  { analyticsConsentCookieName, analyticsConsentCookieValue }: AnalyticsUpdate,
+) => {
+  const consentCookieEdited = 'analyticsConsentCookieName' in edited || 'analyticsConsentCookieValue' in edited;
+  return consentCookieEdited ? { ...edited, analyticsConsentCookieName, analyticsConsentCookieValue } : edited;
 };
 
 export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
@@ -42,15 +68,13 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const savedToken = secrets.data?.secrets.some((secret) => secret.key === 'analyticsMetaCapiAccessToken') === true;
   const saveToken = useMutation(actions.setTenantSecret);
   const deleteToken = useMutation(actions.deleteTenantSecret);
-  const [draft, setDraft] = useState<AnalyticsDraft | null>(null);
-  const value = draft ?? {
+  const stored: AnalyticsFields = {
     analyticsMetaCapiEnabled: settings.data?.settings.analyticsMetaCapiEnabled ?? false,
     analyticsMetaCapiTestEventCode: settings.data?.settings.analyticsMetaCapiTestEventCode ?? '',
     analyticsMetaCapiConsentHeading: settings.data?.settings.analyticsMetaCapiConsentHeading ?? '',
     analyticsMetaCapiConsentBody: settings.data?.settings.analyticsMetaCapiConsentBody ?? '',
     analyticsMetaCapiConsentAcceptLabel: settings.data?.settings.analyticsMetaCapiConsentAcceptLabel ?? '',
     analyticsMetaCapiConsentDeclineLabel: settings.data?.settings.analyticsMetaCapiConsentDeclineLabel ?? '',
-
     privacyUrl: settings.data?.settings.privacyUrl ?? '',
     analyticsTagId: settings.data?.settings.analyticsTagId ?? '',
     analyticsMetaPixelId: settings.data?.settings.analyticsMetaPixelId ?? '',
@@ -63,23 +87,11 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     onSuccess: async () => {
       await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
       await queryClient.invalidateQueries(actions.publicPaymentConfig);
-      setDraft(null);
     },
   });
-  const payload = updateTenantSettingsInputSchema.safeParse({
-    privacyUrl: value.privacyUrl.trim() || null,
-    analyticsMetaCapiEnabled: value.analyticsMetaCapiEnabled,
-    analyticsMetaCapiTestEventCode: value.analyticsMetaCapiTestEventCode.trim() || null,
-    analyticsMetaCapiConsentHeading: value.analyticsMetaCapiConsentHeading.trim() || null,
-    analyticsMetaCapiConsentBody: value.analyticsMetaCapiConsentBody.trim() || null,
-    analyticsMetaCapiConsentAcceptLabel: value.analyticsMetaCapiConsentAcceptLabel.trim() || null,
-    analyticsMetaCapiConsentDeclineLabel: value.analyticsMetaCapiConsentDeclineLabel.trim() || null,
-    analyticsTagId: value.analyticsTagId.trim() || null,
-    analyticsMetaPixelId: value.analyticsMetaPixelId.trim() || null,
-    analyticsConsentCookieName: value.analyticsConsentCookieName.trim() || null,
-    analyticsConsentCookieValue: value.analyticsConsentCookieValue || null,
-    analyticsLoadWithoutConsent: value.analyticsLoadWithoutConsent,
-  });
+  const { value, edited: editedFields, edit, clearSubmitted } = useEditedFields(stored, analyticsUpdate, update.isPending);
+  const edited = withWholeConsentCookie(editedFields, analyticsUpdate(value));
+  const payload = updateTenantSettingsInputSchema.safeParse(edited);
   const privacy = URL.canParse(value.privacyUrl.trim()) ? new URL(value.privacyUrl.trim()) : null;
   const requirementsMet = /^\d{8,20}$/.test(value.analyticsMetaPixelId.trim())
     && (privacy?.protocol === 'https:' || privacy?.protocol === 'http:')
@@ -88,6 +100,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     ...actions.updateTenantSettings,
     mutationKey: saveKey,
     mutationFn: async (input) => {
+      update.reset();
       saveToken.reset();
       deleteToken.reset();
       if (token.trim() !== '' && !removeToken) {
@@ -95,13 +108,16 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         setToken('');
         await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
       }
-      const result = await update.mutateAsync(input);
+      const saved = hasFields(input)
+        ? await update.mutateAsync(input)
+        : await queryClient.ensureQueryData(actions.tenantSettings);
+      clearSubmitted();
       if (removeToken) {
         await deleteToken.mutateAsync({ key: 'analyticsMetaCapiAccessToken' });
         setRemoveToken(false);
         await queryClient.invalidateQueries(actions.tenantSecretsInvalidates());
       }
-      return result;
+      return saved;
     },
   });
   const unavailable = saving || !settings.isSuccess || (canEdit && !secrets.isSuccess)
@@ -125,7 +141,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   };
   const invalidLabel = typeof invalidField === 'string' ? fieldLabels[invalidField] : undefined;
   const secretError = saveToken.error ?? deleteToken.error;
-  useToastOutcome(update.isSuccess && (!removeToken || deleteToken.isSuccess), t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
+  useToastOutcome(save.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
 
   return (
     <SectionCard
@@ -136,6 +152,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       onSubmit={(event) => {
         event.preventDefault();
         if (!canEdit || unavailable || invalid || !payload.success) return;
+        if (!hasFields(edited) && token.trim() === '' && !removeToken) return;
         if (queryClient.isMutating({ mutationKey: saveKey }) > 0) return;
         save.mutate(payload.data);
       }}
@@ -148,7 +165,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
       {secrets.isError ? <StatusView state={{ kind: 'error', message: localizePanelError(secrets.error, t), retry: { label: t.common.retry, onRetry: () => void secrets.refetch() } }} /> : null}
       <FormControl fullWidth>
         <FormLabel htmlFor="analytics-privacy-url">{t.legal.privacyLabel}</FormLabel>
-        <OutlinedInput id="analytics-privacy-url" error={invalidField === 'privacyUrl'} type="url" value={value.privacyUrl} disabled={!canEdit || unavailable} onChange={(event) => setDraft({ ...value, privacyUrl: event.target.value })} />
+        <OutlinedInput id="analytics-privacy-url" error={invalidField === 'privacyUrl'} type="url" value={value.privacyUrl} disabled={!canEdit || unavailable} onChange={(event) => edit({ privacyUrl: event.target.value })} />
       </FormControl>
       {canEdit ? <>
         <FormControl fullWidth>
@@ -166,7 +183,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={value.analyticsTagId}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 16, 'aria-describedby': 'analytics-tag-id-hint' }}
-          onChange={(event) => setDraft({ ...value, analyticsTagId: event.target.value })}
+          onChange={(event) => edit({ analyticsTagId: event.target.value })}
         />
         <FormHelperText id="analytics-tag-id-hint">{t.analyticsSettings.tagIdHint}</FormHelperText>
       </FormControl>
@@ -178,11 +195,11 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={value.analyticsMetaPixelId}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 20, inputMode: 'numeric', 'aria-describedby': 'analytics-meta-pixel-id-hint' }}
-          onChange={(event) => setDraft({ ...value, analyticsMetaPixelId: event.target.value })}
+          onChange={(event) => edit({ analyticsMetaPixelId: event.target.value })}
         />
         <FormHelperText id="analytics-meta-pixel-id-hint">{t.analyticsSettings.metaPixelIdHint}</FormHelperText>
       </FormControl>
-      <MetaCapiSettingsFields value={value} disabled={!canEdit || unavailable} onChange={(capi) => setDraft({ ...value, ...capi })} />
+      <MetaCapiSettingsFields value={value} disabled={!canEdit || unavailable} onChange={(capi) => edit(capi)} />
       <FormControl fullWidth>
         <FormLabel htmlFor="analytics-consent-cookie-name">{t.analyticsSettings.consentCookieName}</FormLabel>
         <OutlinedInput
@@ -191,7 +208,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={value.analyticsConsentCookieName}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 64, 'aria-describedby': 'analytics-consent-cookie-name-hint' }}
-          onChange={(event) => setDraft({ ...value, analyticsConsentCookieName: event.target.value })}
+          onChange={(event) => edit({ analyticsConsentCookieName: event.target.value })}
         />
         <FormHelperText id="analytics-consent-cookie-name-hint">{t.analyticsSettings.consentCookieNameHint}</FormHelperText>
       </FormControl>
@@ -203,7 +220,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
           value={value.analyticsConsentCookieValue}
           disabled={!canEdit || unavailable}
           inputProps={{ maxLength: 128, 'aria-describedby': 'analytics-consent-cookie-value-hint' }}
-          onChange={(event) => setDraft({ ...value, analyticsConsentCookieValue: event.target.value })}
+          onChange={(event) => edit({ analyticsConsentCookieValue: event.target.value })}
         />
         <FormHelperText id="analytics-consent-cookie-value-hint">{t.analyticsSettings.consentCookieValueHint}</FormHelperText>
       </FormControl>
@@ -215,7 +232,7 @@ export const AnalyticsSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
               checked={value.analyticsLoadWithoutConsent}
               disabled={!canEdit || unavailable}
               slotProps={{ input: { 'aria-describedby': 'analytics-load-without-consent-hint' } }}
-              onChange={(_, checked) => setDraft({ ...value, analyticsLoadWithoutConsent: checked })}
+              onChange={(_, checked) => edit({ analyticsLoadWithoutConsent: checked })}
             />
           )}
         />

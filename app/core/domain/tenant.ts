@@ -152,6 +152,21 @@ export const signInNoticeSchema = z.object({
   enabled: z.boolean(),
   text: z.string().trim().max(600),
 });
+export type SignInNotice = z.infer<typeof signInNoticeSchema>;
+
+const INVALID_SIGN_IN_NOTICE_EDIT = { message: `Send at least one valid field of: ${Object.keys(signInNoticeSchema.shape).join(', ')}` };
+
+export const signInNoticeInputSchema = z.union([
+  signInNoticeSchema,
+  signInNoticeSchema.partial().strict()
+    .refine((edit) => Object.values(edit).some((value) => value !== undefined), INVALID_SIGN_IN_NOTICE_EDIT),
+], { errorMap: () => INVALID_SIGN_IN_NOTICE_EDIT });
+export type SignInNoticeInput = z.infer<typeof signInNoticeInputSchema>;
+
+export const mergeSignInNotice = (stored: SignInNotice, edit: SignInNoticeInput): SignInNotice => ({
+  enabled: edit.enabled ?? stored.enabled,
+  text: edit.text ?? stored.text,
+});
 
 export const tenantSettingsSchema = z.object({
   analyticsTagId: analyticsTagIdSchema.nullable().optional(),
@@ -234,7 +249,7 @@ export const updateTenantSettingsInputSchema = z.object({
   analyticsLoadWithoutConsent: z.boolean().optional(),
   ...metaCapiSettingsShape,
   checkoutAppearance: checkoutAppearanceSchema.nullable().optional(),
-  signInNotice: signInNoticeSchema.optional(),
+  signInNotice: signInNoticeInputSchema.optional(),
   name: tenantSchema.shape.name.optional(),
   defaultLanguage: languageSchema.optional(),
   socialLinks: z.array(tenantSocialLinkSchema).max(SOCIAL_LINKS_MAX_COUNT).optional(),

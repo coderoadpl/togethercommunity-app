@@ -25,8 +25,9 @@ it.each([' analytics:true', 'analytics:true ', '   '])('preserves the stored con
   const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
   await waitFor(() => expect(save).toBeEnabled());
   expect(screen.getByLabelText(en.analyticsSettings.consentCookieValue)).toHaveValue(consentValue);
+  fireEvent.change(screen.getByLabelText(en.analyticsSettings.consentCookieName), { target: { value: 'site_consent' } });
   await userEvent.click(save);
-  await waitFor(() => expect(updates).toHaveBeenCalledWith(expect.objectContaining({ analyticsConsentCookieValue: consentValue })));
+  await waitFor(() => expect(updates).toHaveBeenCalledWith({ analyticsConsentCookieName: 'site_consent', analyticsConsentCookieValue: consentValue }));
 });
 
 it.each(['12345', '1234567', 'not-a-pixel'])('rejects invalid analytics before replacing a token: %s', async (pixel) => {
@@ -110,9 +111,7 @@ it('requires the pixel, privacy URL and write-only token before enabling CAPI in
   fireEvent.click(within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save }));
   await waitFor(() => expect(updates).toHaveBeenCalledWith({
     analyticsMetaCapiEnabled: true, analyticsMetaCapiTestEventCode: 'TEST123', analyticsMetaCapiConsentHeading: 'Share purchase data',
-    analyticsMetaCapiConsentBody: null, analyticsMetaCapiConsentAcceptLabel: null, analyticsMetaCapiConsentDeclineLabel: null,
-    privacyUrl: 'https://example.org/privacy',
-    analyticsTagId: null, analyticsMetaPixelId: '123456789', analyticsConsentCookieName: null, analyticsConsentCookieValue: null, analyticsLoadWithoutConsent: false,
+    privacyUrl: 'https://example.org/privacy', analyticsMetaPixelId: '123456789',
   }));
   expect(tokens).toHaveBeenCalledWith({ key: 'analyticsMetaCapiAccessToken', value: 'local-token' });
   expect(tokenInput).toHaveValue('');
@@ -186,6 +185,7 @@ it('locks the whole save while secrets refresh and resets partial-save evidence 
   const input = await screen.findByLabelText(en.metaCapi.token);
   await waitFor(() => expect(input).toBeEnabled());
   fireEvent.change(input, { target: { value: 'replacement-token' } });
+  fireEvent.change(screen.getByLabelText(en.analyticsSettings.tagId), { target: { value: 'G-EXAMPLE1' } });
   const save = within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
   await userEvent.click(save);
   await waitFor(() => expect(refreshing).toBe(true));
@@ -197,6 +197,7 @@ it('locks the whole save while secrets refresh and resets partial-save evidence 
   expect(tokens).toHaveBeenCalledOnce();
   expect(updates).toHaveBeenCalledOnce();
   failSettings = true;
+  fireEvent.change(screen.getByLabelText(en.analyticsSettings.tagId), { target: { value: 'G-EXAMPLE2' } });
   await userEvent.click(save);
   await screen.findByTestId(new RegExp('^toast-error-'));
   expect(screen.queryByText(en.analyticsSettings.tokenSavedSettingsFailed)).not.toBeInTheDocument();
@@ -221,6 +222,7 @@ it('keeps a remounted analytics form locked until the whole save settles', async
   const first = form();
   const save = () => within(screen.getByTestId('analytics-settings')).getByRole('button', { name: en.common.save });
   await waitFor(() => expect(save()).toBeEnabled());
+  fireEvent.change(screen.getByLabelText(en.analyticsSettings.tagId), { target: { value: 'G-EXAMPLE1' } });
   await userEvent.click(save());
   await waitFor(() => expect(updates).toHaveBeenCalledOnce());
   first.unmount();
@@ -285,15 +287,16 @@ it('does not infer a missing token when staff cannot read secrets', async () => 
   expect(secrets).not.toHaveBeenCalled();
 });
 
-it('keeps the token write-only, clears the draft on save and removes it after saving', async () => {
+it('keeps the token write-only and saves or removes it without sending unedited settings', async () => {
   const user = userEvent.setup();
   let configured = false;
   const saved = vi.fn();
   const removed = vi.fn();
+  const updates = vi.fn();
   const settings = { name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null };
   server.use(
     http.get('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
-    http.post('/api/tenant/settings', () => HttpResponse.json({ ok: true, data: { settings } })),
+    http.post('/api/tenant/settings', () => { updates(); return HttpResponse.json({ ok: true, data: { settings } }); }),
     http.get('/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: configured ? [{ key: 'analyticsMetaCapiAccessToken', maskedPreview: 'configured', updatedAt: '2026-11-05T10:00:00.000Z' }] : [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
     http.post('/api/tenant-secrets', async ({ request }) => {
       saved(await request.json());
@@ -320,4 +323,5 @@ it('keeps the token write-only, clears the draft on save and removes it after sa
   await user.click(save());
   await waitFor(() => expect(removed).toHaveBeenCalledOnce());
   await waitFor(() => expect(screen.queryByRole('checkbox', { name: en.integrations.remove })).toBeNull());
+  expect(updates).not.toHaveBeenCalled();
 });

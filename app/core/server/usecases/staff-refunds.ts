@@ -25,7 +25,6 @@ import {
   staffRefundWaitingConflict,
   validation,
   type AppError,
-  type MemberSubscription,
   type Order,
   type OrderRefundJob,
   type OrderRefundTotals,
@@ -98,23 +97,24 @@ const withinRateLimit = async (
   return limited.ok ? tenant : limited;
 };
 
-const runningSubscription = (subscription: MemberSubscription | null, order: Pick<Order, 'mode'>): boolean =>
-  subscription !== null && subscription.mode === order.mode && subscription.status !== 'canceled';
+const NO_SUBSCRIPTION_EFFECT = { cancelsSubscription: false, leavesSubscriptionRunning: false };
 
 // A full refund of the subscription's latest invoice also cancels the subscription when its charge.refunded arrives.
-const fullRefundCancelsSubscription = async (
+const fullRefundSubscriptionEffect = async (
   tenantId: string,
   order: Pick<Order, 'id' | 'kind' | 'mode' | 'providerObjectIds'>,
   deps: Pick<StaffRefundDeps, 'subscriptionOrders' | 'subscriptions'>,
-): Promise<boolean> => {
+): Promise<Pick<StaffRefundPreview, 'cancelsSubscription' | 'leavesSubscriptionRunning'>> => {
   const providerSubscriptionId = order.providerObjectIds['subscription'];
-  if (order.kind !== 'recurring' || providerSubscriptionId === undefined || order.providerObjectIds['invoice'] === undefined) return false;
-  if (deps.subscriptionOrders === undefined || deps.subscriptions === undefined) return false;
+  if (order.kind !== 'recurring' || providerSubscriptionId === undefined) return NO_SUBSCRIPTION_EFFECT;
+  if (deps.subscriptionOrders === undefined || deps.subscriptions === undefined) return NO_SUBSCRIPTION_EFFECT;
   const [latest, subscription] = await Promise.all([
     deps.subscriptionOrders.findLatestSubscriptionOrder(tenantId, providerSubscriptionId),
     deps.subscriptions.findByProviderSubscriptionId(tenantId, providerSubscriptionId),
   ]);
-  return latest?.id === order.id && runningSubscription(subscription, order);
+  if (subscription === null || subscription.mode !== order.mode || subscription.status === 'canceled') return NO_SUBSCRIPTION_EFFECT;
+  const cancelsSubscription = order.providerObjectIds['invoice'] !== undefined && latest?.id === order.id;
+  return { cancelsSubscription, leavesSubscriptionRunning: !cancelsSubscription && !subscription.cancelAtPeriodEnd };
 };
 
 export const previewStaffRefund = async (
@@ -128,7 +128,7 @@ export const previewStaffRefund = async (
   if (!tenant.ok) return tenant;
   const order = await deps.orderDetails.findById(tenant.value, orderId);
   if (order === null) return err(notFound('Order was not found'));
-  const [provider, platformCommittedCents, platformRefundedCents, hasLabel, returnableStock, invoice, refunds, cancelsSubscription] = await Promise.all([
+  const [provider, platformCommittedCents, platformRefundedCents, hasLabel, returnableStock, invoice, refunds, subscriptionEffect] = await Promise.all([
     providerCommittedCents(order, deps.payment),
     deps.staffRefunds.platformCommittedCents(tenant.value, order.id),
     deps.staffRefunds.platformRefundedCents(tenant.value, order.id),
@@ -136,7 +136,7 @@ export const previewStaffRefund = async (
     deps.staffRefunds.returnableStock(tenant.value, order.id),
     deps.invoices?.findCurrentByOrder(tenant.value, order.id) ?? null,
     deps.staffRefunds.listByOrder(tenant.value, order.id),
-    fullRefundCancelsSubscription(tenant.value, order, deps),
+    fullRefundSubscriptionEffect(tenant.value, order, deps),
   ]);
   const shipmentState = staffRefundShipmentState(order, hasLabel);
   const orderBlocker = staffRefundOrderBlocker(order);
@@ -164,7 +164,7 @@ export const previewStaffRefund = async (
     onPackingList: shipmentState.onPackingList,
     hasShipment: shipmentState.hasShipmentOrLabel,
     hasInvoice: invoice !== null,
-    cancelsSubscription,
+    ...subscriptionEffect,
     fullRefundOptions: staffRefundFulfilmentOptions(order, { coversRemainder: true, hasLabel }),
     waitingRefundId: waiting?.id ?? null,
     providerListedRefundIds: staffRefundsListedByProvider(refunds, provider.refunds),

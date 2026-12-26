@@ -49,7 +49,7 @@ const paidOrder: OrderListItem = {
 const preview: StaffRefundPreview = {
   orderId: 'o1', refundable: true, blockedReason: null, paidCents: 24900, refundedCents: 0, remainderCents: 24900, currency: 'PLN',
   mode: 'live', remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: true, returnableStock: [{ productId: 'mug', quantity: 1 }], onPackingList: true,
-  hasShipment: false, hasInvoice: false, cancelsSubscription: false, waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0,
+  hasShipment: false, hasInvoice: false, cancelsSubscription: false, leavesSubscriptionRunning: false, waitingRefundId: null, providerListedRefundIds: [], providerNotFinalCents: 0,
   fullRefundOptions: { restockOffered: true, restockDefault: true, removeFromPackingListOffered: true, removeFromPackingListDefault: true },
 };
 
@@ -751,6 +751,57 @@ describe('staff refund dialog', () => {
     expect(within(consequences).queryByText(qualifier)).toBeNull();
   });
 
+  it('warns that a full refund leaves the subscription running and never promises an end of access then', async () => {
+    serve({ order: { ...paidOrder, kind: 'recurring' } }, { ...preview, leavesSubscriptionRunning: true });
+    await renderDetail();
+    const dialog = await openDialog();
+    const consequences = within(dialog).getByTestId('staff-refund-consequences');
+    const running = [messages.consequenceSubscriptionRunning, messages.consequenceSubscriptionRunningHint, messages.consequenceAccessMayContinue];
+    for (const text of running) expect(within(consequences).getAllByText(text)[0]).toBeVisible();
+    expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
+
+    await userEvent.click(within(dialog).getByRole('switch', { name: new RegExp(messages.partialSwitch) }));
+    const amount = within(dialog).getByLabelText(messages.amountLabel);
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '10');
+    const info = within(dialog).getByTestId('staff-refund-partial-info');
+    const qualifier = messages.partialMayEndAccess({ access: true, subscription: false });
+    for (const text of running) {
+      expect(within(consequences).getAllByText(text)).toHaveLength(1);
+      expect(within(consequences).getByText(text)).not.toBeVisible();
+    }
+    expect(within(consequences).getByText(messages.consequenceAccessStays)).toBeVisible();
+    expect(within(consequences).getByText(qualifier)).toBeVisible();
+    expect(info).toHaveTextContent(`${messages.partialInfoTitle}${messages.partialInfoBody} ${qualifier}`);
+
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '249');
+    for (const text of running) expect(within(consequences).getAllByText(text)).toHaveLength(2);
+    expect(within(consequences).queryByText(messages.consequenceAccessStays)).toBeNull();
+    expect(within(consequences).queryByText(messages.consequenceAccessEnds)).toBeNull();
+    expect(info).toHaveTextContent(`${messages.partialFullRunningInfoTitle}${messages.partialFullRunningInfoBody}`);
+  });
+
+  it('warns about a running subscription without a word about access when the order grants none', async () => {
+    const goodsOnly = paidOrder.lines?.filter((line) => line.productType === 'physical');
+    serve({ order: { ...paidOrder, kind: 'recurring', lines: goodsOnly } }, { ...preview, grantsAccess: false, leavesSubscriptionRunning: true });
+    await renderDetail();
+    const consequences = within(await openDialog()).getByTestId('staff-refund-consequences');
+    expect(within(consequences).getAllByText(messages.consequenceSubscriptionRunning)[0]).toBeVisible();
+    expect(within(consequences).queryByText(messages.consequenceAccessMayContinue)).toBeNull();
+  });
+
+  it('has its own Polish wording for a subscription that keeps running', () => {
+    const polish = pl.sales.staffRefund;
+    const texts = [
+      polish.consequenceSubscriptionRunning, polish.consequenceSubscriptionRunningHint, polish.consequenceAccessMayContinue,
+      polish.partialFullRunningInfoTitle, polish.partialFullRunningInfoBody,
+    ];
+    expect(new Set(texts).size).toBe(texts.length);
+    for (const text of texts) expect(text).not.toMatch(/\b(access|subscription|refund|ends?|running)\b/iu);
+  });
+
   it('says access ends unless another purchase keeps it', async () => {
     serve({ order: paidOrder });
     await renderDetail();
@@ -758,6 +809,7 @@ describe('staff refund dialog', () => {
     expect(messages.consequenceAccessEnds).toContain('unless another purchase keeps it');
     expect(within(within(dialog).getByTestId('staff-refund-consequences')).getByText(messages.consequenceAccessEnds)).toBeVisible();
     expect(within(within(dialog).getByTestId('staff-refund-consequences')).queryByText(messages.consequenceSubscriptionCancelled)).toBeNull();
+    expect(within(within(dialog).getByTestId('staff-refund-consequences')).queryByText(messages.consequenceSubscriptionRunning)).toBeNull();
   });
 
   it('keeps the refusal outside the scrolling content, right above the buttons', async () => {

@@ -19,6 +19,7 @@ import {
   staffRefundMatchesRequest,
   staffRefundOrderBlocker,
   staffRefundPreviewReadable,
+  staffRefundPreviewSchema,
   staffRefundReason,
   staffRefundsListedByProvider,
 } from './index.js';
@@ -204,6 +205,17 @@ describe('staff refund rules', () => {
     expect(staffRefundPreviewReadable({ ...paidOrder, status: 'refunded', provider: 'simulated' })).toBe(false);
     expect(staffRefundPreviewReadable({ ...paidOrder, status: 'refunded', amountCents: 0 })).toBe(false);
     expect(staffRefundPreviewReadable({ ...paidOrder, status: 'pending' })).toBe(false);
+  });
+
+  it('reads a preview from a server that does not send whether the subscription keeps running as no', () => {
+    const olderAnswer = {
+      orderId: 'order-1', refundable: true, blockedReason: null, paidCents: 4900, refundedCents: 0, remainderCents: 4900, currency: 'PLN', mode: 'live',
+      remainderSource: 'provider', refundedAmountUnknown: false, grantsAccess: true, returnableStock: [], onPackingList: false, hasShipment: false, hasInvoice: false,
+      cancelsSubscription: false, waitingRefundId: null,
+      fullRefundOptions: { restockOffered: false, restockDefault: false, removeFromPackingListOffered: false, removeFromPackingListDefault: false },
+    };
+    expect(staffRefundPreviewSchema.parse(olderAnswer).leavesSubscriptionRunning).toBe(false);
+    expect(staffRefundPreviewSchema.parse({ ...olderAnswer, leavesSubscriptionRunning: true }).leavesSubscriptionRunning).toBe(true);
   });
 
   it('calls the refunded amount of an order marked refunded unknown while the refunds seen do not cover the payment', () => {

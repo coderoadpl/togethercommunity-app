@@ -122,6 +122,7 @@ export * from './coupon-review.js';
 export * from './invoice.js';
 export * from './fa3.js';
 export * from './invoice-positions.js';
+export * from './exchange-rate.js';
 export * from './ksef.js';
 export * from './versioning.js';
 export * from './version-preview.js';

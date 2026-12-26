@@ -133,10 +133,14 @@ export const buildApp = (deps: AppDeps) => {
     }
     if (htmlDocument && isCheckoutFormDocument(c.req.path, (key) => c.req.query(key))) {
       policy = policy
-        .replace(/script-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN} ${STRIPE_JS_ORIGINS}`)
-        .replace(/style-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`)
-        .replace(/connect-src [^;]+/, `$& ${STRIPE_API_ORIGIN}`)
-        .replace(/frame-src [^;]+/, `$& ${STRIPE_FRAME_ORIGINS}`);
+        .replace(/script-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`)
+        .replace(/style-src [^;]+/, `$& ${INPOST_GEOWIDGET_ORIGIN}`);
+      if (deps.stripeElementsEnabled === true) {
+        policy = policy
+          .replace(/script-src [^;]+/, `$& ${STRIPE_JS_ORIGINS}`)
+          .replace(/connect-src [^;]+/, `$& ${STRIPE_API_ORIGIN}`)
+          .replace(/frame-src [^;]+/, `$& ${STRIPE_FRAME_ORIGINS}`);
+      }
     }
     if (redirectOrigin !== undefined) policy = policy.replace("form-action 'self'", `form-action 'self' ${redirectOrigin}`);
     c.res.headers.set('content-security-policy', policy);

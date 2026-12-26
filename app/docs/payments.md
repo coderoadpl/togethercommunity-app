@@ -877,14 +877,18 @@ The form follows the light or dark theme of the page, including the wallet
 buttons. For staff test mode the test flag stays set while inline sessions are
 replaced, and the return page clears it once the server confirms the test
 payment as paid. The content security policy for this form is described in
-[Security](security.md#account-and-delivery-boundaries). The Stripe origins are
-part of the policy of every checkout form document in every environment,
-whether or not the flag is on.
+[Security](security.md#account-and-delivery-boundaries). Only the server
+middleware lists the Stripe origins, only on checkout form documents and only
+when the validated deployment flag is on. Static hosting headers and generated
+edge routes list none. If such a policy blocks Stripe.js, its loader rejects,
+the page retires the held inline session and offers the existing hosted-checkout
+fallback. The next pay action creates a fresh hosted session. The buyer can
+still pay through hosted Stripe Checkout; no inline payment is possible there.
 
 An installation that never enables the flag sees these changes:
 
-- the Stripe origins in the policy of checkout form documents; Stripe.js is
-  never requested;
+- no Stripe origins are added to any document policy, and Stripe.js is never
+  requested;
 - migration 0207 adds the `checkout_inline_attempts` table. With the flag off,
   a buyer page names an attempt only after it received an inline session while
   the flag was on (a rollback or a flag switched off), and any other caller of
@@ -912,8 +916,14 @@ An installation that never enables the flag sees these changes:
 - a direct sales link checkout whose provider returns no hosted URL is refused,
   and the created session is expired before its stock reservation is released.
 
-To try it on staging, set `STRIPE_ELEMENTS_ENABLED=true` on the staging
-deployment, save the workspace's sandbox `rk_test_` restricted key (with the
+To try it on staging, use checkout documents served directly by the server,
+not static hosting or the edge, and set `STRIPE_ELEMENTS_ENABLED=true` on that
+deployment. The flag alone does not enable inline payment on documents served
+by static hosting or the edge: their policies block Stripe.js. Enabling the
+form behind either, or in production, requires a separate change with the
+owner's recorded approval and acceptance of the residual session-cookie risk;
+the general authorisation to finish the inline checkout work is not that
+approval. Save the workspace's sandbox `rk_test_` restricted key (with the
 SetupIntents permission) together with its `pk_test_` publishable key in the
 **Test mode** card, sign in as an owner, enable **Stripe test mode** on a
 digital product checkout and pay with a Stripe test card. Wallets, BLIK,

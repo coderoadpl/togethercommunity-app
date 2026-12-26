@@ -225,29 +225,29 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
-Inline Stripe payment form (owner decision 2026-12-22): this amends the
-statements above about foreign code on checkout form documents. The owner
-authorised one more security remediation round covering all outstanding review
-findings of the inline Stripe checkout, and extending the content security
-policy by the minimum required Stripe origins, only on checkout form documents,
-with full-document navigation on exit. The checkout form documents (the same
-three kinds as in the parcel-locker amendment) may additionally allow
+Inline Stripe payment form: the owner's general authorisation on 2026-12-22
+covered finishing the inline checkout work, including outstanding review findings.
+The specific Stripe origins were an agent decision under that authorisation,
+not a recorded owner approval of those origins for production. Only the server
+middleware lists them, only when the deployment enables the inline form, and
+only on the three checkout form document kinds in the parcel-locker amendment:
 `https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
 `https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
-`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`; no
-other directive and no other document changes, and the server middleware, the
-static hosting headers and the generated edge routes list them for those
-documents only, with regression tests asserting that other documents do not.
+`https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`.
+No other directive or document changes. Static hosting headers and generated
+edge routes list no Stripe origin. With the inline form off, every document
+keeps its existing policy, including the parcel-locker map allowance.
 Load conditions: the inline form is off unless the deployment sets
 `STRIPE_ELEMENTS_ENABLED=true`, which server environment validation refuses in
 production, and the workspace has saved a verified publishable key; hosted
 Stripe Checkout stays the default and the fallback. Exit rule: once Stripe.js
 has been requested, leaving the document uses a full document navigation (no
-in-app router transition). This decision does not authorise a merge to `main`,
-a production deployment or live payments. Residual risk for the owner's review
-before any production enablement: Stripe.js runs on buyer checkout documents
+in-app router transition). Enabling the form behind static hosting or the edge,
+or in production, requires a separate change with the owner's recorded approval
+and acceptance of the residual risk: Stripe.js runs on buyer checkout documents
 under the same base-domain session cookie exposure as the parcel-locker map
-above.
+above. The general authorisation is not approval of a merge to `main`, a
+production deployment or live payments.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See

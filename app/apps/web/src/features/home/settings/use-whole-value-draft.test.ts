@@ -8,8 +8,8 @@ const matches = (entered: string, stored: string[]) => entered.trim() === stored
 const sameStored = (left: string[], right: string[]) => [...left].sort().join(' ') === [...right].sort().join(' ');
 
 const renderDraft = (initial: string[]) => {
-  const { result, rerender } = renderHook(({ stored, locked }) => useWholeValueDraft({ stored, locked, toEntered, matches, sameStored }), { initialProps: { stored: initial, locked: false } });
-  let latest = { stored: initial, locked: false };
+  const { result, rerender } = renderHook(({ stored, locked, answerUnread }) => useWholeValueDraft({ stored, locked, answerUnread, toEntered, matches, sameStored }), { initialProps: { stored: initial, locked: false, answerUnread: false } });
+  let latest = { stored: initial, locked: false, answerUnread: false };
   const update = (change: Partial<typeof latest>) => {
     latest = { ...latest, ...change };
     rerender(latest);
@@ -17,7 +17,8 @@ const renderDraft = (initial: string[]) => {
   return {
     current: () => result.current,
     receive: (stored: string[]) => update({ stored }),
-    lock: (locked: boolean) => update({ locked }),
+    lock: (locked: boolean) => update({ locked, answerUnread: false }),
+    awaitRead: () => update({ locked: true, answerUnread: true }),
     enter: (entered: string) => act(() => result.current.enter(entered)),
     act: (action: (draft: typeof result.current) => void) => act(() => action(result.current)),
   };
@@ -139,6 +140,7 @@ describe('useWholeValueDraft transitions from the starting value "a" and the edi
 
   const lock: Step = (draft) => draft.lock(true);
   const unlock: Step = (draft) => draft.lock(false);
+  const awaitRead: Step = (draft) => draft.awaitRead();
 
   const noDraft: Step[] = [];
   const edited = [type];
@@ -198,6 +200,11 @@ describe('useWholeValueDraft transitions from the starting value "a" and the edi
     ['locked', 'a read of the edit itself and success', [type, lock, send], [read('a x'), succeed, unlock], untouched('a x')],
     ['locked by another copy', 'an unread value equal to the edit and a read of a newer value', [type, lock], [read('a x'), read('b'), unlock], { ...editing(), changedElsewhere: true }],
     ['locked by another copy', 'an unread value equal to the edit and a read of the starting value', [type, lock], [read('a x'), read('a'), unlock], editing()],
+    ['not sent', 'the refusal of another field', [type, takeBack, lock, send], [refuse, awaitRead], untouched('a')],
+    ['refused, stored value moved', 'an unread answer', refusedAndMoved, [awaitRead], { ...editing(), refused: true }],
+    ['refused, stored value moved', 'an unread answer and a read', refusedAndMoved, [awaitRead, unlock], { ...editing(), refused: true, changedElsewhere: true }],
+    ['showing stored', 'an unread answer', viewed, [awaitRead], editing()],
+    ['showing stored', 'an unread answer and a read', viewed, [awaitRead, unlock], { ...editing(), shown: 'b', changedElsewhere: true, showingStored: true }],
     ['locked, showing stored', 'the starting value and a newer value', [...viewed, lock], [read('a')], editing()],
     ['refused, showing stored', 'discard, typing and a newer value', refusedAndViewed, [discard, type, read('c')], { ...editing('a x', 'b'), changedElsewhere: true }],
   ])('%s: %s', (_state, _event, reach, events, expected) => {

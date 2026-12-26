@@ -27,6 +27,7 @@ export const CheckoutAppearanceSettings = ({ canEdit }: { canEdit: boolean }) =>
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutAppearance ?? {},
     locked: settings.locked,
+    answerUnread: settings.answerUnread,
     toEntered: (appearance: CheckoutAppearance) => appearance,
     matches: appearanceMatches,
     sameStored: sameCheckoutAppearance,
@@ -89,7 +90,7 @@ export const CheckoutAppearanceSettings = ({ canEdit }: { canEdit: boolean }) =>
       {settings.isError ? <Alert severity="error">{localizePanelError(settings.error, t)}</Alert> : null}
       <StoredValueChangedNotice draft={draft} save={save} />
       {save.error === null ? null : <Alert severity="error">{localizePanelError(save.error, t)}</Alert>}
-      {save.saved ? <Typography data-testid="checkout-appearance-saved">{t.billing.saved}</Typography> : null}
+      {save.saved && !save.locked ? <Typography data-testid="checkout-appearance-saved">{t.billing.saved}</Typography> : null}
     </SectionCard>
   );
 };

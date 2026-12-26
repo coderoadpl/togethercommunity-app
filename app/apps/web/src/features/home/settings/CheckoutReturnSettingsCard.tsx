@@ -23,6 +23,7 @@ export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) =>
   const draft = useWholeValueDraft({
     stored: settings.data?.settings.checkoutReturnOrigins ?? [],
     locked: settings.locked,
+    answerUnread: settings.answerUnread,
     toEntered: (origins: string[]) => origins.join('\n'),
     matches: textMatches,
     sameStored: sameCheckoutReturnOrigins,

@@ -39,7 +39,6 @@ export const useWholeValueSave = ({ submission, fields, onStored }: {
       if (isConflict(error)) readSettings();
     },
   });
-  const outcome = answers.outcomeOf(save.context?.ticket);
   const saving = pending || (status.reading && settings.fetchStatus === 'fetching');
   return {
     submit: (changes: Parameters<typeof save.mutate>[0]) => {
@@ -48,13 +47,10 @@ export const useWholeValueSave = ({ submission, fields, onStored }: {
     forgetOutcome: save.reset,
     saving,
     locked,
-    unreadFields: status.unreadFields,
-    refusedFields: status.refusedFields,
     submittedFields: save.context?.ticket.fields ?? [],
-    unreadHere: outcome === 'unread',
-    saved: save.isSuccess && outcome === 'confirmed',
-    savedUnread: status.savedUnread || (status.stored && settings.fetchStatus !== 'fetching'),
-    refusedUnchecked: status.refusedUnchecked,
+    saved: save.isSuccess && answers.confirmed(save.context?.ticket),
+    savedUnread: status.stored && !saving,
+    refusedUnchecked: status.refused && !saving,
     readAgain: () => void settings.refetch(),
     error: isOutdatedCopy(save.error) ? null : save.error,
   };

@@ -172,6 +172,22 @@ const submitForm = (saveLabel: string) => {
   fireEvent.submit(form);
 };
 
+const alertsIn = (copy: Pick<typeof screen, 'queryAllByRole'>) => copy.queryAllByRole('alert').map((alert) => alert.textContent ?? '').join(' ');
+
+const expectOnlyUnreadNotice = (copy: Pick<typeof screen, 'queryAllByRole' | 'getByTestId' | 'queryByTestId'>, words: typeof labels, answer: string, editKept: boolean) => {
+  expect(copy.getByTestId('stored-value-unread').textContent).toBe(`${answer}${editKept ? words.editKept : ''}${words.readAgain}`);
+  expect(copy.queryByTestId('stored-value-changed')).not.toBeInTheDocument();
+  [words.refusedChange, words.refused, words.refusedUnsaved].forEach((claim) => expect(alertsIn(copy)).not.toContain(claim));
+};
+
+const openTwoCopies = async (panel: ReactElement, initial: StoredSettings) => {
+  const opened = openPanel(<><div data-testid="first-copy">{panel}</div><div data-testid="second-copy">{panel}</div></>, initial);
+  const first = within(screen.getByTestId('first-copy'));
+  const second = within(screen.getByTestId('second-copy'));
+  await waitFor(() => screen.getAllByRole('textbox').forEach((field) => expect(field).toBeEnabled()));
+  return { ...opened, first, second };
+};
+
 describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, savedMessage, control, controlIn, read, readText, newer, newerText, edited, editedText }) => {
   const openWithEdit = async () => {
     const opened = openPanel(panel, read);
@@ -210,6 +226,7 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     expect(screen.queryByRole('button', { name: labels.useStored })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: labels.keepEdit })).not.toBeInTheDocument();
     expect(control()).toHaveValue(editedText);
+    expect(screen.getByText(labels.editKept)).toBeInTheDocument();
     expect(button(labels.readAgain)).toBeEnabled();
     opened.restoreReads();
     await userEvent.click(button(labels.readAgain));
@@ -230,8 +247,8 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     await screen.findByText(labels.refusedUnchecked);
     opened.close();
     opened.reopen();
-    expect(screen.getByText(labels.refusedUncheckedElsewhere)).toBeInTheDocument();
-    expect(screen.queryByText(labels.refusedUnchecked)).not.toBeInTheDocument();
+    expect(screen.getByText(labels.refusedUnchecked)).toBeInTheDocument();
+    expect(screen.queryByText(labels.editKept)).not.toBeInTheDocument();
     expect(control()).toBeDisabled();
     expect(button(saveLabel)).toBeDisabled();
     expect(button(labels.readAgain)).toBeEnabled();
@@ -304,6 +321,28 @@ describe.each(panels)('$name saved from an outdated copy', ({ panel, saveLabel, 
     expect(controlIn(first)).toHaveValue(newerText);
     expect(controlIn(second)).toHaveValue(editedText);
     expect(second.getByTestId('stored-value-changed')).toBeInTheDocument();
+  });
+
+  it('does not call a refused edit unsaved while another copy has stored the same value and no read followed', async () => {
+    const opened = await openTwoCopies(panel, read);
+    const { first, second } = opened;
+    fireEvent.change(controlIn(first), { target: { value: editedText } });
+    fireEvent.change(controlIn(second), { target: { value: editedText } });
+    opened.changeElsewhere(newer);
+    await userEvent.click(first.getByRole('button', { name: saveLabel }));
+    await first.findByText(labels.refused);
+    await userEvent.click(second.getByRole('button', { name: labels.keepEdit }));
+    opened.failReads();
+    await userEvent.click(second.getByRole('button', { name: saveLabel }));
+    await second.findByRole('button', { name: labels.readAgain });
+    expect(opened.storedValue()).toEqual(edited);
+    expect(controlIn(first)).toHaveValue(editedText);
+    expectOnlyUnreadNotice(first, labels, labels.savedUnread, true);
+    opened.restoreReads();
+    await userEvent.click(first.getByRole('button', { name: labels.readAgain }));
+    await waitFor(() => expect(controlIn(first)).toBeEnabled());
+    expect(controlIn(first)).toHaveValue(editedText);
+    expect(first.queryAllByRole('alert')).toHaveLength(0);
   });
 
   it('locks a reopened panel before an older save answers', async () => {
@@ -726,6 +765,34 @@ describe('two panels on one page', () => {
   });
 });
 
+describe('two copies of checkout appearance', () => {
+  it('does not keep the saved label of one copy beside an unread answer of the other', async () => {
+    const opened = await openTwoCopies(<CheckoutAppearanceSettings canEdit />, { checkoutAppearance: { displayName: 'Studio' } });
+    const { first, second } = opened;
+    const nameIn = (copy: typeof first) => copy.getByTestId('checkout-appearance-displayName');
+    fireEvent.change(nameIn(first), { target: { value: 'First studio' } });
+    await userEvent.click(first.getByRole('button', { name: en.billing.save }));
+    await first.findByTestId('checkout-appearance-saved');
+    await waitFor(() => expect(nameIn(second)).toHaveValue('First studio'));
+    fireEvent.change(nameIn(second), { target: { value: 'Second studio' } });
+    const answer = opened.holdAnswer();
+    await userEvent.click(second.getByRole('button', { name: en.billing.save }));
+    await waitFor(() => expect(opened.storedValue()).toEqual({ checkoutAppearance: { displayName: 'Second studio' } }));
+    opened.changeElsewhere({ checkoutAppearance: { displayName: 'Newer studio' } });
+    await opened.refetch();
+    opened.failReads();
+    answer();
+    await first.findByTestId('stored-value-unread');
+    expect(first.queryByTestId('checkout-appearance-saved')).not.toBeInTheDocument();
+    expect(second.queryByTestId('checkout-appearance-saved')).not.toBeInTheDocument();
+    opened.restoreReads();
+    await userEvent.click(first.getByRole('button', { name: labels.readAgain }));
+    await waitFor(() => expect(nameIn(first)).toBeEnabled());
+    expect(nameIn(first)).toHaveValue('Newer studio');
+    expect(nameIn(second)).toHaveValue('Newer studio');
+  });
+});
+
 describe('delivery options in another order', () => {
   const evening = { ...locker, id: 'evening', label: 'Evening locker' };
   const field = (name: string, row: number) => screen.getByRole('textbox', { name: `${name} ${row}` });
@@ -784,8 +851,8 @@ describe('the parcel map token next to delivery options', () => {
     expect(opened.startedSaves()).toBe(1);
     opened.failReads();
     answer();
-    await screen.findByText(labels.savedUnreadElsewhere);
-    expect(screen.queryByText(labels.savedUnread)).not.toBeInTheDocument();
+    await screen.findByText(labels.savedUnread);
+    expect(screen.queryByText(labels.editKept)).not.toBeInTheDocument();
     expect(label()).toHaveValue('Parcel locker');
     expect(label()).toBeDisabled();
   });
@@ -793,7 +860,7 @@ describe('the parcel map token next to delivery options', () => {
   it.each([
     { language: 'en', copy: en, refused: false }, { language: 'pl', copy: pl, refused: false },
     { language: 'en', copy: en, refused: true }, { language: 'pl', copy: pl, refused: true },
-  ] as const)('names the token-only answer beside a rates edit in $language, refused: $refused', async ({ language, copy, refused }) => {
+  ] as const)('describes an unread token-only answer without a field or an owner beside a rates edit in $language, refused: $refused', async ({ language, copy, refused }) => {
     window.localStorage.setItem('together-language', language);
     const opened = openPanel(<LanguageProvider><div data-testid="token-panel"><ShippingSettingsPanel canEdit /></div><div data-testid="rates-panel"><ShippingSettingsPanel canEdit /></div></LanguageProvider>, {
       shippingRates: [locker], inpostGeowidgetToken: 'token-1',
@@ -812,22 +879,18 @@ describe('the parcel map token next to delivery options', () => {
     opened.failReads();
     await userEvent.click(tokenPanel.getByRole('button', { name: copy.common.save }));
     expect(await tokenPanel.findByText(copy.common.changedElsewhere.savedUnread)).toBeInTheDocument();
-    expect(tokenPanel.getByTestId('stored-value-unread')).toHaveTextContent(copy.common.changedElsewhere.submittedChange);
-    expect(ratesPanel.queryByText(copy.common.changedElsewhere.savedUnread)).not.toBeInTheDocument();
-    const savedMessage = ratesPanel.getByText(copy.common.changedElsewhere.savedUnreadElsewhere);
-    const savedNotice = savedMessage.closest('[role="alert"]');
-    expect(savedNotice).toHaveTextContent(copy.shipping.geowidgetToken);
-    expect(savedNotice).not.toHaveTextContent(copy.shipping.settingsHeading);
-    expect(savedNotice).toHaveTextContent(copy.common.changedElsewhere.savedSettings);
-    expect(savedNotice).not.toHaveTextContent(copy.common.changedElsewhere.submittedChange);
-    if (refused) {
-      const refusedMessage = ratesPanel.getByText(copy.common.changedElsewhere.refused);
-      expect(refusedMessage.closest('[role="alert"]')).toHaveTextContent(copy.shipping.settingsHeading);
-      expect(refusedMessage.closest('[role="alert"]')).toHaveTextContent(copy.common.changedElsewhere.refusedChange);
-    }
+    expectOnlyUnreadNotice(tokenPanel, copy.common.changedElsewhere, copy.common.changedElsewhere.savedUnread, false);
+    expectOnlyUnreadNotice(ratesPanel, copy.common.changedElsewhere, copy.common.changedElsewhere.savedUnread, true);
     expect(rateLabel()).toHaveValue('Edited locker');
     expect(opened.requests).toHaveLength(refused ? 2 : 1);
     expect(opened.requests.at(-1)).toEqual({ inpostGeowidgetToken: 'token-3' });
+    opened.restoreReads();
+    await userEvent.click(ratesPanel.getByRole('button', { name: copy.common.changedElsewhere.readAgain }));
+    await waitFor(() => expect(rateLabel()).toBeEnabled());
+    expect(alertsIn(tokenPanel)).toBe('');
+    expect(rateLabel()).toHaveValue('Edited locker');
+    expect(alertsIn(ratesPanel).includes(`${copy.common.changedElsewhere.refusedChange}: ${copy.shipping.settingsHeading}${copy.common.changedElsewhere.refused}`)).toBe(refused);
+    expect(alertsIn(ratesPanel)).not.toContain(copy.shipping.geowidgetToken);
   });
 
   it.each([{ language: 'en', copy: en }, { language: 'pl', copy: pl }] as const)('does not present the save of another copy as the refused change here in $language', async ({ language, copy }) => {
@@ -845,11 +908,12 @@ describe('the parcel map token next to delivery options', () => {
     opened.failReads();
     await userEvent.click(first.getByRole('button', { name: copy.common.save }));
     expect(await first.findByText(copy.common.changedElsewhere.savedUnread)).toBeInTheDocument();
-    expect(second.getByTestId('stored-value-unread')).toHaveTextContent(copy.shipping.settingsHeading);
-    expect(second.getByTestId('stored-value-unread')).toHaveTextContent(copy.common.changedElsewhere.savedUnreadElsewhere);
-    expect(second.queryByText(copy.common.changedElsewhere.savedUnread)).not.toBeInTheDocument();
-    expect(second.getByTestId('stored-value-unread')).not.toHaveTextContent(copy.common.changedElsewhere.submittedChange);
-    expect(second.getByText(copy.common.changedElsewhere.refused)).toBeInTheDocument();
+    expectOnlyUnreadNotice(second, copy.common.changedElsewhere, copy.common.changedElsewhere.savedUnread, true);
+    expect(rateLabel(second)).toHaveValue('Edited locker');
+    opened.restoreReads();
+    await userEvent.click(second.getByRole('button', { name: copy.common.changedElsewhere.readAgain }));
+    expect(await second.findByText(copy.common.changedElsewhere.refused)).toBeInTheDocument();
+    expect(alertsIn(second)).toContain(`${copy.common.changedElsewhere.refusedChange}: ${copy.shipping.settingsHeading}`);
     expect(rateLabel(second)).toHaveValue('Edited locker');
   });
 
@@ -890,9 +954,55 @@ describe('the parcel map token next to delivery options', () => {
     await waitFor(() => expect(opened.requests).toHaveLength(2));
     if (readOutcome === 'paused') act(() => onlineManager.setOnline(false));
     release();
-    expect(await screen.findByText('The last request was refused. The current settings could not be checked, so these changes may already be saved. Read the settings again to check.')).toBeInTheDocument();
+    expect(await screen.findByText('A save was refused, and the settings have not been read since. Read the settings again.')).toBeInTheDocument();
     expect(screen.queryByText(labels.refusedUnsaved)).not.toBeInTheDocument();
     expect(button(labels.readAgain)).toBeEnabled();
+  });
+
+  it.each(['token-1', ' token-1 '])('does not name the token as refused when it was left as %j and only the rates were sent', async (unsentToken) => {
+    const opened = await openWithToken();
+    fireEvent.change(token(), { target: { value: 'token-3' } });
+    fireEvent.change(token(), { target: { value: unsentToken } });
+    fireEvent.change(label(), { target: { value: 'Edited locker' } });
+    opened.changeElsewhere({ shippingRates: [{ ...locker, label: 'Newer locker' }], inpostGeowidgetToken: 'token-1' });
+    opened.failReads();
+    await userEvent.click(button(en.common.save));
+    await screen.findByRole('button', { name: labels.readAgain });
+    expect(opened.requests).toEqual([{ shippingRates: [{ ...locker, label: 'Edited locker' }], startedFrom: { shippingRates: [locker] } }]);
+    expect(alertsIn(screen)).not.toContain(en.shipping.geowidgetToken);
+    expectOnlyUnreadNotice(screen, labels, labels.refusedUnchecked, true);
+    opened.restoreReads();
+    await userEvent.click(button(labels.readAgain));
+    await screen.findByText(labels.refused);
+    expect(alertsIn(screen)).toContain(`${labels.refusedChange}: ${en.shipping.settingsHeading}`);
+    expect(alertsIn(screen)).not.toContain(en.shipping.geowidgetToken);
+    expect(label()).toHaveValue('Edited locker');
+  });
+
+  it('names a refused token and the refused rates of another copy separately, and only after a read', async () => {
+    const opened = await openTwoCopies(<ShippingSettingsPanel canEdit />, { shippingRates: [locker], inpostGeowidgetToken: 'token-1' });
+    const { first, second } = opened;
+    const rateLabel = { name: `${en.shipping.rateLabel} 1` };
+    fireEvent.change(first.getByRole('textbox', { name: new RegExp(en.shipping.geowidgetToken) }), { target: { value: 'token-3' } });
+    fireEvent.change(first.getByRole('textbox', rateLabel), { target: { value: 'Edited locker' } });
+    opened.changeElsewhere({ shippingRates: [{ ...locker, label: 'Newer locker' }], inpostGeowidgetToken: 'token-1' });
+    await userEvent.click(first.getByRole('button', { name: en.common.save }));
+    await first.findByText(labels.refused);
+    await userEvent.click(first.getByRole('button', { name: labels.useStored }));
+    fireEvent.change(second.getByRole('textbox', rateLabel), { target: { value: 'Other locker' } });
+    opened.changeElsewhere({ shippingRates: [{ ...locker, label: 'Latest locker' }], inpostGeowidgetToken: 'token-1' });
+    opened.failReads();
+    await userEvent.click(second.getByRole('button', { name: en.common.save }));
+    await first.findByRole('button', { name: labels.readAgain });
+    expectOnlyUnreadNotice(first, labels, labels.refusedUnchecked, true);
+    expectOnlyUnreadNotice(second, labels, labels.refusedUnchecked, true);
+    opened.restoreReads();
+    await userEvent.click(first.getByRole('button', { name: labels.readAgain }));
+    await second.findByText(labels.refused);
+    expect(alertsIn(first)).toContain(`${labels.refusedChange}: ${en.shipping.geowidgetToken}`);
+    expect(alertsIn(first)).not.toContain(en.shipping.settingsHeading);
+    expect(alertsIn(second)).toContain(`${labels.refusedChange}: ${en.shipping.settingsHeading}`);
+    expect(alertsIn(second)).not.toContain(en.shipping.geowidgetToken);
   });
 
   it('follows a newer token after the edit was taken back and does not send the earlier one', async () => {

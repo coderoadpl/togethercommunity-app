@@ -40,10 +40,7 @@ const createAnswers = (client: QueryClient) => {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => revision,
     sent: (changes: SettingsChanges): Submission => ({ owner, fields: Object.keys(changes).filter((field) => field !== 'startedFrom'), afterRead: null }),
-    outcomeOf: (submission: Submission | undefined): 'none' | 'unread' | 'confirmed' => {
-      if (removed || submission?.owner !== owner || submission.afterRead === null) return 'none';
-      return finishedRead > submission.afterRead ? 'confirmed' : 'unread';
-    },
+    confirmed: (submission: Submission | undefined) => !removed && submission?.owner === owner && submission.afterRead !== null && finishedRead > submission.afterRead,
     answered: (ticket: Submission, kind: Answer['kind'], values: Partial<SettingsData['settings']> = {}) => {
       if (removed || ticket.owner !== owner) return;
       ticket.afterRead = read;
@@ -66,10 +63,7 @@ const createAnswers = (client: QueryClient) => {
       return {
         reading: selected.some(([, answer]) => !answer.missing),
         stored: selected.some(([, answer]) => answer.kind === 'stored'),
-        unreadFields: selected.filter(([, answer]) => answer.kind === 'stored').map(([field]) => field),
-        refusedFields: selected.filter(([, answer]) => answer.kind === 'refused').map(([field]) => field),
-        savedUnread: selected.some(([, answer]) => answer.kind === 'stored' && answer.missing),
-        refusedUnchecked: selected.some(([, answer]) => answer.kind === 'refused'),
+        refused: selected.some(([, answer]) => answer.kind === 'refused'),
       };
     },
   };
@@ -96,12 +90,14 @@ export const useWholeValueAnswers = (fields?: readonly SettingsField[]) => {
   const hasPendingSave = () => client.isMutating(savesOf(fields)) > 0;
   const pending = useSyncExternalStore(subscribeToSaves, hasPendingSave, hasPendingSave);
   const status = answers.status(fields);
-  return { answers, settings, status, pending, hasPendingSave, locked: pending || status.stored || status.refusedUnchecked };
+  const answerUnread = status.stored || status.refused;
+  return { answers, settings, status, pending, hasPendingSave, answerUnread, locked: pending || answerUnread };
 };
 
 export const useWholeValueSettings = (fields?: readonly SettingsField[]) => {
-  const { answers, settings, locked } = useWholeValueAnswers(fields);
+  const { answers, settings, answerUnread, locked } = useWholeValueAnswers(fields);
   return {
+    answerUnread,
     locked,
     data: settings.data === undefined ? undefined : { ...settings.data, settings: answers.effective(settings.data.settings) },
     isSuccess: settings.isSuccess,

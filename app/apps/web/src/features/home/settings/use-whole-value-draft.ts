@@ -11,6 +11,7 @@ interface Draft<Entered, Stored> {
 interface WholeValueDraftOptions<Entered, Stored> {
   stored: Stored;
   locked: boolean;
+  answerUnread: boolean;
   toEntered(stored: Stored): Entered;
   matches(entered: Entered, stored: Stored): boolean;
   sameStored(left: NoInfer<Stored>, right: NoInfer<Stored>): boolean;
@@ -35,17 +36,18 @@ const draftAgainstStored = <Entered, Stored>(
 };
 
 export const useWholeValueDraft = <Entered, Stored>(value: WholeValueDraftOptions<Entered, Stored>) => {
-  const { stored, toEntered, matches, sameStored } = value;
+  const { stored, answerUnread, toEntered, matches, sameStored } = value;
   const [previousDraft, setDraft] = useState<Draft<Entered, Stored> | null>(null);
   const draft = value.locked ? previousDraft : draftAgainstStored(previousDraft, value);
   if (draft !== previousDraft) setDraft(draft);
-  const changedElsewhere = draft !== null && !sameStored(draft.baseline, stored) && !matches(draft.entered, stored);
+  const edited = draft !== null && !matches(draft.entered, draft.baseline);
+  const changedElsewhere = !answerUnread && draft !== null && !sameStored(draft.baseline, stored) && !matches(draft.entered, stored);
   const showingStored = changedElsewhere && draft.viewed;
   const changeSubmitted = (change: (submitted: Draft<Entered, Stored>) => Draft<Entered, Stored> | null) => () =>
-    setDraft((current) => current !== null && current.entered === draft?.entered ? change(current) : current);
+    setDraft((current) => edited && current !== null && current.entered === draft.entered ? change(current) : current);
   return {
     shown: draft === null || showingStored ? toEntered(stored) : draft.entered,
-    edit: draft === null || matches(draft.entered, draft.baseline) ? null : { entered: draft.entered, baseline: draft.baseline },
+    edit: edited ? { entered: draft.entered, baseline: draft.baseline } : null,
     invalid: draft?.invalid ?? false,
     refused: draft?.refused ?? false,
     changedElsewhere,

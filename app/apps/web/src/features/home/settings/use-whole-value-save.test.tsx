@@ -35,8 +35,8 @@ it('leaves the settings cache unchanged and keeps an edit entered while the save
   const cached = tenantSettingsOutputSchema.parse(settingsWith('read'));
   queryClient.setQueryData(actions.tenantSettings.queryKey, { ...cached, personalisationMaxBytes: 1024 });
   const { result } = renderHook(() => {
-    const { locked } = useWholeValueSettings();
-    const draft = useWholeValueDraft({ stored: 'read', locked, toEntered: (stored: string) => stored, matches: sameText, sameStored: sameText });
+    const { locked, answerUnread } = useWholeValueSettings();
+    const draft = useWholeValueDraft({ stored: 'read', locked, answerUnread, toEntered: (stored: string) => stored, matches: sameText, sameStored: sameText });
     return { draft, save: useWholeValueSave({ submission: draft.submission }) };
   }, { wrapper: withClient(queryClient) });
   act(() => result.current.draft.enter('saved'));

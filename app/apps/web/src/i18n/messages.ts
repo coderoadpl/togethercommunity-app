@@ -473,12 +473,9 @@ export interface Messages {
     retry: string;
     unsavedChanges: string;
     changedElsewhere: {
-      submittedChange: string;
-      savedSettings: string;
       refusedChange: string;
       refused: string;
       refusedUnchecked: string;
-      refusedUncheckedElsewhere: string;
       refusedUnsaved: string;
       notice: string;
       showingStored: string;
@@ -487,7 +484,7 @@ export interface Messages {
       useStored: string;
       keepEdit: string;
       savedUnread: string;
-      savedUnreadElsewhere: string;
+      editKept: string;
       readAgain: string;
     };
     unsavedChangesConfirm: string;

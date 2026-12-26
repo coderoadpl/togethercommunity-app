@@ -875,20 +875,22 @@ document kinds: `https://js.stripe.com` and `https://*.js.stripe.com` in
 in `frame-src`. No other directive or document changes. The flag defaults to
 false and server environment validation refuses it in production. With it off,
 every document keeps its existing policy, including the parcel-locker map
-allowance. Static hosting headers and generated edge routes list no Stripe
-origin, regardless of the flag. Regression tests cover the flag and document
+allowance. Static hosting headers and the default policies in the generated edge
+routes list no Stripe origin, regardless of the flag. The edge keeps a policy
+that the server sent. With the flag on, checkout form
+documents that pass through it therefore allow the Stripe origins. Regression tests cover the flag and document
 scope as well as both static policy files.
 The owner's general authorisation on 2026-12-22 covered finishing the inline
 checkout work; the specific origins were an agent decision, not a recorded owner
 approval for production. Enabling the form behind static hosting or the edge,
 or in production, requires a separate change with the owner's recorded approval
 and acceptance of the residual base-domain session-cookie exposure described in
-`app/CLAUDE.md`.
+`app/CLAUDE.md`. This is a rule for operators; only production refuses the flag.
 The page requests Stripe.js only when the deployment enables the inline form,
 the workspace has a verified publishable key and the buyer has submitted a
 payable order; once requested, leaving the document becomes a full document
-navigation. A static or edge policy that blocks Stripe.js triggers the existing
-hosted-checkout fallback, not an inline payment. See
+navigation. When a policy blocks Stripe.js, the page offers hosted checkout in
+its place. For the limits of that fallback, see
 [the inline payment form](payments.md#inline-payment-form).
 Static headers cannot resolve tenant settings, test mode or cookie consent.
 Their script allowance does not load either library: the client still requires a

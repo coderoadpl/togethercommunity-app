@@ -10,6 +10,8 @@ import { createBuyerTimelineRepository } from './buyer-timeline.js';
 import { createCheckoutSnapshotRepository } from './checkout-snapshots.js';
 import { createEmailOutboxRepository } from './email-outbox.js';
 import { createEntitlementSubjectReader } from './entitlement-subjects.js';
+import { createKeyDownloadAttachRepository } from './key-download-files.js';
+import { createLockWaitWatch } from './lock-wait-test-helpers.js';
 import { captureMemberSignInBinding, recordMemberSignIn } from './member-events.js';
 import { waitForSettledOrderChanges } from './order-change-feed-test-helpers.js';
 import { createOrderChangeRepository } from './order-changes.js';
@@ -22,10 +24,12 @@ import {
   createProcessedPaymentEventRepository,
   createCheckoutConsentCaptureRepository,
   createProductGrantRepository,
+  createProductPriceRepository,
+  createProductRepository,
 } from './repositories.js';
 import {
   autoInvoiceJobs, checkoutConsentCaptures, checkoutConsentJobs, checkoutSnapshots, emailEvents, emailOutbox, marketingContacts, members, metaCapiOutbox, orderRefundJobs, orders, processedPaymentEvents, productGrants,
-  memberEvents, productPrices, products, productStock, stockEvents, stockReservations, consents, tenantAdmins, tenants, user,
+  memberEvents, memberSubscriptions, productPrices, products, productStock, stockEvents, stockReservations, consents, tenantAdmins, tenants, user,
 } from './schema.js';
 import { createStockRepository } from './stock.js';
 import { waitForTestCondition } from './test-condition.js';
@@ -156,7 +160,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await database?.close(); });
 beforeEach(async () => {
-  for (const table of [orderRefundJobs, autoInvoiceJobs, metaCapiOutbox, emailEvents, emailOutbox, consents, productGrants, processedPaymentEvents, orders, memberEvents, marketingContacts, members, stockReservations, stockEvents, productStock, checkoutSnapshots, checkoutConsentCaptures]) {
+  for (const table of [orderRefundJobs, autoInvoiceJobs, metaCapiOutbox, emailEvents, emailOutbox, consents, memberSubscriptions, productGrants, processedPaymentEvents, orders, memberEvents, marketingContacts, members, stockReservations, stockEvents, productStock, checkoutSnapshots, checkoutConsentCaptures]) {
     await database.db.delete(table);
   }
   await createCheckoutConsentCaptureRepository(database.db).create(legacyTenant.id, {
@@ -476,6 +480,137 @@ describe('lock order of the payment webhook and a simulated sales-link purchase'
     expect(rows.orders.map((order) => [order.status, order.cancelReason])).toStrictEqual([['paid', null], ['paid', null]]);
     expect(rows.refundJobs).toStrictEqual([]);
     expect(rows.levels).toStrictEqual([{ productId: 'course-1', onHand: 3, reserved: 0 }, { productId: 'poster-1', onHand: 0, reserved: 0 }]);
+    expect(h.errors).toStrictEqual([]);
+  });
+});
+
+describe('subscription payment for a product with tracked stock', () => {
+  const { queueBehindRowLock, untilLockWaiters } = createLockWaitWatch(beforeEach);
+  const tenantId = legacyTenant.id;
+  const productId = 'download-1';
+
+  beforeAll(async () => {
+    const createdAt = '2026-11-01T09:00:00.000Z';
+    await database.db.insert(products).values({ id: productId, tenantId, type: 'digital_download', slug: 'download', title: 'Download', description: '', priceCents: 4900, currency: 'PLN', published: true, vatRate: 23, createdAt });
+    await database.db.insert(productPrices).values([
+      { id: 'price-download-once', tenantId, productId, kind: 'one_time', interval: null, amountCents: 4900, currency: 'PLN', active: true, createdAt },
+      { id: 'price-download-month', tenantId, productId, kind: 'recurring', interval: 'month', amountCents: 4900, currency: 'PLN', active: true, createdAt },
+    ]);
+  });
+
+  const downloadHarness = () => {
+    const h = harness();
+    Object.assign(h.webhookDeps, { products: createProductRepository(database.db), prices: createProductPriceRepository(database.db) });
+    return h;
+  };
+  const paid = (id: string, price: { priceId: string; subscriptionId: string | null }, checkoutSnapshotId: string | null = null): PaymentWebhookEvent => ({
+    id: `evt_${id}`, type: 'checkout.session.completed', objectId: `cs_${id}`, tenantIds: [tenantId], livemode: true,
+    checkoutSession: {
+      ...sessionBase, paymentIntentId: `pi_${id}`, amountTotalCents: 4900, subscriptionId: price.subscriptionId,
+      metadata: { attribution: null, tenantId, productId, priceId: price.priceId, memberEmail: sessionBase.email, language: null, checkoutConsentCaptureId: 'capture-1', couponCheckoutSessionId: null, checkoutSnapshotId },
+    },
+  });
+  const pay = (h: Harness, event: PaymentWebhookEvent) => fulfillStripeWebhook(legacyTenant, event, h.webhookDeps);
+  const subscription = paid('subscription', { priceId: 'price-download-month', subscriptionId: 'sub_1' });
+  const oneTime = paid('one_time', { priceId: 'price-download-once', subscriptionId: null });
+  const changeFiles = () => createKeyDownloadAttachRepository(database.db)
+    .attach(tenantId, { productId, stagedFileId: 'missing', apiKeyId: 'key', replacesAssetId: undefined, versionNote: null, now: '2026-11-15T10:00:00.000Z' });
+
+  const holdStockCommit = (h: Harness) => {
+    const { paymentTransaction } = h.webhookDeps;
+    let reached = (): void => undefined;
+    let resume = (): void => undefined;
+    const atStockCommit = new Promise<void>((resolve) => { reached = resolve; });
+    const resumed = new Promise<void>((resolve) => { resume = resolve; });
+    h.webhookDeps.paymentTransaction = {
+      run: (operation, ...rest) => paymentTransaction.run((transaction) => {
+        const { stock } = transaction;
+        if (stock === undefined) throw new Error('The payment transaction has no stock repository');
+        return operation({ ...transaction, stock: { ...stock, commit: async (...input) => {
+          reached();
+          await resumed;
+          return stock.commit(...input);
+        } } });
+      }, ...rest),
+    };
+    return { atStockCommit, resume };
+  };
+
+  const fileDone = { status: 'fulfilled', value: { kind: 'staged_not_found' } };
+  const paymentDone = { status: 'fulfilled', value: ok({ processed: true }) };
+
+  describe.each([{ grant: 'a new grant', held: false }, { grant: 'a grant the buyer already holds', held: true }])('with $grant', ({ held }) => {
+    const prepared = async () => {
+      const h = downloadHarness();
+      await track(productId, 5);
+      if (held) expect(await pay(h, oneTime)).toStrictEqual(ok({ processed: true }));
+      return h;
+    };
+    const expectSubscriptionRecorded = async (h: Harness) => {
+      const rows = await tenantRows();
+      expect(rows.orders.map((order) => [order.status, order.cancelReason])).toStrictEqual(Array.from({ length: held ? 2 : 1 }, () => ['paid', null]));
+      expect(rows.grants).toStrictEqual([{ productId }]);
+      expect(rows.levels).toStrictEqual([{ productId, onHand: held ? 3 : 4, reserved: 0 }]);
+      expect(h.errors).toStrictEqual([]);
+    };
+
+    it('finishes together with a file change of the product that started first', async () => {
+      const h = await prepared();
+      expect(await queueBehindRowLock(
+        database.url,
+        { statement: 'SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', values: [tenantId, productId] },
+        [changeFiles, () => pay(h, subscription)],
+      )).toStrictEqual([fileDone, paymentDone]);
+      await expectSubscriptionRecorded(h);
+    });
+
+    it('finishes together with a file change of the product that started after the payment recorded its order', async () => {
+      const h = await prepared();
+      const commit = holdStockCommit(h);
+      const observer = new pg.Client({ connectionString: database.url });
+      await observer.connect();
+      try {
+        const paying = pay(h, subscription);
+        await commit.atStockCommit;
+        const changing = changeFiles();
+        await untilLockWaiters(observer, 1);
+        commit.resume();
+        expect(await Promise.allSettled([paying, changing])).toStrictEqual([paymentDone, fileDone]);
+      } finally {
+        commit.resume();
+        await observer.end();
+      }
+      await expectSubscriptionRecorded(h);
+    });
+  });
+
+  it('finishes together with a file change that started first when it was bought through a checkout snapshot', async () => {
+    const h = downloadHarness();
+    await track(productId, 5);
+    const checkoutSnapshotId = 'snapshot-subscription';
+    await createCheckoutSnapshotRepository(database.db).create(tenantId, {
+      id: checkoutSnapshotId, tenantId, salesLinkId: null, currency: 'PLN', createdAt: '2026-11-15T10:00:00.000Z',
+      lines: [{ priceId: 'price-download-month', productId, name: 'Download', productType: 'digital_download', grossCents: 4900, netCents: 3984, vatRate: 23, vatCents: 916, vatExemptionBasis: null, issuedCount: null }],
+    });
+    const snapshotSubscription = paid('snapshot_subscription', { priceId: 'price-download-month', subscriptionId: 'sub_1' }, checkoutSnapshotId);
+    expect(await queueBehindRowLock(
+      database.url,
+      { statement: 'SELECT 1 FROM product_stock WHERE tenant_id = $1 AND product_id = $2 FOR UPDATE', values: [tenantId, productId] },
+      [changeFiles, () => pay(h, snapshotSubscription)],
+    )).toStrictEqual([fileDone, paymentDone]);
+    expect((await tenantRows()).levels).toStrictEqual([{ productId, onHand: 4, reserved: 0 }]);
+  });
+
+  it('is fulfilled and not cancelled when the product is sold out', async () => {
+    const h = downloadHarness();
+    await track(productId, 0);
+    expect(await pay(h, subscription)).toStrictEqual(ok({ processed: true }));
+    const rows = await tenantRows();
+    expect(rows.orders.map((order) => [order.status, order.cancelReason])).toStrictEqual([['paid', null]]);
+    expect(rows.refundJobs).toStrictEqual([]);
+    expect(rows.grants).toStrictEqual([{ productId }]);
+    expect(rows.levels).toStrictEqual([{ productId, onHand: 0, reserved: 0 }]);
+    expect(rows.stockEventTypes.toSorted()).toStrictEqual(['committed_late', 'oversold', 'tracking_enabled']);
     expect(h.errors).toStrictEqual([]);
   });
 });

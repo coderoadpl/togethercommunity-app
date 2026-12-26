@@ -169,6 +169,9 @@ Owner-session `POST /api/tenant/settings` updates only supplied fields and retur
 A supplied field is replaced as a whole. `crossBorderVat` and `signInNotice` are
 the exceptions: their fields may be sent separately and those left out keep their
 stored values. `null` removes `crossBorderVat`; `signInNotice` does not accept it.
+To have an outdated `checkoutReturnOrigins`, `shippingRates` or
+`checkoutAppearance` refused instead of saved, send the values you read in
+[`startedFrom`](settings.md#saves-from-an-outdated-copy).
 The following JSON body is a schema example, not tax or legal advice:
 
 ```http

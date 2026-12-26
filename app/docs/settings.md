@@ -94,6 +94,91 @@ string clears it) or through the shop manifest's `checkoutReturnOrigins`. See
 [Return and cancel addresses](shop-integration.md#return-and-cancel-addresses)
 for the request rules and error answers.
 
+## Saves from an outdated copy
+
+`checkoutReturnOrigins`, `shippingRates` and `checkoutAppearance` are saved as a
+whole. `POST /api/tenant/settings` accepts an optional `startedFrom` object with
+the values of these fields that the edit started from. When a value named there
+differs from the stored one, the request is refused with `conflict` (HTTP 409)
+and `error.details.reason` set to `outdated_copy`, and nothing in it is saved.
+Any other `conflict` from this endpoint, such as a carrier connection that
+changed while it was being checked, does not carry this reason. A request
+without `startedFrom` replaces the supplied field as before and is not compared.
+Shop management keys and the shop manifest do not accept `startedFrom`.
+
+What counts as a difference:
+
+- `shippingRates`: the order of the delivery options counts. The Checkout
+  keeps the stored order within the options open to everyone and within those a
+  coupon unlocks, and shows the unlocked ones after the others. The order inside
+  `unlockedByCouponIds` and `shipsTo` does not count.
+- `checkoutReturnOrigins`: neither the order of the list nor letter case counts.
+- Differences in formatting only do not count for any of the three fields.
+
+The values are compared twice. The first comparison runs after the permission
+checks and before coupons are checked or a carrier directory is asked, so a
+request that is already outdated reaches neither. The second one runs while the
+settings row is locked, so it also covers two saves sent at the same time. When
+another session saves between the two, the coupon check and the carrier
+directory may still run, and a coupon or carrier error may be answered instead
+of `conflict`; the outdated value is not saved in either case.
+
+Studio sends `startedFrom` for these three fields. A save that carries any field
+of a panel locks the panel while it is pending. A success or an `outdated_copy`
+refusal keeps the panel locked until a successful settings read started after
+that answer; any other error unlocks it at once and shows its ordinary message.
+While the panel is locked, no settings read and no answer to another copy of the
+panel changes an edit in it. A successful answer ends only the submitted edit; a
+refusal marks only the submitted edit, so a token that was not sent is not
+marked. An edit is otherwise compared only with settings that were read.
+
+While such an answer has no successful read after it, Studio says only that a
+save was accepted or refused, that the settings have not been read since and,
+when the panel holds an edit, that this edit is kept. It names no field and no
+owner, compares nothing with the edit and shows neither a lasting Saved label
+nor a statement that something is not saved. While the first read is running,
+only the lock is shown. If that read fails, pauses or is cancelled, this notice
+appears and offers another read. A view of the saved version returns to the edit
+until the read finishes.
+
+After a refusal Studio keeps the edit and reads the settings again. After that
+read, a remaining refusal says that the saved settings differ from the version
+the edit started from. When that difference ends, it says only that the last
+request was refused and the remaining changes are not saved yet. The refusal
+covers both the delivery options and any token sent with them, names the ones
+that are still refused in that panel, and stays in the open panel while
+something from that request is still an edit. For each edit it ends once a
+successful settings read started after the answer returns the edit, once the
+edit is taken back, kept or discarded, and with the next save; a new edit does
+not bring it back. Closing the panel drops the edit and its refusal; a panel
+reopened before that read stays locked and offers the read, and shows the read
+settings after it.
+
+After a successful save Studio shows the submitted field values while waiting
+for a settings read started after the answer. The response never writes into the
+shared settings cache. Only a successful, non-manual settings read confirms the
+current value: a read started before the answer, a manual cache write, a failed,
+paused or cancelled read confirms nothing. The panel stays locked until then,
+including after closing and reopening it. The success message of the delivery
+options names what was saved: the delivery options, the parcel map token or
+both. The success messages of the other two panels do not name the setting. One
+ordinary save still causes one settings read, without timers or polling.
+
+The unread-answer record belongs to the settings query in its query client, with
+separate entries for affected fields, not to a mounted panel. It is removed when
+that query is removed or the client is cleared, and is not shared with a client
+for another workspace or signed-in session. A pending settings mutation locks
+each of these panels whose fields it carries, including a panel reopened before
+the answer. Delivery options and the parcel map token share that lock; an
+unrelated panel can still save. A hanging request keeps the affected panel
+locked until it ends. The lock prevents a reopened edit or newer submission from
+overtaking that answer, so no edit-generation record is needed. An edit already
+open in another copy of the panel is kept unless a settings read started after
+the answer returns that same value, which is then stored.
+
+A browser tab opened before this behaviour was released sends no `startedFrom`
+until it is reloaded.
+
 ## Surfaces
 
 The owner assigns verified custom domains to the workspace's `main` role and

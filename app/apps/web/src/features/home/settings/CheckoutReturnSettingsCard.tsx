@@ -1,47 +1,52 @@
-import { useState } from 'react';
 import { Alert, Button, FormControl, FormHelperText, FormLabel, OutlinedInput } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { checkoutReturnOriginsSchema, normalizeCheckoutReturnOrigin, sameCheckoutReturnOrigins } from '#core/domain/index.js';
 
-import { actions } from '../../../api.js';
 import { SectionCard } from '../../../components/layout/index.js';
 import { useToastOutcome } from '../../../components/ui/Toast.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { StoredValueChangedNotice } from './StoredValueChangedNotice.js';
+import { useWholeValueDraft } from './use-whole-value-draft.js';
+import { useWholeValueSave } from './use-whole-value-save.js';
+import { useWholeValueSettings } from './whole-value-answers.js';
 
 const originLines = (text: string): string[] => text.split('\n').map((line) => line.trim()).filter((line) => line !== '');
 
+const textMatches = (text: string, origins: string[]): boolean =>
+  sameCheckoutReturnOrigins(originLines(text).map((line) => normalizeCheckoutReturnOrigin(line) ?? line), origins);
+
+const savedFields = ['checkoutReturnOrigins'] as const;
+
 export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
-  const queryClient = useQueryClient();
-  const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [invalid, setInvalid] = useState(false);
-  const value = draft ?? (settings.data?.settings.checkoutReturnOrigins ?? []).join('\n');
-  const update = useMutation({
-    ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-      setDraft(null);
-    },
+  const settings = useWholeValueSettings(savedFields);
+  const draft = useWholeValueDraft({
+    stored: settings.data?.settings.checkoutReturnOrigins ?? [],
+    locked: settings.locked,
+    answerUnread: settings.answerUnread,
+    toEntered: (origins: string[]) => origins.join('\n'),
+    matches: textMatches,
+    sameStored: sameCheckoutReturnOrigins,
   });
-  const unavailable = !settings.isSuccess || update.isPending;
-  useToastOutcome(update.isSuccess, t.common.saved, update.error === null ? null : localizePanelError(update.error, t));
+  const save = useWholeValueSave({ submission: draft.submission, fields: savedFields });
+  const unavailable = !settings.isSuccess || save.locked;
+  useToastOutcome(save.saved, t.common.saved, save.error === null ? null : localizePanelError(save.error, t));
 
   return (
     <SectionCard
       title={t.shipping.returnOriginsHeading}
       description={t.shipping.returnOriginsIntro}
       data-testid="checkout-return-settings"
-      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable}>{t.shipping.returnOriginsSave}</Button> : undefined}
+      actions={canEdit ? <Button type="submit" variant="contained" disabled={unavailable || draft.changedElsewhere}>{save.saving ? t.common.saving : t.shipping.returnOriginsSave}</Button> : undefined}
       onSubmit={(event) => {
         event.preventDefault();
-        const origins = checkoutReturnOriginsSchema.safeParse(originLines(value));
+        if (!canEdit || unavailable || draft.changedElsewhere || draft.edit === null) return;
+        const origins = checkoutReturnOriginsSchema.safeParse(originLines(draft.edit.entered));
         if (!origins.success) {
-          setInvalid(true);
+          draft.markInvalid();
           return;
         }
-        update.mutate({ checkoutReturnOrigins: origins.data });
+        save.submit({ checkoutReturnOrigins: origins.data, startedFrom: { checkoutReturnOrigins: draft.edit.baseline } });
       }}
     >
       <FormControl fullWidth>
@@ -50,17 +55,15 @@ export const CheckoutReturnSettingsCard = ({ canEdit }: { canEdit: boolean }) =>
           id="checkout-return-origins"
           multiline
           minRows={2}
-          value={value}
-          disabled={!canEdit || unavailable}
+          value={draft.shown}
+          disabled={!canEdit || unavailable || draft.showingStored}
           inputProps={{ 'aria-describedby': 'checkout-return-origins-hint', spellCheck: false }}
-          onChange={(event) => {
-            setInvalid(false);
-            setDraft(event.target.value);
-          }}
+          onChange={(event) => draft.enter(event.target.value)}
         />
         <FormHelperText id="checkout-return-origins-hint">{t.shipping.returnOriginsHint}</FormHelperText>
       </FormControl>
-      {invalid ? <Alert severity="error" role="alert">{t.shipping.returnOriginsInvalid}</Alert> : null}
+      <StoredValueChangedNotice draft={draft} save={save} />
+      {draft.invalid ? <Alert severity="error" role="alert">{t.shipping.returnOriginsInvalid}</Alert> : null}
     </SectionCard>
   );
 };

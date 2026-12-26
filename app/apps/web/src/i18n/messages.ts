@@ -472,9 +472,25 @@ export interface Messages {
     status: string;
     retry: string;
     unsavedChanges: string;
+    changedElsewhere: {
+      refusedChange: string;
+      refused: string;
+      refusedUnchecked: string;
+      refusedUnsaved: string;
+      notice: string;
+      showingStored: string;
+      showStored: string;
+      backToEdit: string;
+      useStored: string;
+      keepEdit: string;
+      savedUnread: string;
+      editKept: string;
+      readAgain: string;
+    };
     unsavedChangesConfirm: string;
     saving: string;
     saved: string;
+    savedSubject: (params: { subject: string }) => string;
     rowActions: (params: { name: string }) => string;
   };
   nativeValidation: {

@@ -39,6 +39,7 @@ is a proposal awaiting the owner; D9 stays in force until it is accepted.
   `license-lint` + `migration-lint` + `tenant-scope-check` + `tenant-neutral-lint` +
   `depcruise` + `knip` + `doc-lint` + `language-lint` + `test` —
   the **static** gate.
+  Its PostgreSQL suites refuse to start without an exported `DATABASE_URL`; Vitest does not load `.env`.
 - `pnpm run smoke` = the **runtime** gate: it verifies the installed dependency
   tree matches `pnpm-lock.yaml`, drops+recreates an isolated
   `together_smoke` database (never touches your dev-seeded data), migrates

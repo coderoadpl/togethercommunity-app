@@ -13,6 +13,7 @@ Thank you for helping improve Together.
 4. Prepare the local database before running any gate: start Docker, then run
    `pnpm run db:up && pnpm run db:migrate && pnpm run db:seed` from `app/`.
    The gates expect a migrated and seeded database and fail without one.
+   Then run `export DATABASE_URL=postgres://together:together@localhost:48912/together` in the shell that runs the gates: the PostgreSQL suites in `check` refuse to start without it, and Vitest does not load `.env`.
 5. Make the change, add or update tests and documentation, and keep commits
    focused.
 6. Run the static gate `pnpm run check` and the runtime gate `pnpm run smoke`

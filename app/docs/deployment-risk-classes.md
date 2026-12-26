@@ -84,7 +84,7 @@ Review metadata therefore keeps PRs merged into `staging-next` in
 `ungated_integration_prs`, including their `base_ref`, separate
 from the `merged_prs` list of PRs merged into `staging`.
 
-Both branches must require up-to-date status checks and resolved review threads.
+`main` and `staging` must both require up-to-date status checks and resolved review threads.
 The live settings remain weaker in two places, which are open gaps rather than
 waived requirements: `main-protection` has
 `strict_required_status_checks_policy=false`, so `main` does not require

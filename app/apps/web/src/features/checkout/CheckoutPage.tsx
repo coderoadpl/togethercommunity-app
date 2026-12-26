@@ -519,7 +519,7 @@ export const CheckoutPage = ({ productRef: routeProductRef, salesLinkSlug }: { p
   if (checkoutStatus === 'success') {
     const paidStatus = paymentStatus.data?.status === 'paid' ? paymentStatus.data : undefined;
     const subscriptionSuccess = paidStatus?.purchaseKind === 'subscription';
-    const confirmedTest = paidStatus?.mode === 'test';
+    const confirmedTest = paidStatus?.mode === 'test' || (paidStatus !== undefined && paidStatus.mode === undefined && sessionId?.startsWith('cs_test_') === true);
     const testNotice = paymentPaid ? confirmedTest : testPurchase;
     const waiting = !paymentSettled;
     const failed = waiting && statusRequestFailed;

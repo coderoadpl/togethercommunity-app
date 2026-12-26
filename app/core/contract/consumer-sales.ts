@@ -18,7 +18,7 @@ export const consumerSalesRequestSchema = z.object({
   from: z.string(),
   to: z.string(),
   format: z.enum(['json', 'csv']).default('json'),
-  reportVersion: z.literal(CONSUMER_SALES_REPORT_VERSION).optional(),
+  reportVersion: z.string().regex(/^[1-9]\d{0,3}$/).refine((value) => Number(value) >= 2 && Number(value) <= 1000).optional(),
 }).strict().superRefine((value, ctx) => {
   const parsed = consumerSalesQuerySchema.safeParse({ from: value.from, to: value.to });
   if (!parsed.success) for (const issue of parsed.error.issues) ctx.addIssue(issue);

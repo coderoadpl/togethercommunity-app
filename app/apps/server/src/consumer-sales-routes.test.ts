@@ -20,6 +20,18 @@ const harness = (actor = identity, rows: ConsumerSalesOrder[] = []) => {
 };
 
 describe('consumer sales HTTP contracts', () => {
+  it.each(['2', '3', '1000'])('answers later clients requesting version %s with its own version', async (version) => {
+    for (const format of ['json', 'csv']) {
+      const response = await harness(identity, [{ ...paidOrder, currency: 'EUR' }]).app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&format=${format}&reportVersion=${version}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-consumer-sales-version')).toBe('2');
+    }
+  });
+  it.each(['', '1', '2.5', '-2', '1001', 'Infinity', '2e0', '02', 'abc'])('rejects nonsensical report version %s', async (version) => {
+    const response = await harness().app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&reportVersion=${version}`);
+    expect(response.status).toBe(400);
+    expect(response.headers.has('x-consumer-sales-version')).toBe(false);
+  });
   it.each(['json', 'csv'])('refuses unmarked %s reports that hide exclusions, refunds or manual work', async (format) => {
     const cases: ConsumerSalesOrder[][] = [
       [{ ...paidOrder, currency: 'EUR' }],

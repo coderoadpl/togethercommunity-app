@@ -668,7 +668,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
   outputSchema: S,
   body?: unknown,
   signal?: AbortSignal,
-  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseHeader?: { name: string; value: string; error: AppError }; invalidResponseError?: AppError; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
+  raw?: { body?: BodyInit; headers: Record<string, string>; multipart?: boolean; redactErrors?: boolean; redactResponseErrors?: boolean; redactedResponse?: RedactedResponse; responseFilename?: string; responseHeader?: { name: string; minimumVersion: number; error: AppError }; responseBinary?: string | readonly string[]; emptyBinary?: boolean; protectedRead?: boolean },
 ): Promise<Branded<Result<z.output<S>, AppError>, M>> => {
   const fetchImpl = options.fetchImpl ?? fetch;
   const traceparent = options.traceparent?.();
@@ -710,8 +710,9 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
     if (response.status === 404) return err(failedAt('server', notFound()));
   }
 
-  if (response.ok && raw?.responseHeader !== undefined && response.headers.get(raw.responseHeader.name) !== raw.responseHeader.value) {
-    return err(raw.responseHeader.error);
+  if (response.ok && raw?.responseHeader !== undefined) {
+    const version = response.headers.get(raw.responseHeader.name) ?? '';
+    if (!/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version)) || Number(version) < raw.responseHeader.minimumVersion) return err(raw.responseHeader.error);
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {
@@ -753,7 +754,7 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   const data = outputSchema.safeParse(envelope.data.data);
   if (!data.success) {
-    return err(raw?.invalidResponseError ?? internal(`Response data from ${diagnosticPath} does not match the contract`));
+    return err(internal(`Response data from ${diagnosticPath} does not match the contract`));
   }
   return ok(data.data);
 };
@@ -1977,13 +1978,13 @@ export const createApiClient = (options: ApiClientOptions) => ({
     options, API_ROUTES.consumerSalesSummary.method,
     `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, reportVersion: CONSUMER_SALES_REPORT_VERSION }).toString()}`,
     consumerSalesSummarySchema, undefined, signal,
-    { headers: {}, invalidResponseError: consumerSalesUpdateError() },
+    { headers: {}, responseHeader: { name: CONSUMER_SALES_VERSION_HEADER, minimumVersion: Number(CONSUMER_SALES_REPORT_VERSION), error: consumerSalesUpdateError() } },
   ),
   exportConsumerSales: (input: ConsumerSalesQuery, signal?: AbortSignal) => request(
     options, API_ROUTES.consumerSalesSummary.method,
     `${API_ROUTES.consumerSalesSummary.path}?${new URLSearchParams({ ...input, format: 'csv', reportVersion: CONSUMER_SALES_REPORT_VERSION }).toString()}`,
     ordersExportOutputSchema, undefined, signal,
-    { headers: {}, responseFilename: `consumer-sales-${input.from}-${input.to}.csv`, responseHeader: { name: CONSUMER_SALES_VERSION_HEADER, value: CONSUMER_SALES_REPORT_VERSION, error: consumerSalesUpdateError() } },
+    { headers: {}, responseFilename: `consumer-sales-${input.from}-${input.to}.csv`, responseHeader: { name: CONSUMER_SALES_VERSION_HEADER, minimumVersion: Number(CONSUMER_SALES_REPORT_VERSION), error: consumerSalesUpdateError() } },
   ),
   exportOrders: (input: OrdersExportQueryInput, signal?: AbortSignal) => {
     const params = new URLSearchParams({ format: input.format });

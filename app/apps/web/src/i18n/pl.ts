@@ -5019,7 +5019,7 @@ export const pl: Messages = {
     payIdle: ({ price }) => format('Zapłać {price}', { price }),
     payPending: 'Przekierowywanie do Stripe…',
     simulatedPaymentNote: 'Ta płatność zostanie zasymulowana — nie pobierzemy żadnych pieniędzy.',
-    orderSentTitle: 'Zamówienie zostało wysłane',
+    orderSentTitle: 'Nie udało się potwierdzić zamówienia',
     orderSentBody: 'Sprawdź e-mail z dostępem lub potwierdzeniem zamówienia. Możesz też zalogować się i sprawdzić swój dostęp.',
     successPendingTitle: 'Czekamy na potwierdzenie płatności…',
     successPendingBody: 'Zwykle trwa to kilka sekund. Gdy płatność zostanie potwierdzona, ta strona sama się odświeży, a na Twój adres e-mail trafi wiadomość z potwierdzeniem zakupu i linkiem do logowania.',

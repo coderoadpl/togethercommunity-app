@@ -40,6 +40,22 @@ const loadPreset = async (user: ReturnType<typeof userEvent.setup>, preset: stri
 };
 
 describe('ConsumerSalesCard', () => {
+  it.each(['validation', 'report_version_unavailable'])('hides the previous same-period totals after a %s reload error', async (reason) => {
+    let failing = false;
+    server.use(http.get('/api/orders/consumer-sales-summary', () => failing
+      ? HttpResponse.json({ ok: false, error: { code: 'unavailable', message: 'Report unavailable', details: { reason } } }, { status: 503 })
+      : HttpResponse.json({ ok: true, data: summary('2026-09-01', '2026-09-30') }, { headers: { 'x-consumer-sales-version': '2' } })));
+    const user = userEvent.setup();
+    renderWithProviders(<ConsumerSalesCard />);
+    await loadPreset(user, en.sales.consumerSalesPreviousMonth);
+    await screen.findByRole('table', { name: en.sales.consumerSalesTotal });
+    failing = true;
+    await user.click(screen.getByRole('button', { name: en.sales.consumerSalesLoad }));
+    await screen.findByRole('button', { name: en.common.retry });
+    expect(screen.queryAllByRole('table')).toHaveLength(0);
+    expect(screen.queryByText(new RegExp(en.sales.consumerSalesGeneratedAt))).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: en.sales.consumerSalesDownload })).toBeDisabled();
+  });
   it('loads nothing until a period is chosen and blocks download while the preview refreshes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-09-30T22:00:00Z'));
@@ -50,7 +66,7 @@ describe('ConsumerSalesCard', () => {
     server.use(http.get('/api/orders/consumer-sales-summary', async () => {
       requests += 1;
       if (requests === 2) await pending;
-      return HttpResponse.json({ ok: true, data: summary('2026-09-01', '2026-09-30', { totals: { ...amounts, orderCount: requests, grossCents: requests * 100 } }) });
+      return HttpResponse.json({ ok: true, data: summary('2026-09-01', '2026-09-30', { totals: { ...amounts, orderCount: requests, grossCents: requests * 100 } }) }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     renderWithProviders(<ConsumerSalesCard />);
     expect(screen.getByText(en.sales.consumerSalesChooseMonth)).toBeInTheDocument();
@@ -85,7 +101,7 @@ describe('ConsumerSalesCard', () => {
       const params = new URL(request.url).searchParams;
       queries.push(params.toString());
       if (params.get('format') === 'csv') return new HttpResponse('summary,rate\nsummary,5', { headers: { 'content-type': 'text/csv', 'x-consumer-sales-version': '2' } });
-      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') });
+      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     renderWithProviders(<ConsumerSalesCard />);
     await user.click(screen.getByRole('combobox', { name: en.sales.consumerSalesPreset }));
@@ -109,7 +125,7 @@ describe('ConsumerSalesCard', () => {
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       const params = new URL(request.url).searchParams;
       queries.push(params.toString());
-      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') });
+      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '') }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     renderWithProviders(<ConsumerSalesCard />);
     await loadPreset(user, en.sales.consumerSalesPreviousMonth);
@@ -134,7 +150,7 @@ describe('ConsumerSalesCard', () => {
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       queries.push(new URL(request.url).search);
       return fail ? HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Orders have missing stored VAT rates or lines' } }, { status: 400 })
-        : HttpResponse.json({ ok: true, data: summary('2026-11-01', '2026-11-30', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] }) });
+        : HttpResponse.json({ ok: true, data: summary('2026-11-01', '2026-11-30', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [], refundsToReconcile: [], ordersNeedingManualHandling: [] }) }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-22T12:00:00Z'));
@@ -187,7 +203,7 @@ describe('ConsumerSalesCard', () => {
   it('shows an empty state for a period without sales, refunds or listed orders', async () => {
     server.use(http.get('/api/orders/consumer-sales-summary', ({ request }) => {
       const params = new URL(request.url).searchParams;
-      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [] }) });
+      return HttpResponse.json({ ok: true, data: summary(params.get('from') ?? '', params.get('to') ?? '', { rates: [], totals: { orderCount: 0, lineCount: 0, netCents: 0, vatCents: 0, grossCents: 0 }, orderIds: [], refundsNeedingManualAllocation: { count: 0, grossCents: 0, rows: [] }, foreignOrders: [] }) }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     renderWithProviders(<ConsumerSalesCard />);
     await loadPreset(userEvent.setup(), en.sales.consumerSalesPreviousMonth);
@@ -205,7 +221,7 @@ describe('ConsumerSalesCard', () => {
           { orderId: 'order-5', paidDate: '2026-09-06', paidDateSource: 'paidAt', status: 'refunded', currency: 'PLN', paidGrossCents: 3000, recordedRefundCents: 0, unrecordedRefundCents: 3000, reason: 'full_refund_not_recorded' },
         ],
         ordersNeedingManualHandling: [{ orderId: 'order-6', paidDate: '2026-09-07', paidDateSource: 'paidAt', paidGrossCents: 1000, lineGrossCents: 1500, refundedInPeriodCents: 300, reason: 'line_total_differs_from_payment' }],
-      }) });
+      }) }, { headers: { 'x-consumer-sales-version': '2' } });
     }));
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-02T10:00:00Z'));

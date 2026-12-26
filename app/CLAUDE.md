@@ -225,10 +225,12 @@ script. The owner accepts this platform-wide exposure on the strength of
 InPost being the only foreign code on those documents, the load conditions
 and the full-navigation exit.
 
-Inline Stripe payment form: the Stripe origins below have no recorded approval
-for production. Only the server middleware lists them,
-only when the deployment enables the inline form, and
-only on the three checkout form document kinds in the parcel-locker amendment:
+Inline Stripe payment form (owner decision 2026-12-22): this amends the
+statements above about foreign code on checkout form documents. The decision
+allows finishing the inline checkout outside production. It does not name the
+origins below, and no approval of them for production is recorded. Only the
+server middleware lists them, only when the deployment enables the inline form,
+and only on the three checkout form document kinds in the parcel-locker amendment:
 `https://js.stripe.com` and `https://*.js.stripe.com` in `script-src`,
 `https://api.stripe.com` in `connect-src`, and `https://js.stripe.com`,
 `https://*.js.stripe.com` and `https://hooks.stripe.com` in `frame-src`.
@@ -242,14 +244,14 @@ Load conditions: the inline form is off unless the deployment sets
 production, and the workspace has saved a verified publishable key; hosted
 Stripe Checkout stays the default and the fallback. Exit rule: once Stripe.js
 has been requested, leaving the document uses a full document navigation (no
-in-app router transition). Enabling the form behind static hosting or the edge,
-or in production, requires a separate change with the owner's recorded approval
+in-app router transition). This decision does not authorise a merge to `main`,
+a production deployment or live payments. Enabling the form behind static hosting
+or the edge, or in production, requires a separate change with the owner's recorded approval
 and acceptance of the residual risk: Stripe.js runs on buyer checkout documents
 under the same base-domain session cookie exposure as the parcel-locker map
 above. This is a rule for operators, not a technical barrier: outside production
 the edge does not stop the form on `/checkout/`
-documents. Approval of the
-form does not cover a merge to `main`, a production deployment or live payments.
+documents.
 
 Furgonetka checkout uses typed pickup-point codes. The provider switch does
 not enable the buyer map or change the checkout document policy above. See

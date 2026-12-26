@@ -442,12 +442,13 @@ For the InPost map no other directive changes: `connect-src` and
 unchanged. Enabling the Furgonetka provider does not add any CSP source or
 serve a buyer map key. Checkout still verifies typed Furgonetka pickup-point
 codes through the server. See [the separate map proposal](shop.md#furgonetka-points-map).
-Only when the validated deployment flag `STRIPE_ELEMENTS_ENABLED` is true does
-the server middleware add Stripe origins to those same three checkout form
-document kinds: `https://js.stripe.com` and `https://*.js.stripe.com` in
-`script-src`, `https://api.stripe.com` in `connect-src`, and
-`https://js.stripe.com`, `https://*.js.stripe.com` and `https://hooks.stripe.com`
-in `frame-src`. No other directive or document changes. The flag defaults to
+The same three checkout form document kinds also allow Stripe.js for the
+inline payment form (owner decision 2026-12-22): `https://js.stripe.com` and
+`https://*.js.stripe.com` in `script-src`, `https://api.stripe.com` in
+`connect-src`, and `https://js.stripe.com`, `https://*.js.stripe.com` and
+`https://hooks.stripe.com` in `frame-src`. Only the server middleware lists these
+origins, and only when the validated deployment flag `STRIPE_ELEMENTS_ENABLED` is
+true. No other directive or document changes. The flag defaults to
 false and server environment validation refuses it in production. With it off,
 every document keeps its existing policy, including the parcel-locker map
 allowance. Static hosting headers and the default policies in the generated edge

@@ -9,9 +9,10 @@ export const useInvoiceSettingsSave = () => {
   const saving = useIsMutating({ mutationKey: actions.updateTenantSettings.mutationKey }) > 0;
   const save = useMutation({
     ...actions.updateTenantSettings,
-    onSuccess: (saved) => {
+    onSuccess: (saved, sent) => {
+      const savedFields = Object.fromEntries(Object.entries(saved.settings).filter(([field]) => field in sent));
       queryClient.setQueryData<TenantSettingsData>(actions.tenantSettings.queryKey, (cached) =>
-        cached === undefined ? undefined : { ...cached, settings: { ...cached.settings, ...saved.settings } });
+        cached === undefined ? undefined : { ...cached, settings: { ...cached.settings, ...savedFields } });
     },
     onSettled: async () => {
       await queryClient.cancelQueries(actions.ossThresholdCounter);

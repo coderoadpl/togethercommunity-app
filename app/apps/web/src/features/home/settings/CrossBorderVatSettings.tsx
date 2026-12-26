@@ -42,17 +42,17 @@ const OssThresholdCounterView = ({ value }: { value: OssThresholdCounter }) => {
 interface CrossBorderVatSettingsSectionProps {
   canEdit: boolean;
   stored: CrossBorderVatSettings | null | undefined;
-  reloadFailed?: boolean;
+  outdated?: boolean;
 }
 
-export const CrossBorderVatSettingsSection = ({ canEdit, stored, reloadFailed = false }: CrossBorderVatSettingsSectionProps) => {
+export const CrossBorderVatSettingsSection = ({ canEdit, stored, outdated = false }: CrossBorderVatSettingsSectionProps) => {
   const t = useTranslations();
   const copy = t.crossBorder;
   const current = stored ?? CROSS_BORDER_VAT_DISABLED;
   const counter = useQuery({ ...actions.ossThresholdCounter, enabled: current.enabled });
   const { save: update, saving } = useInvoiceSettingsSave();
-  const disabled = !canEdit || saving || reloadFailed;
-  const counterIsCurrent = !saving && !reloadFailed && counter.fetchStatus === 'idle' && !counter.isError;
+  const disabled = !canEdit || saving || outdated;
+  const counterIsCurrent = !saving && !outdated && counter.fetchStatus === 'idle' && !counter.isError;
   const bindingEnds = counter.data?.destinationChoiceBindingEnds ?? null;
   const bound = current.destinationTaxationChosen && bindingEnds !== null && todayIsoDate() < bindingEnds;
   const save = (patch: Partial<CrossBorderVatSettings>) => update.mutate({ crossBorderVat: { ...current, ...patch } });

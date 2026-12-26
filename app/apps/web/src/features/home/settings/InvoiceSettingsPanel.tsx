@@ -1,5 +1,6 @@
 import { lazy, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Checkbox,
@@ -13,7 +14,7 @@ import {
   Stack,
   Typography,
 } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type {
   ExemptionBasisKind,
@@ -56,9 +57,12 @@ const KsefCredentialsPointer = () => {
 
 export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
   const t = useTranslations();
+  const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
   const { save: updateSettings, saving } = useInvoiceSettingsSave();
-  const disabled = !canEdit || !settings.isSuccess || saving;
+  const rereading = settings.fetchStatus !== 'idle' && queryClient.getQueryState(actions.tenantSettings.queryKey)?.isInvalidated === true;
+  const settingsAreCurrent = settings.isSuccess && !rereading;
+  const disabled = !canEdit || !settingsAreCurrent || saving;
   const enabled = settings.data?.settings.autoIssueInvoices ?? false;
   const scope = settings.data?.settings.autoIssueInvoiceScope ?? 'b2b_only';
   const storedMode = settings.data?.settings.invoiceVatMode ??
@@ -110,6 +114,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
     >
       <Typography variant="body2" color="text.secondary">{t.integrations.sellerIdentityInvoice}</Typography>
       {settings.isError ? <StatusView surface={false} state={{ kind: 'error', message: localizePanelError(settings.error, t), retry: { label: t.common.retry, onRetry: () => void settings.refetch() } }} /> : null}
+      {settings.isPaused && !settingsAreCurrent ? <Alert severity="info">{t.billing.settingsReadWaitsForConnection}</Alert> : null}
       {updateSettings.isSuccess ? <Typography role="status" variant="body2" color="success.main">{t.common.saved}</Typography> : null}
       <FormControlLabel
         control={(
@@ -263,7 +268,7 @@ export const InvoiceSettingsPanel = ({ canEdit }: { canEdit: boolean }) => {
         />
       </FormControl>
       {provider === 'ksef' ? <KsefCredentialsPointer /> : null}
-      {provider === 'ksef' && settings.data !== undefined ? <LazySection><CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} reloadFailed={settings.isError} /></LazySection> : null}
+      {provider === 'ksef' && settings.data !== undefined ? <LazySection><CrossBorderVatSettingsSection canEdit={canEdit} stored={settings.data.settings.crossBorderVat} outdated={!settingsAreCurrent} /></LazySection> : null}
     </SectionCard>
   );
 };

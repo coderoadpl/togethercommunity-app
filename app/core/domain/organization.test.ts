@@ -57,7 +57,9 @@ describe('organization secret allow-list', () => {
       'bunny.securityKey',
       's3.accessKeyId',
       's3.secretAccessKey',
+      'stripe.publishableKey',
       'stripe.testLastEventAt',
+      'stripe.testPublishableKey',
       'stripe.testWebhookEndpointId',
       'stripe.testWebhookSecret',
       'stripe.webhookEndpointId',
@@ -135,10 +137,12 @@ describe('organization settings input', () => {
 describe('configuration group policy', () => {
   const expectedPolicy = {
     analyticsMetaCapiAccessToken: 'workspace',
+    'stripe.publishableKey': 'workspace',
     'stripe.restrictedKey': 'payments_live',
     'stripe.webhookSecret': 'workspace',
     'stripe.webhookEndpointId': 'workspace',
     'stripe.testRestrictedKey': 'payments_test',
+    'stripe.testPublishableKey': 'workspace',
     'stripe.testWebhookSecret': 'workspace',
     'stripe.testWebhookEndpointId': 'workspace',
     'stripe.testLastEventAt': 'workspace',

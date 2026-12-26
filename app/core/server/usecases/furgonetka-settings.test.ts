@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { err, internal, ok, orderListItemSchema, type Identity, type OrderListItem, type TenantSecret } from '#core/domain/index.js';
-import type { FurgonetkaSlot } from '#core/domain/furgonetka.js';
+import { FURGONETKA_CALLBACK_PATH, type FurgonetkaSlot } from '#core/domain/furgonetka.js';
 import type { FurgonetkaConnection, FurgonetkaFulfilmentProvider, FurgonetkaPackage, FurgonetkaProvider, FurgonetkaQuoteProvider, FurgonetkaQuoteSigner, FurgonetkaSettingsStore, FurgonetkaState } from '../furgonetka-ports.js';
 import { configureFurgonetka, createFurgonetkaMapClient, disconnectFurgonetka, finishFurgonetkaOAuth, getFurgonetkaSettings, listFurgonetkaServices, startFurgonetkaOAuth, type FurgonetkaSettingsDeps } from './furgonetka-settings.js';
 
 import type { FurgonetkaClaim, FurgonetkaShipmentRecord, FurgonetkaShipmentRepository } from '../furgonetka-shipment-ports.js';
 import type { OrderFulfilmentRepository } from '../order-fulfilment-ports.js';
 import type { ShipmentTrackingEventInput } from '../shipment-tracking-ports.js';
-import { createInMemoryTenantDomainRepository } from '../testing/tenant-domain-fakes.js';
+import { createProviderWebhookOriginResolver, createSurfaceLinkResolver } from '../surface-links.js';
+import { FOUR_SURFACE_HOSTS, PROVIDER_WEBHOOK_SCENARIOS, SURFACE_SCENARIOS, surfaceOriginsFixture, withoutAssignments } from '../testing/surface-origin-fakes.js';
 import { acceptFurgonetkaRegulations, buyFurgonetkaShipment, getFurgonetkaSendingCode, getFurgonetkaShipment, readFurgonetkaLabel, refreshFurgonetkaShipment, type FurgonetkaPurchaseDeps } from './furgonetka-purchase.js';
 import { confirmFurgonetkaQuote, quoteFurgonetkaShipment } from './furgonetka-fulfilment.js';
 import { shipOrder } from './order-fulfilment.js';
@@ -38,7 +39,8 @@ const harness = () => {
   let loseCommit = false;
   const rows = new Map<string, { connection: FurgonetkaConnection; state: FurgonetkaState | null; credentials: TenantSecret[]; slot: FurgonetkaSlot }>();
   const fresh = (): FurgonetkaConnection => ({ generation: 'initial', attempt: null, defaults: null, companyId: null,
-    grant: null, expiresAt: null, refreshVersion: 0, refreshClaimUntil: null, reconnectRequired: false, map: null });
+    grant: null, expiresAt: null, refreshVersion: 0, refreshClaimUntil: null, reconnectRequired: false, map: null, redirectUri: null });
+  const origins = { studio: browser.origin, checkout: browser.origin, main: browser.origin };
   const read = (tenantId: string, slot: FurgonetkaSlot) => rows.get(`${tenantId}/${slot}`);
   const settings: FurgonetkaSettingsStore = {
     read: async (tenantId, slot) => structuredClone(read(tenantId, slot) ?? null),
@@ -73,13 +75,13 @@ const harness = () => {
     store: settings, provider,
     clock: { nowIso: () => new Date(time).toISOString() }, ids: { nextId: () => `id-${++id}` },
     secretCrypto: { encrypt: (ciphertext) => ({ ciphertext, iv: 'fake', authTag: 'fake' }), decrypt: ({ ciphertext }) => ok(ciphertext) },
-    origin: async () => browser.origin, randomState: () => `random-${++id}`, hashState: (state) => `hashed:${state}`, wait: async () => undefined,
+    studioOrigin: async () => origins.studio, checkoutOrigin: async () => origins.checkout, mainOrigin: async () => origins.main, randomState: () => `random-${++id}`, hashState: (state) => `hashed:${state}`, wait: async () => undefined,
   };
   const configure = (slot: FurgonetkaSlot = sandbox) => configureFurgonetka(ctx, { slot, app }, deps).then(value);
   const start = async (replace = false, slot: FurgonetkaSlot = sandbox) => new URL(value(await startFurgonetkaOAuth(ctx, browser, slot, replace, deps)).url).searchParams.get('state') ?? '';
   const finish = (state: string, current = browser, caller = ctx) => finishFurgonetkaOAuth(caller, current, { state, code }, deps);
   const connect = async (slot: FurgonetkaSlot = sandbox) => { await configure(slot); return value(await finish(await start(false, slot))); };
-  return { deps, provider, configure, start, finish, connect, advance: (ms: number) => { time += ms; },
+  return { deps, provider, configure, start, finish, connect, origins, advance: (ms: number) => { time += ms; },
     row: (slot: FurgonetkaSlot = sandbox) => read('tenant-one', slot), loseResponse: () => { loseCommit = true; } };
 };
 
@@ -102,6 +104,60 @@ describe('Furgonetka settings and OAuth', () => {
     expect(settings.slots.sandbox).toMatchObject({ status: 'connected', companyId: 42, clientSecret: '••••9876' });
     expect(settings.slots.production.status).toBe('not_configured');
     expect(JSON.stringify(settings)).not.toMatch(/example-(?:access|refresh|secret)/);
+  });
+
+  it('asks for a new registration once Studio moves and clears it after a reconnect from the new Studio origin', async () => {
+    const h = harness();
+    await h.connect();
+    expect(h.row()?.connection.redirectUri).toBe(`${browser.origin}${FURGONETKA_CALLBACK_PATH}`);
+    expect(value(await getFurgonetkaSettings(ctx, h.deps)).slots.sandbox.registration).toBe('current');
+    h.origins.studio = 'https://studio.example.test';
+    const moved = value(await getFurgonetkaSettings(ctx, h.deps));
+    expect(moved.redirectUri).toBe(`https://studio.example.test${FURGONETKA_CALLBACK_PATH}`);
+    expect(moved.slots.sandbox).toMatchObject({ status: 'connected', registration: 'renew_required' });
+    const studio = { host: 'studio.example.test', origin: 'https://studio.example.test', sessionId: browser.sessionId };
+    const state = new URL(value(await startFurgonetkaOAuth(ctx, studio, sandbox, false, h.deps)).url).searchParams.get('state') ?? '';
+    expect((await h.finish(state, studio)).ok).toBe(true);
+    expect(value(await getFurgonetkaSettings(ctx, h.deps)).slots.sandbox.registration).toBe('current');
+  });
+
+  it.each(SURFACE_SCENARIOS)('registers the redirect on Studio and the map on Checkout with $name', async (scenario) => {
+    const h = harness();
+    const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+    const tenants = { findById: async (id: string) => ({ id, slug: 'tenant-one', name: 'Tenant', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }) };
+    const link = createSurfaceLinkResolver(tenants, scenario.origins('tenant-one', routing));
+    const deps: FurgonetkaSettingsDeps = { ...h.deps, studioOrigin: (tenantId) => link(tenantId, 'studio'), checkoutOrigin: (tenantId) => link(tenantId, 'checkout'), mainOrigin: (tenantId) => link(tenantId, 'main') };
+    const hostOf = (surface: 'studio' | 'checkout') => scenario.host(surface, 'tenant-one.example.org');
+    const studio = { host: hostOf('studio'), origin: `https://${hostOf('studio')}`, sessionId: browser.sessionId };
+    await configureFurgonetka(ctx, { slot: sandbox, app }, deps).then(value);
+    const authorize = new URL(value(await startFurgonetkaOAuth(ctx, studio, sandbox, false, deps)).url);
+    expect(`${authorize.origin}${authorize.pathname}`).toBe(`${studio.origin}${FURGONETKA_CALLBACK_PATH}`);
+    expect((await finishFurgonetkaOAuth(ctx, studio, { state: authorize.searchParams.get('state') ?? '', code }, deps)).ok).toBe(true);
+    const settings = value(await getFurgonetkaSettings(ctx, deps));
+    expect(settings).toMatchObject({ redirectUri: `${studio.origin}${FURGONETKA_CALLBACK_PATH}`, checkoutOrigin: `https://${hostOf('checkout')}` });
+    expect(settings.slots.sandbox.registration).toBe('current');
+  });
+
+  it('compares a connection made before surfaces with the main-domain redirect', async () => {
+    const h = harness();
+    await h.connect();
+    const row = h.row();
+    if (row !== undefined) row.connection.redirectUri = null;
+    h.origins.main = 'https://main.example.test';
+    expect(value(await getFurgonetkaSettings(ctx, h.deps)).slots.sandbox.registration).toBe('renew_required');
+    h.origins.studio = 'https://main.example.test';
+    expect(value(await getFurgonetkaSettings(ctx, h.deps)).slots.sandbox.registration).toBe('current');
+  });
+
+  it('marks the map key as belonging to an old checkout origin and keeps it off the checkout', async () => {
+    const h = harness();
+    await h.connect();
+    value(await createFurgonetkaMapClient(ctx, browser, sandbox, h.deps));
+    h.origins.checkout = 'https://pay.example.test';
+    const settings = value(await getFurgonetkaSettings(ctx, h.deps));
+    expect(settings.checkoutOrigin).toBe('https://pay.example.test');
+    expect(settings.slots.sandbox.map).toEqual({ origin: browser.origin, status: 'origin_changed', managed: true });
+    expect((await configureFurgonetka(ctx, { slot: sandbox, map: { origin: browser.origin, apiKey: 'example-map-key' } }, h.deps)).ok).toBe(false);
   });
 
   it('rejects expired, superseded and changed-credential states while a denied reconnect keeps a healthy grant', async () => {
@@ -363,7 +419,7 @@ const setupPurchase = async (orderChange: Partial<OrderListItem> = {}) => {
   const purchase: FurgonetkaPurchaseDeps = {
     ...deps, provider, shipments, orderDetails, tenants, ids: { nextId: () => uuid }, settings: { ...deps.settings, randomState: () => remote.reference ?? '' },
     ship: { orderDetails, fulfilment, tenants: { findSettings: async () => null }, members: { findById: async () => null },
-      tenantDomains: createInMemoryTenantDomainRepository(), appBaseUrl: browser.origin, baseDomain: browser.host, singleTenantMode: true,
+      surfaceOrigins: surfaceOriginsFixture({ appBaseUrl: browser.origin, baseDomain: browser.host, singleTenantMode: true }),
       ids: h.deps.ids, clock: deps.clock, dispatchEmail },
   };
   const input = { orderId: quoteOrder.id };
@@ -583,7 +639,7 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   };
   const allowed = vi.fn(async () => true);
   const deps = { purchase: { ...h.purchase, settings: { ...h.purchase.settings, randomState: h.deps.settings.randomState } }, repository,
-    limiter: { clock: h.purchase.clock, buckets: { claim: allowed, purgeExpired: async () => 0 } } };
+    limiter: { clock: h.purchase.clock, buckets: { claim: allowed, purgeExpired: async () => 0 } }, webhookOrigin: async () => browser.origin };
   const prefix = '/api/webhooks/furgonetka/';
   const getToken = (url: string | null) => url?.split('/').at(-1) ?? '';
   expect(value(await readFurgonetkaWebhook(ctx, browser, sandbox, prefix, deps))).toEqual({ url: null });
@@ -612,6 +668,37 @@ it('rotates the owner-only webhook URL and uses notification content only to sch
   expect(await receiveFurgonetkaWebhook(getToken(next.url), 'example-client', body, deps))
     .toMatchObject({ ok: false, error: { code: 'rate_limited' } });
   expect(body).not.toHaveBeenCalled();
+});
+
+it.each(PROVIDER_WEBHOOK_SCENARIOS)('keeps the unassigned tracking webhook address with $name', async (scenario) => {
+  const h = await setupPurchase();
+  const connected = await h.purchase.settings.store.read('tenant-one', sandbox);
+  if (connected === null) throw new Error('Expected Furgonetka connection');
+  const binding = { slot: sandbox, companyId: 42, generation: connected.connection.generation };
+  const repository: FurgonetkaTrackingRepository = {
+    readWebhook: async () => ({ ...binding, nonce: null, hash: null }),
+    rotateWebhook: async () => 'rotated' as const,
+    findWebhook: async () => null,
+    enqueue: async () => undefined,
+    listDue: async () => [],
+    settle: async () => undefined,
+  };
+  const routing = { appBaseUrl: 'https://start.example.org', baseDomain: 'example.org', singleTenantMode: false };
+  const tenants = { findById: async (id: string) => ({ id, slug: 'tenant-one', name: 'Tenant', status: 'active' as const, plan: 'hosted' as const, contentVersion: 1 }) };
+  const origins = scenario.origins('tenant-one', routing);
+  const link = createSurfaceLinkResolver(tenants, origins);
+  const host = scenario.host('studio', 'tenant-one.example.org');
+  const studio = { host, origin: `https://${host}`, sessionId: browser.sessionId };
+  const rotate = async (webhookOrigin: (tenantId: string) => Promise<string>) => value(await rotateFurgonetkaWebhook(ctx, studio, sandbox, '/api/webhooks/furgonetka/', {
+    purchase: { ...h.purchase, settings: { ...h.purchase.settings, studioOrigin: (tenantId) => link(tenantId, 'studio'), randomState: () => 'nonce-one' } },
+    repository,
+    limiter: { clock: h.purchase.clock, buckets: { claim: async () => true, purgeExpired: async () => 0 } },
+    webhookOrigin,
+  }));
+  const assigned = await rotate(createProviderWebhookOriginResolver(tenants, origins));
+  expect(assigned).toEqual(await rotate(createProviderWebhookOriginResolver(tenants, withoutAssignments(origins))));
+  expect(assigned.url).toMatch(/\/api\/webhooks\/furgonetka\/[a-f0-9]{64}$/);
+  expect(new URL(assigned.url ?? '').host).not.toBe(FOUR_SURFACE_HOSTS.studio);
 });
 
 it.each(['queued', 'ordered', 'cancelled', null] as const)('reconciles an existing draft in state %s without submitting a charge', async (state) => {

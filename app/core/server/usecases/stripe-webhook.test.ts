@@ -32,7 +32,7 @@ import {
 } from '#core/domain/index.js';
 
 import { InMemoryConsentDefinitionRepository, InMemoryMarketingConsentRepository, InMemoryConsentConfirmationTokenRepository } from '../testing/marketing-fakes.js';
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 import { createOrderRefundJobFake } from '../testing/order-refund-job-fake.js';
 import { createStockRepositoryFake } from '../testing/stock-fake.js';
 import { createStripeWebhookSourceFake, workspaceOnlyConfigSources, workspaceOnlyPaymentSource } from '../testing/payment-source-fake.js';
@@ -42,7 +42,7 @@ import { createLegacyCheckoutHarness, legacyTenant } from '../testing/legacy-che
 import { applyStripeWebhookDelivery } from './stripe-webhook-delivery.js';
 import { type StripeWebhookAdmission } from './stripe-webhook-source.js';
 import { m2mEnroll } from './m2m-enroll.js';
-import { queueEnrollmentWelcome } from './fulfill-enrollment.js';
+import { fulfillEnrollment, queueEnrollmentWelcome } from './fulfill-enrollment.js';
 import { fulfillStripeWebhook, validateStripeInvoiceTenant, type StripeWebhookDeps } from './stripe-webhook.js';
 import { simulateSubscriptionCycle, simulateSubscriptionFailure } from './subscription-simulate.js';
 
@@ -194,7 +194,7 @@ const subscriptionEvent = (input: {
 });
 
 const harness = (
-  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean } = {},
+  options: { prices?: ProductPrice[]; productType?: Product['type']; rejectPaymentCommit?: boolean; surfaces?: SurfaceScenario } = {},
 ) => {
   const members = new Map<string, Member>();
   const grants = new Map<string, ProductGrant>();
@@ -616,10 +616,7 @@ const harness = (
     ids: { nextId: () => `id-${++sequence}` },
     consentTokens: { nextToken: () => `confirmation-${++sequence}` },
     clock: { nowIso: () => clockNow },
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://alpha.example.com',
-    baseDomain: 'example.com',
-    singleTenantMode: false,
+    surfaceOrigins: (options.surfaces ?? NO_CUSTOM_DOMAIN).origins(tenantA.id, { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false }),
     exposeMagicLinks: false,
     logger: {
       error: (message: string) => { errors.push(message); },
@@ -660,8 +657,8 @@ const harness = (
   };
 };
 
-const subscribedHarness = async () => {
-  const h = harness({ prices: [monthlyPrice('tenant-a')] });
+const subscribedHarness = async (surfaces?: SurfaceScenario) => {
+  const h = harness({ prices: [monthlyPrice('tenant-a')], ...(surfaces === undefined ? {} : { surfaces }) });
   const checkout = await fulfillStripeWebhook(
     tenantA,
     completedEvent({ priceId: 'price-monthly', subscriptionId: 'sub-1' }),
@@ -2341,11 +2338,16 @@ describe('fulfillStripeWebhook', () => {
     expect(h.queued).toEqual([]);
   });
 
-  it('expires the grant at the paid period end when cancellation is scheduled', async () => {
-    const h = await subscribedHarness();
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository([
-      tenantDomainFixture({ id: 'domain-1', tenantId: tenantA.id, domain: 'courses.example.org', verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('links the payment-failed notice to the member origin: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
+    h.deps.tenants.findSettings = async () => tenantSettingsSchema.parse({ name: 'Acme', billingPortalUrl: null, bunnyStreamLibraryId: null, supportEmail: 'help@example.com' });
+    await fulfillStripeWebhook(tenantA, invoiceEvent({ id: 'evt-3', type: 'invoice.payment_failed', invoiceId: 'in-2', subscriptionId: 'sub-1' }), h.deps);
+    const member = `https://${surfaces.host('member', 'alpha.example.com')}`;
+    expect(h.queued.at(-1)?.payload).toMatchObject({ contactUrl: `${member}/account?support=open`, workspaceUrl: `${member}/` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('expires the grant at the paid period end when cancellation is scheduled: $name', async (surfaces) => {
+    const h = await subscribedHarness(surfaces);
 
     await fulfillStripeWebhook(
       tenantA,
@@ -2387,7 +2389,7 @@ describe('fulfillStripeWebhook', () => {
         to: 'buyer@example.com',
         payload: expect.objectContaining({
           kind: 'subscription-ended',
-          offerUrl: 'https://courses.example.org/',
+          offerUrl: `https://${surfaces.host('storefront', 'alpha.example.com')}/`,
           accessEndsAt: '1998-08-20T10:00:00.000Z',
         }),
       },
@@ -3422,6 +3424,66 @@ describe('Stripe payment mode isolation', () => {
     expect(h.events.size).toBe(eventsBefore);
     expect(h.sent).toHaveLength(1);
     expect(h.warnings.some((message) => message.includes('ignored'))).toBe(true);
+  });
+
+  it.each([
+    ['without a recorded order', undefined],
+    ['against a staff test order', 'cs-test'],
+  ] as const)('never provisions an anonymous buyer from a test-mode checkout %s', async (_case, objectId) => {
+    const { h } = await testCheckout();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+    const event = completedEvent({ id: 'evt-anonymous-test', objectId: objectId ?? 'cs-anonymous-test', paymentIntentId: 'pi-anonymous-test', email: 'anonymous@example.com' });
+    if (event.checkoutSession === null) throw new Error('Missing checkout');
+
+    expect(await fulfillStripeWebhook(tenantA, {
+      ...event, mode: 'test', livemode: false,
+      checkoutSession: { ...event.checkoutSession, metadata: { ...event.checkoutSession.metadata, memberEmail: 'anonymous@example.com' } },
+    }, h.deps)).toEqual(ok({ processed: false }));
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to provision the buyer of a matching staff test order whose member row is gone at fulfilment', async () => {
+    const { h, event, liveOrder } = await testCheckout();
+    const staffMember = h.members.get(`${tenantA.id}:${liveOrder.memberId}`);
+    if (staffMember === undefined) throw new Error('Missing staff member fixture');
+    h.members.delete(`${tenantA.id}:${liveOrder.memberId}`);
+    const findById = vi.spyOn(h.deps.members, 'findById').mockResolvedValueOnce(staffMember);
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+    const membersBefore = structuredClone([...h.members.values()]);
+    const grantsBefore = structuredClone([...h.grants.values()]);
+    const ordersBefore = structuredClone(h.orders);
+
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(findById).toHaveBeenCalledWith(tenantA.id, liveOrder.memberId);
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect([...h.members.values()]).toEqual(membersBefore);
+    expect([...h.grants.values()]).toEqual(grantsBefore);
+    expect(h.orders).toEqual(ordersBefore);
+    expect(h.queued).toEqual([]);
+  });
+
+  it('refuses to create a member or account when test-mode fulfilment meets an unknown buyer', async () => {
+    const h = harness();
+    const ensureUser = vi.spyOn(h.deps.authPort, 'ensureUser');
+
+    expect(await fulfillEnrollment(tenantA, {
+      mode: 'test', email: 'anonymous@example.com', productId: 'product-1', expiresAt: null,
+      language: null, source: 'stripe', sendEmail: true, allowUnpublished: true,
+    }, h.deps)).toMatchObject({ ok: false, error: { code: 'forbidden' } });
+
+    expect(ensureUser).not.toHaveBeenCalled();
+    expect(h.members.size).toBe(0);
+    expect(h.grants.size).toBe(0);
+    expect(h.queued).toEqual([]);
   });
 
   it('fulfills a recorded test checkout and queues one invoice job without email or consent', async () => {
@@ -5001,4 +5063,45 @@ it('refuses an expired grace delivery before contacting the provider or claiming
   expect(record).not.toHaveBeenCalled();
   expect(h.subscriptions.get(h.subscription.id)?.status).toBe('active');
   expect(h.errors).toEqual([`[organization-stripe-webhook] inactive-source tenant=${tenantA.id} mode=live event=evt_expired_grace type=${event.type}`]);
+});
+
+describe('Studio links built by the payment webhook', () => {
+  const routing = { appBaseUrl: 'https://alpha.example.com', baseDomain: 'example.com', singleTenantMode: false };
+  const owner = { userId: 'owner', email: 'owner@example.test', staffRole: 'owner' as const, language: 'en' as const };
+  const originOf = (surfaces: SurfaceScenario, surface: 'studio' | 'member') => `https://${surfaces.host(surface, 'alpha.example.com')}`;
+
+  it.each(SURFACE_SCENARIOS)('links the out-of-stock staff alert to the Studio order page: $name', async (surfaces) => {
+    const h = harness({ productType: 'physical', surfaces });
+    const stock = createStockRepositoryFake();
+    stock.track(tenantA.id, 'product-1', 0);
+    h.deps.stock = stock.repository;
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    const event = completedEvent({ id: 'evt-async', type: 'checkout.session.async_payment_succeeded', paymentIntentId: 'pi-async', amountTotalCents: 4900 });
+    expect(await fulfillStripeWebhook(tenantA, event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    expect(h.queued.find(({ to }) => to === owner.email)?.payload)
+      .toMatchObject({ kind: 'order-out-of-stock', orderUrl: `${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}` });
+  });
+
+  it.each(SURFACE_SCENARIOS)('links the external refund review to the Studio order page: $name', async (surfaces) => {
+    const h = shippedPayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect(await fulfillStripeWebhook(tenantA, h.event, h.deps)).toEqual(ok({ processed: true }));
+    const orderId = h.orders[0]?.id ?? '';
+    h.deps.tenantAccess = { listStaffForTenant: async () => [owner] };
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ refund: { full: true, amountRefundedCents: 13899, amountCents: 13899 } }), h.deps)).toEqual(ok({ processed: true }));
+    expect(await fulfillStripeWebhook(tenantA, adjustmentEvent({ id: 'evt-later-succeeded', refund: { full: true, amountRefundedCents: 13899, amountCents: 13899, allRefundsSucceeded: true } }), h.deps)).toEqual(ok({ processed: true }));
+    const review = h.queued.find(({ to }) => to === owner.email)?.payload;
+    expect(review).toMatchObject({ kind: 'm2m-transactional', text: expect.stringContaining(`${originOf(surfaces, 'studio')}/panel/sales/${encodeURIComponent(orderId)}`) });
+  });
+
+  it.each(SURFACE_SCENARIOS)('puts the order verification address on Studio and the QR image on the member origin: $name', async (surfaces) => {
+    const h = bundlePayment();
+    h.deps.surfaceOrigins = surfaces.origins(tenantA.id, routing);
+    expect((await fulfillStripeWebhook(tenantA, h.event, h.deps)).ok).toBe(true);
+    expect(h.enrollmentEmails[0]?.payload).toMatchObject({ purchase: {
+      verificationUrl: `${originOf(surfaces, 'studio')}/panel/orders/verify/${'b'.repeat(64)}`,
+      qrImageUrl: `${originOf(surfaces, 'member')}/api/public/orders/qr/${'b'.repeat(64)}`,
+    } });
+  });
 });

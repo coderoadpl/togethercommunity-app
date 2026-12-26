@@ -337,8 +337,12 @@ without the UI:
 
 Resolve a root-relative cover against the **workspace origin**, for example
 `new URL(product.coverUrl, workspaceOrigin).href`, before rendering it on a
-separate website. Public asset GETs redirect to storage; the JSON API's CORS
-policy does not promise cross-origin JavaScript byte access to those images.
+separate website. `GET /api/public/assets/:kind/:file` sends
+`Cross-Origin-Resource-Policy: cross-origin`, so a page on another origin can
+embed images from this public asset route, for example in an `<img>` element.
+Public asset GETs redirect to storage; this resource policy does not grant
+cross-origin JavaScript byte access to those images or credentialed CORS.
+Every other route keeps its existing resource policy.
 
 ### Product gallery
 
@@ -500,6 +504,7 @@ allow open CORS without credentialed requests:
 | --- | --- | --- |
 | `/api/public/offer` or `?productRef=paperback` | `GET`, `OPTIONS` | Listed catalog, or one published product by ID/slug |
 | `/api/public/payment-config` | `GET`, `OPTIONS` | Public checkout capability, active rates and allowed shop origins |
+| `/api/public/surfaces` | `GET`, `OPTIONS` | Surfaces the host serves and the origin of each surface ([surface map](custom-domains.md#surface-map-of-a-host)) |
 | `/api/public/sales-links/<slug>` | `GET`, `OPTIONS` | Active fixed bundle, VAT lines, total and public workspace context |
 | `/api/public/checkout/coupon` | `POST`, `OPTIONS` | Server-side coupon validation |
 | `/api/public/checkout/session` | `POST`, `OPTIONS` | Create the checkout handoff |

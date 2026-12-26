@@ -1,9 +1,11 @@
 import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
+import { publicSurfaceMapSchema } from '#core/domain/surface-domain.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
 import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
 import { marketingUncertainGateSchema } from '#core/domain/index.js';
+import { surfaceAssignmentClearInputSchema, surfaceAssignmentSetInputSchema, surfaceAssignmentsViewSchema } from '#core/domain/surface-domain.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
@@ -45,6 +47,7 @@ import {
   checkoutCartInputSchema,
   checkoutPersonalizationsSchema,
   checkoutSessionInputSchema,
+  checkoutInlineRetireInputSchema,
   salesLinkVariantSelectionSchema,
   salesLinkPresentationFieldsSchema,
   checkoutSessionStatusInputSchema,
@@ -504,6 +507,8 @@ export const publicNavigationOutputSchema = z.object({
   navigation: publicNavigationSchema,
 });
 
+export const publicSurfacesOutputSchema = publicSurfaceMapSchema;
+
 export const stripeTestRemoveOutputSchema = z.object({ removed: z.literal(true) });
 
 export const stripeTestSessionInputSchema = z.object({ enabled: z.boolean() });
@@ -513,6 +518,8 @@ export const publicCheckoutSessionStatusInputSchema = checkoutSessionStatusInput
 
 export const publicCheckoutSessionStatusOutputSchema = z.object({
   status: z.enum(['pending', 'paid', 'cancelled']),
+  mode: z.enum(['live', 'test']).optional(),
+  purchaseKind: z.enum(['one_time', 'subscription']).optional(),
   charged: z.boolean().optional(),
   clientReference: z.string().optional(),
   returnUrl: z.string().optional(),
@@ -529,6 +536,7 @@ export const publicPaymentConfigOutputSchema = z.object({
   testConfigured: z.boolean().default(false),
   testEnabled: z.boolean().default(false),
   stripeConfigured: z.boolean(),
+  stripePublishableKey: z.string().min(1).nullable().default(null),
   simulatedPaymentsEnabled: z.boolean(),
   checkoutReturnOrigins: checkoutReturnOriginsSchema.default([]),
   shippingRates: z.array(publicShippingRateSchema).default([]),
@@ -549,10 +557,19 @@ export const isCheckoutCartRequest = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && Object.hasOwn(body, 'lines');
 
 export const checkoutSessionOutputSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().optional(),
+  clientSecret: z.string().min(1).optional(),
+  inlineGeneration: z.number().int().positive().optional(),
   free: z.boolean().optional(),
   coupon: couponCheckoutBreakdownSchema.optional(),
-});
+}).refine(({ url, clientSecret, inlineGeneration, free }) => (url === undefined) !== (clientSecret === undefined) &&
+  (inlineGeneration === undefined) === (clientSecret === undefined) && (!free || url !== undefined));
+
+export const checkoutInlineRetireRequestSchema = checkoutInlineRetireInputSchema;
+
+export type CheckoutInlineRetireRequest = z.input<typeof checkoutInlineRetireRequestSchema>;
+
+export const checkoutInlineRetireOutputSchema = z.object({ retired: z.boolean() }).strict();
 
 export const couponCheckoutValidationRequestSchema = checkoutSessionInputSchema.pick({
   salesLinkId: true,
@@ -1642,6 +1659,7 @@ export const tenantSecretsListOutputSchema = z.object({
   secrets: z.array(tenantSecretMaskedSchema),
   stripeMode: stripeModeSchema.nullable(),
   stripeWebhookUrl: z.string().url(),
+  stripeElementsEnabled: z.boolean().optional(),
   stripeTestLastEventAt: z.string().datetime().nullable().default(null),
 });
 
@@ -1740,6 +1758,10 @@ export const tenantDomainRemovalOutputSchema = z.object({
   routing: tenantRoutingSchema,
   redirectTo: z.string().url().nullable(),
 });
+
+export const surfaceAssignmentsOutputSchema = z.object({ surfaces: surfaceAssignmentsViewSchema });
+export const surfaceAssignmentSetSchema = surfaceAssignmentSetInputSchema;
+export const surfaceAssignmentClearSchema = surfaceAssignmentClearInputSchema;
 
 export const tenantSettingsUpdateInputSchema = updateTenantSettingsInputSchema;
 
@@ -2157,6 +2179,7 @@ export const API_ROUTES = {
   publicOrderQr: { method: 'GET', path: '/api/public/orders/qr/:token' },
   publicOffer: { method: 'GET', path: '/api/public/offer' },
   publicNavigation: { method: 'GET', path: '/api/public/navigation' },
+  publicSurfaces: { method: 'GET', path: '/api/public/surfaces' },
   publicCourseStructure: { method: 'GET', path: '/api/public/courses/:courseId/structure' },
   publicSpaceFeed: { method: 'GET', path: '/api/public/spaces/:spaceId/feed' },
   publicSpaceThread: { method: 'GET', path: '/api/public/spaces/:spaceId/posts/:postId' },
@@ -2170,6 +2193,7 @@ export const API_ROUTES = {
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
   checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
+  checkoutInlineRetire: { method: 'POST', path: '/api/public/checkout/inline-retire' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
   authConfig: { method: 'GET', path: '/api/public/auth-config' },
@@ -2482,6 +2506,9 @@ export const API_ROUTES = {
   tenantDomainCheck: { method: 'POST', path: '/api/tenant/domains/check' },
   tenantDomainStorageCorsCheck: { method: 'POST', path: '/api/tenant/domains/storage-cors/check' },
   tenantDomainRemove: { method: 'POST', path: '/api/tenant/domains/remove' },
+  surfaceAssignments: { method: 'GET', path: '/api/tenant/surfaces' },
+  surfaceAssignmentSet: { method: 'POST', path: '/api/tenant/surfaces' },
+  surfaceAssignmentClear: { method: 'POST', path: '/api/tenant/surfaces/clear' },
   tenantSettingsUpdate: { method: 'POST', path: '/api/tenant/settings' },
   supportMessage: { method: 'POST', path: '/api/support/message' },
   platformDataReset: { method: 'POST', path: '/api/platform/data-reset' },
@@ -2623,6 +2650,7 @@ export const API_PATHS = {
   publicOrderQr: API_ROUTES.publicOrderQr.path,
   publicOffer: API_ROUTES.publicOffer.path,
   publicNavigation: API_ROUTES.publicNavigation.path,
+  publicSurfaces: API_ROUTES.publicSurfaces.path,
   publicCourseStructure: API_ROUTES.publicCourseStructure.path,
   publicSpaceFeed: API_ROUTES.publicSpaceFeed.path,
   publicSpaceThread: API_ROUTES.publicSpaceThread.path,
@@ -2636,6 +2664,7 @@ export const API_PATHS = {
   stripeTestSession: API_ROUTES.stripeTestSession.path,
   checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
+  checkoutInlineRetire: API_ROUTES.checkoutInlineRetire.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
   authConfig: API_ROUTES.authConfig.path,
@@ -2924,6 +2953,9 @@ export const API_PATHS = {
   tenantDomainCheck: API_ROUTES.tenantDomainCheck.path,
   tenantDomainStorageCorsCheck: API_ROUTES.tenantDomainStorageCorsCheck.path,
   tenantDomainRemove: API_ROUTES.tenantDomainRemove.path,
+  surfaceAssignments: API_ROUTES.surfaceAssignments.path,
+  surfaceAssignmentSet: API_ROUTES.surfaceAssignmentSet.path,
+  surfaceAssignmentClear: API_ROUTES.surfaceAssignmentClear.path,
   tenantSettingsUpdate: API_ROUTES.tenantSettingsUpdate.path,
   supportMessage: API_ROUTES.supportMessage.path,
   platformDataReset: API_ROUTES.platformDataReset.path,

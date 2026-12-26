@@ -15,12 +15,14 @@ and `LANG=C` alone do not override them. Empty coupon validity fields must show
 `dd/mm/yyyy, --:--`; an `mm/dd/yyyy` placeholder with an AM/PM field indicates
 native locale drift, not a changing default date.
 
-The catalogue currently covers 250 captures in Shadcn, including the contact
+The catalogue currently covers 252 captures in Shadcn, including the contact
 detail screen and KSeF invoice preview at desktop and mobile widths. Shadcn is
 the maintained base theme described in the [Storybook reference](storybook.md#supported-scope). Other themes and synthetic
 states remain available for review without separate committed PNG baselines.
 
 Lesson player captures derive long text in the page story from the unchanged recorded fixture and show the full page, including the centred reading preview, its control, and the discussion below it at desktop and both mobile widths.
+
+The `lesson-long-module` capture derives two long modules from the same recorded fixture and opens the lesson in the dark scheme with the course tree scrolled to the active lesson, in the desktop rail and the mobile program sheet. Its settled step fails when the pinned module header leaves a row visible above it or cut below it, when the header is translucent, when the active lesson or a keyboard-focused row is hidden by it, or when scrolling the tree scrolls the document.
 
 ## Rasterization pin
 

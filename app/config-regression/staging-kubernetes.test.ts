@@ -11,7 +11,8 @@ import { envSchema } from '../apps/server/src/env.js';
 import type { Tenant } from '../core/domain/index.js';
 import type { TenantRepository } from '../core/server/ports.js';
 import { tenantDomainRepositoryStub } from '../core/server/testing/tenant-domain-fakes.js';
-import { authLinkBaseUrl, resolveTenant } from '../core/server/usecases/resolve-tenant.js';
+import { signInLinkOrigin } from '../core/server/surface-links.js';
+import { resolveTenant } from '../core/server/usecases/resolve-tenant.js';
 
 const repo = join(import.meta.dirname, '../..');
 const testRoot = mkdtempSync(join(tmpdir(), 'together-staging-'));
@@ -133,6 +134,26 @@ describe('offline staging-1 preparation', () => {
     });
   });
 
+  it('keeps a bounded writable PostgreSQL socket directory where the image entrypoint connects', () => {
+    const postgres = z.object({ template: z.object({ spec: z.object({
+      securityContext: z.object({ runAsUser: z.number(), runAsGroup: z.number(), fsGroup: z.number() }),
+      containers: z.array(z.object({
+        name: z.string(),
+        args: z.array(z.string()),
+        securityContext: z.object({ readOnlyRootFilesystem: z.boolean() }),
+        volumeMounts: z.array(z.object({ name: z.string(), mountPath: z.string(), readOnly: z.boolean().default(false) })),
+      })),
+      volumes: z.array(z.object({ name: z.string(), emptyDir: z.object({ sizeLimit: z.string() }).optional() })),
+    }) }) }).parse(find('StatefulSet', 'together-staging-postgres').spec).template.spec;
+    const container = postgres.containers.find((item) => item.name === 'postgres');
+    expect(postgres.securityContext).toEqual({ runAsUser: 999, runAsGroup: 999, fsGroup: 999 });
+    expect(container?.securityContext.readOnlyRootFilesystem).toBe(true);
+    expect(container?.args.some((arg) => arg.startsWith('unix_socket_directories='))).toBe(false);
+    const socket = container?.volumeMounts.find((mount) => mount.mountPath === '/var/run/postgresql');
+    expect(socket).toMatchObject({ readOnly: false });
+    expect(postgres.volumes.find((volume) => volume.name === socket?.name)?.emptyDir).toEqual({ sizeLimit: '1Mi' });
+  });
+
   it('retains the runtime entrypoint and schema gate while using staging-only secret references', () => {
     expect(appContainer?.image).toBe(image);
     expect(appContainer?.command).toEqual(['node', 'apps/server/src/entry.node.js']);
@@ -193,7 +214,9 @@ describe('offline staging-1 preparation', () => {
     const result = await resolveTenant(`acme.${baseDomain}`, null, deps);
     expect(result).toMatchObject({ ok: true, value: { tenant: acme, source: 'subdomain' } });
     if (!result.ok) throw new Error('The seeded tenant must resolve on its own subdomain');
-    expect(await authLinkBaseUrl(result.value, { ...routing, appBaseUrl: `https://${baseDomain}`, tenantDomains: deps.tenantDomains }))
+    expect(await signInLinkOrigin(result.value, {
+      ...routing, appBaseUrl: `https://${baseDomain}`, tenantDomains: deps.tenantDomains, surfaceAssignments: { listByTenant: async () => [] },
+    }))
       .toBe(`https://acme.${baseDomain}`);
   });
 });

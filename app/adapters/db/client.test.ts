@@ -1,7 +1,8 @@
 import pg from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createDb, normalizeDatabaseConnectionString } from './client.js';
+import { closeDb, createDb, normalizeDatabaseConnectionString } from './client.js';
+import { createTestDatabase } from './test-database-name.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -27,6 +28,20 @@ describe('database connection string normalization', () => {
 });
 
 describe('node-postgres connection pool', () => {
+  it('cancels stalled admission SQL on PostgreSQL and reuses the bounded connection', async () => {
+    const database = await createTestDatabase('together_admission_timeout', process.env['DATABASE_URL'] ?? 'postgres://together:together@localhost:48912/together');
+    const bounded = createDb('node-postgres', database.url, {
+      max: 1, connectionTimeoutMillis: 500, statement_timeout: 750, query_timeout: 1_000,
+    });
+    try {
+      await expect(bounded.execute('select pg_sleep(2)')).rejects.toMatchObject({ cause: { code: '57014' } });
+      await expect(bounded.execute('select 1')).resolves.toBeDefined();
+    } finally {
+      await closeDb(bounded);
+      await database.close();
+    }
+  });
+
   it('configures idle connection expiry, keepalive and connection limits', async () => {
     const pool = new pg.Pool();
     const constructPool = vi.spyOn(pg, 'Pool').mockImplementation(function () {
@@ -71,6 +86,8 @@ describe('node-postgres connection pool', () => {
       connectionTimeoutMillis: 200,
       idleTimeoutMillis: 500,
       max: 1,
+      statement_timeout: 750,
+      query_timeout: 1_000,
     });
 
     expect(constructPool).toHaveBeenCalledWith({
@@ -78,6 +95,8 @@ describe('node-postgres connection pool', () => {
       connectionTimeoutMillis: 200,
       idleTimeoutMillis: 500,
       max: 1,
+      statement_timeout: 750,
+      query_timeout: 1_000,
       keepAlive: true,
       allowExitOnIdle: true,
     });

@@ -23,6 +23,7 @@ import { SALES_LINK_VARIANT_PARAM, type AddTenantAdminInput, type RemoveTenantAd
 import { emailSourceErrorDetailsSchema, invoicingSourceErrorDetailsSchema, organizationStripeErrorDetailsSchema, paymentSourceErrorDetailsSchema, type StripeProbePermissionsInput } from '#core/domain/index.js';
 import { consumerSalesSummarySchema } from '#core/contract/index.js';
 import type { ConsumerSalesQuery } from '#core/domain/index.js';
+import type { SurfaceAssignmentClearInput, SurfaceAssignmentSetInput } from '#core/domain/surface-domain.js';
 import { telemetryStoreOutputSchema } from '#core/contract/index.js';
 import { operatorTenantReadinessSchema, provisionTenantOutputSchema, secretFingerprintsOutputSchema, type ProvisionTenantInput } from '#core/contract/index.js';
 import { erasureBackfillChunkSchema, type ErasureBackfillInput } from '#core/contract/index.js';
@@ -152,6 +153,7 @@ import {
   bunnyVideosOutputSchema,
   courseOutputSchema,
   checkoutSessionOutputSchema,
+  checkoutInlineRetireOutputSchema,
   couponCheckoutValidationOutputSchema,
   couponOutputSchema,
   couponOptionsOutputSchema,
@@ -319,6 +321,7 @@ import {
   productsAccessIssuesOutputSchema,
   progressOutputSchema,
   publicNavigationOutputSchema,
+  publicSurfacesOutputSchema,
   publicOfferOutputSchema,
   publicPaymentConfigOutputSchema,
   publicParcelLockerOutputSchema,
@@ -351,6 +354,7 @@ import {
   tenantRedirectDeleteOutputSchema,
   tenantRoutingOutputSchema,
   tenantDomainRemovalOutputSchema,
+  surfaceAssignmentsOutputSchema,
   termsConsentOutputSchema,
   onboardingOutputSchema,
   tenantSetupReadinessOutputSchema,
@@ -362,6 +366,7 @@ import {
   type CourseCreateInput,
   type CheckoutCartSessionRequest,
   type CheckoutSessionRequest,
+  type CheckoutInlineRetireRequest,
   type CouponCartCheckoutValidationRequest,
   type CouponCheckoutValidationRequest,
   type CouponArchiveRequest,
@@ -1509,6 +1514,15 @@ export const createApiClient = (options: ApiClientOptions) => ({
       undefined,
       signal,
     ),
+  publicSurfaces: (signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.publicSurfaces.method,
+      API_ROUTES.publicSurfaces.path,
+      publicSurfacesOutputSchema,
+      undefined,
+      signal,
+    ),
   publicCourseStructure: (courseId: string, signal?: AbortSignal) =>
     request(
       options,
@@ -1615,6 +1629,8 @@ export const createApiClient = (options: ApiClientOptions) => ({
       input,
       signal,
     ),
+  retireInlineCheckout: (input: CheckoutInlineRetireRequest, signal?: AbortSignal) =>
+    request(options, API_ROUTES.checkoutInlineRetire.method, API_ROUTES.checkoutInlineRetire.path, checkoutInlineRetireOutputSchema, input, signal),
   validateCouponForCheckout: (input: CouponCheckoutValidationRequest, signal?: AbortSignal) =>
     request(
       options,
@@ -3633,6 +3649,33 @@ export const createApiClient = (options: ApiClientOptions) => ({
       API_ROUTES.tenantDomainRemove.method,
       API_ROUTES.tenantDomainRemove.path,
       tenantDomainRemovalOutputSchema,
+      input,
+      signal,
+    ),
+  getSurfaceAssignments: (signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.surfaceAssignments.method,
+      API_ROUTES.surfaceAssignments.path,
+      surfaceAssignmentsOutputSchema,
+      undefined,
+      signal,
+    ),
+  setSurfaceAssignment: (input: SurfaceAssignmentSetInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.surfaceAssignmentSet.method,
+      API_ROUTES.surfaceAssignmentSet.path,
+      surfaceAssignmentsOutputSchema,
+      input,
+      signal,
+    ),
+  clearSurfaceAssignment: (input: SurfaceAssignmentClearInput, signal?: AbortSignal) =>
+    request(
+      options,
+      API_ROUTES.surfaceAssignmentClear.method,
+      API_ROUTES.surfaceAssignmentClear.path,
+      surfaceAssignmentsOutputSchema,
       input,
       signal,
     ),

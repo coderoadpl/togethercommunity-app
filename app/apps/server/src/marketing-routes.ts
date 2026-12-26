@@ -44,7 +44,6 @@ import {
 import {
   addManualSuppression,
   authenticateApiKey,
-  authLinkBaseUrl,
   authorizeTenant,
   claimIdempotencyKey,
   completeIdempotentRequest,
@@ -57,8 +56,8 @@ import {
   sendM2mTransactionalMessage,
   enqueueMarketingMessages,
   getM2mTransactionalMessage,
-  createTenantOriginResolver,
-  resolveTenantOrigin,
+  createSurfaceLinkResolver,
+  marketingConfirmationBaseUrl,
   unsubscribeAllMarketing,
   unsubscribeOneClick,
   type Ctx,
@@ -131,7 +130,7 @@ export const authenticateMarketingApiKey = async (
 };
 
 const sendDeps = (deps: AppDeps, marketing: MarketingAppDeps) => {
-  const resolveOrigin = createTenantOriginResolver(deps);
+  const surfaceLink = createSurfaceLinkResolver(deps.tenants, deps.surfaceOrigins);
   return {
     htmlToText: marketing.htmlToText,
     delivery: marketing.delivery,
@@ -155,7 +154,7 @@ const sendDeps = (deps: AppDeps, marketing: MarketingAppDeps) => {
     ids: deps.ids,
     tokens: { nextToken: () => randomBytes(24).toString('base64url') },
     clock: deps.clock,
-    unsubscribeBaseUrl: async (tenantId: string) => `${await resolveOrigin(tenantId)}/u`,
+    unsubscribeBaseUrl: async (tenantId: string) => `${await surfaceLink(tenantId, 'member')}/u`,
   };
 };
 
@@ -370,7 +369,7 @@ export const registerAuthenticatedMarketingRoutes = (app: Hono<Vars>, deps: AppD
     return response(await recordMarketingConsent(authenticated.value.ctx, {
       email, memberId, definitionId, source,
       evidence: { collectedAt, proofRef, ...(ip === undefined ? {} : { ip }), ...(userAgent === undefined ? {} : { userAgent }) },
-      confirmationBaseUrl: `${await resolveTenantOrigin(authenticated.value.tenant, deps)}/marketing/confirm`,
+      confirmationBaseUrl: await marketingConfirmationBaseUrl(authenticated.value.tenant, deps.surfaceOrigins),
     }, {
       definitions: marketing.value.definitions, consents: marketing.value.marketingConsents,
       confirmations: marketing.value.confirmations, members: deps.members, tenants: deps.tenants,
@@ -701,7 +700,7 @@ export const registerPublicMarketingRoutes = (app: Hono<Vars>, deps: AppDeps): v
         proofRef: `preference:${token}`,
         ...(c.req.header('user-agent') === undefined ? {} : { userAgent: c.req.header('user-agent') }),
       },
-      confirmationBaseUrl: `${await authLinkBaseUrl(resolved.value, deps)}/marketing/confirm`,
+      confirmationBaseUrl: await marketingConfirmationBaseUrl(resolved.value.tenant, deps.surfaceOrigins),
     }, {
       ...unsubscribeDeps(deps, marketing.value),
       confirmations: marketing.value.confirmations,

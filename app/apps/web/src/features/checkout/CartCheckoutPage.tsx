@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useLayoutEffect, useEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   Alert,
   Box,
@@ -62,6 +62,9 @@ import { useCouponShipping } from './use-coupon-shipping.js';
 import { ProductSafetyInfo } from './ProductSafetyInfo.js';
 import { chosenShippingRate, createCheckoutState, geowidgetAccess, lockerRefusal, reduceCheckoutState, selectDelivery } from './index.web.js';
 import { useLockerCheck, useLockerHold } from './use-locker-check.js';
+import { useInlineCheckoutAttempt } from './use-inline-checkout-attempt.js';
+import { usePaymentRedirect } from './use-payment-redirect.js';
+const LazyInlineStripePayment = lazy(() => import('./InlineStripePayment.js').then(({ InlineStripePayment }) => ({ default: InlineStripePayment })));
 
 type Translations = ReturnType<typeof useTranslations>;
 type OfferProduct = PublicOfferOutput['products'][number];
@@ -262,7 +265,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const mapIdentity = useQuery({ ...actions.me, enabled: paymentConfig.data?.furgonetkaMap !== undefined });
   const testSession = useMutation({
     ...actions.stripeTestSession,
-    onSuccess: () => { void paymentConfig.refetch(); },
+    onSuccess: async () => { await paymentConfig.refetch(); },
   });
   const testEnabled = paymentConfig.data?.testEnabled === true;
   const stripeConfigured = testEnabled ? paymentConfig.data?.testConfigured === true : paymentConfig.data?.stripeConfigured === true;
@@ -277,6 +280,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const { couponVisible, couponCode } = checkoutState;
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingConsentDefinitionIds, setMarketingConsentDefinitionIds] = useState<string[]>([]);
+  const [walletTarget, setWalletTarget] = useState<HTMLDivElement | null>(null);
+  const inlineConfirm = useRef<(() => Promise<void>) | null>(null);
+  const inlineSessionRequestKey = useRef<string | null>(null);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const inline = useInlineCheckoutAttempt();
 
   const productsById = new Map(offers.flatMap(({ productId, offer }) => {
     const product = offer.data?.products.find((candidate) => candidate.id === productId);
@@ -326,9 +334,17 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   const consentRequired = legal !== null && (legal.termsUrl !== null || legal.privacyUrl !== null);
   const consent = consentRequired ? { termsAccepted } : {};
 
+  const paymentRedirect = usePaymentRedirect(() => { inlineSessionRequestKey.current = null; });
   const checkoutSession = useMutation({
     ...actions.createCartCheckoutSession,
-    onSuccess: (data) => window.location.assign(data.url),
+    onSuccess: (data) => {
+      if (data.clientSecret !== undefined) inline.markSessionHeld();
+      if (inlineSessionRequestKey.current === null) return;
+      if (data.url !== undefined) {
+        if (data.free === true) window.location.assign(data.url);
+        else paymentRedirect.leaveFor(data.url);
+      } else setInlineError(null);
+    },
     onError: (error) => {
       if (!(error instanceof ApiError)) return;
       if (['Coupon cannot be applied', 'The selected delivery option is not available', 'An email is required to validate this coupon'].includes(error.appError.message)) couponValidation.reset();
@@ -354,9 +370,20 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     return () => window.clearTimeout(timeout);
   }, [autoValidationDue, autoValidationKey, cartLines, checkoutCurrency, couponValidation, email, autoCouponCode]);
 
+  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
+  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
+  const payableCents = productsPayableCents + deliveryCents;
+
+  const publishableKey = paymentConfig.data?.stripePublishableKey;
+  const expectedMode = testEnabled ? 'test' as const : 'live' as const;
+  const inlineOffered = payableCents > 0 && stripeConfigured && !shippingRequired && typeof publishableKey === 'string' &&
+    publishableKey.startsWith(`pk_${expectedMode}_`);
+  const inlineAvailable = inlineOffered && !inline.unavailable;
   const checkoutRequest = () => ({
     lines: cartLines,
     ...(checkoutCurrency === undefined ? {} : { currency: checkoutCurrency }),
+    ...(inlineAvailable ? { inline: true as const, inlinePublishableKey: publishableKey } : {}),
+    ...inline.attemptFields(inlineAvailable, expectedMode),
     attribution: attributionFromSearchParams(search),
     ...(returnUrl === null ? {} : { returnUrl }),
     email,
@@ -369,8 +396,11 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   });
   const startCheckout = () => {
     const code = checkoutState.pickupPointCode;
+    paymentRedirect.forget();
+    inlineSessionRequestKey.current = checkoutRequestKey;
     checkoutSession.mutate(checkoutRequest(), {
       onError: (error) => {
+        if (inlineSessionRequestKey.current === checkoutRequestKey) inlineSessionRequestKey.current = null;
         if (error instanceof ApiError && error.appError.code === 'locker_phone_invalid') {
           dispatchCheckout({ type: 'lockerPhoneValidationFailed', phone: checkoutState.lockerPhone });
         }
@@ -379,9 +409,19 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       },
     });
   };
-  const productsPayableCents = appliedCoupon?.breakdown.finalCents ?? subtotalCents;
-  const deliveryCents = deliveryRate === undefined ? 0 : effectiveShippingCents(deliveryRate, subtotalCents, productsPayableCents);
-  const payableCents = productsPayableCents + deliveryCents;
+  const checkoutRequestKey = JSON.stringify({ request: checkoutRequest(), currency, prices: readyItems.map(({ unitCents, product }) => [unitCents, product.prices]), payableCents, testEnabled, stripeConfigured, publishableKey, changingMode: testSession.isPending });
+  const inlineSessionMatches = checkoutSession.data?.clientSecret !== undefined && inlineSessionRequestKey.current === checkoutRequestKey;
+  const inlineClientSecret = inlineSessionMatches ? checkoutSession.data?.clientSecret : undefined;
+  useLayoutEffect(() => {
+    if (inline.confirming || inlineSessionRequestKey.current === null || inlineSessionRequestKey.current === checkoutRequestKey) return;
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    if (checkoutSession.data?.clientSecret !== undefined) {
+      inline.retire(checkoutSession.data.inlineGeneration);
+      checkoutSession.reset();
+    }
+    setInlineError(null);
+  }, [checkoutRequestKey, checkoutSession, inline]);
   const lockerHold = useLockerHold({
     state: checkoutState,
     delivery,
@@ -392,10 +432,15 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
   });
 
   const changeLines = (next: readonly CartLine[]) => {
+    if (inline.confirming) return;
     const remainingConsents = new Set(next.flatMap((line) => productsById.get(line.productId)?.marketingConsents.map((entry) => entry.definitionId) ?? []));
     setMarketingConsentDefinitionIds((ids) => ids.filter((id) => remainingConsents.has(id)));
     setLines(next);
     couponValidation.reset();
+    inlineSessionRequestKey.current = null;
+    inlineConfirm.current = null;
+    setInlineError(null);
+    inline.retire(checkoutSession.data?.inlineGeneration);
     checkoutSession.reset();
   };
 
@@ -464,7 +509,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     const product = details.success ? productsById.get(details.data.productId) : undefined;
     return product === undefined ? checkoutSessionError(error, t) : t.checkout.cartStockRefusal({ title: product.title });
   };
-  const pending = checkoutSession.isPending || lockerHold.holding;
+  const pending = checkoutSession.isPending || lockerHold.holding || inline.confirming;
 
   const payReason = blockedByLines ? t.checkout.cartPayBlockedLines
     : delivery.status !== 'incomplete' ? null
@@ -477,12 +522,18 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
     couponResolving || (testEnabled && payableCents === 0) || (payableCents > 0 && !stripeConfigured);
   const hosted = stripeConfigured && payableCents > 0 && allReady && currency !== null;
   const price = currency === null ? '—' : formatPrice(payableCents, currency, language);
-  const payLabel = currency === null ? t.checkout.cartPay : payableCents === 0
+  const payLabel = inlineSessionMatches ? inline.confirming ? t.checkout.payPending : t.checkout.payIdle({ price }) : inlineAvailable && checkoutSession.isPending ? t.checkout.inlineLoading : currency === null ? t.checkout.cartPay : payableCents === 0
     ? pending ? t.checkout.freePending : t.checkout.freeIdle({ price })
     : pending ? t.checkout.payPending : hosted ? t.checkout.goToPayment({ price }) : t.checkout.payIdle({ price });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!payDisabled) lockerHold.submit();
+    if (payDisabled) return;
+    if (inlineSessionMatches) {
+      if (inlineConfirm.current === null) setInlineError(t.checkout.inlineLoading);
+      else void inlineConfirm.current();
+      return;
+    }
+    if (inlineSessionRequestKey.current === null) lockerHold.submit();
   };
   const summary = (
     <Stack useFlexGap spacing="1.125rem">
@@ -595,6 +646,7 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       payDisabled={payDisabled}
     >
       {returnUrl === null ? null : <MuiLink href={returnUrl} sx={{ alignSelf: 'flex-start' }}>{t.checkout.backToShop}</MuiLink>}
+      {inlineClientSecret === undefined ? null : <div ref={setWalletTarget} />}
       <Typography variant="h2">{t.checkout.contactTitle}</Typography>
       <FormControl fullWidth>
         <FormLabel htmlFor="checkout-email">{t.checkout.emailLabel}</FormLabel>
@@ -642,20 +694,43 @@ const CartCheckoutForm = ({ initialLines, offers }: { initialLines: readonly Car
       {paymentConfig.data.canTest && (paymentConfig.data.testConfigured || testEnabled) ? <StripeTestModeControls
         testConfigured={paymentConfig.data.testConfigured}
         testEnabled={testEnabled}
-        disabled={testSession.isPending || checkoutSession.isPending}
+        disabled={testSession.isPending || checkoutSession.isPending || inline.confirming}
         onChange={(enabled) => testSession.mutate({ enabled })}
         error={testSession.error}
       /> : null}
       <InvoiceFields invoice={invoice} />
       {consentRequired ? <TermsConsentField legal={legal} checked={termsAccepted} onChange={setTermsAccepted} /> : null}
+      {inlineClientSecret !== undefined && typeof publishableKey === 'string' && walletTarget !== null ? (
+        <Suspense fallback={<Typography role="status">{t.checkout.inlineLoading}</Typography>}>
+          <LazyInlineStripePayment
+            key={inlineClientSecret}
+            clientSecret={inlineClientSecret}
+            publishableKey={publishableKey}
+            walletTarget={walletTarget}
+            payableCents={payableCents}
+            currency={currency ?? ''}
+            testEnabled={testEnabled}
+            verifyConfig={async () => {
+              const fresh = await paymentConfig.refetch();
+              return fresh.isSuccess && fresh.data.testEnabled === testEnabled && fresh.data.stripePublishableKey === publishableKey;
+            }}
+            lock={inline.lock}
+            onUnavailable={inline.fallBack}
+            onConfirmReady={(confirm) => { inlineConfirm.current = confirm; }}
+            onError={setInlineError}
+          />
+        </Suspense>
+      ) : null}
       <CheckoutPayBar
         testId="checkout-pay-cta"
         label={payLabel}
         disabled={payDisabled}
         reason={payReason === null ? null : <span data-testid="cart-pay-reason">{payReason}</span>}
-        note={payReason === null && hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
+        note={!inlineAvailable && payReason === null && hosted && !payDisabled ? t.checkout.nextStep({ email: false, address: shippingRequired, terms: false }) : null}
       />
       {currency !== null && payableCents > 0 && !stripeConfigured ? <Alert severity="error">{t.checkout.paymentUnavailable}</Alert> : null}
+      {inline.unavailable && inlineOffered ? <Alert severity="info">{t.checkout.inlineUnavailable}</Alert> : null}
+      {inlineError === null ? null : <Alert severity="error">{inlineError}</Alert>}
       {checkoutSession.isError && !lockerRefusalError(checkoutSession.error) ? <Alert severity="error">{sessionError(checkoutSession.error)}</Alert> : null}
     </CheckoutLayout>
   );

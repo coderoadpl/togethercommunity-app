@@ -44,8 +44,6 @@ spec:
             - shared_buffers=32MB
             - -c
             - max_connections=20
-            - -c
-            - unix_socket_directories=/tmp
           env:
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
@@ -86,10 +84,15 @@ spec:
               mountPath: /var/lib/postgresql/data
             - name: tmp
               mountPath: /tmp
+            - name: socket
+              mountPath: /var/run/postgresql
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 32Mi
+        - name: socket
+          emptyDir:
+            sizeLimit: 1Mi
   volumeClaimTemplates:
     - metadata:
         name: data

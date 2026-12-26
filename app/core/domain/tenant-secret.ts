@@ -3,9 +3,11 @@ import { z } from 'zod';
 export const tenantSecretKeySchema = z.enum([
   'analyticsMetaCapiAccessToken',
   'stripe.restrictedKey',
+  'stripe.publishableKey',
   'stripe.webhookSecret',
   'stripe.webhookEndpointId',
   'stripe.testRestrictedKey',
+  'stripe.testPublishableKey',
   'stripe.testWebhookSecret',
   'stripe.testWebhookEndpointId',
   'stripe.testLastEventAt',

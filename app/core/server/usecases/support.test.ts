@@ -8,7 +8,7 @@ import {
   type Language,
 } from '#core/domain/index.js';
 
-import { createInMemoryTenantDomainRepository, tenantDomainFixture } from '../testing/tenant-domain-fakes.js';
+import { NO_CUSTOM_DOMAIN, SURFACE_SCENARIOS, type SurfaceScenario } from '../testing/surface-origin-fakes.js';
 
 import { sendSupportMessage, type SupportMessageDeps } from './support.js';
 
@@ -31,13 +31,10 @@ const identity: Identity = {
   memberVideoAutoplay: false,
 };
 
-const harness = (supportEmail: string | null, defaultLanguage?: Language) => {
+const harness = (supportEmail: string | null, defaultLanguage?: Language, routing: SurfaceScenario = NO_CUSTOM_DOMAIN) => {
   const queued: { to: string; payload: EmailOutboxPayload }[] = [];
   const deps: SupportMessageDeps = {
-    tenantDomains: createInMemoryTenantDomainRepository(),
-    appBaseUrl: 'https://app.together.test',
-    baseDomain: 'together.test',
-    singleTenantMode: false,
+    surfaceOrigins: routing.origins('tenant-1', { appBaseUrl: 'https://app.together.test', baseDomain: 'together.test', singleTenantMode: false }),
     tenants: {
       findById: async () => null,
       findBySlug: async () => null,
@@ -166,11 +163,8 @@ describe('sendSupportMessage', () => {
     ).toMatchObject({ ok: false, error: { code: 'validation' } });
   });
 
-  it.each([null, 'courses.example.org'])('resolves a tenant logo on the canonical origin (%s)', async (domain) => {
-    const h = harness('support@alpha.test');
-    h.deps.tenantDomains = createInMemoryTenantDomainRepository(domain === null ? [] : [
-      tenantDomainFixture({ id: 'domain-1', tenantId: 'tenant-1', domain, verified: true }),
-    ]);
+  it.each(SURFACE_SCENARIOS)('resolves a tenant logo on the member origin: $name', async (scenario) => {
+    const h = harness('support@alpha.test', undefined, scenario);
     const findSettings = h.deps.tenants.findSettings;
     h.deps.tenants.findSettings = async (tenantId) => {
       const settings = await findSettings(tenantId);
@@ -183,7 +177,7 @@ describe('sendSupportMessage', () => {
     const payload = h.queued[0]?.payload;
     expect(emailOutboxPayloadSchema.safeParse(payload).success).toBe(true);
     expect(payload).toMatchObject({
-      branding: { logoUrl: `https://${domain ?? 'alpha.together.test'}/api/public/assets/logo/abc.png` },
+      branding: { logoUrl: `https://${scenario.host('member', 'alpha.together.test')}/api/public/assets/logo/abc.png` },
     });
   });
 

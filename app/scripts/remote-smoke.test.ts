@@ -126,11 +126,15 @@ const structurePayload = {
         name: 'Module',
         accessStatus: 'fully-accessible',
         completionStatus: 'not-completed',
+        lessonCount: 1,
+        previewLessonCount: 0,
         chapters: [{
           id: 'chapter-1',
           name: 'Chapter',
           accessStatus: 'fully-accessible',
           completionStatus: 'not-completed',
+          lessonCount: 1,
+          previewLessonCount: 0,
           lessons: [{
             contentId: 'content-1',
             lessonId: 'lesson-1',

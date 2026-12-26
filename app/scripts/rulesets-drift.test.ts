@@ -224,7 +224,7 @@ describe('rulesets drift', () => {
 
     expect(transition.required.staging).toHaveLength(19);
     expect(transition.comparison.staging).toEqual({
-      expectedMissing: ['dispatch-ci'],
+      expectedMissing: ['dispatch-ci', 'oss-hygiene-ai', 'oss-hygiene-deterministic'],
       requiredLegacy: [...perJobChecks].sort(),
       requiredUngated: [],
       requiredUnknown: [],
@@ -283,8 +283,8 @@ describe('rulesets drift', () => {
   it('is clean once the rulesets list the manifest checks and deletion sits in its own ruleset', async () => {
     const repoRoot = join(import.meta.dirname, '..', '..');
     const client = new LiveRulesClient({
-      staging: liveRules(['dispatch-ci', 'ai-review', 'staging-freeze'], 2),
-      main: liveRules(['dispatch-ci', 'ai-review', 'promotion-guard'], 2),
+      staging: liveRules(['dispatch-ci', 'ai-review', 'staging-freeze', 'oss-hygiene-deterministic', 'oss-hygiene-ai'], 2),
+      main: liveRules(['dispatch-ci', 'ai-review', 'promotion-guard', 'oss-hygiene-deterministic', 'oss-hygiene-ai'], 2),
     });
     const target = await createRulesetDriftReport(client, repo, repoRoot);
 

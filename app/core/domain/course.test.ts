@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import legacyCourse from './course-legacy.fixture.json';
+
 import {
   bunnyEmbedUrl,
   courseSchema,
+  courseStructureWithAccessSchema,
   DOCUMENT_URL_MESSAGE,
   lessonBlockSchema,
   newCourseSchema,
@@ -10,6 +13,34 @@ import {
   VIDEO_EMBED_URL_MESSAGE,
   withVideoAutoplay,
 } from './course.js';
+
+describe('legacy course responses', () => {
+  it('derives member counts from the complete lesson list', () => {
+    const parsed = courseStructureWithAccessSchema.parse(legacyCourse);
+    expect(parsed.modules[0]).toMatchObject({ lessonCount: 2, previewLessonCount: 1 });
+    expect(parsed.modules[0]?.chapters[0]).toMatchObject({ lessonCount: 2, previewLessonCount: 1 });
+  });
+
+  it('leaves visitor counts unknown when the response has no counts', () => {
+    const parsed = courseStructureWithAccessSchema.parse({ ...legacyCourse, offer: { description: '', imageUrl: null, salesUrl: null, supportUrl: null, product: null } });
+    expect(parsed.modules[0]?.lessonCount).toBeUndefined();
+    expect(parsed.modules[0]?.previewLessonCount).toBeUndefined();
+    expect(parsed.modules[0]?.chapters[0]?.lessonCount).toBeUndefined();
+    expect(parsed.modules[0]?.chapters[0]?.previewLessonCount).toBeUndefined();
+  });
+
+  it('preserves server counts when the visitor lesson list is only a subset', () => {
+    const parsed = courseStructureWithAccessSchema.parse({ ...legacyCourse, offer: { description: '', imageUrl: null, salesUrl: null, supportUrl: null, product: null }, modules: legacyCourse.modules.map((module) => ({ ...module, lessonCount: 20, previewLessonCount: 3, chapters: module.chapters.map((chapter) => ({ ...chapter, lessonCount: 20, previewLessonCount: 3, lessons: chapter.lessons.slice(0, 1) })) })) });
+    expect(parsed.modules[0]).toMatchObject({ lessonCount: 20, previewLessonCount: 3 });
+    expect(parsed.modules[0]?.chapters[0]).toMatchObject({ lessonCount: 20, previewLessonCount: 3 });
+  });
+
+  it('does not invent a preview count when older lesson flags are absent', () => {
+    const parsed = courseStructureWithAccessSchema.parse({ ...legacyCourse, modules: legacyCourse.modules.map((module) => ({ ...module, chapters: module.chapters.map((chapter) => ({ ...chapter, lessons: chapter.lessons.map((lesson) => ({ ...lesson, isPreview: undefined })) })) })) });
+    expect(parsed.modules[0]?.lessonCount).toBe(2);
+    expect(parsed.modules[0]?.previewLessonCount).toBeUndefined();
+  });
+});
 
 describe('course image URLs', () => {
   it('accepts root-relative image paths on stored, create, and update schemas', () => {

@@ -236,14 +236,56 @@ it.each([
   ['3DS', '&purchase_kind=subscription'],
 ])('does not confirm an unverifiable %s return', async (_name, query) => {
   const statusRequest = vi.fn(() => HttpResponse.json({ ok: true, data: { status: 'paid' } }));
-  server.use(http.get('/api/public/checkout/session-status', statusRequest));
+  server.use(offerWithSupport(null), http.get('/api/public/checkout/session-status', statusRequest));
   await renderReturn(query);
-  expect(screen.getByRole('heading', { name: en.checkout.statusErrorTitle })).toBeVisible();
+  expect(screen.getByRole('heading', { name: en.checkout.orderSentTitle })).toBeVisible();
+  expect(screen.getByText(en.checkout.orderSentBody)).toBeVisible();
+  expect(screen.getByText(en.checkout.successPendingContact)).toBeVisible();
+  expect(screen.queryByTestId('checkout-return-error')).toBeNull();
+  expect(screen.getByRole('link', { name: en.checkout.goToLogin })).toBeVisible();
   expect(screen.queryByText(en.checkout.successConfirmedEyebrow)).toBeNull();
   expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
   expect(screen.queryByText(en.checkout.successBody)).toBeNull();
   expect(screen.queryByRole('progressbar')).toBeNull();
   expect(statusRequest).not.toHaveBeenCalled();
+});
+
+it('shows neutral guidance for a free session rejected by an older server and can check again', async () => {
+  let oldServer = true;
+  server.use(offerWithSupport('mailto:help@example.test'), http.get('/api/public/checkout/session-status', () => oldServer
+    ? HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Invalid checkout session id' } }, { status: 400 })
+    : HttpResponse.json({ ok: true, data: { status: 'paid' } })));
+  await renderReturn('&session_id=free_order-1');
+  await act(() => vi.advanceTimersByTimeAsync(1001));
+  expect(screen.getByRole('heading', { name: en.checkout.orderSentTitle })).toBeVisible();
+  expect(screen.getByText(en.checkout.orderSentBody)).toBeVisible();
+  expect(screen.queryByTestId('checkout-return-error')).toBeNull();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.queryByText(en.checkout.successPaidEyebrow)).toBeNull();
+  expect(screen.queryByText(en.checkout.successBody)).toBeNull();
+  expect(screen.getByRole('link', { name: en.checkout.contactSeller })).toHaveAttribute('href', 'mailto:help@example.test');
+  oldServer = false;
+  await act(async () => {
+    screen.getByRole('button', { name: en.checkout.checkAgain }).click();
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  expect(screen.getByRole('heading', { name: en.checkout.successTitle })).toBeVisible();
+});
+
+it.each([
+  ['free_', 'validation', 'Invalid checkout session id'],
+  ['free_invalid!', 'validation', 'Invalid checkout session id'],
+  ['cs_live_example', 'validation', 'Invalid checkout session id'],
+  ['free_order-1', 'validation', 'Status unavailable'],
+  ['free_order-1', 'internal', 'Invalid checkout session id'],
+  ['free_order-1', 'not_found', 'Invalid checkout session id'],
+])('preserves a failed status check for %s with %s', async (sessionId, code, message) => {
+  server.use(http.get('/api/public/checkout/session-status', () => HttpResponse.json({ ok: false, error: { code, message } }, { status: 400 })));
+  await renderReturn(`&session_id=${encodeURIComponent(sessionId)}`);
+  await act(() => vi.advanceTimersByTimeAsync(1001));
+  expect(screen.getByRole('heading', { name: en.checkout.statusErrorTitle })).toBeVisible();
+  expect(screen.getByTestId('checkout-return-error')).toBeVisible();
+  expect(screen.queryByText(en.checkout.orderSentBody)).toBeNull();
 });
 
 it('keeps the no-email guidance while a staff test purchase waits and offers a re-check once it times out', async () => {

@@ -1922,6 +1922,7 @@ export interface Messages {
     consumerSalesTotal: string;
     consumerSalesExempt: string;
     consumerSalesDownload: string;
+    consumerSalesUpdating: string;
     consumerSalesGeneratedAt: string;
     consumerSalesTimezone: string;
     consumerSalesOrderNumbers: string;
@@ -4382,6 +4383,8 @@ export interface Messages {
     payIdle: (params: { price: string }) => string;
     payPending: string;
     simulatedPaymentNote: string;
+    orderSentTitle: string;
+    orderSentBody: string;
     successPendingTitle: string;
     successPendingBody: string;
     successPendingTimeout: string;

@@ -9165,7 +9165,7 @@ describe('public checkout session-status route', () => {
     const response = await app.request(path('cs_live_paid123'), { headers: { host: 'acme.localhost:48730' } });
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time' } });
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: 'cs_live_paid123' }, 'live');
   });
 
@@ -9180,7 +9180,7 @@ describe('public checkout session-status route', () => {
     }] }], tagId, metaPixelId);
     const response = await app.request(path('cs_live_paid123'), { headers: { [TENANT_HEADER]: 'acme' } });
     expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: 'one_time', analytics: {
+    expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', analytics: {
       transactionId: 'order-status', value: 99, currency: 'PLN', offerSlug: null, fbclid: null, attributionAt: null,
       items: [{ itemId: 'product-analytics', itemName: 'Analytics product', price: 99 }],
     } } });
@@ -9197,12 +9197,20 @@ describe('public checkout session-status route', () => {
     }
   });
 
+  it.each(['one_time', 'subscription'] as const)('adds metadata only when requested for a %s payment', async (kind) => {
+    const { app } = statusApp([{ ...order, kind: kind === 'subscription' ? 'recurring' : 'one_time' }]);
+    const legacy = await app.request(path('cs_live_paid123'), { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(await legacy.json()).toEqual({ ok: true, data: { status: 'paid' } });
+    const current = await app.request(`${path('cs_live_paid123')}&statusVersion=2`, { headers: { [TENANT_HEADER]: 'acme' } });
+    expect(await current.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'live', purchaseKind: kind } });
+  });
+
   it('uses the tenant header and test-session mode', async () => {
     const sessionId = 'cs_test_paid123';
     const { app, findOrderByProviderObjectIds } = statusApp([
       { ...order, mode: 'test', providerObjectIds: { checkoutSession: sessionId } },
     ]);
-    const response = await app.request(path(sessionId), { headers: { [TENANT_HEADER]: 'acme' } });
+    const response = await app.request(`${path(sessionId)}&statusVersion=2`, { headers: { [TENANT_HEADER]: 'acme' } });
     expect(await response.json()).toEqual({ ok: true, data: { status: 'paid', mode: 'test', purchaseKind: 'one_time' } });
     expect(findOrderByProviderObjectIds).toHaveBeenCalledExactlyOnceWith(acme.id, { checkoutSession: sessionId }, 'test');
   });
@@ -10130,13 +10138,11 @@ describe('anonymous public surface routes', () => {
     };
     const outputSchema = envelopeSchema(courseStructureOutputSchema);
     const storedBody = outputSchema.safeParse(storedCopy.body);
-    expect(storedBody.success).toBe(false);
-    if (!storedBody.success) expect(storedBody.error.issues.map((issue) => issue.path)).toEqual([
-      ['data', 'structure', 'modules', 0, 'lessonCount'],
-      ['data', 'structure', 'modules', 0, 'previewLessonCount'],
-      ['data', 'structure', 'modules', 0, 'chapters', 0, 'lessonCount'],
-      ['data', 'structure', 'modules', 0, 'chapters', 0, 'previewLessonCount'],
-    ]);
+    expect(storedBody.success).toBe(true);
+    if (storedBody.success && storedBody.data.ok) {
+      expect(storedBody.data.data.structure.modules[0]?.lessonCount).toBeUndefined();
+      expect(storedBody.data.data.structure.modules[0]?.previewLessonCount).toBeUndefined();
+    }
     const app = publicApp({ courses: [publicCourse] });
     const path = API_PATHS.publicCourseStructure.replace(':courseId', publicCourse.id);
 
@@ -18945,7 +18951,7 @@ describe('surface document guard', () => {
       const afterTheMove = await readStatus(shop, returnAddress);
 
       expect(beforeTheMove).toMatchObject({ status: 'paid', returnUrl: returnAddress, checkoutRef: 'ref-1' });
-      expect(afterTheMove).toEqual({ status: 'paid', mode: 'live', purchaseKind: 'one_time' });
+      expect(afterTheMove).toEqual({ status: 'paid' });
       expect((await get(shop.app, hosts.main, '/cart')).headers.get('location')).toBe(`${aliasOrigin}/cart`);
       expect(buyer.pieces(mainOrigin)).toBe(2);
     });

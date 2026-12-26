@@ -372,7 +372,8 @@ switched-off value when nothing is stored; a JSON object with all five fields
 replaces them all. The checks below apply to the result. `ossRegistered` means the Union OSS
 scheme only, not non-Union OSS or IOSS; for sales dated 1 January 2027 or later
 it also counts as the choice of taxation at destination. The command is refused
-with `validation` for a VAT-exempt workspace, and with `conflict` when, within the binding period of
+with `validation` when the result would have cross-border VAT enabled for a
+VAT-exempt workspace, and with `conflict` when, within the binding period of
 the destination choice, it would withdraw the choice, switch the handling off
 or remove the setting; see
 [Cross-border VAT rules](cross-border-vat.md#how-together-applies-the-rules).

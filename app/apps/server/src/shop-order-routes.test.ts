@@ -292,9 +292,11 @@ describe('shop order routes with a shop management key', () => {
       id: 'acme-live-courier', fulfilmentStatus: 'shipped', shipment: { carrier: 'other', trackingNumber: 'MANUAL0001', shippedBy: ownerId },
     });
 
-    const repeated = await keyed(secret, 'POST', path, { carrier: 'other', trackingNumber: 'MANUAL0002' });
-    expect(repeated.status).toBe(409);
-    expect(await errorOf(repeated)).toEqual({ code: 'fulfilment_conflict', message: 'Order has already been shipped' });
+    for (const trackingNumber of ['MANUAL0001', 'MANUAL0002']) {
+      const repeated = await keyed(secret, 'POST', path, { carrier: 'other', trackingNumber });
+      expect(repeated.status).toBe(409);
+      expect(await errorOf(repeated)).toEqual({ code: 'fulfilment_conflict', message: 'Order has already been shipped' });
+    }
 
     const events = (await database.db.select().from(orderFulfilmentEvents)).filter((event) => event.orderId === 'acme-live-courier');
     expect(events).toHaveLength(1);

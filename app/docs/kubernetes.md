@@ -271,12 +271,17 @@ Use the owner-controlled deployment path to opt in:
    refuses to boot without it. It is not part of the shared app Secret,
    CronJob credentials or migration credentials.
 3. The opt-in policy adds web-pod egress to public IPv4 on TCP 80 and UDP/TCP
-   53. It does not replace cluster DNS, database or HTTPS policies. Add any
-   site-reserved CIDRs as exceptions in the owner overlay; NetworkPolicy
-   allowances are additive, so no other policy should reopen those paths.
-   From a web pod, confirm recursive DNS, authoritative DNS over UDP and TCP,
-   and the public edge on port 80 (including CNI/NAT hairpin routing). Confirm
-   that probe traffic to private destinations is denied.
+   53, plus a narrow in-cluster allowance from `together-app` to pods labelled
+   `app.kubernetes.io/name: caddy` in namespace `together-edge` on TCP 8080.
+   That Caddy HTTP port is only needed where CNI `portmap` rewrites the public
+   edge address to the edge pod (hairpin NAT) and is the only private
+   destination allowed by the policy. It does not replace cluster DNS, database
+   or HTTPS policies. Add any site-reserved CIDRs as exceptions in the owner
+   overlay; NetworkPolicy allowances are additive, so no other policy should
+   reopen those paths. From a web pod, confirm recursive DNS, authoritative DNS
+   over UDP and TCP, and the public edge on port 80 (including CNI/NAT hairpin
+   routing). Confirm that probe traffic to all other private destinations is
+   denied.
 4. Supply `DOMAIN_PROVISIONER=dns` and the public `APP_CUSTOM_DOMAIN_TARGET`
    through app substitution. Set `DOMAIN_PROVISIONER_APEX_A_RECORD` to the
    public edge IPv4 only to offer apex attachments. Roll web replicas with the
@@ -427,6 +432,7 @@ Required by the chosen configuration:
 - DNS verification: `DOMAIN_PROVISIONER=dns`, `APP_CUSTOM_DOMAIN_TARGET`, `DOMAIN_CHECK_SECRET`
 - A pooled `DATABASE_URL`: `REALTIME_DATABASE_URL` with a direct connection for `LISTEN`
 - Google sign-in: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
+- Paid-order push notifications: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8` (optional `APNS_BUNDLE_ID`; see [shop](shop.md#paid-order-push-notifications))
 - Trace export: `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`
 
 The packaged production overlay wires the SES settings. Supply the SMTP

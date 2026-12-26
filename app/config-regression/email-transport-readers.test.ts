@@ -14,6 +14,8 @@ const sqlOwners = new Set([
   'adapters/db/marketing-repositories.ts',
   'adapters/db/furgonetka-settings.ts',
   'adapters/db/workspace-furgonetka-source.ts',
+  'adapters/db/organization-storage.ts',
+  'adapters/db/workspace-storage-source.ts',
 ]);
 const literalOwners = new Set([
   'core/server/usecases/tenant-secrets.ts',

@@ -449,13 +449,13 @@ it('shows a distinct label-ready chip while keeping the order in the to-pack fil
   await renderAt('/panel/sales', SalesPanel);
   const chips = await screen.findAllByTestId('sales-fulfilment-chip');
   expect(chips.map((chip) => chip.textContent)).toEqual(['To pack', 'Label ready', 'Shipped']);
-  expect(chips[2]).toHaveClass('MuiChip-colorSuccess');
+  expect(chips[2]).toHaveAttribute('data-tone', 'positive');
   await chooseFilter(en.shipping.fulfilmentFilter, en.shipping.fulfilmentStatuses.to_pack);
   await waitFor(() => expect(listQueries.at(-1)?.get('fulfilmentStatus')).toBe('to_pack'));
   await waitFor(() => expect(screen.getAllByTestId('sales-row')).toHaveLength(1));
   const row = screen.getByTestId('sales-row');
   expect(within(row).getByTestId('sales-fulfilment-chip')).toHaveTextContent('Label ready');
-  expect(within(row).getByTestId('sales-fulfilment-chip')).toHaveClass('MuiChip-colorInfo');
+  expect(within(row).getByTestId('sales-fulfilment-chip')).toHaveAttribute('data-tone', 'info');
 });
 
 it('keeps the stored label when the ShipX query returns stale data', async () => {

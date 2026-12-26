@@ -1,17 +1,20 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Chip, Link, Stack, Tab, Tabs, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
+import { Alert, Button, Link, Stack, Tab, Tabs, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link as RouterLink, useNavigate, useRouterState } from '@tanstack/react-router';
 import type { SyntheticEvent } from 'react';
 import type { TenantSecretKey } from '#core/domain/index.js';
 import { actions } from '../../../api.js';
 import { PanelPage, ResponsiveTable } from '../../../components/layout/index.js';
-import { useTranslations } from '../../../i18n/index.js';
+import { useTranslations, type Messages } from '../../../i18n/index.js';
+import { PanelListCard, ShellBreadcrumbs, StatusPill } from '../../../theme.js';
+import { PanelTextLink } from '../PanelBackLink.js';
+import { StudioActivityIcon } from '../studio-nav-icons.js';
 import { usePanelContext } from '../panel-context.js';
 import { ShipxSettingsCard } from '../settings/ShipxSettingsCard.js';
 import { FurgonetkaSettingsCard } from '../settings/FurgonetkaSettingsCard.js';
 import { ApiKeysTab } from './ApiKeysTab.js';
-import { EmailTab } from './EmailTab.js';
+import { activeEmailTransport, EmailTab, emailTransportLabel } from './EmailTab.js';
 import { InvoicingTab } from './InvoicingTab.js';
 import { StorageTab } from './StorageTab.js';
 import { StripeTab } from './StripeTab.js';
@@ -62,6 +65,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   const telemetry = useQuery(actions.telemetryStore);
   const shipx = useQuery(actions.shipxSettings);
   const furgonetka = useQuery({ ...actions.furgonetka.settings, retry: false });
+  const storageSource = useQuery(actions.workspaceStorageSource);
   const has = (...keys: TenantSecretKey[]) => secrets.isSuccess ? keys.every((key) => secrets.data.secrets.some((entry) => entry.key === key)) : null;
   const ses = email.data?.settings;
   const campaignReady = email.isSuccess
@@ -87,7 +91,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
     },
     { id: 'stripe-test', section: 'stripe', name: copy.tabStripe, environment: test, configured: has('stripe.testRestrictedKey', 'stripe.testWebhookSecret'), salesConfigured: payment.data?.testConfigured ?? null, tasks: [copy.salesTask], testKeys: [] },
     { id: 'email', section: 'email', name: copy.tabEmail, environment: shared, configured: transactionalConfigured, ...(email.isSuccess && !ownEmail ? { configurationLabel: t.marketing.poolTransport } : {}), tasks: [t.marketing.transactionalHeading], testKeys: ['provider-test'], provider: 'email', campaign: true },
-    { id: 'storage', section: 'storage', name: copy.tabStorage, environment: shared, configured: has('s3.configuration'), tasks: [copy.filesTask], testKeys: ['provider-test'], provider: 'storage' },
+    { id: 'storage', section: 'storage', name: copy.tabStorage, environment: shared, configured: storageSource.data?.source === 'organization' ? storageSource.data.configured : has('s3.configuration'), tasks: [copy.filesTask], testKeys: ['provider-test'], provider: 'storage' },
     { id: 'video', section: 'video', name: copy.tabVideo, environment: shared, configured: settings.isSuccess ? has('bunny.apiKey') === null ? null : has('bunny.apiKey') === true && Boolean(settings.data.settings.bunnyStreamLibraryId) : null, tasks: [copy.videoTask], testKeys: ['bunny-test'] },
     { id: 'ifirma', section: 'invoicing', name: `${copy.tabInvoicing} · iFirma`, environment: production, configured: has('ifirma.invoiceApiKey', 'ifirma.username'), tasks: [copy.invoiceTask], testKeys: ['ifirma-test'] },
     { id: 'ksef-live', section: 'invoicing', name: `${copy.tabInvoicing} · KSeF`, environment: production, configured: has('ksef.token', 'ksef.contextNip'), tasks: [copy.invoiceTask], testKeys: ['ksef-test'] },
@@ -100,6 +104,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
   ];
   return <Stack spacing={2}>
     <Alert severity="info">{copy.connectionHonesty}</Alert>
+    <PanelListCard>
     <ResponsiveTable>
       <Table size="small" aria-label={copy.tabConnections}>
         <TableHead><TableRow>{[copy.connection, copy.environment, copy.configuration, copy.lastTest, copy.readiness].map((label) => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead>
@@ -116,7 +121,7 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
             <TableCell>{row.editable === false ? row.name : <Link component={RouterLink} to="/panel/integrations" hash={row.hash ?? row.section}>{row.name}</Link>}</TableCell>
             <TableCell>{row.environment}</TableCell>
             <TableCell><Stack spacing={0.5} sx={{ alignItems: 'flex-start' }}>
-              <Chip size="small" variant="outlined" label={row.configured === null ? copy.unknown : row.configured ? copy.configured : copy.notConfigured} />
+              <StatusPill tone={row.configured === true ? 'positive' : 'neutral'}>{row.configured === null ? copy.unknown : row.configured ? copy.configured : copy.notConfigured}</StatusPill>
               {row.configurationLabel === undefined ? null : <Typography variant="caption">{row.configurationLabel}</Typography>}
             </Stack></TableCell>
             <TableCell>{lastTest === undefined ? copy.notTested : <Typography variant="body2" component="span" color={passed ? 'success.main' : 'error.main'}>{passed ? copy.testPassed : copy.sessionTestFailed}</Typography>}</TableCell>
@@ -128,13 +133,43 @@ const ConnectionsOverview = ({ tests }: { tests: SessionTest[] }) => {
         })}</TableBody>
       </Table>
     </ResponsiveTable>
+    </PanelListCard>
     <Link component={RouterLink} to="/panel/settings" hash="analytics">{copy.telemetrySplit}</Link>
   </Stack>;
 };
 
-export const IntegrationsPanel = () => {
+const connectionTitle = (t: Messages, section: ConnectionSection): string => ({
+  stripe: t.integrations.tabStripe,
+  email: t.integrations.tabEmail,
+  storage: t.integrations.tabStorage,
+  video: t.integrations.tabVideo,
+  invoicing: t.integrations.tabInvoicing,
+  carriers: t.integrations.tabCarriers,
+  telemetry: t.telemetryStore.title,
+})[section];
+
+const EmailHeaderDescription = () => {
+  const t = useTranslations();
+  const email = useQuery(actions.marketingSesSettings);
+  return email.isSuccess ? emailTransportLabel(t, activeEmailTransport(email.data)) : null;
+};
+
+const ConnectionSectionContent = ({ section, hash }: { section: ConnectionSection; hash: string }) => {
   const t = useTranslations();
   const { tenant } = usePanelContext();
+  switch (section) {
+    case 'stripe': return <StripeTab />;
+    case 'email': return <EmailTab initialSection={hash.replace(/^#/, '') === 'ses' ? 'campaigns' : 'transactional'} />;
+    case 'storage': return <StorageTab />;
+    case 'video': return <VideoTab />;
+    case 'telemetry': return <><Link component={RouterLink} to="/panel/settings" hash="analytics">{t.integrations.telemetrySplit}</Link><TelemetryTab /></>;
+    case 'invoicing': return <><Link component={RouterLink} to="/panel/settings" hash="sales-invoicing">{t.integrations.invoicingSplit}</Link><InvoicingTab /></>;
+    case 'carriers': return <><Link component={RouterLink} to="/panel/settings" hash="shipping">{t.integrations.carriersSplit}</Link><ShipxSettingsCard canEdit={tenant.staffRole === 'owner'} /><FurgonetkaSettingsCard key={hash} initialSlot={hash === 'furgonetka-sandbox' ? 'sandbox' : 'production'} canEdit={tenant.staffRole === 'owner'} /></>;
+  }
+};
+
+export const IntegrationsPanel = () => {
+  const t = useTranslations();
   const navigate = useNavigate();
   const hash = useRouterState({ select: (state) => state.location.hash });
   const section = integrationsSectionFromHash(hash);
@@ -178,23 +213,35 @@ export const IntegrationsPanel = () => {
     });
   }, [completedTests]);
   const changeSection = (_event: SyntheticEvent, value: 'connections' | 'api-keys') => { void navigate({ hash: value }); };
-  const tab = section === 'api-keys' ? 'api-keys' : 'connections';
+  if (section !== 'connections' && section !== 'api-keys') {
+    const title = connectionTitle(t, section);
+    return (
+      <PanelPage
+        width="studio"
+        title={title}
+        documentTitle={`${title} · ${t.integrations.heading}`}
+        backTo={(
+          <ShellBreadcrumbs aria-label={t.common.breadcrumbs}>
+            <PanelTextLink to="/panel/integrations" hash="connections" activeOptions={{ includeHash: true }}>{t.integrations.heading}</PanelTextLink>
+            <span aria-current="page">{title}</span>
+          </ShellBreadcrumbs>
+        )}
+        {...(section === 'email' ? {
+          description: <EmailHeaderDescription />,
+          action: <Button component={RouterLink} to="/panel/marketing/sends" variant="outlined" startIcon={<StudioActivityIcon />}>{t.marketing.sendsLink}</Button>,
+        } : {})}
+      >
+        <ConnectionSectionContent section={section} hash={hash} />
+      </PanelPage>
+    );
+  }
   return <PanelPage width="studio" title={t.integrations.heading} description={t.integrations.intro}>
-    <Tabs value={tab} onChange={changeSection} aria-label={t.integrations.tabsAria}>
+    <Tabs value={section} onChange={changeSection} aria-label={t.integrations.tabsAria}>
       <Tab id="integrations-tab-connections" aria-controls="integrations-panel-connections" value="connections" label={t.integrations.tabConnections} />
       <Tab id="integrations-tab-api-keys" aria-controls="integrations-panel-api-keys" value="api-keys" label={t.integrations.tabApiKeys} />
     </Tabs>
-    <Stack role="tabpanel" id={`integrations-panel-${tab}`} aria-labelledby={`integrations-tab-${tab}`} spacing={3}>
-      {section !== 'connections' && section !== 'api-keys' ? <Button variant="text" sx={{ alignSelf: 'flex-start' }} onClick={() => void navigate({ hash: 'connections' })}>{t.integrations.backConnections}</Button> : null}
-      {section === 'connections' ? <ConnectionsOverview tests={tests} /> : null}
-      {section === 'stripe' ? <StripeTab /> : null}
-      {section === 'email' ? <EmailTab initialSection={hash.replace(/^#/, '') === 'ses' ? 'campaigns' : 'transactional'} /> : null}
-      {section === 'storage' ? <StorageTab /> : null}
-      {section === 'video' ? <VideoTab /> : null}
-      {section === 'telemetry' ? <><Link component={RouterLink} to="/panel/settings" hash="analytics">{t.integrations.telemetrySplit}</Link><TelemetryTab /></> : null}
-      {section === 'invoicing' ? <><Link component={RouterLink} to="/panel/settings" hash="sales-invoicing">{t.integrations.invoicingSplit}</Link><InvoicingTab /></> : null}
-      {section === 'carriers' ? <><Link component={RouterLink} to="/panel/settings" hash="shipping">{t.integrations.carriersSplit}</Link><ShipxSettingsCard canEdit={tenant.staffRole === 'owner'} /><FurgonetkaSettingsCard key={hash} initialSlot={hash === 'furgonetka-sandbox' ? 'sandbox' : 'production'} canEdit={tenant.staffRole === 'owner'} /></> : null}
-      {section === 'api-keys' ? <ApiKeysTab /> : null}
+    <Stack role="tabpanel" id={`integrations-panel-${section}`} aria-labelledby={`integrations-tab-${section}`} spacing={3}>
+      {section === 'connections' ? <ConnectionsOverview tests={tests} /> : <ApiKeysTab />}
     </Stack>
   </PanelPage>;
 };

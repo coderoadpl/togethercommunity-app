@@ -35,7 +35,12 @@ export type FurgonetkaChargeIntent = z.infer<typeof furgonetkaChargeIntentSchema
 export const furgonetkaPackageIdSchema = z.string().regex(/^[1-9][0-9]{0,19}$/);
 
 const packageHintSchema = z.union([furgonetkaPackageIdSchema, z.number().int().safe().positive().transform(String)]);
-export const furgonetkaWebhookPayloadSchema = z.object({ package_id: packageHintSchema.optional().catch(undefined), packageId: packageHintSchema.optional().catch(undefined) });
+const notificationCode = z.string().regex(/^[a-zA-Z0-9._-]{1,80}$/).optional().catch(undefined);
+export const furgonetkaWebhookPayloadSchema = z.object({
+  package_id: packageHintSchema.optional().catch(undefined), packageId: packageHintSchema.optional().catch(undefined),
+  status: notificationCode, state: notificationCode, tracking_state: notificationCode, event: notificationCode,
+  event_id: z.union([z.string().regex(/^[a-zA-Z0-9._-]{1,128}$/), z.number().int().safe().transform(String)]).optional().catch(undefined), event_ts: z.string().datetime({ offset: true }).optional().catch(undefined),
+});
 export const furgonetkaWebhookCapabilitySchema = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const furgonetkaPackageStateSchema = z.enum(['waiting', 'queued', 'ordered', 'cancelled', 'tracking', 'storage', 'auction']);

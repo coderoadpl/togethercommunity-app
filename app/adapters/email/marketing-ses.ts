@@ -1,6 +1,9 @@
 import { GetSendQuotaCommand, SendRawEmailCommand, SESClient } from '@aws-sdk/client-ses';
 
-import { appError, integrationUnavailable, ok, validation, marketingReplyToSchema, type AppError, type Result } from '#core/domain/index.js';
+import {
+  classifySesSendError, err, integrationUnavailable, ok, validation, marketingReplyToSchema,
+  SES_MISSING_MESSAGE_ID_ERROR, SES_PRESEND_VALIDATION_ERROR, type AppError, type Result,
+} from '#core/domain/index.js';
 import type { SesMarketingCredentials, SesMarketingSender } from '#core/server/index.js';
 
 export interface RawSesClient {
@@ -107,15 +110,15 @@ export const createSesMarketingSender = (
 ): SesMarketingSender => ({
   send: async (input) => {
     const raw = rawMessage(input);
-    if (!raw.ok) return raw;
+    if (!raw.ok) return err(classifySesSendError({ name: SES_PRESEND_VALIDATION_ERROR, message: raw.error.message }));
     try {
       const sent = await clientFor(input.credentials).sendRaw({ raw: raw.value, configurationSet: input.configurationSet, ...(input.campaignSendId === undefined ? {} : { campaignSendId: input.campaignSendId }), ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }) });
-      if (sent.messageId === null) return { ok: false, error: integrationUnavailable('SES did not return a message id') };
+      if (sent.messageId === null) {
+        return err(classifySesSendError({ name: SES_MISSING_MESSAGE_ID_ERROR, message: 'SES did not return a message id', $metadata: { httpStatusCode: 200 } }));
+      }
       return ok({ messageId: sent.messageId });
     } catch (cause) {
-      if (cause instanceof Error && ['Throttling', 'ThrottlingException'].includes(cause.name)) return { ok: false, error: appError('rate_limited', 'SES throttled the request before acceptance') };
-      if (cause instanceof Error && cause.name === 'MessageRejected') return { ok: false, error: validation('SES rejected the message before acceptance') };
-      return { ok: false, error: integrationUnavailable(`Could not send marketing e-mail: ${String(cause)}`) };
+      return err(classifySesSendError(cause));
     }
   },
 });

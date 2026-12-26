@@ -2,6 +2,8 @@ import { furgonetkaCheckoutMapSchema } from '#core/domain/furgonetka.js';
 import { tenantTeamMemberSchema, tenantTeamOrganizationSchema, addTenantAdminInputSchema, removeTenantAdminInputSchema } from '#core/domain/index.js';
 import { createShopManagementKeyInputSchema, shopManagementKeyEventSchema, shopManagementKeyPublicSchema } from '#core/domain/index.js';
 import { checkoutAnalyticsConfigSchema, checkoutPurchaseAnalyticsSchema, checkoutReturnOriginsSchema } from '#core/domain/index.js';
+import { emailChangeConfirmedSchema, emailChangeRequestedSchema, type emailChangeConfirmInputSchema, type emailChangeRequestInputSchema } from '#core/domain/index.js';
+import { marketingUncertainGateSchema } from '#core/domain/index.js';
 import { ORDER_VERIFICATION_ROUTES } from './order-verification.js';
 import { META_CAPI_ROUTES } from './meta-capi.js';
 import { ORGANIZATION_ROUTES } from './organizations.js';
@@ -20,6 +22,7 @@ import { orderRefundJobViewSchema, orderRefundTotalsSchema, orderStaffRefundView
 import { SALES_LINK_ROUTES } from './sales-links.js';
 import { SURVEY_ROUTES } from './surveys.js';
 import { LIST_LAYOUT_ROUTES } from './list-layouts.js';
+import { PUSH_DEVICE_ROUTES } from './push-devices.js';
 import { campaignWithoutStatisticsSchema } from '#core/domain/telemetry-report.js';
 import { telemetryConnectionSchema, telemetryStoreViewSchema } from '#core/domain/telemetry.js';
 import { adoptStripeSubscriptionInputSchema, adoptStripeSubscriptionOutputSchema, listStripeSubscriptionsOutputSchema } from '#core/domain/index.js';
@@ -260,6 +263,7 @@ import {
   updatePostInputSchema,
   updateProductAccessItemsInputSchema,
   billingCorrectionSchema,
+  lookupNipSchema,
   billingDataSchema,
   orderBillingDataSchema,
 } from '#core/domain/index.js';
@@ -390,6 +394,12 @@ export type AccountSessionRevokeInput = z.infer<typeof accountSessionRevokeInput
 export const accountSessionRevokeOutputSchema = z.object({
   revoked: z.number().int().nonnegative(),
 });
+
+export type AccountEmailChangeRequestInput = z.input<typeof emailChangeRequestInputSchema>;
+export const accountEmailChangeRequestOutputSchema = emailChangeRequestedSchema;
+
+export type AccountEmailChangeConfirmInput = z.input<typeof emailChangeConfirmInputSchema>;
+export const accountEmailChangeConfirmOutputSchema = emailChangeConfirmedSchema;
 
 export const memberBillingOrdersQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
@@ -860,6 +870,15 @@ export const invoicePreviewPdfOutputSchema = z.object({
 export const invoiceOutputSchema = z.object({ invoice: invoiceSchema });
 export const orderBillingCorrectionInputSchema = billingCorrectionSchema;
 export const orderBillingCorrectionOutputSchema = z.null();
+export const checkoutBillingLookupInputSchema = z.object({ nip: lookupNipSchema }).strict();
+export const billingLookupOutputSchema = z.object({
+  companyName: z.string(),
+  address: z.string(),
+  postalCode: z.string(),
+  city: z.string(),
+  country: z.literal('PL'),
+}).strict();
+export type BillingLookupOutput = z.output<typeof billingLookupOutputSchema>;
 
 export const ordersExportQuerySchema = exportOrdersQuerySchema;
 
@@ -1894,6 +1913,26 @@ export const marketingCampaignActionInputSchema = z.object({
   campaignId: z.string().min(1),
   action: z.enum(['pause', 'resume', 'cancel', 'draft']),
 });
+export const marketingCampaignUncertainMarkNotSentInputSchema = z.object({ campaignId: z.string().min(1), action: z.literal('mark_not_sent'), expectedCount: z.number().int().positive() });
+export const marketingCampaignUncertainRetryInputSchema = z.object({ campaignId: z.string().min(1), action: z.literal('retry'), expectedCount: z.number().int().positive(), acknowledgeDuplicateRisk: z.literal(true) });
+export type MarketingCampaignUncertainInput =
+  | z.input<typeof marketingCampaignUncertainMarkNotSentInputSchema>
+  | z.input<typeof marketingCampaignUncertainRetryInputSchema>;
+export const marketingCampaignUncertainOutputSchema = z.object({
+  open: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  byCause: z.record(z.number().int().nonnegative()),
+  oldestUncertainAt: z.string().datetime().nullable(),
+  autoCloseAt: z.string().datetime().nullable(),
+  feedback: z.object({ subscriptionConfirmed: z.boolean(), backlog: z.number().int().nonnegative(), deadLetters: z.number().int().nonnegative() }),
+  retry: z.object({
+    eligible: z.number().int().nonnegative(),
+    candidates: z.number().int().nonnegative(),
+    availableAt: z.string().datetime().nullable(),
+    blockedBy: marketingUncertainGateSchema.nullable(),
+  }),
+});
+export const marketingCampaignUncertainResolveOutputSchema = z.object({ affected: z.number().int().nonnegative(), remaining: z.number().int().nonnegative() });
 export const marketingAudiencePreviewInputSchema = z.object({
   audience: contactCampaignAudienceInputSchema.optional(),
   consentDefinitionId: z.string().min(1),
@@ -2094,6 +2133,7 @@ export const API_ROUTES = {
   ...MARKETING_SIGNUP_ROUTES,
   ...SURVEY_ROUTES,
   ...LIST_LAYOUT_ROUTES,
+  ...PUSH_DEVICE_ROUTES,
   ...SALES_LINK_ROUTES,
   ...ORDER_VERIFICATION_ROUTES,
   ...ORDER_FULFILMENT_ROUTES,
@@ -2128,6 +2168,7 @@ export const API_ROUTES = {
   publicParcelLocker: { method: 'GET', path: '/api/public/parcel-lockers/:code' },
   stripeTestRemove: { method: 'POST', path: '/api/integrations/stripe/test-mode/remove' },
   stripeTestSession: { method: 'POST', path: '/api/checkout/stripe-test-session' },
+  checkoutBillingLookup: { method: 'POST', path: '/api/public/checkout/billing-lookup' },
   checkoutSession: { method: 'POST', path: '/api/public/checkout/session' },
   couponCheckoutValidation: { method: 'POST', path: '/api/public/checkout/coupon' },
   termsConsent: { method: 'POST', path: '/api/public/terms-consent' },
@@ -2141,6 +2182,8 @@ export const API_ROUTES = {
   accountSessions: { method: 'GET', path: '/api/me/sessions' },
   accountSessionRevoke: { method: 'POST', path: '/api/me/sessions/revoke' },
   accountSessionsRevokeOthers: { method: 'POST', path: '/api/me/sessions/revoke-others' },
+  accountEmailChangeRequest: { method: 'POST', path: '/api/me/email-change' },
+  accountEmailChangeConfirm: { method: 'POST', path: '/api/public/account/email-change/confirm' },
   memberBillingOrders: { method: 'GET', path: '/api/me/billing-orders' },
   memberDataExport: { method: 'GET', path: '/api/me/data-export' },
   memberErasureRequest: { method: 'GET', path: '/api/me/erasure-request' },
@@ -2167,6 +2210,7 @@ export const API_ROUTES = {
   ordersReconciliation: { method: 'GET', path: '/api/orders/reconciliation' },
   paymentEventRejections: { method: 'GET', path: '/api/orders/rejected-payments' },
   order: { method: 'GET', path: '/api/orders/:orderId' },
+  orderBillingLookup: { method: 'POST', path: '/api/orders/:orderId/billing-details/lookup' },
   orderBillingCorrection: { method: 'POST', path: '/api/orders/:orderId/billing-details' },
   invoiceIssue: { method: 'POST', path: '/api/orders/:orderId/invoice' },
   invoiceSend: { method: 'POST', path: '/api/orders/:orderId/invoice/send' },
@@ -2393,6 +2437,9 @@ export const API_ROUTES = {
   marketingCampaignAudience: { method: 'POST', path: '/api/marketing/campaigns/audience' },
   marketingAudiencePreview: { method: 'POST', path: '/api/marketing/audience-preview' },
   marketingCampaign: { method: 'GET', path: '/api/marketing/campaigns/:id' },
+  marketingCampaignUncertain: { method: 'GET', path: '/api/marketing/campaigns/:id/uncertain' },
+  marketingCampaignUncertainResolve: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain' },
+  marketingCampaignUncertainRetry: { method: 'POST', path: '/api/marketing/campaigns/:id/uncertain/retry' },
   marketingDocuments: { method: 'GET', path: '/api/marketing/documents' },
   marketingDocumentsCreate: { method: 'POST', path: '/api/marketing/documents' },
   marketingDocument: { method: 'GET', path: '/api/marketing/documents/:id' },
@@ -2469,6 +2516,7 @@ export const API_PATHS = {
   orderNoteAdd: API_ROUTES.orderNoteAdd.path,
   contactNoteAdd: API_ROUTES.contactNoteAdd.path,
   shipxShipment: API_ROUTES.shipxShipment.path,
+  shipmentTrackingHistory: API_ROUTES.shipmentTrackingHistory.path,
   shipxRefresh: API_ROUTES.shipxRefresh.path,
   shipxCreate: API_ROUTES.shipxCreate.path,
   shipxDiscard: API_ROUTES.shipxDiscard.path,
@@ -2493,6 +2541,8 @@ export const API_PATHS = {
   getListLayout: API_ROUTES.getListLayout.path,
   saveListLayout: API_ROUTES.saveListLayout.path,
   resetListLayout: API_ROUTES.resetListLayout.path,
+  registerPushDevice: API_ROUTES.registerPushDevice.path,
+  removePushDevice: API_ROUTES.removePushDevice.path,
 
   operatorTenantProvision: API_ROUTES.operatorTenantProvision.path,
   operatorErasureBackfill: API_ROUTES.operatorErasureBackfill.path,
@@ -2584,6 +2634,7 @@ export const API_PATHS = {
   publicParcelLocker: API_ROUTES.publicParcelLocker.path,
   stripeTestRemove: API_ROUTES.stripeTestRemove.path,
   stripeTestSession: API_ROUTES.stripeTestSession.path,
+  checkoutBillingLookup: API_ROUTES.checkoutBillingLookup.path,
   checkoutSession: API_ROUTES.checkoutSession.path,
   couponCheckoutValidation: API_ROUTES.couponCheckoutValidation.path,
   termsConsent: API_ROUTES.termsConsent.path,
@@ -2597,6 +2648,8 @@ export const API_PATHS = {
   accountSessions: API_ROUTES.accountSessions.path,
   accountSessionRevoke: API_ROUTES.accountSessionRevoke.path,
   accountSessionsRevokeOthers: API_ROUTES.accountSessionsRevokeOthers.path,
+  accountEmailChangeRequest: API_ROUTES.accountEmailChangeRequest.path,
+  accountEmailChangeConfirm: API_ROUTES.accountEmailChangeConfirm.path,
   memberBillingOrders: API_ROUTES.memberBillingOrders.path,
   memberDataExport: API_ROUTES.memberDataExport.path,
   memberErasureRequest: API_ROUTES.memberErasureRequest.path,
@@ -2619,6 +2672,7 @@ export const API_PATHS = {
   ordersReconciliation: API_ROUTES.ordersReconciliation.path,
   paymentEventRejections: API_ROUTES.paymentEventRejections.path,
   order: API_ROUTES.order.path,
+  orderBillingLookup: API_ROUTES.orderBillingLookup.path,
   orderBillingCorrection: API_ROUTES.orderBillingCorrection.path,
   invoiceIssue: API_ROUTES.invoiceIssue.path,
   invoiceSend: API_ROUTES.invoiceSend.path,
@@ -2834,6 +2888,7 @@ export const API_PATHS = {
   marketingCampaignAudience: API_ROUTES.marketingCampaignAudience.path,
   marketingAudiencePreview: API_ROUTES.marketingAudiencePreview.path,
   marketingCampaign: API_ROUTES.marketingCampaign.path,
+  marketingCampaignUncertain: API_ROUTES.marketingCampaignUncertain.path,
   marketingDocuments: API_ROUTES.marketingDocuments.path,
   marketingDocument: API_ROUTES.marketingDocument.path,
   marketingDocumentUpdate: API_ROUTES.marketingDocumentUpdate.path,
@@ -2902,6 +2957,10 @@ export const API_PATHS = {
   tenantEmailSourceSet: API_ROUTES.tenantEmailSourceSet.path,
   tenantInvoicingSource: API_ROUTES.tenantInvoicingSource.path,
   tenantInvoicingSourceSet: API_ROUTES.tenantInvoicingSourceSet.path,
+  tenantStorageSource: API_ROUTES.tenantStorageSource.path,
+  organizationStorage: API_ROUTES.organizationStorage.path,
+  organizationStorageProbe: API_ROUTES.organizationStorageProbe.path,
+  organizationStorageConfigure: API_ROUTES.organizationStorageConfigure.path,
   organizationStripeConfigure: API_ROUTES.organizationStripeConfigure.path,
   organizationStripeStatus: API_ROUTES.organizationStripeStatus.path,
   organizationStripeRemove: API_ROUTES.organizationStripeRemove.path,

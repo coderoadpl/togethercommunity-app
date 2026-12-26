@@ -16,6 +16,7 @@ export const server = setupServer(
   http.delete('*/api/panel/list-layouts/:listId', () => HttpResponse.json({ ok: true, data: { reset: true } })),
   http.get('*/api/me/meta-capi/consents', () => HttpResponse.json({ ok: true, data: { consents: [] } })),
   http.get('*/api/tenant-secrets', () => HttpResponse.json({ ok: true, data: { secrets: [], stripeMode: null, stripeWebhookUrl: 'https://example.org/api/webhooks/stripe' } })),
+  http.get('*/api/tenant/config-sources/storage', () => HttpResponse.json({ ok: true, data: { source: 'workspace', subfolder: null, organization: null, configured: false } })),
   http.get('*/api/my/products', () =>
     HttpResponse.json({ ok: true, data: { products: [] } }),
   ),
@@ -61,6 +62,9 @@ export const server = setupServer(
   ),
   http.get('*/api/orders/rejected-payments', () =>
     HttpResponse.json({ ok: true, data: { rejections: [] } }),
+  ),
+  http.get('*/api/orders/:orderId/shipment-tracking', () =>
+    HttpResponse.json({ ok: true, data: { events: [] } }),
   ),
   http.get('*/api/orders/:orderId/shipx', () =>
     HttpResponse.json({ ok: true, data: { available: false, reason: 'not_inpost', environment: 'production', service: null, sendingMethod: null, parcelTemplate: 'medium', shipment: null } }),

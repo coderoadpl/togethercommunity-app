@@ -1,5 +1,5 @@
-import { and, eq } from 'drizzle-orm';
-import { appError, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
+import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { appError, carrierShipmentAllowed, correctedLinePersonalization, err, notFound, ok, orderDeliveryDetails, orderSchema, orderShipmentAllowed, validation, type AppError, type Result } from '#core/domain/index.js';
 import type { OrderFulfilmentRepository, OrderPersonalizationRepository } from '#core/server/index.js';
 import type { Db } from './client.js';
 import { orders } from './app-schema.js';
@@ -9,7 +9,7 @@ import { createEmailOutboxRepository } from './email-outbox.js';
 import { orderFulfilmentEvents } from './order-fulfilment-schema.js';
 import { normalizeOrderDates } from './order-dates.js';
 import { createOrderRepository } from './repositories.js';
-import { orderShipments } from './shipx-schema.js';
+import { orderShipmentTrackingEvents, orderShipments } from './shipx-schema.js';
 
 export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentRepository => {
   const details = createOrderRepository(db);
@@ -21,8 +21,23 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
         const [row] = await tx.select().from(orders).where(and(eq(orders.tenantId, tenantId), eq(orders.id, input.orderId))).for('update');
         if (row === undefined) return err(notFound('Order was not found'));
         const lockedOrder = orderSchema.parse(normalizeOrderDates(row));
-        const allowed = orderShipmentAllowed(lockedOrder);
+        const allowed = input.trackingEventId === undefined ? orderShipmentAllowed(lockedOrder) : carrierShipmentAllowed(lockedOrder);
         if (!allowed.ok) return allowed;
+        if (input.trackingEventId !== undefined) {
+          const [event] = await tx.select({ id: orderShipmentTrackingEvents.id }).from(orderShipments)
+            .innerJoin(orderShipmentTrackingEvents, and(
+              eq(orderShipmentTrackingEvents.tenantId, orderShipments.tenantId), eq(orderShipmentTrackingEvents.orderId, orderShipments.orderId),
+              eq(orderShipmentTrackingEvents.provider, orderShipments.provider), eq(orderShipmentTrackingEvents.environment, orderShipments.environment),
+              eq(orderShipmentTrackingEvents.providerShipmentId, orderShipments.providerShipmentId), eq(orderShipmentTrackingEvents.rawStatus, orderShipments.status),
+            )).where(and(
+              eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId),
+              eq(orderShipments.provider, input.shipment.carrier === 'inpost' ? 'inpost_shipx' : 'furgonetka'),
+              isNotNull(orderShipments.boughtAt), eq(orderShipments.trackingNumber, input.shipment.trackingNumber),
+              eq(orderShipmentTrackingEvents.providerEventId, input.trackingEventId),
+              sql`${orderShipmentTrackingEvents.details}->>'source' IN ('poll', 'manual_refresh')`,
+            )).for('share');
+          if (event === undefined) return err(appError('fulfilment_conflict', 'The carrier observation is no longer current.'));
+        }
         if (lockedOrder.shipping?.carrier === 'furgonetka' || input.shipment.carrier === 'furgonetka') {
           const [label] = await tx.select({ status: orderShipments.status }).from(orderShipments).where(and(
             eq(orderShipments.tenantId, tenantId), eq(orderShipments.orderId, input.orderId),
@@ -38,7 +53,10 @@ export const createOrderFulfilmentRepository = (db: Db): OrderFulfilmentReposito
           tenantId,
           orderId: input.orderId,
           type: 'shipped',
-          payload: { carrier: input.shipment.carrier, trackingNumber: input.shipment.trackingNumber },
+          payload: {
+            carrier: input.shipment.carrier, trackingNumber: input.shipment.trackingNumber,
+            ...(input.trackingEventId === undefined ? {} : { trackingEventId: input.trackingEventId, emailQueued: input.email !== null }),
+          },
           actorUserId: input.shipment.shippedBy,
           occurredAt: input.shipment.shippedAt,
         });

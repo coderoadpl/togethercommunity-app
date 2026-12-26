@@ -212,7 +212,7 @@ const captureCheckout = async (
   const page = await context.newPage();
 
   await page.goto(`${studioBaseUrl}/checkout/${checkoutProductId}`, { waitUntil: 'load' });
-  await page.getByText('Together 101 Course').first().waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('checkout-summary').getByRole('heading', { name: 'Together 101 Course', exact: true }).waitFor({ state: 'visible', timeout: 20000 });
   await page
     .locator('button[type="submit"]', { hasText: /Pay|Simulate/ })
     .waitFor({ state: 'visible', timeout: 20000 });
@@ -281,7 +281,8 @@ const captureDarkCreatorStates = async (
 
   await page.getByTestId('section-spaces').click();
   await page.waitForURL('**/panel/spaces', { timeout: 20000 });
-  await page.getByTestId('space-archive-space-studio-community').waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('space-actions-space-studio-community').waitFor({ state: 'visible', timeout: 20000 });
+  await page.getByTestId('space-actions-space-studio-community').click();
   await page.getByTestId('space-archive-space-studio-community').click();
   await page.getByRole('dialog').waitFor({ state: 'visible', timeout: 20000 });
   await shoot(page, 'dark-dialog.png');

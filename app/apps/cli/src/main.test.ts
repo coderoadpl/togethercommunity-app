@@ -44,6 +44,7 @@ interface Hoisted {
   ordersPackingList: ReturnType<typeof vi.fn>;
   listPaymentEventRejections: ReturnType<typeof vi.fn>;
   shipxShipment: ReturnType<typeof vi.fn>;
+  shipmentTrackingHistory: ReturnType<typeof vi.fn>;
   shipxRefresh: ReturnType<typeof vi.fn>;
   shipxCreate: ReturnType<typeof vi.fn>;
   shipxDiscard: ReturnType<typeof vi.fn>;
@@ -110,6 +111,8 @@ interface Hoisted {
   health: ReturnType<typeof vi.fn>;
   updateCourse: ReturnType<typeof vi.fn>;
   configureStorage: ReturnType<typeof vi.fn>;
+  requestAccountEmailChange: ReturnType<typeof vi.fn>;
+  confirmAccountEmailChange: ReturnType<typeof vi.fn>;
   changePassword: ReturnType<typeof vi.fn>;
   requestPasswordReset: ReturnType<typeof vi.fn>;
   signOut: ReturnType<typeof vi.fn>;
@@ -174,6 +177,7 @@ const h = vi.hoisted(
     ordersPackingList: vi.fn(),
     listPaymentEventRejections: vi.fn(),
     shipxShipment: vi.fn(),
+    shipmentTrackingHistory: vi.fn(),
     shipxRefresh: vi.fn(),
     shipxCreate: vi.fn(),
     shipxDiscard: vi.fn(),
@@ -247,6 +251,8 @@ const h = vi.hoisted(
     health: vi.fn(),
     updateCourse: vi.fn(),
     configureStorage: vi.fn(),
+    requestAccountEmailChange: vi.fn(),
+    confirmAccountEmailChange: vi.fn(),
     changePassword: vi.fn(),
     requestPasswordReset: vi.fn(),
     signOut: vi.fn(),
@@ -352,6 +358,7 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     ordersPackingList: h.ordersPackingList,
     listPaymentEventRejections: h.listPaymentEventRejections,
     shipxShipment: h.shipxShipment,
+    shipmentTrackingHistory: h.shipmentTrackingHistory,
     shipxRefresh: h.shipxRefresh,
     shipxCreate: h.shipxCreate,
     shipxDiscard: h.shipxDiscard,
@@ -435,6 +442,8 @@ vi.mock('#core/client/index.js', async (importOriginal) => ({
     health: h.health,
     updateCourse: h.updateCourse,
     configureStorage: h.configureStorage,
+    requestAccountEmailChange: h.requestAccountEmailChange,
+    confirmAccountEmailChange: h.confirmAccountEmailChange,
     configureStripe: h.configureStripe,
     getWorkspacePaymentSources: h.getWorkspacePaymentSources,
     probeStripePermissions: h.probeStripePermissions,
@@ -531,6 +540,7 @@ beforeEach(() => {
   h.listPaymentEventRejections.mockReset().mockResolvedValue(ok({ rejections: [] }));
   h.ordersPackingList.mockReset().mockResolvedValue(ok({ filename: 'packing-list-acme.csv', mimeType: 'text/csv; charset=utf-8', content: 'order_number,paid_at' }));
   h.shipxShipment.mockReset().mockResolvedValue(ok(shipxOrderView));
+  h.shipmentTrackingHistory.mockReset().mockResolvedValue(ok({ events: [] }));
   h.shipxRefresh.mockReset().mockResolvedValue(ok(shipxOrderView));
   h.shipxCreate.mockReset().mockResolvedValue(ok({ order: { id: 'order-number', fulfilmentStatus: 'to_pack', label: { carrier: 'inpost', trackingNumber: '520000011395200025754311' } }, shipment: { shipxShipmentId: '1001', status: 'confirmed', trackingNumber: '520000011395200025754311' } }));
   h.shipxDiscard.mockReset().mockResolvedValue(ok({ discarded: true }));
@@ -588,6 +598,10 @@ beforeEach(() => {
     diagnostic: { code: 'storage.available', message: 'Storage completed the probe.' },
     secret: { key: 's3.configuration', maskedPreview: '••••', updatedAt: '2026-08-03T12:00:00.000Z' },
   }));
+  h.requestAccountEmailChange.mockReset();
+  h.requestAccountEmailChange.mockResolvedValue(ok({ requested: true }));
+  h.confirmAccountEmailChange.mockReset();
+  h.confirmAccountEmailChange.mockResolvedValue(ok({ changed: true, signInRequired: true }));
   h.signOut.mockReset();
   h.signOut.mockResolvedValue(ok(undefined));
   h.signIn.mockReset();
@@ -1088,6 +1102,46 @@ describe('change-password', () => {
     expect(h.changePassword).not.toHaveBeenCalled();
     expect(soleJson()).toMatchObject({ ok: false, error: { code: 'validation' } });
     expect(process.exitCode).toBe(2);
+  });
+});
+
+describe('change-email', () => {
+  it('sends the new address with the current password and prints the neutral result', async () => {
+    await run('--json', 'change-email', '--new-email', 'next@example.test', '--current-password', OLD_PASSWORD);
+
+    expect(h.requestAccountEmailChange).toHaveBeenCalledExactlyOnceWith({ newEmail: 'next@example.test', password: OLD_PASSWORD });
+    const output = soleJson();
+    expect(output).toEqual({ ok: true, data: { requested: true } });
+    expect(JSON.stringify(output)).not.toContain(OLD_PASSWORD);
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('maps a rejected current password to the invalid credentials exit code', async () => {
+    h.requestAccountEmailChange.mockResolvedValue(err(appError('invalid_credentials', 'The password is incorrect')));
+
+    await run('--json', 'change-email', '--new-email', 'next@example.test', '--current-password', 'wrong-password');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'invalid_credentials' } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.invalid_credentials);
+  });
+});
+
+describe('confirm-email-change', () => {
+  it('confirms with the token and tells the caller to sign in again', async () => {
+    await run('confirm-email-change', '--token', 'opaque-token');
+
+    expect(h.confirmAccountEmailChange).toHaveBeenCalledExactlyOnceWith({ token: 'opaque-token' });
+    expect(logSpy).toHaveBeenCalledExactlyOnceWith('address changed; sign in again with the new address');
+    expect(process.exitCode).toBe(0);
+  });
+
+  it('reports a used or expired link with the not found exit code', async () => {
+    h.confirmAccountEmailChange.mockResolvedValue(err(appError('not_found', 'This confirmation link has expired', { reason: 'expired' })));
+
+    await run('--json', 'confirm-email-change', '--token', 'opaque-token');
+
+    expect(soleJson()).toMatchObject({ ok: false, error: { code: 'not_found', details: { reason: 'expired' } } });
+    expect(process.exitCode).toBe(EXIT_CODE_BY_ERROR_CODE.not_found);
   });
 });
 
@@ -3078,12 +3132,12 @@ describe('fulfilment CLI', () => {
   it('passes product safety information and variant fields to product create and update', async () => {
     const compliance = { manufacturerName: 'Example Workshop', manufacturerAddress: 'Example Street 1', manufacturerEmail: 'safety@example.com', modelIdentifier: 'STAND-1' };
     await run('--json', 'product', 'create', '--title', 'Printed stand', '--type', 'physical', '--price-cents', '4900',
-      '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA');
+      '--compliance', JSON.stringify(compliance), '--variant-group', 'printed-stand', '--variant-label', 'Black · ASA', '--variant-position', '3');
     expect(h.createProduct).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA',
+      compliance: { ...compliance, manufacturerOutsideEu: false, safetyWarnings: '' }, variantGroup: 'printed-stand', variantLabel: 'Black · ASA', variantPosition: 3,
     }));
     await run('--json', 'product', 'update', 'product-1', '--compliance', 'null', '--clear-variant');
-    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null });
+    expect(h.updateProduct).toHaveBeenCalledExactlyOnceWith({ id: 'product-1', compliance: null, variantGroup: null, variantLabel: null, variantPosition: null });
   });
 
   it('passes the responsible person of a manufacturer outside the EU and refuses it missing', async () => {
@@ -3329,6 +3383,37 @@ describe('InPost ShipX CLI', () => {
     h.shipxRefresh.mockResolvedValue(err(appError('forbidden', 'order:write is not permitted')));
     await run('--json', 'order', 'shipx', 'refresh', 'order-number');
     expect(process.exitCode).toBe(4);
+  });
+
+  it('shows carrier history with the tracking number and automatic dispatch outcome', async () => {
+    h.shipmentTrackingHistory.mockResolvedValueOnce(ok({ events: [{
+      id: 'event-1', provider: 'inpost_shipx', providerShipmentId: '123',
+      source: 'poll', trackingNumber: 'PARCEL123', status: 'dispatched', rawStatus: 'collected_from_sender',
+      occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true, details: {},
+    }] }));
+    await run('orders', 'tracking', 'order-number');
+    expect(h.shipmentTrackingHistory).toHaveBeenCalledWith({ orderId: 'order-number' });
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('poll inpost_shipx dispatched (collected_from_sender) PARCEL123 shipped email-queued'));
+  });
+
+  it.each(['inpost_shipx', 'furgonetka'] as const)('filters internal %s identifiers from tracking JSON', async (provider) => {
+    const { createApiClient } = await vi.importActual<typeof ClientModule>('#core/client/index.js');
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const api = createApiClient({
+      baseUrl: 'https://api.example.org',
+      fetchImpl: async () => Response.json({ ok: true, data: { events: [{
+        id: 'event-1', provider, providerShipmentId: '123', providerEventId: JSON.stringify([provider, accountId, '123']),
+        source: 'poll', trackingNumber: 'PARCEL123', status: 'in_transit', rawStatus: 'transit',
+        occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true,
+        details: { accountId },
+      }] } }),
+    });
+    h.shipmentTrackingHistory.mockResolvedValueOnce(await api.shipmentTrackingHistory({ orderId: 'order-number' }));
+    await run('--json', 'orders', 'tracking', 'order-number');
+    const output = soleJson();
+    expect(output).toMatchObject({ ok: true, data: { events: [{ id: 'event-1', provider, trackingNumber: 'PARCEL123' }] } });
+    expect(JSON.stringify(output)).not.toContain('providerEventId');
+    expect(JSON.stringify(output)).not.toContain(accountId);
   });
 
   it('shows the order readiness and configures the integration with a parsed sender', async () => {

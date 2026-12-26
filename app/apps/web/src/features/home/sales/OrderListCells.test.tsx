@@ -42,7 +42,7 @@ const order = (overrides: Partial<OrderListItem> = {}): OrderListItem => ({
 
 const twelveItems = [...Array.from({ length: 11 }, (_, index) => line(`Item ${String(index + 1)}`)), line('Parcel locker delivery', 'shipping')];
 
-const renderRouted = async (element: ReactElement, language: 'en' | 'pl' = 'en') => {
+const renderRouted = async (element: ReactElement, language: 'en' | 'pl' = 'en', userId?: string) => {
   window.localStorage.setItem('together-language', language);
   const rootRoute = createRootRoute();
   const route = createRoute({ getParentRoute: () => rootRoute, path: '/panel/sales', component: () => element });
@@ -50,7 +50,7 @@ const renderRouted = async (element: ReactElement, language: 'en' | 'pl' = 'en')
   await router.load();
   return renderWithProviders(
     <LanguageProvider>
-      <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'admin', memberId: 'm9' }, email: 'admin@example.com', emailVerified: true }}>
+      <PanelContextProvider value={{ tenant: { id: 't1', slug: 'acme', name: 'Acme', staffRole: 'admin', memberId: 'm9' }, ...(userId === undefined ? {} : { userId }), email: 'admin@example.com', emailVerified: true }}>
         <RouterProvider router={router} />
       </PanelContextProvider>
     </LanguageProvider>,
@@ -148,17 +148,18 @@ describe('SalesPanel row', () => {
       http.get('/api/orders/reconciliation', () => HttpResponse.json({ ok: true, data: { rows: [], checkedThrough: '2026-11-25T12:00:00.000Z' } })),
       http.get('/api/products', () => HttpResponse.json({ ok: true, data: { products: [] } })),
       http.get('/api/coupons/options', () => HttpResponse.json({ ok: true, data: { coupons: [] } })),
+      http.get('/api/panel/list-layouts/orders', () => HttpResponse.json({ ok: true, data: { layout: { version: 1, columns: [{ field: 'coupon', visible: true }], sort: null, filters: {} } } })),
       http.get('/api/orders', () => HttpResponse.json({ ok: true, data: {
         orders: [order({ couponCode: 'AUTUMN20', couponId: 'c1' }), order({ id: 'o2' }), order({ id: 'o3', memberId: 'm3', memberName: null, memberEmail: memberTombstone('m3').email })], sources: [], total: 3, page: 1, pageSize: 25,
       } })),
     );
-    await renderRouted(<SalesPanel />);
+    await renderRouted(<SalesPanel />, 'en', 'u9');
     const [withCoupon, withoutCoupon, erased] = await screen.findAllByTestId('sales-row');
     if (withCoupon === undefined || withoutCoupon === undefined || erased === undefined) throw new Error('Expected three order rows');
     const dateLink = within(withCoupon).getByRole('link', { name: '25 Nov 2026, 09:44' });
     expect(dateLink).toHaveAttribute('href', '/panel/sales/o1');
     expect(dateLink).toHaveTextContent('25 Nov 2026, 09:44');
-    expect(within(withCoupon).getByTestId('sales-row-coupon')).toHaveTextContent('AUTUMN20');
+    expect(await within(withCoupon).findByTestId('sales-row-coupon')).toHaveTextContent('AUTUMN20');
     expect(within(withoutCoupon).getByTestId('sales-row-coupon')).toHaveTextContent('—');
     expect(within(withCoupon).getByTestId('order-member-email').closest('[title]')).toHaveAttribute('title', 'Ada\nada@example.com');
     const erasedCell = within(erased).getByTestId('order-member-erased').closest('[title]');

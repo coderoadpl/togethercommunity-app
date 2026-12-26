@@ -44,6 +44,7 @@ import { createAuthE2eTransport } from './auth-e2e-transport.js';
 import { prepareAttributionPurchase, prepareWelcomePurchases, restrictBrowserToLocalRequests, runAttributionPurchase, runSignedOutDownloadReturn, runWelcomePurchases } from './purchase-welcome-e2e.js';
 import { prepareCheckoutAnalytics, runCheckoutAnalyticsNavigation } from './checkout-analytics-e2e.js';
 import { runFurgonetkaCheckoutNavigation } from './furgonetka-e2e.js';
+import { runEmailChangePath } from './email-change-e2e.js';
 import { createGoogleSigner, GOOGLE_FAKE_FAILURE_MARKER, GOOGLE_FAKE_SERVER_ENTRY, googleFakeEnv, installGoogleBrowserFake } from './google-fake.js';
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
@@ -511,6 +512,7 @@ const runPasskeyPath = async (webBaseUrl: string): Promise<void> => {
 
     await page.getByTestId('section-settings').click();
     await page.getByRole('tab', { name: en.settingsNavigation.security }).click();
+    await page.getByRole('tab', { name: en.settingsNavigation.teamAccount }).click();
     await page.waitForURL(/#security$/);
     await page.getByTestId('passkey-name').fill('E2E Passkey');
     await page.getByTestId('passkey-proof-password').fill('demo-password-15');
@@ -1015,6 +1017,9 @@ try {
     await runFurgonetkaCheckoutNavigation(webBaseUrl, launchBrowser);
     await runPasskeyPath(webBaseUrl);
     await runPasswordChangeSessionsPath(webBaseUrl);
+    await runEmailChangePath({
+      webBaseUrl, foreignBaseUrl: studioBaseUrl, databaseUrl: e2eDatabaseUrl, launchBrowser, clientHeaders: nextClientHeaders,
+    });
   }
   await runEntitlementProofPath(webBaseUrl, e2eDatabaseUrl, signer.idToken(oneTapIdentity));
   assert(!readServerOutput(server).includes(GOOGLE_FAKE_FAILURE_MARKER), 'The local Google adapter rejected an unexpected request');

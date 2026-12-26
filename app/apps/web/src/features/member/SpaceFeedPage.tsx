@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Box, Button, Chip, Link as MuiLink, Stack } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
 import { ApiError } from '#core/client/index.js';
@@ -10,6 +10,7 @@ import { translateDeletedContent } from '../../i18n/deleted-content.js';
 import { actions } from '../../api.js';
 import { SectionCard, StatusView } from '../../components/layout/index.js';
 import { localizeError, useLanguage, useTranslations } from '../../i18n/index.js';
+import { LiveAnnouncer } from '../../components/ui/LiveAnnouncer.js';
 import { PostContent } from '../../components/ui/PostContent.js';
 import { formatRelativeTime } from '../../lib/format.js';
 import { useRedirectToLogin } from './use-login-redirect.js';
@@ -28,6 +29,7 @@ import { SpaceEventsSection } from './events/SpaceEventsSection.js';
 import { UserAvatar } from '../../components/ui/UserAvatar.js';
 import { MemberSurface } from './MemberSurface.js';
 import { PublicSpaceFeedPage } from './PublicSpaceFeedPage.js';
+import { feedPostDomId, keepFirstFeedPage, mergeSpaceFeedPages, type SpaceFeedPages } from './space-feed-pages.js';
 import { LockedSpaceCard, SpaceVisibilityChip } from './SpaceCards.js';
 import { PostComposer } from './ThreadDiscussion.js';
 import { DeletePostDialog } from './DeletePostDialog.js';
@@ -43,6 +45,7 @@ const isUnauthorized = (error: Error | null) =>
 const FeedPost = ({
   spaceId,
   item,
+  focusTargetId,
   reactions,
   onToggle,
   busy,
@@ -53,6 +56,7 @@ const FeedPost = ({
 }: {
   spaceId: string;
   item: SpaceFeedItem;
+  focusTargetId?: string;
   reactions: ReactionSummary[];
   onToggle: (postId: string, emoji: ReactionEmoji, reacted: boolean) => void;
   busy: boolean;
@@ -70,7 +74,11 @@ const FeedPost = ({
   const deleted = item.deletedAt !== null;
   const postPath = `/community/${encodeURIComponent(spaceId)}/posts/${encodeURIComponent(item.id)}`;
   return (
-    <DiscussionThread sx={{ p: '1rem 1.25rem' }} data-testid={`feed-post-${item.id}`}>
+    <DiscussionThread
+      sx={{ p: '1rem 1.25rem' }}
+      data-testid={`feed-post-${item.id}`}
+      {...(focusTargetId === undefined ? {} : { id: focusTargetId, tabIndex: -1 })}
+    >
       <Stack useFlexGap sx={{ rowGap: '0.6rem' }}>
         <Box>
           <Stack direction="row" useFlexGap sx={{ alignItems: 'center', columnGap: '0.6rem', flexWrap: 'wrap' }}>
@@ -203,13 +211,25 @@ const MemberSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
   const spaces = useQuery(actions.spaces);
   const navigation = useQuery(actions.memberNavigation);
   const me = useQuery(actions.me);
-  const feed = useQuery(actions.spaceFeed({ spaceId }));
+  const feed = useInfiniteQuery(actions.spaceFeedPages(spaceId));
+  useEffect(
+    () => () => {
+      queryClient.setQueryData<SpaceFeedPages>(actions.spaceFeedPages(spaceId).queryKey, keepFirstFeedPage);
+    },
+    [queryClient, spaceId],
+  );
+  const feedData = feed.data === undefined ? undefined : mergeSpaceFeedPages(feed.data.pages);
   const banned = me.data?.tenant?.banned === true;
   const impersonating = useImpersonation() !== null;
   const ownVisit = me.data !== undefined && me.data.impersonation === null;
 
   const [followOverride, setFollowOverride] = useState<boolean | null>(null);
   const [reactionOverrides, setReactionOverrides] = useState<Record<string, ReactionSummary[]>>({});
+  const [loadedMore, setLoadedMore] = useState<{ count: number; firstPostId: string | undefined } | null>(null);
+  useEffect(() => {
+    if (loadedMore?.firstPostId === undefined) return;
+    document.getElementById(feedPostDomId(loadedMore.firstPostId))?.focus();
+  }, [loadedMore]);
 
   const { mutate: markSeen } = useMutation({
     ...actions.markSpaceSeen,
@@ -244,7 +264,7 @@ const MemberSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
     if (unauthorized) void redirectToLogin();
   }, [redirectToLogin, unauthorized]);
 
-  const feedReadable = feed.isSuccess;
+  const feedReadable = feedData !== undefined;
   useEffect(() => {
     if (feedReadable && ownVisit) markSeen({ spaceId });
   }, [feedReadable, ownVisit, markSeen, spaceId]);
@@ -355,8 +375,18 @@ const MemberSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
     </>
   );
 
-  const items = feed.data?.feed.items ?? [];
-  const pinned = feed.data?.feed.pinned ?? [];
+  const items = feedData?.items ?? [];
+  const pinned = feedData?.pinned ?? [];
+  const loadingMore = feed.isFetchingNextPage;
+  const loadMore = async () => {
+    if (loadingMore) return;
+    const shownPostIds = new Set(items.map((item) => item.id));
+    setLoadedMore(null);
+    const next = await feed.fetchNextPage();
+    if (!next.isSuccess) return;
+    const added = (mergeSpaceFeedPages(next.data.pages)?.items ?? []).filter((item) => !shownPostIds.has(item.id));
+    setLoadedMore({ count: added.length, firstPostId: added[0]?.id });
+  };
   const canPin =
     me.data !== undefined && me.data.tenant !== null && me.data.tenant.staffRole !== null;
 
@@ -392,17 +422,19 @@ const MemberSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
           <StatusView surface={false} state={{ kind: 'error', message: localizeError(me.error, t), retry: { label: t.common.retry, onRetry: () => void me.refetch() } }} />
         ) : null}
 
-        {feed.isPending ? (
-          <StatusView surface={false} state={{ kind: 'loading', label: t.community.loadingFeed }} />
-        ) : feed.isError ? (
-          <StatusView
-            surface={false}
-            state={{
-              kind: 'error',
-              message: localizeError(feed.error, t),
-              retry: { label: t.discussion.retry, onRetry: () => void feed.refetch() },
-            }}
-          />
+        {feedData === undefined ? (
+          feed.isError ? (
+            <StatusView
+              surface={false}
+              state={{
+                kind: 'error',
+                message: localizeError(feed.error, t),
+                retry: { label: t.discussion.retry, onRetry: () => void feed.refetch() },
+              }}
+            />
+          ) : (
+            <StatusView surface={false} state={{ kind: 'loading', label: t.community.loadingFeed }} />
+          )
         ) : items.length === 0 && pinned.length === 0 ? (
           <StatusView
             state={{
@@ -434,6 +466,7 @@ const MemberSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
                 key={item.id}
                 spaceId={spaceId}
                 item={item}
+                focusTargetId={feedPostDomId(item.id)}
                 reactions={reactionOverrides[item.id] ?? item.reactions}
                 onToggle={toggleReaction}
                 busy={reactionBusy}
@@ -443,6 +476,26 @@ const MemberSpaceFeedPage = ({ spaceId }: { spaceId: string }) => {
                 onPin={(postId, nextPinned) => pin.mutate({ postId, pinned: nextPinned })}
               />
             ))}
+            {feed.isFetchNextPageError ? (
+              <Alert severity="error" data-testid="space-feed-load-more-error">{t.discussion.loadMoreFailed}</Alert>
+            ) : null}
+            {feed.hasNextPage ? (
+              <Box>
+                <Button
+                  variant="outlined"
+                  data-testid="space-feed-load-more"
+                  aria-busy={loadingMore}
+                  aria-disabled={loadingMore}
+                  onClick={() => void loadMore()}
+                >
+                  {loadingMore ? t.discussion.loadingMore : t.discussion.loadMore}
+                </Button>
+              </Box>
+            ) : null}
+            <LiveAnnouncer
+              message={loadedMore === null ? '' : t.discussion.loadedMorePosts({ count: loadedMore.count })}
+              data-testid="space-feed-announcement"
+            />
           </Stack>
         )}
       </Stack>

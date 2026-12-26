@@ -106,6 +106,7 @@ const RESERVED_REDIRECT_ROOTS = [
   'assets',
   'checkout',
   'community',
+  'confirm-email-change',
   'forgot-password',
   'login',
   'messages',

@@ -337,8 +337,14 @@ module.exports = {
     {
       name: 'notification-qr-scheduler-no-builtins',
       severity: 'error',
-      from: { path: '^adapters/(notifications|qr|scheduler)/' },
+      from: { path: '^adapters/(notifications|qr|scheduler)/', pathNot: '^adapters/notifications/apns(\\.test)?\\.ts$' },
       to: { dependencyTypes: ['core'] },
+    },
+    {
+      name: 'adapter-notifications-apns-builtins',
+      severity: 'error',
+      from: { path: '^adapters/notifications/apns(\\.test)?\\.ts$' },
+      to: { dependencyTypes: ['core'], pathNot: '^(node:)?(crypto|http2)$' },
     },
     {
       name: 'adapter-notifications-external-allowlist',

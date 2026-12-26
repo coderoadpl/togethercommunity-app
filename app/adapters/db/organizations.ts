@@ -17,6 +17,7 @@ import {
   organizationWorkspaceSchema,
   SHIPPING_CONFIG_GROUP,
   SHIPX_SLOT_KEYS,
+  SHIPX_ORGANIZATION_KEYS,
   SHIPX_WORKSPACE_CREDENTIAL_KEYS,
   shipxCourierSendingMethodSchema,
   shipxEnvironmentSchema,
@@ -30,6 +31,7 @@ import {
 } from '#core/domain/index.js';
 import type {
   EffectiveTenantConfigReader,
+  InheritedStorage,
   OrganizationAuditRepository,
   OrganizationMemberRepository,
   OrganizationRepository,
@@ -42,6 +44,7 @@ import type {
 import { user } from './auth-schema.js';
 import type { Db } from './client.js';
 import { parseSesSettings, sesStateFingerprintOf } from './marketing-repositories.js';
+import { passStorageFence } from './storage-source-fence.js';
 import { tenantAdmins, tenantAuditEvents, tenantConfigSources, tenants, tenantSecrets, tenantSesSettings } from './app-schema.js';
 import { organizationAuditEvents, organizationMembers, organizationSecrets, organizationStripeEndpoints, organizations } from './organization-schema.js';
 
@@ -67,7 +70,7 @@ const differs = <T>(next: T | undefined, stored: unknown): next is T =>
 
 // Every organization write locks this row before any tenant, member or secret row, so concurrent writes queue here
 // instead of deadlocking; NO KEY UPDATE still lets foreign-key checks against the row through.
-const lockOrganization = async (tx: Db, organizationId: string) => {
+export const lockOrganization = async (tx: Db, organizationId: string) => {
   const [row] = await tx.select({ status: organizations.status, maxWorkspaces: organizations.maxWorkspaces })
     .from(organizations).where(eq(organizations.id, organizationId)).for('no key update');
   return row ?? null;
@@ -223,6 +226,7 @@ export const createTenantConfigSourceRepository = (db: Db): TenantConfigSourceRe
       tenantId: row.tenantId,
       group: row.configGroup,
       source: row.source,
+      subfolder: row.subfolder,
       updatedAt: row.updatedAt,
       updatedByUserId: row.updatedByUserId,
     })),
@@ -262,6 +266,29 @@ export const workspaceVerifiedDomains = sql<unknown>`coalesce((
     and td.kind = 'custom'
     and td.verified = true
 ), '{}'::text[])`.as('verified_workspace_domains');
+
+const readInheritedStorage = async (db: Db, tenantId: string): Promise<InheritedStorage> => {
+  const rows = await db.select({
+    subfolder: tenantConfigSources.subfolder,
+    switchedAt: tenantConfigSources.updatedAt,
+    secret: organizationSecrets,
+  }).from(tenantConfigSources)
+    .innerJoin(tenants, eq(tenants.id, tenantConfigSources.tenantId))
+    .leftJoin(organizationSecrets, and(
+      eq(organizationSecrets.organizationId, tenants.organizationId),
+      eq(organizationSecrets.key, 's3.configuration'),
+    ))
+    .where(sourceRow(tenantId, 'storage'))
+    .limit(1);
+  const row = rows[0];
+  if (row === undefined) return { source: 'workspace' };
+  return {
+    source: 'organization',
+    subfolder: row.subfolder,
+    switchedAt: row.switchedAt,
+    secret: row.secret === null ? null : organizationSecretSchema.parse(row.secret),
+  };
+};
 
 export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfigReader => ({
   readEmailTransport: async (tenantId) => {
@@ -398,14 +425,14 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
       .leftJoin(tenantConfigSources, and(eq(tenantConfigSources.tenantId, tenants.id), eq(tenantConfigSources.configGroup, SHIPPING_CONFIG_GROUP)))
       .leftJoin(organizations, and(isNotNull(tenantConfigSources.source), eq(organizations.id, tenants.organizationId)))
       .leftJoin(tenantSecrets, and(isNull(tenantConfigSources.source), eq(tenantSecrets.tenantId, tenants.id), inArray(tenantSecrets.key, SHIPX_WORKSPACE_CREDENTIAL_KEYS)))
-      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SHIPX_SLOT_KEYS)))
+      .leftJoin(organizationSecrets, and(isNotNull(tenantConfigSources.source), eq(organizationSecrets.organizationId, tenants.organizationId), inArray(organizationSecrets.key, SHIPX_ORGANIZATION_KEYS)))
       .where(eq(tenants.id, tenantId));
     const first = rows[0];
     const source = first?.source ?? 'workspace';
     const secrets: Awaited<ReturnType<EffectiveTenantConfigReader['readShipx']>>['secrets'] = {};
     for (const row of rows) {
       const secret = source === 'organization' ? row.organizationSecret : row.workspaceSecret;
-      const key = (source === 'organization' ? SHIPX_SLOT_KEYS : SHIPX_WORKSPACE_CREDENTIAL_KEYS).find((candidate) => candidate === secret?.key);
+      const key = (source === 'organization' ? SHIPX_ORGANIZATION_KEYS : SHIPX_WORKSPACE_CREDENTIAL_KEYS).find((candidate) => candidate === secret?.key);
       if (secret === null || key === undefined) continue;
       secrets[key] = { ciphertext: secret.ciphertext, iv: secret.iv, authTag: secret.authTag, maskedPreview: secret.maskedPreview, updatedAt: secret.updatedAt };
     }
@@ -446,6 +473,12 @@ export const createEffectiveTenantConfigReader = (db: Db): EffectiveTenantConfig
     }
     return { source: 'organization', value: settingsOf(row.organization) };
   },
+  findInheritedStorage: (tenantId) => readInheritedStorage(db, tenantId),
+  findStorageInEffect: (tenantId) => db.transaction(async (tx) => {
+    // Keep the lock and the read in separate statements: one combined statement would read a snapshot taken before a switch that held the fence committed.
+    if (!await passStorageFence(tx, tenantId)) return { source: 'switching' } as const;
+    return readInheritedStorage(tx, tenantId);
+  }),
 });
 
 const memberAccountColumns = {

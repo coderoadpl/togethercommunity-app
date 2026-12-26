@@ -100,8 +100,9 @@ remove and re-add any pending legacy domain you want to check in DNS mode.
    The address also appears in the [storage CORS configuration](storage.md);
    Settings keeps a reminder beside it until the bucket accepts its preflight.
 6. **Remove** detaches the domain at the provider and deletes the row. If you
-   are on the removed domain, Studio opens the workspace's new canonical
-   address, keeping the path, query and fragment; you may need to sign in again.
+   are on the removed domain, the confirmation dialog says so, and Studio then
+   opens the workspace's new canonical address, keeping the path, query and
+   fragment; you may need to sign in again.
 
 ## Status chips
 

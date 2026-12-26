@@ -402,7 +402,7 @@ export const createEmailLayoutRepository = (db: Db): EmailLayoutRepository => ({
 
 export const createCampaignRepository = (db: Db): CampaignRepository => ({
   addDeliveryCounts: async (tenantId, campaignId, counts) => {
-    await db.update(campaigns).set({ skipped: sql`${campaigns.skipped} + ${counts.skipped ?? 0}`, sent: sql`${campaigns.sent} + ${counts.sent}`, failed: sql`${campaigns.failed} + ${counts.failed}`, errorCount: counts.sent > 0 ? 0 : sql`${campaigns.errorCount} + ${counts.failed}` }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId)));
+    await db.update(campaigns).set({ skipped: sql`${campaigns.skipped} + ${counts.skipped ?? 0}`, sent: sql`${campaigns.sent} + ${counts.sent}`, failed: sql`${campaigns.failed} + ${counts.failed}`, errorCount: counts.sent > 0 ? 0 : sql`${campaigns.errorCount} + ${counts.failed + (counts.errors ?? 0)}` }).where(and(eq(campaigns.tenantId, tenantId), eq(campaigns.id, campaignId)));
   },
   create: async (tenantId, campaign) => {
     const values = campaignValues(tenantId, campaign);
@@ -737,9 +737,12 @@ export const createCampaignSendRepository = (db: Db): CampaignSendRepository => 
       : page.map(({ send }) => marketingMessageDto(parseSend(send)));
     return { sends, nextCursor: rows.length > query.limit ? sends.at(-1)?.id ?? null : null };
   },
-  hasPendingByCampaign: async (tenantId, campaignId) => (await db.select({ id: campaignSends.id }).from(campaignSends).where(and(
-    eq(campaignSends.tenantId, tenantId), eq(campaignSends.campaignId, campaignId), inArray(campaignSends.status, ['pending', 'sending']),
-  )).limit(1)).length > 0,
+  hasPendingByCampaign: async (tenantId, campaignId, input) => (await db.select({ id: campaignSends.id }).from(campaignSends)
+    .leftJoin(marketingOutbox, and(eq(marketingOutbox.tenantId, campaignSends.tenantId), eq(marketingOutbox.campaignSendId, campaignSends.id)))
+    .where(and(
+      eq(campaignSends.tenantId, tenantId), eq(campaignSends.campaignId, campaignId), inArray(campaignSends.status, ['pending', 'sending']),
+      ...(input?.uncertainBefore === undefined ? [] : [sql`(${marketingOutbox.status} IS DISTINCT FROM 'uncertain' OR COALESCE(${marketingOutbox.uncertainAt}, ${marketingOutbox.updatedAt}) > ${input.uncertainBefore})`]),
+    )).limit(1)).length > 0,
   pseudonymizeMember: async (tenantId, input) => (await db.update(campaignSends).set({ memberId: null, email: input.tombstoneEmail }).where(and(
     eq(campaignSends.tenantId, tenantId), eq(campaignSends.memberId, input.memberId), eq(campaignSends.email, normalizeEmail(input.email)),
   )).returning({ id: campaignSends.id })).length,

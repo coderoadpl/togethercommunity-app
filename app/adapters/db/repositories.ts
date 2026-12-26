@@ -72,6 +72,7 @@ import {
   type AppError,
   type Course,
   type CourseLesson,
+  type CourseLessonOutline,
   type LessonAttachment,
   type CourseModule,
   type CheckoutConsentCapture,
@@ -188,6 +189,7 @@ import { createNotificationFanoutBatchRepository } from './notification-fanout-b
 import { buildPrefixTsquery } from './post-search-query.js';
 import { fingerprintHash, introspectSchema, shortFingerprint } from './schema-fingerprint.js';
 import {
+  accountEmailChangeRequests,
   account,
   consents,
   checkoutSnapshots,
@@ -233,6 +235,7 @@ import {
   salesLinks,
   products,
   spaces,
+  pushDevices,
   staffListLayouts,
   suppressions,
   spaceEventRsvps,
@@ -325,6 +328,13 @@ const parseLesson = (
   lesson: Omit<CourseLesson, 'durationMinutes'> & { durationMinutes: number | null },
 ): CourseLesson =>
   courseLessonSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
+
+const courseLessonOutlineSchema = courseLessonSchema.omit({ contents: true });
+
+const parseLessonOutline = (
+  lesson: Omit<CourseLessonOutline, 'durationMinutes'> & { durationMinutes: number | null },
+): CourseLessonOutline =>
+  courseLessonOutlineSchema.parse({ ...lesson, durationMinutes: lesson.durationMinutes ?? undefined });
 
 export const parseModule = (module: Omit<CourseModule, 'name'>): CourseModule =>
   courseModuleSchema.parse({
@@ -456,6 +466,7 @@ export const createProductRepository = (
           personalization: product.personalization ?? null,
           variantGroup: product.variantGroup ?? null,
           variantLabel: product.variantLabel ?? null,
+          variantPosition: product.variantPosition ?? null,
           priceCents: product.priceCents,
           vatRate: product.vatRate ?? null,
           vatExemptionBasis: product.vatExemptionBasis ?? null,
@@ -490,6 +501,7 @@ export const createProductRepository = (
         ...(product.personalization === undefined ? {} : { personalization: product.personalization }),
         variantGroup: product.variantGroup ?? null,
         variantLabel: product.variantLabel ?? null,
+        variantPosition: product.variantPosition ?? null,
         vatRate: product.vatRate ?? null,
         vatExemptionBasis: product.vatExemptionBasis ?? null,
       })
@@ -695,6 +707,22 @@ export const createCourseLessonRepository = (db: Db): CourseLessonRepository & C
         .where(eq(courseLessons.tenantId, tenantId))
         .orderBy(asc(courseLessons.createdAt))
     ).map(parseLesson),
+  listOutlines: async (tenantId) =>
+    (
+      await db
+        .select({
+          id: courseLessons.id,
+          tenantId: courseLessons.tenantId,
+          name: courseLessons.name,
+          isPreview: courseLessons.isPreview,
+          durationMinutes: courseLessons.durationMinutes,
+          legacyId: courseLessons.legacyId,
+          createdAt: courseLessons.createdAt,
+        })
+        .from(courseLessons)
+        .where(eq(courseLessons.tenantId, tenantId))
+        .orderBy(asc(courseLessons.createdAt))
+    ).map(parseLessonOutline),
   listPreviews: async (tenantId) => {
     const [lessonRows, moduleRows] = await Promise.all([
       db
@@ -2911,6 +2939,10 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
         eq(tenantAdminInvitations.tenantId, tenantId),
         eq(tenantAdminInvitations.userId, member.userId),
       )).returning({ id: tenantAdminInvitations.id });
+      await tx.delete(accountEmailChangeRequests).where(and(
+        eq(accountEmailChangeRequests.tenantId, tenantId),
+        eq(accountEmailChangeRequests.userId, member.userId),
+      ));
       await tx.delete(surveyResponses).where(and(eq(surveyResponses.tenantId, tenantId), eq(surveyResponses.memberId, input.memberId)));
       await tx.delete(downloadCopies).where(and(eq(downloadCopies.tenantId, tenantId), eq(downloadCopies.memberId, input.memberId)));
       const [openErasureRequest] = await tx
@@ -3122,6 +3154,11 @@ export const createMemberErasureRepository = (db: Db, emailHmac: EmailHmac): Mem
       await tx.delete(staffListLayouts).where(and(
         eq(staffListLayouts.tenantId, tenantId),
         eq(staffListLayouts.userId, member.userId),
+      ));
+
+      await tx.delete(pushDevices).where(and(
+        eq(pushDevices.tenantId, tenantId),
+        eq(pushDevices.userId, member.userId),
       ));
 
       await tx

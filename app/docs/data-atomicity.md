@@ -121,10 +121,17 @@ at all.
 - Physical collection: `OrderVerificationRepository.issueLine` serializes on the
   order row and writes the physical line counter and append-only issue event in
   one commit.
-- Fulfilment: `OrderFulfilmentRepository.ship` serializes on the order row and
-  writes the `shipped` status, the shipment projection, the append-only
-  `order_fulfilment_events` row and the buyer e-mail in the outbox in one
-  commit.
+- Fulfilment: `OrderFulfilmentRepository.ship` locks the order `FOR UPDATE`
+  and rechecks eligibility, so only one manual or automatic dispatch can win.
+  For automatic dispatch it also locks the bought shipment and a matching
+  `poll` or `manual_refresh` observation `FOR SHARE`. The tenant, order,
+  provider, environment, shipment id and status must match, and the label must
+  still carry the requested tracking number. A notification alone cannot
+  authorize dispatch, and a refunded order is refused for automatic dispatch
+  only. The `shipped` status, shipment projection, append-only
+  `order_fulfilment_events` row and any buyer e-mail outbox entry commit
+  together. The automatic event includes `trackingEventId` and `emailQueued`;
+  a failed enqueue rolls back the whole transition.
 - InPost shipments: `ShipxShipmentRepository.acquire` takes the claim on the
   one `order_shipments` row per order with a single `INSERT … ON CONFLICT DO
   NOTHING` or a single conditional `UPDATE` that sets a random
@@ -133,20 +140,46 @@ at all.
   shipment. `update`, `release` and `finishOperation` are conditional on the
   request's `operation_token` and report `lost_lock` without changing anything
   when another request holds the row, so a finished request never clears the
-  next one's claim. Every `order_shipments` write pairs with its append-only
-  `order_shipment_events` rows (the step, the staff user and the request's
-  `operation_token`) in one transaction: `acquire`, `update`, `finishOperation`,
+  next one's claim. Each purchase lifecycle change to `order_shipments` and
+  its append-only `order_shipment_events` rows (step, actor and operation token
+  where applicable) commit in one transaction: `acquire`, `update`, `finishOperation`,
   `release`, `refreshUnclaimed`, `markLabelFetched` and `discardUnconfirmed`
   each write the projection change and its events together, and `update` and
-  `refreshUnclaimed` skip the write entirely when ShipX reports nothing new.
+  `refreshUnclaimed` skip that write when ShipX reports nothing new.
   `acquire`, `update` and `refreshUnclaimed` lock the existing row with
   `FOR UPDATE` before changing it, so a lease takeover, a status change and the
   first purchase time are recorded exactly once. `refreshUnclaimed` writes
   only when the locked row still matches the version read before the ShipX
   call, never clears a tracking number and never changes a bought row. A
-  failed event insert rolls the projection change back. The shipment is then
-  marked as shipped through
-  `OrderFulfilmentRepository.ship` above.
+  failed event insert rolls the projection change back.
+- InPost tracking: `ShipxShipmentRepository.refreshTracked` locks the bought
+  shipment `FOR UPDATE`, checks the version read before the carrier call and
+  rejects older observations or a cleared tracking number. A status or tracking
+  number change commits with its `status_refreshed` event. Advancing only the
+  observation timestamp creates no purchase lifecycle event. `refreshTracked`
+  and `refreshUnclaimed` append the observation they accept to
+  `order_shipment_tracking_events` in the same transaction, also when the row
+  itself does not change, and append nothing for a refused one. A later
+  reading of the same shipment therefore always finds it. Fulfilment is a
+  separate write.
+- Tracking observation order: the observations that can decide the shipment
+  e-mail are numbered and committed under the `order_shipments` row lock, by
+  the two ShipX methods above and by `ShipmentTrackingRepository.record`. For
+  one shipment the `sequence` order is therefore the commit order, also when a
+  Furgonetka refresh that lost its lease stores its observation late.
+  `listInStoredOrder` reads that order, and the first dispatch-relevant
+  observation it returns can no longer change, so the
+  [e-mail rule](shop.md#automatic-dispatch) gives the same answer whenever the
+  history is read.
+- InPost tracking schedule: `ShipmentTrackingRepository.scheduleShipx` and
+  `ShipmentTrackingRepository.settleShipx` each update scheduling metadata in
+  one statement without a purchase event. Settlement requires the original
+  due time so it cannot overwrite a newer webhook reschedule.
+- Furgonetka tracking: `FurgonetkaTrackingRepository.enqueue` rechecks the
+  workspace or inherited organization binding under a shared lock. For a
+  matched package it commits the refresh schedule and any new notification
+  history row together. Duplicate notifications do not duplicate history;
+  a callback without a package id can only schedule a bounded batch.
 - Stock: `StockRepository.reserve`, `StockRepository.release`,
   `StockRepository.commit`, `StockRepository.enableTracking`,
   `StockRepository.adjust`, and `StockRepository.setThreshold` each write the
@@ -192,6 +225,14 @@ at all.
   `EmailOutboxRepository.markFailed`, and
   `EmailOutboxRepository.markDelivery` keep delivery state, attempts,
   reservations, and events consistent.
+- Account e-mail change: `AccountEmailChangeRepository.apply` takes the
+  tenant erasure lock of the confirming workspace first, then consumes the
+  request, locks the account's member rows in every workspace in
+  `tenant_id, id` order and then the account row, writes the new address, rotates the sign-in incarnation, updates
+  live memberships, deletes sessions, sign-in tokens and other pending
+  requests, and queues the notice to the old address in one transaction. A
+  failed enqueue rolls everything back, including the consumed request, so the
+  link stays usable until it expires.
 - Scheduler telemetry: `SchedulerRunRepository.finalize` writes the terminal
   run and per-tenant results together.
 - Surveys: `SurveyRepository.save` writes the current survey and its append-only
@@ -353,6 +394,14 @@ These transactions take it:
 
 - Member erasure: `MemberErasurePort.pseudonymize`, `repairErasedEmailEvents`,
   and the erased-address backfill pages and suppression-key scrubs.
+- Account e-mail change: `AccountEmailChangeRepository.apply`, before it
+  deletes the request row. It then locks the account's member rows in every
+  workspace in `tenant_id, id` order and only then the account row. The
+  workspace lock serializes it with erasure in that workspace. Member rows of
+  other workspaces are written under their row locks, not under those
+  workspaces' erasure locks; erasure there locks its member row before the
+  account row, and this matching member-then-account order is what prevents a
+  deadlock between the two.
 - E-mail outbox: tenant `enqueue`, `markSent` and `markFailed` for a tenant row, the platform
   auth e-mail `settle` for a tenant, and `EnrollmentTransactionPort.run` when
   the caller passes a tenant.
@@ -370,16 +419,28 @@ Each of these transactions takes the lock before any other lock. `markSent` and
 lock. After the tenant lock come the narrower locks: per-address advisory
 locks (seed `815` on the address HMAC, seed `0` on the marketing address,
 seed `3` on an import batch, each set taken in sorted key order), then row locks
-such as `SELECT ... FOR UPDATE` on the member row. Because every holder starts
-with the same tenant key, two of these transactions cannot wait on each other
-in opposite orders.
+such as `SELECT ... FOR UPDATE` on the member row. Within one tenant every
+holder starts with the same tenant key, so two of these transactions of that
+tenant run one after the other and cannot wait on each other in opposite
+orders.
+
+The key is per tenant, so it does not order transactions of different tenants.
+They can still wait on the same row lock: the account e-mail change
+confirmation writes the account's member rows in every workspace and the
+account row, and member erasure in another workspace locks its member row and
+then the account row. The confirmation locks all of those member rows in
+`tenant_id, id` order before the account row, the same member-row-then-account-row
+order erasure uses, so the two can wait on a row lock but never in opposite
+orders.
 
 The trade-off is serialization: within one tenant, these transactions run one
 at a time, so a long campaign batch, payment or erasure delays the others for
-that tenant. Different tenants hash to different keys and do not wait on each
-other, apart from hash collisions. In exchange, a send, a payment notice or a
-feedback event that starts before an erasure either commits first and is then
-scrubbed, or starts after the erasure commits and observes the erased state.
+that tenant. Different tenants hash to different keys, so the tenant lock never
+makes one tenant wait for another, apart from hash collisions; row locks on
+shared rows, such as an account's member rows and account row, still can. In
+exchange, a send, a payment notice or a feedback event that starts before an
+erasure either commits first and is then scrubbed, or starts after the erasure
+commits and observes the erased state.
 
 ## Stock reservations
 
@@ -455,8 +516,8 @@ projection and prevents duplicate collection. Reading or scanning a verification
 Marking an order as shipped follows the same pattern. The repository locks the
 tenant-scoped order row with `FOR UPDATE`, re-checks the payment status and the
 `to_pack` fulfilment status, then sets `fulfilment_status = 'shipped'` and
-`orders.shipment`, appends an `order_fulfilment_events` row and inserts the
-`order-shipped` outbox row with its queued e-mail event. If the outbox insert
+`orders.shipment`, appends an `order_fulfilment_events` row and, when an e-mail
+is due, inserts the `order-shipped` outbox row with its queued e-mail event. If the outbox insert
 fails, the transaction rolls back and the order stays `to_pack`. A unique index
 on the tenant, order and event type backs the row lock. The e-mail is
 dispatched only after commit, so a refused shipment never sends a message.

@@ -1,7 +1,13 @@
 import { z } from 'zod';
 
 import { publicDomainIpv4 } from '#adapters/domains/dns-public-address.js';
-import { canonicalPublicDnsHost, isProductionEnvironment, shopManagementKeysSwitchSchema, signInClientHostsSchema } from '#core/domain/index.js';
+import {
+  canonicalPublicDnsHost,
+  isProductionEnvironment,
+  pushDeviceBundleIdSchema,
+  shopManagementKeysSwitchSchema,
+  signInClientHostsSchema,
+} from '#core/domain/index.js';
 import { DOMAIN_ROUTING_MIN_SECRET_BYTES } from '#core/domain/domain-routing-challenge.js';
 import { isLocalHostname } from '#core/domain/network.js';
 import { MARKETING_RETENTION_DAYS } from '#core/server/index.js';
@@ -34,6 +40,8 @@ const optionalDomainCheckSecret = optionalNonEmptyString.refine(
 const VERCEL_PROVISIONING_SETTINGS = [
   'DOMAIN_PROVISIONER_TOKEN', 'DOMAIN_PROVISIONER_PROJECT_ID', 'DOMAIN_PROVISIONER_TEAM_ID', 'DOMAIN_PROVISIONER_GIT_BRANCH',
 ] as const;
+
+const APNS_CREDENTIAL_SETTINGS = ['APNS_KEY_ID', 'APNS_TEAM_ID', 'APNS_KEY_P8'] as const;
 
 export const DEV_EMAIL_DISPATCH_SECRET = 'dev-email-dispatch-secret';
 
@@ -165,6 +173,10 @@ export const envSchema = z
     MARKETING_SEND_SECONDS: z.coerce.number().min(1).max(50).default(50),
     MARKETING_BATCH_CAP: z.coerce.number().int().min(1).max(10000).default(1000),
     MARKETING_WORKER_INTERVAL_MS: z.coerce.number().int().min(1000).default(60000),
+    MARKETING_SES_SEND_TIMEOUT_MS: z.coerce.number().int().min(3000).max(30000).default(10000),
+    MARKETING_UNCERTAIN_EXPIRY_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+    MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES: z.coerce.number().int().min(15).max(1440).default(30),
+    MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES: z.coerce.number().int().min(1).max(20).default(8),
     MARKETING_RETENTION_ENGAGEMENT_EVENTS_DAYS: z.coerce.number().int().positive().optional(),
     MARKETING_RETENTION_RAW_SNS_INBOX_DAYS: z.coerce.number().int().positive().default(MARKETING_RETENTION_DAYS.rawSnsInboxDays),
     MARKETING_RETENTION_RENDERED_BODIES_DAYS: z.coerce.number().int().positive().default(MARKETING_RETENTION_DAYS.renderedBodiesDays),
@@ -203,6 +215,10 @@ export const envSchema = z
       .transform((value) => value === 'true'),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
+    APNS_KEY_ID: optionalNonEmptyString.pipe(z.string().regex(/^[A-Z0-9]{10}$/u).optional()),
+    APNS_TEAM_ID: optionalNonEmptyString.pipe(z.string().regex(/^[A-Z0-9]{10}$/u).optional()),
+    APNS_KEY_P8: optionalNonEmptyString,
+    APNS_BUNDLE_ID: optionalNonEmptyString.pipe(pushDeviceBundleIdSchema.optional()),
     WEB_DIST_DIR: z.string().default('dist/web'),
   })
   .superRefine((env, ctx) => {
@@ -248,6 +264,12 @@ export const envSchema = z
         path: [env.SMTP_USER === undefined ? 'SMTP_USER' : 'SMTP_PASSWORD'],
         message: 'SMTP_USER and SMTP_PASSWORD must be set together',
       });
+    }
+    const missingApnsCredentials = APNS_CREDENTIAL_SETTINGS.filter((setting) => env[setting] === undefined);
+    if (missingApnsCredentials.length < APNS_CREDENTIAL_SETTINGS.length) {
+      for (const setting of missingApnsCredentials) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [setting], message: 'APNS_KEY_ID, APNS_TEAM_ID and APNS_KEY_P8 must be set together' });
+      }
     }
     if (env.EMAIL_PROVIDER === 'smtp' && !env.EMAIL_FROM) {
       ctx.addIssue({

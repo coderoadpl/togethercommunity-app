@@ -1,6 +1,6 @@
 {
-  "hash": "7cd5088d6a756d3789fcaa2702be6dc6516f345747cf71c4681adf2d029d7db3",
-  "shortId": "7cd5088d6a75",
+  "hash": "18efe67660fa4a996211d61cab1cbf2fcc04668e512e2e2649846eaaf3600af5",
+  "shortId": "18efe67660fa",
   "schema": {
     "constraints": [
       {
@@ -304,6 +304,11 @@
         "table": "change_proposals"
       },
       {
+        "definition": "CHECK (((subfolder IS NULL) OR ((config_group = 'storage'::text) AND (length(subfolder) <= 128) AND (subfolder ~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}(/[A-Za-z0-9][A-Za-z0-9._-]{0,62}){0,3}$'::text) AND (POSITION(('..'::text) IN (subfolder)) = 0) AND (subfolder !~* '(^|/)workspaces(/|$)'::text))))",
+        "name": "tenant_config_sources_subfolder_check",
+        "table": "tenant_config_sources"
+      },
+      {
         "definition": "CHECK (((sweep_attempted_at IS NULL) OR (sweep_attempted_at ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'::text)))",
         "name": "change_proposal_download_deletions_sweep_attempted_at_check",
         "table": "change_proposal_download_deletions"
@@ -332,6 +337,11 @@
         "definition": "CHECK (((variant_group IS NULL) = (variant_label IS NULL)))",
         "name": "sales_links_variant_pair_check",
         "table": "sales_links"
+      },
+      {
+        "definition": "CHECK (((variant_position IS NULL) OR ((variant_position >= 0) AND (variant_position <= 9999))))",
+        "name": "products_variant_position_check",
+        "table": "products"
       },
       {
         "definition": "CHECK (((vat_rate IS NULL) OR (vat_rate = ANY (ARRAY['5'::jsonb, '8'::jsonb, '23'::jsonb, '\"exempt\"'::jsonb]))))",
@@ -409,7 +419,7 @@
         "table": "shop_management_key_events"
       },
       {
-        "definition": "CHECK ((config_group = ANY (ARRAY['payments_live'::text, 'payments_test'::text, 'invoicing'::text, 'email_transport'::text, 'telemetry'::text, 'shipping_carrier'::text, 'shipping_furgonetka'::text])))",
+        "definition": "CHECK ((config_group = ANY (ARRAY['payments_live'::text, 'payments_test'::text, 'invoicing'::text, 'email_transport'::text, 'telemetry'::text, 'shipping_carrier'::text, 'shipping_furgonetka'::text, 'storage'::text])))",
         "name": "tenant_config_sources_config_group_check",
         "table": "tenant_config_sources"
       },
@@ -510,8 +520,18 @@
       },
       {
         "definition": "CHECK ((environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "order_shipment_tracking_events_environment_check",
+        "table": "order_shipment_tracking_events"
+      },
+      {
+        "definition": "CHECK ((environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
         "name": "order_shipments_environment_check",
         "table": "order_shipments"
+      },
+      {
+        "definition": "CHECK ((environment = ANY (ARRAY['sandbox'::text, 'production'::text])))",
+        "name": "shipx_tracking_webhooks_environment_check",
+        "table": "shipx_tracking_webhooks"
       },
       {
         "definition": "CHECK ((epoch ~ '^[0-9a-f]{32}$'::text))",
@@ -617,6 +637,11 @@
         "definition": "CHECK ((ksef_submission_mode = ANY (ARRAY['automatic'::text, 'manual'::text])))",
         "name": "organizations_ksef_submission_mode_check",
         "table": "organizations"
+      },
+      {
+        "definition": "CHECK ((language = ANY (ARRAY['pl'::text, 'en'::text])))",
+        "name": "account_email_change_requests_language_check",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CHECK ((length(comment) <= 2000))",
@@ -727,6 +752,11 @@
         "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
         "name": "order_shipment_events_provider_check",
         "table": "order_shipment_events"
+      },
+      {
+        "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
+        "name": "order_shipment_tracking_events_provider_check",
+        "table": "order_shipment_tracking_events"
       },
       {
         "definition": "CHECK ((provider = ANY (ARRAY['inpost_shipx'::text, 'furgonetka'::text])))",
@@ -907,6 +937,11 @@
         "definition": "CHECK ((target_kind = ANY (ARRAY['product'::text, 'price'::text, 'sales-link'::text, 'settings'::text, 'course'::text, 'lesson'::text, 'module'::text, 'coupon'::text])))",
         "name": "change_proposals_target_kind_check",
         "table": "change_proposals"
+      },
+      {
+        "definition": "CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))",
+        "name": "account_email_change_requests_token_hash_check",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CHECK ((type = 'shipped'::text))",
@@ -1272,6 +1307,11 @@
         "definition": "FOREIGN KEY (space_id) REFERENCES spaces(id) ON DELETE CASCADE",
         "name": "space_subscriptions_space_id_spaces_id_fk",
         "table": "space_subscriptions"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "account_email_change_requests_tenant_id_fkey",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -1680,6 +1720,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "order_shipment_tracking_events_tenant_id_fkey",
+        "table": "order_shipment_tracking_events"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "order_shipments_tenant_id_fkey",
         "table": "order_shipments"
       },
@@ -1770,6 +1815,11 @@
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "push_devices_tenant_id_fkey",
+        "table": "push_devices"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "sales_link_events_tenant_id_fkey",
         "table": "sales_link_events"
       },
@@ -1782,6 +1832,11 @@
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
         "name": "scheduler_run_tenants_tenant_id_tenants_id_fk",
         "table": "scheduler_run_tenants"
+      },
+      {
+        "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
+        "name": "shipx_tracking_webhooks_tenant_id_fkey",
+        "table": "shipx_tracking_webhooks"
       },
       {
         "definition": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE",
@@ -2265,6 +2320,11 @@
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "account_email_change_requests_user_id_fkey",
+        "table": "account_email_change_requests"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "account_user_id_user_id_fk",
         "table": "account"
       },
@@ -2277,6 +2337,11 @@
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
         "name": "passkey_user_id_user_id_fk",
         "table": "passkey"
+      },
+      {
+        "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
+        "name": "push_devices_user_id_fkey",
+        "table": "push_devices"
       },
       {
         "definition": "FOREIGN KEY (user_id) REFERENCES \"user\"(id) ON DELETE CASCADE",
@@ -2332,6 +2397,11 @@
         "definition": "PRIMARY KEY (hostname)",
         "name": "sign_in_client_host_reservations_pkey",
         "table": "sign_in_client_host_reservations"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "account_email_change_requests_pkey",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -2622,6 +2692,11 @@
         "definition": "PRIMARY KEY (id)",
         "name": "order_shipment_events_pkey",
         "table": "order_shipment_events"
+      },
+      {
+        "definition": "PRIMARY KEY (id)",
+        "name": "order_shipment_tracking_events_pkey",
+        "table": "order_shipment_tracking_events"
       },
       {
         "definition": "PRIMARY KEY (id)",
@@ -3114,6 +3189,11 @@
         "table": "staff_list_layouts"
       },
       {
+        "definition": "PRIMARY KEY (token)",
+        "name": "push_devices_pkey",
+        "table": "push_devices"
+      },
+      {
         "definition": "PRIMARY KEY (transaction_id)",
         "name": "meta_capi_events_pkey",
         "table": "meta_capi_events"
@@ -3366,6 +3446,16 @@
         "definition": "CREATE INDEX \"two_factor_userId_idx\" ON two_factor USING btree (user_id)",
         "name": "two_factor_userId_idx",
         "table": "two_factor"
+      },
+      {
+        "definition": "CREATE INDEX account_email_change_requests_tenant_idx ON account_email_change_requests USING btree (tenant_id)",
+        "name": "account_email_change_requests_tenant_idx",
+        "table": "account_email_change_requests"
+      },
+      {
+        "definition": "CREATE INDEX account_email_change_requests_user_idx ON account_email_change_requests USING btree (user_id)",
+        "name": "account_email_change_requests_user_idx",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CREATE INDEX application_keys_tenant_created_id_idx ON application_keys USING btree (tenant_id, created_at, id)",
@@ -3798,6 +3888,16 @@
         "table": "marketing_list_memberships"
       },
       {
+        "definition": "CREATE INDEX marketing_outbox_resolution_idx ON marketing_outbox USING btree (tenant_id, resolution) WHERE (resolution IS NOT NULL)",
+        "name": "marketing_outbox_resolution_idx",
+        "table": "marketing_outbox"
+      },
+      {
+        "definition": "CREATE INDEX marketing_outbox_uncertain_idx ON marketing_outbox USING btree (tenant_id, uncertain_at) WHERE (status = 'uncertain'::text)",
+        "name": "marketing_outbox_uncertain_idx",
+        "table": "marketing_outbox"
+      },
+      {
         "definition": "CREATE INDEX marketing_outbox_worker_idx ON marketing_outbox USING btree (tenant_id, status, next_attempt_at, locked_until)",
         "name": "marketing_outbox_worker_idx",
         "table": "marketing_outbox"
@@ -3898,8 +3998,18 @@
         "table": "order_shipment_events"
       },
       {
+        "definition": "CREATE INDEX order_shipment_tracking_events_tenant_order_occurred_idx ON order_shipment_tracking_events USING btree (tenant_id, order_id, occurred_at, sequence)",
+        "name": "order_shipment_tracking_events_tenant_order_occurred_idx",
+        "table": "order_shipment_tracking_events"
+      },
+      {
         "definition": "CREATE INDEX order_shipments_furgonetka_due_idx ON order_shipments USING btree (tracking_refresh_due_at) WHERE ((provider = 'furgonetka'::text) AND (tracking_refresh_due_at IS NOT NULL))",
         "name": "order_shipments_furgonetka_due_idx",
+        "table": "order_shipments"
+      },
+      {
+        "definition": "CREATE INDEX order_shipments_shipx_due_idx ON order_shipments USING btree (tracking_refresh_due_at) WHERE ((provider = 'inpost_shipx'::text) AND (tracking_refresh_due_at IS NOT NULL) AND (bought_at IS NOT NULL))",
+        "name": "order_shipments_shipx_due_idx",
         "table": "order_shipments"
       },
       {
@@ -4031,6 +4141,16 @@
         "definition": "CREATE INDEX purchase_smoke_checkouts_created_idx ON purchase_smoke_checkouts USING btree (tenant_id, created_at)",
         "name": "purchase_smoke_checkouts_created_idx",
         "table": "purchase_smoke_checkouts"
+      },
+      {
+        "definition": "CREATE INDEX push_devices_tenant_idx ON push_devices USING btree (tenant_id)",
+        "name": "push_devices_tenant_idx",
+        "table": "push_devices"
+      },
+      {
+        "definition": "CREATE INDEX push_devices_user_tenant_idx ON push_devices USING btree (user_id, tenant_id)",
+        "name": "push_devices_user_tenant_idx",
+        "table": "push_devices"
       },
       {
         "definition": "CREATE INDEX rate_limit_buckets_expiry_idx ON rate_limit_buckets USING btree (expires_at)",
@@ -4171,6 +4291,11 @@
         "definition": "CREATE INDEX verification_identifier_idx ON verification USING btree (identifier)",
         "name": "verification_identifier_idx",
         "table": "verification"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX account_email_change_requests_token_hash_uidx ON account_email_change_requests USING btree (token_hash)",
+        "name": "account_email_change_requests_token_hash_uidx",
+        "table": "account_email_change_requests"
       },
       {
         "definition": "CREATE UNIQUE INDEX application_keys_key_hash_uidx ON application_keys USING btree (key_hash)",
@@ -4633,6 +4758,21 @@
         "table": "scheduler_run_tenants"
       },
       {
+        "definition": "CREATE UNIQUE INDEX shipment_tracking_tenant_env_provider_event_uidx ON order_shipment_tracking_events USING btree (tenant_id, environment, provider, provider_event_id)",
+        "name": "shipment_tracking_tenant_env_provider_event_uidx",
+        "table": "order_shipment_tracking_events"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX shipx_tracking_webhooks_hash_uidx ON shipx_tracking_webhooks USING btree (hash)",
+        "name": "shipx_tracking_webhooks_hash_uidx",
+        "table": "shipx_tracking_webhooks"
+      },
+      {
+        "definition": "CREATE UNIQUE INDEX shipx_tracking_webhooks_tenant_slot_uidx ON shipx_tracking_webhooks USING btree (tenant_id, environment)",
+        "name": "shipx_tracking_webhooks_tenant_slot_uidx",
+        "table": "shipx_tracking_webhooks"
+      },
+      {
         "definition": "CREATE UNIQUE INDEX shop_management_keys_key_hash_uidx ON shop_management_keys USING btree (key_hash)",
         "name": "shop_management_keys_key_hash_uidx",
         "table": "shop_management_keys"
@@ -4814,6 +4954,15 @@
         "maximum": "9223372036854775807",
         "minimum": "1",
         "name": "order_shipment_events_sequence_seq",
+        "start": "1"
+      },
+      {
+        "cycle": false,
+        "dataType": "bigint",
+        "increment": "1",
+        "maximum": "9223372036854775807",
+        "minimum": "1",
+        "name": "order_shipment_tracking_events_sequence_seq",
         "start": "1"
       },
       {
@@ -5267,6 +5416,14 @@
             "name": "variant_label",
             "notNull": false,
             "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "variant_position",
+            "notNull": false,
+            "type": "integer"
           },
           {
             "default": null,
@@ -9009,6 +9166,115 @@
             "default": "'{}'::jsonb",
             "generated": "",
             "identity": "",
+            "name": "details",
+            "notNull": true,
+            "type": "jsonb"
+          },
+          {
+            "default": "(gen_random_uuid())::text",
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": "nextval('order_shipment_tracking_events_sequence_seq'::regclass)",
+            "generated": "",
+            "identity": "",
+            "name": "sequence",
+            "notNull": true,
+            "type": "bigint"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "occurred_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "order_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_event_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "provider_shipment_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "raw_status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "received_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "order_shipment_tracking_events"
+      },
+      {
+        "columns": [
+          {
+            "default": "'{}'::jsonb",
+            "generated": "",
+            "identity": "",
             "name": "headers",
             "notNull": true,
             "type": "jsonb"
@@ -9399,6 +9665,187 @@
             "type": "integer"
           },
           {
+            "default": "0",
+            "generated": "",
+            "identity": "",
+            "name": "operator_retries",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
+            "name": "transient_failures",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "campaign_send_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "last_error",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "locked_by",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "locked_until",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "next_attempt_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "payload",
+            "notNull": false,
+            "type": "jsonb"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "payload_purged_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "resolution",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "resolved_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "resolved_by",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "ses_message_id",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "status",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "uncertain_at",
+            "notNull": false,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "uncertain_cause",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "marketing_outbox"
+      },
+      {
+        "columns": [
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
+            "name": "attempts",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
+            "default": "0",
+            "generated": "",
+            "identity": "",
+            "name": "claim_version",
+            "notNull": true,
+            "type": "integer"
+          },
+          {
             "default": null,
             "generated": "",
             "identity": "",
@@ -9528,131 +9975,6 @@
           }
         ],
         "name": "marketing_sns_inbox"
-      },
-      {
-        "columns": [
-          {
-            "default": "0",
-            "generated": "",
-            "identity": "",
-            "name": "attempts",
-            "notNull": true,
-            "type": "integer"
-          },
-          {
-            "default": "0",
-            "generated": "",
-            "identity": "",
-            "name": "claim_version",
-            "notNull": true,
-            "type": "integer"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "campaign_send_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "created_at",
-            "notNull": true,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "last_error",
-            "notNull": false,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "locked_by",
-            "notNull": false,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "locked_until",
-            "notNull": false,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "next_attempt_at",
-            "notNull": true,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "payload",
-            "notNull": false,
-            "type": "jsonb"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "payload_purged_at",
-            "notNull": false,
-            "type": "timestamp with time zone"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "ses_message_id",
-            "notNull": false,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "status",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "tenant_id",
-            "notNull": true,
-            "type": "text"
-          },
-          {
-            "default": null,
-            "generated": "",
-            "identity": "",
-            "name": "updated_at",
-            "notNull": true,
-            "type": "timestamp with time zone"
-          }
-        ],
-        "name": "marketing_outbox"
       },
       {
         "columns": [
@@ -11491,6 +11813,75 @@
           }
         ],
         "name": "product_price_history"
+      },
+      {
+        "columns": [
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": "now()",
+            "generated": "",
+            "identity": "",
+            "name": "last_seen_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "bundle_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "platform",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "push_devices"
       },
       {
         "columns": [
@@ -16742,6 +17133,14 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "subfolder",
+            "notNull": false,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "tenant_id",
             "notNull": true,
             "type": "text"
@@ -18900,6 +19299,75 @@
             "default": null,
             "generated": "",
             "identity": "",
+            "name": "language",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "new_email",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "token_hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "user_id",
+            "notNull": true,
+            "type": "text"
+          }
+        ],
+        "name": "account_email_change_requests"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "created_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "expires_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
             "name": "marketing_consent_row_id",
             "notNull": true,
             "type": "text"
@@ -19530,6 +19998,67 @@
           }
         ],
         "name": "erased_member_imports"
+      },
+      {
+        "columns": [
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "environment",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "generation",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "hash",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "nonce",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "organization_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "tenant_id",
+            "notNull": true,
+            "type": "text"
+          },
+          {
+            "default": null,
+            "generated": "",
+            "identity": "",
+            "name": "updated_at",
+            "notNull": true,
+            "type": "timestamp with time zone"
+          }
+        ],
+        "name": "shipx_tracking_webhooks"
       },
       {
         "columns": [

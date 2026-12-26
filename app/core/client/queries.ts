@@ -19,6 +19,8 @@ import type {
 import type {
   MarkLessonEditionInput, UnmarkLessonEditionInput,
   AccountSessionRevokeInput,
+  AccountEmailChangeConfirmInput,
+  AccountEmailChangeRequestInput,
   CourseCreateInput,
   ApiKeyCreateInput,
   ApiKeyImportAuditQuery,
@@ -68,6 +70,7 @@ import type {
   MemberErasureRequestsQueryInput,
   MarketingAudiencePreviewInput,
   MarketingCampaignActionInput,
+  MarketingCampaignUncertainInput,
   MarketingCampaignCreateInput,
   MarketingCampaignScheduleInput,
   MarketingCampaignUpdateInput,
@@ -431,6 +434,7 @@ const spacesScopes = {
   lists: () => ['spaces', 'list'] as const,
   staff: () => ['spaces', 'staff'] as const,
   feed: (spaceId: string, limit?: number) => ['spaces', 'feed', spaceId, limit ?? null] as const,
+  feedPages: (spaceId: string) => ['spaces', 'feed-pages', spaceId] as const,
 };
 
 const reportScopes = {
@@ -504,6 +508,12 @@ export const scheduleMarketingCampaignMutation = (api: ApiClient) => defineMutat
 });
 export const marketingCampaignActionMutation = (api: ApiClient) => defineMutation({
   mutationKey: [...marketingScopes.campaigns(), 'action'], call: (input: MarketingCampaignActionInput) => api.actOnMarketingCampaign(input),
+});
+export const marketingCampaignUncertainQuery = (api: ApiClient, id: string) => defineQuery({
+  queryKey: [...marketingScopes.campaign(id), 'uncertain'], call: ({ signal }) => api.getMarketingCampaignUncertain(id, signal),
+});
+export const resolveMarketingCampaignUncertainMutation = (api: ApiClient) => defineMutation({
+  mutationKey: [...marketingScopes.campaigns(), 'uncertain'], call: (input: MarketingCampaignUncertainInput) => api.resolveMarketingCampaignUncertain(input),
 });
 export const testMarketingCampaignMutation = (api: ApiClient) => defineMutation({
   mutationKey: [...marketingScopes.campaigns(), 'test'], call: (input: { campaignId: string }) => api.testMarketingCampaign(input),
@@ -729,6 +739,15 @@ export const createCheckoutSessionMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: ['checkout-session'] as const,
     call: (input: CheckoutSessionRequest) => api.createCheckoutSession(input),
+  });
+
+export const lookupCheckoutBillingMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['checkout-billing-lookup'] as const,
+    call: ({ nip, signal }: { nip: string; signal: AbortSignal }) => api.lookupCheckoutBilling({ nip }, signal),
+    retry: false,
+    networkMode: 'always',
+    gcTime: 0,
   });
 
 export const validateCouponForCheckoutMutation = (api: ApiClient) =>
@@ -982,6 +1001,15 @@ export const shipOrderAnywayMutation = (api: ApiClient) =>
     call: (orderId: string) => api.shipOrderAnyway({ orderId }),
   });
 
+export const lookupOrderBillingMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: [...salesScopes.all(), 'billing-lookup'],
+    call: ({ orderId, signal }: { orderId: string; signal: AbortSignal }) => api.lookupOrderBilling(orderId, signal),
+    retry: false,
+    networkMode: 'always',
+    gcTime: 0,
+  });
+
 export const correctInvoiceBillingMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...salesScopes.all(), 'billing-correction'],
@@ -1125,6 +1153,18 @@ export const revokeOtherAccountSessionsMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...accountSessionsKey, 'revoke-others'],
     call: () => api.revokeOtherAccountSessions(),
+  });
+
+export const requestAccountEmailChangeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['account-email-change', 'request'],
+    call: (input: AccountEmailChangeRequestInput) => api.requestAccountEmailChange(input),
+  });
+
+export const confirmAccountEmailChangeMutation = (api: ApiClient) =>
+  defineMutation({
+    mutationKey: ['account-email-change', 'confirm'],
+    call: (input: AccountEmailChangeConfirmInput) => api.confirmAccountEmailChange(input),
   });
 
 export const myErasureRequestQuery = (api: ApiClient) =>
@@ -1547,6 +1587,14 @@ export const spaceFeedQuery = (api: ApiClient, input: SpaceFeedGetInput) =>
     call: ({ signal }) => api.spaceFeed(input, signal),
   });
 
+export const spaceFeedPagesQuery = (api: ApiClient, spaceId: string) =>
+  defineCursorQuery({
+    queryKey: spacesScopes.feedPages(spaceId),
+    call: ({ signal, pageParam }) =>
+      api.spaceFeed({ spaceId, ...(pageParam === undefined ? {} : { cursor: pageParam }) }, signal),
+    nextCursor: (page) => page.feed.nextCursor,
+  });
+
 export const followSpaceMutation = (api: ApiClient) =>
   defineMutation({
     mutationKey: [...spacesScopes.all(), 'follow'],
@@ -1783,6 +1831,12 @@ export const tenantSecretsQuery = (api: ApiClient) =>
   defineQuery({
     queryKey: tenantSecretsScopes.lists(),
     call: ({ signal }) => api.listTenantSecrets(signal),
+  });
+
+export const workspaceStorageSourceQuery = (api: ApiClient) =>
+  defineQuery({
+    queryKey: [...tenantSecretsScopes.lists(), 'storage-source'],
+    call: ({ signal }) => api.getWorkspaceStorageSource(signal),
   });
 
 export const apiKeysQuery = (api: ApiClient) =>

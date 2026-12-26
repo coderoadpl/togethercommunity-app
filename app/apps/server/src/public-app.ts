@@ -1,10 +1,12 @@
 import { registerFurgonetkaWebhookReceiver } from './furgonetka-webhook-routes.js';
+import { registerShipxWebhookReceiver } from './shipx-webhook-routes.js';
 import { currencyParameterSchema, SALES_LINK_VARIANT_PARAM, parseSalesLinkVariantParams, trimTrailing } from '#core/domain/index.js';
 import { createHash } from 'node:crypto';
 import { buyerFacingPayment } from './buyer-payment.js';
 import { isStripeTermsUrlMissing, publicShippingRates, SALES_LINK_TIME_ZONE, salesLinkAvailable } from '#core/domain/index.js';
 import { getCookie, deleteCookie } from 'hono/cookie';
 import { registerPublicMetaCapiRoutes } from './meta-capi-routes.js';
+import { registerAccountEmailChangeConfirmRoute } from './account-email-change-routes.js';
 import { registerPublicMarketingSignupRoutes } from './marketing-signup-routes.js';
 import { registerOrganizationStripeWebhookRoute } from './organization-stripe-webhook-route.js';
 import { type Context, type Hono } from 'hono';
@@ -25,6 +27,7 @@ import {
   API_PATHS,
   authResolveRequestSchema,
   checkoutCartSessionRequestSchema,
+  checkoutBillingLookupInputSchema,
   checkoutSessionRequestSchema,
   couponCartCheckoutValidationRequestSchema,
   isCheckoutCartRequest,
@@ -96,6 +99,7 @@ import {
   resolveIdentity,
   resolveSignInMethods,
   resolveTenant,
+  lookupCheckoutBilling,
   startCheckoutSession,
   hasStripeTestSession,
   ensureMember,
@@ -114,6 +118,7 @@ import type { AppDeps } from './composition.js';
 import { withCheckoutShipping } from '#core/server/usecases/checkout-selection.js';
 import { unlockedCheckoutShippingRates } from '#core/server/usecases/coupon-checkout.js';
 import { readJson, requireJsonContentType } from './read-json.js';
+import { claimPublicBillingLookup } from './public-rate-limit.js';
 import type { AppVars } from './app-vars.js';
 import { checkoutConsentEvidence, trustedAuthRequest } from './auth-network.js';
 import { registerCrawlerFiles } from './crawler-files.js';
@@ -129,6 +134,7 @@ import {
   PUBLIC_REVALIDATED_CACHE_CONTROL,
   respond,
   respondNotModified,
+  retryAfterHeaders,
 } from './respond.js';
 import { registerTenantScopedCors } from './tenant-cors.js';
 
@@ -315,8 +321,10 @@ const checkoutStripeTerms = (settings: TenantSettings | null, language: Language
 export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void => {
   registerDomainRoutingCheck(app, deps.domainProvisioner.provider === 'dns' ? deps.domainRoutingCheckSecret : undefined, deps.authTrustedProxyHeader);
   registerFurgonetkaWebhookReceiver(app, deps.furgonetkaWebhook, deps.authTrustedProxyHeader);
+  registerShipxWebhookReceiver(app, deps.shipxWebhook, deps.authTrustedProxyHeader);
   registerDirectSalesLinkRoutes(app, deps);
   registerPublicMetaCapiRoutes(app, deps);
+  registerAccountEmailChangeConfirmRoute(app, deps);
   const attestation = { version: deps.appVersion, sha: deps.commitSha };
 
   registerManifestRoute(app, deps);
@@ -786,6 +794,20 @@ export const registerPublicRoutes = (app: Hono<AppVars>, deps: AppDeps): void =>
     return result.ok ? ok({ breakdown: result.value.breakdown, recurringDuration: result.value.coupon.recurringDuration,
       ...(unlockedShippingRates.length === 0 ? {} : { unlockedShippingRates }) }) : result;
   };
+
+  app.post(API_PATHS.checkoutBillingLookup, async (c) => {
+    const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);
+    if (!tenant.ok) return respondPublic(tenant);
+    if (tenant.value === null) return respondPublic(err(tenantNotFound()));
+    const parsed = checkoutBillingLookupInputSchema.safeParse(await readJson(c.req.raw));
+    if (!parsed.success) return respondPublic(err(validation('Invalid billing lookup request')));
+    const limit = await claimPublicBillingLookup(c, deps);
+    const result = limit.ok ? await lookupCheckoutBilling({ ...parsed.data, tenantId: tenant.value.tenant.id, clientAddress: limit.value }, deps.billingLookup) : limit;
+    if (result.ok) return respondPublic(result);
+    const headers = publicHeaders();
+    new Headers(retryAfterHeaders(result.error)).forEach((value, key) => headers.set(key, value));
+    return respond(result, { cacheControl: 'no-store', headers });
+  });
 
   app.post(API_PATHS.couponCheckoutValidation, async (c) => {
     const tenant = await resolveTenant(c.req.header('host') ?? '', c.req.header(TENANT_HEADER) ?? null, deps);

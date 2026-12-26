@@ -4,13 +4,14 @@ import { z } from 'zod';
 
 import { createFakeShipxClient, fakeShipxShipmentId, fakeShipxTrackingNumber } from '#adapters/shipx/fake.js';
 import { ok, orderListItemSchema, shipxOrderViewSchema, shipxSettingsViewSchema, type Identity, type OrderListItem, type Tenant } from '#core/domain/index.js';
-import type { OrderFulfilmentRepository } from '#core/server/index.js';
+import type { OrderFulfilmentRepository, ShipmentTrackingRepository } from '#core/server/index.js';
 import { createInMemoryTenantDomainRepository } from '#core/server/testing/tenant-domain-fakes.js';
 import { createTenantSecretRepositoryFake } from '#core/server/testing/tenant-secret-fake.js';
 import { createShipxSettingsRepositoryFake, createShipxShipmentRepositoryFake, shipmentRecord, workspaceShipxConfig } from '#core/server/testing/shipx-fakes.js';
 
 import type { AppVars } from './app-vars.js';
 import { requestOriginGuard } from './request-origin.js';
+import { registerShipxWebhookReceiver, registerShipxWebhookSettings } from './shipx-webhook-routes.js';
 import { registerShipxRoutes } from './shipx-routes.js';
 
 const identity = (staffRole: 'owner' | 'admin' | null): Identity => ({
@@ -68,7 +69,7 @@ const spiedClient = () => {
   return { client, spies };
 };
 
-const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' | 'test'; guarded?: boolean; deployment?: 'fake' | 'real' } = {}) => {
+const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' | 'test'; guarded?: boolean; deployment?: 'fake' | 'real'; impersonating?: boolean } = {}) => {
   const secrets = createTenantSecretRepositoryFake();
   const stored = order(options.mode ?? 'test');
   const real = spiedClient();
@@ -81,17 +82,52 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
     markLabelFetched: vi.spyOn(shipments.repository, 'markLabelFetched'),
   };
   const ship = vi.fn<OrderFulfilmentRepository['ship']>(async (_tenantId, input) => ok({ ...stored, fulfilmentStatus: 'shipped', shipment: input.shipment }));
+  const tracking: ShipmentTrackingRepository = {
+    record: vi.fn(async () => true),
+    list: vi.fn(async () => []),
+    listInStoredOrder: vi.fn(async () => []),
+    listDueShipx: vi.fn(async () => []),
+    scheduleShipx: vi.fn(async () => undefined),
+    settleShipx: vi.fn(async () => undefined),
+    findShipxWebhook: vi.fn(async () => null),
+    findShipxShipment: vi.fn(async () => null),
+    rotateShipxWebhook: vi.fn(async () => true),
+    readShipxWebhook: vi.fn(async () => null),
+  };
+  const dispatchCarrier = vi.fn(async () => ok({ order: stored }));
   const app = new Hono<AppVars>();
+  const clock = { nowIso: () => '2026-11-08T10:00:00.000Z' };
+  const webhook = {
+    shipx: { real: real.client, fake: fake.client }, shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings),
+    shipxShipments: shipments.repository, secretCrypto, tracking, dispatchCarrier, clock,
+    orderDetails: { findById: async () => stored }, origin: async () => 'https://workspace.example.org',
+    signer: { fingerprint: () => 'a'.repeat(64) }, hashCapability: () => 'hash', randomState: () => 'nonce',
+    limiter: { clock, buckets: { claim: vi.fn(async () => true), purgeExpired: async () => 0 } }, verifySignature: () => false,
+  };
+  registerShipxWebhookReceiver(app, webhook, null);
   if (options.guarded === true) app.use('/api/*', originGuard());
-  app.use('*', async (c, next) => { c.set('identity', identity(options.staffRole === undefined ? 'owner' : options.staffRole)); await next(); });
+  app.use('*', async (c, next) => {
+    c.set('identity', { ...identity(options.staffRole === undefined ? 'owner' : options.staffRole), staffGrantSource: 'direct' });
+    c.set('sessionId', 'session');
+    if (options.impersonating === true) c.set('impersonation', {
+      id: 'impersonation', actorUserId: 'staff', actorEmail: 'staff@example.org', actorName: 'Staff', actorStaffRole: 'owner',
+      subjectMemberId: 'member', subjectName: 'Member', expiresAt: '2026-11-08T11:00:00.000Z',
+    });
+    await next();
+  });
+  registerShipxWebhookSettings(app, webhook);
+  const findOrder = vi.fn(async (tenantId: string, id: string) => tenantId === stored.tenantId && id === stored.id ? stored : null);
   registerShipxRoutes(app, {
-    orderDetails: { findById: async (tenantId, id) => (tenantId === 'workspace' && id === stored.id ? stored : null) },
+    orderDetails: { findById: findOrder },
     orderFulfilment: { ship },
     products: { findByIds: async () => [] },
     tenantSecrets: secrets.repository,
     secretCrypto,
     shipxIntegration: {
       shipx: { real: options.deployment === 'real' ? real.client : null, fake: fake.client },
+      secretCrypto,
+      tracking,
+      dispatchCarrier,
       shipxShipments: shipments.repository,
       shipxSettings,
       shipxConfig: workspaceShipxConfig(secrets.repository, shipxSettings),
@@ -114,7 +150,7 @@ const harness = (options: { staffRole?: 'owner' | 'admin' | null; mode?: 'live' 
   });
   const seed = () => shipments.rows.set(shipments.key('workspace', 'order-1'), shipmentRecord({ shipxShipmentId: '1001', status: 'offer_selected', environment: 'sandbox', organizationId: '5678' }));
   const events = async () => shipments.repository.listEvents('workspace', 'order-1');
-  return { app, real: real.spies, ship, carrier, writes, seed, events, shipments };
+  return { app, real: real.spies, ship, carrier, dispatchCarrier, tracking, findOrder, writes, seed, events, shipments, claim: webhook.limiter.buckets.claim };
 };
 
 const envelope = <S extends z.ZodTypeAny>(data: S) => z.object({ ok: z.literal(true), data });
@@ -136,6 +172,67 @@ const configure = (app: Hono<AppVars>, slots: ReadonlyArray<'sandbox' | 'product
   post(app, { sender, ...Object.fromEntries(slots.map((slot) => [slot, SLOT_CREDENTIALS[slot]])) });
 
 describe('InPost ShipX HTTP routes', () => {
+  it('limits webhook reads and rotation to owner sessions on the canonical origin', async () => {
+    const h = harness();
+    await configure(h.app);
+    const origin = 'https://workspace.example.org';
+    const url = `${origin}/api/integrations/shipx/webhook?environment=sandbox`;
+    const headers = { cookie: 'session=valid' };
+    const read = await h.app.request(url, { headers });
+    expect(read.status).toBe(200);
+    expect(read.headers.get('cache-control')).toContain('no-store');
+    expect(await read.json()).toMatchObject({ data: { url: null } });
+    expect((await harness({ staffRole: 'admin' }).app.request(url, { headers })).status).toBe(403);
+    expect((await h.app.request(url, { headers: { ...headers, authorization: 'Bearer test' } })).status).toBe(403);
+    expect((await h.app.request(url.replace('workspace.', 'other.'), { headers })).status).toBe(403);
+    const rotate = (source: string) => h.app.request(url, { method: 'POST', headers: { ...headers, origin: source, 'content-type': 'application/json' }, body: JSON.stringify({ environment: 'sandbox' }) });
+    expect((await rotate('https://other.example.org')).status).toBe(403);
+    expect(await (await rotate(origin)).json()).toMatchObject({ data: { url: `${origin}/api/webhooks/shipx/${'a'.repeat(64)}` } });
+  });
+
+  it('answers the Manager Paczek URL check only for an active capability without processing a notification', async () => {
+    const h = harness();
+    await configure(h.app);
+    const path = `/api/webhooks/shipx/${'a'.repeat(64)}`;
+    expect((await h.app.request(path)).status).toBe(404);
+    const binding = { tenantId: 'workspace', environment: 'sandbox' as const, organizationId: '5678' };
+    vi.mocked(h.tracking.findShipxWebhook).mockResolvedValueOnce({ ...binding, organizationId: '9999' }).mockResolvedValueOnce(binding);
+    expect((await h.app.request(path)).status).toBe(404);
+    const response = await h.app.request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+    expect(h.tracking.record).not.toHaveBeenCalled();
+    expect(h.tracking.scheduleShipx).not.toHaveBeenCalled();
+    expect(h.dispatchCarrier).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed probe capabilities before lookup and enforces both rate limits', async () => {
+    const h = harness();
+    const path = `/api/webhooks/shipx/${'a'.repeat(64)}`;
+    expect((await h.app.request('/api/webhooks/shipx/invalid')).status).toBe(404);
+    h.claim.mockResolvedValueOnce(false);
+    expect((await h.app.request(path)).status).toBe(429);
+    expect(h.tracking.findShipxWebhook).not.toHaveBeenCalled();
+    vi.mocked(h.tracking.findShipxWebhook).mockResolvedValueOnce({ tenantId: 'workspace', environment: 'sandbox', organizationId: '5678' });
+    h.claim.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect((await h.app.request(path)).status).toBe(429);
+    expect(h.claim).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'shipx-webhook:workspace', key: 'workspace' }));
+    expect(h.tracking.record).not.toHaveBeenCalled();
+    expect(h.tracking.scheduleShipx).not.toHaveBeenCalled();
+    expect(h.dispatchCarrier).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized webhook streams and invalid UTF-8 before parsing JSON', async () => {
+    const h = harness();
+    const send = (body: Uint8Array<ArrayBuffer>) => h.app.request(`/api/webhooks/shipx/${'a'.repeat(64)}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body,
+    });
+    expect((await send(new Uint8Array(65_537))).status).toBe(413);
+    expect((await send(new Uint8Array([255]))).status).toBe(400);
+    expect(h.dispatchCarrier).not.toHaveBeenCalled();
+  });
+
   it('configures one slot and never returns the token', async () => {
     const h = harness();
     const saved = await configure(h.app);
@@ -275,6 +372,49 @@ describe('InPost ShipX HTTP routes', () => {
     const response = await h.app.request('/api/orders/order-1/shipx/label', { method: 'POST' });
     expect(response.status).toBe(404);
     expect(response.headers.get('content-type')).toBe('application/json');
+  });
+
+  it.each([[false, 'forbidden'], [true, 'impersonation_read_only']] as const)(
+    'denies shipment history before reading the order for a member (impersonating: %s)', async (impersonating, code) => {
+      const h = harness({ staffRole: null, impersonating });
+      const response = await h.app.request('/api/orders/order-1/shipment-tracking');
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code } });
+      expect(h.findOrder).not.toHaveBeenCalled();
+      expect(h.tracking.list).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['inpost_shipx', 'furgonetka'] as const)('omits internal %s account data from the admin history response', async (provider) => {
+    const h = harness({ staffRole: 'admin' });
+    const accountId = provider === 'inpost_shipx' ? '9876543210' : 'company-private';
+    const observation = {
+      id: 'event-1', provider, providerShipmentId: '123', providerEventId: JSON.stringify([provider, accountId, '123']),
+      source: 'poll', trackingNumber: 'PARCEL123', status: 'in_transit', rawStatus: 'transit',
+      occurredAt: '2026-11-08T10:00:00.000Z', receivedAt: '2026-11-08T10:10:00.000Z', shipped: true, emailQueued: true,
+      details: { event: 'status_changed', accountId },
+    } as const;
+    vi.mocked(h.tracking.list).mockResolvedValueOnce([observation]);
+    const response = await h.app.request('/api/orders/order-1/shipment-tracking');
+    expect(response.status).toBe(200);
+    const body: unknown = await response.json();
+    expect(body).toMatchObject({ ok: true, data: { events: [{ id: 'event-1', provider, shipped: true, emailQueued: true }] } });
+    expect(JSON.stringify(body)).not.toContain('providerEventId');
+    expect(JSON.stringify(body)).not.toContain(accountId);
+  });
+
+  it('only reads shipment history after finding the order in the staff workspace', async () => {
+    const h = harness({ staffRole: 'admin' });
+    const foreign = await h.app.request('/api/orders/other-tenant-order/shipment-tracking');
+    expect(foreign.status).toBe(404);
+    expect(await foreign.json()).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(h.findOrder).toHaveBeenCalledWith('workspace', 'other-tenant-order');
+    expect(h.tracking.list).not.toHaveBeenCalled();
+
+    const own = await h.app.request('/api/orders/order-1/shipment-tracking');
+    expect(own.status).toBe(200);
+    expect(await own.json()).toEqual({ ok: true, data: { events: [] } });
+    expect(h.tracking.list).toHaveBeenCalledWith('workspace', 'order-1');
   });
 });
 

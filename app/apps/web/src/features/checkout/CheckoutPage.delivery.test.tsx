@@ -345,7 +345,7 @@ describe('checkout delivery step', () => {
     expect(radios).toHaveLength(2);
     for (const radio of radios) expect(radio).not.toBeChecked();
     expect(screen.queryByTestId('checkout-locker-picker')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('checkout-breakdown-delivery')).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-breakdown-delivery')).toHaveTextContent(en.checkout.cartDeliveryNotChosen);
   });
 
   it.each([

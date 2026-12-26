@@ -24,6 +24,8 @@ import { createWorkspacePaymentSourceRepository } from '#adapters/db/workspace-p
 import { createWorkspaceInvoicingSourceRepository } from '#adapters/db/workspace-invoicing-source.js';
 import { createWorkspaceShippingSourceRepository } from '#adapters/db/workspace-shipping-source.js';
 import { createWorkspaceFurgonetkaSourceRepository } from '#adapters/db/workspace-furgonetka-source.js';
+import { createWorkspaceStorageSourceRepository } from '#adapters/db/workspace-storage-source.js';
+import { createOrganizationStorageRepository } from '#adapters/db/organization-storage.js';
 import {
   createEffectiveKsefCredentialResolver,
   type OrganizationAuditRepository,
@@ -38,6 +40,8 @@ import {
   type WorkspaceInvoicingSourceRepository,
   type WorkspaceShippingSourceRepository,
   type WorkspaceFurgonetkaSourceRepository,
+  type WorkspaceStorageSourceRepository,
+  type OrganizationStorageRepository,
   type PaymentSourceReader,
   type TenantConfigSourceRepository,
   type WorkspaceTenantSecretResolver,
@@ -52,10 +56,14 @@ import { createOrderDeliveryRepository } from '#adapters/db/order-delivery.js';
 import { createOrderFulfilmentRepository, createOrderPersonalizationRepository } from '#adapters/db/order-fulfilment.js';
 import { createOrderChangeRepository } from '#adapters/db/order-changes.js';
 import { createFurgonetkaTrackingRepository } from '#adapters/db/furgonetka-tracking.js';
+import { createShipmentTrackingRepository } from '#adapters/db/shipment-tracking.js';
 import type { FurgonetkaWebhookDeps } from '#core/server/usecases/furgonetka-webhook.js';
+import type { ShipxOrderDeps, ShipxWebhookDeps } from '#core/server/usecases/shipx.js';
+import { createShipxWebhookSecurity } from '#adapters/crypto/shipx-webhook.js';
 import { createFurgonetkaShipmentRepository } from '#adapters/db/furgonetka-shipments.js';
 import { createFurgonetkaQuoteSigner } from '#adapters/crypto/furgonetka-quotes.js';
 import type { FurgonetkaPurchaseDeps } from '#core/server/usecases/furgonetka-purchase.js';
+import { shipOrderFromCarrier } from '#core/server/usecases/order-fulfilment.js';
 import { createFurgonetkaSettingsStore, createOrganizationFurgonetkaSettingsStore, sanitizeFurgonetkaConnections } from '#adapters/db/furgonetka-settings.js';
 import { createFakeFurgonetkaProvider } from '#adapters/furgonetka/fake.js';
 import { createFurgonetkaHttpProvider } from '#adapters/furgonetka/http.js';
@@ -67,9 +75,11 @@ import { createShipxSettingsRepository, createShipxShipmentRepository } from '#a
 import { createFakePickupPointDirectory, createFakeShipxClient } from '#adapters/shipx/fake.js';
 import { createShipxHttpClient } from '#adapters/shipx/http.js';
 import { createInpostPointsDirectory } from '#adapters/shipx/points.js';
+import { createFakeVatRegister } from '#adapters/invoicing/vat-register-fake.js';
+import { createVatRegister } from '#adapters/invoicing/vat-register.js';
 import { createBuyerConversationRepository } from '#adapters/db/buyer-conversations.js';
 import { createBuyerTimelineRepository } from '#adapters/db/buyer-timeline.js';
-import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository } from '#core/server/index.js';
+import type { BuyerConversationRepository, BuyerTimelineRepository, OrderChangeFeedDeps, OrderDeliveryRepository, OrderFulfilmentRepository, OrderPersonalizationRepository, OrderVerificationRepository, PickupPointDirectory, ShipxClients, ShipxSenderStore, ShipxSettingsRepository, ShipxShipmentRepository, ShipmentTrackingRepository } from '#core/server/index.js';
 import { createCheckoutSnapshotRepository } from '#adapters/db/checkout-snapshots.js';
 import { createStockRepository } from '#adapters/db/stock.js';
 import { releaseExpiredStockReservations, sweepKeyDownloadFiles, sweepQuarantinedImages, withPickupPointLookupBudget, type StagingSweepOutcome, type StockRepository } from '#core/server/index.js';
@@ -127,7 +137,7 @@ import type { MarketingContactAudienceDeps } from '#core/server/index.js';
 import { createMarketingDeliveryRepos, createMarketingDeliveryTransaction } from '#adapters/db/marketing-delivery-transactions.js';
 import { createMarketingWaiter } from '#adapters/scheduler/marketing-waiter.js';
 import { createMarketingTickFailures, processMarketingSnsInbox, type MarketingTenantError } from '#core/server/index.js';
-import { dispatchMarketingOutbox } from '#core/server/index.js';
+import { dispatchMarketingOutbox, uncertainCutoff, type MarketingDispatchPolicy } from '#core/server/index.js';
 import type { MarketingDeliveryTransaction, MarketingOutboxRepository, MarketingSnsInboxRepository, MarketingWaiter } from '#core/server/index.js';
 import { createHtmlToText } from '#adapters/email/html-to-text.js';
 import type { HtmlToText } from '#core/server/index.js';
@@ -141,6 +151,9 @@ import { createAutoInvoiceJobRepository } from '#adapters/db/auto-invoice-jobs.j
 import { createOrderRefundJobRepository } from '#adapters/db/order-refund-jobs.js';
 import { createPaymentEventRejectionRepository } from '#adapters/db/payment-event-rejections.js';
 import { createStaffListLayoutRepository } from '#adapters/db/staff-list-layouts.js';
+import { createPushDeviceRepository } from '#adapters/db/push-devices.js';
+import { createApnsSender, type ApnsCredentials } from '#adapters/notifications/apns.js';
+import { notifyStaffOfPaidOrder, type PushDeviceRepository, type PushSenderPort } from '#core/server/index.js';
 import { createRefundJobQueue } from '#adapters/db/refund-job-queue.js';
 import { createOrderStaffRefundRepository } from '#adapters/db/order-staff-refunds.js';
 import { createMemberCreationTransaction } from '#adapters/db/member-creation.js';
@@ -262,7 +275,9 @@ import {
   createThreadSubscriptionRepository,
   createUserDisplayReader,
 } from '#adapters/db/repositories.js';
-import { createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createAccountEmailChangeAuthPort, createAuth, createAuthPort, type Auth } from '#adapters/auth/create-auth.js';
+import { createEmailChangeTokenCodec } from '#adapters/crypto/email-change-token-codec.js';
+import { createAccountEmailChangeRepository } from '#adapters/db/account-email-change.js';
 import { createSignInClientCrypto } from '#adapters/auth/sign-in-client-crypto.js';
 import { createSignInClientRepository } from '#adapters/db/sign-in-clients.js';
 import { createApiKeyCrypto } from '#adapters/auth/api-key-crypto.js';
@@ -274,6 +289,7 @@ import { createBackfillCursorCodec } from '#adapters/crypto/backfill-cursor-code
 import { createErasedAddressBackfillRepository } from '#adapters/db/backfill-erased-addresses.js';
 import type { ErasureBackfillDeps } from '#core/server/index.js';
 import { createEffectiveTenantSecretResolver } from '#adapters/crypto/effective-tenant-secret-resolver.js';
+import { effectiveSecretResolverOver } from '#adapters/db/effective-secret-resolver.js';
 import { createTenantSecretResolver } from '#adapters/crypto/tenant-secret-resolver.js';
 import { createStripePaymentProvider, type StripePaymentProviderConfig } from '#adapters/payment/stripe.js';
 import { createFakePaymentProvider } from '#adapters/payment/fake.js';
@@ -315,8 +331,11 @@ import type {
   LessonEditionTransaction,
   CourseWriteTransaction,
   ActivityReportRepository,
+  AccountEmailChangeAuthPort,
+  AccountEmailChangeRepository,
   AccountIdentityReader,
   AccountSecurityReader,
+  EmailChangeTokenCodec,
   AppErrorTelemetry,
   ApiKeyCrypto,
   AuthPort,
@@ -443,6 +462,7 @@ import type {
   TenantApiKeyRepository,
   ApiKeyRateLimitRepository,
   PublicRateLimitRepository,
+  VatRegister,
   DomainProvisioner,
   TenantDirectory,
   TenantDomainEventRepository,
@@ -452,6 +472,7 @@ import type {
   SchedulerPort,
   SchedulerRunRepository,
   SesMarketingSender,
+  MarketingUncertainPolicy,
   SesMarketingQuotaReader,
   SesOnboardingControlPlane,
   SnsVerifier,
@@ -484,6 +505,7 @@ import {
   targetsProductionData,
   type AppError,
   type KsefEnvironment,
+  type Order,
   type ResettableEnvironment,
   type SmokeTenantPasswords,
   type Result,
@@ -555,12 +577,21 @@ interface ShipxIntegrationDeps {
   shipxShipments: ShipxShipmentRepository;
   shipxSettings: ShipxSettingsRepository;
   shipxConfig: Pick<EffectiveTenantConfigReader, 'readShipx'>;
+  secretCrypto: SecretCrypto;
   shipxSender: ShipxSenderStore;
   wait(milliseconds: number): Promise<void>;
+  tracking: ShipmentTrackingRepository;
+  dispatchCarrier: NonNullable<ShipxOrderDeps['dispatchCarrier']>;
 }
 
 interface SweepTick {
   deadlineAt?: number;
+}
+
+interface AccountEmailChangeAppDeps {
+  auth: AccountEmailChangeAuthPort;
+  requests: AccountEmailChangeRepository;
+  tokens: EmailChangeTokenCodec;
 }
 
 export interface AppDeps extends SignInClientDeps {
@@ -638,6 +669,7 @@ export interface AppDeps extends SignInClientDeps {
   prices: ProductPriceRepository;
   orders: OrderRepository & MemberOrderListReader;
   orderDetails?: OrderDetailRepository;
+  billingLookup?: { register: VatRegister; buckets: PublicRateLimitRepository; clock: Clock };
   orderRefundJobs?: Pick<OrderRefundJobRepository, 'findByOrderId'>;
   orderStaffRefunds?: OrderStaffRefundRepository;
   orderVerification?: OrderVerificationRepository;
@@ -652,6 +684,7 @@ export interface AppDeps extends SignInClientDeps {
   furgonetkaPurchase?: FurgonetkaPurchaseDeps;
   furgonetkaFakePurchase?: FurgonetkaPurchaseDeps;
   furgonetkaWebhook?: FurgonetkaWebhookDeps;
+  shipxWebhook?: ShipxWebhookDeps;
   furgonetkaCheckout?: FurgonetkaCheckoutDirectory;
 
   pickupPoints?: PickupPointDirectory;
@@ -661,6 +694,8 @@ export interface AppDeps extends SignInClientDeps {
   processedPaymentEvents: ProcessedPaymentEventRepository;
   paymentEventRejections: PaymentEventRejectionRepository;
   listLayouts: ListLayoutRepository;
+  pushDevices: PushDeviceRepository;
+  pushSender: PushSenderPort;
   purchases: PurchaseRepository;
   tenantApiKeys: TenantApiKeyRepository;
   impersonations: ImpersonationSessionRepository;
@@ -678,8 +713,10 @@ export interface AppDeps extends SignInClientDeps {
   workspaceInvoicingSources: WorkspaceInvoicingSourceRepository;
   workspaceShippingSources: WorkspaceShippingSourceRepository;
   workspaceFurgonetkaSources: WorkspaceFurgonetkaSourceRepository;
+  workspaceStorageSources: WorkspaceStorageSourceRepository;
+  organizationStorage: OrganizationStorageRepository;
   tenantConfigSources: TenantConfigSourceRepository;
-  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret'>;
+  configSources: Pick<EffectiveTenantConfigReader, 'readInvoicing' | 'findInheritedSettings' | 'findInheritedSecret' | 'findInheritedStorage'>;
   team: TenantTeamRepository;
   impersonationTokens: ImpersonationTokenCodec;
   secureCookies: boolean;
@@ -748,6 +785,7 @@ export interface AppDeps extends SignInClientDeps {
   dispatchAutoInvoices(): Promise<Result<DispatchAutoInvoiceJobsResult, AppError>>;
   dispatchOrderRefundJobs(options?: DispatchOrderRefundJobsOptions): Promise<Result<DispatchOrderRefundJobsResult, AppError>>;
   dispatchOrderRefunds(): void;
+  notifyOrderPaid(tenantId: string, order: Order): void;
   dispatchEmail(): void;
   emailDispatchSecret: string;
   emailDispatchCronSecret: string;
@@ -775,6 +813,7 @@ export interface AppDeps extends SignInClientDeps {
   signInTelemetrySecret: string;
   accountSecurity: AccountSecurityReader;
   accountIdentities: AccountIdentityReader;
+  accountEmailChange: AccountEmailChangeAppDeps;
   health: HealthPort;
   ksefValidatorHealth(): Promise<'ok' | 'unavailable'>;
   appVersion: string;
@@ -845,6 +884,7 @@ export interface MarketingAppDeps {
   marketingSes: SesMarketingSender;
   marketingCredentials: MarketingSesCredentialResolver;
   quotaReader: SesMarketingQuotaReader | undefined;
+  uncertainPolicy?: MarketingUncertainPolicy;
   sesOnboarding?: {
     controlPlane: SesOnboardingControlPlane;
     credentials: MarketingSesCredentialResolver;
@@ -1150,6 +1190,13 @@ export const stripePaymentProviderConfig = (
   resolvers: ReturnType<typeof createPaymentSecretResolvers>,
 ): StripePaymentProviderConfig => ({ resolver: resolvers.effective, workspaceResolver: resolvers.workspace });
 
+export const selectApnsCredentials = (
+  env: Pick<Env, 'APNS_KEY_ID' | 'APNS_TEAM_ID' | 'APNS_KEY_P8'>,
+): ApnsCredentials | undefined =>
+  env.APNS_KEY_ID === undefined || env.APNS_TEAM_ID === undefined || env.APNS_KEY_P8 === undefined
+    ? undefined
+    : { keyId: env.APNS_KEY_ID, teamId: env.APNS_TEAM_ID, privateKeyP8: env.APNS_KEY_P8 };
+
 /**
  * Composition root — the ONLY place where env decides which adapters run.
  * Platform names (vercel, neon) may appear here and in adapters, never in core.
@@ -1200,6 +1247,7 @@ export const createDeps = (
   };
   const paymentSecretResolvers = createPaymentSecretResolvers(tenantSecrets, db, secretCrypto);
   const configSources = createEffectiveTenantConfigReader(db);
+  const effectiveSecretResolver = effectiveSecretResolverOver(secretCrypto);
   const secretResolver = paymentSecretResolvers.effective;
   const invoiceRepository = createInvoiceRepository(db);
   const orderRepository = createOrderRepository(db);
@@ -1313,11 +1361,7 @@ export const createDeps = (
     const connectionTenants = createTenantRepository(connection, tenantRepositoryOptions);
     return {
       tenants: connectionTenants,
-      secrets: createEffectiveTenantSecretResolver(
-        createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto),
-        createEffectiveTenantConfigReader(connection),
-        secretCrypto,
-      ),
+      secrets: effectiveSecretResolver(connection),
       resolveOrigin: createTenantOriginResolver({
         tenants: connectionTenants, tenantDomains: createTenantDomainRepository(connection), appBaseUrl: env.APP_BASE_URL, baseDomain, singleTenantMode,
       }),
@@ -1433,6 +1477,11 @@ export const createDeps = (
   const marketingSes = production
     ? createSesMarketingSender()
     : createDevMarketingSender(devEmail);
+  const marketingDispatchPolicy: MarketingDispatchPolicy = {
+    sesTimeoutMs: env.MARKETING_SES_SEND_TIMEOUT_MS,
+    uncertainExpiryMinutes: env.MARKETING_UNCERTAIN_EXPIRY_MINUTES,
+    maxTransientFailures: env.MARKETING_OUTBOX_MAX_TRANSIENT_FAILURES,
+  };
   const snsTestCert = env.SNS_TEST_CERT_PEM_BASE64 === undefined
     ? null
     : Buffer.from(env.SNS_TEST_CERT_PEM_BASE64, 'base64').toString('utf8');
@@ -1484,6 +1533,20 @@ export const createDeps = (
     const result = await drainNotificationFanoutJobs(deps);
     if (!result.ok) process.stderr.write(`[notification-fanout] opportunistic dispatch failed: ${safeLogMessage(result.error.message)}\n`);
   }, options.keepAlive);
+  const pushDevices = createPushDeviceRepository(db);
+  const pushSender = createApnsSender({
+    credentials: selectApnsCredentials(env),
+    bundleId: env.APNS_BUNDLE_ID,
+    log: isLocalDevelopmentEnvironment(env) ? undefined : writeLog,
+  });
+  const orderPaidPushDeps = { pushDevices, pushSender, members: createMemberRepository(db), tenants, tenantAccess };
+  const notifyOrderPaid: AppDeps['notifyOrderPaid'] = (tenantId, order) => {
+    if (!pushSender.configured) return;
+    const task = notifyStaffOfPaidOrder(tenantId, order, orderPaidPushDeps).catch((error: unknown) => {
+      writeLog(`[push] order-paid notification failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+    });
+    options.keepAlive?.(task);
+  };
   const refreshMarketingQuota = async (tenantId: string) => {
     const settings = await sesSettings.findByTenant(tenantId);
     if (production && settings !== null && (settings.quotaRefreshedAt === null
@@ -1513,7 +1576,7 @@ export const createDeps = (
       marketingOutbox: deliveryRepos.marketingOutbox, snsInbox: deliveryRepos.snsInbox, delivery, waiter,
       htmlToText: createHtmlToText(), batchCap: env.MARKETING_BATCH_CAP,
       quotaReader, throttle: marketingThrottle, hmac: emailHmac, tenants, ids, tokens, clock,
-      unsubscribeBaseUrl, outbox: emailOutbox, scheduler, runs: schedulerRuns,
+      unsubscribeBaseUrl, outbox: emailOutbox, scheduler, runs: schedulerRuns, marketingDispatch: marketingDispatchPolicy,
       ...(production ? { silenceSmokeTenant: true } : {}),
     });
   };
@@ -1591,11 +1654,11 @@ export const createDeps = (
       maintenanceBackoff,
     });
     if (!marketing.ok) failures.platform(marketing.error);
-    for (const tenantId of await deliveryRepos.marketingOutbox.listTenantIds()) {
+    for (const tenantId of await deliveryRepos.marketingOutbox.listTenantIds({ uncertainBefore: uncertainCutoff(clock.nowIso(), marketingDispatchPolicy) })) {
       if (Date.parse(clock.nowIso()) + 1000 >= Date.parse(deadlineAt)) break;
       await refreshMarketingQuota(tenantId);
       const dispatched = await dispatchMarketingOutbox(schedulerContext(tenantId),
-        { workerId: randomUUID(), deadlineAt, maxSends: env.MARKETING_BATCH_CAP }, {
+        { workerId: randomUUID(), deadlineAt, maxSends: env.MARKETING_BATCH_CAP, policy: marketingDispatchPolicy }, {
           ...deliveryRepos, contacts: marketingContacts.contacts, delivery, clock, ids, waiter, definitions, consents: marketingConsents, hmac: emailHmac, credentials: marketingCredentials, throttle: marketingThrottle, ses: marketingSes,
         });
       failures.outbox(tenantId, dispatched);
@@ -1653,7 +1716,7 @@ export const createDeps = (
   const changeProposalTransaction = createChangeProposalTransaction(
     db,
     logger,
-    (connection) => createTenantSecretResolver(createTenantSecretRepository(connection), secretCrypto),
+    effectiveSecretResolver,
     options.changeProposalBounds,
   );
   const tenantDomainDeps = {
@@ -1786,11 +1849,13 @@ export const createDeps = (
     }),
   } satisfies Parameters<typeof createAuth>[1];
   const auth = createAuth(db, authSettings);
+  const shipmentTracking = createShipmentTrackingRepository(db);
+  const shipxWebhookSecurity = createShipxWebhookSecurity(env.SECRETS_MASTER_KEY);
 
   const purchase: FurgonetkaPurchaseDeps | undefined = furgonetka === undefined || furgonetkaProvider === undefined ? undefined : {
     settings: furgonetka, provider: furgonetkaProvider, orderDetails: orderRepository, clock,
     signer: createFurgonetkaQuoteSigner(env.SECRETS_MASTER_KEY), shipments: createFurgonetkaShipmentRepository(db),
-    ids,
+    tenants, tracking: shipmentTracking, ids,
     ship: { ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail, orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db) },
   };
   const furgonetkaFulfilment = purchase === undefined ? {} : {
@@ -1864,6 +1929,12 @@ export const createDeps = (
     orders: orderRepository,
     consumerSales: createConsumerSalesRepository(db),
     orderDetails: orderRepository,
+    billingLookup: {
+      register: !isLocalDevelopmentEnvironment(env) && env.NODE_ENV !== 'test' && env.PAYMENT_PROVIDER !== 'fake'
+        ? createVatRegister() : createFakeVatRegister(),
+      buckets: publicRateLimitBuckets,
+      clock,
+    },
     orderRefundJobs: createOrderRefundJobRepository(db),
     orderStaffRefunds: createOrderStaffRefundRepository(db),
     orderVerification: createOrderVerificationRepository(db),
@@ -1886,8 +1957,33 @@ export const createDeps = (
       shipxShipments: createShipxShipmentRepository(db),
       shipxSettings: createShipxSettingsRepository(db),
       shipxConfig: createEffectiveTenantConfigReader(db),
+      secretCrypto,
       shipxSender: createShipxSenderStore(db),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+      tracking: shipmentTracking,
+      dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
+        ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants, tracking: shipmentTracking,
+      }),
+    },
+    shipxWebhook: {
+      orderDetails: orderRepository,
+      shipxShipments: createShipxShipmentRepository(db),
+      shipxConfig: createEffectiveTenantConfigReader(db),
+      secretCrypto,
+      shipx: { real: env.PAYMENT_PROVIDER === 'stripe' ? createShipxHttpClient() : null, fake: createFakeShipxClient() },
+      clock,
+      tracking: shipmentTracking,
+      origin: resolveOrigin,
+      dispatchCarrier: (tenantId, input) => shipOrderFromCarrier(tenantId, input, {
+        ...routing, tenantDomains, tenants, members, ids, clock, dispatchEmail,
+        orderDetails: orderRepository, fulfilment: createOrderFulfilmentRepository(db), tenantLookup: tenants, tracking: shipmentTracking,
+      }),
+      limiter: { buckets: publicRateLimitBuckets, clock },
+      signer: shipxWebhookSecurity,
+      hashCapability: shipxWebhookSecurity.hashCapability,
+      randomState: () => randomBytes(32).toString('base64url'),
+      verifySignature: shipxWebhookSecurity.verifySignature,
     },
     pickupPoints: withPickupPointLookupBudget(
       wiresRealPickupPointDirectory(env) ? createInpostPointsDirectory() : createFakePickupPointDirectory(),
@@ -1899,6 +1995,8 @@ export const createDeps = (
     processedPaymentEvents: createProcessedPaymentEventRepository(db),
     paymentEventRejections: createPaymentEventRejectionRepository(db),
     listLayouts: createStaffListLayoutRepository(db),
+    pushDevices,
+    pushSender,
     purchases: createPurchaseRepository(db),
     tenantApiKeys: createTenantApiKeyRepository(db),
     impersonations,
@@ -1915,6 +2013,8 @@ export const createDeps = (
     workspaceInvoicingSources: createWorkspaceInvoicingSourceRepository(db),
     workspaceShippingSources: createWorkspaceShippingSourceRepository(db, secretCrypto),
     workspaceFurgonetkaSources: createWorkspaceFurgonetkaSourceRepository(db, secretCrypto, clock),
+    workspaceStorageSources: createWorkspaceStorageSourceRepository(db, secretCrypto),
+    organizationStorage: createOrganizationStorageRepository(db, secretCrypto),
     tenantConfigSources: createTenantConfigSourceRepository(db),
     configSources,
     team,
@@ -2012,6 +2112,7 @@ export const createDeps = (
     dispatchAutoInvoices,
     dispatchOrderRefundJobs: runOrderRefundDispatch,
     dispatchOrderRefunds,
+    notifyOrderPaid,
     dispatchEmail,
     emailDispatchSecret: env.EMAIL_DISPATCH_SECRET,
     emailDispatchCronSecret: env.CRON_SECRET ?? env.EMAIL_DISPATCH_SECRET,
@@ -2045,6 +2146,11 @@ export const createDeps = (
     signInTelemetrySecret: env.BETTER_AUTH_SECRET,
     accountSecurity,
     accountIdentities: createAccountIdentityReader(db),
+    accountEmailChange: {
+      auth: createAccountEmailChangeAuthPort(auth),
+      requests: createAccountEmailChangeRepository(db),
+      tokens: createEmailChangeTokenCodec(),
+    },
     health: createHealthPort(db),
     ksefValidatorHealth: getFa3ValidatorHealth,
     appVersion: APP_VERSION,
@@ -2110,6 +2216,10 @@ export const createDeps = (
       marketingSes,
       marketingCredentials,
       quotaReader,
+      uncertainPolicy: {
+        expiryMinutes: env.MARKETING_UNCERTAIN_EXPIRY_MINUTES,
+        quarantineMinutes: env.MARKETING_UNCERTAIN_RETRY_QUARANTINE_MINUTES,
+      },
       sesOnboarding: {
         controlPlane: sesOnboardingControlPlane,
         credentials: tenantMarketingCredentials,

@@ -10,6 +10,7 @@ export {
   localizeInvoiceError,
   localizePanelError,
   providerCodeOf,
+  reasonOf,
   rejectedCorsOriginOf,
   retryAfterSecondsOf,
   serverMessageOf,

@@ -14,6 +14,7 @@ import type {
   TenantSecret,
   TenantSecretKey,
 } from '#core/domain/index.js';
+import type { ShipmentTrackingEventInput } from './shipment-tracking-ports.js';
 
 export interface ShipxCredentials {
   organizationId: string;
@@ -62,6 +63,7 @@ export interface ShipxShipmentPatch {
   shipxShipmentId?: string;
   status?: string;
   trackingNumber?: string | null;
+  trackingObservedAt?: string;
   createAttemptedAt?: string;
   boughtAt?: string | null;
   updatedAt: string;
@@ -95,6 +97,9 @@ interface ShipxOperationEnd extends ShipxShipmentAudit {
   outcome: ShipxOperationOutcome;
 }
 
+// Stored in the transaction of the accepted projection: a dispatch that sees a later status must also see this observation.
+export type ShipxObservation = (accepted: ShipxShipmentRecord) => ShipmentTrackingEventInput | null;
+
 export interface ShipxShipmentRepository {
   findByOrder(tenantId: string, orderId: string): Promise<ShipxShipmentRecord | null>;
   acquire(tenantId: string, input: {
@@ -120,6 +125,16 @@ export interface ShipxShipmentRepository {
     readBefore: ShipxShipmentVersion,
     patch: ShipxShipmentPatch,
     actorUserId: string | null,
+    observe?: ShipxObservation,
+  ): Promise<ShipxShipmentRecord | null>;
+  refreshTracked(
+    tenantId: string,
+    orderId: string,
+    leaseExpiredBefore: string,
+    readBefore: ShipxShipmentVersion,
+    patch: ShipxShipmentPatch,
+    actorUserId: string | null,
+    observe?: ShipxObservation,
   ): Promise<ShipxShipmentRecord | null>;
   markLabelFetched(tenantId: string, orderId: string, audit: ShipxShipmentAudit): Promise<void>;
   discardUnconfirmed(tenantId: string, orderId: string, leaseExpiredBefore: string, audit: ShipxShipmentAudit): Promise<boolean>;

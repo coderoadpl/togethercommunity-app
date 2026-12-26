@@ -91,6 +91,9 @@ type Answer = (response: ServerResponse) => void;
 const reply = (status: number, response?: Record<string, unknown>, headers: Record<string, string> = {}): Answer => (outgoing) => {
   outgoing.writeHead(status, headers).end(response === undefined ? '' : JSON.stringify({ response }));
 };
+const replyThenEndConnection = (status: number, body: string, headers: string[] = []): Answer => (outgoing) => {
+  outgoing.socket?.end([`HTTP/1.1 ${String(status)} Answer`, 'connection: close', ...headers, '', body].join('\r\n'));
+};
 const closeConnection: Answer = (outgoing) => { outgoing.destroy(); };
 const neverAnswer: Answer = () => undefined;
 
@@ -115,6 +118,7 @@ const startServer = async (answerCreate: Answer) => {
   return { origin: `http://127.0.0.1:${String(address.port)}`, received };
 };
 
+const unfinishedJson = '{"response":{"Kod":0,"Identyfikator":7';
 const unknownCreation = { ok: false, error: { details: { invoiceRefusal: 'provider_create_uncertain' } } };
 
 describe('iFirma create request on the wire', () => {
@@ -126,6 +130,12 @@ describe('iFirma create request on the wire', () => {
     { name: 'HTTP 408', answer: reply(408) },
     { name: 'HTTP 421 with code 0 and an identifier', answer: reply(421, { Kod: 0, Identyfikator: 77, Informacja: null }) },
     { name: 'HTTP 421 with code 100', answer: reply(421, { Kod: 100, Informacja: null }) },
+    { name: 'HTTP 400 without a length that ends inside its JSON body', answer: replyThenEndConnection(400, unfinishedJson) },
+    { name: 'HTTP 401 without a length that ends inside its JSON body', answer: replyThenEndConnection(401, unfinishedJson) },
+    {
+      name: 'HTTP 400 with a JSON body that is cut off at its declared length',
+      answer: replyThenEndConnection(400, unfinishedJson, [`content-length: ${String(Buffer.byteLength(unfinishedJson))}`]),
+    },
     { name: 'a connection closed after the request was read', answer: closeConnection },
     { name: 'a timeout', answer: neverAnswer, timeoutMs: 500 },
   ])('arrives once, also after a retry, and stores an unknown creation for $name', async ({ answer, timeoutMs = 8_000 }) => {
@@ -153,6 +163,8 @@ describe('iFirma create request on the wire', () => {
 
   it.each([
     { name: 'HTTP 421 without a body', answer: reply(421), error: 'validation' },
+    { name: 'HTTP 400 with an HTML page and no length', answer: replyThenEndConnection(400, '<html>Bad Request</html>'), error: 'validation' },
+    { name: 'HTTP 400 without a body and without a length', answer: replyThenEndConnection(400, ''), error: 'validation' },
     { name: 'HTTP 401', answer: reply(401, undefined, { 'www-authenticate': 'Basic realm="test"' }), error: 'integration_auth' },
   ])('arrives once and stores the refusal for $name', async ({ answer, error }) => {
     const { origin, received } = await startServer(answer);

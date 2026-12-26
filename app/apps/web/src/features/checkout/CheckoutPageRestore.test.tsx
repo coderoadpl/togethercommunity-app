@@ -63,18 +63,41 @@ const openCheckout = async (kind: keyof typeof pages, ...sessions: [Session, ...
   const { path, component } = pages[kind];
   window.history.replaceState(null, '', path);
   const router = createRouter({ routeTree: createRootRoute({ component }), history: createMemoryHistory({ initialEntries: [path] }) });
-  renderWithProviders(<RouterProvider router={router} />);
+  const view = renderWithProviders(<RouterProvider router={router} />);
   const email = await screen.findByLabelText(new RegExp(`^${en.checkout.emailLabel}`, 'u'));
   fireEvent.change(email, { target: { value: 'buyer@example.test' } });
   const assign = vi.fn();
   const location = window.location;
   vi.spyOn(window, 'location', 'get').mockImplementation(() => ({ ...location, assign }));
-  return { assign, email, pay: screen.getByTestId('checkout-pay-cta'), requests };
+  return { assign, email, pay: screen.getByTestId('checkout-pay-cta'), requests, view };
 };
 
 const showPage = (persisted: boolean) => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }));
 const restoreFromBackForwardCache = () => act(() => { showPage(true); });
 const waitForLateRequests = () => act(() => new Promise((resolve) => { setTimeout(resolve, 50); }));
+const deferSessions = (requests: unknown[]) => {
+  const answers: ((answer: Response) => void)[] = [];
+  server.use(http.post('/api/public/checkout/session', async ({ request }) => {
+    requests.push(await request.json());
+    return new Promise<Response>((resolve) => { answers.push(resolve); });
+  }));
+  return {
+    succeed: (index: number) => answers[index]?.(HttpResponse.json({ ok: true, data: { url: `${hostedUrl}/${String(index + 1)}` } })),
+    fail: (index: number) => answers[index]?.(HttpResponse.json({ ok: false, error: { code: 'validation', message: 'Try again' } }, { status: 400 })),
+  };
+};
+const submitTwice = (pay: HTMLElement) => {
+  const form = pay.closest('form');
+  if (form === null) throw new Error('Checkout form is missing');
+  act(() => {
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+  });
+};
+const returnFromPayment = () => act(() => {
+  window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+  showPage(true);
+});
 
 describe.each(['single', 'cart'] as const)('%s checkout page shown again by the browser', (kind) => {
   beforeEach(() => {
@@ -107,6 +130,104 @@ describe.each(['single', 'cart'] as const)('%s checkout page shown again by the 
 
     expect(requests).toHaveLength(1);
     expect(assign).toHaveBeenCalledOnce();
+  });
+
+  it('starts one retry for two same-tick submissions after an error without changing the form', async () => {
+    const { pay, requests, assign } = await openCheckout(kind, { url: hostedUrl });
+    const answers = deferSessions(requests);
+    fireEvent.click(pay);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    answers.fail(0);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(pay).toBeEnabled());
+
+    submitTwice(pay);
+    await waitForLateRequests();
+    const retryCount = requests.length;
+    for (let index = 1; index < retryCount; index += 1) answers.succeed(index);
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(retryCount).toBe(2);
+  });
+
+  it('keeps the changed-email request usable after retries resolve out of order across returns', async () => {
+    const { pay, email, requests, assign } = await openCheckout(kind, { url: hostedUrl });
+    const answers = deferSessions(requests);
+    fireEvent.click(pay);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    answers.fail(0);
+    await screen.findByRole('alert');
+    await waitFor(() => expect(pay).toBeEnabled());
+    submitTwice(pay);
+    await waitForLateRequests();
+    const retryCount = requests.length;
+    answers.succeed(retryCount - 1);
+    await waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    returnFromPayment();
+    fireEvent.change(email, { target: { value: 'updated@example.test' } });
+    fireEvent.click(pay);
+    await waitFor(() => expect(requests).toHaveLength(retryCount + 1));
+    expect(requests.at(-1)).toMatchObject({ email: 'updated@example.test' });
+    if (retryCount > 2) {
+      answers.succeed(1);
+      await waitForLateRequests();
+      returnFromPayment();
+    }
+    answers.succeed(retryCount);
+    await waitForLateRequests();
+
+    expect(assign).toHaveBeenLastCalledWith(`${hostedUrl}/${String(retryCount + 1)}`);
+  });
+
+  it('does not unlock a newer request when an older changed-form request fails', async () => {
+    const { pay, email, requests, assign, view } = await openCheckout(kind, { url: hostedUrl });
+    const answers = deferSessions(requests);
+    let resetSession: () => void = () => undefined;
+    const unsubscribe = view.queryClient.getMutationCache().subscribe((event) => {
+      if (event.type === 'observerAdded') resetSession = () => { event.observer.reset(); };
+    });
+    fireEvent.click(pay);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    unsubscribe();
+    fireEvent.change(email, { target: { value: 'updated@example.test' } });
+    act(resetSession);
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[0]).toMatchObject({ email: 'buyer@example.test' });
+    expect(requests[1]).toMatchObject({ email: 'updated@example.test' });
+    answers.fail(0);
+    await waitForLateRequests();
+    const form = pay.closest('form');
+    if (form === null) throw new Error('Checkout form is missing');
+    fireEvent.submit(form);
+    await waitForLateRequests();
+    expect(requests).toHaveLength(2);
+    answers.succeed(1);
+    await waitFor(() => expect(assign).toHaveBeenLastCalledWith(`${hostedUrl}/2`));
+    fireEvent.click(pay);
+    await waitForLateRequests();
+    expect(requests).toHaveLength(2);
+  });
+
+  it('ignores a failed request after unmount while a new checkout is in flight', async () => {
+    const first = await openCheckout(kind, { url: hostedUrl });
+    const answers = deferSessions(first.requests);
+    fireEvent.click(first.pay);
+    await waitFor(() => expect(first.requests).toHaveLength(1));
+    first.view.unmount();
+    vi.restoreAllMocks();
+    const second = await openCheckout(kind, { url: hostedUrl });
+    const secondAnswers = deferSessions(second.requests);
+    fireEvent.click(second.pay);
+    await waitFor(() => expect(second.requests).toHaveLength(1));
+    answers.fail(0);
+    await waitForLateRequests();
+    secondAnswers.succeed(0);
+    await waitFor(() => expect(second.assign).toHaveBeenCalledOnce());
+    fireEvent.click(second.pay);
+    await waitForLateRequests();
+    expect(second.requests).toHaveLength(1);
+    expect(first.assign).not.toHaveBeenCalled();
   });
 
   it('creates one session for two fast presses after the return', async () => {

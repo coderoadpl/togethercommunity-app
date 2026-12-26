@@ -7,7 +7,9 @@ import {
   mergeCrossBorderVatSettings,
   mergeSignInNotice,
   ok,
+  OUTDATED_COPY_REASON,
   resolveInvoiceVat,
+  settingsChangedSince,
   tenantNotFound,
   updateTenantSettingsInputSchema,
   validation,
@@ -167,6 +169,11 @@ export const checkSettingsCouponRead = async (
   return introducesUnlockingCoupon(parsed.data.shippingRates, current.shippingRates) ? err(couponReadRequired()) : ok(null);
 };
 
+const outdatedCopyRefusal = (startedFrom: Parameters<typeof settingsChangedSince>[0], current: TenantSettings): AppError | null => {
+  const changed = settingsChangedSince(startedFrom, current);
+  return changed.length === 0 ? null : appError('conflict', `Settings changed since they were read: ${changed.join(', ')}`, { reason: OUTDATED_COPY_REASON });
+};
+
 export const updateTenantSettings = async (
   ctx: Ctx,
   input: UpdateTenantSettingsInput,
@@ -185,6 +192,13 @@ export const updateTenantSettings = async (
   }
   if (ctx.machineActor !== undefined && !keyGrantCoversPatch(options.shopManagementKeyGrant, parsed.data)) {
     return err(forbidden('tenant:settings:write is not permitted for a shop management key on a field its operation does not name'));
+  }
+  const { startedFrom, ...requestedChanges } = parsed.data;
+  if (startedFrom !== undefined) {
+    const current = await deps.tenants.findSettings(tenant.value);
+    if (current === null) return err(tenantNotFound());
+    const outdated = outdatedCopyRefusal(startedFrom, current);
+    if (outdated !== null) return err(outdated);
   }
   const storefront = await checkStorefrontExternalOrigin(tenant.value, parsed.data.storefront?.externalOrigin ?? null, deps);
   if (!storefront.ok) return storefront;
@@ -206,6 +220,8 @@ export const updateTenantSettings = async (
     verifiedBindings = bindings.value;
   }
   const changed = await deps.tenants.changeSettings(tenant.value, async (current, locked) => {
+    const outdated = startedFrom === undefined ? null : outdatedCopyRefusal(startedFrom, current);
+    if (outdated !== null) return err(outdated);
     if (shippingRates !== undefined) {
       if (lacksCouponRead(ctx) && introducesUnlockingCoupon(shippingRates, current.shippingRates)) return err(couponReadRequired());
       const requested = newFurgonetkaRateBindings(shippingRates, current.shippingRates);
@@ -220,7 +236,7 @@ export const updateTenantSettings = async (
       }
     }
     const patch: TenantSettingsPatch = {};
-    for (const [key, value] of Object.entries(parsed.data)) {
+    for (const [key, value] of Object.entries(requestedChanges)) {
       if (value !== undefined) Object.assign(patch, { [key]: value });
     }
     const crossBorderVat = parsed.data.crossBorderVat;

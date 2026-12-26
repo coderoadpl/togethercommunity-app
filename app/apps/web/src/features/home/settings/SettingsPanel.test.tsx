@@ -1986,7 +1986,7 @@ describe('SettingsPanel shipping', () => {
     expect(card.getByText(en.shipping.couponsAllArchived)).toBeInTheDocument();
     fireEvent.change(card.getByRole('textbox', { name: `${en.shipping.rateLabel} 1` }), { target: { value: 'New label' } });
     await userEvent.click(card.getByRole('button', { name: en.common.save }));
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...gated, label: 'New label' }] }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...gated, label: 'New label' }], startedFrom: { shippingRates: [gated] } }]));
     const picker = card.getByRole('combobox', { name: `${en.shipping.couponOnly} 1` });
     await userEvent.click(picker);
     await userEvent.click(await screen.findByRole('option', { name: 'EXAMPLE' }));
@@ -2033,7 +2033,7 @@ describe('SettingsPanel shipping', () => {
     await waitFor(() => expect(updates).toEqual([{ shippingRates: [
       { ...legacyDpd, carrier: 'other', pickupPoint: 'none' },
       { ...locker, label: 'Updated locker' },
-    ] }]));
+    ], startedFrom: { shippingRates: [legacyDpd, locker] } }]));
   });
 
   it('adds, edits and deactivates delivery options and saves the map token', async () => {
@@ -2062,6 +2062,7 @@ describe('SettingsPanel shipping', () => {
         { ...locker, active: false },
         { id: 'courier', label: 'Courier', amountCents: 1999, freeFromCents: 9950, vatRatePercent: 23, carrier: 'inpost', pickupPoint: 'inpost_locker', active: true, deliveryEstimateDays: { min: 1, max: 3 } },
       ],
+      startedFrom: { shippingRates: [locker] },
       inpostGeowidgetToken: 'public-map-token',
     }));
   });
@@ -2081,7 +2082,7 @@ describe('SettingsPanel shipping', () => {
     }
     await userEvent.clear(threshold);
     await userEvent.click(save);
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker] }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [locker], startedFrom: { shippingRates: [{ ...locker, freeFromCents: 9900 }] } }]));
   });
 
   it('caps the list at five options and refuses an invalid row before saving', async () => {
@@ -2110,7 +2111,7 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(destinationSelect());
     await userEvent.click(screen.getByRole('option', { name: en.shipping.europeanUnion }));
     await userEvent.click(save);
-    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }] }]));
+    await waitFor(() => expect(updates).toEqual([{ shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }], startedFrom: { shippingRates: [manual] } }]));
     await waitFor(() => expect(save).toBeEnabled());
 
     await userEvent.click(destinationSelect());
@@ -2124,19 +2125,19 @@ describe('SettingsPanel shipping', () => {
     await userEvent.click(await screen.findByRole('option', { name: 'United Kingdom' }));
     expect(card.getByRole('combobox', { name: en.shipping.chosenCountries })).toHaveAttribute('aria-invalid', 'false');
     await userEvent.click(save);
-    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: ['GB'] }] }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: ['GB'] }], startedFrom: { shippingRates: [{ ...manual, shipsTo: [...SHIPPING_EU_COUNTRIES] }] } }));
     await waitFor(() => expect(save).toBeEnabled());
 
     await userEvent.click(destinationSelect());
     await userEvent.click(screen.getByRole('option', { name: en.shipping.allCountries }));
     await userEvent.click(save);
-    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: 'all' }] }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [{ ...manual, shipsTo: 'all' }], startedFrom: { shippingRates: [{ ...manual, shipsTo: ['GB'] }] } }));
     await waitFor(() => expect(save).toBeEnabled());
 
     await userEvent.click(destinationSelect());
     await userEvent.click(screen.getByRole('option', { name: en.shipping.polandOnly }));
     await userEvent.click(save);
-    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [manual] }));
+    await waitFor(() => expect(updates.at(-1)).toEqual({ shippingRates: [manual], startedFrom: { shippingRates: [{ ...manual, shipsTo: 'all' }] } }));
   });
 
   it('shows the Polish field error when saving empty chosen delivery countries', async () => {
@@ -2163,7 +2164,10 @@ describe('SettingsPanel shipping', () => {
     expect(updates).toEqual([]);
     fireEvent.change(origins, { target: { value: ' https://Shop.Example.Test \n\nhttps://www.shop.example.test:8443' } });
     await userEvent.click(screen.getByRole('button', { name: en.shipping.returnOriginsSave }));
-    await waitFor(() => expect(updates).toContainEqual({ checkoutReturnOrigins: ['https://shop.example.test', 'https://www.shop.example.test:8443'] }));
+    await waitFor(() => expect(updates).toContainEqual({
+      checkoutReturnOrigins: ['https://shop.example.test', 'https://www.shop.example.test:8443'],
+      startedFrom: { checkoutReturnOrigins: ['https://shop.example.test'] },
+    }));
   });
 
   it('saves independent sending methods and restores point drop-off without touching either connection', async () => {

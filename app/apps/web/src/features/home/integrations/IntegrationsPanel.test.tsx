@@ -1428,6 +1428,54 @@ describe('IntegrationsPanel', () => {
     await waitFor(() => expect(field).toHaveValue('https://billing.example.com/newest'));
   });
 
+  it('sends nothing after an edit of an empty billing portal URL is undone while a newer URL arrived', async () => {
+    const { settingsSubmissions, queryClient } = renderPanel();
+    const field = await screen.findByTestId('billing-portal-url');
+    await userEvent.type(field, 'h');
+    server.use(http.get('/api/tenant/settings', () => HttpResponse.json({
+      ok: true, data: { settings: { ...defaultSettings, billingPortalUrl: 'https://billing.example.com/newer' } },
+    })));
+    await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+    expect(field).toHaveValue('h');
+
+    await userEvent.type(field, '{Backspace}');
+    await waitFor(() => expect(field).toHaveValue('https://billing.example.com/newer'));
+    expect(screen.getByTestId('billing-portal-save')).toBeDisabled();
+    fireEvent.submit(field);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(settingsSubmissions).toEqual([]);
+
+    await userEvent.type(field, '-edited');
+    await userEvent.click(screen.getByTestId('billing-portal-save'));
+    await screen.findByTestId('billing-portal-saved');
+    expect(settingsSubmissions).toEqual([{ billingPortalUrl: 'https://billing.example.com/newer-edited' }]);
+  });
+
+  it('locks the billing portal save after a failed re-read until the settings are read again', async () => {
+    const { settingsSubmissions, queryClient } = renderPanel();
+    const field = await screen.findByTestId('billing-portal-url');
+    await userEvent.type(field, 'https://billing.example.com/edited');
+    expect(screen.getByTestId('billing-portal-save')).toBeEnabled();
+    let readsFail = true;
+    server.use(http.get('/api/tenant/settings', () => readsFail
+      ? HttpResponse.json({ ok: false, error: { code: 'internal', message: 'down' } }, { status: 500 })
+      : HttpResponse.json({ ok: true, data: { settings: defaultSettings } })));
+    await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+
+    await waitFor(() => expect(screen.getByTestId('billing-portal-save')).toBeDisabled());
+    expect(field).toHaveValue('https://billing.example.com/edited');
+    fireEvent.submit(field);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(settingsSubmissions).toEqual([]);
+
+    readsFail = false;
+    await act(() => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()));
+    await waitFor(() => expect(screen.getByTestId('billing-portal-save')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('billing-portal-save'));
+    await screen.findByTestId('billing-portal-saved');
+    expect(settingsSubmissions).toEqual([{ billingPortalUrl: 'https://billing.example.com/edited' }]);
+  });
+
   it('keeps the billing portal URL read-only for staff without the owner role', async () => {
     renderPanel([], defaultSettings, null, 'success', [], 'admin');
 

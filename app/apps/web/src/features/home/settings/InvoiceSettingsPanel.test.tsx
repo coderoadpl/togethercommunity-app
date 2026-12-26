@@ -47,7 +47,7 @@ interface Backend {
   beforeRead: Promise<void>;
   beforeCounter: Promise<void>;
   destinationChoiceBindingEnds: string | null;
-  saveAnswers: 'answer' | 'fail';
+  saveAnswers: 'answer' | 'fail' | 'refuse';
   saves: Record<string, unknown>[];
   commits: number;
   beforeCommit: Promise<void>;
@@ -101,6 +101,7 @@ const installBackend = () => {
       const patch = patchSchema.parse(await request.json());
       backend.saves.push(patch);
       await backend.beforeCommit;
+      if (backend.saveAnswers === 'refuse') return internalError();
       backend.settings = mergedSettings(backend.settings, patch);
       const committed = backend.settings;
       backend.commits += 1;
@@ -336,6 +337,155 @@ describe('seller edits from an outdated copy', () => {
 
     expect(backend.saves).toEqual([{ autoIssueInvoices: true }]);
     expect(addressField()).toHaveValue('Example Street 2');
+  });
+
+  const storeElsewhere = async (backend: Backend, newer: Record<string, unknown>, readNewerSettings: () => Promise<void>) => {
+    backend.settings = { ...backend.settings, ...newer };
+    await readNewerSettings();
+  };
+
+  it('shows and keeps a newer VAT rate after an edit of the exemption basis is taken back', async () => {
+    const backend = installSeller({ ...loadedSeller, ...exempt });
+    const { readNewerSettings } = await renderSeller();
+    await userEvent.type(basisField(), 'X');
+    await storeElsewhere(backend, reducedRate, readNewerSettings);
+    expect(basisField()).toHaveValue('Example Act, section 1X');
+
+    await userEvent.type(basisField(), '{Backspace}');
+    await waitFor(() => expect(treatmentSelect()).toHaveTextContent('8%'));
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await retype(addressField(), 'Example Street 2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ invoiceSellerAddress: 'Example Street 2' }]);
+    expect(backend.settings).toMatchObject(reducedRate);
+  });
+
+  it('keeps a newer exemption after the edited rate was stored elsewhere', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await chooseTreatment(`${en.billing.vatTreatmentRate} 8%`);
+    await storeElsewhere(backend, reducedRate, readNewerSettings);
+    await waitFor(() => expect(sellerSaveButton()).toBeDisabled());
+
+    await storeElsewhere(backend, exempt, readNewerSettings);
+    await waitFor(() => expect(treatmentSelect()).toHaveTextContent(en.billing.vatTreatmentExempt));
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await retype(addressField(), 'Example Street 2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ invoiceSellerAddress: 'Example Street 2' }]);
+    expect(backend.settings).toMatchObject(exempt);
+  });
+
+  it('keeps a newer exemption after a save that was stored but whose answer was lost', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await chooseTreatment(`${en.billing.vatTreatmentRate} 8%`);
+    backend.saveAnswers = 'fail';
+    await saveSeller(backend);
+    expect(sellerSaveButton()).toBeDisabled();
+
+    backend.saveAnswers = 'answer';
+    await storeElsewhere(backend, exempt, readNewerSettings);
+    await waitFor(() => expect(treatmentSelect()).toHaveTextContent(en.billing.vatTreatmentExempt));
+
+    await retype(addressField(), 'Example Street 2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([reducedRate, { invoiceSellerAddress: 'Example Street 2' }]);
+    expect(backend.settings).toMatchObject(exempt);
+  });
+
+  it('follows a still newer name after the newer stored name was typed', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await userEvent.type(nameField(), ' L');
+    await storeElsewhere(backend, { invoiceSellerName: 'Example Seller Ltd' }, readNewerSettings);
+    await userEvent.type(nameField(), 'td');
+    expect(nameField()).toHaveValue('Example Seller Ltd');
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await storeElsewhere(backend, { invoiceSellerName: 'Renamed Seller' }, readNewerSettings);
+    await waitFor(() => expect(nameField()).toHaveValue('Renamed Seller'));
+    await retype(addressField(), 'Example Street 2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ invoiceSellerAddress: 'Example Street 2' }]);
+  });
+
+  it('keeps a trailing space in the name while the person is typing', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await userEvent.type(nameField(), ' ');
+    await readNewerSettings();
+    expect(nameField()).toHaveValue('Example Seller ');
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await userEvent.type(nameField(), 'Ltd ');
+    await storeElsewhere(backend, { invoiceSellerName: 'Example Seller Ltd' }, readNewerSettings);
+    await waitFor(() => expect(sellerSaveButton()).toBeDisabled());
+    expect(nameField()).toHaveValue('Example Seller Ltd ');
+
+    await userEvent.type(nameField(), 'Co');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ invoiceSellerName: 'Example Seller Ltd Co' }]);
+  });
+
+  it('keeps a trailing space in the exemption basis while the person is typing', async () => {
+    const backend = installSeller({ ...loadedSeller, ...exempt });
+    const { readNewerSettings } = await renderSeller();
+    await userEvent.type(basisField(), ' ');
+    await readNewerSettings();
+    expect(basisField()).toHaveValue('Example Act, section 1 ');
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await userEvent.type(basisField(), 'point ');
+    await storeElsewhere(backend, { invoiceExemptionBasis: 'Example Act, section 1 point' }, readNewerSettings);
+    await waitFor(() => expect(sellerSaveButton()).toBeDisabled());
+    expect(basisField()).toHaveValue('Example Act, section 1 point ');
+
+    await userEvent.type(basisField(), '2');
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ ...exempt, invoiceExemptionBasis: 'Example Act, section 1 point 2' }]);
+  });
+
+  it('keeps and sends an edit continued after newer values arrived', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    await userEvent.type(addressField(), '2');
+    await storeElsewhere(backend, { invoiceSellerAddress: 'Example Street 3', invoiceSellerName: 'Renamed Seller' }, readNewerSettings);
+    await waitFor(() => expect(nameField()).toHaveValue('Renamed Seller'));
+    await userEvent.type(addressField(), '4');
+    await storeElsewhere(backend, { invoiceSellerAddress: 'Example Street 5', invoiceSellerName: 'Example Seller' }, readNewerSettings);
+    await waitFor(() => expect(nameField()).toHaveValue('Example Seller'));
+    expect(addressField()).toHaveValue('Example Street 124');
+
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([{ invoiceSellerAddress: 'Example Street 124' }]);
+  });
+
+  it('keeps the edits after a save that stored nothing, sends them again and then follows the stored values', async () => {
+    const backend = installSeller();
+    const { readNewerSettings } = await renderSeller();
+    const edits = { ...reducedRate, invoiceSellerName: 'Renamed Seller' };
+    await chooseTreatment(`${en.billing.vatTreatmentRate} 8%`);
+    await retype(nameField(), 'Renamed Seller');
+    backend.saveAnswers = 'refuse';
+    await userEvent.click(sellerSaveButton());
+    await waitFor(() => expect(backend.saves).toEqual([edits]));
+    await waitFor(() => expect(sellerSaveButton()).toBeEnabled());
+    expect(backend.commits).toBe(0);
+    expect(treatmentSelect()).toHaveTextContent('8%');
+    expect(nameField()).toHaveValue('Renamed Seller');
+
+    backend.saveAnswers = 'answer';
+    await saveSeller(backend);
+    expect(backend.saves).toEqual([edits, edits]);
+    expect(sellerSaveButton()).toBeDisabled();
+
+    await storeElsewhere(backend, loadedSeller, readNewerSettings);
+    await waitFor(() => expect(nameField()).toHaveValue('Example Seller'));
+    expect(treatmentSelect()).toHaveTextContent('23%');
+    expect(sellerSaveButton()).toBeDisabled();
   });
 });
 

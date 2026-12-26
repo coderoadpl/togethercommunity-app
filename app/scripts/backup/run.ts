@@ -4,8 +4,8 @@ import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
-import type { BackupObjectLog, Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
-import { failureDetails, redactLogEvent, secretRedactor } from './diagnostics.js';
+import type { BackupObjectLog, Effects, Env, LocalEffects, LogEvent, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
+import { failureDetails, failureReason, safeMetadataEvent, secretRedactor } from './diagnostics.js';
 import { backupAgeHours, backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, readManifestJson, requireFresh, retentionStartDate, rowCountsSchema, utcStamp, validateManifest } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
 
@@ -41,7 +41,7 @@ function parseSourceMetadata(text: string) {
 }
 
 async function psql(effects: LocalEffects, pgEnv: Env, sql: string): Promise<string> {
-  return effects.run('psql', ['-X', '-w', '-Atq', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-c', sql], pgEnv);
+  return effects.run('psql', ['-X', '-w', '-Atq', '-F', '|', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-c', sql], pgEnv);
 }
 
 async function connectionProbe(effects: WriterEffects, pgEnv: Env, signal: AbortSignal): Promise<string> {
@@ -51,12 +51,10 @@ async function connectionProbe(effects: WriterEffects, pgEnv: Env, signal: Abort
       return await psql(effects, { ...pgEnv, PGCONNECT_TIMEOUT: '2' }, PROBE_SQL);
     } catch (error) {
       const diagnostics = failureDetails(error);
-      const detail = diagnostics.detail ?? '';
-      if (signal.aborted || attempt >= 3 || !(error instanceof BackupFailure) || error.message !== 'psql failed'
+      if (signal.aborted || attempt >= 3 || diagnostics.tool !== 'psql'
         || diagnostics.signal || diagnostics.exitCode !== 2
-        || /FATAL:|permission denied|authentication|password|certificate/iu.test(detail)
-        || !/connection refused|network is unreachable|no route to host|timeout expired|connection timed out|temporary failure in name resolution/iu.test(detail)) throw error;
-      effects.log({ level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: error.message, ...diagnostics });
+        || !['unreachable', 'timeout', 'dns'].includes(diagnostics.cause ?? 'unknown')) throw error;
+      effects.log({ level: 'warn', mode: 'backup', event: 'connection-probe-retry', reason: 'psql failed', ...diagnostics, attempt });
       await setTimeout(500, undefined, { signal });
     }
   }
@@ -78,7 +76,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings,
   const recipient = validateRecipient(required(env, 'BACKUP_AGE_RECIPIENT'));
   const recipientSha256 = recipientPin(env);
   if (createHash('sha256').update(recipient).digest('hex') !== recipientSha256) {
-    throw new BackupFailure('age recipient does not match BACKUP_AGE_RECIPIENT_SHA256');
+    throw new BackupFailure('age recipient does not match BACKUP_AGE_RECIPIENT_SHA256', { cause: 'age-recipient', tool: 'age' });
   }
   const role = optional(env, 'BACKUP_DB_ROLE') ?? DEFAULT_BACKUP_ROLE;
   const pgEnv = postgresEnvironment(required(env, 'BACKUP_DATABASE_URL'), role, kind);
@@ -89,10 +87,10 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings,
   const guardFailures = readOnlyFailures(probe, role, kind);
   if (guardFailures.length) throw new BackupFailure(guardFailures.join('; '));
   const pgMajor = majorVersion(probe.serverVersionNum);
-  if (pgMajor !== 17) throw new BackupFailure('backup source is not PostgreSQL 17');
+  if (pgMajor !== 17) throw new BackupFailure('backup source is not PostgreSQL 17', { cause: 'server-version-mismatch', tool: 'psql' });
   const metadata = parseSourceMetadata(await psql(effects, pgEnv, countQuery(settings.coreTables)));
 
-  await effects.withWorkspace(async (work) => {
+  const completed = await effects.withWorkspace(async (work) => {
     const dumpFile = `${name}.dump`;
     const plain = work.path(dumpFile);
     const encrypted = work.path(`${dumpFile}.age`);
@@ -125,7 +123,7 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings,
     if (settings.coreTables.some((table) => !Object.hasOwn(metadata.rowCounts, table))) {
       throw new BackupFailure('uploaded backup is missing core tables');
     }
-    effects.log({
+    return {
       level: 'info', mode: 'backup', event: 'backup-completed',
       objects: [encryptedObject, checksumObject, manifestObject],
       manifest: {
@@ -134,8 +132,10 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings,
         sha256Dump: manifest.sha256Dump, sha256Encrypted: manifest.sha256Encrypted, recipientSha256: manifest.recipientSha256,
         rowCounts: manifest.rowCounts, origin: manifestOrigin({ origin: manifest.origin, runUrl: undefined }),
       },
-    });
+    } satisfies LogEvent;
   });
+  signal.throwIfAborted();
+  effects.log(completed);
 }
 
 async function selectIntegrityBackup(reader: Reader, settings: Settings, effects: Pick<Effects, 'now' | 'log'>) {
@@ -196,8 +196,8 @@ export function alertSkipCause(mode: Mode | 'invalid', env: Env): 'invalid-mode'
 }
 
 export async function runBackupJob(args: readonly string[], env: Env, unsafeEffects: Effects, signal: AbortSignal): Promise<number> {
-  const { redact } = secretRedactor(env);
-  const effects: Effects = { ...unsafeEffects, log: (event) => unsafeEffects.log(redactLogEvent(event, redact)) };
+  const protect = secretRedactor(env);
+  const effects: Effects = { ...unsafeEffects, log: (event) => unsafeEffects.log(safeMetadataEvent(event, protect)) };
   let mode: Mode | 'invalid' = 'invalid';
   let details: ResultDetails = {};
   try {
@@ -253,7 +253,7 @@ export async function runBackupJob(args: readonly string[], env: Env, unsafeEffe
     return 0;
   } catch (error) {
     const failure: unknown = signal.aborted ? signal.reason : error;
-    const reason = redact(failure instanceof BackupFailure ? failure.message : 'unexpected backup failure');
+    const reason = failureReason(failure);
     effects.log({ level: 'error', mode, event: 'failed', reason, ...failureDetails(failure), ...details });
     const cause = alertSkipCause(mode, env);
     if (cause) {
@@ -262,7 +262,7 @@ export async function runBackupJob(args: readonly string[], env: Env, unsafeEffe
       try {
         await effects.alert(`Together database backup (${mode}) failed: ${reason}`);
       } catch (alertError) {
-        effects.log({ level: 'error', mode, event: 'alert-failed', ...failureDetails(alertError) });
+        effects.log({ level: 'error', mode, event: 'alert-failed', ...failureDetails(alertError, 'sns') });
       }
     }
     return 1;

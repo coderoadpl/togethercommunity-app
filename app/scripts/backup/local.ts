@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-import { AGE_HEADER, BackupFailure, METADATA_LIMIT } from './contracts.js';
-import type { Env, LocalEffects } from './contracts.js';
+import { AGE_HEADER, BackupFailure, failureDetailsSchema, METADATA_LIMIT } from './contracts.js';
+import type { LocalEffects } from './contracts.js';
 import { failureDetails, stderrCapture } from './diagnostics.js';
 
 export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
@@ -21,7 +21,7 @@ export function watchTermination(events: NodeJS.EventEmitter): AbortSignal {
 }
 
 export function localEffects(
-  signal: AbortSignal, root = '/work', onDiscard?: () => void, binDirectory = '/usr/local/bin', secrets: Env = process.env,
+  signal: AbortSignal, root = '/work', onDiscard?: () => void, binDirectory = '/usr/local/bin',
 ): LocalEffects & { discardWorkspaces: () => void } {
   const workspaces = new Set<string>();
   const remove = (path: string) => rmSync(path, { force: true });
@@ -48,7 +48,7 @@ export function localEffects(
         let bytes = 0;
         let failed = false;
         let processError: unknown;
-        const stderr = stderrCapture({ ...secrets, ...pgEnv });
+        const stderr = stderrCapture(command);
         child.stderr.on('data', (data: Buffer) => stderr.append(data));
         child.on('error', (error) => { failed = true; processError = error; });
         child.stdout.on('data', (data: Buffer) => {
@@ -60,11 +60,10 @@ export function localEffects(
         });
         child.on('close', (code, exitSignal) => {
           if (failed || code !== 0) {
-            const diagnostics = processError === undefined ? {} : failureDetails(processError);
             reject(new BackupFailure(`${command} failed`, {
-              ...diagnostics,
-              detail: stderr.detail() || (bytes > METADATA_LIMIT ? 'command output exceeded metadata limit' : diagnostics.detail ?? 'command failed without stderr'),
-              exitCode: code, signal: exitSignal,
+              ...stderr.details(),
+              ...(processError === undefined ? {} : failureDetails(processError, command)),
+              exitCode: code, signal: failureDetailsSchema.shape.signal.parse(exitSignal),
             }));
           } else resolve(Buffer.concat(chunks).toString('utf8'));
         });

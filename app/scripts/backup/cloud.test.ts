@@ -79,7 +79,7 @@ it.each(['upload', 'listing', 'download'] as const)('preserves the SDK diagnosti
     const result = action === 'upload' ? s3Writer(settings, client, signal).put(key, { text: 'sample' }, 'sha256-base64')
       : action === 'listing' ? collect(reader.list()) : reader.get(key);
     await expect(result).rejects.toMatchObject({ message: `S3 ${action} failed`, diagnostics: {
-      errorName: 'AccessDenied', httpStatus: 403, detail: 'Access Denied for backup objects',
+      cause: 's3-access-denied', tool: 's3', errorName: 'AccessDenied', httpStatus: 403,
     } });
     expect(received).toHaveBeenCalledTimes(1);
   } finally {

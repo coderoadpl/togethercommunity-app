@@ -2,17 +2,41 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 
-import { METADATA_LIMIT } from './contracts.js';
+import { BackupFailure, METADATA_LIMIT } from './contracts.js';
 import type { LocalEffects } from './contracts.js';
-import { DIAGNOSTIC_LIMIT, secretRedactor, stderrCapture } from './diagnostics.js';
+import { DIAGNOSTIC_LIMIT, failureDetails, failureReason, stderrCapture } from './diagnostics.js';
 import { localEffects } from './local.js';
 
 const exec = promisify(execFile);
 const directories: string[] = [];
+const compiled = mkdtempSync(join(tmpdir(), 'backup-compiled-test-'));
+const moduleUrl = (name: string) => pathToFileURL(join(compiled, `${name}.cjs`)).href;
+
+beforeAll(async () => {
+  const entrypoint = resolve(import.meta.dirname, '../backup-runner.ts');
+  const entries = ['local', 'source'].map((name) => resolve(import.meta.dirname, `${name}.ts`)).concat(entrypoint);
+  for (const [name, contents] of [
+    ['reject-job', 'export function runBackupJob() { return Promise.reject(Object.create(null)); }'],
+    ['healthy-job', 'export function runBackupJob(args, env, effects) { effects.log({ level: "info", mode: "backup", event: "healthy" }); return Promise.resolve(0); }'],
+  ] as const) {
+    const implementation = join(compiled, `${name}-implementation.ts`);
+    const fixture = join(compiled, `${name}.ts`);
+    writeFileSync(implementation, contents);
+    writeFileSync(fixture, readFileSync(entrypoint, 'utf8')
+      .replaceAll("from './backup/", `from '${import.meta.dirname}/`)
+      .replace(`from '${import.meta.dirname}/run.js'`, `from '${implementation}'`));
+    entries.push(fixture);
+  }
+  await exec(resolve(import.meta.dirname, '../../node_modules/.bin/esbuild'), [
+    ...entries, '--entry-names=[name]', '--bundle', '--platform=node', '--target=node24', '--format=cjs', `--outdir=${compiled}`, '--out-extension:.js=.cjs',
+  ]);
+});
+afterAll(() => { rmSync(compiled, { recursive: true, force: true }); });
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), 'backup-process-test-'));
@@ -43,15 +67,15 @@ process.stdout.write(JSON.stringify({ env: process.env, args: process.argv.slice
   stub('psql', inspect);
   stub('age', inspect);
   const parent = `
-import { localEffects } from ${JSON.stringify(new URL('./local.ts', import.meta.url).href)};
-import { postgresEnvironment } from ${JSON.stringify(new URL('./source.ts', import.meta.url).href)};
+import { localEffects } from ${JSON.stringify(moduleUrl('local'))};
+import { postgresEnvironment } from ${JSON.stringify(moduleUrl('source'))};
 const [work, bin] = process.argv.slice(1);
 const local = localEffects(new AbortController().signal, work, undefined, bin);
 const pg = postgresEnvironment(process.env.BACKUP_DATABASE_URL, 'backup_reader', 'read-replica');
 const psql = await local.run('psql', ['-X', '-w'], pg);
 const age = await local.run('age', ['--encrypt', '--recipient', 'age1fakepublicrecipient', '--output', 'fake.age', 'fake.dump']);
 process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n');`;
-  const { stdout, stderr } = await exec(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', parent, work, bin], {
+  const { stdout, stderr } = await exec(process.execPath, ['--input-type=module', '-e', parent, work, bin], {
     cwd: resolve(import.meta.dirname, '../..'),
     env: {
       AWS_ACCESS_KEY_ID: 'fake-access-id', AWS_SECRET_ACCESS_KEY: 'fake-access-secret', ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret',
@@ -73,11 +97,11 @@ process.stdout.write(JSON.stringify([JSON.parse(psql), JSON.parse(age)]) + '\\n'
 });
 
 it('disables both shared AWS files when the runner entrypoint starts', async () => {
-  const entrypoint = new URL('../backup-runner.ts', import.meta.url).href;
+  const entrypoint = moduleUrl('backup-runner');
   const parent = `
 await import(${JSON.stringify(entrypoint)});
 process.stdout.write(JSON.stringify([process.env.AWS_CONFIG_FILE, process.env.AWS_SHARED_CREDENTIALS_FILE]) + '\\n');`;
-  await expect(exec(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', parent], {
+  await expect(exec(process.execPath, ['--input-type=module', '-e', parent], {
     cwd: resolve(import.meta.dirname, '../..'),
     env: { AWS_CONFIG_FILE: '/test/example-config', AWS_SHARED_CREDENTIALS_FILE: '/test/example-credentials' },
     timeout: 5_000,
@@ -112,7 +136,7 @@ process.exitCode = 1;`);
     throw new Error('test expected a command failure');
   } catch (error) {
     expect(error).toMatchObject({ message: `${command} failed`, diagnostics: {
-      exitCode: 1, signal: null, detail: expect.stringContaining('permission denied for table members'),
+      exitCode: 1, signal: null, cause: 'missing-select-table', tool: command,
     } });
     const serialized = JSON.stringify(error);
     expect(serialized).not.toContain('query output or dump content');
@@ -122,36 +146,19 @@ process.exitCode = 1;`);
   }
 });
 
-it('redacts secrets across chunks and at the capture boundary before limiting diagnostics', () => {
-  const password = 'fake:password';
-  const secretKey = 'AGE-SECRET-KEY-1' + 'A'.repeat(58);
-  const config = {
-    BACKUP_DATABASE_URL: `postgresql://backup_reader:${encodeURIComponent(password)}@db.example.invalid/example`,
-    AWS_SECRET_ACCESS_KEY: 'fake-storage-secret', AWS_SESSION_TOKEN: 'fake-session-token',
-    ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret', ALERT_AWS_SESSION_TOKEN: 'fake-alert-session',
-    AGE_IDENTITY: secretKey,
-  };
-  const values = [password, encodeURIComponent(password), encodeURIComponent(password).toLowerCase(),
-    config.AWS_SECRET_ACCESS_KEY, config.AWS_SESSION_TOKEN, config.ALERT_AWS_SECRET_ACCESS_KEY, config.ALERT_AWS_SESSION_TOKEN, secretKey];
-  const message = values.join(' ') + ' db.example.invalid:5432 backup_reader example members';
-  const capture = stderrCapture(config);
-  for (const byte of Buffer.from(message)) capture.append(Buffer.from([byte]));
-  const detail = capture.detail();
-  for (const value of values) expect(detail).not.toContain(value);
-  expect(detail).toContain('db.example.invalid:5432 backup_reader example members');
-  const { padding } = secretRedactor(config);
-  for (const value of values) {
-    const boundary = stderrCapture(config);
-    boundary.append(Buffer.from('prefix ' + value + 'x'.repeat(DIAGNOSTIC_LIMIT + padding - Math.floor(value.length / 2))));
-    expect(boundary.detail()).not.toContain(value.slice(Math.floor(value.length / 2)));
-    expect(Buffer.byteLength(boundary.detail())).toBeLessThanOrEqual(DIAGNOSTIC_LIMIT);
-  }
+it('classifies split chunks and discards all raw text at the capture boundary', () => {
+  const capture = stderrCapture('psql');
+  for (const byte of Buffer.from('ERROR: 42501: permission denied for table members\nDETAIL: private row\n')) capture.append(Buffer.from([byte]));
+  expect(capture.details()).toEqual({ cause: 'missing-select-table', sqlstate: '42501', tool: 'psql' });
+  const boundary = stderrCapture('psql');
+  boundary.append(Buffer.from('é'.repeat(DIAGNOSTIC_LIMIT) + 'private suffix\nERROR: permission denied for table members\n'));
+  expect(boundary.details()).toEqual({ cause: 'missing-select-table', tool: 'psql' });
 });
 
 it('keeps spawn errors and termination signals in the failure diagnostics', async () => {
   const { local, stub } = sandbox();
   await expect(local.run('psql', [])).rejects.toMatchObject({ diagnostics: {
-    errorName: 'Error', detail: expect.stringContaining('ENOENT'), exitCode: -2, signal: null,
+    cause: 'missing-binary', tool: 'psql', exitCode: -2, signal: null,
   } });
   stub('age', "process.kill(process.pid, 'SIGTERM');");
   await expect(local.run('age', [])).rejects.toMatchObject({ diagnostics: { exitCode: null, signal: 'SIGTERM' } });
@@ -178,4 +185,112 @@ setTimeout(() => process.exit(0), 4_000);`);
     controller.abort();
     await result;
   }
+});
+
+it.each([
+  ['psql', 'psql: error: connection to server at "authentication-db", port 5432 failed: Connection refused', 'unreachable'],
+  ['psql', 'psql: error: could not translate host name "db.example.invalid" to address: Name or service not known', 'dns'],
+  ['psql', 'psql: error: connection to server at "db.example.invalid" failed: SSL error: certificate verify failed', 'tls'],
+  ['psql', 'FATAL: password authentication failed for user "reader"', 'wrong-password'],
+  ['psql', 'FATAL: permission denied for database example', 'missing-connect'],
+  ['psql', 'ERROR: permission denied for schema public', 'missing-schema-usage'],
+  ['pg_dump', 'pg_dump: error: query failed: ERROR: permission denied for table members', 'missing-select-table'],
+  ['pg_dump', 'pg_dump: error: query failed: ERROR: permission denied for sequence members_id_seq', 'missing-select-sequence'],
+  ['pg_dump', 'pg_dump: error: aborting because of server version mismatch', 'server-version-mismatch'],
+  ['pg_dump', 'pg_dump: error: could not write to output file: No space left on device', 'disk-full'],
+  ['age', 'age: error: malformed recipient "secret"', 'age-recipient'],
+] as const)('logs only a safe cause for %s failures: %s', async (command, message, cause) => {
+  const { local, stub } = sandbox();
+  stub(command, `process.stderr.write(${JSON.stringify(message + '\nDETAIL: row contains (+48123456789, person@example.invalid)\nCONTEXT: SELECT secret FROM members\nhttps://storage.example.invalid?X-Amz-Signature=private\n')}); process.exitCode = 2;`);
+  await expect(local.run(command, [])).rejects.toMatchObject({ diagnostics: { cause, tool: command, exitCode: 2 } });
+  const error = await local.run(command, []).catch((failure: unknown) => failure);
+  const logged = JSON.stringify(error);
+  for (const value of ['authentication-db', 'db.example.invalid', 'person@', 'SELECT', 'private', '+48123456789']) expect(logged).not.toContain(value);
+});
+
+it.each([Object.create(null), { toString() { throw new Error('private'); } }, new Proxy({}, { get() { throw new Error('private'); } })])('totally normalizes unprintable rejection %#', (error: unknown) => {
+  expect(failureDetails(error)).toEqual({ cause: 'unknown' });
+});
+
+it('never emits arbitrary SDK messages or error names', () => {
+  const error = Object.assign(new Error('arn:aws:iam::123456789012:user/private +48123456789 https://example.invalid/signed?token=private'), {
+    name: 'PrivateAccountName', $metadata: { httpStatusCode: 403 },
+  });
+  expect(failureDetails(error)).toEqual({ cause: 'unknown', httpStatus: 403 });
+});
+
+it('discards overlong UTF-8 lines and invalid bytes instead of logging a text tail', () => {
+  const capture = stderrCapture('psql');
+  capture.append(Buffer.from('é'.repeat(DIAGNOSTIC_LIMIT)));
+  capture.append(Buffer.from([0xff]));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql' });
+});
+
+it.each(['backup', 'healthy'])('keeps protocol constants when a password equals %s', async (password) => {
+  const parent = `process.argv = ['node', 'runner', 'backup']; await import(${JSON.stringify(moduleUrl('backup-runner'))});`;
+  await expect(exec(process.execPath, ['--input-type=module', '-e', parent], {
+    cwd: resolve(import.meta.dirname, '../..'), env: { PGPASSWORD: password }, timeout: 5000,
+  })).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('"mode":"backup"') });
+});
+
+
+it('sets a failed process exit code and logs a total fallback if the job rejects outside its handler', async () => {
+  await expect(exec(process.execPath, [join(compiled, 'reject-job.cjs')], { env: {}, timeout: 5000 })).rejects.toMatchObject({
+    code: 1, stderr: '{"level":"error","event":"runner-failed","reason":"unknown backup failure","cause":"unknown"}\n',
+  });
+});
+
+it.each([
+  ['AccessDenied', 's3-access-denied'], ['NoSuchBucket', 'missing-bucket'], ['PermanentRedirect', 'wrong-region'],
+  ['AuthorizationHeaderMalformed', 'wrong-region'], ['PreconditionFailed', 'existing-object'],
+] as const)('maps AWS %s without logging signed URLs or account data', (name, cause) => {
+  const error = Object.assign(new Error('arn:aws:iam::123456789012:user/private +48123456789 https://example.invalid?X-Amz-Signature=private'), {
+    name, $metadata: { httpStatusCode: 403 },
+  });
+  expect(failureDetails(error, 's3')).toEqual({ cause, tool: 's3', errorName: name, httpStatus: 403 });
+});
+
+it('keeps only SQLSTATE and structured fields from driver errors', () => {
+  expect(failureDetails(Object.assign(new Error('private SQL and row values'), { code: '42501' }), 'psql')).toEqual({
+    cause: 'unknown', tool: 'psql', sqlstate: '42501',
+  });
+});
+
+it.each(['DETAIL: row contains (secret)', 'CONTEXT: COPY members, line 1: private', 'SELECT private FROM members', 'arn:aws:iam::123456789012:user/private'])('does not classify or emit arbitrary text: %s', (message) => {
+  const capture = stderrCapture('psql');
+  capture.append(Buffer.from(message));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql' });
+});
+
+it('preserves a permanent error even when later addresses report network failures', () => {
+  const capture = stderrCapture('psql');
+  capture.append(Buffer.from('FATAL: password authentication failed for user "private"\nconnection to server at "password-db" failed: Connection refused\n'));
+  expect(capture.details()).toEqual({ cause: 'wrong-password', tool: 'psql' });
+});
+
+
+it.each(['backup', 'healthy'])('does not replace successful protocol fields when the password equals %s', async (password) => {
+  const { stdout, stderr } = await exec(process.execPath, [join(compiled, 'healthy-job.cjs')], { env: { PGPASSWORD: password }, timeout: 5000 });
+  expect(stderr).toBe('');
+  expect(stdout).toBe('{"level":"info","mode":"backup","event":"healthy"}\n');
+});
+
+it('keeps an unknown PostgreSQL SQLSTATE without its message or object name', () => {
+  const capture = stderrCapture('psql');
+  capture.append(Buffer.from('ERROR:  42P01: relation "private_table" does not exist\nLOCATION: private_source\n'));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql', sqlstate: '42P01' });
+});
+
+
+it('does not retry a network failure combined with an unknown fatal PostgreSQL error', () => {
+  const capture = stderrCapture('psql');
+  capture.append(Buffer.from('Connection refused\nFATAL:  3D000: database "private" does not exist\nConnection refused\n'));
+  expect(capture.details()).toEqual({ cause: 'unknown', tool: 'psql', sqlstate: '3D000' });
+});
+
+it('rejects unallowlisted fields even on a backup failure object', () => {
+  const error = new BackupFailure('private arbitrary reason');
+  Object.assign(error.diagnostics, { cause: 'private', tool: 'private', signal: 'private', errorName: 'private', detail: 'private', httpStatus: 403 });
+  expect(JSON.stringify(failureDetails(error))).toBe('{"cause":"unknown","httpStatus":403}');
+  expect(failureReason(error)).toBe('unknown backup failure');
 });

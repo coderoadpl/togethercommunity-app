@@ -27,7 +27,7 @@ async function s3Request<T>(action: string, send: () => Promise<T>): Promise<T> 
   try {
     return await send();
   } catch (error) {
-    throw new BackupFailure(`S3 ${action} failed`, failureDetails(error));
+    throw new BackupFailure(`S3 ${action} failed`, failureDetails(error, 's3'));
   }
 }
 
@@ -53,8 +53,8 @@ export function s3Writer(settings: Settings, client: Pick<S3Client, 'send'>, sig
         }), { abortSignal: signal });
         return result.ChecksumSHA256;
       } catch (error) {
-        if (preconditionFailed(error)) throw new BackupFailure('S3 backup object already exists', failureDetails(error));
-        throw new BackupFailure('S3 upload failed', failureDetails(error));
+        if (preconditionFailed(error)) throw new BackupFailure('S3 backup object already exists', failureDetails(error, 's3'));
+        throw new BackupFailure('S3 upload failed', failureDetails(error, 's3'));
       } finally {
         if (typeof upload !== 'string') upload.destroy();
       }

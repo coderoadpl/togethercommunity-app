@@ -1,15 +1,29 @@
 import type { Readable } from 'node:stream';
 
-export type FailureDetails = {
-  detail?: string;
-  errorName?: string;
-  exitCode?: number | null;
-  signal?: string | null;
-  httpStatus?: number;
-};
+import { z } from 'zod';
+
+const awsNames = z.enum(['AccessDenied', 'AccessDeniedException', 'AuthorizationErrorException', 'NoSuchBucket',
+  'PermanentRedirect', 'AuthorizationHeaderMalformed', 'IllegalLocationConstraintException', 'PreconditionFailed',
+  'ConditionalRequestConflict', 'RequestTimeout', 'RequestTimeoutException', 'SlowDown', 'ServiceUnavailable',
+  'InternalError', 'InvalidAccessKeyId', 'SignatureDoesNotMatch', 'ExpiredToken', 'InvalidToken']);
+export const failureDetailsSchema = z.object({
+  cause: z.enum(['unknown', 'unreachable', 'timeout', 'dns', 'tls', 'wrong-password', 'missing-connect',
+    'missing-schema-usage', 'missing-select-table', 'missing-select-sequence', 'server-version-mismatch',
+    'disk-full', 'missing-binary', 'age-recipient', 's3-access-denied', 'missing-bucket', 'wrong-region', 'existing-object']).catch('unknown'),
+  tool: z.enum(['psql', 'pg_dump', 'age', 's3', 'sns']).optional().catch(undefined),
+  sqlstate: z.string().regex(/^[0-9A-Z]{5}$/u).optional().catch(undefined),
+  attempt: z.number().int().min(1).max(3).optional().catch(undefined),
+  errorName: awsNames.optional().catch(undefined),
+  exitCode: z.number().int().min(-65535).max(255).nullable().optional().catch(undefined),
+  signal: z.enum(['SIGTERM', 'SIGINT', 'SIGKILL', 'SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGPIPE', 'SIGHUP']).nullable().optional().catch(undefined),
+  httpStatus: z.number().int().min(100).max(599).optional().catch(undefined),
+});
+
+export type FailureDetails = z.infer<typeof failureDetailsSchema>;
+export type FailureCause = FailureDetails['cause'];
 
 export class BackupFailure extends Error {
-  constructor(message: string, readonly diagnostics: FailureDetails = {}) {
+  constructor(message: string, readonly diagnostics: FailureDetails = { cause: 'unknown' }) {
     super(message);
   }
 }
@@ -73,12 +87,12 @@ export type ResultDetails = {
   ageHours?: number;
 };
 
-export type LogEvent = ResultDetails & FailureDetails & {
+export type LogEvent = ResultDetails & Omit<FailureDetails, 'cause'> & {
   level: 'info' | 'warn' | 'error';
   mode: Mode | 'invalid';
   event: string;
   reason?: string;
-  cause?: 'invalid-mode' | 'outside-cluster';
+  cause?: FailureCause | 'invalid-mode' | 'outside-cluster';
   backupKeys?: string[];
   objects?: BackupObjectLog[];
   manifest?: BackupManifestLog;

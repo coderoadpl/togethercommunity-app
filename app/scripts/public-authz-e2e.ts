@@ -16,6 +16,7 @@ import {
 } from '#core/contract/index.js';
 
 import { requestMagicLink, signInWithPassword } from './login-flow.js';
+import { createPageDiagnostics, gotoWithDiagnostics, redactDiagnosticText, withNavigationDiagnostics } from './e2e-page-diagnostics.js';
 
 import { assertSafeE2eDatabaseReset, resolveE2eDatabaseUrl } from './e2e-config.js';
 import {
@@ -29,6 +30,7 @@ import {
 
 const viteBin = join(rootDir, 'node_modules/.bin/vite');
 const webDistDir = join(rootDir, 'dist/web');
+const diagnostics = createPageDiagnostics(join(rootDir, 'e2e-artifacts'));
 const chromeExecutablePath = process.env['PLAYWRIGHT_CHROME_EXECUTABLE_PATH'];
 const E2E_DB = 'together_e2e_public_authz';
 const baseDatabaseUrl = resolveE2eDatabaseUrl(process.env);
@@ -180,7 +182,7 @@ const expectNoDiscussionControls = async (page: Page, label: string): Promise<vo
 };
 
 const runHomeJourney = async (page: Page, studioBaseUrl: string): Promise<void> => {
-  await page.goto(`${studioBaseUrl}/`, { waitUntil: 'domcontentloaded' });
+  await gotoWithDiagnostics(page, 'anonymous-home-document', `${studioBaseUrl}/`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('anon-home-feed').waitFor({ state: 'visible', timeout: 15000 });
   await page.getByTestId('anon-sidebar').waitFor({ state: 'visible' });
   await page.getByTestId(`anon-sidebar-space-${studioSpaceId}`).waitFor({ state: 'visible' });
@@ -241,12 +243,12 @@ const runHomeJourney = async (page: Page, studioBaseUrl: string): Promise<void> 
 };
 
 const runReadOnlyCommunityJourney = async (page: Page, studioBaseUrl: string): Promise<void> => {
-  await page.goto(`${studioBaseUrl}/community/${studioSpaceId}`, { waitUntil: 'domcontentloaded' });
+  await gotoWithDiagnostics(page, 'public-space-document', `${studioBaseUrl}/community/${studioSpaceId}`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId(`public-feed-post-${publicThreadId}`).waitFor({ state: 'visible', timeout: 15000 });
   await page.getByTestId('anon-read-only').waitFor({ state: 'visible' });
   await expectNoDiscussionControls(page, 'public space feed');
 
-  await page.goto(`${studioBaseUrl}/community/${studioSpaceId}/posts/${publicThreadId}`, {
+  await gotoWithDiagnostics(page, 'public-thread-document', `${studioBaseUrl}/community/${studioSpaceId}/posts/${publicThreadId}`, {
     waitUntil: 'domcontentloaded',
   });
   await page.getByTestId('public-thread').waitFor({ state: 'visible', timeout: 15000 });
@@ -270,7 +272,7 @@ const runReadOnlyCommunityJourney = async (page: Page, studioBaseUrl: string): P
 };
 
 const runCourseJourney = async (page: Page, studioBaseUrl: string): Promise<void> => {
-  await page.goto(`${studioBaseUrl}/my/courses/${publicCourseId}`, { waitUntil: 'domcontentloaded' });
+  await gotoWithDiagnostics(page, 'public-course-document', `${studioBaseUrl}/my/courses/${publicCourseId}`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId('anon-course-program').waitFor({ state: 'visible', timeout: 15000 });
 
   await page.getByTestId('guest-course-offer').waitFor({ state: 'visible' });
@@ -347,17 +349,17 @@ const runCourseJourney = async (page: Page, studioBaseUrl: string): Promise<void
   assert(await locked.getAttribute('href') === null, 'non-preview lesson exposed a navigation link');
 
   await preview.click();
-  await page.waitForURL(
+  await withNavigationDiagnostics(page, 'course-preview-navigation', `/my/courses/${publicCourseId}/lessons/${previewLessonId}`, () => page.waitForURL(
     (url) => url.pathname === `/my/courses/${publicCourseId}/lessons/${previewLessonId}`,
     { timeout: 15000 },
-  );
+  ));
   await page.getByTestId('lesson-html').waitFor({ state: 'visible', timeout: 15000 });
 
-  await page.goto(
-    `${studioBaseUrl}/my/courses/${publicCourseId}/lessons/${lockedLessonId}`,
+  await gotoWithDiagnostics(
+    page, 'locked-lesson-document', `${studioBaseUrl}/my/courses/${publicCourseId}/lessons/${lockedLessonId}`,
     { waitUntil: 'domcontentloaded' },
   );
-  await page.waitForURL((url) => url.pathname === '/login', { timeout: 15000 });
+  await withNavigationDiagnostics(page, 'locked-lesson-login-redirect', '/login', () => page.waitForURL((url) => url.pathname === '/login', { timeout: 15000 }));
   console.log('public-authz-e2e: public course preview and locked lessons OK');
 };
 
@@ -419,11 +421,11 @@ const runReturningVisitorJourney = async (browser: Browser, baseUrl: string): Pr
     for (const role of ['owner', 'member', 'guest']) {
       for (const state of role === 'guest' ? ['absent'] : ['expired', 'deleted']) {
         const email = role === 'owner' ? 'creator@together.dev' : 'student.active@together.dev';
-        const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        const context = await diagnostics.newContext(browser, { viewport: { width: 390, height: 844 } });
         await context.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
         if (role !== 'guest') {
           const login = await context.newPage();
-          await login.goto(`${baseUrl}/login`);
+          await gotoWithDiagnostics(login, `returning-${role}-${state}-login-document`, `${baseUrl}/login`);
           if (role === 'owner') {
             await signInWithPassword(login, email, 'demo-password-15');
           } else {
@@ -432,10 +434,10 @@ const runReturningVisitorJourney = async (browser: Browser, baseUrl: string): Pr
             await link.waitFor({ state: 'visible', timeout: 15000 });
             const href = await link.getAttribute('href');
             assert(href !== null, 'Missing local development magic link');
-            await login.goto(href);
+            await gotoWithDiagnostics(login, `returning-${role}-${state}-magic-link-document`, href);
           }
-          await login.waitForURL(/\/(?:my|start)(?:[/?#]|$)/, { timeout: 15000 });
-          await login.goto('about:blank');
+          await withNavigationDiagnostics(login, `returning-${role}-${state}-sign-in-navigation`, '/my or /start', () => login.waitForURL(/\/(?:my|start)(?:[/?#]|$)/, { timeout: 15000 }));
+          await gotoWithDiagnostics(login, `returning-${role}-${state}-blank-document`, 'about:blank');
           const cookies = await context.cookies(baseUrl);
           assert(cookies.some((cookie) => cookie.name.includes('session_token')), 'Session cookie missing');
         }
@@ -447,9 +449,9 @@ const runReturningVisitorJourney = async (browser: Browser, baseUrl: string): Pr
           assert(invalidated.rowCount !== null && invalidated.rowCount > 0, `${role} ${state}: no session was invalidated`);
         }
         const page = await context.newPage();
-        await page.goto(`${baseUrl}/my/courses/${publicCourseId}/lessons/${previewLessonId}`);
+        await gotoWithDiagnostics(page, `returning-${role}-${state}-preview-document`, `${baseUrl}/my/courses/${publicCourseId}/lessons/${previewLessonId}`);
         await page.getByTestId('lesson-html').waitFor({ state: 'visible', timeout: 15000 });
-        await page.waitForLoadState('networkidle');
+        await withNavigationDiagnostics(page, `returning-${role}-${state}-network-idle`, `/my/courses/${publicCourseId}/lessons/${previewLessonId}`, () => page.waitForLoadState('networkidle'));
         const me = await context.request.get(new URL(API_PATHS.me, baseUrl).toString());
         assert(me.status() === 401, `${role} ${state}: identity was still authenticated`);
         const preview = await context.request.get(new URL(API_PATHS.studentLesson.replace(':lessonId', previewLessonId), baseUrl).toString());
@@ -469,18 +471,18 @@ const runReturningVisitorJourney = async (browser: Browser, baseUrl: string): Pr
 
 const runHeaderSignInReturnJourney = async (browser: Browser, baseUrl: string): Promise<void> => {
   const returnPath = `/community/${studioSpaceId}?x=1`;
-  const context = await browser.newContext();
+  const context = await diagnostics.newContext(browser);
   await context.addInitScript(() => window.localStorage.setItem('together-language', 'en'));
   const page = await context.newPage();
-  await page.goto(`${baseUrl}${returnPath}`, { waitUntil: 'domcontentloaded' });
+  await gotoWithDiagnostics(page, 'header-return-document', `${baseUrl}${returnPath}`, { waitUntil: 'domcontentloaded' });
   await page.getByTestId(`public-feed-post-${publicThreadId}`).waitFor({ state: 'visible', timeout: 15000 });
   await page.getByRole('banner').getByRole('link', { name: 'Sign in', exact: true }).click();
-  await page.waitForURL(
+  await withNavigationDiagnostics(page, 'header-sign-in-navigation', '/login', () => page.waitForURL(
     (url) => url.pathname === '/login' && url.searchParams.get('returnTo') === returnPath,
     { timeout: 15000 },
-  );
+  ));
   await signInWithPassword(page, 'creator@together.dev', 'demo-password-15');
-  await page.waitForURL((url) => url.pathname !== '/login', { timeout: 15000 });
+  await withNavigationDiagnostics(page, 'header-sign-in-return-navigation', returnPath, () => page.waitForURL((url) => url.pathname !== '/login', { timeout: 15000 }));
   assert(page.url() === `${baseUrl}${returnPath}`, `header sign-in returned to ${page.url()} instead of ${returnPath}`);
   await context.close();
   console.log('public-authz-e2e: header sign-in return path OK');
@@ -519,12 +521,11 @@ try {
       ? { executablePath: chromeExecutablePath, headless: true }
       : { channel: 'chrome', headless: true },
   );
-  const context = await browser.newContext();
+  const context = await diagnostics.newContext(browser);
   await context.addInitScript(() => {
     window.localStorage.setItem('together-language', 'en');
   });
   const page = await context.newPage();
-  page.on('pageerror', (error) => console.log(`  [browser:pageerror] ${error.message}`));
 
   await runReturningVisitorJourney(browser, studioBaseUrl);
   await runHeaderSignInReturnJourney(browser, studioBaseUrl);
@@ -535,7 +536,8 @@ try {
   await context.close();
   console.log(`\npublic-authz-e2e: PASS (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
 } catch (error) {
-  const message = error instanceof E2eFailure ? error.message : String(error);
+  await diagnostics.capture(browser, error);
+  const message = redactDiagnosticText(error instanceof E2eFailure ? error.message : String(error));
   console.error(`\npublic-authz-e2e: FAIL\n${message}`);
   process.exitCode = 1;
 } finally {

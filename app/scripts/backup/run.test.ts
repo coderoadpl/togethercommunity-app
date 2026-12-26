@@ -161,9 +161,96 @@ describe('backup', () => {
     expect(h.effects.alert).not.toHaveBeenCalled();
     expect(h.onDiscard).toHaveBeenCalledTimes(1);
     expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
-      'plaintext-removed', 's3-checksum-sha256-confirmed', 'healthy',
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'backup-completed', 'healthy',
     ]);
+    expect(h.effects.log).toHaveBeenCalledWith({ level: 'info', mode: 'backup', event: 's3-checksum-sha256-confirmed' });
+    expect(h.effects.log).toHaveBeenLastCalledWith({ level: 'info', mode: 'backup', event: 'healthy' });
+    expect(h.effects.log).toHaveBeenCalledWith({
+      level: 'info', mode: 'backup', event: 'backup-completed',
+      objects: [
+        { key: `${base}.dump.age`, bytes: cipher.length, sha256: cipherHex },
+        { key: `${base}.sha256`, bytes: Buffer.byteLength(checksums), sha256: hash(checksums) },
+        { key: `${base}.manifest.json`, bytes: Buffer.byteLength(body.text), sha256: hash(body.text) },
+      ],
+      manifest: {
+        timestamp: manifest.timestamp, source: manifest.source, database: manifest.database, serverVersion: manifest.serverVersion,
+        pgMajor: manifest.pgMajor, dumpBytes: manifest.dumpBytes, encryptedBytes: manifest.encryptedBytes,
+        sha256Dump: dumpHex, sha256Encrypted: cipherHex, recipientSha256, rowCounts: core,
+        origin: { pod: 'fake-pod', job: 'fake-job' },
+      },
+    });
     expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each([1, 2, 3])('waits for upload %i to confirm before logging completion', async (index) => {
+    const h = harness();
+    let confirm: (() => void) | undefined;
+    let uploads = 0;
+    h.put.mockImplementation(async (_key, _body, sum) => {
+      if (++uploads !== index) return sum;
+      return await new Promise<string>((resolve) => { confirm = () => resolve(sum); });
+    });
+    const job = h.job('backup', writerEnv);
+    await vi.waitFor(() => expect(h.put).toHaveBeenCalledTimes(index));
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual(['plaintext-removed']);
+    if (!confirm) throw new Error('test expected a pending upload');
+    confirm();
+    expect(await job).toBe(0);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'backup-completed', 'healthy',
+    ]);
+  });
+
+  it('records UTF-8 byte sizes and excludes connection settings, credentials and unlisted manifest fields', async () => {
+    const h = harness();
+    const ageKey = 'AGE-SECRET-KEY-1' + 'A'.repeat(58);
+    const config = {
+      ...writerEnv, AWS_SESSION_TOKEN: 'fake-storage-token', ALERT_AWS_SESSION_TOKEN: 'fake-alert-token',
+      ALERT_AWS_ACCESS_KEY_ID: 'fake-alert-id', ALERT_AWS_SECRET_ACCESS_KEY: 'fake-alert-secret', AGE_IDENTITY: ageKey,
+      BACKUP_REHEARSAL: 'true', BACKUP_S3_ENDPOINT: 'https://storage.example.invalid', UNRELATED_CONFIG: 'fake-unrelated-env',
+    };
+    h.effects.run.mockResolvedValueOnce('t|on|backup_reader|f|170005').mockResolvedValueOnce(JSON.stringify({
+      serverVersion: '17.5', database: 'example_é', rowCounts: core,
+      host: 'db.example.invalid', port: 5432, url: dbUrl, password: 'fake:pass', futureField: 'fake-future-secret',
+    }));
+    expect(await h.job('backup', { ...config, POD_NAME: 'fake-pod', JOB_NAME: 'fake-job' })).toBe(0);
+    const body = h.put.mock.calls[2]?.[1];
+    if (!body || !('text' in body)) throw new Error('test expected a manifest upload');
+    expect(Buffer.byteLength(body.text)).toBeGreaterThan(body.text.length);
+    const completed = h.effects.log.mock.calls.find(([event]) => event.event === 'backup-completed')?.[0];
+    expect(completed?.manifest?.database).toBe('example_é');
+    expect(completed?.objects?.[2]).toEqual({ key: `${base}.manifest.json`, bytes: Buffer.byteLength(body.text), sha256: hash(body.text) });
+    expect(Object.keys(completed?.manifest ?? {}).sort()).toEqual([
+      'timestamp', 'source', 'database', 'serverVersion', 'pgMajor', 'dumpBytes', 'encryptedBytes',
+      'sha256Dump', 'sha256Encrypted', 'recipientSha256', 'rowCounts', 'origin',
+    ].sort());
+    const logs = JSON.stringify(h.effects.log.mock.calls);
+    for (const value of [
+      dbUrl, 'db.example.invalid', '5432', 'backup_reader', 'fake:pass', 'fake%3Apass', recipient, ageKey,
+      config.AWS_ACCESS_KEY_ID, config.AWS_SECRET_ACCESS_KEY, config.AWS_SESSION_TOKEN,
+      config.ALERT_AWS_ACCESS_KEY_ID, config.ALERT_AWS_SECRET_ACCESS_KEY, config.ALERT_AWS_SESSION_TOKEN,
+      config.BACKUP_S3_ENDPOINT, config.UNRELATED_CONFIG, 'fake-future-secret', 'mock plain bytes', cipher.toString(), 'rehearsal',
+    ]) expect(logs).not.toContain(value);
+  });
+
+  it.each(['POD_NAME', 'JOB_NAME'])('does not log a URL or arbitrary text supplied as %s', async (field) => {
+    const h = harness();
+    const value = 'https://origin.example.invalid:5432/backup_reader';
+    expect(await h.job('backup', { ...writerEnv, [field]: value })).toBe(0);
+    expect(h.effects.log).toHaveBeenCalledWith(expect.objectContaining({ event: 'backup-completed', manifest: expect.objectContaining({ origin: 'unknown' }) }));
+    expect(JSON.stringify(h.effects.log.mock.calls)).not.toContain(value);
+  });
+
+  it.each(['database', 'serverVersion', 'pod', 'job'])('redacts known secrets echoed in the completion manifest %s', async (field) => {
+    const h = harness();
+    const config = { ...writerEnv, AWS_SESSION_TOKEN: 'fake-storage-token' };
+    const token = config.AWS_SESSION_TOKEN;
+    const metadata = { serverVersion: '17.5', database: 'example', rowCounts: core, ...(['database', 'serverVersion'].includes(field) ? { [field]: token } : {}) };
+    h.effects.run.mockResolvedValueOnce('t|on|backup_reader|f|170005').mockResolvedValueOnce(JSON.stringify(metadata));
+    expect(await h.job('backup', { ...config, POD_NAME: field === 'pod' ? token : 'fake-pod', JOB_NAME: field === 'job' ? token : 'fake-job' })).toBe(0);
+    const completed = h.effects.log.mock.calls.find(([event]) => event.event === 'backup-completed')?.[0];
+    expect(JSON.stringify(completed)).toContain('[REDACTED]');
+    expect(JSON.stringify(h.effects.log.mock.calls)).not.toContain(token);
   });
 
   it.each([
@@ -277,6 +364,9 @@ describe('backup', () => {
     expect(await h.job('backup', writerEnv)).toBe(1);
     expect(h.put).toHaveBeenCalledTimes(3);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('missing core tables'));
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual([
+      'plaintext-removed', 's3-checksum-sha256-confirmed', 'failed',
+    ]);
   });
 
   it('lets just one of two interleaved jobs create the three backup objects', async () => {
@@ -321,6 +411,20 @@ describe('backup', () => {
     expect(await h.job('backup', writerEnv)).toBe(1);
     expect(h.put).toHaveBeenCalledTimes(index);
     expect(h.effects.alert).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('did not confirm the uploaded SHA-256'));
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual(['plaintext-removed', 'failed']);
+    expect(readdirSync(h.root)).toEqual([]);
+  });
+
+  it.each([1, 2, 3])('never logs completion when upload %i rejects', async (index) => {
+    const h = harness();
+    let uploads = 0;
+    h.put.mockImplementation(async (_key, _body, sum) => {
+      if (++uploads === index) throw new BackupFailure('S3 upload failed');
+      return sum;
+    });
+    expect(await h.job('backup', writerEnv)).toBe(1);
+    expect(h.put).toHaveBeenCalledTimes(index);
+    expect(h.effects.log.mock.calls.map(([event]) => event.event)).toEqual(['plaintext-removed', 'failed']);
     expect(readdirSync(h.root)).toEqual([]);
   });
 
@@ -366,7 +470,9 @@ describe('monitor', () => {
     expect(await h.job('monitor')).toBe(0);
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${base}.manifest.json`);
     expect(h.effects.writer).not.toHaveBeenCalled();
-    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({ level: 'info', mode: 'monitor', event: 'healthy', origin: 'legacy' });
+    expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
+      level: 'info', mode: 'monitor', event: 'healthy', origin: 'legacy', backupKey: base, encryptedBytes: cipher.length, ageHours: 4,
+    });
   });
 
   it('logs the origin identifiers without copying other manifest fields', async () => {
@@ -376,6 +482,7 @@ describe('monitor', () => {
     expect(await h.job('monitor')).toBe(0);
     expect(h.effects.log).toHaveBeenCalledExactlyOnceWith({
       level: 'info', mode: 'monitor', event: 'healthy', origin: { pod: 'fake-pod', job: 'fake-job' },
+      backupKey: base, encryptedBytes: cipher.length, ageHours: 4,
     });
   });
 
@@ -571,6 +678,7 @@ describe('integrity', () => {
     expect(r.get).toHaveBeenCalledExactlyOnceWith(`${future}.manifest.json`);
     expect(monitor.effects.log).toHaveBeenCalledExactlyOnceWith({
       level: 'error', mode: 'monitor', event: 'failed', reason: 'newest backup is more than five minutes in the future', origin: 'unknown',
+      backupKey: future, encryptedBytes: cipher.length, ageHours: 0,
     });
   });
 

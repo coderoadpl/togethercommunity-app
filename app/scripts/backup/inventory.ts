@@ -162,7 +162,7 @@ export function validateManifest(raw: object, set: BackupSet, coreTables: readon
   return manifest;
 }
 
-export function manifestOrigin(manifest: z.infer<typeof manifestSchema>): ManifestOrigin {
+export function manifestOrigin(manifest: Pick<z.infer<typeof manifestSchema>, 'origin' | 'runUrl'>): ManifestOrigin {
   const parsed = kubernetesOrigin.safeParse(manifest.origin);
   if (parsed.success) {
     const pod = resourceName.safeParse(parsed.data.pod);

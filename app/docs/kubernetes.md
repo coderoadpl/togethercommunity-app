@@ -111,7 +111,9 @@ retrieval instructions; bundled npm package notices are in
   fails if the set is incomplete, at least 36 hours old, or more than five
   minutes in the future. The result includes the validated manifest's origin:
   pod or job names when available, `legacy` for older manifests with a run URL
-  (without logging the URL), or `unknown`.
+  (without logging the URL), or `unknown`. Once the manifest is validated, the
+  result also includes the key base (`backupKey`), encrypted byte size
+  (`encryptedBytes`) and age in whole hours (`ageHours`), on success or failure.
 - `retention-check` requires a complete set for each of the latest 35 UTC days,
   including today, so run it after today's backup. It also fails if any object's
   key is dated more than 36 UTC days before the current UTC day. The coverage
@@ -154,6 +156,24 @@ retrieval instructions; bundled npm package notices are in
 - Only `BACKUP_REHEARSAL=true` enables endpoint overrides via
   `BACKUP_S3_ENDPOINT` or `ALERT_SNS_ENDPOINT`. Set none of these in production.
   Production readers reject rehearsal manifests.
+
+After S3 confirms the SHA-256 of all three uploaded objects and the core-table
+check passes, `backup` writes one structured `info` event, `backup-completed`.
+Its `objects` list records each full object `key`, `bytes` and lowercase hex
+`sha256` for the encrypted dump (`.dump.age`), checksum file (`.sha256`) and
+manifest (`.manifest.json`). Sizes and digests cover the exact uploaded bytes,
+including the final newline of each text object. Its `manifest` object logs
+only this explicit field list: `timestamp`, `source`, `database`, `serverVersion`,
+`pgMajor`, `dumpBytes`, `encryptedBytes`, `sha256Dump`, `sha256Encrypted`,
+`recipientSha256`, `rowCounts` and `origin`. Origin contains validated pod/job
+names when present, otherwise `unknown`. This event contains no connection host,
+port, URL, login, credentials, recipient key, environment or row contents;
+known secret values echoed in its nested fields are redacted. Role, dump file
+name, rehearsal marker and future manifest fields are not copied into the log.
+The existing `s3-checksum-sha256-confirmed` and backup `healthy` events are
+unchanged. A failed or unconfirmed upload emits neither of these success
+events nor `backup-completed`; a missing core table can emit the checksum
+confirmation but never `backup-completed` or `healthy`.
 
 Failed commands (`psql`, `pg_dump`, `age`) log a short `reason` and a separate
 `detail` containing up to the last 4 KiB of stderr, with `exitCode` and `signal`.

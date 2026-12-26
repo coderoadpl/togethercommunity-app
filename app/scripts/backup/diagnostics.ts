@@ -1,5 +1,5 @@
 import { BackupFailure } from './contracts.js';
-import type { Env, FailureDetails, LogEvent } from './contracts.js';
+import type { Env, FailureDetails, LogEvent, ManifestOrigin } from './contracts.js';
 
 export const DIAGNOSTIC_LIMIT = 4 * 1024;
 const AGE_SECRET_KEY = /AGE-SECRET-KEY-1[0-9A-Z]{58}/giu;
@@ -77,8 +77,15 @@ export function failureDetails(error: unknown): FailureDetails {
   return details;
 }
 
+function redactOrigin(origin: ManifestOrigin, redact: (text: string) => string): ManifestOrigin {
+  return typeof origin === 'object' ? {
+    ...(origin.pod !== undefined ? { pod: redact(origin.pod) } : {}),
+    ...(origin.job !== undefined ? { job: redact(origin.job) } : {}),
+  } : origin;
+}
+
 export function redactLogEvent(event: LogEvent, redact: (text: string) => string): LogEvent {
-  const origin = event.origin;
+  const manifest = event.manifest;
   return {
     ...event,
     ...(event.reason !== undefined ? { reason: redact(event.reason) } : {}),
@@ -88,9 +95,17 @@ export function redactLogEvent(event: LogEvent, redact: (text: string) => string
     ...(event.signal !== undefined && event.signal !== null ? { signal: redact(event.signal) } : {}),
     ...(event.backupKey !== undefined ? { backupKey: redact(event.backupKey) } : {}),
     ...(event.backupKeys !== undefined ? { backupKeys: event.backupKeys.map(redact) } : {}),
-    ...(typeof origin === 'object' ? { origin: {
-      ...(origin.pod !== undefined ? { pod: redact(origin.pod) } : {}),
-      ...(origin.job !== undefined ? { job: redact(origin.job) } : {}),
+    ...(event.origin !== undefined ? { origin: redactOrigin(event.origin, redact) } : {}),
+    ...(event.objects !== undefined ? { objects: event.objects.map((object) => ({
+      key: redact(object.key), bytes: object.bytes, sha256: redact(object.sha256),
+    })) } : {}),
+    ...(manifest !== undefined ? { manifest: {
+      timestamp: redact(manifest.timestamp), source: redact(manifest.source), database: redact(manifest.database),
+      serverVersion: redact(manifest.serverVersion), pgMajor: manifest.pgMajor,
+      dumpBytes: manifest.dumpBytes, encryptedBytes: manifest.encryptedBytes,
+      sha256Dump: redact(manifest.sha256Dump), sha256Encrypted: redact(manifest.sha256Encrypted), recipientSha256: redact(manifest.recipientSha256),
+      rowCounts: Object.fromEntries(Object.entries(manifest.rowCounts).map(([table, count]) => [redact(table), count])),
+      origin: redactOrigin(manifest.origin, redact),
     } } : {}),
   };
 }

@@ -4,7 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 import { z } from 'zod';
 
 import { AGE_HEADER, alertRegionFrom, BackupFailure, isSourceKind, optional, parseMode, required, settingsFrom, SHA256_HEX } from './contracts.js';
-import type { Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
+import type { BackupObjectLog, Effects, Env, LocalEffects, Mode, ObjectBody, Reader, ResultDetails, Settings, Writer } from './contracts.js';
 import { failureDetails, redactLogEvent, secretRedactor } from './diagnostics.js';
 import { backupAgeHours, backupName, checkRetention, checksumFile, completeBackups, isFutureBackup, manifestOrigin, newestBackup, objectText, readManifest, readManifestJson, requireFresh, retentionStartDate, rowCountsSchema, utcStamp, validateManifest } from './inventory.js';
 import { DEFAULT_BACKUP_ROLE, majorVersion, parseProbe, postgresEnvironment, readOnlyFailures, validateRecipient } from './source.js';
@@ -66,8 +66,10 @@ async function upload(writer: Writer, key: string, body: ObjectBody, digest: str
   if (await writer.put(key, body, digest) !== digest) throw new BackupFailure('S3 did not confirm the uploaded SHA-256');
 }
 
-async function uploadText(writer: Writer, key: string, text: string): Promise<void> {
-  await upload(writer, key, { text }, createHash('sha256').update(text).digest('base64'));
+async function uploadText(writer: Writer, key: string, text: string): Promise<BackupObjectLog> {
+  const sha256 = createHash('sha256').update(text).digest('hex');
+  await upload(writer, key, { text }, Buffer.from(sha256, 'hex').toString('base64'));
+  return { key, bytes: Buffer.byteLength(text), sha256 };
 }
 
 async function writeBackup(effects: WriterEffects, env: Env, settings: Settings, signal: AbortSignal): Promise<void> {
@@ -115,13 +117,24 @@ async function writeBackup(effects: WriterEffects, env: Env, settings: Settings,
       ...(settings.rehearsal ? { rehearsal: true } : {}),
     };
     const writer = effects.writer(settings);
-    await upload(writer, `${base}.dump.age`, { path: encrypted, size: ciphertext.bytes }, Buffer.from(ciphertext.hex, 'hex').toString('base64'));
-    await uploadText(writer, `${base}.sha256`, checksumFile(name, dump.hex, ciphertext.hex));
-    await uploadText(writer, `${base}.manifest.json`, `${JSON.stringify(manifest)}\n`);
+    const encryptedObject = { key: `${base}.dump.age`, bytes: ciphertext.bytes, sha256: ciphertext.hex };
+    await upload(writer, encryptedObject.key, { path: encrypted, size: ciphertext.bytes }, Buffer.from(ciphertext.hex, 'hex').toString('base64'));
+    const checksumObject = await uploadText(writer, `${base}.sha256`, checksumFile(name, dump.hex, ciphertext.hex));
+    const manifestObject = await uploadText(writer, `${base}.manifest.json`, `${JSON.stringify(manifest)}\n`);
     effects.log({ level: 'info', mode: 'backup', event: 's3-checksum-sha256-confirmed' });
     if (settings.coreTables.some((table) => !Object.hasOwn(metadata.rowCounts, table))) {
       throw new BackupFailure('uploaded backup is missing core tables');
     }
+    effects.log({
+      level: 'info', mode: 'backup', event: 'backup-completed',
+      objects: [encryptedObject, checksumObject, manifestObject],
+      manifest: {
+        timestamp: manifest.timestamp, source: manifest.source, database: manifest.database, serverVersion: manifest.serverVersion,
+        pgMajor: manifest.pgMajor, dumpBytes: manifest.dumpBytes, encryptedBytes: manifest.encryptedBytes,
+        sha256Dump: manifest.sha256Dump, sha256Encrypted: manifest.sha256Encrypted, recipientSha256: manifest.recipientSha256,
+        rowCounts: manifest.rowCounts, origin: manifestOrigin({ origin: manifest.origin, runUrl: undefined }),
+      },
+    });
   });
 }
 
@@ -209,8 +222,10 @@ export async function runBackupJob(args: readonly string[], env: Env, unsafeEffe
       case 'monitor': {
         const reader = effects.reader(settings);
         const latest = await newestBackup(reader, settings);
-        details = { origin: manifestOrigin(await readManifest(reader, latest, settings)) };
-        requireFresh(latest, effects.now());
+        const manifest = await readManifest(reader, latest, settings);
+        const now = effects.now();
+        details = { origin: manifestOrigin(manifest), backupKey: latest.base, encryptedBytes: manifest.encryptedBytes, ageHours: backupAgeHours(latest, now) };
+        requireFresh(latest, now);
         break;
       }
       case 'integrity': {

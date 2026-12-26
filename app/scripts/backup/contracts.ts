@@ -49,10 +49,27 @@ export type LocalEffects = {
 };
 export type ManifestOrigin = { pod?: string; job?: string } | 'legacy' | 'unknown';
 
+export type BackupObjectLog = { key: string; bytes: number; sha256: string };
+type BackupManifestLog = {
+  timestamp: string;
+  source: string;
+  database: string;
+  serverVersion: string;
+  pgMajor: number;
+  dumpBytes: number;
+  encryptedBytes: number;
+  sha256Dump: string;
+  sha256Encrypted: string;
+  recipientSha256: string;
+  rowCounts: Record<string, number>;
+  origin: ManifestOrigin;
+};
+
 export type ResultDetails = {
   origin?: ManifestOrigin;
   incompleteSets?: number;
   backupKey?: string;
+  encryptedBytes?: number;
   ageHours?: number;
 };
 
@@ -63,6 +80,8 @@ export type LogEvent = ResultDetails & FailureDetails & {
   reason?: string;
   cause?: 'invalid-mode' | 'outside-cluster';
   backupKeys?: string[];
+  objects?: BackupObjectLog[];
+  manifest?: BackupManifestLog;
   region?: string;
 };
 

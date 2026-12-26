@@ -7,21 +7,19 @@ below; it is not evidence of approval, deployment or a restorable copy.
 
 - **Before merge:** the owner records the restore point/go-live item 17 and approves [G1-R2](#decisions-this-release-asks-for), [G2](#decisions-this-release-asks-for) and the [reviewed classes of 0206, 0207 and 0209](#declared-and-reviewed-classes) on the exact promotion head; otherwise the operator does not merge.
 - **Choose the way:** the operator runs both [candidate queries](#choose-rolling-or-application-stopped); rolling requires no rows needing protection, otherwise stop the application.
-- **Before the job:** the operator establishes rolling holds or drains the stopped application, checks files/hashes/timeouts, then takes the immediate copy; only 0206–0209 may run ([preparation](#before-the-migration-job)).
-- **After migration, before NEW traffic:** the operator checks rows/hashes and runtime privileges; every check must pass ([acceptance](#after-commit-before-new-takes-traffic)).
+- **Before automatic rollout:** the operator establishes holds or drains the stopped application, checks pending files/hashes/timeouts and future runtime access, then takes the immediate copy; a failed check blocks rollout ([preparation](#before-the-migration-job)).
+- **Confirm migration:** directly after automatic rollout, check rows/hashes and actual runtime privileges; with the application stopped, confirm before restoring replicas ([confirmation](#confirm-the-migration)).
 - **Overlap, rolling only:** owners/staff obey the domain/configuration/attempt/report rules until OLD requests drain ([rolling procedure](#rolling)).
 - **After NEW-only serving:** the operator reconciles domains, payments, open shipments and queued work before ending release controls ([completion](#after-new-alone-serves)).
 - **Before rollback:** the operator checks NEW-written keys, payable attempts, uncertain invoices and callback registrations; an unsafe case means repair forward ([rollback](#rolling-the-application-back)).
 
 ## Decisions this release asks for
 
-Only the repository owner's personal approving review on the `staging` to `main`
-promotion, **naming both G1-R2 and G2 and approving the exact head containing this
-record**, approves these decisions. It also names the accepted classes of the
-three unknown files below. The same head must pass the merge gates. Checks, an AI
-PASS, merging this document or reviewing another head do not approve it; a changed
-head needs a new review. Follow [promotion](promotion.md#runbook) and
-[the production boundary](deployment-risk-classes.md#together-controls).
+Only the owner's personal approving review on the `staging` to `main` promotion,
+**naming G1-R2, G2, the three unknown files' accepted classes and the exact head containing
+this record**, approves these decisions. That head must pass merge gates. Checks, an AI PASS,
+merging this document or reviewing another head do not approve it; a changed head needs a new review.
+Follow [promotion](promotion.md#runbook) and [the production boundary](deployment-risk-classes.md#together-controls).
 
 | Decision | Requested permission | If refused |
 |---|---|---|
@@ -52,19 +50,16 @@ Declarations stay in `drizzle/release-classes.json`; review follows
 | `0208_passkey_rp_id` | `additive-safe` | `additive-safe` | Adds nullable `passkey.rp_id` without a default, backfill or row rewrite; still requires an exclusive table lock. |
 | `0209_surface_main_first_verified` | `unknown-needs-review` | `additive-safe` after 0206 | Repeats the verified-domain scan/sort and inserts `main` plus an event only where no role is assigned and no matching first-verified event exists. With clean new tables, 0206 already assigned every eligible workspace. The combined release still needs a quiet window because 0206's locks persist. |
 
-0207 stays reviewed `alone`; G1-R2 is a release-specific departure. The
-[runner](../adapters/db/migration-runner.ts) does not consume these declarations.
-One group saves a copy/window/rollout sequence; 0207 locks no further existing
-table. The cost is longer shared locks and all four failing together.
+0207 stays reviewed `alone`; G1-R2 is a release-specific departure, not read by the
+[runner](../adapters/db/migration-runner.ts). Grouping saves a copy/window/rollout sequence;
+0207 locks no further existing table, but shared locks last longer and all four fail together.
 
 ## Before the promotion merge
 
-**Repository requirements:** the owner records a restorable database restore point
-before promotion because 0206/0207 add constraints
-([deployment rule](deployment-environments.md#runtime-and-build-configuration)).
-The owner also records [go-live item 17](go-live-checklist.md#17-production-hosting-account-boundary):
-no linked hosting project can migrate the production database from a build of
-`main`. Otherwise **do not merge**: `vercel-build` still runs migrations.
+**Repository requirements:** the owner records a restorable database restore point before
+promotion because 0206/0207 add constraints ([deployment rule](deployment-environments.md#runtime-and-build-configuration)).
+Also record [go-live item 17](go-live-checklist.md#17-production-hosting-account-boundary): no linked hosting
+project can migrate production from a `main` build. Otherwise **do not merge**: `vercel-build` still migrates.
 
 ## Choose rolling or application stopped
 
@@ -105,10 +100,11 @@ WHERE i.provider = 'ifirma' AND i.status = 'failed' AND i.provider_invoice_id IS
 ORDER BY tenant_id, reason, invoice_id;
 ```
 
-Before **any manual/automatic retry** or bookkeeping use of affected totals, the
-owner checks each failed creation in iFirma, records its resolution and tells the
-accountant. Neither a versioned report nor stopping/upgrading settles it. Historical
-failures without a current iFirma issuer need this check, not an application stop.
+Before any retry or bookkeeping use of affected totals, check each creation in
+iFirma, record its resolution and tell the accountant. **Never retry a creation
+that exists or remains uncertain.** External confirmation does not block Together's
+retry. Before resuming NEW automatic issuance, repair forward if it could retry
+such legacy failures outside its guard; historical non-issuers need reconciliation, not a stop.
 Sources: [issuer](../core/server/usecases/invoices.ts), [mapping](../adapters/invoicing/ifirma.ts), [dispatcher](../core/server/usecases/dispatch-auto-invoice-jobs.ts).
 
 ### Carrier callback candidates
@@ -116,7 +112,7 @@ Sources: [issuer](../core/server/usecases/invoices.ts), [mapping](../adapters/in
 OLD's ordinary workspace carrier operation can erase NEW's stored callback.
 A matching callback without a verified custom domain also needs protection: the
 scheduled check can verify the first domain during overlap and change the origin.
-The query uses OLD's domain ordering and excludes organization-inherited slots.
+The query uses 0206's ordering, not OLD's `localeCompare`, and excludes organization-inherited slots.
 Set `port_suffix` to the custom-origin port from
 `APP_BASE_URL`: empty for default HTTPS or an HTTP base URL, `:8443` for an HTTPS
 base URL with that non-default port ([origin rule](../core/server/tenant-url.ts)).
@@ -149,18 +145,40 @@ after release ([connection writer](../adapters/db/furgonetka-settings.ts), [reco
 
 ## Before the migration job
 
-**Grouping conditions:** after establishing the chosen procedure's holds or
-stopping/draining OLD, take a separate restorable copy immediately before the job.
-The pre-promotion restore point does not contain intervening writes.
+Establish holds or stop/drain OLD, complete the checks below, then take an immediate restorable
+copy: the earlier restore point omits intervening writes. The [release builder](../../deploy/build-release.mjs)
+pins app and migration to one digest; automatic rollout has **no manual approval pause after commit**.
+NEW starts when its schema gate passes. Before rollout, check pending migrations and future access
+as the runtime role; psql's `migrator` variable names the actual object-creating role. Require
+`allowed = true`; any failed check or query error blocks rollout. Creator, inherited membership,
+schema/global defaults can suffice; missing access, non-inherited membership alone or table-only grants fail.
 
-Pin 0206–0209 using `MIGRATION_EXPECT_PENDING` and the hashes below, with tested
-`MIGRATION_LOCK_TIMEOUT_MS`/`MIGRATION_STATEMENT_TIMEOUT_MS` and fingerprint/role
-checks ([preflight](deployment-environments.md#optional-migration-preflight)). The
-statement budget is per statement. If variables need deployment-repository changes,
-compare the rows below with NEW's manifest/file hashes instead: no unknown,
-duplicate or changed rows, only 0206–0209 absent. Tested nonzero timeouts must still
-apply, for example through migration-role defaults; the default runner does not
-enforce this manual comparison.
+```sql
+WITH migrator AS (SELECT :'migrator'::regrole::oid AS id), defaults AS (
+  SELECT k, coalesce(defaclacl, acldefault(lower(k)::"char", id)) AS acl
+  FROM migrator CROSS JOIN (VALUES ('r'), ('S')) AS kinds(k)
+  LEFT JOIN pg_default_acl
+    ON defaclrole = id AND defaclobjtype = k::"char" AND defaclnamespace = 0
+  UNION ALL
+  SELECT defaclobjtype::text, defaclacl
+  FROM migrator, pg_default_acl
+  WHERE defaclrole = id AND defaclnamespace = 'public'::regnamespace
+)
+SELECT has_schema_privilege('public', 'USAGE')
+       AND count(DISTINCT privilege_type) FILTER (
+         WHERE k = 'r' AND privilege_type IN ('SELECT','INSERT','UPDATE','DELETE')) = 4
+       AND count(*) FILTER (
+         WHERE k = 'S' AND privilege_type IN ('USAGE','UPDATE')) > 0 AS allowed
+FROM defaults, aclexplode(acl)
+WHERE grantee = 0 OR pg_has_role(nullif(grantee, 0::oid), 'USAGE');
+```
+
+Pin 0206–0209 using `MIGRATION_EXPECT_PENDING` and the hashes below, tested
+`MIGRATION_LOCK_TIMEOUT_MS`/`MIGRATION_STATEMENT_TIMEOUT_MS` and fingerprint/role checks
+([preflight](deployment-environments.md#optional-migration-preflight)); the statement budget is per statement.
+If variables need deployment-repository changes, compare rows with NEW's manifest/file hashes instead:
+no unknown, duplicate or changed rows, only 0206–0209 absent. Tested nonzero timeouts must still apply,
+for example through migration-role defaults; the default runner does not enforce this manual comparison.
 
 ```sql
 SELECT id, created_at, hash
@@ -193,19 +211,17 @@ No file drops a table/column, changes a type or updates existing application row
 | `tenant_domains` | `SHARE ROW EXCLUSIVE`, 0206 | Referenced by assignments; read for both backfills. Writes wait; ordinary reads continue. |
 | `passkey` | `ACCESS EXCLUSIVE`, 0208 | Nullable-column addition; reads and writes, including passkey sign-in, wait. |
 
-New tables are locked too; their indexes touch no existing table. Journal inserts
-hold `ROW EXCLUSIVE` on `public.__drizzle_migrations`. Domain scans/sorts and inserts
-depend on volume. Locks last through commit; conflicting requests queue and
-existing transactions can delay acquisition or deadlock.
+New tables are locked too; their indexes touch no existing table. Journal inserts hold
+`ROW EXCLUSIVE` on `public.__drizzle_migrations`. Domain scans/sorts and inserts depend on volume.
+Locks last through commit; conflicting requests queue; existing transactions can delay acquisition or deadlock.
 
-## After commit, before NEW takes traffic
+## Confirm the migration
 
-The operator reruns the journal query and checks every row/hash against NEW.
-The [schema gate](../../deploy/k8s/base/together/app/deployment.yaml) compares the
-newest timestamp; [readiness](../adapters/db/repositories.ts) also checks the row
-total. **Neither verifies hashes.** Run this query as the runtime role, not the
-migration owner; every `allowed` must be true. Any query error fails acceptance.
-Default privileges may suffice; otherwise the database owner grants missing access.
+Directly after automatic rollout (before replicas return if stopped), compare every
+journal row/hash with NEW and run this query as the runtime role. Every `allowed`
+must be true; errors fail confirmation. [Schema gate](../../deploy/k8s/base/together/app/deployment.yaml)
+checks the newest timestamp; [readiness](../adapters/db/repositories.ts) also checks
+the row total. **Neither checks hashes or grants, nor waits for operator confirmation.**
 
 ```sql
 WITH required(relation, privileges) AS (VALUES
@@ -228,11 +244,11 @@ Sequence `USAGE` **or** `UPDATE` suffices, as in the runner; table operations fo
 
 ## Rolling
 
-1. The operator communicates the holds below and drains affected writes, then
-   reruns both candidate queries. If eligible, complete preparation/copy and run
-   the migration job; otherwise use the stopped procedure.
-2. At commit, release migration-only holds. Complete acceptance before NEW traffic,
-   then roll to NEW; confirm OLD pods and their admitted requests have drained.
+1. Communicate holds, drain affected writes and rerun candidate queries. If eligible,
+   complete pending/access/timeout preflight and copy **before** starting automatic
+   rollout; otherwise use the stopped procedure.
+2. At commit, release migration-only holds. NEW starts automatically; confirm
+   journal/hashes/runtime access directly after rollout and confirm OLD has drained.
 3. Complete [NEW-only reconciliation](#after-new-alone-serves), then release overlap
    controls. No iFirma-issuance or carrier-operation hold exists in this eligible case.
 
@@ -288,9 +304,10 @@ Sources: [course parser](../core/domain/course.ts), [status route](../apps/serve
 4. Complete journal/hash/runtime-role acceptance, select only the NEW image and
    restore the recorded replica total. Wait for schema gate/readiness and exact
    NEW health identity; no OLD pod may start alongside it.
-5. Complete NEW-only reconciliation, including failed iFirma creations before
-   automatic invoice work can retry them. Then restore the recorded scheduler/
-   worker state and verify successful calls and backlog recovery.
+5. Reconcile on NEW, including legacy iFirma failures before automatic retries;
+   repair forward if existing/uncertain creations remain reachable. Review overdue
+   campaigns: they can start on the first resumed tick. Restore recorded scheduler/
+   worker state, then verify successful calls and backlog recovery.
 
 No overlap holds apply. Use the replica field and documented
 [CronJob suspension and shutdown](kubernetes.md#shutdown); there is no separate
@@ -356,27 +373,29 @@ assignment/history together. The handling replica invalidates immediately; other
 retain origins up to 60 seconds from cache fill. Check new links then; stored
 URLs/messages do not change ([writer](../core/server/usecases/surface-assignments.ts), [cache](../core/server/surface-origin.ts)).
 
-Rerun invoice/carrier checks, compare retained values, complete accounting/provider
-checks and inspect open shipments/scheduled recovery. Stopping preserves callback
-registrations without reconnecting. In Studio → Sales inspect **Payments that could
-not be recorded**, or **Payment events that need attention** for source refusals,
-and failed deliveries in Stripe. Unreceived requests have no local rejection row;
-an empty Studio list does not prove receipt. Match payment/order/access before another
-payment ([reconciliation](payments.md#payments-that-could-not-be-recorded)).
+Rerun invoice/carrier checks, compare retained values and inspect accounting/provider outcomes,
+open shipments and scheduled recovery. Stopping preserves callbacks without reconnecting. In Studio →
+Sales inspect **Payments that could not be recorded**, or **Payment events that need attention** for
+source refusals, and failed deliveries in Stripe. Unreceived requests have no local rejection row;
+an empty Studio list does not prove receipt. Match payment/order/access before another payment ([reconciliation](payments.md#payments-that-could-not-be-recorded)).
 
 ## Rolling the application back
 
-OLD serves **alone**, as before release; overlap holds do not carry over. Keep the
-new tables/columns and journal. While NEW alone still serves, the operator checks
-these differences, then stops/drains NEW before starting OLD:
+OLD serves **alone**; keep new tables/columns and journal. First freeze/drain affected
+domain/carrier changes and check below while NEW serves; then stop/drain NEW and
+repeat database checks **directly before OLD starts**. OLD's domain deletion cascades
+to assignments without history ([deletion](../adapters/db/repositories.ts), [foreign key](../drizzle/0206_surface_assignments.sql)).
 
-1. Retain NEW-written assignments/intentional clears and returned callbacks. OLD
-   uses its canonical domain, not explicit/cleared roles. If the carrier query
-   returns protection rows, **repair forward**, not reconnect. Record tracking
-   configuration/open shipments; compare registration/receipt after NEW returns.
-2. Check all failed iFirma creations without IDs in iFirma and tell the accountant.
-   Unresolved potentially reachable creations mean repair forward: OLD lacks NEW's
-   uncertainty guard, and image rollback does not establish that no document exists.
+1. Retain assignments/intentional clears, callbacks and tracking/open-shipment state.
+   For each active workspace callback use NEW's read-only `tenant surfaces show`
+   above: derive the **actual main origin** from `main` or platform fallback, not a
+   surface override or the earliest-domain query. If different or changeable, **repair
+   forward**, not reconnect. While OLD serves, do not remove/move assigned domains
+   or change carrier sources; OLD ignores explicit/cleared roles.
+2. Check failed iFirma creations without IDs and tell the accountant. **Never retry
+   a creation that exists or remains uncertain.** External confirmation does not
+   block OLD's retry. If manual or queued automatic issuance could retry such an
+   order on OLD, **repair forward**; image rollback establishes no absence.
 3. Stop attempt-bearing callers; close/expire/reconcile sessions before fresh hosted
    purchases even if inline was never on. OLD ignores attempts and lacks protection
    against two payable sessions for the same attempt; image/flag changes close none.
@@ -399,26 +418,22 @@ these differences, then stops/drains NEW before starting OLD:
    is set. Do not invoke its migrator with NEW expectations or change journal rows;
    check hashes separately from timestamp/count-only startup gates.
 
-After returning to NEW, rerun domain/invoice/carrier/payment checks, compare retained
-assignments and registrations, and verify links after 60 seconds. Restore key pairs
-only through the verified-pair flow where inline is separately permitted, not as
-this off-by-default recovery. Image rollback undoes no migrations, events, orders,
-sessions, invoices, refunds, messages or external effects. A database restore also
-loses later writes and requires provider reconciliation and
-[change-feed epoch rotation](deployment-environments.md#order-change-feed-after-a-move-or-restore).
+After returning to NEW, rerun domain/invoice/carrier/payment checks, compare retained assignments
+and registrations, and verify links after 60 seconds. Restore key pairs only through the verified-pair
+flow where inline is separately permitted, not as this off-by-default recovery. Image rollback undoes
+no migrations, events, orders, sessions, invoices, refunds, messages or external effects. A database
+restore loses later writes and requires provider reconciliation and [change-feed epoch rotation](deployment-environments.md#order-change-feed-after-a-move-or-restore).
 
 ## Features and limits
 
-Inline stays off: `STRIPE_ELEMENTS_ENABLED=false`; production rejects `true`.
-Conditional server origins do not authorize activation; static/edge defaults allow
-no Stripe ([conditions](payments.md#inline-payment-form)). Furgonetka buyer maps
-stay off (`mapEnabled` omitted, default false). Assignments deploy no storefront;
+Inline stays off: `STRIPE_ELEMENTS_ENABLED=false`; production rejects `true`. Conditional server origins
+allow no activation; static/edge defaults allow no Stripe ([conditions](payments.md#inline-payment-form)).
+Furgonetka buyer maps stay off (`mapEnabled` omitted, default false). Assignments deploy no storefront;
 there is no `storefront_mode` activation ([surface decision](decisions/2026-12-22-surface-domains-and-storefront.md)).
 
-Isolated UTC PostgreSQL checks cover migrations, SQL cases, grants/denials and CLI
-repair. No production/cluster stop, provider retry/receipt, hardware WebAuthn,
-production-volume timing, full app gate or backup restore was verified. Documented
-behavior does not promise recovery of every delivery/expired job; recheck changed code.
+Isolated UTC PostgreSQL checks cover migrations, SQL cases, grants/denials and CLI repair. No
+production/cluster stop, provider retry/receipt, hardware WebAuthn, production-volume timing, full app
+gate or backup restore was verified. Not every delivery/expired job is recoverable; recheck changed code.
 
 ### Reviewed SQL files
 

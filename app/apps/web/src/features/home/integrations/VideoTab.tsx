@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import type { FormEvent } from 'react';
 import {
   Alert,
   Box,
@@ -14,28 +14,27 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { actions } from '../../../api.js';
 import { SectionCard, StatusView } from '../../../components/layout/index.js';
 import { localizePanelError, useTranslations } from '../../../i18n/index.js';
+import { hasFields, useEditedFields } from '../settings/use-edited-fields.js';
 import { SecretField } from './SecretField.js';
 import { previewFor } from './secret-preview.js';
+
+const libraryIdUpdate = (fields: { bunnyStreamLibraryId: string }) => ({ bunnyStreamLibraryId: fields.bunnyStreamLibraryId.trim() || null });
 
 const BunnyLibraryIdField = () => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<string | null>(null);
-
-  const value = draft ?? settings.data?.settings.bunnyStreamLibraryId ?? '';
+  const stored = { bunnyStreamLibraryId: settings.data?.settings.bunnyStreamLibraryId ?? '' };
 
   const updateSettings = useMutation({
     ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      setDraft(null);
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
+    onSuccess: () => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
   });
+  const { value, edited, edit, clearSubmitted } = useEditedFields(stored, libraryIdUpdate, updateSettings.isPending);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    updateSettings.mutate({ bunnyStreamLibraryId: value.trim() === '' ? null : value.trim() });
+    if (hasFields(edited)) updateSettings.mutate(edited, { onSuccess: clearSubmitted });
   };
 
   return (
@@ -44,9 +43,9 @@ const BunnyLibraryIdField = () => {
         <FormLabel htmlFor="bunny-library-id">{t.integrations.bunnyLibraryIdLabel}</FormLabel>
         <OutlinedInput
           id="bunny-library-id"
-          value={value}
-          disabled={settings.isPending}
-          onChange={(event) => setDraft(event.target.value)}
+          value={value.bunnyStreamLibraryId}
+          disabled={!settings.isSuccess}
+          onChange={(event) => edit({ bunnyStreamLibraryId: event.target.value })}
           inputProps={{ 'data-testid': 'bunny-library-id' }}
         />
         <Typography variant="caption" component="p" sx={{ mt: '0.35rem' }}>
@@ -58,7 +57,7 @@ const BunnyLibraryIdField = () => {
           type="submit"
           variant="outlined"
           data-testid="bunny-library-id-save"
-          disabled={updateSettings.isPending || settings.isPending}
+          disabled={updateSettings.isPending || !settings.isSuccess}
         >
           {updateSettings.isPending ? t.integrations.saving : t.integrations.save}
         </Button>
@@ -74,25 +73,23 @@ const BunnyLibraryIdField = () => {
   );
 };
 
+const cdnHostnameUpdate = (fields: { bunnyStreamCdnHostname: string }) => ({ bunnyStreamCdnHostname: fields.bunnyStreamCdnHostname.trim() || null });
+
 const BunnyCdnHostnameField = () => {
   const t = useTranslations();
   const queryClient = useQueryClient();
   const settings = useQuery(actions.tenantSettings);
-  const [draft, setDraft] = useState<string | null>(null);
-
-  const value = draft ?? settings.data?.settings.bunnyStreamCdnHostname ?? '';
+  const stored = { bunnyStreamCdnHostname: settings.data?.settings.bunnyStreamCdnHostname ?? '' };
 
   const updateSettings = useMutation({
     ...actions.updateTenantSettings,
-    onSuccess: async () => {
-      setDraft(null);
-      await queryClient.invalidateQueries(actions.tenantSettingsInvalidates());
-    },
+    onSuccess: () => queryClient.invalidateQueries(actions.tenantSettingsInvalidates()),
   });
+  const { value, edited, edit, clearSubmitted } = useEditedFields(stored, cdnHostnameUpdate, updateSettings.isPending);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    updateSettings.mutate({ bunnyStreamCdnHostname: value.trim() === '' ? null : value.trim() });
+    if (hasFields(edited)) updateSettings.mutate(edited, { onSuccess: clearSubmitted });
   };
 
   return (
@@ -101,10 +98,10 @@ const BunnyCdnHostnameField = () => {
         <FormLabel htmlFor="bunny-cdn-hostname">{t.integrations.bunnyCdnHostnameLabel}</FormLabel>
         <OutlinedInput
           id="bunny-cdn-hostname"
-          value={value}
+          value={value.bunnyStreamCdnHostname}
           placeholder={t.integrations.bunnyCdnHostnamePlaceholder}
-          disabled={settings.isPending}
-          onChange={(event) => setDraft(event.target.value)}
+          disabled={!settings.isSuccess}
+          onChange={(event) => edit({ bunnyStreamCdnHostname: event.target.value })}
           inputProps={{ 'data-testid': 'bunny-cdn-hostname' }}
         />
         <Typography variant="caption" component="p" sx={{ mt: '0.35rem' }}>
@@ -116,7 +113,7 @@ const BunnyCdnHostnameField = () => {
           type="submit"
           variant="outlined"
           data-testid="bunny-cdn-hostname-save"
-          disabled={updateSettings.isPending || settings.isPending}
+          disabled={updateSettings.isPending || !settings.isSuccess}
         >
           {updateSettings.isPending ? t.integrations.saving : t.integrations.save}
         </Button>

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildCouponCreation, CROSS_BORDER_VAT_DISABLED, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings } from '#core/domain/index.js';
+import { buildCouponCreation, CROSS_BORDER_VAT_DISABLED, couponCreateInputSchema, err, shippingRateSchema, shippingRatesSchema, validation, type Identity, type Space, type TenantSettings, type UpdateTenantSettingsInput } from '#core/domain/index.js';
 import { SURFACE_ASSIGNMENT_REFUSALS } from '#core/domain/surface-domain.js';
 
 import type { LockedWorkspaceReader } from '../ports.js';
@@ -535,6 +535,23 @@ describe('cross-border VAT settings restrictions', () => {
     const deps = stateful({ ...vatPayer, crossBorderVat: crossBorderOn }, null).deps;
     expect(await updateTenantSettings(adminCtx, { crossBorderVat: { ...crossBorderOn, destinationTaxationChosen: false } }, { ...deps, clock: undefined }))
       .toMatchObject({ ok: false, error: { code: 'conflict' } });
+  });
+});
+
+describe('sign-in notice', () => {
+  it('merges a partial edit into the stored notice and replaces it when the complete object is sent', async () => {
+    let current: TenantSettings = { ...settings, signInNotice: { enabled: true, text: 'Welcome' } };
+    const bound = {
+      ...deps,
+      tenants: { ...deps.tenants, findSettings: async () => current, changeSettings: inMemoryChangeSettings(() => current, (next) => { current = next; }) },
+    };
+    const save = (signInNotice: UpdateTenantSettingsInput['signInNotice']) => updateTenantSettings({ identity: identity('owner') }, { signInNotice }, bound);
+
+    expect(await save({ text: 'Welcome back' })).toMatchObject({ ok: true, value: { signInNotice: { enabled: true, text: 'Welcome back' } } });
+    expect(await save({ enabled: false })).toMatchObject({ ok: true });
+    expect(current.signInNotice).toEqual({ enabled: false, text: 'Welcome back' });
+    expect(await save({ enabled: true, text: '' })).toMatchObject({ ok: true });
+    expect(current.signInNotice).toEqual({ enabled: true, text: '' });
   });
 });
 

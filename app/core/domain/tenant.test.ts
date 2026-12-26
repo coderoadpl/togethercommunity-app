@@ -6,6 +6,7 @@ import {
   isMemberTombstone,
   isReservedTenantSlug,
   memberTombstone,
+  mergeSignInNotice,
   resolveInvoiceVat,
   resolveTenantLogo,
   resolveTenantSocial,
@@ -382,6 +383,21 @@ describe('sign-in notice settings', () => {
     expect(updateTenantSettingsInputSchema.parse({ signInNotice: { enabled: true, text: '  First line\nSecond line  ' } }).signInNotice)
       .toEqual({ enabled: true, text: 'First line\nSecond line' });
     expect(updateTenantSettingsInputSchema.safeParse({ signInNotice: { enabled: true, text: 'a'.repeat(601) } }).success).toBe(false);
+  });
+  it('leaves a missing field missing and refuses an edit without a known field', () => {
+    const parsed = (signInNotice: unknown) => updateTenantSettingsInputSchema.safeParse({ signInNotice });
+    expect(parsed({ text: ' Welcome ' })).toEqual({ success: true, data: { signInNotice: { text: 'Welcome' } } });
+    expect(parsed({ enabled: true, text: 'Welcome', note: 'ignored' })).toEqual({ success: true, data: { signInNotice: { enabled: true, text: 'Welcome' } } });
+    for (const edit of [null, {}, { enabled: undefined }, { enabled: 'yes' }]) {
+      expect(parsed(edit).error?.flatten().fieldErrors.signInNotice).toEqual(['Send at least one valid field of: enabled, text']);
+    }
+    expect(parsed({ enabled: true, txt: 'Welcome' }).error?.flatten().fieldErrors.signInNotice).toEqual([expect.stringContaining("'txt'")]);
+  });
+  it('keeps the stored value of a field missing from the edit', () => {
+    const stored = { enabled: true, text: 'Welcome' };
+    expect(mergeSignInNotice(stored, { enabled: false })).toEqual({ enabled: false, text: 'Welcome' });
+    expect(mergeSignInNotice(stored, { text: '' })).toEqual({ enabled: true, text: '' });
+    expect(mergeSignInNotice(stored, { enabled: false, text: 'Closed' })).toEqual({ enabled: false, text: 'Closed' });
   });
 });
 

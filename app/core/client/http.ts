@@ -712,7 +712,9 @@ const request = async <S extends z.ZodTypeAny, M extends HttpMethod>(
 
   if (response.ok && raw?.responseHeader !== undefined) {
     const version = response.headers.get(raw.responseHeader.name) ?? '';
-    if (!/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version)) || Number(version) < raw.responseHeader.minimumVersion) return err(raw.responseHeader.error);
+    if (version === '') return err(raw.responseHeader.error);
+    if (!/^(0|[1-9]\d*)$/.test(version) || !Number.isSafeInteger(Number(version))) return err(internal('Response version does not match the contract'));
+    if (Number(version) < raw.responseHeader.minimumVersion) return err(raw.responseHeader.error);
   }
 
   if (response.ok && raw?.responseFilename !== undefined) {

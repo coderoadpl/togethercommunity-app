@@ -11,6 +11,7 @@ import { respond } from './respond.js';
 
 export const registerConsumerSalesRoutes = (app: Hono<AppVars>, deps: Pick<AppDeps, 'consumerSales'>): void => {
   app.get(API_PATHS.consumerSalesSummary, async (c) => {
+    if ((c.req.queries('reportVersion')?.length ?? 0) > 1) return respond(err(validation('Invalid consumer sales query')));
     if (deps.consumerSales === undefined) return respond(err(internal('Consumer sales are unavailable')));
     const parsed = consumerSalesRequestSchema.safeParse({ from: c.req.query('from'), to: c.req.query('to'), format: c.req.query('format'), reportVersion: c.req.query('reportVersion') });
     if (!parsed.success) return respond(err(validation('Invalid consumer sales query', parsed.error.flatten())));

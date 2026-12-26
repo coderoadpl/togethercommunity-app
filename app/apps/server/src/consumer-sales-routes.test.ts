@@ -20,6 +20,16 @@ const harness = (actor = identity, rows: ConsumerSalesOrder[] = []) => {
 };
 
 describe('consumer sales HTTP contracts', () => {
+  it.each(['3&reportVersion=2', '2&reportVersion=3', '2&reportVersion=2'])('rejects repeated report versions %s before reading orders', async (versions) => {
+    for (const format of ['json', 'csv']) {
+      const h = harness();
+      const response = await h.app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&format=${format}&reportVersion=${versions}`);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: 'validation' } });
+      expect(response.headers.has('x-consumer-sales-version')).toBe(false);
+      expect(h.listUninvoicedConsumers).not.toHaveBeenCalled();
+    }
+  });
   it.each(['2', '3', '1000'])('answers later clients requesting version %s with its own version', async (version) => {
     for (const format of ['json', 'csv']) {
       const response = await harness(identity, [{ ...paidOrder, currency: 'EUR' }]).app.request(`/api/orders/consumer-sales-summary?from=2026-09-01&to=2026-09-30&format=${format}&reportVersion=${version}`);

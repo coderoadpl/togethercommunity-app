@@ -23,13 +23,21 @@ describe('consumer sales client contracts', () => {
     const malformed = createApiClient({ baseUrl: 'http://localhost', fetchImpl: async () => Response.json({ ok: true, data: legacySummary }, { headers: { 'x-consumer-sales-version': version } }) });
     expect(await malformed.consumerSalesSummary(query)).toMatchObject({ ok: false, error: { code: 'internal', message: expect.stringContaining('contract') } });
   });
-  it.each([undefined, '1', '0', 'invalid', '2.5'])('refuses JSON and CSV with an insufficient version %s', async (version) => {
+  it.each([undefined, '', '1', '0'])('refuses JSON and CSV with an insufficient version %s', async (version) => {
     const headers = version === undefined ? {} : { 'x-consumer-sales-version': version };
     const client = createApiClient({ baseUrl: 'http://localhost', fetchImpl: async (input) => String(input).includes('format=csv')
       ? new Response(csv, { headers: { ...headers, 'content-type': 'text/csv' } })
       : Response.json({ ok: true, data: legacySummary }, { headers }) });
     for (const result of [await client.consumerSalesSummary(query), await client.exportConsumerSales(query)]) {
       expect(result).toMatchObject({ ok: false, error: { code: 'unavailable', details: { reason: 'report_version_unavailable' } } });
+    }
+  });
+  it.each(['02', '2.0', '2, 2', 'invalid', '2.5', '9007199254740992'])('rejects malformed JSON and CSV response version %s as a contract error', async (version) => {
+    const client = createApiClient({ baseUrl: 'http://localhost', fetchImpl: async (input) => String(input).includes('format=csv')
+      ? new Response(csv, { headers: { 'content-type': 'text/csv', 'x-consumer-sales-version': version } })
+      : Response.json({ ok: true, data: release2Summary }, { headers: { 'x-consumer-sales-version': version } }) });
+    for (const result of [await client.consumerSalesSummary(query), await client.exportConsumerSales(query)]) {
+      expect(result).toMatchObject({ ok: false, error: { code: 'internal', message: expect.stringContaining('contract') } });
     }
   });
   it.each(['json', 'csv'])('preserves the server version refusal for %s', async (format) => {

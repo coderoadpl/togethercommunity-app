@@ -5,6 +5,7 @@ import type { InvoicingPort } from '#core/server/index.js';
 
 import {
   createIfirmaInvoicing,
+  hasStrayCreationField,
   ifirmaAuthenticationHeader,
   ifirmaInvoicePayload,
 } from './ifirma.js';
@@ -192,6 +193,51 @@ describe('ifirmaInvoicePayload', () => {
   });
 });
 
+describe('hasStrayCreationField', () => {
+  it.each([
+    ['{"response":{"Kod":201,"Informacja":null},"Identyfikator":77}'],
+    ['{"Kod":0,"response":{"Kod":201}}'],
+    ['{"response":{"Kod":201,"Wynik":{"Identyfikator":77}}}'],
+    ['{"response":{"Kod":201,"Wynik":[{"Identyfikator":77}]}}'],
+    ['{"response":{"Kod":201,"Identyfikator":77,"Identyfikator":null}}'],
+    ['{"response":{"Kod":0,"Kod":201}}'],
+    ['{"response":{"Kod":0,"Identyfikator":77},"response":{"Kod":201}}'],
+    ['{"response":{"Kod":0,"\\u004bod":201}}'],
+    ['{"response":{"Kod":201,"IDENTYFIKATOR" : 77}}'],
+    ['{"response":{"kod":0}}'],
+    ['{"response":{"Kod":201,"__proto__":{"Kod":0}}}'],
+    ['{"Response":{"Kod":0}}'],
+    ['{"response":[{"Kod":0,"Identyfikator":77}]}'],
+    ['[{"response":{"Kod":0,"Identyfikator":77}}]'],
+    [JSON.stringify('{"response":{"Kod":0,"Identyfikator":77}}')],
+    ['\uFFFD{"response":{"Kod":0,"Identyfikator":77}}'],
+    ['\uFFFD"{"response":{"\\u004bod":0}}'],
+    ['\uFFFD{"response":{"K\uFFFDod":0}}'],
+    [[...'\uFFFD{"Kod":0}'].join('\0')],
+    ['[{"response":{"Kod"'],
+  ])('finds a repeated, misplaced or unreadable field in %j', (text) => {
+    expect(hasStrayCreationField(text)).toBe(true);
+  });
+
+  it.each([
+    ['{"response":{"Kod":0,"Identyfikator":77,"Informacja":null}}'],
+    ['{"response":{"\\u004bod":201}}'],
+    ['{"response":{"Kod":201,"Informacja":"Kod"}}'],
+    ['{"response":{"Kod":201,"Informacja":"Set \\"Kod\\": 0 and \\"Identyfikator\\": 77"}}'],
+    ['{"response":{"Kod":201,"KodKraju":"PL","IdentyfikatorKlienta":7,"Wynik":{"PelnyNumer":null}}}'],
+    ['{"message":"Bad Request"}'],
+    ['"Bad Request"'],
+    ['null'],
+    ['400'],
+    [''],
+    ['Kod and Identyfikator are missing'],
+    ['\uFFFD{"message":"Bad Request"}'],
+    ['<html class="error"><body>Bad Request: Kod</body></html>'],
+  ])('finds none in %j', (text) => {
+    expect(hasStrayCreationField(text)).toBe(false);
+  });
+});
+
 describe('createIfirmaInvoicing', () => {
   afterEach(() => { vi.useRealTimers(); });
 
@@ -203,7 +249,7 @@ describe('createIfirmaInvoicing', () => {
     vi.useFakeTimers({ now: new Date(now), toFake: ['Date'] });
     const bodies: unknown[] = [];
     const fetcher: typeof fetch = async (_url, init) => {
-      if (init?.method === 'POST') bodies.push(JSON.parse(String(init.body)));
+      if (init?.method === 'POST') bodies.push(await new Response(init.body).json());
       return Response.json({ response: { Kod: 0, Identyfikator: '1244512', PelnyNumer: 'FV/12/2026' } });
     };
 
@@ -256,6 +302,23 @@ describe('createIfirmaInvoicing', () => {
       const headers = new Headers(init?.headers);
       return headers.get('Authentication')?.startsWith('IAPIS user=owner@example.com, hmac-sha1=');
     })).toBe(true);
+  });
+
+  it.each([
+    { name: 'null information', extra: { Informacja: null } },
+    { name: 'information of another type', extra: { Informacja: { text: 'created' } } },
+    { name: 'no information', extra: {} },
+  ])('confirms a creation answered with $name', async ({ extra }) => {
+    const checkpoints: string[] = [];
+    const fetcher: typeof fetch = async (_url, init) => Response.json(init?.method === 'POST'
+      ? { response: { Kod: 0, Identyfikator: 77, ...extra } }
+      : { response: { Kod: 0, PelnyNumer: 'FV/12/2026' } });
+
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({
+      ...input,
+      onProviderInvoiceCreated: async (id) => { checkpoints.push(id); },
+    })).toMatchObject({ ok: true, value: { providerInvoiceId: '77', invoiceNumber: 'FV/12/2026' } });
+    expect(checkpoints).toEqual(['77']);
   });
 
   it('resumes from a checkpoint without creating another fiscal document', async () => {
@@ -321,8 +384,46 @@ describe('createIfirmaInvoicing', () => {
     };
     expect(await createIfirmaInvoicing(fetcher, () => '2026-07-27').issueInvoice(input)).toMatchObject({
       ok: false,
-      error: { code: 'integration_unavailable' },
+      error: {
+        code: 'integration_unavailable',
+        message: 'iFirma may have created this invoice, but its answer did not confirm it. Verify the document in iFirma before taking further action.',
+        details: { invoiceRefusal: 'provider_create_uncertain' },
+      },
     });
+  });
+
+  it('keeps a lost document read retryable once iFirma returned the identifier', async () => {
+    let uncertain = 0;
+    const fetcher: typeof fetch = async (_url, init) => {
+      if (init?.method === 'POST') return Response.json({ response: { Kod: 0, Identyfikator: 77 } });
+      throw new Error('offline');
+    };
+    const issued = await createIfirmaInvoicing(fetcher, () => '2026-07-27').issueInvoice({
+      ...input,
+      onProviderInvoiceCreateUncertain: async () => {
+        uncertain += 1;
+      },
+    });
+    expect(issued).toEqual({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'iFirma is unreachable. Retry invoice issuance.' },
+    });
+    expect(uncertain).toBe(0);
+  });
+
+  it('does not report an unknown creation when storing the confirmed identifier fails', async () => {
+    const markUncertain = vi.fn().mockResolvedValue(undefined);
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ response: { Kod: 0, Identyfikator: 77 } }));
+    expect(await createIfirmaInvoicing(fetcher).issueInvoice({
+      ...input,
+      onProviderInvoiceCreateUncertain: markUncertain,
+      onProviderInvoiceCreated: async () => { throw new Error('The database is offline'); },
+    })).toEqual({
+      ok: false,
+      error: { code: 'integration_unavailable', message: 'iFirma is unreachable. Retry invoice issuance.' },
+    });
+    expect(markUncertain).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('rejects malformed API keys as credentials without making a request', async () => {

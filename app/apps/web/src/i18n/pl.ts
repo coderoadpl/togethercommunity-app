@@ -2380,6 +2380,7 @@ export const pl: Messages = {
     issueInvoice: 'Wystaw fakturę',
     issuingInvoice: 'Wystawianie…',
     invoiceOrderCancelledOutOfStock: 'To zamówienie zostało anulowane, bo towar wyprzedał się przed wpłynięciem płatności, i kwota jest zwracana, więc nie wystawia się do niego faktury.',
+    invoiceProviderCreateUncertain: 'Ta faktura mogła już powstać w iFirma. Najpierw sprawdź dokument w iFirma. Together nie wyśle jej ponownie.',
     refreshInvoice: 'Odśwież status',
     refreshingInvoice: 'Odświeżanie…',
     invoiceStatus: 'Status faktury',
